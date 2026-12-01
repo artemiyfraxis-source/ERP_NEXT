@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { api, failureText } from './api';
+import { api, failureText, warehouseApi } from './api';
 import { useCanAct } from "./rights";
 import { StatusChip } from './StatusChip';
 import { GRN_CATEGORIES, type GrnContext, type GrnInput, type GrnPassport, type MaterialOwner } from './grn';
 import './grn.css';
 /** ВК state of a GRN passport. `quietLegacy`: in lists a historical row (before the 23.11 contract) shows nothing
  *  instead of «ВК не указан» on every old line; its quality stays unknown, never a pass. */
+const NEW_OWNER = '__new_owner__';
 export function QualityChip({ passport, quietLegacy = false }: { passport: GrnPassport & {expiry_date?: string | null}; quietLegacy?: boolean }) {
   if (quietLegacy && passport.grn_contract_version !== 1 && !passport.quality_state) return null;
   const day = new Date().toLocaleDateString("sv-SE", {timeZone: "Europe/Moscow"});
@@ -22,6 +23,11 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
   const [owners, setOwners] = useState<MaterialOwner[]>([]);
   const [ownerError, setOwnerError] = useState('');
   const [ownersLoading, setOwnersLoading] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newIdentity, setNewIdentity] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState('');
   const category = value.grn_category ?? '';
   useEffect(() => {
     if (category !== 'CSM') return;
@@ -31,6 +37,15 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
   }, [category]);
   const context = value.grn_context ?? {};
   const set = (key: keyof GrnContext, text: string) => onChange({ ...value, grn_context: {...context, [key]: text} });
+  async function addOwner() {
+    setAddBusy(true); setAddError('');
+    try {
+      const {owner} = await warehouseApi.createMaterialOwner(newName.trim(), newIdentity.trim());
+      setOwners(current => [...current.filter(item => item.id !== owner.id), owner]);
+      set('owner_id', owner.id); setAdding(false); setNewName(''); setNewIdentity('');
+    } catch (reason) { setAddError(failureText(reason, 'Владелец не добавлен')); }
+    finally { setAddBusy(false); }
+  }
   const input = (key: keyof GrnContext, label: string, required = true) => <label key={key}>{label}{required ? ' *' : ''}<input maxLength={512} required={required} disabled={disabled || locked} value={context[key] ?? ''} onChange={event => set(key, event.target.value)}/></label>;
   return <div className="grn-fields">
     <label>Категория ГРН *<select aria-label="Категория ГРН" required disabled={disabled || locked} value={category} onChange={event => onChange({ grn_category: event.target.value as GrnInput['grn_category'], grn_context: {}, expiry_required: value.expiry_required })}>
@@ -39,9 +54,15 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
     {category === 'PPM' && input('project', 'Проект', false)}
     {category === 'PAM' && <>{input('purpose','Назначение',false)}{input('equipment','Оборудование',false)}</>}
     {category === 'GOS' && input('purpose','Назначение / подразделение')}
-    {category === 'CSM' && <><label>Владелец материала *<select required disabled={disabled || locked || ownersLoading} value={context.owner_id ?? ''} onChange={event => set('owner_id',event.target.value)}>
-      <option value="">{ownersLoading ? 'Загрузка владельцев…' : 'Выберите владельца'}</option>{owners.map(owner => <option key={owner.id} value={owner.id}>{owner.display_name} · {owner.legal_identity}</option>)}
-    </select></label>{input('customer_order','Проект / заказ клиента')}{input('transfer_document','Документ передачи')}{ownerError && <p className="error-banner" role="alert">{ownerError}</p>}{!ownersLoading && !ownerError && !owners.length && <p className="warning-inline">Добавьте владельца в реестр «Владельцы материалов» на складе.</p>}</>}
+    {category === 'CSM' && <><label>Владелец материала *<select required disabled={disabled || locked || ownersLoading} value={context.owner_id ?? ''} onChange={event => event.target.value === NEW_OWNER ? setAdding(true) : set('owner_id',event.target.value)}>
+      <option value="">{ownersLoading ? 'Загрузка владельцев…' : 'Выберите владельца'}</option>{owners.map(owner => <option key={owner.id} value={owner.id}>{owner.display_name} · {owner.legal_identity}</option>)}<option value={NEW_OWNER}>+ Новый владелец…</option>
+    </select></label>{adding && <div className="grn-owner-new" role="group" aria-label="Новый владелец материала">
+      <label>Наименование *<input maxLength={512} disabled={addBusy} value={newName} onChange={event => setNewName(event.target.value)}/></label>
+      <label>ИНН / реквизиты *<input maxLength={512} placeholder="ИНН:7707083893" disabled={addBusy} value={newIdentity} onChange={event => setNewIdentity(event.target.value)}/></label>
+      <button type="button" className="primary small" disabled={addBusy || !newName.trim() || !newIdentity.trim()} onClick={() => void addOwner()}>Добавить владельца</button>
+      <button type="button" className="secondary small" disabled={addBusy} onClick={() => {setAdding(false); setAddError('');}}>Отмена</button>
+      {addError && <p className="error-banner" role="alert">{addError}</p>}
+    </div>}{input('customer_order','Проект / заказ клиента')}{input('transfer_document','Документ передачи')}{ownerError && <p className="error-banner" role="alert">{ownerError}</p>}{!ownersLoading && !ownerError && !adding && !owners.length && <p className="warning-inline">Владельцев пока нет — выберите «+ Новый владелец…» в списке выше.</p>}</>}
     {category === 'SUB' && <>{input('subcontractor','Подрядчик')}{input('production_order','Производственный заказ')}{input('acceptance_document','Основание приёмки')}</>}
     {category === 'FRX' && <>{input('project','Проект',false)}{input('production_order','Производственный заказ')}{input('acceptance_document','Акт сдачи')}</>}
     {category === 'R&D' && <>{input('project','Проект разработки')}{input('purpose','Назначение')}</>}

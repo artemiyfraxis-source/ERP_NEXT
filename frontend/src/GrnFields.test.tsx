@@ -74,3 +74,33 @@ it('a stale decision requires refreshing the place before another submit',async(
  await screen.findByText('Место изменено');expect(screen.getByRole('button',{name:'Сохранить решение по всему месту'})).toBeDisabled();
  fireEvent.click(screen.getByRole('button',{name:'Обновить место'}));expect(reload).toHaveBeenCalledOnce();
 });
+
+function mockOwners(post: () => Response) {
+  return vi.spyOn(globalThis,'fetch').mockImplementation(async(_url,init)=>init?.method==='POST'?post():json({owners:[]}));
+}
+it('offers a new owner option when the registry is empty and selects the created owner',async()=>{
+  const request=mockOwners(()=>json({owner:{id:'new',display_name:'Заказчик',legal_identity:'ИНН:7707083893'}}));
+  render(<Editor/>);fireEvent.change(screen.getByLabelText('Категория ГРН'),{target:{value:'CSM'}});
+  await screen.findByText(/выберите «\+ Новый владелец…»/);
+  expect(screen.getByRole('option',{name:'+ Новый владелец…'})).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Владелец материала *'),{target:{value:'__new_owner__'}});
+  fireEvent.change(screen.getByLabelText('Наименование *'),{target:{value:' Заказчик '}});
+  fireEvent.change(screen.getByLabelText('ИНН / реквизиты *'),{target:{value:'ИНН:7707083893'}});
+  fireEvent.click(screen.getByRole('button',{name:'Добавить владельца'}));
+  await screen.findByRole('option',{name:'Заказчик · ИНН:7707083893'});
+  const sent=request.mock.calls.find(([,init])=>init?.method==='POST')!;
+  expect(JSON.parse(String(sent[1]?.body))).toEqual({display_name:'Заказчик',legal_identity:'ИНН:7707083893'});
+  await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('"owner_id":"new"'));
+  expect(screen.queryByLabelText('Наименование *')).toBeNull();
+});
+it('shows a Russian message when creating the owner fails',async()=>{
+  mockOwners(()=>json({detail:'Владелец с таким идентификатором уже есть'},409));
+  render(<Editor/>);fireEvent.change(screen.getByLabelText('Категория ГРН'),{target:{value:'CSM'}});
+  await screen.findByText(/выберите «\+ Новый владелец…»/);
+  fireEvent.change(screen.getByLabelText('Владелец материала *'),{target:{value:'__new_owner__'}});
+  fireEvent.change(screen.getByLabelText('Наименование *'),{target:{value:'А'}});
+  fireEvent.change(screen.getByLabelText('ИНН / реквизиты *'),{target:{value:'1'}});
+  fireEvent.click(screen.getByRole('button',{name:'Добавить владельца'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Владелец с таким идентификатором уже есть');
+  expect(screen.getByLabelText('Наименование *')).toBeInTheDocument();
+});
