@@ -39,6 +39,9 @@ ALL_TRACES = ("S11", "S21", "S12", "S22")
 CALIBRATION_VALID = timedelta(hours=4)       # 11.5
 TEMPERATURE_DRIFT_C = 1.0                    # 11.5, 4.2
 REPEATS = 3                                  # 12.4: three connections rotated by 120°
+# Owner 01.12.2026: a lost answer on these neither changes the calibration nor writes channel settings — the session
+# may «Повторить» the step after re-reading the device instead of the stopping recovery that drops the calibration.
+RETRYABLE_OPS = ("apply_screen", "capture", "device_status", "store_memory")
 KIT_LABEL = "6650F27"
 VNA_MODEL = "S50180"
 # Ops every bench session sends besides the v1 ones; the monthly kit check additionally needs `read_kit`.
@@ -312,6 +315,21 @@ def temperature_refusal(calibration: dict | None, temperatures: dict | None, *, 
     if any(abs(a - b) > TEMPERATURE_DRIFT_C + 1e-9 for a, b in zip(before, now)):
         return "Температура ВАЦ ушла от калибровочной больше чем на 1 °C — откалибруйте заново (СТО п. 11.5)"
     return ""
+
+
+def retryable(row) -> bool:
+    """A Planar bench session stopped on a lost (or refused) answer of a harmless step: «Повторить» is offered."""
+    step = row.steps[row.step] if row.step < len(row.steps) else {}
+    return (row.purpose == "bench" and row.state == "recovery_required" and row.snapshot.get("source") != "arinst"
+            and step.get("op") in RETRYABLE_OPS and (step.get("item") or {}).get("kind") != "retry_check"
+            and row.calibration_check_id is not None)
+
+
+def retry_steps(row) -> list[dict]:
+    """«Повторить»: read the device first (the calibration «Кор», 4 h, VNA temperature — `retry_check`), then the same
+    step again; the step itself re-checks the profile and the screen on the agent (Assert-S2BenchReady)."""
+    current = row.steps[row.step]
+    return [step("device_status", item=dict(kind="retry_check", retry_op=current["op"])), current]
 
 
 def device_refusal(status: dict, acm_serial: str, traces, *, at_calibration: bool = False) -> str:

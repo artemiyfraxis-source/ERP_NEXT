@@ -889,6 +889,8 @@ def _state(uow, principal, now, vna=None, row=None):
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
                        can_release_unrestored=_admin(principal) and row.state == "recovery_required",
+                       # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
+                       can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
                        command=_command_view(row, commands),
@@ -1561,6 +1563,21 @@ def abort(session_id: UUID, payload: Version, principal: Person, now: Now, facto
             repository.act(row, "recover", row.version, row.step, now)
         else:
             repository.act(row, "abort", row.version, row.step, now)
+    return _act(factory, session_id, principal, now, action, recovery=True)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/retry")
+def retry(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """«Повторить» (owner 01.12.2026): the answer of a harmless step (screen, sweep, device reading, memory) was lost —
+    re-read the device and, with the calibration intact, run the step again in the same session, keeping the
+    calibration. A calibration step or a settings write keeps the strict «Восстановить». The opener or an admin."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if row.operator_id != principal.actor.id and not _admin(principal):
+            raise Refusal("forbidden", "Повторить шаг может оператор сеанса или администратор", 403)
+        if not bench.retryable(row):
+            raise Refusal("stale", "Повторить нельзя: потерян ответ шага калибровки или настройки — нажмите «Восстановить»")
+        repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
 
 
@@ -2481,6 +2498,9 @@ def complete_command(uow, row, command_id, payload, now):
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
+    if recover := decision.pop("recover", None):
+        repository.require_recovery(row, now, recover)
+        return
     repository.proceed(row, now, **decision)
 
 
@@ -2501,6 +2521,13 @@ def _judge(uow, repository, row, command, item, now) -> dict:
         return _confidence(uow, row, command, now)   # an old session's step (before 26.11.2026)
     if op == "device_status" and item.get("kind") == "calibration":
         return _calibrated(uow, repository, row, command, now)
+    if op == "device_status" and item.get("kind") == "retry_check":
+        # «Повторить»: the calibration is still active (time, «Кор», VNA temperature) — the lost step runs again;
+        # otherwise the strict path: stop and restore (the calibration is gone anyway).
+        refusal = (bench.calibration_refusal(row.calibrated_at, now)
+                   or bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
+                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))
+        return dict(recover=f"{refusal} — повторить нельзя; нажмите «Восстановить»") if refusal else {}
     if op == "device_status":
         refusal = (bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
                    or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))

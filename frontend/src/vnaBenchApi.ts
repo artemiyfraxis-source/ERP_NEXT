@@ -210,6 +210,8 @@ export interface VnaBenchSession {
   can_recover?: boolean;
   /** Администратор: закрыть сеанс без восстановления настроек S2VNA, когда восстановление не проходит. */
   can_release_unrestored?: boolean;
+  /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
+  can_retry?: boolean;
   error?: string | null;
   started_at: string;
   operator: string | null;
@@ -488,6 +490,8 @@ export const vnaBenchApi = {
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   abort: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, { version }),
+  /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
+  retry: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version }),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),

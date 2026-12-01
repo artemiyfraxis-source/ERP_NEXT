@@ -1697,3 +1697,51 @@ def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serv
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"] and message in plan["refusal"]["message"], plan
+
+
+def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
+    """Owner 01.12.2026: a lost answer on a harmless step (here the item's screen) does not end the session —
+    «Повторить» re-reads the device and, with the calibration intact, runs the step again in the same session."""
+    view = calibrate(env)
+    with env["sessions"]() as session:
+        check_id = session.scalar(select(VnaSessionRow.calibration_check_id))
+    env["stub"].errors["apply_screen"] = "ВАЦ не ответил за 45 с на «apply_screen»; результат неизвестен"
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
+    del env["stub"].errors["apply_screen"]
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["calibration"]["valid"], view["session"]
+    assert view["session"]["items"][0]["verdict"]["code"] == "pass"
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        assert row.calibration_check_id == check_id   # the same calibration, no new one
+        assert [s["item"]["kind"] for s in row.steps if s["op"] == "device_status"].count("retry_check") == 1
+    # The calibration gone meanwhile («Кор» lost): the re-read refuses and the strict path stays.
+    env["stub"].errors["apply_screen"] = "ВАЦ не ответил"
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    del env["stub"].errors["apply_screen"]
+    env["stub"].lost_correction = ("S21",)
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
+    assert "повторить нельзя" in view["session"]["error"] and "Восстановить" in view["session"]["error"]
+
+
+def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)
+    env["stub"].errors["acm_calibrate"] = "ВАЦ не ответил за 120 с на «acm_calibrate»; результат неизвестен"
+    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
+    refused = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]
+    assert refused["code"] == "stale" and "Восстановить" in refused["message"]

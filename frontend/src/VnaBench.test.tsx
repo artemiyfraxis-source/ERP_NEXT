@@ -549,6 +549,19 @@ it("offers to recover a session whose device answer was lost", async () => {
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", expect.any(Number)));
 });
 
+it("offers «Повторить» when a harmless step lost its answer — the calibration stays", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null,
+    can_retry: true, error: "ВАЦ не ответил за 45 с на «apply_screen»" }) }));
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ session: session({}) }));
+  const abort = vi.spyOn(vnaBenchApi, "abort");
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Ответ ВАЦ потерян — повторите шаг/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number)));
+  expect(abort).not.toHaveBeenCalled();
+});
+
 it("lets an administrator close a session without restoring when the restore keeps failing", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null, owned: false,
     can_recover: true, can_release_unrestored: true, error: "ВАЦ: проверка чтением не совпала" }) }));
