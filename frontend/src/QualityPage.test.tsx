@@ -687,7 +687,7 @@ it("flow mode: a factory number is found by the server, its k is not taken for a
   render(<QualityPage principal={qc} />);
   await pickTask();
   fireEvent.click(screen.getByRole("button", { name: "Поток: скан → замер → следующий" }));
-  fireEvent.change(screen.getByLabelText("Серийный номер"), { target: { value: "FRX.591К.3.КБ1.7" } });
+  fireEvent.change(screen.getByLabelText("Заводской номер или позиция"), { target: { value: "FRX.591К.3.КБ1.7" } });
   fireEvent.click(screen.getByRole("button", { name: "Замерить" }));
   expect(await screen.findByRole("dialog", { name: "Замер КСВН ПЗ-0001-02" })).toBeInTheDocument();
   expect(asked).toEqual([{ query: "FRX.591К.3.КБ1.7" }]);
@@ -696,7 +696,7 @@ it("flow mode: a factory number is found by the server, its k is not taken for a
 it("flow mode: a scanned serial opens its measurement with the VNA capture", async () => {
   await openVswr(okNorm);
   fireEvent.click(screen.getByRole("button", { name: "Поток: скан → замер → следующий" }));
-  const scan = screen.getByLabelText("Серийный номер");
+  const scan = screen.getByLabelText("Заводской номер или позиция");
   await waitFor(() => expect(scan).toHaveFocus());
   fireEvent.change(scan, { target: { value: "ПЗ-0001-0002" } });
   fireEvent.click(screen.getByRole("button", { name: "Замерить" }));
@@ -704,7 +704,7 @@ it("flow mode: a scanned serial opens its measurement with the VNA capture", asy
   expect(screen.getByRole("dialog", { name: "Снять с ВАЦ" })).toBeInTheDocument();
   fireEvent.keyDown(screen.getByRole("dialog", { name: "Снять с ВАЦ" }), { key: "Escape" });
   fireEvent.keyDown(screen.getByRole("dialog", { name: "Замер КСВН ПЗ-0001-02" }), { key: "Escape" });
-  fireEvent.change(screen.getByLabelText("Серийный номер"), { target: { value: "чужой" } });
+  fireEvent.change(screen.getByLabelText("Заводской номер или позиция"), { target: { value: "чужой" } });
   fireEvent.click(screen.getByRole("button", { name: "Замерить" }));
   expect(screen.getByRole("alert")).toHaveTextContent("«чужой» — не серийный номер заданий на замер КСВН.");
 });
@@ -729,6 +729,15 @@ it("sample 1 of N: marks the units in and out of the sample, counts the required
   expect(within(second).getByText("вне выборки")).toBeInTheDocument();
   expect(within(second).getByRole("button", { name: "Снять с ВАЦ ПЗ-0001-02" })).toBeEnabled();
   expect(within(second).getByRole("button", { name: "Паспорт" })).toBeEnabled(); // паспорт ссылается на выборку партии
+});
+
+it("offers no passport before any VSWR measurement is recorded, not even for a unit out of the sample", async () => {
+  qualityFetch({ instruments: [vna], vswrTasks: [listed()], get: (path) => (path === vswrBase ? json(overview(okNorm, null, { mode: "sample", every: 50 })) : null) });
+  render(<QualityPage principal={admin} />);
+  const group = await pickTask();
+  const second = within(group).getByText("ПЗ-0001-02").closest("tr") as HTMLElement;
+  expect(within(second).getByText("вне выборки")).toBeInTheDocument();
+  expect(within(group).queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
 });
 
 it("every unit: the norm line says so and every unit is required", async () => {

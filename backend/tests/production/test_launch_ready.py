@@ -241,3 +241,27 @@ def test_rows_need_a_picked_kit_and_a_run():
     )
     assert [row.card.index for row in summary.rows] == ["КБ1"]
     assert summary.waiting_kit == 1 and summary.no_run == ("1К.1 КБ3",)
+
+
+def test_one_click_launch_says_when_factory_numbers_were_not_issued(production_api):  # noqa: F811
+    """01.12.2026: отказ распределителя запуск не срывает — ответ «Запустить» называет задание и причину."""
+    from copy import deepcopy
+
+    from app.modules.techcards.infrastructure import ProjectTechcardRow
+
+    client, _operator = production_api
+    cards = _seed(client)
+    with app.state.production_uow_factory() as uow:
+        row = uow.session.get(ProjectTechcardRow, UUID(cards[("901К.1", "КБ1")]["techcard_id"]))
+        document = deepcopy(row.document)
+        document["operations"][0].setdefault("fields", {})["serial"] = {"template": "FRX.901К.1.А.{№}"}
+        document["operations"][-1].setdefault("fields", {})["marks"] = [{"text": "FRX.901К.1.Б.{№}", "qty": "1"}]
+        row.document = document
+        uow.commit()
+    row = next(item for item in _rows(client)["items"] if (item["project"], item["index"]) == ("901К.1", "КБ1"))
+
+    body = client.post("/api/production/launch-ready/launch", json={"items": [_item(row)]}).json()
+
+    [created] = body["created"]
+    [warning] = body["warnings"]
+    assert warning.startswith(f"Заводские номера не выданы: {created['number']} — В ЭТК разные шаблоны"), warning

@@ -15,7 +15,8 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 from app.shared.project_number import normalize_project_number
 
-from .api import MachineBindingPayload, _box_result, _number, _result, closed_kbs, production_uow_factory, techcards_uow_factory
+from .api import (MachineBindingPayload, _box_result, _number, _result, closed_kbs, factory_number_warnings,
+                  production_uow_factory, techcards_uow_factory)
 from .resource_assignments import MachineBinding
 from .application import UnitOfWork
 from .autoplan_api import _handle, _techcards, references_uow_factory
@@ -228,7 +229,8 @@ def assign(
     command = _command(payload, principal, now)
     done = _handle(lambda: assign_board(command, uow_factory(), cards, ready))
     numbers = {task.id: task.number for task in done.tasks}
-    warnings = [*done.warnings, *_machine_warnings(done, payload.operator_id, now, uow_factory, techcards_factory, references_factory)]
+    warnings = [*done.warnings, *_machine_warnings(done, payload.operator_id, now, uow_factory, techcards_factory, references_factory),
+                *factory_number_warnings(uow_factory, done.created)]
     return {
         "tasks": [_result(task) for task in done.tasks],
         "created": [{
@@ -271,6 +273,7 @@ def manual_output(
     box = done.box
     warnings = [f"Создано задание {done.task.number}. Записано {_number(box.quantity)} шт на этап {box.operation_position}, коробка {box.code or box.number}."]
     warnings.extend(done.warnings)
+    warnings.extend(factory_number_warnings(uow_factory, [done.task]))
     if done.filled:
         warnings.append("Отбиты готовыми: " + ", ".join(
             f"этап {item.operation_position} — {_number(item.quantity)} шт"

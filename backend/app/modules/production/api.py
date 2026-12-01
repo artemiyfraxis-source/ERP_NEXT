@@ -1845,6 +1845,27 @@ def operators(
     ]}
 
 
+def factory_number_warnings(uow_factory: Callable[[], UnitOfWork], tasks) -> list[str]:
+    """«Заводские номера не выданы: ПЗ-0001 — причина» по заданиям, которым запуск номеров не выдал: отказ распределителя
+    запуск не срывает (`issue_factory_numbers_at_launch`), мастер видит его в ответе любого запуска."""
+    from app.shared.persistence import AuditEventRow
+    from sqlalchemy import select
+
+    from .application import FACTORY_NUMBERS_DEFERRED_EVENT
+    warnings = []
+    with uow_factory() as uow:
+        for task in tasks:
+            if all(unit.factory_number for unit in uow.serials.list_for_task(task.id)):
+                continue
+            details = uow.session.scalar(select(AuditEventRow.details).where(
+                AuditEventRow.aggregate_id == task.id, AuditEventRow.event_type == FACTORY_NUMBERS_DEFERRED_EVENT,
+            ).order_by(AuditEventRow.occurred_at.desc()).limit(1))
+            reason = str((details or {}).get("reason") or "").strip()
+            warnings.append(f"Заводские номера не выданы: {task.number}" + (f" — {reason}" if reason else "")
+                            + ". Выдайте их кнопкой «Выдать заводские номера» в ОТК → «Замеры КСВН»")
+    return warnings
+
+
 @router.post("/tasks")
 def launch(
     payload: LaunchPayload,
@@ -1884,10 +1905,8 @@ def launch(
     from .cutting import cutting_recipe
     with uow_factory() as uow:
         task = uow.production.get(UUID(response["task"]["id"]))
-        # Отказ распределителя запуск не срывает (`issue_factory_numbers_at_launch`) — мастер видит, что номеров нет.
-        if any(not unit.factory_number for unit in uow.serials.list_for_task(task.id)):
-            response["warnings"].append("Заводские номера изделий не выданы — выдайте их кнопкой «Выдать заводские "
-                                        "номера» в ОТК → «Замеры КСВН»; отказ назовёт причину")
+    response["warnings"].extend(factory_number_warnings(uow_factory, [task]))
+    with uow_factory() as uow:
         operator = uow.operators.get(principal.actor.id)
         recipe, reason = cutting_recipe(task.project, operator.site if operator else "", card.document, task.operations)
         member = uow.cutting.for_operation(recipe.operation_id) if recipe else None

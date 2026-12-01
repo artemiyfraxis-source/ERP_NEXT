@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.modules.fulfillment.domain import FulfillmentStatus
-from app.modules.production.api import closed_kbs, production_uow_factory, techcards_uow_factory
+from app.modules.production.api import closed_kbs, factory_number_warnings, production_uow_factory, techcards_uow_factory
 from app.modules.production.application import UnitOfWork
 from app.modules.production.autoplan_api import _handle, _techcards
 from app.modules.production.board import unlaunched_cards
@@ -214,4 +214,5 @@ def launch_selected(
         "refused": [{"techcard_id": str(item.item.techcard_id), "reason": item.reason} for item in done.refused],
         "groups": list(done.groups),
         "grouping_refused": list(done.grouping_refused),
+        "warnings": factory_number_warnings(uow_factory, done.created),
     }
