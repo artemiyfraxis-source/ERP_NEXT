@@ -75,8 +75,8 @@ it("shows no measuring before the calibration: the session step leads to «Ка�
   expect(screen.queryByRole("button", { name: "Замерить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Методика проверки" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Калибровать АКМ" })).toBeInTheDocument();
-  // Прогрев и сроки проверок — одна строка подсказки, без отдельных плашек «Нужна калибровка».
-  expect(screen.getByText("прогрет")).toBeInTheDocument();
+  // Прогрев 95 мин — подсказки нет; состояние прибора не занимает блока, «Нужна калибровка» не плашка.
+  expect(screen.queryByText(/^прогрев/)).not.toBeInTheDocument();
   expect(screen.queryByText("Нужна калибровка")).not.toBeInTheDocument();
 });
 

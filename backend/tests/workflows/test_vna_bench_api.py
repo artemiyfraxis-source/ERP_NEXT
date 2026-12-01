@@ -1476,7 +1476,7 @@ def _history_row(env, task, position, factory_number, measured_at, verdict, max_
     serial_id = uuid4()
     with env["sessions"]() as session:
         session.add(ProductionSerialRow(id=serial_id, serial_number=f"{task}-{position:04d}", task_id=env["task"][task],
-                    position=position, status="created", item_serial=position if factory_number else None, factory_number=factory_number,
+                    position=position, status="В работе", item_serial=position if factory_number else None, factory_number=factory_number,
                     product_designation=factory_number.rsplit(".", 2)[1] if factory_number else None))
         session.flush()
         session.add(ProductionVswrMeasurementRow(
@@ -1526,7 +1526,7 @@ def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(e
                     created_at=env["clock"].now, project="831К.", item="КБ1", name="Кабель", quantity=3, status="Запущено",
                     launched_by="Admin"))
         session.flush()
-        session.add(ProductionSerialRow(id=uuid4(), serial_number="ИС-9-0003", task_id=task_id, position=3, status="created",
+        session.add(ProductionSerialRow(id=uuid4(), serial_number="ИС-9-0003", task_id=task_id, position=3, status="В работе",
                     item_serial=3, factory_number="FRX.831К.КБ1.3", product_designation="КБ1"))
         session.commit()
     for query in ("FRX.831К.КБ1.3", "frx.831k.kb1.3"):

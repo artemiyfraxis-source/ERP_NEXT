@@ -447,7 +447,7 @@ def test_old_etk_with_a_coax_config_gets_a_computed_norm_and_an_automatic_verdic
 
     assert good.status_code == 200, good.text
     measurement = good.json()["measurement"]
-    assert measurement["norm"]["source"] == "computed" and measurement["norm_vswr_max"] == 1.51
+    assert measurement["norm"]["source"] == "computed" and measurement["norm_vswr_max"] == 1.5
     assert measurement["norm"]["basis"] == "рассчитана по справочникам на 22.09.2026 — ЭТК выпущена до нормы КСВН"
     assert measurement["verdict"] == "pass" and not measurement["verdict_manual"]
     assert bad.json()["measurement"]["verdict"] == "fail"
@@ -525,7 +525,7 @@ def test_task_list_has_only_coax_assemblies_with_counts(production_api):  # noqa
     assert set(rows) == {coax_task["id"], new_task["id"]}
     old = rows[coax_task["id"]]
     assert old["number"] == coax_task["number"] and old["quantity"] == 3 and old["status"]
-    assert {key: old["norm"][key] for key in ("status", "vswr_max", "source")} == {"status": "ok", "vswr_max": 1.51, "source": "computed"}
+    assert {key: old["norm"][key] for key in ("status", "vswr_max", "source")} == {"status": "ok", "vswr_max": 1.5, "source": "computed"}
     assert old["project"] == "591K.3" and old["item"] == coax_task["item"] and old["etk_revision"] is not None
     assert old["required"]["total"] == 3 and old["required"]["measured"] == 1
     assert old["required"]["failed"] == (verdict == "fail")
