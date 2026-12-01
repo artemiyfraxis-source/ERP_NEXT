@@ -138,7 +138,7 @@ export function VnaMethodText() {
 /** Окно с методикой: открывается кнопкой «Методика проверки» на шагах 3–4. */
 export function VnaMethodWindow({ close }: { close: () => void }) {
   return <PageWindow label={METHOD_TITLE} close={close} width={980} dismissable>
-    <div className="vna-method-window">
+    <div className="panel vna-method-window">
       <div className="vna-method-close"><button type="button" className="secondary" onClick={close}>Закрыть</button></div>
       <VnaMethodText />
     </div>

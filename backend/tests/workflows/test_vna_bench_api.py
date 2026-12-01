@@ -1092,6 +1092,8 @@ def test_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypat
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
     item = connect_next(env, item)
     assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and not item["verdict"]["final"]
+    # Ждёт решения контролёра: следующего подключения нет, «нужно ещё 2» не показывается.
+    assert len(item["connections"]) == 2 and item["connections_total"] == 2 and item["verdict"]["reason"] is None
     view = state(env)
     post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": decision})
     item = state(env)["session"]["items"][0]

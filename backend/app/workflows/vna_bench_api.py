@@ -563,9 +563,12 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                        # КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026).
                        decision_needed=(run["kind"] == "assembly" and decision is None and decided.verdict == "border"
                                         and decided.result.get("repeat_of") is not None))
-        if decision:
+        if decision or verdict["decision_needed"]:
+            # Решено контролёром или ждёт его решения: следующего подключения серии не будет.
             total = len(rows)
             connections = connections[:total]
+            if not decision:
+                verdict["reason"] = None
         try:
             artifact = repository.artifact(worst.command_id)
             data = read_touchstone(bytes(artifact.content), artifact.file_name)

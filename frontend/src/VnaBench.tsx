@@ -79,6 +79,9 @@ const STATUS: Record<VnaBenchStatus, { label: string; tone: string }> = {
   refused: { label: "Отказ", tone: "warning" },
 };
 
+/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен / на границе. */
+const VERDICT_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "На границе", not_assessed: "Не оценивается" };
+
 export const VERDICTS: Record<VnaBenchVerdict["code"], { label: string; tone: string }> = {
   pass: { label: "Соответствует", tone: "success" },
   border: { label: "На границе допуска", tone: "warning" },
@@ -945,8 +948,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : calibrationStep?.status === "refused" ? `Калибровка не выполнена: ${refusalText(calibrationStep.refusal ?? { code: "refused", message: "" })}`
       : stepsDone && !calibrationValid ? (state.calibration.reason ? `Калибровка недействительна: ${state.calibration.reason}` : "Калибровка недействительна. Откалибруйте заново.") : "";
   const decisionNeeded = Boolean(verdict?.decision_needed) && !running;
-  const mainButton = (big = true) => canEdit && <div className="vna-step-action">
-    <button type="button" className={`primary${big ? " vna-big" : ""}`} disabled={Boolean(actionReason) || action.kind === "wait"}
+  const mainButton = (big = true, tone: "primary" | "secondary" = "primary") => canEdit && <div className="vna-step-action">
+    <button type="button" className={`${tone}${big ? " vna-big" : ""}`} disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={actionReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>
     {actionReason && <span className="machine-muted" id="vna-action-reason">{actionReason}</span>}
   </div>;
@@ -961,7 +964,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     1: session ? `открыт в ${clock(session.started_at)}` : undefined,
     2: ready ? `в ${clock(state.calibration.calibrated_at)}` : calibrating ? "идёт…" : undefined,
     3: target ? objectName : kitMode ? "набор мер SMA-MF06" : undefined,
-    4: running ? "идёт замер…" : verdict ? `${VERDICTS[verdict.code].label}${verdict.worst_vswr !== null ? `, ${vswr(verdict.worst_vswr)}` : ""}` : undefined,
+    4: running ? "идёт замер…" : verdict ? `${VERDICT_WORDS[verdict.code]}${verdict.worst_vswr !== null ? `, КСВН ${vswr(verdict.worst_vswr)}` : ""}` : undefined,
     5: verdict?.final ? (target?.kind === "instrument" ? (item?.recorded_at ? "записано в карточку" : "сохраните в карточку") : "можно печатать") : undefined,
   };
   async function decide(decision: "accept" | "reject") {
@@ -1012,7 +1015,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
             onChange={(event) => setCleaned(event.target.checked)} /> Разъёмы осмотрены и почищены</label>
         </div>}
       {target && <p className="muted-text">После калибровки — замер: {targetTitle(target)}.</p>}
-      {mainButton()}
+      {!calibrating && mainButton()}
       <p className="muted-text">Калибровка действует в этом сеансе до 4 ч. Новый сеанс — новая калибровка.</p>
     </section>}
     {step === 3 && <section className="vna-step" aria-label="Шаг 3. Что меряем">
@@ -1079,7 +1082,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           {decisionNeeded && canEdit ? <div className="vna-decision">
             <button type="button" className="primary" disabled={busy} onClick={() => void decide("accept")}>Принять</button>
             <button type="button" className="secondary" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
-          </div> : mainButton(false)}
+          </div> : mainButton(false, verdict?.final && target.kind === "assembly" ? "secondary" : "primary")}
           {action.kind === "record" && canEdit && session && plan && !plan.refusal && <button type="button" className="secondary"
             disabled={busy || blockedStart} onClick={() => void act("measure", () => vnaBenchApi.measure(session.id, session.version, target))}>Измерить заново</button>}
           {blocked && <p className="tone-warn vna-command-note">{blocked}</p>}
@@ -1167,7 +1170,7 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
       <thead><tr><th scope="col">Подключение</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Состояние</th></tr></thead>
-      <tbody>{item.connections.map((connection) => <tr key={connection.no}>
+      <tbody>{item.connections.filter((connection) => !verdict?.decision_needed || connection.status !== "pending").map((connection) => <tr key={connection.no}>
         <td>{connectionName(item, connection.no)}</td><td className="num">{vswr(connection.max_vswr)}</td>
         <td className="num">{connection.max_mhz != null ? formatNumber(connection.max_mhz, { digits: 0 }) : "—"}</td>
         <td>{connection.status === "pending" ? <span className="muted-text">не измерено</span> : <ConnectionChip item={item} connection={connection} />}</td>
