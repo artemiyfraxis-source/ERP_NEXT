@@ -257,14 +257,15 @@ def frequency_text(mhz: Any) -> str:
 # --- лист ----------------------------------------------------------------------------------------------------------
 
 
-LEGAL_HEIGHT = 118.0  # разделы 4–7 при одной редакции, мм
 CURVE_COLOR = (25, 80, 190)
-CHART_GAP = 7.0       # между колонками графиков, мм (там подписи шкалы правого графика)
-AXIS_ROOM = 8.0       # слева от поля графика — подписи шкалы
-PANEL_MIN, PANEL_MAX = 23.0, 40.0  # высота поля графика, мм
-PANEL_EXTRA = 8.6     # заголовок над полем и подписи частот под ним, мм
-SIGNS_HEIGHT = 25.0  # отступ, заголовок и три строки подписей
+CHART_GAP = 8.0       # между колонками графиков, мм (там подписи шкалы правого графика)
+AXIS_ROOM = 9.0       # слева от поля графика — подписи шкалы
+PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
+PANEL_MAX = 110.0     # высота поля графика, мм — не выше
+SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
 STAMP_COLOR = (20, 50, 140)
+MINOR_GRID = (238, 238, 238)
+MAJOR_GRID = (210, 210, 210)
 
 
 def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
@@ -360,9 +361,10 @@ def chart_panels(passport: Mapping[str, Any]) -> list[Panel]:
     return panels
 
 
-def _charts(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """Графики сеткой 2×2 (одна кривая — на всю ширину): ось частоты по полосе замера круглыми ГГц, шкала круглыми
-    делениями, норма — красной штриховой с подписью, пик — точкой и в заголовке графика."""
+def _charts(pdf: FraxisPdf, passport: Mapping[str, Any], bottom: float) -> None:
+    """Графики сеткой 2×2 (одна кривая — на всю ширину) от текущей строки до `bottom` (владелец 01.12.2026: «графики
+    крупно, чтобы заполнить 2 страницу»): ось частоты по полосе замера круглыми ГГц, шкала круглыми делениями, мелкая
+    сетка — полделения; норма — красной штриховой с подписью, пик — точкой и в заголовке графика."""
     panels = chart_panels(passport)
     check = vswr_check(passport)
     if not panels:
@@ -376,18 +378,13 @@ def _charts(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     axis = frequency_axis(low, high)
     columns = 1 if len(panels) == 1 else 2
     rows = math.ceil(len(panels) / columns)
-    # Высота поля — сколько остаётся на первой странице над подписями ОТК, в пределах 26–40 мм.
-    available = (pdf.h - pdf.b_margin - pdf.get_y() - SIGNS_HEIGHT - 2) / rows - PANEL_EXTRA
-    height = max(PANEL_MIN, min(PANEL_MAX, available))
-    if pdf.get_y() + rows * (height + PANEL_EXTRA) > pdf.h - pdf.b_margin:
-        pdf.add_page()
-        height = PANEL_MAX
-    width = (pdf.content_width - columns * AXIS_ROOM - (columns - 1) * CHART_GAP) / columns
     top = pdf.get_y() + 1.0
+    height = min(PANEL_MAX, (bottom - top) / rows - PANEL_EXTRA)
+    width = (pdf.content_width - columns * AXIS_ROOM - (columns - 1) * CHART_GAP) / columns
     for index, panel in enumerate(panels):
         column, row = index % columns, index // columns
         left = pdf.l_margin + AXIS_ROOM + column * (width + AXIS_ROOM + CHART_GAP)
-        _panel(pdf, panel, axis, left, top + row * (height + PANEL_EXTRA) + 4.2, width, height)
+        _panel(pdf, panel, axis, left, top + row * (height + PANEL_EXTRA) + 5.4, width, height)
     pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
     pdf.set_y(top + rows * (height + PANEL_EXTRA))
 
@@ -406,26 +403,31 @@ def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: 
     digits = 1 if scale.step >= 0.1 and abs(scale.step * 10 - round(scale.step * 10)) < 1e-9 else 2
     # Заголовок: что на графике — слева, пик — справа.
     worst = max(panel.points, key=lambda point: point[1])
-    pdf.set_font(FONT, "B", 7.6)
+    pdf.set_font(FONT, "B", 8.8)
     pdf.set_text_color(*INK)
-    pdf.text(left, top - 1.6, panel.title)
-    pdf.set_font(FONT, size=7.2)
+    pdf.text(left, top - 2.0, panel.title)
+    pdf.set_font(FONT, size=8.2)
     note = f"пик {number(worst[1])}{unit} на {peak_frequency(worst[0])}"
-    pdf.text(left + width - pdf.get_string_width(note), top - 1.6, note)
-    # Сетка: вертикали на делениях частоты, горизонтали на делениях шкалы.
-    pdf.set_draw_color(225, 225, 225)
+    pdf.text(left + width - pdf.get_string_width(note), top - 2.0, note)
+    # Сетка: мелкая — полделения (0,5 ГГц; 0,05 КСВН), основная — на делениях с подписями.
     pdf.set_line_width(0.1)
-    pdf.set_font(FONT, size=6.8)
+    pdf.set_draw_color(*MINOR_GRID)
+    for mhz in axis.minor:
+        pdf.line(x_of(mhz), top, x_of(mhz), top + height)
+    for value in scale.ticks[:-1]:
+        pdf.line(left, y_of(value + scale.step / 2), left + width, y_of(value + scale.step / 2))
+    pdf.set_draw_color(*MAJOR_GRID)
+    pdf.set_font(FONT, size=7.6)
     pdf.set_text_color(*SOFT)
     for value in scale.ticks:
         pdf.line(left, y_of(value), left + width, y_of(value))
         label = number(value, digits)
-        pdf.text(left - 1.2 - pdf.get_string_width(label), y_of(value) + 1.0, label)
+        pdf.text(left - 1.4 - pdf.get_string_width(label), y_of(value) + 1.1, label)
     for mhz in axis.ticks:
         pdf.line(x_of(mhz), top, x_of(mhz), top + height)
         label = axis.label(mhz)
-        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.2, label)
-    pdf.text(x_of(axis.ticks[-1]) + pdf.get_string_width(axis.label(axis.ticks[-1])) / 2 + 1.0, top + height + 3.2,
+        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
+    pdf.text(x_of(axis.ticks[-1]) + pdf.get_string_width(axis.label(axis.ticks[-1])) / 2 + 1.0, top + height + 3.8,
              axis.unit)
     pdf.set_draw_color(*RULE)
     pdf.set_line_width(0.2)
@@ -433,23 +435,23 @@ def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: 
     # Норма — красная штриховая, подпись над ней у того края, где нет пика.
     if panel.norm is not None and scale.minimum <= panel.norm <= scale.maximum:
         pdf.set_draw_color(*NORM_COLOR)
-        pdf.set_line_width(0.35)
-        pdf.set_dash_pattern(dash=1.4, gap=0.9)
+        pdf.set_line_width(0.4)
+        pdf.set_dash_pattern(dash=1.8, gap=1.1)
         pdf.line(left, y_of(panel.norm), left + width, y_of(panel.norm))
         pdf.set_dash_pattern()
-        pdf.set_font(FONT, "B", 6.8)
+        pdf.set_font(FONT, "B", 7.8)
         pdf.set_text_color(*NORM_COLOR)
         label = f"норма ≤ {norm_number(panel.norm, panel.unit)}{unit}"
         right = x_of(worst[0]) < left + width / 2
         x = left + width - pdf.get_string_width(label) - 1.0 if right else left + 1.0
-        pdf.text(x, y_of(panel.norm) - 0.9, label)
+        pdf.text(x, y_of(panel.norm) - 1.1, label)
     pdf.set_draw_color(*CURVE_COLOR)
-    pdf.set_line_width(0.3)
+    pdf.set_line_width(0.35)
     pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(panel.points)])
     pdf.set_fill_color(*NORM_COLOR)
     pdf.set_draw_color(255, 255, 255)
     pdf.set_line_width(0.25)
-    pdf.ellipse(x_of(worst[0]) - 1.0, y_of(worst[1]) - 1.0, 2.0, 2.0, style="DF")
+    pdf.ellipse(x_of(worst[0]) - 1.3, y_of(worst[1]) - 1.3, 2.6, 2.6, style="DF")
     pdf.set_text_color(*INK)
 
 
@@ -580,16 +582,29 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.pairs(rows)
 
 
-def _section_3(pdf: FraxisPdf) -> None:
-    pdf.section("4 Ресурсы, сроки службы и хранения, гарантии изготовителя", keep=24)
-    for text in (WARRANTY, WARRANTY_EXCLUDED, STORAGE, CLAIMS):
+RESOURCES_TITLE = "4 Ресурсы, сроки службы и хранения, гарантии изготовителя"
+DISPOSAL_TITLE = "5 Сведения об утилизации"
+SECTION_HEAD = 6.6   # отступ и подпись раздела, мм
+
+
+def _texts_height(pdf: FraxisPdf, texts: Sequence[str], size: float = 9.0) -> float:
+    """Высота абзацев `paragraph` на листе, мм (строки считает сам fpdf)."""
+    pdf.set_font(FONT, size=size)
+    lines = sum(len(pdf.multi_cell(0, size * 0.44, text, dry_run=True, output="LINES")) for text in texts)
+    return lines * size * 0.44 + 0.4 * len(texts)
+
+
+def _legal_blocks(pdf: FraxisPdf) -> list[tuple[str, tuple[str, ...], float]]:
+    """Разделы 4 и 5 (ГОСТ Р 2.610-2019, 7.11 и 7.23) с их высотой; упаковывание и «Особые отметки» владелец
+    01.12.2026 убрал («5 и 7 пункт убрать»)."""
+    blocks = ((RESOURCES_TITLE, (WARRANTY, WARRANTY_EXCLUDED, STORAGE, CLAIMS)), (DISPOSAL_TITLE, (DISPOSAL,)))
+    return [(title, texts, SECTION_HEAD + _texts_height(pdf, texts)) for title, texts in blocks]
+
+
+def _legal(pdf: FraxisPdf, title: str, texts: Sequence[str], height: float) -> None:
+    pdf.section(title, keep=height - SECTION_HEAD)
+    for text in texts:
         pdf.paragraph(text)
-
-
-def _section_4(pdf: FraxisPdf) -> None:
-    pdf.section("5 Свидетельство об упаковывании", keep=12)
-    pdf.paragraph(f"Изделие упаковано {COMPANY} согласно требованиям действующей технической документации.")
-    pdf.blanks(("должность", "личная подпись", "расшифровка подписи", "год, месяц, число"))
 
 
 def calibration_text(check: Mapping[str, Any]) -> str:
@@ -614,14 +629,21 @@ def calibration_text(check: Mapping[str, Any]) -> str:
     return " ".join(sentences)
 
 
-def _verdict(passed: bool) -> str:
-    return "Годно" if passed else "Не годно"
+VERDICT_OPTIONS = ("Годно", "Не годно")
 
 
-def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[list[tuple[str, str]]], list[list[tuple[str, str]]]]:
+def _options(verdict: str | None) -> tuple[tuple[str, bool], ...]:
+    """Флажки «☑ Годно ☐ Не годно» (владелец 01.12.2026): pass — первый, fail — второй, иначе ни один (на границе,
+    норма не определена)."""
+    return ((VERDICT_OPTIONS[0], verdict == "pass"), (VERDICT_OPTIONS[1], verdict == "fail"))
+
+
+def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, tuple[tuple[str, bool], ...]]],
+                                                            list[list[tuple[str, str]]]]:
     """Итог приёмки коротко (владелец 01.12.2026: «итог нормальный — типа пик 1,38, норма»): строка КСВН и строка
-    затухания «пик … (на … ГГц), норма ≤ … — Годно»; затем средство измерений простым текстом (обычным шрифтом)."""
-    results: list[list[tuple[str, str]]] = []
+    затухания «пик … (на … ГГц), норма ≤ …» с флажками «Годно» / «Не годно»; затем средство измерений простым текстом
+    (обычным шрифтом)."""
+    results: list[tuple[str, str, tuple[tuple[str, bool], ...]]] = []
     plain: list[list[tuple[str, str]]] = []
     norm = passport.get("norm") or {}
     for check in passport.get("checks") or ():
@@ -636,14 +658,15 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[list[tuple[str, 
             value += f", норма ≤ {number(norm_max)}"
         allowance = (measurement.get("decision") or {}).get("uncertainty")
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
-        results.append([("КСВН", f"{value} — {check.get('verdict_name') or DASH}{zone}{manual}")])
+        state = f" — {check.get('verdict_name') or DASH}{zone}" if check.get("verdict") not in ("pass", "fail") else ""
+        results.append(("КСВН", f"{value}{state}{manual}", _options(check.get("verdict"))))
         loss_peak = peak(loss_series(check))
         if loss_peak is not None:
             loss_max = loss_max_of(norm)
             text = f"пик {number(loss_peak[1])}{NBSP}дБ (на {peak_frequency(loss_peak[0])})"
-            text += (f", норма ≤ {norm_number(loss_max, 'дБ')}{NBSP}дБ — {_verdict(loss_peak[1] <= loss_max + 1e-9)}"
-                     if loss_max is not None else ", норма не определена")
-            results.append([("Затухание", text)])
+            text += f", норма ≤ {norm_number(loss_max, 'дБ')}{NBSP}дБ" if loss_max is not None else ", норма не определена"
+            verdict = None if loss_max is None else "pass" if loss_peak[1] <= loss_max + 1e-9 else "fail"
+            results.append(("Затухание", text, _options(verdict)))
         plain.append([("Средство измерений", " ".join(part for part in (
             instrument_text(check.get("instrument")) + ".", calibration_text(check)) if part))])
     control = passport.get("control") or {}
@@ -684,7 +707,7 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
         pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
     results, plain = _acceptance_rows(passport)
     if results:
-        pdf.fields(results)
+        pdf.verdicts(results)
     if plain:
         pdf.fields(plain, bold=False)
     sample = passport.get("vswr_sample")
@@ -695,28 +718,28 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
-    _charts(pdf, passport)
     _signs(pdf, passport)
 
 
-def _section_6(pdf: FraxisPdf) -> None:
-    pdf.section("6 Сведения об утилизации", keep=8)
-    pdf.paragraph(DISPOSAL)
-
-
-def _section_7(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """«Особые отметки» (бумажный ПС — место для записей) и «Лист регистрации изменений»: строка на каждую выданную
-    редакцию паспорта этого заводского номера (архив 0226), до текущей включительно."""
+def revision_rows(passport: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Строки «Листа регистрации изменений»: каждая выданная редакция паспорта этого заводского номера (архив 0226), до
+    текущей включительно; лист не из архива — годное изделие: первая редакция на дату решения ОТК, иначе строка для руки."""
     revisions = list(passport.get("revisions") or ())
-    if not revisions:
-        # Лист не из архива: годное изделие — первая редакция на дату решения ОТК, иначе строка для руки.
-        revisions = [{"version": 1, "date": decision_date(passport), "change": "Первая выдача"} if _accepted(passport)
-                     else {"version": "", "date": "", "change": ""}]
-    pdf.section("7 Особые отметки", keep=8 + 5.4 * (len(revisions) + 1))
-    pdf.ruled(1)
+    if revisions:
+        return revisions
+    return [{"version": 1, "date": decision_date(passport), "change": "Первая выдача"} if _accepted(passport)
+            else {"version": "", "date": "", "change": ""}]
+
+
+def revisions_height(passport: Mapping[str, Any]) -> float:
+    return 5.2 * (len(revision_rows(passport)) + 1) + 2.0
+
+
+def _revisions(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """«Лист регистрации изменений» — внизу последнего листа."""
     pdf.rows(("Ред.", "Дата", "Лист регистрации изменений: что изменено", "Подпись"),
              [(str(row.get("version")), day(row.get("date")) or str(row.get("date") or ""), str(row.get("change") or ""), "")
-              for row in revisions], (8, 14, 58, 20), align=("RIGHT", "LEFT", "LEFT", "LEFT"))
+              for row in revision_rows(passport)], (8, 14, 58, 20), align=("RIGHT", "LEFT", "LEFT", "LEFT"))
 
 
 def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
@@ -784,9 +807,9 @@ def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
 
 def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, public_url: str) -> FraxisPdf:
     """Паспорт (ПС) по ГОСТ Р 2.610-2019, разд. 8: первый лист — заглавный (наименование «Паспорт», обозначение
-    документа), разделы 1–7 в порядке 8.1; неприменимые к кабельной сборке («Комплектность» — изделие поставляется
-    одно, 7.10; «Консервация», «Движение изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о
-    цене») исключены по 8.1 / 7.3."""
+    документа), разделы 1–5 в порядке 8.1; неприменимые к кабельной сборке («Комплектность» — изделие поставляется
+    одно, 7.10; «Консервация», «Свидетельство об упаковывании», «Особые отметки» — владелец 01.12.2026; «Движение
+    изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о цене») исключены по 8.1 / 7.3."""
     designation = document_designation(factory)
     pdf = FraxisPdf(form=f"{designation} · Паспорт{' · ЧЕРНОВИК' if is_draft(passport) else ''} · Fraxis ERP",
                     created=created)
@@ -797,19 +820,31 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
-    # Первая страница самодостаточна (владелец 01.12): сведения, технические данные, приёмка с графиком и подписями.
-    # Сроки, упаковывание, утилизация и особые отметки — одним блоком после неё; не помещаются целиком — с новой
-    # страницы, без висячих строк.
+    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка с подписями и штампом ОТК; вторая —
+    # крупные графики замера во всю страницу и лист регистрации изменений внизу. Разделы 4 и 5 — на первой странице,
+    # если помещаются целиком, иначе компактно на второй над листом регистрации.
     _section_1(pdf, passport, factory)
     _section_2(pdf, passport)
     _section_5(pdf, passport, factory)
-    revisions = len(passport.get("revisions") or ()) or 1
-    if pdf.get_y() + LEGAL_HEIGHT + 5.6 * revisions > pdf.h - pdf.b_margin:
+    limit = pdf.h - pdf.b_margin
+    later = []
+    for title, texts, height in _legal_blocks(pdf):
+        if not later and pdf.get_y() + height <= limit:
+            _legal(pdf, title, texts, height)
+        else:
+            later.append((title, texts, height))
+    if chart_panels(passport):
         pdf.add_page()
-    _section_3(pdf)
-    _section_4(pdf)
-    _section_6(pdf)
-    _section_7(pdf, passport)
+        pdf.section("Графики КСВН и затухания (к разделу 3)", keep=60)
+        reserved = sum(height for _title, _texts, height in later) + revisions_height(passport) + 2.0
+        _charts(pdf, passport, limit - reserved)
+    for title, texts, height in later:
+        _legal(pdf, title, texts, height)
+    # Лист регистрации — внизу листа (на новом, если не помещается).
+    if pdf.get_y() + revisions_height(passport) > limit:
+        pdf.add_page()
+    pdf.set_y(max(pdf.get_y() + 2.0, limit - revisions_height(passport) + 2.0))
+    _revisions(pdf, passport)
     return pdf
 
 

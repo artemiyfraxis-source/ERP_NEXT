@@ -74,17 +74,18 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     # ГОСТ Р 2.610-2019, разд. 8: «Паспорт», обозначение «<изделие> ПС», разделы 1–7, свидетельство о приёмке.
     designation = factory.rsplit(".", 1)[0]
     assert "Паспорт" in text and f"{designation} ПС" in text and factory in text
+    # Владелец 01.12.2026: «5 и 7 пункт убрать» — без упаковывания и «Особых отметок», нумерация подряд.
     for section in ("1 ОСНОВНЫЕ СВЕДЕНИЯ ОБ ИЗДЕЛИИ", "2 ОСНОВНЫЕ ТЕХНИЧЕСКИЕ ДАННЫЕ", "3 СВИДЕТЕЛЬСТВО О ПРИЁМКЕ",
-                    "4 РЕСУРСЫ, СРОКИ СЛУЖБЫ И ХРАНЕНИЯ, ГАРАНТИИ ИЗГОТОВИТЕЛЯ", "5 СВИДЕТЕЛЬСТВО ОБ УПАКОВЫВАНИИ",
-                    "6 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ", "7 ОСОБЫЕ ОТМЕТКИ"):
+                    "4 РЕСУРСЫ, СРОКИ СЛУЖБЫ И ХРАНЕНИЯ, ГАРАНТИИ ИЗГОТОВИТЕЛЯ", "5 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ"):
         assert section in text, section
+    assert "УПАКОВЫВАНИИ" not in text and "ОСОБЫЕ ОТМЕТКИ" not in text
     assert "признано годным для эксплуатации" in text
     # Норма — «просто максимум без лишнего» (владелец 01.12): до ближайших 0,05 (норма ЭТК 1,51 → «1,50»); основание
     # нормы — только в свойствах PDF. Итог — «пик, норма, решение» без «запаса».
     flat = " ".join(text.split())
     assert "КСВН, не более 1,50" in flat and "Диапазон частот" in flat and "по комплектующим" not in flat
     assert "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in PdfReader(BytesIO(response.content)).metadata.subject
-    assert "КСВН пик 1,30 (на 2,40 ГГц), норма ≤ 1,50 — Годно" in flat and "запас" not in flat
+    assert "КСВН пик 1,30 (на 2,40 ГГц), норма ≤ 1,50 Годно Не годно" in flat and "запас" not in flat
     # Средство измерений простым текстом, без инвентарного номера.
     assert "Векторный анализатор цепей Arinst VNA-DL, поверка до 01.09.2027 (свидетельство № ПВ-2026-17)." in flat
     assert "ВАЦ-01" not in flat
@@ -294,21 +295,30 @@ def _v3_passport(*, approval=True, loss_db=2.14):
 
 
 def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
-    """Владелец 01.12.2026: итог «пик, норма — Годно» по КСВН и затуханию; норма затухания в разделе 2; средство —
-    простым текстом без поправки на переходы; четыре графика; штамп ОТК «Принято» и одинаковые «ФИО / Подпись / Дата»."""
-    from app.workflows.coax_passport_pdf import chart_panels, coax_passport_pdf
+    """Владелец 01.12.2026: итог «пик, норма» с флажком «Годно / Не годно» по КСВН и затуханию; норма затухания в
+    разделе 2; средство — простым текстом без поправки на переходы; четыре крупных графика на второй странице; штамп ОТК
+    «Принято» и одинаковые «ФИО / Подпись / Дата»."""
+    from app.workflows.coax_passport_pdf import _acceptance_rows, chart_panels, coax_passport_pdf
 
     passport = _v3_passport()
     text = " ".join(_text(coax_passport_pdf(passport)).split())
     assert "КСВН, не более 1,45" in text and "Затухание, не более 2,3 дБ" in text
-    assert "КСВН пик 1,38 (на 3,66 ГГц), норма ≤ 1,45 — Годно" in text
-    assert "Затухание пик 2,14 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ — Годно" in text
+    assert "КСВН пик 1,38 (на 3,66 ГГц), норма ≤ 1,45 Годно Не годно" in text
+    assert "Затухание пик 2,14 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ Годно Не годно" in text
+    # Решение — флажком в своём столбце (владелец 01.12.2026): ☑ Годно ☐ Не годно.
+    results, _plain = _acceptance_rows(passport)
+    assert [(label, options) for label, _value, options in results] == [
+        ("КСВН", (("Годно", True), ("Не годно", False))), ("Затухание", (("Годно", True), ("Не годно", False)))]
     assert ("Векторный анализатор цепей Planar S50180, зав. № 26030095, поверка до 20.08.2027. Калибровка: АКМ ACM2520, "
             "зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.") in text
     for hidden in ("СИ.034", "СИ.035", "поправк", "СИ.002", "запас", "Расшифровка", "М.П. (штамп ОТК)"):
         assert hidden not in text, hidden
     assert "ОТК ПРИНЯТО ООО «ЗЭП «ФРАКСИС» 01.12.2026" in text and "Касаточкин В." in text
     assert text.count("ФИО") == 2 and text.count("Подпись") >= 2
+    pages = [" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(coax_passport_pdf(passport))).pages]
+    assert len(pages) == 2 and "НАЧАЛЬНИК ОТК" in pages[0] and "Затухание S21, дБ" not in pages[0]
+    assert "Затухание S21, дБ" in pages[1] and "КСВН, порт 1 (S11)" in pages[1]
+    assert "Лист регистрации изменений" in pages[1]
     panels = chart_panels(passport)
     assert [panel.title for panel in panels] == ["КСВН, порт 1 (S11)", "КСВН, порт 2 (S22)", "Затухание S21, дБ",
                                                  "Затухание S12, дБ"]
@@ -316,8 +326,10 @@ def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
     assert panels[0].scale.ticks == [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6]
     assert panels[2].scale.ticks == [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
     # Затухание выше нормы — строка «Не годно»; начальника ОТК нет — пустое «М.П.».
-    worse = " ".join(_text(coax_passport_pdf(_v3_passport(approval=False, loss_db=2.4))).split())
-    assert "Затухание пик 2,40 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ — Не годно" in worse
+    bad = _v3_passport(approval=False, loss_db=2.4)
+    worse = " ".join(_text(coax_passport_pdf(bad)).split())
+    assert "Затухание пик 2,40 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ Годно Не годно" in worse
+    assert _acceptance_rows(bad)[0][1][2] == (("Годно", False), ("Не годно", True))
     assert "М.П. (штамп ОТК)" in worse and "ПРИНЯТО" not in worse and "Касаточкин" not in worse
 
 

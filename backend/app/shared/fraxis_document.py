@@ -168,6 +168,52 @@ class FraxisPdf(FPDF):
                     row.cell(caption, style=label)
                     row.cell(text or " ", style=value)
 
+    def verdicts(self, rows: Sequence[tuple[str, str, Sequence[tuple[str, bool]]]]) -> None:
+        """Строки «подпись — значение — варианты с флажками» (☑ Годно ☐ Не годно) в столбцах сетки `fields`: значение —
+        во втором и третьем столбцах, варианты — в четвёртом; флажки рисуются линиями (в шрифте их может не быть)."""
+        self._table_style()
+        total = sum(GRID)
+        label_w = self.content_width * GRID[0] / total
+        value_w = self.content_width * (GRID[1] + GRID[2]) / total
+        options_w = self.content_width - label_w - value_w
+        pad_x, pad_y, line = self.c_margin, 0.6, 3.9  # как у `fields`
+        for label, value, options in rows:
+            self.set_font(FONT, "B", 9)
+            lines = self.multi_cell(value_w, line, value, align="L", dry_run=True, output="LINES")
+            height = max(1, len(lines)) * line + 2 * pad_y
+            if self.get_y() + height > self.h - self.b_margin:
+                self.add_page()
+            x, y = self.l_margin, self.get_y()
+            self.set_fill_color(*LABEL_FILL)
+            self.rect(x, y, label_w, height, style="DF")
+            self.set_fill_color(255, 255, 255)
+            self.rect(x + label_w, y, value_w, height)
+            self.rect(x + label_w + value_w, y, options_w, height)
+            self.set_font(FONT, size=9)
+            self.set_text_color(*MUTED)
+            self.set_xy(x, y)
+            self.cell(label_w, height, label)
+            self.set_text_color(*INK)
+            self.set_font(FONT, "B", 9)
+            self.set_xy(x + label_w, y + pad_y)
+            self.multi_cell(value_w, line, value, align="L")
+            box, cursor = 3.0, x + label_w + value_w + pad_x + 0.6
+            middle = y + height / 2
+            for caption, checked in options:
+                self.set_draw_color(*INK)
+                self.set_line_width(0.25)
+                self.rect(cursor, middle - box / 2, box, box)
+                if checked:
+                    self.set_line_width(0.45)
+                    self.polyline([(cursor + 0.55, middle + 0.05), (cursor + 1.25, middle + 0.85),
+                                   (cursor + 2.5, middle - 1.0)])
+                self.set_font(FONT, "B" if checked else "", 9)
+                self.set_text_color(*(INK if checked else MUTED))
+                self.text(cursor + box + 1.4, middle + 1.05, caption)
+                cursor += box + 1.4 + self.get_string_width(caption) + 5.0
+            self._table_style()
+            self.set_xy(self.l_margin, y + height)
+
     def rows(self, headings: Sequence[str], body: Sequence[Sequence[str]], widths: Sequence[float],
              *, align: Sequence[str] | None = None) -> None:
         """Плотная таблица с серой шапкой (повторяется на новом листе) и полосами через строку."""
