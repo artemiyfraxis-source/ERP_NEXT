@@ -1266,6 +1266,38 @@ describe("ProjectsPage", () => {
     expect(trackCalls).toHaveLength(1);
   });
 
+  it("pulls drawings from the folder and shows the short result", async () => {
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4/documents/from-folder") {
+        expect(init?.method).toBe("POST");
+        return json({ card, res: {
+          attached: [["КБ1", "чертёж.pdf"]], already_present: 2,
+          assemblies_without_files: ["КБ3"], files_unmatched: ["лишний.pdf"], failed: [],
+          folder_url: "https://drive.google.com/drive/folders/root", folder_found_now: true,
+        } });
+      }
+      return base(input, init);
+    });
+    render(<ProjectsPage principal={editor} />);
+    fireEvent.click(await screen.findByText("708К.4"));
+    fireEvent.click(await screen.findByRole("button", { name: "Подтянуть КД" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Вложено файлов: 1; уже были 2; без файлов: КБ3; не к чему привязать: лишний.pdf");
+  });
+
+  it("shows a pull error in the existing alert", async () => {
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4/documents/from-folder") return json({ detail: "Нет доступа к папке" }, 422);
+      return base(input, init);
+    });
+    render(<ProjectsPage principal={editor} />);
+    fireEvent.click(await screen.findByText("708К.4"));
+    fireEvent.click(await screen.findByRole("button", { name: "Подтянуть КД" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к папке");
+    expect(screen.getByRole("button", { name: "Подтянуть КД" })).toBeTruthy();
+  });
+
   it("mirrors the server batch formula and delete summary", () => {
     // Выдаём вровень (10.10.2026): «% брака» хранится, но к «На партию» не добавляется.
     expect(kitBatch("1,5", "10", "5", "м")).toBe(15);
