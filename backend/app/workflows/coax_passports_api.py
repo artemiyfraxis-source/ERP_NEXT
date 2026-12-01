@@ -1,0 +1,146 @@
+"""«Производство» → «Паспорта» (владелец 01.12.2026: «в производстве добавить вкладку „Паспорта“, где они будут храниться;
+там так же карточка проекта и к каждому заводскому номеру паспорт»).
+
+Список — строка на проект: заказчик, сколько изделий с паспортом (выдан или готов к выдаче), всего изделий, последняя
+дата. Карточка проекта — его КБ, под каждой изделия по заводским номерам: состояние паспорта и ссылки «Открыть»
+(электронный паспорт), «PDF» (архив 0226), «Печать». Нет паспорта — почему: «номер не выдан», «не измерено», «не принято
+ОТК». Номеров заданий «ПЗ-…» в ответе нет. Видят все с просмотром «Производства» или «ОТК»; печать права правки не
+требует (печать «Годно» кладёт паспорт в архив — это выдача, а не правка).
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable
+from datetime import datetime
+from types import SimpleNamespace
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from app.modules.production.api import production_uow_factory, techcards_uow_factory
+from app.modules.production.passport_documents import RegisterItem, passport_register
+from app.modules.techcards.etk_builder import vswr_in_sample
+from app.shared.http_auth import Principal
+from app.shared.public_url import item_passport_url
+from app.workflows.coax_vswr_api import NORM_KEY, _customer, _task_etk, etk_control, passport_print_principal
+
+router = APIRouter(prefix="/api/production/passports", tags=["production"])
+passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
+
+ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
+REASONS = {REJECTED: "не принято ОТК", UNMEASURED: "не измерено", NO_NUMBER: "номер не выдан"}
+
+
+def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any]]:
+    """«Контроль КСВН» задания из его ЭТК (выборка «1 из N» даёт паспорт изделиям вне выборки)."""
+    controls = {}
+    for item in items:
+        if item.task_id in controls:
+            continue
+        task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
+                               project=item.project, item=item.item)
+        document, _etk, _current = _task_etk(techcards_factory, task)
+        norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
+        controls[item.task_id] = etk_control(document, norm)
+    return controls
+
+
+def _status(item: RegisterItem, control: dict[str, Any], sample: list[RegisterItem]) -> str:
+    if not item.factory_number:
+        return NO_NUMBER
+    if item.document is not None:
+        return ISSUED
+    verdict = item.verdict
+    if verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
+        measured = [unit.verdict for unit in sample if unit.verdict]
+        if not measured:
+            return UNMEASURED
+        return READY if all(value == "pass" for value in measured) else REJECTED
+    if verdict is None:
+        return UNMEASURED
+    return READY if verdict == "pass" else REJECTED
+
+
+def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterItem, str]]:
+    controls = _controls(techcards_factory, items)
+    by_task: dict[Any, list[RegisterItem]] = defaultdict(list)
+    for item in items:
+        by_task[item.task_id].append(item)
+    result = []
+    for item in items:
+        control = controls[item.task_id]
+        sample = [unit for unit in by_task[item.task_id] if vswr_in_sample(control, unit.position)]
+        result.append((item, _status(item, control, sample)))
+    return result
+
+
+def _day(value: datetime | None) -> str | None:
+    return value.date().isoformat() if value is not None else None
+
+
+def _last(rows: list[tuple[RegisterItem, str]]) -> str | None:
+    dates = [item.document.issued_at if item.document else item.measured_at for item, _status in rows]
+    dates = [value for value in dates if value is not None]
+    return _day(max(dates)) if dates else None
+
+
+def _k(item: RegisterItem) -> tuple[int, str]:
+    tail = (item.factory_number or "").rsplit(".", 1)[-1]
+    return (int(tail) if tail.isdigit() else 10 ** 9 + item.position, item.factory_number or "")
+
+
+@router.get("")
+def passport_projects(
+    _principal: Annotated[Principal, Depends(passports_principal)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+) -> dict:
+    """Проекты с паспортами: строка на проект, свежие первыми."""
+    with uow_factory() as uow:
+        items = passport_register(uow.session)
+    by_project: dict[str, list[RegisterItem]] = defaultdict(list)
+    for item in items:
+        by_project[item.project].append(item)
+    projects = []
+    for project, group in by_project.items():
+        rows = _rows(techcards_factory, group)
+        projects.append({
+            "project": project, "customer": _customer(uow_factory, project),
+            "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+            "issued": sum(status == ISSUED for _item, status in rows), "last_date": _last(rows),
+        })
+    projects.sort(key=lambda row: (row["last_date"] or "", row["project"]), reverse=True)
+    return {"projects": projects}
+
+
+@router.get("/project")
+def passport_project(
+    project: Annotated[str, Query(min_length=1, max_length=255)],
+    _principal: Annotated[Principal, Depends(passports_principal)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+) -> dict:
+    """Карточка проекта: КБ проекта, под каждой — изделия по заводским номерам с состоянием паспорта."""
+    with uow_factory() as uow:
+        items = passport_register(uow.session, project)
+    if not items:
+        raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН или паспортом")
+    rows = _rows(techcards_factory, items)
+    kbs: dict[str, dict[str, Any]] = {}
+    for item, status in sorted(rows, key=lambda pair: (pair[0].item, _k(pair[0]))):
+        kb = kbs.setdefault(item.item, {"item": item.item, "name": item.name, "items": []})
+        has_pdf = status in (ISSUED, READY)
+        kb["items"].append({
+            "factory_number": item.factory_number, "status": status, "reason": REASONS.get(status, ""),
+            "issued_at": item.document.issued_at.isoformat() if item.document else None,
+            "version": item.document.version if item.document else None,
+            "measured_on": _day(item.measured_at),
+            "public_url": item_passport_url(item.factory_number) if has_pdf else "",
+            "pdf_url": f"/api/production/vswr/tasks/{item.task_id}/serials/{item.position}/passport.pdf" if has_pdf else "",
+        })
+    return {
+        "project": project, "customer": _customer(uow_factory, project),
+        "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+        "kbs": list(kbs.values()),
+    }

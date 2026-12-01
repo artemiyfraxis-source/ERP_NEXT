@@ -328,7 +328,7 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
           aria-label={`Снять с ВАЦ ${unitNumber(row)}`} onClick={() => setMeasuring({ row, capture: true })}>Снять с ВАЦ</button>}
         {canUpload && <button type="button" className="link-button" aria-label={`Замер из файла ${unitNumber(row)}`}
           onClick={() => setMeasuring({ row, capture: false })}>Из файла…</button>}
-        {canPrint && (row.latest || (sample && !row.in_sample && sampleMeasured)) && <button type="button" className="link-button" onClick={() => void openPassport(row)}>Паспорт</button>}
+        {canPrint && (row.latest || (sample && !row.in_sample && sampleMeasured)) && <><button type="button" className="link-button" onClick={() => void openPassport(row)}>Паспорт</button>{" "}<a className="link-button" href={productionApi.vswrPassportPdfUrl(taskId, row.position)} target="_blank" rel="noopener">PDF</a></>}
         {row.latest && <a className="link-button" href={productionApi.vswrFileUrl(row.latest.id)} download>Файл</a>}
         {row.latest?.verdict === "fail" && canReject(taskId) && <button type="button" className="link-button danger-text" onClick={() => onReject({
           taskId, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), row.latest!),

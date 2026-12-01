@@ -58,7 +58,8 @@ from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import moscow_now
-from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
+from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_section
+from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
 from app.shared.vna_capture import CaptureSettings
 from app.workflows.coax_passport_form import (
@@ -69,10 +70,14 @@ from app.workflows.coax_passport_form import (
     mechanical_rows,
     parameter_rows,
 )
+from app.workflows.coax_passport_archive import issued_pdf, passport_file_name
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
 
 router = APIRouter(prefix="/api/production/vswr", tags=["production"])
+# Печать паспорта — просмотр «Производства» или «ОТК»: права правки не нужно (владелец 01.12).
+passport_print_principal = require_section(("production", "quality"), "view",
+                                           detail="Паспорт печатают разделы «Производство» и «ОТК».")
 
 NORM_KEY = "coaxVswrNorm"
 OLD_ETK_REASON = "ЭТК выпущена до нормы КСВН"
@@ -690,6 +695,40 @@ def serial_passport(
 ) -> dict:
     """Паспорт изделия: изделие и ЭТК, кабель и концы, норма с основанием, проверки ОТК (сейчас — КСВН по ВАЦ)."""
     task = _task(uow_factory, task_id)
+    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+    factory_number = passport["product"]["factory_number"]
+    # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.
+    passport["public_url"] = item_passport_url(factory_number) if factory_number else ""
+    return passport
+
+
+@router.get("/tasks/{task_id}/serials/{position}/passport.pdf")
+def serial_passport_pdf(
+    task_id: UUID, position: int,
+    principal: Annotated[Principal, Depends(passport_print_principal)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+    download: bool = False,
+) -> Response:
+    """«Паспорт качества» PDF в фирменном виде Fraxis (ОТК → «Замеры КСВН», «Производство» → «Паспорта»): только после
+    записанного замера — своего или, вне выборки «1 из N», выборки партии. Решение «Годно» — паспорт из архива (0226):
+    первая печать кладёт его туда, перепечатка отдаёт те же байты. Печать не требует права правки."""
+    task = _task(uow_factory, task_id)
+    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+    if not passport["checks"] and not any(unit["verdict"] for unit in (passport["vswr_sample"] or {}).get("units", ())):
+        raise HTTPException(status_code=409, detail="Паспорт выдаётся после замера КСВН изделия или выборки партии")
+    with uow_factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+    factory_number = passport["product"]["factory_number"] or ""
+    content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=principal.actor.name, now=now)
+    return file_response(content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number),
+                         download=download)
+
+
+def passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
+    """JSON паспорта изделия задания по позиции — общий для экрана ОТК, PDF и электронного паспорта."""
     serial, rows = _serial_measurements(uow_factory, task, position)
     document, etk, current = _task_etk(techcards_factory, task)
     refs = CoaxRefs(refs_factory)
@@ -772,7 +811,8 @@ def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mappi
     made, made_source = made_on(task, latest.measured_at if latest is not None else None)
     ends = [end for end in etk_side.get("ends") or () if isinstance(end, Mapping)]
     return {
-        "issued_on": now.date().isoformat(),
+        # Дата выдачи — дата решения ОТК (последний замер изделия): перепечатка даёт тот же паспорт.
+        "issued_on": (latest.measured_at.date() if latest is not None else now.date()).isoformat(),
         "made_on": made.isoformat() if made is not None else None,
         "made_on_source": made_source,
         "customer": _customer(uow_factory, task.project),

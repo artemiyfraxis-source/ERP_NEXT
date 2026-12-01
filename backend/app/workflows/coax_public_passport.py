@@ -1,0 +1,292 @@
+"""Электронный паспорт изделия по QR: `/p/<заводской №>?k=<подпись>` и `/p/<заводской №>.pdf?k=<подпись>` (владелец
+01.12.2026: «нужен как электронный паспорт, так и печатный документ в нашем дизайне»).
+
+Страница — без входа в ERP, только чтение, по образцу публичного паспорта СИ (`instrument_public_passport.py`): своя
+подпись ссылки (HMAC тем же ключом ERP_PASSPORT_SECRET, область «item-passport:» — номера FRX идут подряд, без подписи
+по ним перебирали бы заказчиков), те же лимиты, заголовки, CSP без скриптов и маскировка `/p/` в журналах. Неизвестный
+номер, номер без подписи или с чужой — русская страница 404, одинаковая во всех случаях.
+Показывает только разрешённое (`public_item_passport`): изделие, проект/заказ, заказчика, заводской номер, норму и
+измеренный КСВН с графиком, дату и решение ОТК, СИ с поверкой и «Скачать PDF». Внутренних id, номера задания «ПЗ-…»,
+инвентарных номеров, фамилий, других изделий и цен на странице нет. Вид — как у PL / DN (`fraxis_document`).
+"""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Mapping
+from contextlib import nullcontext
+from functools import lru_cache
+import hashlib
+from html import escape
+from io import BytesIO
+import re
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+
+from app.shared.clock import moscow_now
+from app.shared.fraxis_document import LOGO, REQUISITES
+from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
+from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
+from app.workflows.coax_passport_archive import issued_pdf
+from app.workflows.coax_passport_pdf import (
+    chart_axes, decision_date, frequency_ticks, series_name, ghz, instrument_text, measured_text, norm_text, number, vswr_check,
+    vswr_series,
+)
+from app.workflows.coax_vswr_api import passport_data
+
+router = APIRouter(tags=["public-passports"])
+
+PUBLIC_STYLE = """
+:root{color-scheme:light;--ink:#111;--muted:#444;--soft:#555;--rule:#9a9a9a;--label:#f1f1f1;--head:#e6e6e6;--norm:#c81e1e}
+*{box-sizing:border-box}body{margin:0;background:#eceff1;color:var(--ink);font:15px/1.4 "Segoe UI",Arial,"Liberation Sans",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:860px;margin:24px auto;background:#fff;padding:28px 32px 32px;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.top{display:grid;grid-template-columns:1fr auto;gap:24px;align-items:start;padding-bottom:12px;border-bottom:2px solid var(--ink)}
+.brand img{width:190px;height:auto;display:block}.requisites{margin-top:8px;font-size:12px;line-height:1.4;color:var(--muted)}
+.doc{text-align:right}.kind{font-size:16px;font-weight:700}.kind small{display:block;font-size:11px;font-weight:400;letter-spacing:.08em;color:var(--soft);text-transform:uppercase}
+.number{font-size:26px;font-weight:700;line-height:1.15;margin-top:6px;overflow-wrap:anywhere}.meta{margin-top:4px}
+h2{margin:22px 0 6px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#333}
+table{width:100%;border-collapse:collapse}th,td{border:1px solid var(--rule);padding:7px 9px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.fields th{background:var(--label);font-weight:400;color:var(--muted);font-size:13px;width:30%}.fields td{font-weight:600}
+.values th{background:var(--head);font-size:13px}.num{text-align:right;white-space:nowrap}
+.verdict{display:inline-block;margin-top:2px;padding:4px 12px;border:2px solid var(--ink);font-size:18px;font-weight:700}
+.pending{color:var(--muted)}.note{font-size:13px;color:var(--muted);margin:6px 0 0}
+svg{display:block;width:100%;height:auto;margin-top:10px}svg text{font:12px "Segoe UI",Arial,sans-serif;fill:#555}
+.actions{margin-top:24px;display:flex;gap:12px;flex-wrap:wrap}
+a.download{display:inline-flex;align-items:center;min-height:44px;padding:10px 20px;background:var(--ink);color:#fff;text-decoration:none;font-weight:600}
+a:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;margin:6px 0 0}.legend span::before{content:"";display:inline-block;width:18px;height:0;border-top:3px solid;vertical-align:middle;margin-right:6px}
+.s0{color:#1950be}.s1{color:#111}.s2{color:#787878}.sn{color:#c81e1e}.sn::before{border-top-style:dashed!important}
+footer{margin-top:24px;padding-top:8px;border-top:1px solid var(--rule);font-size:12px;color:#777}
+@media(max-width:640px){main{margin:0;padding:16px 16px 24px;box-shadow:none}.top{grid-template-columns:1fr;gap:12px}.doc{text-align:left}
+.brand img{width:150px}.number{font-size:21px}.fields th,.fields td{display:block;width:auto;border-top:0}.fields tr:first-child th{border-top:1px solid var(--rule)}
+.fields th{padding:6px 9px 2px;border-bottom:0}svg text{font-size:22px}.fields td{padding:2px 9px 8px}th,td{padding:6px 7px;font-size:14px}.values th{font-size:12px}}
+""".strip()
+_STYLE_HASH = base64.b64encode(hashlib.sha256(PUBLIC_STYLE.encode()).digest()).decode()
+PUBLIC_HEADERS = {
+    "X-Robots-Tag": "noindex, nofollow", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+    "Content-Security-Policy": ("default-src 'none'; style-src 'sha256-" + _STYLE_HASH + "'; img-src data:; base-uri 'none'; "
+                                "frame-ancestors 'none'; form-action 'none'"),
+}
+_NOT_FOUND = ('<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" '
+              'content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">'
+              f'<title>Паспорт изделия не найден</title><style>{PUBLIC_STYLE}</style></head><body><main>'
+              '<h1>Паспорт изделия не найден</h1><p>Проверьте ссылку или QR-код на паспорте. Электронный паспорт есть только '
+              'у изделия с выданным заводским номером; ссылку даёт QR-код его паспорта качества.</p>'
+              '<p class="note">ООО «ЗЭП «ФРАКСИС» · order@fraxis.ru · fraxis.ru</p></main></body></html>')
+# «FRX.<проект>.<изделие>.<k>»: проект и изделие — с точками, кириллицей и «/»; в конце — номер изделия.
+_LOCATOR = re.compile(r"(FRX\..+\.\d+)(\.pdf)?")
+
+PUBLIC_PASSPORT_LIMITS = PublicPassportLimits()
+
+
+@lru_cache(maxsize=1)
+def logo_data_uri() -> str:
+    """Логотип страницы — тот же файл, что в PDF, уменьшенный до 480 px и вложенный data: (CSP не пускает внешние)."""
+    from PIL import Image
+
+    with Image.open(LOGO) as image:
+        small = image.convert("L")
+        small.thumbnail((480, 480))
+        out = BytesIO()
+        small.save(out, format="PNG", optimize=True)
+    return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+
+
+# --- проекция --------------------------------------------------------------------------------------------------------
+
+
+def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
+    """Только то, что видит владелец изделия: без id, номера задания, позиции, инвентарных номеров и фамилий."""
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    certificate = passport.get("certificate") or {}
+    norm = passport.get("norm") or {}
+    check = vswr_check(passport)
+    measurement = (check or {}).get("measurement") or {}
+    sample = passport.get("vswr_sample") or None
+    sample_measured = [unit for unit in (sample or {}).get("units", ()) if unit.get("verdict")]
+    if check:
+        decision = check.get("verdict_name") or ""
+        date = decision_date(passport)
+    elif sample_measured:
+        passed = all(unit.get("verdict") == "pass" for unit in sample_measured)
+        decision = (f"Годно по выборке партии (1 из {sample['every']})" if passed
+                    else f"Выборка партии (1 из {sample['every']}) не принята")
+        date = decision_date(passport)
+    else:
+        decision, date = "", ""
+    return {
+        "factory_number": product.get("factory_number") or "",
+        "name": product.get("name") or etk.get("product_name") or "",
+        "order": certificate.get("order_number") or product.get("project") or "",
+        "customer": certificate.get("customer") or "",
+        "made_on": certificate.get("made_on") or "",
+        "norm": norm_text(norm), "band": _band(norm.get("band_mhz")),
+        "measured": measured_text(passport) if (check or sample_measured) else "",
+        "measured_band": _band(measurement.get("band_mhz")),
+        "decision": decision, "date": date, "passed": bool(check and check.get("verdict") == "pass")
+        or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
+        "instrument": instrument_text(check.get("instrument"), inventory=False) if check else "",
+        "series": vswr_series(check),
+        "norm_max": float(norm["vswr_max"]) if norm.get("status") == "ok" and norm.get("vswr_max") is not None else None,
+    }
+
+
+def _band(band) -> str:
+    if not band or len(band) < 2 or band[0] is None or band[1] is None:
+        return ""
+    return f"{ghz(band[0])} – {ghz(band[1])} ГГц"
+
+
+# --- страница --------------------------------------------------------------------------------------------------------
+
+
+def _svg(series, norm_max: float | None) -> str:
+    if not series:
+        return ""
+    low, high, minimum, maximum, step = chart_axes(series, norm_max)
+    if high <= low:
+        return ""
+    left, top, width, height = 46, 10, 600, 190
+
+    def x_of(mhz: float) -> float:
+        return left + (mhz - low) / (high - low) * width
+
+    def y_of(value: float) -> float:
+        return top + (maximum - min(maximum, max(minimum, value))) / (maximum - minimum) * height
+
+    body = ['<svg viewBox="0 0 720 230" role="img" aria-label="КСВН по частоте"><title>КСВН по частоте</title>']
+    for index in range(round((maximum - minimum) / step) + 1):
+        value = minimum + index * step
+        y = y_of(value)
+        body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width}" y2="{y:.1f}" stroke="#e1e1e1"/>')
+        body.append(f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{number(value)}</text>')
+    body.append(f'<rect x="{left}" y="{top}" width="{width}" height="{height}" fill="none" stroke="#9a9a9a"/>')
+    for mhz in frequency_ticks(low, high):
+        body.append(f'<line x1="{x_of(mhz):.1f}" y1="{top}" x2="{x_of(mhz):.1f}" y2="{top + height}" stroke="#e1e1e1"/>')
+        body.append(f'<text x="{x_of(mhz):.1f}" y="{top + height + 18}" text-anchor="middle">{ghz(mhz)}</text>')
+    body.append(f'<text x="{left + width + 8}" y="{top + height + 18}">ГГц</text>')
+    if norm_max is not None and norm_max <= maximum:
+        y = y_of(norm_max)
+        body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width}" y2="{y:.1f}" stroke="#c81e1e" '
+                    'stroke-width="2" stroke-dasharray="7 5"/>')
+        body.append(f'<text x="{left + width + 8}" y="{y + 4:.1f}" fill="#c81e1e">норма {number(norm_max)}</text>')
+    colors = ("#1950be", "#111111", "#787878")
+    for (label, points), color in zip(series, colors):
+        path = " ".join(f"{x_of(mhz):.1f},{y_of(value):.1f}" for mhz, value in sorted(points))
+        body.append(f'<polyline points="{path}" fill="none" stroke="{color}" stroke-width="2"><title>{escape(series_name(label))}</title></polyline>')
+    body.append("</svg>")
+    legend = "".join(f'<span class="s{index}">{escape(series_name(label))}</span>' for index, (label, _points) in enumerate(series[:3]))
+    if norm_max is not None:
+        legend += f'<span class="sn">норма {number(norm_max)}</span>'
+    return "".join(body) + f'<p class="legend">{legend}</p>'
+
+
+
+def _rows(rows) -> str:
+    return "".join(f'<tr><th scope="row">{escape(label)}</th><td>{escape(value)}</td></tr>' for label, value in rows if value)
+
+
+def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
+    title = f"Паспорт изделия {view['factory_number']}"
+    requisites = "<br>".join(escape(line) for line in REQUISITES)
+    made = view["made_on"]
+    made_text = f"{made[8:10]}.{made[5:7]}.{made[:4]}" if len(made) >= 10 else ""
+    parts = [
+        '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">',
+        f'<title>{escape(title)}</title><style>{PUBLIC_STYLE}</style></head><body><main>',
+        f'<header class="top"><div class="brand"><img src="{logo_data_uri()}" alt="Fraxis"><div class="requisites">{requisites}</div></div>',
+        '<div class="doc"><div class="kind">Электронный паспорт изделия<small>Quality certificate</small></div>',
+        f'<h1 class="number">{escape(view["factory_number"])}</h1>',
+        f'<div class="meta">{"Дата выдачи <b>" + escape(view["date"]) + "</b>" if view["date"] else ""}</div></div></header>',
+        '<h2>Изделие</h2><table class="fields"><tbody>',
+        _rows((("Наименование изделия", view["name"]), ("Заводской №", view["factory_number"]),
+               ("Проект / заказ", view["order"]), ("Заказчик", view["customer"]), ("Дата изготовления", made_text))),
+        '</tbody></table>',
+        '<h2>Приёмка ОТК</h2>',
+    ]
+    if view["decision"]:
+        parts += [f'<p class="verdict">{escape(view["decision"])}</p>',
+                  '<table class="fields"><tbody>',
+                  _rows((("Дата решения", view["date"]), ("Средство измерений", view["instrument"]))),
+                  '</tbody></table>']
+    else:
+        parts.append('<p class="pending">Приёмка ОТК не проведена: замера КСВН изделия ещё нет.</p>')
+    parts += ['<h2>КСВН</h2><table class="values"><thead><tr><th>Параметр</th><th>Норма</th><th>Измерено</th></tr></thead><tbody>',
+              f'<tr><td>КСВН</td><td>{escape(view["norm"])}</td><td>{escape(view["measured"] or "—")}</td></tr>']
+    if view["band"] or view["measured_band"]:
+        parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(view["measured_band"])}</td></tr>')
+    parts += ['</tbody></table>', _svg(view["series"], view["norm_max"])]
+    if view["decision"]:
+        parts.append(f'<div class="actions"><a class="download" href="{escape(pdf_path, quote=True)}">Скачать PDF</a></div>')
+    parts.append('<footer>ООО «ЗЭП «ФРАКСИС» · Паспорт качества — документ ОТК изготовителя. '
+                 'Электронный паспорт повторяет бумажный и не заменяет договорные документы.</footer></main></body></html>')
+    return "".join(parts)
+
+
+# --- маршрут ---------------------------------------------------------------------------------------------------------
+
+
+def _limited() -> Response:
+    return Response("Слишком много запросов. Повторите через минуту.", status_code=429,
+                    media_type="text/plain", headers={**PUBLIC_HEADERS, "Retry-After": "60"})
+
+
+def _unavailable() -> Response:
+    return Response("Паспорт временно недоступен. Повторите запрос.", status_code=503,
+                    media_type="text/plain", headers={**PUBLIC_HEADERS, "Retry-After": "1"})
+
+
+def _missing() -> Response:
+    if not PUBLIC_PASSPORT_LIMITS.allow_failure():
+        return _limited()
+    return Response(_NOT_FOUND, status_code=404, media_type="text/html", headers=PUBLIC_HEADERS)
+
+
+# Зарегистрирован раньше маршрута СИ `/p/{locator:path}`: паспорт СИ — «<uuid>.<подпись>», здесь — «FRX.…».
+@router.get("/p/FRX.{rest:path}", include_in_schema=False)
+def view_item_passport(rest: str, request: Request) -> Response:
+    try:
+        return _view(f"FRX.{rest}", request)
+    except PassportLimitsUnavailable:
+        return _unavailable()
+
+
+def _view(locator: str, request: Request) -> Response:
+    match = _LOCATOR.fullmatch(locator)
+    token = request.query_params.get("k", "")
+    settings = public_settings()
+    if match is None or not verify_item_passport_token(match[1], token, settings.passport_secret):
+        return _missing()
+    factory_number, pdf = match[1], bool(match[2])
+    state = request.app.state
+    factory = getattr(state, "production_uow_factory", None)
+    if not callable(factory):
+        return _unavailable()
+    with factory() as uow:
+        serial = uow.serials.by_factory_number(factory_number)
+        task = uow.production.get(serial.task_id) if serial is not None else None
+    if serial is None or task is None:
+        return _missing()
+    with PUBLIC_PASSPORT_LIMITS.pdf_slot() if pdf else nullcontext(True) as slot:
+        if not slot:
+            return _unavailable()
+        with PUBLIC_PASSPORT_LIMITS.view(factory_number, token) as allowed:
+            if not allowed:
+                return _limited()
+            techcards = getattr(state, "techcards_uow_factory", None)
+            refs = getattr(state, "references_uow_factory", None)
+            now = moscow_now()
+            passport = passport_data(factory, techcards if callable(techcards) else None, refs if callable(refs) else None,
+                                     task, serial.position, now)
+            view = public_item_passport(passport)
+            if pdf:
+                if not view["decision"]:
+                    return _missing()
+                content, _archived = issued_pdf(factory, serial.id, passport, issued_by="Электронный паспорт", now=now)
+                return Response(content, media_type="application/pdf", headers={
+                    **PUBLIC_HEADERS, "Content-Disposition": 'attachment; filename="passport.pdf"'})
+            return Response(public_item_passport_html(view, pdf_path=item_passport_path(factory_number, settings, pdf=True)),
+                            media_type="text/html", headers=PUBLIC_HEADERS)

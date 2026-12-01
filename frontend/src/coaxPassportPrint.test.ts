@@ -46,7 +46,7 @@ const flat = (html: string) => html.replace(/[   ]/g, " ").replaceAll("&nbs
 it("prints the «Паспорт качества» form: header, sections, VSWR norm next to the measured value", () => {
   const html = flat(buildCoaxPassportHtml(passport()));
   for (const part of [
-    "Паспорт качества № FRX.716К.1.КБ2.3", "Quality certificate", "Дата выдачи", "01.12.2026 г.", "Кабель SMA-SMA", "1 шт.",
+    "Паспорт качества", "№ FRX.716К.1.КБ2.3", "Quality certificate", "Дата выдачи <b>01.12.2026</b>", "ИНН 5040191181", "<h2>Изделие</h2>", "Кабель SMA-SMA", "1 шт.",
     "Дата изготовления</th><td>22.10.2026", "Заводской №</th><td>FRX.716К.1.КБ2.3",
     "Кому выдан</th><td>ООО «Ромашка»", "Номер заказа</th><td>716К.1",
     "по технологической документации изготовителя (ЭТК 716К.1.КБ2, ревизия 3)",
@@ -57,7 +57,7 @@ it("prints the «Паспорт качества» form: header, sections, VSWR 
     "Условия транспортирования и хранения", "Гарантии изготовителя", "По договору, п. ______",
     "Применение в аппаратуре заказчика и рекламации", "<h2>Приёмка</h2>", "запись замера от 22.10.2026", "СИ-021",
     "свидетельство о поверке № С-ВУ/01-2026 от 01.03.2026, действительно до 01.03.2027", "Нормативные ссылки",
-    "Штамп ОТК", "Контролёр ОТК: ____", "Дата: ____",
+    "Место штампа ОТК", "Контролёр ОТК", "Начальник ОТК", "Подпись",
   ]) {
     expect(html).toContain(part);
   }
@@ -73,7 +73,8 @@ it("falls back to the internal serial when no factory number is issued, and leav
     product: { ...passport().product, factory_number: null },
     certificate: { ...certificate, customer: null, made_on: null, made_on_source: null, mechanical: [], climatic: [] },
   })));
-  expect(html).toContain("Паспорт качества № _______");
+  expect(html).toContain("Паспорт качества");
+  expect(html).toContain("№ _______");
   expect(html).toContain("Заводской №</th><td><span class=\"blank\">заводской номер не выдан</span>");
   expect(html).not.toContain("ПЗ-");
   expect(html).toContain("Кому выдан</th><td><span class=\"blank\">____");

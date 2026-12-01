@@ -23,6 +23,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
+from .passport_documents import SqlAlchemyPassportDocumentRepository
 from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
@@ -2266,6 +2267,13 @@ class SqlAlchemySerialRepository:
         ).order_by(ProductionSerialRow.position))
         return [self._domain(row) for row in rows]
 
+    def by_factory_number(self, factory_number: str) -> SerialUnit | None:
+        """Изделие по выданному заводскому номеру FRX… (UNIQUE); не выдан или чужой текст — None."""
+        if not factory_number:
+            return None
+        row = self.session.scalar(select(ProductionSerialRow).where(ProductionSerialRow.factory_number == factory_number))
+        return self._domain(row) if row is not None else None
+
     def by_position(self, task_id: UUID, position: int) -> SerialUnit | None:
         row = self.session.scalar(select(ProductionSerialRow).where(
             ProductionSerialRow.task_id == task_id, ProductionSerialRow.position == position,
@@ -2584,6 +2592,7 @@ class SqlAlchemyProductionUnitOfWork:
         self.deliveries = SqlAlchemyDeliveryRepository(self.session)
         self.qc = SqlAlchemyQcRepository(self.session)
         self.vswr = SqlAlchemyVswrRepository(self.session)
+        self.passport_documents = SqlAlchemyPassportDocumentRepository(self.session)
         self.genealogy = SqlAlchemyGenealogyRepository(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
         return self
