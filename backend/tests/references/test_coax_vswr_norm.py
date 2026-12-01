@@ -6,7 +6,7 @@ import pytest
 from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
     attenuation_curve, cable_card, cable_family_card, cable_max_ghz, cable_standard, connector_cells,
-    insertion_loss_norm, loss_db_m, parse_vswr, vswr_at, vswr_bands, vswr_norm,
+    above_table, assembly_loss_norm, insertion_loss_norm, loss_db_m, parse_vswr, vswr_at, vswr_bands, vswr_norm,
 )
 
 
@@ -226,3 +226,31 @@ def test_insertion_loss_norm_by_components_is_cable_plus_connectors_rounded_up_t
     assert customer["lossMaxDb"] == 3.0 and customer["source"] == "customer"
     missing = insertion_loss_norm(None, 1.0, 6000)
     assert missing["status"] == "undefined" and missing["lossMaxDb"] is None and "затухание кабеля" in missing["reason"]
+
+
+
+def test_loss_above_the_makers_table_is_sqrt_f_plus_f_through_the_two_highest_points():
+    """BS1889: the table stops at 3 GHz (105,2 дБ/100 м на 2,7 ГГц, 114 на 3 ГГц); 6 GHz — a·√f + b·f через них."""
+    curve = ((150.0, 0.193), (2700.0, 1.052), (3000.0, 1.14))
+    a = (1.052 * 3000 - 1.14 * 2700) / (2700 ** 0.5 * 3000 - 3000 ** 0.5 * 2700)
+    b = (2700 ** 0.5 * 1.14 - 3000 ** 0.5 * 1.052) / (2700 ** 0.5 * 3000 - 3000 ** 0.5 * 2700)
+    assert a > 0 and b > 0
+    assert loss_db_m(curve, 6000) == pytest.approx(a * 6000 ** 0.5 + b * 6000) == pytest.approx(1.967, abs=1e-3)
+    assert loss_db_m(curve, 3000) == pytest.approx(1.14)   # inside the table — the table
+    # Points rising slower than √f — √f through the top one; faster than f — f through it.
+    assert above_table(((1000.0, 1.0), (4000.0, 1.5)), 9000) == pytest.approx(1.5 * 1.5)
+    assert above_table(((1000.0, 1.0), (2000.0, 2.5)), 4000) == pytest.approx(5.0)
+
+
+def test_the_assembly_loss_norm_reads_the_norm_snapshot():
+    """831К.КБ2: кабель 1,967 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 = 2,261 → «≤ 2,3 дБ»; норма заказчика главнее."""
+    norm = {"status": "ok", "vswrMax": 1.45, "bandMhz": [10.0, 6000.0], "lengthM": 1.0,
+            "cable": {"name": "RG-58 C/U", "lossDbM": 1.9672},
+            "ends": [{"side": "A", "article": "SMA-C58P"}, {"side": "B", "article": "SMA-C58P"}]}
+    found = assembly_loss_norm(norm)
+    assert found["status"] == "ok" and found["lossMaxDb"] == 2.3 and found["topMhz"] == 6000.0
+    customer = {**norm, "source": "customer", "customer": {"vswrMax": 1.3, "fromMhz": 10, "toMhz": 3000, "basis": "КД",
+                                                         "lossMaxDb": 1.5},
+                "components": {"status": "ok", "bandMhz": [10.0, 6000.0]}}
+    assert assembly_loss_norm(customer)["lossMaxDb"] == 1.5
+    assert assembly_loss_norm({"status": "ok", "bandMhz": [10, 6000]})["status"] == "undefined"

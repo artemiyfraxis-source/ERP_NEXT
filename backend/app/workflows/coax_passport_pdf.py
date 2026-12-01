@@ -719,6 +719,21 @@ def calibration_text(check: Mapping[str, Any]) -> str:
 
 
 VERDICT_OPTIONS = ("Годно", "Не годно")
+VSWR_STATES = {"border": "На границе допуска"}
+
+
+def loss_outcome(check: Mapping[str, Any], norm: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Затухание замера: из паспорта (`check.loss` — записанное стендом или посчитанное сервером), иначе по трассам
+    S21 / S12 и норме `norm.loss`. Трасс затухания нет — None."""
+    if "loss" in check:
+        loss = check.get("loss")
+        return dict(loss) if isinstance(loss, Mapping) and loss.get("peak_db") is not None else None
+    found = peak(loss_series(check))
+    if found is None:
+        return None
+    limit = loss_max_of(norm)
+    return {"peak_db": found[1], "peak_mhz": found[0], "norm_db": limit,
+            "verdict": None if limit is None else "pass" if found[1] <= limit + 1e-9 else "fail"}
 
 
 def _options(verdict: str | None) -> tuple[tuple[str, bool], ...]:
@@ -739,7 +754,9 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         measurement = check.get("measurement") or {}
         manual = f"; вердикт назначен вручную: {measurement.get('verdict_reason')}" if measurement.get("verdict_manual") else ""
         worst, at = measurement.get("max_vswr"), measurement.get("max_vswr_mhz")
-        border = check.get("verdict") == "border"
+        # Строка КСВН — решение по одному КСВН; решение изделия (`verdict`) — худшее из КСВН и затухания.
+        vswr = check.get("vswr_verdict") or check.get("verdict")
+        border = vswr == "border"
         value = DASH if worst is None else f"пик {number(worst, 3 if border else 2)}" + (
             f" (на {peak_frequency(at)})" if at is not None else "")
         norm_max = norm_max_of(norm)
@@ -747,15 +764,15 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
             value += f", норма ≤ {number(norm_max)}"
         allowance = (measurement.get("decision") or {}).get("uncertainty")
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
-        state = f" — {check.get('verdict_name') or DASH}{zone}" if check.get("verdict") not in ("pass", "fail") else ""
-        results.append(("КСВН", f"{value}{state}{manual}", _options(check.get("verdict"))))
-        loss_peak = peak(loss_series(check))
-        if loss_peak is not None:
-            loss_max = loss_max_of(norm)
-            text = f"пик {number(loss_peak[1])}{NBSP}дБ (на {peak_frequency(loss_peak[0])})"
-            text += f", норма ≤ {norm_number(loss_max, 'дБ')}{NBSP}дБ" if loss_max is not None else ", норма не определена"
-            verdict = None if loss_max is None else "pass" if loss_peak[1] <= loss_max + 1e-9 else "fail"
-            results.append(("Затухание", text, _options(verdict)))
+        name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
+        state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
+        results.append(("КСВН", f"{value}{state}{manual}", _options(vswr)))
+        loss = loss_outcome(check, norm)
+        if loss is not None:
+            text = f"пик {number(loss['peak_db'])}{NBSP}дБ (на {peak_frequency(loss['peak_mhz'])})"
+            text += (f", норма ≤ {norm_number(loss['norm_db'], 'дБ')}{NBSP}дБ" if loss["norm_db"] is not None
+                     else ", норма не определена")
+            results.append(("Затухание", text, _options(loss["verdict"])))
         plain.append([("Средство измерений", " ".join(part for part in (
             instrument_text(check.get("instrument")) + ".", calibration_text(check)) if part))])
     control = passport.get("control") or {}
@@ -777,7 +794,10 @@ def is_draft(passport: Mapping[str, Any]) -> bool:
 def _accepted(passport: Mapping[str, Any]) -> bool:
     checks = list(passport.get("checks") or ())
     if checks:
-        return all(check.get("verdict") == "pass" for check in checks)
+        # Решение изделия — худшее из КСВН и затухания (владелец 01.12.2026).
+        norm = passport.get("norm") or {}
+        return all(check.get("verdict") == "pass" and (loss_outcome(check, norm) or {}).get("verdict") != "fail"
+                   for check in checks)
     units = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
     return bool(units) and all(unit.get("verdict") == "pass" for unit in units)
 
@@ -807,6 +827,14 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
+
+
+def short_name(name: str) -> str:
+    """«Касаточкин Василий» → «Касаточкин В.», «Иванов Иван Петрович» → «Иванов И. П.»; уже с инициалами — как есть."""
+    words = " ".join(str(name or "").split()).split(" ")
+    if len(words) < 2 or any(word.endswith(".") for word in words[1:]):
+        return " ".join(words).strip()
+    return words[0] + " " + " ".join(f"{word[0]}." for word in words[1:] if word)
 
 
 def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
@@ -853,7 +881,8 @@ def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.set_font(FONT, size=8)
         pdf.set_text_color(*MUTED)
         pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
-    inspector = ((passport.get("inspector") or {}).get("name") or "").strip()
+    inspector = short_name((passport.get("inspector") or {}).get("name") or "")
+    head = short_name(head)
     pdf.set_y(top)
     pdf.signs([
         ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", accepted))),

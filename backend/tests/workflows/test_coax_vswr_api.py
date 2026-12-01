@@ -32,7 +32,7 @@ def _csv(points):
 
 def _both(points):
     return ("# MHz S RI R 50\n" + "\n".join(
-        f"{mhz} {(vswr-1)/(vswr+1)} 0 .8 0 .8 0 {(vswr-1)/(vswr+1)} 0" for mhz, vswr in points
+        f"{mhz} {(vswr-1)/(vswr+1)} 0 .95 0 .95 0 {(vswr-1)/(vswr+1)} 0" for mhz, vswr in points
     )).encode()
 
 

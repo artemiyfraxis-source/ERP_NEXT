@@ -394,3 +394,75 @@ def test_section_2_is_an_even_grid_in_the_owners_order():
     passport["certificate"]["climatic"] = []
     odd = technical_grid(passport, fits=fits)
     assert [row[0][0] for row in odd if len(row) == 1] == ["Марка кабеля"] and all(len(row) in (1, 2) for row in odd)
+
+
+
+def test_a_loss_above_the_norm_makes_the_item_not_accepted():
+    """Владелец 01.12.2026: затухание «Не годно» — изделие не годно, как по КСВН: решение проверки, архив, текст."""
+    from app.workflows.coax_passport_archive import passport_basis
+    from app.workflows.coax_vswr_api import _with_loss
+
+    passport = _v3_passport(loss_db=2.4)
+    check = passport["checks"][0]
+    check["measurement"]["id"] = "6f1b6c1e-0000-4000-8000-000000000001"
+    _with_loss(check, passport["norm"]["loss"])
+    assert check["verdict"] == "fail" and check["verdict_name"] == "Не годно" and check["vswr_verdict"] == "pass"
+    assert check["loss"]["verdict"] == "fail" and check["loss"]["norm_db"] == 2.3
+    assert passport_basis(passport) is None
+    text = " ".join(_text(coax_passport_pdf_of(passport)).split())
+    assert "годным для эксплуатации не признано" in text and "ПРИНЯТО" not in text
+    good = _v3_passport()
+    _with_loss(good["checks"][0], good["norm"]["loss"])
+    assert good["checks"][0]["verdict"] == "pass" and good["checks"][0]["loss"]["verdict"] == "pass"
+
+
+def coax_passport_pdf_of(passport):
+    from app.workflows.coax_passport_pdf import coax_passport_pdf
+    return coax_passport_pdf(passport)
+
+
+def test_calibration_power_and_points_come_from_the_vna_session():
+    """«Средство измерений» паспорта — из сеанса стенда ВАЦ, которым снят замер: АКМ и её заводской №, дата
+    калибровки сеанса, мощность и точки профиля."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.workflows.coax_vswr_api import _calibration
+
+    session_id, acm_id = uuid4(), uuid4()
+    session = SimpleNamespace(snapshot={"acm": {"id": str(acm_id), "serial": "26140008"}},
+                              calibrated_at=datetime(2026, 12, 1, 7, 30, tzinfo=timezone.utc))
+    uow = SimpleNamespace(session=SimpleNamespace(get=lambda _model, key: session if key == session_id else None),
+                          instruments=SimpleNamespace(get=lambda key: SimpleNamespace(name="АКМ ACM2520", serial_number="")
+                                                      if key == acm_id else None))
+    meta = {"capture_settings": {"session_id": str(session_id), "power_dbm": -5, "points": 533}}
+    assert _calibration(uow, meta) == (
+        {"kit": "АКМ ACM2520", "serial_number": "26140008", "date": "2026-12-01"}, -5.0, 533)
+    assert _calibration(uow, {}) == (None, None, None)
+
+
+def test_the_head_of_otk_is_the_staff_member_with_that_job_title(production_api):  # noqa: F811
+    """Начальник ОТК — сотрудник с должностью «Начальник ОТК»; подписывает принятое изделие датой контролёра,
+    штамп ОТК «Принято» печатается; ФИО на листе — «Фамилия И.»."""
+    from uuid import uuid4
+
+    from app.modules.identity.infrastructure import IdentityUserRow
+    from app.workflows.coax_passport_pdf import coax_passport_pdf
+
+    client, _ = production_api
+    task, passport, _pdf, _instrument_ = _measured(client)
+    assert passport["approval"] is None
+    with app.state.production_uow_factory() as uow:
+        uow.session.add(IdentityUserRow(id=uuid4(), login="kasatochkin", email="kasatochkin@example.test",
+                                        name="Касаточкин Василий", department="ОТК", role="staff",
+                                        job_title=" Начальник  ОТК "))
+        uow.commit()
+    app.state.references_uow_factory = lambda: _CardRefs()
+    try:
+        again = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
+    finally:
+        _drop_refs()
+    assert again["approval"] == {"head": "Касаточкин Василий", "date": "2026-09-22"}
+    text = " ".join(_text(coax_passport_pdf(again)).split())
+    assert "ОТК ПРИНЯТО" in text and "Касаточкин В." in text and text.count("22.09.2026") >= 2

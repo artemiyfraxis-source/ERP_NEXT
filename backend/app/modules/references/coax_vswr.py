@@ -409,3 +409,24 @@ def insertion_loss_norm(
     total = math.ceil((cable + connector) / LOSS_NORM_STEP - 1e-9) * LOSS_NORM_STEP
     result.update(status=STATUS_OK, lossMaxDb=round(total, 1), cableDb=round(cable, 3), connectorDb=round(connector, 3))
     return result
+
+
+def _band_top(band: object) -> float | None:
+    if isinstance(band, Mapping):
+        band = [band.get("from"), band.get("to")]
+    if isinstance(band, (list, tuple)) and len(band) > 1:
+        return parse_number(band[1])
+    return None
+
+
+def assembly_loss_norm(norm: Mapping[str, Any]) -> dict[str, Any]:
+    """`insertion_loss_norm` of an assembly from its КСВН norm (the ETK contract or the measurement's snapshot of it):
+    the cable's loss at the top of the components' band (`cable.lossDbM`), `lengthM`, one connector per end; the
+    customer's `lossMaxDb`, when the technologist set it, overrides. One source for the bench verdict and the passport."""
+    components = components_of(norm)
+    cable = norm.get("cable") if isinstance(norm.get("cable"), Mapping) else {}
+    ends = [end for end in norm.get("ends") or () if isinstance(end, Mapping)]
+    customer = customer_of(norm) or {}
+    return insertion_loss_norm(parse_number(cable.get("lossDbM")), parse_number(norm.get("lengthM")),
+                               _band_top(components.get("bandMhz", norm.get("bandMhz"))), len(ends) or 2,
+                               customer_db=parse_number(customer.get("lossMaxDb")))
