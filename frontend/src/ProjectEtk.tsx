@@ -2,6 +2,7 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useRef, us
 import { TcGenerator } from "./TcGenerator";
 import {
   kitsetsApi,
+  productionApi,
   techcardsApi,
   type KitsetBom,
   type OperationRecordEdit,
@@ -22,7 +23,7 @@ import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatMinutes, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
-import { etkDocOperations, etkTitle, harnessPins, navSub, opCode } from "./etkDocOps";
+import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
@@ -33,7 +34,7 @@ import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
 import { markingTaskSource } from "./markingApi";
 import { SAFETY_HEAD, TcCardEditForm, type EditContext } from "./TcCardEditForm";
-import { hasFullAccess } from "./navigation";
+import { canSee, hasFullAccess } from "./navigation";
 import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
@@ -156,6 +157,19 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
 }
 
 export { harnessPins };
+
+/** Куда какой провод встаёт в разъём этого ПФ: провод · цвет · сечение → разъём и № контакта. Данные — те же, что в
+ *  таблице соединений и на эскизе монтажа (операции монтажа контактов), только по разъёмам и сторонам этого ПФ. */
+function EtkPfPins({ rows }: { rows: ReturnType<typeof etkPfPinRows> }) {
+  return <section className="etk-pf-pins" aria-label="Схема соединений ПФ">
+    <h3>Куда какой провод</h3>
+    <div className="table-wrap"><table className="etk-result-table" style={{ width: "100%", minWidth: 0 }} aria-label="Провод и контакт разъёма">
+      <thead><tr><th scope="col">Провод</th><th scope="col">Цвет</th><th scope="col" style={{ textAlign: "right" }}>Сечение, мм²</th><th scope="col">Разъём</th><th scope="col" style={{ textAlign: "right" }}>Контакт</th></tr></thead>
+      <tbody>{rows.map((row, at) => <tr key={`${row.connector}:${row.pin}:${at}`}>
+        <td>{row.wire}</td><td>{row.color}</td><td className="num">{row.section}</td><td>{row.connector}</td><td className="num"><b>{row.pin}</b></td></tr>)}</tbody>
+    </table></div>
+  </section>;
+}
 
 /** «2000 шт», «184,8 м» — число по-русски, единица строчными (аудит 10.10, ЭТК-2); без нормы — пусто, а не «— шт». */
 export function quantity(row: EtkRow): string {
@@ -661,12 +675,14 @@ export function focusOperations(list: EtkOperation[], focus?: EtkFocus): number[
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, canEdit, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
+function EtkView({ card, principal, taskIds, canEdit, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
   allowMachineLoad?: boolean;
   machineActions?: TaskMachineActions | null;
   machineError?: string;
   units?: EtkSetupUnit[];
   setupUnits?: EtkSetupUnit[];
+  /** Карточка ПФ в окне (`EtkSheet` в виде задания) читает ту же ЭТК; задания проекта — для кнопки «Открыть задание». */
+  principal?: Principal; taskIds?: Record<string, string>;
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard) => void; onRouteSaved: (updated: ProjectTechcard) => void;
   sketches: OperationSketch[]; onSketches: () => void; sketchUrl: (key: string, at: string) => string; focus?: EtkFocus;
   task?: boolean;
@@ -677,6 +693,8 @@ function EtkView({ card, canEdit, canTemplate = false, onSaved, onRouteSaved, sk
   const [toTemplate, setToTemplate] = useState(false);
   // «Править ПФ» в шапке схемы ПФ: вместо схемы — правка ПФ, пока не сохранят или не отменят.
   const [pfEditing, setPfEditing] = useState(false);
+  // «Открыть ЭТК этого ПФ»: документ одного ПФ — вид задания (его операции, схема, куда какой провод) в окне.
+  const [pfDoc, setPfDoc] = useState<string | null>(null);
   const main = useRef<HTMLDivElement>(null);
   if (!list.length) return null;
   const index = Math.min(selected, list.length - 1);
@@ -729,11 +747,23 @@ function EtkView({ card, canEdit, canTemplate = false, onSaved, onRouteSaved, sk
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
   const taskScheme = task && route ? <EtkRouteDiagram route={route} list={list} batch={parts} current={several[0] ?? index + 1}
-    marked={several.length ? several : [index + 1]} title={pfTitle} sub={subOf} art={art} /> : null;
+    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} /> : null;
+  // Куда какой провод: разъёмы только операций этого ПФ (Василий 01.12: «не нашёл, в какой контакт идёт провод»).
+  const pfOps = several.length ? several : route?.blocks.find((block) => block.ops.includes(index + 1))?.ops ?? [index + 1];
+  const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];
+  const pinTable = pinRows.length ? <EtkPfPins rows={pinRows} /> : null;
+  const docBlock = pfDoc ? route?.blocks.find((block) => block.key === pfDoc) : undefined;
+  const document = docBlock && docBlock.ops.length && principal ? <PageWindow label={`ЭТК ПФ ${docBlock.label ?? ""} ${docBlock.name}`.replace(/\s+/g, " ").trim()} width={1180} dismissable close={() => setPfDoc(null)}>
+    <div className="panel etk-pf-doc">
+      <div className="manual-stock-head"><h2>{`ПФ ${docBlock.label ?? ""} · ${docBlock.name}`.replace(/\s+/g, " ")}</h2><button type="button" className="link-button" onClick={() => setPfDoc(null)}>Закрыть</button></div>
+      <EtkSheet card={card} principal={{ ...principal, permissions: { myops: "view" } }} onChange={() => undefined} task
+        focus={{ position: docBlock.ops[0], positions: docBlock.ops, code: opCode(list[docBlock.ops[0] - 1] ?? {}) }} />
+    </div>
+  </PageWindow> : null;
 
   // Задание по ПФ: только его операции в порядке работы, каждая свёрнута до щелчка (инструкция не мешает списку).
   if (several.length && machineActions === undefined) {
-    return <>{taskScheme}<div className="etk-task-ops" aria-label="Операции задания">{several.map((position) => {
+    return <>{taskScheme}{pinTable}<div className="etk-task-ops" aria-label="Операции задания">{several.map((position) => {
       const item = list[position - 1];
       return <details key={`${etkOperationKey(item)}:${position}`} className="etk-task-op">
         <summary><span className="etk-no">{String(item.position || position).padStart(2, "0")}</span><b>{etkTitle(item)}</b>{navSub(item, false) && <small>{navSub(item, false)}</small>}</summary>
@@ -747,7 +777,8 @@ function EtkView({ card, canEdit, canTemplate = false, onSaved, onRouteSaved, sk
   const navigation = grouped && route ? (pfEditing
     ? <EtkPfList card={card} list={list} selected={index} onSaved={onRouteSaved} onClose={() => setPfEditing(false)}
       onPick={(position) => { setSelected(position); setEditing(false); }} title={etkTitle} sub={subOf} />
-    : <EtkRouteDiagram route={route} list={list} batch={parts} current={index + 1} onPick={pick} title={pfTitle} sub={subOf} art={art}
+    : <EtkRouteDiagram route={route} list={list} batch={parts} current={index + 1} onPick={pick} title={pfTitle} opNote={etkOpNote} art={art}
+      onOpenPf={principal ? setPfDoc : undefined} taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
       actions={canEdit ? <button type="button" className="secondary small" onClick={() => setPfEditing(true)}>Править ПФ</button> : null} />) : taskScheme;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
     {!task && !grouped && <nav className="etk-nav-route" aria-label="Маршрут ЭТК">{list.map((item, position) =>
@@ -786,7 +817,7 @@ function EtkView({ card, canEdit, canTemplate = false, onSaved, onRouteSaved, sk
   const taskList = task && machineActions !== undefined ? <TaskOperationList
     list={several.length ? several.map((position) => list[position - 1]) : [operation]}
     context={machineActions} error={machineError} allowMachineLoad={allowMachineLoad} selected={operation.position || index + 1} pick={pick} /> : null;
-  return <>{navigation}{taskList}{view}</>;
+  return <>{navigation}{pinTable}{taskList}{view}{document}</>;
 }
 
 function stamp(value: string | null | undefined) {
@@ -826,6 +857,24 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [markingOpen, setMarkingOpen] = useState(false);
+  // Карточка проекта: какие ПФ уже запущены в производство — кнопка «Открыть задание» у блока ПФ. Без права на
+  // «Производство» или без заданий кнопки нет; сбой чтения её не ломает.
+  const [taskIds, setTaskIds] = useState<Record<string, string>>({});
+  const seeTasks = !task && canSee(principal, "production");
+  useEffect(() => {
+    if (!seeTasks) return;
+    let live = true;
+    productionApi.list().then((result) => {
+      if (!live) return;
+      const found: Record<string, string> = {};
+      [...result.tasks].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at))).forEach((entry) => {
+        if (entry.project !== card.project || entry.item !== card.item_index) return;
+        entry.operations.forEach((operation) => { if (operation.stage_key) found[operation.stage_key] = entry.id; });
+      });
+      setTaskIds(found);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [seeTasks, card.project, card.item_index]);
   const canEdit = principal.permissions.techcards === "edit";
   const canGenerate = Boolean(principal.permissions.tcgen);
   const list = operations(card.document);
@@ -881,7 +930,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
     <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />
-    <EtkView key={card.id} card={card} canEdit={canEdit} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={loadSketches} sketchUrl={source.url} onSaved={(updated) => {
+    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={loadSketches} sketchUrl={source.url} onSaved={(updated) => {
       onChange(updated);
       setNotice(`Операция сохранена${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
     }} onRouteSaved={(updated) => {
