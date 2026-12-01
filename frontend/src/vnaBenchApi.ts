@@ -158,7 +158,7 @@ export interface VnaBenchItem {
   verdict: VnaBenchVerdict | null;
   refusal: VnaBenchRefusal | null;
   recorded_at: string | null;
-  /** Куда записано: «карточка СИ.035» / «ПЗ-0001, изделие № 3». */
+  /** Куда записано: «карточка СИ.035» / «FRX.831К.КБ1.3» (без заводского номера — «ПЗ-0001, изделие № 3»). */
   recorded_to: string | null;
   /** После записи СИ — его карточка для «Печать этикетки». */
   label_instrument_id?: string | null;

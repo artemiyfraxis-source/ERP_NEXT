@@ -47,7 +47,8 @@ def grn_template(category: str, kind: str, label_format: str) -> LabelTemplate:
         row("grn", "grn", 24, 10, 47, 6, 3, bold=True)
         row("expiry", "expiry", 72, 5, 27, 4, 1.4)
         row("quality", "quality", 72, 10, 27, 4, 1.5, bold=True)
-        row("quantity", "quantity", 72, 15, 27, 3.5, 1.4)
+        if kind == "intake":
+            row("quantity", "quantity", 72, 15, 27, 3.5, 1.4)
         row("owner", "owner" if category == "CSM" else "place_warehouse", 24, 19, 75, 4, 1.6, bold=True)
         row("article", "article" if kind == "lot" else "project_item", 24, 5, 47, 4, 1.8, bold=True)
         row("name", "name", 1, 25, 98, 3.5, 1.6, bold=True)
@@ -119,14 +120,16 @@ def _code(id_: str, kind: str, x: float, y: float, w: float, h: float) -> dict:
 
 def _lower_fields(kind: str) -> tuple[str, str]:
     """(the line under the name of the taller formats, the date line) of each kind."""
-    return ("manufacturer", "received_series") if kind == "lot" else ("project_item", "received")
+    return ("manufacturer", "received_series") if kind == "lot" else ("", "received")
 
 
 def _right_row(kind: str, narrow: bool) -> dict:
-    """The row under the ГРН beside the QR: a lot's article (what the storekeeper searches by), an intake's quantity."""
+    """The row under the ГРН beside the QR: a lot's article (what the storekeeper searches by), an intake's project and
+    КБ and the accepted count (finished goods: the count is fixed). A warehouse lot label never carries a quantity
+    (owner 01.12)."""
     if kind == "lot":
         return {"id": "article", "font_mm": 3.0 if narrow else 4.0, "field": "article", "bold": True}
-    return {"id": "quantity", "font_mm": 2.7 if narrow else 3.8, "field": "quantity", "bold": True}
+    return {"id": "project_item", "font_mm": 2.7 if narrow else 3.8, "text": "{project_item} · {quantity}", "bold": True}
 
 
 def _narrow(kind: str, width: float, height: float, code_type: str) -> list[dict]:
@@ -155,7 +158,8 @@ def _narrow(kind: str, width: float, height: float, code_type: str) -> list[dict
     })]
     if height >= 40:
         extra = "manufacturer" if lot else second
-        rows.append((0.4, {"id": extra, "font_mm": 1.5, "field": extra, "fit": "ellipsis"}))
+        if extra:
+            rows.append((0.4, {"id": extra, "font_mm": 1.5, "field": extra, "fit": "ellipsis"}))
     rows += [
         (0.4, {"id": place, "font_mm": 1.9 * scale, "field": place, "bold": True, "fit": "ellipsis"}),
         (0.4, {"id": date_line, "font_mm": round(1.5 * scale, 1), "field": date_line, "fit": "ellipsis"}),
@@ -184,8 +188,8 @@ def _wide(kind: str, width: float, height: float, code_type: str) -> list[dict]:
         (0.2, {"id": "grn", "font_mm": 4.5, "field": "grn", "mono": True, "bold": True}),
         (0.5, _right_row(kind, False)),
         (0.5, {"id": "name", "font_mm": 2.1, "field": "name", "bold": True, "lines": 3, "fit": "ellipsis"}),
-        (0.5, {"id": "manufacturer" if kind == "lot" else second, "font_mm": 1.8,
-               "field": "manufacturer" if kind == "lot" else second, "fit": "ellipsis"}),
+        *(((0.5, {"id": "manufacturer" if kind == "lot" else second, "font_mm": 1.8,
+                  "field": "manufacturer" if kind == "lot" else second, "fit": "ellipsis"}),) if kind == "lot" or second else ()),
         (0.2, {"id": "place_warehouse", "font_mm": 1.8, "field": "place_warehouse", "fit": "ellipsis"}),
         (0.2, {"id": date_line, "font_mm": 1.8, "field": date_line, "fit": "ellipsis"}),
     ]

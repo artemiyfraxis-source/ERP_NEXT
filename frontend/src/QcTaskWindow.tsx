@@ -64,6 +64,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const [refresh, setRefresh] = useState(0);
   const [deciding, setDeciding] = useState<TaskItem | null>(null);
   const [busy, setBusy] = useState(false);
+  const [issuing, setIssuing] = useState(false);
+  const [issued, setIssued] = useState("");
   const canPrint = useCanPrint();
 
   async function load() {
@@ -86,6 +88,21 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
     setError("");
     try { printCoaxPassport(await productionApi.vswrPassport(card.task.id, item.position)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
+  }
+  /** «Выдать заводские номера» (#1073): номера FRX.<проект>.<изделие>.<k> изделиям задания без них — до печати этикеток. */
+  async function issueNumbers() {
+    if (!card || card.task.version === undefined) return;
+    setIssuing(true); setError(""); setIssued("");
+    try {
+      const result = await productionApi.issueFactoryNumbers(card.task.id, card.task.version);
+      const numbers = result.serials.map((row) => row.factory_number);
+      setIssued(result.issued ? `Заводские номера выданы: ${numbers[0]} … ${numbers[numbers.length - 1]}` : "Заводские номера уже были выданы");
+      await changed();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Заводские номера не выданы");
+    } finally {
+      setIssuing(false);
+    }
   }
   async function decide(disposition: QcDisposition, act: string) {
     if (!deciding) return;
@@ -125,12 +142,15 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
         <div className="manual-stock-head qc-task-head">
           <h2 title={`Задание ${card.task.number}`}>{title}</h2>
           <span className="qc-task-name">{card.task.name}</span>
+          {canQuality && card.without_numbers > 0 && <button type="button" className="secondary small" disabled={issuing}
+            onClick={() => void issueNumbers()}>{issuing ? "Выдаю номера…" : "Выдать заводские номера"}</button>}
           <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
         </div>
         <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText(card.vswr) : "", card.control,
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
           .filter(Boolean).join(" · ")}</p>
         {error && <div className="error-banner" role="alert">{error}</div>}
+        {issued && <div className="success-banner" role="status">{issued}</div>}
         {batches.length > 0 && <div className="qc-task-batches">
           {batches.map((group) => group.box && <button key={group.key} type="button" className="secondary small" disabled={!canQuality}
             onClick={() => onOpenBatch(group)}>Принять коробку {group.box.code ?? group.box.number} · {group.box.available} шт</button>)}
@@ -143,6 +163,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
               <button type="button" className="qc-tile-open" aria-pressed={item.serial_id === selected} aria-label={`${number} — ${mark.label}`}
                 onClick={() => setSelected(item.serial_id)}>
                 <b className="tabular">{number}</b>
+                {item.factory_number && <small className="muted">позиция {item.position}</small>}
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
                 <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
               </button>

@@ -6,7 +6,7 @@ export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
 export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
 
-export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number }
+export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number }
 
 export interface QcBoardItem {
   serial_id: string;

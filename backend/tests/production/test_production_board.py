@@ -694,7 +694,7 @@ def relaunch(http, operator: UUID) -> dict:
     return next(item for item in board(http)["tasks"] if item["id"] not in before)
 
 
-def test_an_auto_cancelled_run_gives_its_mark_numbers_to_the_relaunch(library):
+def test_an_auto_cancelled_run_keeps_its_factory_numbers_and_the_relaunch_continues(library):
     http, sessions = library
     issue_route("КБ2")
     [future] = board(http)["future"]
@@ -706,9 +706,10 @@ def test_an_auto_cancelled_run_gives_its_mark_numbers_to_the_relaunch(library):
     assert cancelled["status"] == "Отменено"
     relaunched = relaunch(http, BORIS)
 
-    # Запуск на 10 → снят последний исполнитель, работы не было → перезапуск снова получает 1–10, а не 11–20.
-    assert etk_serial(http, relaunched) == (1, 10)
-    assert etk_serial(http, cancelled) is None
+    # Номера выданы при запуске (01.12.2026: «вообще все теперь должны иметь такой номер») и не переиспользуются:
+    # снят последний исполнитель, работы не было — перезапуск всё равно получает 11–20, 1–10 остаются за отменённым.
+    assert etk_serial(http, relaunched) == (11, 20)
+    assert etk_serial(http, cancelled) == (1, 10)
     assert audit_ids(sessions, "production.marks_released") == [UUID(task["id"])]
 
 
@@ -732,7 +733,7 @@ def test_a_task_cancelled_after_work_keeps_its_numbers_and_the_next_launch_conti
     assert audit_ids(sessions, "production.marks_released") == []
 
 
-def test_a_manual_cancel_without_work_releases_the_numbers_too(library):
+def test_a_manual_cancel_without_work_never_gives_its_factory_numbers_away(library):
     http, sessions = library
     issue_route("КБ2")
     [future] = board(http)["future"]
@@ -740,7 +741,7 @@ def test_a_manual_cancel_without_work_releases_the_numbers_too(library):
     [task] = board(http)["tasks"]
     cancel(http, task)
 
-    assert etk_serial(http, relaunch(http, BORIS)) == (1, 10)
+    assert etk_serial(http, relaunch(http, BORIS)) == (11, 20)   # номера выданы при запуске — не переиспользуются
     assert audit_ids(sessions, "production.marks_released") == [UUID(task["id"])]
 
 
@@ -766,19 +767,18 @@ def test_numbers_shown_with_numbered_marks_are_work_so_the_task_keeps_them(libra
     assert etk_serial(http, kept) == (1, 10) and etk_serial(http, relaunched) == (11, 20)
 
 
-def test_a_released_range_goes_to_the_next_launch_and_issued_ranges_never_move(library):
+def test_issued_ranges_never_move_and_a_relaunch_after_cancel_takes_the_next_free(library):
     http, _ = library
     issue_route("КБ2", part_quantity="20", mark="КБ2-{№}")
     [future] = board(http)["future"]
     assert assign(http, ANNA, [{**item, "run": 10} for item in future_items(future, 1)]).status_code == 200
     [first] = board(http)["tasks"]
     second = relaunch(http, BORIS)
-    # Второе задание открыли с надписями — его 11–20 выданы; первое не открывали.
     assert etk_serial(http, second) == (11, 20)
 
     assert remove_share(http, first, 1, ANNA).json()["task"]["status"] == "Отменено"
     third = relaunch(http, ANNA)
 
-    # Перезапуск занимает освобождённые 1–10, выданные 11–20 второго не сдвигаются и не пересекаются.
-    assert etk_serial(http, third) == (1, 10)
-    assert etk_serial(http, second) == (11, 20)
+    # Номера выданы при запуске: 1–10 первого не освобождаются, 11–20 второго не сдвигаются — перезапуск берёт 21–30.
+    assert etk_serial(http, third) == (21, 30)
+    assert etk_serial(http, second) == (11, 20) and etk_serial(http, first) == (1, 10)

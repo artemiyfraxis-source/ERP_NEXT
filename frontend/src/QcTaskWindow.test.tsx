@@ -125,3 +125,20 @@ it("prints the passport of an accepted item and picks what to measure next", asy
   expect(nextToMeasure({ ...card, items_mode: false }, "")?.serial_id).toBe("s3");
   expect(normText({ ...card.norm!, status: "undefined", vswr_max: null, reason: "нет нормы" })).toBe("КСВН: норма не установлена (нет нормы)");
 });
+
+it("issues the factory numbers of a task without them and then shows them on the tiles", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  const bare = { ...card, task: { ...task, version: 4 }, without_numbers: 2,
+    items: card.items.map((item) => ({ ...item, factory_number: null, short: `№ ${item.position}` })) };
+  vi.mocked(qualityApi.task).mockResolvedValueOnce(bare).mockResolvedValue(card);
+  const issued = vi.spyOn(productionApi, "issueFactoryNumbers").mockResolvedValue({ task_id: "t1", issued: 4, serials: [
+    { position: 1, serial_number: "ПЗ-0412-0001", factory_number: "FRX.831К.КБ1.1" }, { position: 4, serial_number: "ПЗ-0412-0004", factory_number: "FRX.831К.КБ1.4" }] });
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getByRole("button", { name: "№ 3 — ждёт" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Выдать заводские номера" }));
+  await waitFor(() => expect(issued).toHaveBeenCalledWith("t1", 4));
+  expect(await screen.findByText("Заводские номера выданы: FRX.831К.КБ1.1 … FRX.831К.КБ1.4")).toBeInTheDocument();
+  expect(await within(tiles).findByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" })).toHaveTextContent("позиция 3");
+  expect(screen.queryByRole("button", { name: "Выдать заводские номера" })).not.toBeInTheDocument();
+});

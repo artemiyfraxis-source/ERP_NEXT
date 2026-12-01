@@ -208,7 +208,7 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str
 
 def _task_result(task) -> dict[str, Any]:
     return {"id": str(task.id), "number": task.number, "project": task.project, "item": task.item, "name": task.name,
-            "quantity": task.quantity}
+            "quantity": task.quantity, "version": task.version}
 
 
 def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> dict[str, Any] | None:

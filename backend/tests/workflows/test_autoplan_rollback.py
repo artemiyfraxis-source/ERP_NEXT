@@ -279,3 +279,36 @@ def test_existing_task_planned_before_the_window_loses_only_the_autoplan_assignm
             select(ProductionOperationRow).where(ProductionOperationRow.task_id == UUID(task["id"])))}
     assert rows[1].assigned_by == "Мастер" and rows[1].planned_start is not None
     assert rows[2].assigned_by is None and rows[2].planned_start is None
+
+
+def _factory_numbers(shop, task_id: str) -> list[str | None]:
+    with shop.sessions() as session:
+        return list(session.scalars(select(ProductionSerialRow.factory_number).where(
+            ProductionSerialRow.task_id == UUID(task_id)).order_by(ProductionSerialRow.position)))
+
+
+def test_rollback_deletes_launch_numbers_nobody_printed_and_refuses_printed_ones(shop):
+    """01.12.2026: автоплан запускает задания с заводскими номерами. Нигде не напечатанные номера уходят с удалённым
+    заданием; после печати этикеток (`production.marks_issued`) задание не удаляется — номер не освобождается."""
+    from uuid import uuid4
+
+    from app.modules.production.domain import MARKS_ISSUED_EVENT
+
+    shop.issue("КБ2")
+    shop.issue("КБ3")
+    shop.clock(at(9))
+    created = {item["number"]: item for item in shop.autoplan()["created"]}
+    first, second = (created[number] for number in sorted(created))
+    assert all(number and number.startswith("FRX.708К.1.") for number in _factory_numbers(shop, first["id"]))
+    with shop.sessions() as session:
+        session.add(AuditEventRow(id=uuid4(), aggregate_id=UUID(second["id"]), event_type=MARKS_ISSUED_EVENT,
+                                  actor_id=uuid4(), actor_name="Мастер", actor_department="", occurred_at=at(9, 30),
+                                  details={"first": 1, "last": 10}))
+        session.commit()
+    printed = _factory_numbers(shop, second["id"])
+
+    text = shop.rollback(apply=True)
+
+    refused = next(line for line in text.splitlines() if second["number"] in line and "не удаляется" in line)
+    assert "по нему выданы номера меток" in refused
+    assert _factory_numbers(shop, first["id"]) == [] and _factory_numbers(shop, second["id"]) == printed

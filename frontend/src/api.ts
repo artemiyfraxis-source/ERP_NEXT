@@ -633,7 +633,7 @@ export type WarehouseRowEdit = Partial<Record<
   | "storage_location" | "unit_mass_g" | "expiry_date" | "manufacturer" | "description" | "storage_conditions"
   | "datasheet" | "certificate" | "inbound" | "written_off" | "reserved",
   string
->>;
+>> & { expiry_required?: boolean };
 
 /** SK-14: the item type dictionary, rows per type as written on the stock, and the dropdown choices. */
 export interface WarehouseItemTypes {
@@ -1547,7 +1547,7 @@ export interface QcPlan {
     mode: VswrControl["mode"]; every: number | null; total: number; measured: number; failed: number;
     max_vswr: number | null; norm_vswr_max: number | null; band_mhz: [number | null, number | null] | null;
     norm_status: "ok" | "undefined"; norm_reason: string;
-    units: Array<{ position: number; serial_number: string; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
+    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
   } | null;
   defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
@@ -1556,6 +1556,8 @@ export interface VswrSerialRow {
   position: number;
   serial_id: string;
   serial_number: string;
+  /** Заводской номер FRX.<проект>.<изделие>.<k>; null — ещё не выдан. */
+  factory_number?: string | null;
   status: string;
   attempts: number;
   /** Изделие входит в требуемые замеры (выборка 1 из N — первое и каждое N-е). */
@@ -1563,7 +1565,7 @@ export interface VswrSerialRow {
   latest: VswrMeasurement | null;
 }
 export interface VswrTaskOverview {
-  task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string };
+  task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string; version?: number; status?: string };
   etk?: { item_index: string; revision: number | null; current_revision: number | null };
   norm: VswrNorm;
   control: VswrControl;
@@ -1607,7 +1609,7 @@ export interface PassportEnd { side: string | null; article: string | null; vswr
 export interface CableAssemblyPassport {
   product: {
     task_number: string; project: string; item: string; name: string; serial_number: string | null; position: number;
-    /** Заводской номер FRX.<проект>.<изделие>.<№>; до печати этикетки — null. */
+    /** Заводской номер FRX.<проект>.<изделие>.<k>; null — не выдан (паспорт печатает подсказку). */
     factory_number?: string | null;
     cable: { name: string | null; loss_db_m: number | null; standard?: string | null }; length_m: number | null; ends: PassportEnd[];
   };
@@ -4503,6 +4505,10 @@ export const productionApi = {
     api<{ measurement: VswrMeasurement; position: number }>("/api/production/vswr", { method: "POST", body: JSON.stringify(payload) }),
   vswrPassport: (taskId: string, position: number) =>
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
+  /** «Выдать заводские номера» изделиям задания, у которых их нет; выданные не меняются. */
+  issueFactoryNumbers: (taskId: string, version: number) =>
+    api<{ task_id: string; issued: number; serials: Array<{ position: number; serial_number: string; factory_number: string }> }>(
+      `/api/production/tasks/${taskId}/factory-numbers`, { method: "POST", body: JSON.stringify({ version }) }),
   vswrFileUrl: (measurementId: string) => `/api/production/vswr/measurements/${measurementId}/file`,
   qcRejections: () => api<{ rejections: ProductionQcRejection[] }>("/api/production/qc/rejections"),
   qcPlan: (taskId: string) => api<QcPlan>(`/api/production/qc/plan/${taskId}`),
@@ -5488,6 +5494,18 @@ export interface KitsetLoadResult {
   reserve_error?: string;
 }
 
+export interface KdPullResult {
+  attached: Array<[string, string]>;
+  already_present: number;
+  assemblies_without_files: string[];
+  files_unmatched: string[];
+  failed: string[];
+  /** Same name already attached, but the file on Drive differs in size — not replaced. */
+  changed?: string[];
+  folder_url: string;
+  folder_found_now: boolean;
+}
+
 export interface KitsetSupplyLine {
   /** Opaque supply selection key; absent on older servers. */
   key?: string;
@@ -5653,6 +5671,7 @@ export const kitsetsApi = {
   setFolder: (project: string, url: string) =>
     api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder`, { method: "PUT", body: JSON.stringify({ url }) }),
   folderFromCalc: (project: string) => api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder/from-calc`, { method: "POST" }),
+  pullKd: (project: string) => api<{ card: KitsetCard; res: KdPullResult }>(`${kitsetPath(project)}/documents/from-folder`, { method: "POST" }),
   addDocument: (project: string, payload: { index: string; file_name: string; content_type: string; content_b64: string }) =>
     api<{ res: KitsetDocument }>(`${kitsetPath(project)}/documents`, { method: "POST", body: JSON.stringify(payload) }),
   documentUrl: (project: string, id: string) => `${kitsetPath(project)}/documents/${encodeURIComponent(id)}`,

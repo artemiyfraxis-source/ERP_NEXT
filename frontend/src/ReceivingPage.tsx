@@ -51,7 +51,7 @@ const COLUMNS: DataColumn<ReceivingLine>[] = [
   { key: "quality_state", title: "Качество", value: (line) => line.quality_state ?? "", render: (line) => <QualityChip passport={line} quietLegacy /> },
   { key: "location", title: "Место", value: (line) => line.storage_location ?? "", hidden: true },
   { key: "warehouse", title: "Склад", value: (line) => line.warehouse, filter: true, hidden: true },
-  { key: "series", title: "Серия", value: (line) => line.series, hidden: true },
+  { key: "series", title: "Партия поставщика", value: (line) => line.series, hidden: true },
   { key: "fact", title: "Факт", value: (line) => line.fact_quantity ?? "", numeric: true, hidden: true },
   { key: "defect", title: "Брак", value: (line) => line.defect_quantity ?? "", numeric: true, hidden: true },
   { key: "verdict", title: "Вердикт", value: (line) => line.verdict ?? "", filter: true, hidden: true },
@@ -635,7 +635,7 @@ function ReceivingCard({
               <label>Фактическое количество<input type="number" min="0.000001" step="any" required={!documentQty} value={fact} onChange={(event) => setFact(event.target.value)} /></label>
               <label>Срок годности<input type="date" value={expiry} onChange={(event) => setExpiry(event.target.value)} /></label>
               <label>Дата изготовления<input type="date" value={manufactureDate} onChange={(event) => setManufactureDate(event.target.value)} /></label>
-              <label>Серия изготовителя<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
+              <label>Партия поставщика<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
             </>}
             <label title="Вес ОДНОЙ штуки. Для крупного: разъём, катушка, корпус.">Масса 1 шт, г<input inputMode="decimal" value={mass.mass_1} onChange={(event) => setMass((current) => ({ ...current, mass_1: event.target.value }))} /></label>
             <label title="Вес ДЕСЯТИ штук — система поделит на 10. Клеммы, наконечники, крепёж.">Масса 10 шт, г<input inputMode="decimal" value={mass.mass_10} onChange={(event) => setMass((current) => ({ ...current, mass_10: event.target.value }))} /></label>
@@ -653,7 +653,7 @@ function ReceivingCard({
           {batchMode && batches.map((batch,index) => <section className="grn-line" key={index}><h3 className="grn-line-title">Партия {index+1}</h3><GrnFields value={batch} disabled={disabled} quality onChange={next => {touch();editBatch(index,next);}}/></section>)}
           {batchMode && (
             <table className="batches">
-              <thead><tr><th>Партия</th><th>По УПД</th><th>Факт</th>{brak && <th>Кол-во брака, {line.unit}</th>}<th>Серия</th><th>Срок годности</th><th>Дата изготовления</th><th /></tr></thead>
+              <thead><tr><th>Партия</th><th>По УПД</th><th>Факт</th>{brak && <th>Кол-во брака, {line.unit}</th>}<th>Партия поставщика</th><th>Срок годности</th><th>Дата изготовления</th><th /></tr></thead>
               <tbody>
                 {batches.map((batch, index) => (
                   <tr key={index}>
@@ -661,7 +661,7 @@ function ReceivingCard({
                     <td><input aria-label={`Партия ${index + 1}: по УПД`} type="number" min="0.000001" step="any" required={!batch.fact_quantity} value={batch.document_quantity} onChange={(event) => editBatch(index, { document_quantity: event.target.value })} /></td>
                     <td><input aria-label={`Партия ${index + 1}: факт`} type="number" min="0.000001" step="any" required={!batch.document_quantity} value={batch.fact_quantity} onChange={(event) => editBatch(index, { fact_quantity: event.target.value })} /></td>
                     {brak && <td><input aria-label={`Партия ${index + 1}: кол-во брака`} type="number" min="0.000001" max={batch.fact_quantity || batch.document_quantity || undefined} step="any" required value={batch.defect_quantity} onChange={(event) => editBatch(index, { defect_quantity: event.target.value })} /></td>}
-                    <td><input aria-label={`Партия ${index + 1}: серия`} value={batch.series} onChange={(event) => editBatch(index, { series: event.target.value })} /></td>
+                    <td><input aria-label={`Партия ${index + 1}: партия поставщика`} value={batch.series} onChange={(event) => editBatch(index, { series: event.target.value })} /></td>
                     <td><input aria-label={`Партия ${index + 1}: срок годности`} type="date" value={batch.expiry_date} onChange={(event) => editBatch(index, { expiry_date: event.target.value })} /></td>
                     <td><input aria-label={`Партия ${index + 1}: дата изготовления`} type="date" value={batch.manufacture_date} onChange={(event) => editBatch(index, { manufacture_date: event.target.value })} /></td>
                     <td><button type="button" className="secondary small" onClick={() => setBatches((current) => current.length > 2 ? current.filter((_, position) => position !== index) : [])}>✕</button></td>

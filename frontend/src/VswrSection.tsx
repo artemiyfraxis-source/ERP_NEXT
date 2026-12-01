@@ -136,6 +136,9 @@ function readBase64(file: File): Promise<string> {
   });
 }
 
+/** Номер изделия для людей: заводской FRX…, пока не выдан — внутренняя позиция задания (#1073). */
+export const unitNumber = (row: Pick<VswrSerialRow, "factory_number" | "serial_number">) => row.factory_number || row.serial_number;
+
 export interface VswrRejectRequest { taskId: string; serialNumber: string; description: string }
 
 const rejectDescription = (serial: string, measurement: VswrMeasurement) =>
@@ -233,8 +236,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   useEffect(() => { if (result) nextButton.current?.focus(); }, [result]);
 
   const tone = result ? VSWR_TONES[vswrTone(result)] : null;
-  return <PageWindow label={`Замер КСВН ${label ?? row.serial_number}`} width={860} close={close}><div className="panel vswr-upload">
-    <div className="manual-stock-head"><h2>Замер КСВН · {label ?? row.serial_number}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
+  return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} width={860} close={close}><div className="panel vswr-upload">
+    <div className="manual-stock-head"><h2>Замер КСВН · {label ?? unitNumber(row)}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!result && <>
       <p className={`vswr-norm${undefinedNorm ? " is-undefined" : ""}`}>{normLine(norm)}</p>
@@ -291,7 +294,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
       <VswrChart trace={result.trace ?? []} normMax={result.norm_vswr_max} band={result.band_mhz} maxVswr={result.max_vswr} maxMhz={result.max_vswr_mhz} />
       <div className="form-actions">
         {result.verdict === "fail" && canReject && <button className="secondary small" onClick={() => onReject({
-          taskId: task.id, serialNumber: row.serial_number, description: rejectDescription(row.serial_number, result),
+          taskId: task.id, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), result),
         })}>В брак ОТК</button>}
         {onPassport && result.verdict !== "border" && <button className="secondary small" onClick={() => void onPassport()}>Паспорт</button>}
         <button className="secondary small" onClick={close}>Закрыть</button>

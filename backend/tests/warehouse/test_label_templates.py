@@ -23,7 +23,7 @@ from app.modules.warehouse.labels_application import SAMPLE, SAMPLE_INTAKE
 from tests.view_access import as_viewer
 from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
 
-LOT_KEYS = ["grn", "quantity", "name", "article", "place", "warehouse", "place_warehouse", "manufacturer_place",
+LOT_KEYS = ["grn", "name", "article", "place", "warehouse", "place_warehouse", "manufacturer_place",
             "received", "series", "received_series", "manufacturer", "purpose", "category", "expiry", "quality",
             "quality_basis", "owner", "context", "form_footer", "passport", "receipt_quality", "article_quantity"]
 INTAKE_KEYS = ["grn", "quantity", "name", "project", "item_index", "project_item", "place", "warehouse",
@@ -128,8 +128,8 @@ def test_every_built_in_template_renders_inside_its_label(kind, label_format, co
 
 def test_the_intake_label_shows_project_and_kb_where_a_lot_has_its_article():
     texts = render(default_template("intake", "58x40", "qr"), SAMPLE_INTAKE, settings_for("58x40")).texts
-    assert texts == ("ГРН", "ГП.26.0000012", "350 шт", "Жгут CCW-0,2 питания блока", "533К.12 КБ1", "А-1 · ГП",
-                     "поступило 22.10.2026")
+    assert texts == ("ГРН", "ГП.26.0000012", "533К.12 КБ1 · 350 шт", "Жгут CCW-0,2 питания блока", "А-1 · ГП",
+                     "поступило 22.10.2026")  # finished goods: project + КБ and the fixed accepted count
 
 
 def test_the_built_in_template_follows_the_code_type_of_the_settings():

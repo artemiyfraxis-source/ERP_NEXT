@@ -1311,15 +1311,27 @@ class SqlAlchemyProductionRepository:
             for task_id, kind, at, details in rows
         ]
 
+    def printed_factory_numbers(self, task_ids) -> dict[UUID, str]:
+        """Задания с напечатанным заводским номером → первый номер: номера хранятся и этикетки с «№ изделия» выданы
+        (MARKS_ISSUED_EVENT — печать, «Отметить напечатанные вне ERP», ЭТК с надписями). 0222: такой номер не
+        освобождается — задание только отменяют. Номера, выданные при запуске (01.12) заданию без выданных этикеток,
+        нигде не напечатаны и уходят с удалённым заданием (решено агентом: иначе удаление проекта и откат автоплана
+        перестали бы убирать задания, по которым ничего не сделано)."""
+        issued = self.marks_issued(task_ids)
+        if not issued:
+            return {}
+        rows = self.session.execute(select(ProductionSerialRow.task_id, func.min(ProductionSerialRow.factory_number)).where(
+            ProductionSerialRow.task_id.in_(issued), ProductionSerialRow.factory_number.is_not(None),
+        ).group_by(ProductionSerialRow.task_id))
+        return {task_id: number for task_id, number in rows}
+
     def delete(self, task_id: UUID) -> None:
         """Delete an unworked task and its route under the same project lock as packing."""
         self._lock_projects((task_id,))
         if SqlAlchemyCuttingRepository(self.session).preserve_task(task_id):
             raise ProductionValidationError("Задание входит в историю резки — используйте отмену")
-        numbered = self.session.scalar(select(ProductionSerialRow.factory_number).where(
-            ProductionSerialRow.task_id == task_id, ProductionSerialRow.factory_number.is_not(None)).limit(1))
+        numbered = self.printed_factory_numbers([task_id]).get(task_id)
         if numbered is not None:
-            # 0222: напечатанный заводской номер не освобождается — задание с ним только отменяют.
             raise ProductionValidationError(f"У задания напечатан заводской номер {numbered} — используйте отмену")
         if self.resources is not None:
             self.resources.remove_task(task_id)
