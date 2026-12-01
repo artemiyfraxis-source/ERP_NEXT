@@ -139,7 +139,7 @@ def arinst_solve(snapshot, standards):
 
 def adapter_profile() -> Profile:
     """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1601 points, 1 kHz IF, 0 dBm, four traces."""
-    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=0,
+    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=-5,
                    traces=list(ALL_TRACES), vswr_limit=LOAD_LIMIT)
 
 

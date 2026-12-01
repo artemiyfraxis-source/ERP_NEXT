@@ -20,7 +20,7 @@ def test_ripple_formula_sampling_limit_and_defaults():
     assert result["points"] == result["required_points"]
     assert result["actual_step_mhz"] <= ripple / 10
     assert result["status"] == "ready"
-    assert (result["if_bandwidth_hz"], result["power_dbm"], result["format"]) == (1000, 0, "SWR")
+    assert (result["if_bandwidth_hz"], result["power_dbm"], result["format"]) == (1000, -5, "SWR")  # РЭ АКМ ACM2520 табл. 22: не выше −5 дБм (СТО ФРАК-002 ред. 2, 4.2)
     assert not result["smoothing"] and not result["averaging"]
     assert result["limit_line"] == {"band_mhz": [1, 18000], "vswr_max": 1.85}
 
