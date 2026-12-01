@@ -138,3 +138,20 @@ def test_row_edit_needs_warehouse_edit(warehouse_api):  # noqa: F811
     response = client.put(f"/api/stock/batches/{lot.id}/row", json={"version": lot.version, "name": "X"})
 
     assert response.status_code == 403
+
+
+def test_expiry_required_can_be_switched_on_without_a_date_and_off_again_and_is_journaled(warehouse_api):  # noqa: F811
+    client, lot = warehouse_api
+    url = f"/api/stock/batches/{lot.id}/row"
+
+    on = client.put(url, json={"version": lot.version, "expiry_required": True})
+    assert on.status_code == 200, on.text
+    assert on.json()["lot"]["expiry_required"] is True and on.json()["lot"]["expiry_date"] is None
+    assert [change["column"] for change in on.json()["changes"]] == ["СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН"]
+
+    off = client.put(url, json={"version": on.json()["lot"]["version"], "expiry_required": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["lot"]["expiry_required"] is False
+    changes = [details["changes"] for _, details in _audit("warehouse.row_edited")]
+    assert changes[0].endswith("СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН: «—» → «да»") or "→ «да»" in changes[0]
+    assert "«да» → «нет»" in changes[1]

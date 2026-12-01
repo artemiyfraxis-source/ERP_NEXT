@@ -46,7 +46,7 @@ class GrnLabelData:
     item_name: str
     quantity: str  # the current balance as shown, e.g. «338» / «2.5»
     unit: str
-    manufacturer_batch: str  # СЕРИЯ изготовителя, "" — none
+    manufacturer_batch: str  # партия поставщика, "" — none
     received_on: date | None
     place: str = ""  # the storage place as it is now, e.g. «1F4»; "" — not put away yet
     warehouse: str = ""  # «ЦАР» / «ЖУК»

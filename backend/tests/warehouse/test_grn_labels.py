@@ -15,8 +15,8 @@ from app.modules.warehouse.labels.defaults import GRN_DESIGN_REVISIONS, default_
 from app.modules.warehouse.labels.layout import GrnLabelData, js_round
 from app.modules.warehouse.labels.render import render
 from app.modules.warehouse.labels.settings import PrintSettings
-from app.modules.warehouse.labels.template import FORMATS, check_template, lot_content
-from app.modules.warehouse.labels_application import SAMPLE, print_label, sample_content, with_form
+from app.modules.warehouse.labels.template import FORMATS, check_template, intake_content, lot_content
+from app.modules.warehouse.labels_application import SAMPLE, _builtin_render, print_label, sample_content, tspl_job, with_form
 from tests.warehouse.grn_raster_decoder import decode_code128, decode_qr
 from tests.warehouse.test_receipts import NOW, _accept, _receipt, stand  # noqa: F401
 
@@ -74,22 +74,65 @@ def test_expiry_and_quality_are_stored_facts_not_guesses(state, expected):
     assert content.value("expiry") == "Годен до: 22.11.2027"
 
 
-def test_missing_codes_or_required_fields_and_overlong_data_fail_actionably():
+def test_only_a_code_is_required_and_overlong_data_or_overlap_still_fail_actionably():
     content = sample_content("lot", "PPM")
     template = grn_template("PPM", "lot", "100x50")
-    with pytest.raises(ValueError, match="QR и Code128"):
-        render(template.model_copy(update={"elements": [e for e in template.elements if e.kind != "code128"]}),
-               content, PrintSettings(width_mm=100, height_mm=50))
-    with pytest.raises(ValueError, match="обязательные поля"):
-        render(template.model_copy(update={"elements": [e for e in template.elements if e.field != "expiry"]}),
-               content, PrintSettings(width_mm=100, height_mm=50))
+    settings = PrintSettings(width_mm=100, height_mm=50)
+    no_code = template.model_copy(update={"elements": [e for e in template.elements if e.kind not in ("qr", "code128")]})
+    with pytest.raises(ValueError, match="хотя бы один код"):
+        render(no_code, content, settings)
+    # One code is enough; no expiry/quality/passport fields are mandatory.
+    qr_only = template.model_copy(update={"elements": [e for e in template.elements if e.kind != "code128" and e.field not in ("expiry", "quality", "quantity")]})
+    assert render(qr_only, content, settings).qr_modules
     with pytest.raises(ValueError, match="100×50"):
-        render(template, replace(content, values=dict(content.values, name="Длинное русское наименование " * 30)),
-               PrintSettings(width_mm=100, height_mm=50))
+        render(template, replace(content, values=dict(content.values, name="Длинное русское наименование " * 30)), settings)
     with pytest.raises(ValueError, match="перекрывает"):
         render(template.model_copy(update={"elements": [e.model_copy(update={"y_mm": 5}) if e.kind == "code128" else e
-                                                         for e in template.elements]}),
-               content, PrintSettings(width_mm=100, height_mm=50))
+                                                         for e in template.elements]}), content, settings)
+
+
+def _code_template(*codes):
+    from app.modules.warehouse.labels.template import LabelTemplate
+    elements = [{"id": "name", "kind": "field", "field": "name", "x_mm": 1, "y_mm": 14, "w_mm": 56, "h_mm": 4, "font_mm": 1.6}]
+    if "qr" in codes:
+        elements.append({"id": "qr", "kind": "qr", "x_mm": 1, "y_mm": 1, "w_mm": 12, "h_mm": 12})
+    if "bar" in codes:  # 5 mm wide: far too narrow for a ГРН
+        elements.append({"id": "code128", "kind": "code128", "x_mm": 20, "y_mm": 1, "w_mm": 5, "h_mm": 5})
+    return LabelTemplate.model_validate({"elements": elements}).model_dump(mode="json")
+
+
+def test_designer_saves_and_prints_a_qr_only_category_template(stand):
+    client, sessions = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    saved = client.put(url, params=scope(), json={"template": _code_template("qr"), "version": None})
+    assert saved.status_code == 200, saved.text
+    assert "warnings" not in saved.json()
+    assert client.post(url + "/preview", params=scope(), json={"template": _code_template("qr")}).status_code == 200
+
+
+def test_unfitting_code128_saves_with_a_warning_and_prints_without_the_bar(stand):
+    client, _ = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    body = {"template": _code_template("qr", "bar"), "version": None}
+    saved = client.put(url, params=scope(), json=body)
+    assert saved.status_code == 200, saved.text
+    assert "штрихкод" in saved.json()["warnings"][0].lower() or "Штрихкод" in saved.json()["warnings"][0]
+    layout = render(parse_saved(body["template"]), sample_content("lot", "PPM"), PrintSettings(width_mm=58, height_mm=30))
+    assert layout.qr_modules and layout.bar_module_dots is None and layout.skipped == ("code128",)
+
+
+def test_category_template_without_any_fitting_code_is_refused(stand):
+    client, _ = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    none = client.put(url, params=scope(), json={"template": _code_template(), "version": None})
+    assert none.status_code == 422 and "хотя бы один код" in none.text
+    bar_only = client.put(url, params=scope(), json={"template": _code_template("bar"), "version": None})
+    assert bar_only.status_code == 422 and "не помещается по ширине" in bar_only.text
+
+
+def parse_saved(raw):
+    from app.modules.warehouse.labels.template import LabelTemplate
+    return LabelTemplate.model_validate(raw)
 
 
 def scope(category="PPM", printer="TSC", **extra):
@@ -130,7 +173,7 @@ def test_category_test_job_is_pinned_and_snapshotted(stand):
     with sessions() as session:
         job = session.get(LabelJobRow, UUID(result.json()["job_id"]))
         assert job.grn_category == "R&D" and job.target_printer == "TSC"
-        assert job.template_version == "builtin:grn-r&d-1"
+        assert job.template_version == "builtin:legacy-1"
         assert job.grn_provenance["code"] == "R&D.26.000002"
     factory = app.state.warehouse_uow_factory
     assert claim(factory(), printer="OTHER", host="pc", now=NOW) is None
@@ -147,13 +190,13 @@ def test_receipt_auto_print_and_reprint_snapshot_current_quality(stand):
     with sessions() as session:
         job = session.get(LabelJobRow, UUID(body["label_job_id"]))
         assert job.grn_id and job.grn_category == "PPM"
-        assert job.grn_provenance["quality_state"] == "IQH"
+        assert job.grn_provenance["quality_state"] == "RELEASED"
         assert job.grn_provenance["expiry_date"] == "2027-11-22"
         assert job.grn_provenance["source_kind"] == "warehouse_receipt"
         assert job.grn_provenance["values"]["received"] == "поступило 23.10.2026"
         original_bytes = bytes(job.tspl)
     with sessions.begin() as session:
-        # Simulate a subsequent recorded QC decision; old bytes must remain an IQH snapshot.
+        # Simulate a subsequent recorded QC decision; old bytes must remain a RELEASED snapshot.
         session.execute(update(StockLotRow).where(StockLotRow.id == UUID(body["lot"]["id"]))
                         .values(quality_state="QTN", quality_basis="Повторный контроль"))
     printed = client.post(f"/api/stock/batches/{body['lot']['id']}/label")
@@ -221,3 +264,71 @@ def test_legacy_custom_templates_are_isolated_from_categories(stand):
         row = session.scalar(select(LabelTemplateRow).where(LabelTemplateRow.category == ""))
         assert row.template == legacy
     assert not lot_content(GrnLabelData("OLD.26.0000001", "", "", "1", "шт", "", None)).category
+
+
+@pytest.mark.parametrize("category", GRN_DESIGN_REVISIONS)
+@pytest.mark.parametrize("kind", ("lot", "intake"))
+def test_builtin_label_of_every_category_is_the_old_layout_with_the_full_grn_code(category, kind):
+    settings = PrintSettings(width_mm=58, height_mm=30)
+    content = sample_content(kind, category)
+    layout, _ = _builtin_render(content, settings)
+    text = " ".join(layout.texts)
+    assert content.code in layout.texts and content.value("name") in text
+    assert "Годен до" not in text and "КАРАНТИН" not in text and not layout.skipped and not layout.overflow
+    assert layout.bar_module_dots is None and layout.qr_modules  # QR only: no Code128 bar
+    header = tspl_job(layout, settings, 1)[:60].decode("ascii", "ignore")
+    assert header.startswith("SIZE 58 mm,30 mm") and "GAP 2 mm,0 mm" in header
+    assert (layout.width, layout.height) == (685, 354)  # 58 x 30 mm at 300 dpi
+    if kind == "lot":
+        assert "шт" not in text and content.value("place_warehouse").split(" · ")[0] in text
+
+
+def test_ppm_lot_on_58x30_shows_grn_name_and_place_only():
+    content = lot_content(replace(SAMPLE, category="PPM", grn="PPM.26.000042", grn_number="PPM.26.000042",
+                                  item_name="N-male RG-402", place="19F7C", warehouse="ЦАР", quality_state="IQH"))
+    layout, _ = _builtin_render(content, PrintSettings(width_mm=58, height_mm=30))
+    text = " ".join(layout.texts)
+    assert "PPM.26.000042" in layout.texts and "N-male RG-402" in text and "19F7C" in text and "ЦАР" in text
+    assert not any(word in text for word in ("шт", "КАРАНТИН", "Годен до"))
+
+
+def test_designer_default_of_a_category_is_the_printing_layout_and_saving_it_changes_nothing(stand):
+    client, sessions = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    original = client.get("/api/stock/labels/templates/lot", params=scope()).json()["formats"]["58x30"]
+    assert original["is_default"] and original["design_revision"] == "builtin:legacy-1"
+    assert original["template"] == default_template("lot", "58x30", "qr").model_dump(mode="json")
+    saved = client.put(url, params=scope(), json={"template": original["template"], "version": None})
+    assert saved.status_code == 200, saved.text
+    settings = PrintSettings(width_mm=58, height_mm=30)
+    content = sample_content("lot", "PPM")
+    with sessions() as session:
+        from app.modules.warehouse.labels_application import layout_in
+        assert layout_in(session, content, settings.model_copy(update={"printer_name": "TSC"})).image.tobytes() ==             _builtin_render(content, settings)[0].image.tobytes()
+
+
+@pytest.mark.parametrize("label_format", FORMATS)
+@pytest.mark.parametrize("category", ("", "PPM", "CSM", "FRX"))
+def test_lot_labels_print_no_quantity_and_the_finished_goods_label_shows_project_kb_and_count(category, label_format):
+    from app.modules.warehouse.labels_application import render_builtin
+    width, height = FORMATS[label_format]
+    settings = PrintSettings(width_mm=width, height_mm=height)
+    data = replace(SAMPLE, category=category, quantity="338", unit="шт", sku="533К.12 КБ2")
+    lot = lot_content(data)
+    text = " ".join(render_builtin(lot, settings).texts)
+    assert "шт" not in text and "338" not in text, text
+    # An old saved template that still asks for the quantity or «артикул и количество» prints no number.
+    assert lot.value("quantity") == "" and "338" not in lot.value("article_quantity")
+    # Finished goods (the intake label): project + КБ and the fixed accepted count are both printed.
+    act = " ".join(render_builtin(intake_content(data, "533К.12", "КБ2"), settings).texts)
+    assert "533К.12 КБ2" in act and "338 шт" in act
+
+
+def test_customer_material_names_its_order_after_the_place():
+    from app.modules.warehouse.labels_application import render_builtin
+    data = replace(SAMPLE, category="CSM", place="3A1A", warehouse="ЦАР", manufacturer="",
+                   context={"customer_order": "663К.2"})
+    for width, height in ((58, 30), (58, 40)):
+        texts = render_builtin(lot_content(data), PrintSettings(width_mm=width, height_mm=height)).texts
+        assert any("3A1A" in line and "для 663К.2" in line for line in texts), texts
+        assert data.item_name in texts
