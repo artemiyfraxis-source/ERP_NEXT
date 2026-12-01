@@ -146,7 +146,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
             onClick={() => void issueNumbers()}>{issuing ? "Выдаю номера…" : "Выдать заводские номера"}</button>}
           <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
         </div>
-        <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText(card.vswr) : "", card.control,
+        <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText({ ...card.vswr, norm_vswr_max: null }).replace(/^КСВН · /, "") : "", card.control,
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
           .filter(Boolean).join(" · ")}</p>
         {error && <div className="error-banner" role="alert">{error}</div>}

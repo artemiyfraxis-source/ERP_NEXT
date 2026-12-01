@@ -5,8 +5,8 @@
 .qcb-filter { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
 .qcb-filter select { min-width: 120px; }
 .qcb-counts { display: flex; gap: 16px; font-size: 13px; color: var(--muted-foreground); }
-.qcb-scan { display: flex; gap: 8px; margin-left: auto; flex: 0 1 460px; min-width: 280px; }
-.qcb-scan input { flex: 1; min-width: 0; }
+.qcb-scan { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; flex: 1 1 520px; min-width: 280px; justify-content: flex-end; }
+.qcb-scan input { flex: 1 1 260px; min-width: 240px; max-width: 420px; }
 .qcb-scan-error { margin: 0; }
 .qcb-tasks, .qcb-decisions { display: flex; flex-direction: column; gap: 8px; }
 .qcb-tasks > h2, .qcb-decisions > h2 { margin: 0; font-size: 15px; font-weight: 500; }
