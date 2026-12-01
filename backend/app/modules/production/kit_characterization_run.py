@@ -36,7 +36,7 @@ JUNCTION_HZ = 3000e6
 BANDS = {"low": (2e6, 3000e6), "high": (3000e6, 6000e6)}
 BAND_LABELS = {"low": "до 3 ГГц", "high": "3–6 ГГц"}
 IF_BANDWIDTH_HZ = 1000
-POWER_DBM = 0
+POWER_DBM = -5
 # Decided by agent — owner/metrology check: the allocated absolute complex uncertainty of a characterized standard.
 # The loader's midpoint residual limit is min(0.001, 10 % of it) = 0.001.
 ALLOCATED_UNCERTAINTY = 0.01
