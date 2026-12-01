@@ -6,7 +6,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from app.modules.requests.google_drive import DriveError, GoogleDriveReader, drive_reader_from_env
+from app.modules.requests.google_drive import DriveError, GoogleDriveReader, drive_folder_id, drive_reader_from_env
 from app.modules.requests.google_sheets import ENV_VAR, ServiceAccount
 from tests.requests.test_calc_link import _b64url_decode, key_pem  # noqa: F401 — fixture
 
@@ -83,3 +83,38 @@ def test_reader_from_env_needs_the_key(monkeypatch):
         drive_reader_from_env()
     assert broken.value.kind == "config"
     assert ENV_VAR not in str(broken.value)
+
+
+def test_reader_lists_all_folder_pages_and_keeps_shared_drive_flags(key_pem):  # noqa: F811
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        assert request.method == "GET" and request.url.path == "/drive/v3/files"
+        assert request.url.params["q"] == "'folder' in parents and trashed=false"
+        assert request.url.params["supportsAllDrives"] == "true"
+        assert request.url.params["includeItemsFromAllDrives"] == "true"
+        if request.url.params.get("pageToken") == "next":
+            return httpx.Response(200, json={"files": [{"id": "f2", "name": "two.pdf", "mimeType": "application/pdf", "modifiedTime": "2026-10-02T00:00:00Z"}]})
+        return httpx.Response(200, json={
+            "nextPageToken": "next",
+            "files": [{"id": "f1", "name": "one.pdf", "mimeType": "application/pdf", "modifiedTime": "2026-10-01T00:00:00Z"}],
+        })
+
+    entries = _reader(key_pem, handler).list_folder("folder")
+    assert [(item.id, item.name) for item in entries] == [("f1", "one.pdf"), ("f2", "two.pdf")]
+    assert len([call for call in calls if call.url.host != "oauth2.googleapis.com"]) == 2
+
+
+def test_reader_list_folder_missing_and_folder_link_id(key_pem):  # noqa: F811
+    reader = _reader(key_pem, lambda request: httpx.Response(
+        200, json={"access_token": "tok", "expires_in": 3600},
+    ) if request.url.host == "oauth2.googleapis.com" else httpx.Response(404))
+    with pytest.raises(DriveError) as missing:
+        reader.list_folder("gone")
+    assert missing.value.kind == "missing"
+    assert drive_folder_id("https://drive.google.com/drive/folders/1AbC-folder_id?usp=sharing") == "1AbC-folder_id"
+    assert drive_folder_id("https://drive.google.com/open?id=1AbC-folder_id") == "1AbC-folder_id"
+    assert drive_folder_id("https://example.test/folder") == ""

@@ -314,9 +314,9 @@ def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():
     assert good.passed and good.vswr_dev < good.vswr_limit
     bad = control_standard(check_data(0.04), reference)
     assert not bad.passed
-    # ERP table: ±0,022 at VSWR 1,2 to 10 GHz, proportional to VSWR, rounded half up to 0,0001 (0,019082 → 0,0191);
-    # the worst point is the smaller U below 10 GHz.
-    assert bad.vswr_limit == 0.0191
+    # ERP table (СТО ред. 2, 4.1): U = 0,015·КСВН² to 10 GHz for the reference VSWR 1,02/0,98, rounded half up to
+    # 0,0001 (0,0162495 → 0,0162); the worst point is the smaller U below 10 GHz.
+    assert bad.vswr_limit == 0.0162
     assert math.isclose(bad.vswr_dev, 1.04 / 0.96 - 1.02 / 0.98, rel_tol=1e-12)
     assert bad.s21_limit_db == 0.1
     # The tool's own U gives the Pester number.
@@ -330,9 +330,12 @@ def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():
     assert round(abs(kit_response(std("THRU", delay=1e-10), 5e9)), 6) == 1
     assert round(kit_response(std("OPEN", delay=5e-11), 5e9).real, 6) == -1   # half-wave round trip: 2·ω·τ = π
     load = std("LOAD")
-    good = kit_standard(load, 1, [check_data(0.01), check_data(0.02), check_data(0.03)])
-    assert good.ratio < 1 and round(good.deviation, 3) == 0.03
-    assert math.isclose(good.limit, math.hypot(0.0183 / 2, 0.05), rel_tol=1e-12)   # U(1,0) = 0,018333 → 0,0183
+    # СТО ред. 2: U(1,0) = 0,015 → |Γ| error 0,0075; δ of the LOAD description ±0,005 (РЭ ч. 1 табл. 13, below 10 GHz).
+    # Before: δ = 0,05 (the LOAD's |Γ| limit) let a LOAD at |Γ| 0,03 pass.
+    good = kit_standard(load, 1, [check_data(0.002), check_data(0.004), check_data(0.006)])
+    assert good.ratio < 1 and round(good.deviation, 3) == 0.006
+    assert math.isclose(good.limit, math.hypot(0.015 / 2, 0.005), rel_tol=1e-12)
+    assert kit_standard(load, 1, [check_data(0.01), check_data(0.02), check_data(0.03)]).ratio > 1
     assert kit_standard(load, 2, [check_data(0.01), check_data(0.06)]).ratio > 1
     with pytest.raises(ProductionValidationError):
         kit_standard(load, 0, [check_data()])
@@ -342,7 +345,7 @@ def test_flex_control_standard_and_kit_pester_cases_with_erp_uncertainty():
 
 
 def test_erp_uncertainty_table_load_and_confidence_receipt():
-    assert table_vswr_u()(5e9, 1.2) == pytest.approx(0.022) and table_vswr_u()(12e9, 1.2) == pytest.approx(0.029)
+    assert table_vswr_u()(5e9, 1.2) == pytest.approx(0.0216) and table_vswr_u()(12e9, 1.2) == pytest.approx(0.0288)
     assert table_tx_u()(17e9) == 0.1
     assert load_vswr(check_data(0.02), 2) == pytest.approx(1.02 / 0.98)
     receipt = {"frequencies_hz": [1e7, 4.5e9, 9e9],
@@ -406,11 +409,11 @@ def test_norm_lines_pester_cases(monkeypatch):
     assert round(k_point.loss[0].start_value, 4) == round(-0.06 * math.sqrt(6), 4)
     assert "потери ≤ 0,147 дБ на частоте испытания 6 ГГц" in k_point.title
     maker = limits("adp1a-35", "СИ.009", "Переход")
-    assert maker.swr[0].start_value == 1.06 and (maker.swr[0].start_hz, maker.swr[0].stop_hz) == (10e6, 18e9)
-    assert "КСВН ≤ 1,06 (0,01–18 ГГц) — Планар ADP1A" in maker.title and "26,5" not in maker.title
-    assert maker.loss[0].start_value == -0.2 and "потери ≤ 0,2 дБ (0,01–18 ГГц) — Планар ADP1A" in maker.title
+    assert maker.swr[0].start_value == 1.06 and (maker.swr[0].start_hz, maker.swr[0].stop_hz) == (1e6, 18e9)   # изм. 1: from 1 МГц
+    assert "КСВН ≤ 1,06 (0,001–18 ГГц) — Планар ADP1A" in maker.title and "26,5" not in maker.title
+    assert maker.loss[0].start_value == -0.2 and "потери ≤ 0,2 дБ (0,001–18 ГГц) — Планар ADP1A" in maker.title
     bnc = limits("iec-61169-8-bnc", "СИ.014", "Переходник BNC female–BNC female B-322", 4e9)
-    assert bnc.swr[0].start_value == 1.3 and "КСВН ≤ 1,3 (0,01–4 ГГц) — IEC 61169-8" in bnc.title
+    assert bnc.swr[0].start_value == 1.3 and "КСВН ≤ 1,3 (0,001–4 ГГц) — IEC 61169-8" in bnc.title
     assert "потери: нормы нет" in bnc.title
     esa = limits("escc-3402-003-sma", "СИ.034", "Переходник SMA female–SMA female S-322")
     assert round(esa.swr[0].stop_value, 4) == 1.244 and len(esa.loss) == 12
@@ -445,7 +448,7 @@ def test_screens_pester_cases_and_v2_contract():
     assert screen("adapter").traces[0].scale.pdiv == 0.02
     load = screen("load_check", item=item)
     assert load.split == 3 and [t.hidden for t in load.traces] == [False, True, True, False]
-    assert [(s.start_hz, s.stop_hz, s.start_value) for s in load.traces[0].limits] == [(1e7, 18e9, 1.06)]
+    assert [(s.start_hz, s.stop_hz, s.start_value) for s in load.traces[0].limits] == [(1e6, 18e9, 1.06)]
     assert load.traces[0].scale.pdiv == 0.01 and load.title == ""
     bend = screen("flex")
     assert [t.format for t in bend.traces] == ["SWR", "SWR", "MLOG", "PHAS"] and all(t.memory for t in bend.traces)
@@ -466,3 +469,112 @@ def test_screens_pester_cases_and_v2_contract():
         built = screen(key, band_hz=None if spec.full_band else (1e6, 6e9), assembly_vswr=None if spec.full_band else 1.3)
         ApplyScreenArgs.model_validate({"screen": built.model_dump(mode="json"), "screen_hash": screen_hash(built)})
     assert number_text(1.0525) == "1,053" and number_text(18, 2) == "18" and number_text(-0.0) == "0"
+
+
+# ---- СТО ФРАК-002-2026 ред. 2: LOAD description error, stand adapters of a КБ ------------------------------------
+
+def test_load_description_error_is_the_banded_table_13_value():
+    """14 / МП п. 10.6.61: δ of the 6650F27 LOAD is the description error of РЭ ч. 1 табл. 13 — ±0,005 to 10 GHz and
+    ±0,008 above (the 0,05 there is the LOAD's own |Γ| limit, used as δ before)."""
+    tolerance = KitTolerance()
+    assert (tolerance.load_at(5e9), tolerance.load_at(10e9), tolerance.load_at(12e9)) == (0.005, 0.005, 0.008)
+    assert KitTolerance(load_gamma=0.05).load_at(12e9) == 0.05   # one value for the whole band (parity cases)
+    with pytest.raises(ProductionValidationError):
+        KitTolerance(load_gamma=((10e9, -0.005),))
+    load = KitStandard("LOAD")
+    sweep = lambda gamma: TwoPort.from_traces([5e9, 12e9], {"S11": [gamma] * 2, "S21": [0j] * 2, "S12": [0j] * 2,  # noqa: E731
+                                                            "S22": [gamma] * 2})
+    # |Γ| 0,012: within √((U/2)² + δ²) to 10 GHz? U(1)/2 = 0,0075, δ 0,005 → 0,0090 — no; the 0,05 of before passed it.
+    assert kit_standard(load, 1, [sweep(complex(0.012))]).ratio > 1
+    assert kit_standard(load, 1, [sweep(complex(0.012))], KitTolerance(load_gamma=0.05)).ratio < 1
+
+
+def _two_port(frequencies, s11, s21, s12, s22):
+    return TwoPort.from_traces(frequencies, {"S11": [s11] * len(frequencies), "S21": [s21] * len(frequencies),
+                                             "S12": [s12] * len(frequencies), "S22": [s22] * len(frequencies)})
+
+
+def _cascade(*parts):
+    frequencies = parts[0].frequencies
+    traces = {name: [] for name in TRACES}
+    for index in range(len(frequencies)):
+        matrix = (1, 0, 0, 1)
+        for part in parts:
+            matrix = multiply(matrix, to_t(*(part.trace(name)[index] for name in TRACES)))
+        for name, value in zip(TRACES, from_t(matrix)):
+            traces[name].append(value)
+    return TwoPort.from_traces(frequencies, traces)
+
+
+def test_fixture_chains_are_removed_by_t_matrices_on_both_sides():
+    from app.modules.production.vna_dsp import remove_fixture_chains
+
+    f = [1e8, 2e8, 3e8]
+    dut = _two_port(f, 0.05 + 0.02j, 0.9 - 0.1j, 0.9 - 0.1j, 0.03 - 0.04j)
+    a1, a2 = _two_port(f, 0.02j, 0.98, 0.97, 0.01), _two_port(f, 0.03, 0.95j, 0.95j, -0.02)
+    b1 = _two_port(f, 0.015, 0.96 + 0.05j, 0.96 + 0.05j, 0.025j)
+    measured = _cascade(a1, a2, dut, b1)   # port 1 → a1 → a2 → КБ → b1 → port 2
+    b1_as_right = b1                         # right fixtures are oriented with port 1 toward the КБ
+    clean = remove_fixture_chains(measured, [a1, a2], [b1_as_right])
+    for name in TRACES:
+        assert all(abs(x - y) < 1e-12 for x, y in zip(clean.trace(name), dut.trace(name)))
+    assert remove_fixtures(measured) is measured
+
+
+def test_adapter_points_are_taken_from_the_file_never_interpolated():
+    from app.modules.production.vna_dsp import on_frequencies
+
+    data = _two_port([1e8, 2e8, 3e8, 4e8], 0.01, 0.99, 0.99, 0.01)
+    picked = on_frequencies(data, [2e8 + 0.5, 4e8], "Переход СИ.020")
+    assert picked.frequencies == (2e8 + 0.5, 4e8) and len(picked.s11) == 2
+    with pytest.raises(VnaDataError, match="нет точки 250 МГц.*интерполяция запрещена"):
+        on_frequencies(data, [2.5e8], "Переход СИ.020")
+
+
+def _adapter_file(start_hz, step_hz, count, degrees_per_step=0.0):
+    """A short adapter: |S21| 0,999, S21 turning `degrees_per_step` per file step, S11 0,01."""
+    import cmath as c
+
+    frequencies = [start_hz + i * step_hz for i in range(count)]
+    s21 = [0.999 * c.exp(-1j * math.radians(degrees_per_step * i)) for i in range(count)]
+    return TwoPort.from_traces(frequencies, {"S11": [0.01] * count, "S21": s21, "S12": s21, "S22": [0.01] * count})
+
+
+def test_an_adapter_file_is_interpolated_when_its_phase_turns_slowly():
+    """СТО 12.5.3, изм. 1 к ред. 2: linear Re/Im interpolation is allowed when S21 turns ≤ 5° per file step."""
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=0.8)   # a short SMA adapter at the old grid
+    session = [10e6 + 11.24375e6 * 0.5, 20e6, 6000e6]
+    found = resample(file, session, "Переход СИ.020")
+    assert found.interpolated and found.held_from_hz is None and found.phase_step_deg == pytest.approx(0.8)
+    assert found.evidence == "интерполяция Re/Im, шаг фазы S21 ≤ 0,80°"
+    expected = (file.s21[0] + file.s21[1]) / 2   # halfway between the first two file points
+    assert abs(found.data.s21[0] - expected) < 1e-15 and found.data.frequencies == tuple(session)
+    exact = resample(file, file.frequencies[:3], "Переход СИ.020")
+    assert not exact.interpolated and exact.evidence == "точки файла без пересчёта"
+
+
+def test_an_adapter_file_with_a_fast_phase_is_not_interpolated():
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=6.0)   # 6° per step: above the 5° limit
+    with pytest.raises(VnaDataError, match=r"фаза S21 файла меняется на 6,0° за шаг файла \(больше 5°\)"):
+        resample(file, [15e6, 30e6], "Переход СИ.020")
+    assert not resample(file, file.frequencies[:5], "Переход СИ.020").interpolated   # its own points need no rule
+
+
+def test_below_the_file_start_the_first_point_is_held_down_to_1_mhz_only():
+    """изм. 1: below the first file point (≤ 10 МГц) the first point is held down to 1 МГц; nothing above the file."""
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=0.8)
+    found = resample(file, [1e6, 5e6, 10e6], "Переход СИ.020")
+    assert found.held_from_hz == 10e6 and not found.interpolated
+    assert found.data.s21[0] == found.data.s21[1] == file.s21[0] and "удержание 10→1 МГц" in found.evidence
+    with pytest.raises(VnaDataError, match="удержание первой точки допускается только от 10 МГц до 1 МГц"):
+        resample(file, [0.5e6, 10e6], "Переход СИ.020")
+    with pytest.raises(VnaDataError, match="удержание первой точки"):
+        resample(_adapter_file(20e6, 10e6, 10), [5e6, 20e6], "Переход СИ.020")   # a file from 20 МГц is not held
+    with pytest.raises(VnaDataError, match="выше файла не продолжают"):
+        resample(file, [17000e6, 18100e6], "Переход СИ.020")

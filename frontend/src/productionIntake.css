@@ -196,23 +196,35 @@
 .board-empty { padding: 12px 8px; font-size: 13px; text-align: center; }
 .board-more, .board-journal { align-self: center; min-height: 32px; padding: 4px 12px; border: 0; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 13px; cursor: pointer; }
 .board-more:hover { color: var(--primary); }
-.board-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
+/* Карточка (владелец 01.12, «чистить от мусора»): шапка — проект, заказчик, чип срока, «⋯»; строка КБ с PL; низ — только
+   «чего нет» и лёгкая кнопка следующего шага. Закрытая отгруженная — одна строка. */
+.board-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
 .board-card:hover { border-color: var(--primary); }
-.board-card-title { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.board-card.is-closed { padding-block: 4px; }
+.board-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.board-card-title { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--foreground); font: inherit; font-size: 14px;
+  text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .board-card-title strong { font-variant-numeric: tabular-nums; }
 .board-card-customer { font-weight: 400; color: var(--muted-foreground); }
-.board-card-kb { overflow-wrap: anywhere; }
-.board-card-delivery, .board-card-note, .board-card-forecast { font-size: 12px; font-variant-numeric: tabular-nums; }
-.board-card-code { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); }
-.board-card-pl { margin-left: auto; font-variant-numeric: tabular-nums slashed-zero; }
-.board-card-blocker { font-size: 13px; }
-.board-card-blocker small { font-size: 12px; }
-.board-card-ok { font-size: 13px; }
-.board-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 4px; }
-.board-card-actionnote { font-size: 12px; }
-.board-menu { position: relative; margin-left: auto; }
-.board-menu-btn { min-width: 32px; }
-.board-menu-list { position: absolute; right: 0; bottom: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column; min-width: 220px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 4px 16px rgb(0 0 0 / 14%); }
+.board-card-closed { flex: none; font-weight: 600; }
+.board-due { flex: none; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, currentColor 12%, var(--card)); }
+.board-card-kb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.board-card-pl, .board-card-seq { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap;
+  font-variant-numeric: tabular-nums slashed-zero; }
+.board-card-head .board-card-pl { flex: none; }
+.board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 24px; }
+.board-card-status { flex: 0 1 auto; min-width: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.board-card-act { flex: none; margin-left: auto; min-height: 28px; padding: 2px 8px; border: 0; border-radius: 6px; background: transparent; font: inherit;
+  /* Текст кнопки на белом: бирюза темнее на четверть к цвету текста — контраст ≥ 4.5 в обеих темах. */
+  color: color-mix(in srgb, var(--primary) 75%, var(--foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.board-card-act:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 12%, var(--card)); }
+.board-card-act:disabled { color: var(--muted-foreground); cursor: default; }
+.board-card-act:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.board-menu { position: relative; flex: none; margin-left: auto; }
+.board-menu .board-menu-btn { min-width: 28px; min-height: 24px; padding: 0 6px; border-color: transparent; background: transparent; color: var(--muted-foreground); }
+.board-menu .board-menu-btn:hover, .board-menu .board-menu-btn[aria-expanded="true"] { border-color: var(--border); background: var(--accent); color: var(--foreground); }
+.board-menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; display: flex; flex-direction: column; min-width: 220px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 4px 16px rgb(0 0 0 / 14%); }
 .board-menu-list button { min-height: 32px; padding: 4px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .board-menu-list button:hover:not(:disabled) { background: var(--accent); }
 /* Окно карточки: статус и «почему нельзя дальше» сверху, шаги документов, строки по КБ, данные на месте. */
@@ -237,5 +249,6 @@
 .board-window-links { margin: 12px 0 0; }
 @media (max-width: 899px) { .board-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (pointer: coarse) {
-  .board-chip, .board-search, .board-customer, .board-more, .board-group-head, .board-menu-btn, .board-menu-list button { min-height: 40px; }
+  .board-chip, .board-search, .board-customer, .board-more, .board-group-head, .board-menu-btn, .board-menu-list button, .board-card-act { min-height: 40px; }
+  .board-menu .board-menu-btn { min-width: 40px; }
 }

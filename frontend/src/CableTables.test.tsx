@@ -313,12 +313,15 @@ describe("coax column order (owner 23.10: «сделай сортировку н
     expect(link).toHaveAttribute("href", "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-316-50-om");
   });
 
-  it("gives «Частота до» from the cable's cell, else its own card's rated frequency — never a family card's, the span or the cut-off", () => {
+  it("gives «Частота до» from the cable's cell, else its card's rated frequency, else the top of the card's range — a family card's too (owner 01.12), never the cut-off", () => {
     const own: CableRow = { ...ROWS[0], record: { ...ROWS[0].record!, fields: { ...ROWS[0].record!.fields, "Частота до, ГГц": "2,5" } } };
     expect(coaxMaxGhz(own)).toEqual({ text: "2,5" });
     expect(coaxMaxGhz(ROWS[0])).toEqual({ text: "3", from: "рабочая частота по карточке RG-316" });
-    expect(coaxMaxGhz({ ...ROWS[0], card_exact: false })).toBeNull();
-    expect(coaxMaxGhz({ ...ROWS[0], card: { ...ROWS[0].card!, max_operating_ghz: null } })).toBeNull(); // the span 3 / f_c 65,3 are no value
+    expect(coaxMaxGhz({ ...ROWS[0], card_exact: false })).toEqual({ text: "3", from: "рабочая частота как у RG-316" });
+    const unrated = { ...ROWS[0].card!, name: "RG-58", max_operating_ghz: null, span_to_ghz: 1 };
+    expect(coaxMaxGhz({ ...ROWS[0], card: unrated })).toEqual({ text: "1", from: "верх диапазона частот по карточке RG-58" });
+    expect(coaxMaxGhz({ ...ROWS[0], card: unrated, card_exact: false })).toEqual({ text: "1", from: "верх диапазона частот как у RG-58" });
+    expect(coaxMaxGhz({ ...ROWS[0], card: { ...unrated, span_to_ghz: null } })).toBeNull(); // f_c 65,3 is no value
     expect(coaxMaxGhz(ROWS[2])).toBeNull();
   });
 

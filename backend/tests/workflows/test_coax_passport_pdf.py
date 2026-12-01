@@ -238,7 +238,7 @@ def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
                              "band_mhz": [10, 6000], "decision": {"status": "border", "uncertainty": 0.0264},
                              "trace": [{"mhz": 10, "vswr": 1.01}, {"mhz": 3641.7, "vswr": 1.452}, {"mhz": 6000, "vswr": 1.2}]}}
     passport = {"product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.3", "project": "831К.1"},
-                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000]}, "checks": [check],
+                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 6000]}, "checks": [check],
                 "inspected_at": "2026-12-01T12:00:00+03:00", "certificate": {"made_on": "2026-12-01"}}
     text = " ".join(_text(coax_passport_pdf(passport)).split())
     assert "ЧЕРНОВИК" in text and "требуется перемер" in text and "решение о приёмке не принято" in text
@@ -247,14 +247,14 @@ def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
     assert passport_basis(passport) is None and passport_status("FRX.831К.КБ2.3", passport) == "на границе — требуется перемер"
 
 
-def test_the_written_norm_is_rounded_to_the_nearest_005():
-    """Владелец 01.12.2026: норма КСВН — до БЛИЖАЙШИХ 0,05 («не принято писать 1,44», «1,96 можно и вниз»)."""
+def test_the_passport_prints_the_norm_as_the_calculator_gave_it():
+    """Норму до ближайших 0,05 округляет расчёт нормы (`coax_vswr.norm_step`); норма заказчика — как написана; паспорт
+    сам не округляет."""
     from app.workflows.coax_passport_pdf import norm_line, written_norm
 
-    assert [written_norm(value) for value in (1.44, 1.45, 1.3, 1.51, 1.2, 1.4001, 1.42, 1.96, 1.425)] == [
-        1.45, 1.45, 1.3, 1.5, 1.2, 1.4, 1.4, 1.95, 1.45]
+    assert [written_norm(value) for value in (1.45, 1.4, 1.37)] == [1.45, 1.4, 1.37]
     assert written_norm(None) is None
-    assert norm_line({"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000]}).startswith(
+    assert norm_line({"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 6000]}).startswith(
         "не более 1,45 в полосе 10 МГц – 6 ГГц")
 
 
@@ -270,7 +270,7 @@ def _v3_passport(*, approval=True, loss_db=2.14):
     passport = {
         "product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.1", "project": "831К.1", "length_m": 1.0},
         "etk": {}, "inspected_at": "2026-12-01T12:00:00+03:00", "certificate": {"made_on": "2026-12-01"},
-        "norm": {"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000],
+        "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 6000],
                  "loss": {"status": "ok", "loss_max_db": 2.3, "cable_db": 1.934, "connector_db": 0.294, "top_mhz": 6000}},
         "inspector": {"name": "Васильев А."},
         "checks": [{

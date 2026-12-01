@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 import json
+import re
 from typing import Sequence
 from uuid import UUID, uuid4
 
@@ -68,12 +69,14 @@ from .traceability import (
     WorkStatus,
     box_code_key,
     box_code_prefix,
+    factory_number_key,
     issue_box_number,
     issue_defect_number,
     next_box_code,
     operator_short_code,
 )
 from .vswr import VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
+from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
 
@@ -601,6 +604,9 @@ FACTORY_NUMBER_CHECK = (
 )
 
 
+SERIAL_STATUS_CHECK = "status IN ('В работе', 'Принято ОТК', 'Сдано на ГП', 'Брак', 'На доработке')"
+
+
 class ProductionSerialRow(Base):
     __tablename__ = "production_serials"
     __table_args__ = (
@@ -609,6 +615,8 @@ class ProductionSerialRow(Base):
         Index("ux_production_serial_factory_number", "factory_number", unique=True),
         Index("ux_production_serial_task_item_serial", "task_id", "item_serial", unique=True),
         CheckConstraint(FACTORY_NUMBER_CHECK, name="ck_production_serial_factory_number"),
+        # 0224: пять статусов изделия, «На доработке» — после «На доработку» ОТК или решения «Доработка» по браку.
+        CheckConstraint(SERIAL_STATUS_CHECK, name="ck_production_serial_status"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     serial_number: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
@@ -715,6 +723,8 @@ class ProductionQcInstrumentRow(Base):
 # Автоматический вердикт сходится с нормой (0142, 0182) и с правилом решения СТО ФРАК-002-2026 п. 13.3 (0200): первый замер —
 # годно ≤ нормы, брак > нормы, «на границе» в пределах ±U ВАЦ; повтор «на границе» — брак > нормы + U, иначе годно или
 # ещё «на границе» (повтор не закончен). Допуск 1e-6 — только шум float в SQLite на самой границе ±U (в PG numeric точен).
+# С ред. 2 СТО (12.4.1) перемер КБ строже: годно — только ниже нормы − U, снова в ±U — «на границе» до решения
+# контролёра. Ограничение это допускает (оно шире); ужесточать его — отдельная миграция.
 VSWR_AUTO_VERDICT = (
     "verdict_manual OR (complete IS FALSE AND verdict = 'fail') OR (norm_vswr_max IS NOT NULL AND ("
     "(repeat_of IS NULL AND ((verdict = 'pass' AND max_vswr <= norm_vswr_max)"
@@ -832,6 +842,91 @@ class ProductionQcDecisionRow(Base):
     decided_by: Mapped[str] = mapped_column(String(255), nullable=False)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     act_reference: Mapped[str] = mapped_column(Text(), nullable=False)
+
+
+def _sql_values(values) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+# 0224: ОТК по изделиям — попытка изделия и её чек-лист (qc_items.py). Те же правила, что в миграции.
+QC_REVIEW_CHECKS = {
+    "ck_production_qc_review_state": "state IN ('open', 'accepted', 'rework', 'rejected')",
+    "ck_production_qc_review_attempt": "attempt >= 1",
+    "ck_production_qc_review_version": "version >= 1",
+    "ck_production_qc_review_decided": (
+        "(state = 'open' AND decided_at IS NULL) OR "
+        "(state <> 'open' AND decided_at IS NOT NULL AND inspector_id IS NOT NULL AND length(trim(inspector_name)) > 0)"),
+    "ck_production_qc_review_rework_reason": "state <> 'rework' OR length(trim(reason)) > 0",
+    "ck_production_qc_review_reject": (
+        "(state = 'rejected' AND defect_number IS NOT NULL AND length(trim(defect_character)) > 0 "
+        "AND length(trim(defect_description)) > 0) OR (state <> 'rejected' AND defect_number IS NULL)"),
+    "ck_production_qc_review_disposition": (
+        "(disposition IS NULL AND disposed_at IS NULL) OR (state = 'rejected' AND "
+        f"disposition IN ({_sql_values(item.value for item in DefectDisposition)})"
+        " AND disposed_at IS NOT NULL AND length(trim(disposed_by)) > 0 AND length(trim(act_reference)) > 0)"),
+    "ck_production_qc_review_box": (
+        "box_id IS NULL OR state = 'accepted' OR "
+        "(state = 'rejected' AND disposition IN ('Списание', 'Использовать как есть'))"),
+}
+QC_REVIEW_CHECK_CHECKS = {
+    "ck_production_qc_review_check_kind": f"kind IN ({_sql_values(QC_CHECK_KINDS)})",
+    "ck_production_qc_review_check_position": "position >= 1",
+    "ck_production_qc_review_check_title": "length(trim(title)) > 0",
+    "ck_production_qc_review_check_result": (
+        "result IS NULL OR (result IN ('ok', 'fail') AND checked_at IS NOT NULL AND length(trim(checked_by)) > 0)"),
+    "ck_production_qc_review_check_vswr": "vswr_measurement_id IS NULL OR kind = 'vswr'",
+}
+
+
+class ProductionQcReviewRow(Base):
+    __tablename__ = "production_qc_reviews"
+    __table_args__ = (
+        UniqueConstraint("serial_id", "attempt", name="uq_production_qc_review_serial_attempt"),
+        UniqueConstraint("defect_number", name="uq_production_qc_review_defect_number"),
+        Index("ux_production_qc_review_open", "serial_id", unique=True,
+              sqlite_where=text("state = 'open'"), postgresql_where=text("state = 'open'")),
+        *(CheckConstraint(sql, name=name) for name, sql in QC_REVIEW_CHECKS.items()),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    serial_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_serials.id", ondelete="RESTRICT"), nullable=False, index=True)
+    attempt: Mapped[int] = mapped_column(Integer(), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    etk_revision: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    box_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_boxes.id", ondelete="RESTRICT"), nullable=True, index=True)
+    inspector_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("identity_users.id", ondelete="RESTRICT"), nullable=True)
+    inspector_name: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    defect_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    defect_character: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    defect_description: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    disposition: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    disposed_by: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    disposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    act_reference: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    checks: Mapped[list[ProductionQcReviewCheckRow]] = relationship(
+        lazy="selectin", order_by="ProductionQcReviewCheckRow.position")
+
+
+class ProductionQcReviewCheckRow(Base):
+    __tablename__ = "production_qc_review_checks"
+    __table_args__ = tuple(CheckConstraint(sql, name=name) for name, sql in QC_REVIEW_CHECK_CHECKS.items())
+    review_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_qc_reviews.id", ondelete="RESTRICT"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer(), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    criterion: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    source: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    tools: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    required: Mapped[bool] = mapped_column(Boolean(), nullable=False)
+    result: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    value: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    instrument_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_instruments.id", ondelete="RESTRICT"), nullable=True)
+    vswr_measurement_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_vswr_measurements.id", ondelete="RESTRICT"), nullable=True)
+    checked_by: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 _HYDRATE_CHUNK = 500  # task ids per IN list: well under SQLite's and PostgreSQL's bound-parameter limits
@@ -1577,6 +1672,12 @@ class SqlAlchemyBoxRepository:
         row = self.session.get(ProductionBoxRow, box_id)
         return self._domain(row) if row is not None else None
 
+    def fresh(self, box_id: UUID) -> ProductionBox | None:
+        """Коробка, перечитанная из базы (после замка задания): то, что успела записать другая транзакция."""
+        row = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.id == box_id)
+                                  .execution_options(populate_existing=True))
+        return self._domain(row) if row is not None else None
+
     def by_number(self, number: str) -> ProductionBox | None:
         row = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.number == number).limit(1))
         return self._domain(row) if row is not None else None
@@ -2316,6 +2417,21 @@ class SqlAlchemySerialRepository:
         chosen = sorted(accepted_rows + rejected_rows, key=lambda row: row.position)
         return [self._domain(row) for row in chosen]
 
+    def assign_qc_items(self, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID]) -> list[SerialUnit]:
+        """ОТК по изделиям (0224): решённые поштучно изделия — в коробку ОТК, годные «Принято ОТК», списанные «Брак».
+        Изделие уже в коробке или сданное на ГП — отказ, а не перенос."""
+        wanted = {**{item: SerialStatus.QC_ACCEPTED for item in accepted}, **{item: SerialStatus.DEFECT for item in rejected}}
+        if len(wanted) != len(accepted) + len(rejected):
+            raise ProductionValidationError("Изделие указано в коробке дважды")
+        rows = list(self.session.scalars(select(ProductionSerialRow).where(
+            ProductionSerialRow.id.in_(list(wanted))).order_by(ProductionSerialRow.position).with_for_update()))
+        if len(rows) != len(wanted) or any(row.current_box_id is not None for row in rows):
+            raise ProductionValidationError("Изделие уже в коробке ОТК или не найдено")
+        for row in rows:
+            row.current_box_id = box_id
+            row.status = wanted[row.id].value
+        return [self._domain(row) for row in rows]
+
     def mark_handed(self, box_id: UUID, grn: str) -> None:
         rows = self.session.scalars(select(ProductionSerialRow).where(
             ProductionSerialRow.current_box_id == box_id,
@@ -2517,6 +2633,147 @@ class SqlAlchemyQcRepository:
         ))
 
 
+class SqlAlchemyQcReviewRepository:
+    """Попытки ОТК изделий (0224) и коробки, сданные в ОТК и ещё не принятые."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    @staticmethod
+    def _domain(row: ProductionQcReviewRow) -> QcReview:
+        return QcReview(
+            id=row.id, serial_id=row.serial_id, attempt=row.attempt, state=ReviewState(row.state), version=row.version,
+            etk_revision=row.etk_revision, opened_at=row.opened_at, box_id=row.box_id, inspector_id=row.inspector_id,
+            inspector_name=row.inspector_name, decided_at=row.decided_at, reason=row.reason,
+            defect_number=row.defect_number, defect_character=row.defect_character,
+            defect_description=row.defect_description,
+            disposition=DefectDisposition(row.disposition) if row.disposition else None,
+            disposed_by=row.disposed_by, disposed_at=row.disposed_at, act_reference=row.act_reference,
+            checks=tuple(ReviewCheck(
+                position=item.position, kind=item.kind, title=item.title, criterion=item.criterion, source=item.source,
+                tools=item.tools, required=item.required, result=item.result, value=item.value,
+                instrument_id=item.instrument_id, vswr_measurement_id=item.vswr_measurement_id,
+                checked_by=item.checked_by, checked_at=item.checked_at,
+            ) for item in row.checks),
+        )
+
+    def serial(self, serial_id: UUID) -> SerialUnit | None:
+        row = self.session.scalar(select(ProductionSerialRow).where(ProductionSerialRow.id == serial_id)
+                                  .execution_options(populate_existing=True))
+        return SqlAlchemySerialRepository._domain(row) if row is not None else None
+
+    def serials(self, serial_ids: Sequence[UUID]) -> list[SerialUnit]:
+        if not serial_ids:
+            return []
+        rows = self.session.scalars(select(ProductionSerialRow).where(ProductionSerialRow.id.in_(list(serial_ids))))
+        return [SqlAlchemySerialRepository._domain(row) for row in rows]
+
+    def find_serials(self, query: str) -> list[SerialUnit]:
+        """Скан или ввод: серийный номер ERP «ПЗ-0001-0003» или заводской FRX… (ключ скана 0222: регистр, «K/К», нули k);
+        набранное латиницей «KB1» пробует и «КБ1»."""
+        text_query = str(query or "").strip()
+        if not text_query:
+            return []
+        rows = list(self.session.scalars(select(ProductionSerialRow).where(
+            func.upper(ProductionSerialRow.serial_number) == text_query.upper())))
+        if not rows and (key := factory_number_key(text_query)) is not None:
+            keys = {key}
+            if re.search(r"KB(?=\d)", text_query, re.IGNORECASE):
+                keys.add(factory_number_key(re.sub(r"KB(?=\d)", "КБ", text_query, flags=re.IGNORECASE)))
+            rows = [row for row in self.session.scalars(select(ProductionSerialRow).where(
+                ProductionSerialRow.item_serial == key[1], ProductionSerialRow.factory_number.is_not(None)))
+                if factory_number_key(row.factory_number) in keys]
+        return [SqlAlchemySerialRepository._domain(row) for row in rows]
+
+    def _select(self):
+        return select(ProductionQcReviewRow).execution_options(populate_existing=True)
+
+    def for_serial(self, serial_id: UUID) -> list[QcReview]:
+        rows = self.session.scalars(self._select().where(ProductionQcReviewRow.serial_id == serial_id)
+                                    .order_by(ProductionQcReviewRow.attempt))
+        return [self._domain(row) for row in rows]
+
+    def for_task(self, task_id: UUID) -> list[QcReview]:
+        rows = self.session.scalars(self._select().join(
+            ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,
+        ).where(ProductionSerialRow.task_id == task_id).order_by(ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt))
+        return [self._domain(row) for row in rows]
+
+    def board(self, since: datetime) -> list[QcReview]:
+        """Попытки для доски ОТК: не принятые в коробку, брак без решения и решённые с `since` (колонка «Принято»)."""
+        rows = self.session.scalars(self._select().join(
+            ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,
+        ).where(or_(
+            ProductionSerialRow.current_box_id.is_(None),
+            and_(ProductionQcReviewRow.state == ReviewState.REJECTED.value, ProductionQcReviewRow.disposition.is_(None)),
+            ProductionQcReviewRow.decided_at >= since,
+        )).order_by(ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt))
+        return [self._domain(row) for row in rows]
+
+    def items_in_progress(self, task_id: UUID) -> bool:
+        """У задания есть изделия в ОТК по номерам, чья коробка ещё не принята."""
+        return self.session.scalar(select(func.count()).select_from(ProductionQcReviewRow).join(
+            ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,
+        ).where(ProductionSerialRow.task_id == task_id, ProductionSerialRow.current_box_id.is_(None))) > 0
+
+    def add(self, review: QcReview) -> None:
+        row = ProductionQcReviewRow(id=review.id, serial_id=review.serial_id, attempt=review.attempt)
+        self._write(row, review)
+        self.session.add(row)
+        self.session.flush()
+
+    def save(self, review: QcReview, expected_version: int) -> None:
+        row = self.session.get(ProductionQcReviewRow, review.id, populate_existing=True)
+        if row is None or row.version != expected_version:
+            raise ConcurrentProductionUpdate("Попытка ОТК изделия изменилась — обновите карточку")
+        changed = self.session.execute(update(ProductionQcReviewRow).where(
+            ProductionQcReviewRow.id == review.id, ProductionQcReviewRow.version == expected_version,
+        ).values(version=review.version).execution_options(synchronize_session=False)).rowcount
+        if changed != 1:
+            raise ConcurrentProductionUpdate("Попытка ОТК изделия изменилась — обновите карточку")
+        self.session.refresh(row)
+        self._write(row, review)
+        self.session.flush()
+
+    @staticmethod
+    def _write(row: ProductionQcReviewRow, review: QcReview) -> None:
+        for name in ("version", "etk_revision", "opened_at", "box_id", "inspector_id", "inspector_name", "decided_at",
+                     "reason", "defect_number", "defect_character", "defect_description", "disposed_by",
+                     "disposed_at", "act_reference"):
+            setattr(row, name, getattr(review, name))
+        row.state = review.state.value
+        row.disposition = review.disposition.value if review.disposition else None
+        existing = {item.position: item for item in row.checks}
+        for check in review.checks:
+            item = existing.get(check.position)
+            if item is None:
+                item = ProductionQcReviewCheckRow(review_id=review.id, position=check.position)
+                row.checks.append(item)
+            for name in ("kind", "title", "criterion", "source", "tools", "required", "result", "value",
+                         "instrument_id", "vswr_measurement_id", "checked_by", "checked_at"):
+                setattr(item, name, getattr(check, name))
+
+    def queue_boxes(self, task_id: UUID | None = None) -> list[ProductionBox]:
+        """Сданные коробки, которых ОТК ещё не принимал (финальная ли операция — решает вызывающий по заданию)."""
+        query = select(ProductionBoxRow).where(
+            ProductionBoxRow.status.in_((BoxStatus.OPERATOR_CLOSED.value, BoxStatus.CONFIRMED.value)),
+            ~select(ProductionQcInspectionRow.id).where(ProductionQcInspectionRow.box_id == ProductionBoxRow.id).exists(),
+        )
+        if task_id is not None:
+            query = query.where(ProductionBoxRow.task_id == task_id)
+        rows = self.session.scalars(query.order_by(ProductionBoxRow.created_at, ProductionBoxRow.id)
+                                    .execution_options(populate_existing=True))
+        return [SqlAlchemyBoxRepository._domain(row) for row in rows]
+
+    def set_serial_status(self, serial_id: UUID, status: SerialStatus, expected: SerialStatus) -> None:
+        changed = self.session.execute(update(ProductionSerialRow).where(
+            ProductionSerialRow.id == serial_id, ProductionSerialRow.status == expected.value,
+            ProductionSerialRow.current_box_id.is_(None),
+        ).values(status=status.value).execution_options(synchronize_session=False)).rowcount
+        if changed != 1:
+            raise ConcurrentProductionUpdate("Изделие изменилось — обновите карточку")
+
+
 class SqlAlchemyGenealogyRepository:
     def __init__(self, session: Session):
         self.session = session
@@ -2591,6 +2848,7 @@ class SqlAlchemyProductionUnitOfWork:
         self.serials = SqlAlchemySerialRepository(self.session)
         self.deliveries = SqlAlchemyDeliveryRepository(self.session)
         self.qc = SqlAlchemyQcRepository(self.session)
+        self.qc_reviews = SqlAlchemyQcReviewRepository(self.session)
         self.vswr = SqlAlchemyVswrRepository(self.session)
         self.passport_documents = SqlAlchemyPassportDocumentRepository(self.session)
         self.genealogy = SqlAlchemyGenealogyRepository(self.session)

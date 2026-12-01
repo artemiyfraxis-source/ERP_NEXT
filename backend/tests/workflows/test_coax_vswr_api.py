@@ -447,7 +447,7 @@ def test_old_etk_with_a_coax_config_gets_a_computed_norm_and_an_automatic_verdic
 
     assert good.status_code == 200, good.text
     measurement = good.json()["measurement"]
-    assert measurement["norm"]["source"] == "computed" and measurement["norm_vswr_max"] == 1.51
+    assert measurement["norm"]["source"] == "computed" and measurement["norm_vswr_max"] == 1.5
     assert measurement["norm"]["basis"] == "рассчитана по справочникам на 22.09.2026 — ЭТК выпущена до нормы КСВН"
     assert measurement["verdict"] == "pass" and not measurement["verdict_manual"]
     assert bad.json()["measurement"]["verdict"] == "fail"
@@ -525,7 +525,7 @@ def test_task_list_has_only_coax_assemblies_with_counts(production_api):  # noqa
     assert set(rows) == {coax_task["id"], new_task["id"]}
     old = rows[coax_task["id"]]
     assert old["number"] == coax_task["number"] and old["quantity"] == 3 and old["status"]
-    assert {key: old["norm"][key] for key in ("status", "vswr_max", "source")} == {"status": "ok", "vswr_max": 1.51, "source": "computed"}
+    assert {key: old["norm"][key] for key in ("status", "vswr_max", "source")} == {"status": "ok", "vswr_max": 1.5, "source": "computed"}
     assert old["project"] == "591K.3" and old["item"] == coax_task["item"] and old["etk_revision"] is not None
     assert old["required"]["total"] == 3 and old["required"]["measured"] == 1
     assert old["required"]["failed"] == (verdict == "fail")
@@ -742,24 +742,24 @@ def _peak(client, task, vna, peak, position=1):
 
 
 @pytest.mark.parametrize(("peak", "verdict"), [
-    # U для значения нормы 1,35 (п. 13.3): 0,022 · 1,35 / 1,2 = 0,02475 → 0,0248 (Планар S50180 до 10 ГГц).
-    (1.3251, "pass"),     # ниже нормы больше чем на U
-    (1.3252, "border"),   # норма − U — граница включительно
+    # U для значения нормы 1,35 (ред. 2, п. 4.1, 13.3): 0,015 · 1,35² = 0,0273375 → 0,0273 (Планар S50180 до 10 ГГц).
+    (1.3226, "pass"),     # ниже нормы больше чем на U
+    (1.3227, "border"),   # норма − U — граница включительно
     (1.34, "border"),
-    (1.36, "border"),     # выше нормы, но в пределах U — не брак, а повтор
-    (1.3748, "border"),   # норма + U — граница включительно
-    (1.3749, "fail"),     # выше нормы + U — брак сразу
+    (1.36, "border"),     # выше нормы, но в пределах U — не брак, а перемер
+    (1.3773, "border"),   # норма + U — граница включительно
+    (1.3774, "fail"),     # выше нормы + U — брак сразу
 ])
 def test_first_measurement_within_the_vna_uncertainty_of_the_limit_is_border(production_api, peak, verdict):  # noqa: F811
-    """СТО ФРАК-002-2026 п. 13.3: в пределах ±U ВАЦ от нормы — «на границе допуска», повтор в 3 подключениях."""
+    """СТО ФРАК-002-2026 п. 13.3: в пределах ±U ВАЦ от нормы — «на границе допуска», один перемер (п. 12.4.1)."""
     client, _ = production_api
     _as({"quality": "edit", "production": "edit"})
     task = _launch(client, _card({"coaxVswrNorm": NORM}), key=f"border-{peak}")
     measurement = _peak(client, task, _planar(client), peak)
     assert measurement["verdict"] == verdict and measurement["decision"]["status"] == verdict
-    assert measurement["decision"]["uncertainty"] == 0.0248 and measurement["repeat_of"] is None
+    assert measurement["decision"]["uncertainty"] == 0.0273 and measurement["repeat_of"] is None
     if verdict == "border":
-        assert "3 подключения с поворотом 120°" in measurement["decision"]["text"]
+        assert "нужен перемер" in measurement["decision"]["text"] and "120°" in measurement["decision"]["text"]
         assert measurement["verdict_name"] == "На границе допуска"
 
 
@@ -772,28 +772,37 @@ def test_without_a_known_vna_uncertainty_the_norm_alone_decides(production_api):
     assert _peak(client, task, analyser, 1.36, position=2)["verdict"] == "fail"
 
 
-@pytest.mark.parametrize(("repeats", "final"), [
-    ((1.37, 1.365, 1.372), "pass"),  # худший 1,372 ≤ норма + U — годно, хотя выше нормы (тот же файл — не новое подключение)
-    ((1.34, 1.3749), "fail"),       # второе подключение выше нормы + U (1,3748) — брак сразу, без третьего
+@pytest.mark.parametrize(("repeat", "final"), [
+    (1.3226, "pass"),     # перемер ниже нормы − U (1,3227) — годно по перемеру
+    (1.3774, "fail"),     # перемер выше нормы + U (1,3773) — брак
+    (1.3773, "border"),   # перемер снова в пределах ±U — решает контролёр («Принять» / «Брак»)
+    (1.3227, "border"),
 ])
-def test_repeat_in_three_connections_decides_against_norm_plus_uncertainty(production_api, repeats, final):  # noqa: F811
+def test_a_border_assembly_is_decided_by_one_re_measure(production_api, repeat, final):  # noqa: F811
+    """СТО ФРАК-002-2026 ред. 2, п. 12.4.1 (владелец 01.12.2026): у КБ один перемер. Он решает сам, если ясно ниже
+    нормы − U или выше нормы + U; снова «на границе» — решение контролёра (`border_decision`, PR #1076)."""
     client, _ = production_api
     _as({"quality": "edit", "production": "edit"})
-    task = _launch(client, _card({"coaxVswrNorm": NORM}), key=f"repeat-{final}")
+    task = _launch(client, _card({"coaxVswrNorm": NORM}), key=f"repeat-{repeat}")
     vna = _planar(client)
     origin = _peak(client, task, vna, 1.36)
     assert origin["verdict"] == "border"
-    results = [_peak(client, task, vna, peak) for peak in repeats]
-    assert [item["repeat_of"] for item in results] == [origin["id"]] * len(results), [(item["verdict"], item["verdict_reason"]) for item in results]
-    for index, item in enumerate(results[:-1], start=1):
-        assert item["verdict"] == "border" and item["verdict_reason"].startswith(f"Повтор {index} из 3") and item["repeat_set"] == []
-    decided = results[-1]
-    assert decided["verdict"] == final
-    assert [entry["max_vswr"] for entry in decided["repeat_set"]] == list(repeats)
-    assert [entry["attempt"] for entry in decided["repeat_set"]] == [item["attempt"] for item in results]
+    decided = _peak(client, task, vna, repeat)
+    assert decided["repeat_of"] == origin["id"] and decided["verdict"] == final, decided["verdict_reason"]
+    if final == "border":
+        assert "решает контролёр ОТК" in decided["verdict_reason"] and decided["repeat_set"] == []
+    else:
+        assert [entry["max_vswr"] for entry in decided["repeat_set"]] == [1.36, repeat]
+        assert [entry["attempt"] for entry in decided["repeat_set"]] == [origin["attempt"], decided["attempt"]]
     serial = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"][0]
-    assert serial["latest"]["verdict"] == final and serial["attempts"] == 1 + len(repeats)
-    # Повтор решён: следующий замер «на границе» начинает новый повтор, а не продолжает старый.
+    assert serial["latest"]["verdict"] == final and serial["attempts"] == 2
+    if final == "border":
+        # Ревью #1082: пока перемер ждёт контролёра, новый замер позиции не принимается — серию закрывает только решение.
+        response = client.post("/api/production/vswr", json=_body(task, vna, _both([(1000, 1.1), (1800, 1.355), (3000, 1.2)]),
+                                                                  name="1.355.s2p"))
+        assert response.status_code == 422 and "ожидается решение контролёра" in response.text
+        return
+    # Перемер решил сам: следующий замер «на границе» начинает новую серию, а не становится вторым перемером.
     fresh = _peak(client, task, vna, 1.355)
     assert fresh["verdict"] == "border" and fresh["repeat_of"] is None
 

@@ -20,7 +20,6 @@ import math
 import re
 from typing import Any
 
-from app.modules.references.coax_vswr import rounded_vswr_norm
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, INK, MUTED, RULE, SOFT, FraxisPdf, png_qr
 
@@ -87,9 +86,9 @@ def band_text(band: Sequence[Any] | None) -> str:
 
 
 def written_norm(value: Any) -> float | None:
-    """Норма КСВН, как она пишется в паспорте: до БЛИЖАЙШИХ 0,05 (владелец 01.12.2026: 1,44 → 1,45, 1,42 → 1,40,
-    1,96 → 1,95) — `rounded_vswr_norm` расчёта нормы."""
-    return rounded_vswr_norm(float(value)) if value is not None else None
+    """Норма КСВН, как она пишется в паспорте: как её дал расчёт нормы (`coax_vswr.norm_step` — до ближайших 0,05) или
+    заказчик; паспорт сам не округляет."""
+    return float(value) if value is not None else None
 
 
 def norm_max_of(norm: Mapping[str, Any]) -> float | None:
