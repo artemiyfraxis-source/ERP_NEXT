@@ -29,3 +29,6 @@
 .ld-category select { width: auto; max-width: 340px; }
 .grn-form-metadata label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .grn-form-metadata { grid-template-columns: repeat(3, minmax(0, 240px)) auto; justify-content: start; align-items: end; }
+
+.grn-owner-new { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 2fr) auto auto; gap: 8px 12px; align-items: end; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.grn-owner-new .error-banner { grid-column: 1 / -1; margin: 0; }

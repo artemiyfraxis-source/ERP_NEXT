@@ -42,6 +42,7 @@ DEPENDENCIES = {
     # «Станки» (0193, after the transfer): the master (Производство) and the fitter (Задания) read the list and the card.
     "machines_view": machines_api.machines_view_principal,
     "material_owners_view": warehouse_api.material_owners_view_principal,
+    "material_owners_edit": warehouse_api.material_owners_edit_principal,
     # Commands to a machine, «Стоп» included (20.11.2026): Производство or Задания; ОТК only reads «Оборудование».
     "machines_command": machines_api.machines_command_principal,
     # ОБ.019 writes (0195): the fitter and the master write settings, transfers and corrections.
