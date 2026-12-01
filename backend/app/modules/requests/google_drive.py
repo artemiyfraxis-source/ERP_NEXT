@@ -1,10 +1,9 @@
-"""Read-only Google Drive downloader — only for the one-time import of historical КД into the ERP database.
+"""Read-only Google Drive reader for project folders and stored drawings.
 
-КД lives in ERP since 29.09.2026 (owner: off Google Drive). Rows attached while it lived on Drive keep the
-Drive file id; `app.modules.techcards.import_kd_from_drive` fetches their bytes through this client. It signs in as
-the «erp-reader» service account (``ERP_GOOGLE_SERVICE_ACCOUNT_JSON``, JWT on pure Python + ``httpx``, see
-`google_sheets`) with the ``drive.readonly`` scope and makes GET requests only: file metadata and
-``alt=media``. Nothing is ever created, changed or trashed on Drive. Tests run it over ``httpx.MockTransport``.
+It signs in as the «erp-reader» service account (``ERP_GOOGLE_SERVICE_ACCOUNT_JSON``, JWT on pure Python +
+``httpx``, see `google_sheets`) with the ``drive.readonly`` scope and makes GET requests only: file metadata,
+folder listings and ``alt=media``. Nothing is ever created, changed or trashed on Drive. Tests run it over
+``httpx.MockTransport``.
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ class DriveError(RuntimeError):
 
 
 _PATH_ID = re.compile(r"/d/([A-Za-z0-9_-]{10,})")
+_FOLDER_PATH_ID = re.compile(r"/drive/folders/([A-Za-z0-9_-]{10,})")
 _BARE_ID = re.compile(r"^[A-Za-z0-9_-]{10,}$")
 
 
@@ -49,11 +49,29 @@ def drive_file_id(url: str) -> str:
     return ids[0] if ids and _BARE_ID.match(ids[0]) else ""
 
 
+def drive_folder_id(url: str) -> str:
+    """Id папки из ``drive.google.com/drive/folders/<id>`` или ``?id=<id>``; иначе пусто."""
+    text = str(url or "").strip()
+    found = _FOLDER_PATH_ID.search(urlparse(text).path)
+    if found:
+        return found.group(1)
+    ids = parse_qs(urlparse(text).query).get("id") or []
+    return ids[0] if ids and _BARE_ID.match(ids[0]) else ""
+
+
 @dataclass(frozen=True)
 class DriveDownload:
     name: str
     mime_type: str
     content: bytes
+
+
+@dataclass(frozen=True)
+class DriveEntry:
+    id: str
+    name: str
+    mime_type: str
+    modified_time: str
 
 
 class GoogleDriveReader:
@@ -125,6 +143,46 @@ class GoogleDriveReader:
             mime_type=str(meta.get("mimeType") or "") or "application/octet-stream",
             content=content,
         )
+
+    def list_folder(self, folder_id: str) -> list[DriveEntry]:
+        """All direct children of a Drive folder, including items in shared drives."""
+        page_token = ""
+        entries: list[DriveEntry] = []
+        while True:
+            params = [
+                ("q", f"'{folder_id}' in parents and trashed=false"),
+                ("fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"),
+                ("supportsAllDrives", "true"),
+                ("includeItemsFromAllDrives", "true"),
+            ]
+            if page_token:
+                params.append(("pageToken", page_token))
+            try:
+                response = self._client.get(
+                    FILES_API,
+                    params=params,
+                    headers={"Authorization": f"Bearer {self._access_token()}"},
+                )
+            except httpx.HTTPError as error:
+                raise DriveError("Google Диск не ответил — повторите позже.") from error
+            if response.status_code in (403, 404):
+                raise DriveError(
+                    f"Папка {folder_id} не найдена на Диске или {self.account.client_email} не может её прочитать "
+                    f"(HTTP {response.status_code}).",
+                    "missing",
+                )
+            if response.status_code >= 300:
+                raise DriveError(f"Google Диск ответил ошибкой HTTP {response.status_code} на папку {folder_id}.")
+            body = response.json()
+            entries.extend(DriveEntry(
+                id=str(item.get("id") or ""),
+                name=str(item.get("name") or ""),
+                mime_type=str(item.get("mimeType") or ""),
+                modified_time=str(item.get("modifiedTime") or ""),
+            ) for item in body.get("files") or [])
+            page_token = str(body.get("nextPageToken") or "")
+            if not page_token:
+                return entries
 
     def parent_folder(self, file_id: str) -> tuple[str, str] | None:
         """Прямая папка файла: ``(id, имя)``; ``None`` — у файла нет папки, видимой сервисному аккаунту."""

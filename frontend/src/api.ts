@@ -5488,6 +5488,16 @@ export interface KitsetLoadResult {
   reserve_error?: string;
 }
 
+export interface KdPullResult {
+  attached: Array<[string, string]>;
+  already_present: number;
+  assemblies_without_files: string[];
+  files_unmatched: string[];
+  failed: string[];
+  folder_url: string;
+  folder_found_now: boolean;
+}
+
 export interface KitsetSupplyLine {
   /** Opaque supply selection key; absent on older servers. */
   key?: string;
@@ -5653,6 +5663,7 @@ export const kitsetsApi = {
   setFolder: (project: string, url: string) =>
     api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder`, { method: "PUT", body: JSON.stringify({ url }) }),
   folderFromCalc: (project: string) => api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder/from-calc`, { method: "POST" }),
+  pullKd: (project: string) => api<{ card: KitsetCard; res: KdPullResult }>(`${kitsetPath(project)}/documents/from-folder`, { method: "POST" }),
   addDocument: (project: string, payload: { index: string; file_name: string; content_type: string; content_b64: string }) =>
     api<{ res: KitsetDocument }>(`${kitsetPath(project)}/documents`, { method: "POST", body: JSON.stringify(payload) }),
   documentUrl: (project: string, id: string) => `${kitsetPath(project)}/documents/${encodeURIComponent(id)}`,

@@ -15,6 +15,7 @@ import {
   type KitsetIssueAssembly,
   type KitsetJournalEvent,
   type KitsetLoadResult,
+  type KdPullResult,
   type KitsetLot,
   type KitsetReserve,
   type KitsetStockLot,
@@ -197,6 +198,19 @@ export function deleteSummary(res: KitsetDeleteResult) {
   // тот же текст печатает команда purge_project_tails.
   const tails = [res.tails?.message, res.tails_error].filter(Boolean).join(" ");
   return tails ? `${card}. ${tails}` : card;
+}
+
+function kdPullSummary(result: KdPullResult): string {
+  const parts: string[] = [];
+  if (!result.attached.length && result.already_present) parts.push(`Новых файлов нет, уже были ${result.already_present}`);
+  else {
+    parts.push(`Вложено файлов: ${result.attached.length}`);
+    if (result.already_present) parts.push(`уже были ${result.already_present}`);
+  }
+  if (result.assemblies_without_files.length) parts.push(`без файлов: ${result.assemblies_without_files.join(", ")}`);
+  if (result.files_unmatched.length) parts.push(`не к чему привязать: ${result.files_unmatched.join(", ")}`);
+  if (result.failed.length) parts.push(`не загружены: ${result.failed.join(", ")}`);
+  return parts.join("; ");
 }
 
 const DELETE_TEXT = "Проект уйдёт целиком: состав и спецификация, сам проект в реестре ERP, его журнал в плане "
@@ -412,6 +426,7 @@ function KitsetCardView({ project, principal, canEdit, canRequest, back }: {
   const [deleting, setDeleting] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderFinding, setFolderFinding] = useState(false);
+  const [pullingKd, setPullingKd] = useState(false);
 
   /** «Папка?»: сервер находит папку проекта по ссылке на расчёт (файл расчёта лежит в ней) и сохраняет ссылку. */
   async function findFolder() {
@@ -420,6 +435,17 @@ function KitsetCardView({ project, principal, canEdit, canRequest, back }: {
     try { setCard((await kitsetsApi.folderFromCalc(project)).card); }
     catch (reason) { setError(message(reason, "Папка не найдена")); }
     finally { setFolderFinding(false); }
+  }
+
+  async function pullKd() {
+    if (!card || pullingKd) return;
+    setPullingKd(true); setError(""); setNote("");
+    try {
+      const result = await kitsetsApi.pullKd(card.project);
+      setCard(result.card);
+      setNote(kdPullSummary(result.res));
+    } catch (reason) { setError(message(reason, "Не удалось подтянуть КД")); }
+    finally { setPullingKd(false); }
   }
 
   /* kitRefresh: перечитать расчёт по сохранённой ссылке. Номер карточки передаётся явно: в ячейке расчёта он бывает
@@ -509,10 +535,14 @@ function KitsetCardView({ project, principal, canEdit, canRequest, back }: {
         ? <a className="kit-calc-link" href={card.folder_url} target="_blank" rel="noopener">Папка</a>
         : canEdit && card.calc_source && <button type="button" className="link-button" disabled={folderFinding}
             title="Найти папку проекта по ссылке на расчёт" onClick={() => void findFolder()}>Папка?</button>}
+      {canEdit && (card.calc_source || card.folder_url) && <button type="button" className="link-button" disabled={pullingKd}
+        title="Вложить чертежи из папки проекта на Диске по децимальному номеру КБ" onClick={() => void pullKd()}>
+        {pullingKd ? "Подтягиваю…" : "Подтянуть КД"}
+      </button>}
       <KdLinks card={card} />
     </p>
     {blockerInfo && <p className="kit-blocker"><StatusChip status={blockerInfo.type} /> <span>с {formatDay(blockerInfo.since)} · {blockerInfo.text} — {blockerInfo.who}</span></p>}
-    {note && <div className="kit-actions"><span className="muted">{note}</span></div>}
+    {note && <div className="kit-actions"><span className="muted" role="status">{note}</span></div>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}
       onSaved={(next) => { setCard(next); setFolderOpen(false); }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
