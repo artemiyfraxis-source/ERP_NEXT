@@ -5,6 +5,7 @@ import type { MachineRow, Tone } from "./machinesApi";
 import { openSection } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { ArinstBench, VnaBench } from "./VnaBench";
+import { VnaJournal } from "./VnaJournal";
 import type { VnaBenchDevice } from "./vnaBenchApi";
 
 /* Карточка анализатора цепей в «Оборудовании» (владелец 20.11.2026: «зачем ВАЦ в ОТК, если карточка оборудования в
@@ -206,8 +207,29 @@ export function ArinstWork({ row, canQuality }: { row: MachineRow; canQuality: b
 /** Карточка анализатора: Planar — `VnaBench`; Arinst — диагностическое рабочее место; любой другой — паспорт.
  *  `row` null — рабочее место открыто ссылкой, а прибора в списке агентов нет. `benchNumber`: null — ещё проверяем,
  *  «» — рабочее место на сервере не отвечает. */
-export function AnalyserCard({ row, benchNumber, canQuality, close }: {
-  row: MachineRow | null; benchNumber: string | null; canQuality: boolean; close: () => void;
+/** Planar: «Рабочее место» (сеанс остаётся открытым при переходе на журнал) и «Журнал замеров» прибора. */
+function PlanarWork({ row, canQuality, otkSerial }: { row: MachineRow | null; canQuality: boolean; otkSerial?: string }) {
+  const [tab, setTab] = useState<"bench" | "journal">("bench");
+  const tabs: ["bench" | "journal", string][] = [["bench", "Рабочее место"], ["journal", "Журнал замеров"]];
+  return <>
+    <div className="seg-tabs" role="tablist" aria-label="Работа с ВАЦ" onKeyDown={(event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? "bench" : event.key === "End" ? "journal" : tab === "bench" ? "journal" : "bench";
+      setTab(next); event.currentTarget.querySelector<HTMLButtonElement>(`#vna-card-${next}-tab`)?.focus();
+    }}>
+      {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`vna-card-${key}-tab`} aria-controls={`vna-card-${key}`}
+        tabIndex={tab === key ? 0 : -1} className={tab === key ? "on" : ""} aria-selected={tab === key} onClick={() => setTab(key)}>{label}</button>)}
+    </div>
+    <div role="tabpanel" id="vna-card-bench" aria-labelledby="vna-card-bench-tab" hidden={tab !== "bench"}>
+      <VnaBench canEdit={canQuality} otkSerial={otkSerial} connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />
+    </div>
+    {tab === "journal" && <div role="tabpanel" id="vna-card-journal" aria-labelledby="vna-card-journal-tab"><VnaJournal /></div>}
+  </>;
+}
+
+export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }: {
+  row: MachineRow | null; benchNumber: string | null; canQuality: boolean; close: () => void; otkSerial?: string;
 }) {
   const bench = row ? drivesBench(row, benchNumber) : Boolean(benchNumber);
   const planar = !row || row.vna === "s2vna";
@@ -219,7 +241,7 @@ export function AnalyserCard({ row, benchNumber, canQuality, close }: {
         <button type="button" className="secondary small" onClick={close}>Закрыть</button>
       </header>
       {planar && (!canQuality ? <p className="machine-muted">Рабочее место ВАЦ открыто сотрудникам с «ОТК» на правку.</p>
-        : bench ? <VnaBench canEdit={canQuality} connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />
+        : bench ? <PlanarWork row={row} canQuality={canQuality} otkSerial={otkSerial} />
           : benchNumber === null ? <p className="empty" role="status">Загрузка…</p>
             : benchNumber === "" ? <p className="warning-inline" role="status">Рабочее место ВАЦ на сервере сейчас не отвечает — обновите страницу позже.</p>
               : <p className="machine-muted">Рабочее место ВАЦ ведёт {benchNumber}; этим прибором оно не управляет.</p>)}
