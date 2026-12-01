@@ -66,7 +66,7 @@ def test_the_label_says_what_the_storekeeper_reads_by_eye():
     # The name wraps to two lines, the ellipsis only ends the second one; then the manufacturer and the place.
     assert texts[3].startswith("Провод МГТФ") and not texts[3].endswith("…")
     assert texts[4].endswith("…")
-    assert texts[5:] == ("JST", "1F4 · ЦАР", "поступило 31.08.2026 · серия L-2026-07")
+    assert texts[5:] == ("JST", "1F4 · ЦАР", "поступило 31.08.2026 · партия L-2026-07")
 
 
 def test_the_article_is_dropped_only_when_it_is_the_name_itself():
@@ -243,7 +243,7 @@ def test_wide_label_is_100_by_50_with_every_field(code_type):
     assert texts[:3] == ("ГРН", "FRX.26.0000041-12", "510210200")
     # The name in full, over up to three lines.
     assert " ".join(texts[3:-3]) == WIDE.item_name and 1 <= len(texts) - 6 <= 3
-    assert texts[-3:] == ("JST", "1F4 · ЦАР", "поступило 25.09.2026 · серия 12/2026")
+    assert texts[-3:] == ("JST", "1F4 · ЦАР", "поступило 25.09.2026 · партия 12/2026")
     assert label.qr_module_dots == (None if code_type == "code128" else 12)
     assert label.bar_module_dots == (None if code_type == "qr" else 3)
     assert not label.overflow
