@@ -31,7 +31,8 @@ from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures
 from .vna_sessions import Profile, Standard, fingerprint
 from .vna_screens import FULL_BAND_HZ
 
-ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards")
+# «adhoc» — сборка из справочников без задания (владелец 01.12.2026, 0223).
+ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards", "adhoc")
 TARGETS = ("dut", "port1", "port2", "thru", "thru_bent")
 VERDICTS = ("pass", "border", "fail", "not_judged")
 ALL_TRACES = ("S11", "S21", "S12", "S22")

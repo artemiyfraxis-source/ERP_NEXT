@@ -218,7 +218,8 @@ test("every file outside frontend/ that the frontend imports is copied into the 
   for (const name of files) {
     const source = await readFile(join(frontend, "src", name), "utf8");
     for (const match of source.matchAll(/from\s+["']((?:\.\.\/)+[^"']+)["']/g)) {
-      const absolute = resolve(dirname(join(frontend, "src", name)), match[1]);
+      // A Vite query (`?raw`, `?url`) names the same file.
+      const absolute = resolve(dirname(join(frontend, "src", name)), match[1].replace(/\?.*$/, ""));
       if (absolute.startsWith(frontend + sep)) continue;
       const target = relative(root, absolute).split(sep).join("/");
       assert.ok(copied.some((path) => target === path || (path.endsWith("/") && target.startsWith(path))),
