@@ -54,6 +54,7 @@ class SerialRepository(Protocol):
     def by_position(self, task_id: UUID, position: int) -> SerialUnit | None: ...
     # Изделия с последним замером КСВН «не годно» идут в брак первыми (vswr.py).
     def assign_qc(self, task_id: UUID, box_id: UUID, accepted: int, rejected: int) -> Sequence[SerialUnit]: ...
+    def assign_qc_items(self, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID]) -> Sequence[SerialUnit]: ...
 
 
 class QcRepository(Protocol):
@@ -132,6 +133,11 @@ class InspectBoxCommand:
     instrument_ids: tuple[UUID, ...]
     actor: Actor
     now: datetime
+    # ОТК по изделиям (0224, `qc_items.finalize_task_boxes`): номера изделий решены поштучно — в коробку идут именно они.
+    accepted_serial_ids: tuple[UUID, ...] = ()
+    rejected_serial_ids: tuple[UUID, ...] = ()
+    # Номер брака коробки, решённой по изделиям, — номер «Б-N» списанного изделия, а не новый.
+    defect_number: str | None = None
 
 
 @dataclass(frozen=True)
@@ -400,58 +406,84 @@ def delete_instrument_file(instrument_id: UUID, file_id: UUID, actor: Actor, now
 
 def inspect_box(command: InspectBoxCommand, uow: QualityUnitOfWork) -> tuple[ProductionBox, QcInspection, Sequence[SerialUnit]]:
     with uow:
-        box = uow.boxes.get(command.box_id)
-        if box is None:
-            raise KeyError(f"Production box not found: {command.box_id}")
-        if box.version != command.expected_version:
-            raise ProductionValidationError("Коробка изменилась после загрузки формы")
-        if uow.qc.by_box(box.id) is not None:
-            raise ProductionValidationError("Коробка уже принята ОТК")
-        task = uow.production.get(box.task_id)
-        if task is None:
-            raise KeyError(f"Production task not found: {box.task_id}")
-        # Сетевой график: ОТК принимает выход финальной операции (из неё выходит изделие), а не max номера.
-        if box.operation_id != task.final_operation.id:
-            raise ProductionValidationError("ОТК принимает только выход последней операции")
-        if box.available != box.available.to_integral_value():
-            raise ProductionValidationError("Поштучный контроль требует целого количества")
-        if command.accepted < 0 or command.rejected < 0 or command.accepted + command.rejected <= 0:
-            raise ProductionValidationError("Укажите количество годных и брака ОТК")
-        if command.accepted + command.rejected != int(box.available):
-            raise ProductionValidationError("Годные и брак ОТК должны покрывать остаток коробки")
-        if len(set(command.instrument_ids)) != len(command.instrument_ids):
-            raise ProductionValidationError("Одно СИ выбрано дважды")
-        for instrument_id in command.instrument_ids:
-            instrument = uow.instruments.get(instrument_id)
-            if instrument is None:
-                raise ProductionValidationError("Средство измерения не найдено")
-            instrument.validate_for(command.now)
-        character = str(command.defect_character or "").strip()
-        description = str(command.defect_description or "").strip()
-        if command.rejected and (not character or not description):
-            raise ProductionValidationError("Для брака ОТК обязательны характер и описание")
-        defect_number = f"Б-{uow.defects.reserve_number()}" if command.rejected else None
-        # Приёмка ОТК и есть подтверждение коробки (владелец, 13.10): мастер её больше не подтверждает.
-        updated_box = box.qc_accept(Decimal(command.rejected), command.actor.name, command.now)
-        uow.serials.ensure_task(task.id, task.number, task.quantity)
-        serials = uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected)
-        inspection = QcInspection(
-            id=uuid4(), box_id=box.id, inspector_id=command.actor.id,
-            inspected_at=command.now, accepted=command.accepted,
-            rejected=command.rejected, defect_number=defect_number,
-            defect_character=character, defect_description=description,
-            instrument_ids=command.instrument_ids,
-        )
-        uow.boxes.save(updated_box)
-        uow.qc.add(inspection)
-        _audit(box.id, "production.qc_accepted", command.actor, command.now, {
-            "number": box.number, "status": [box.status.value, updated_box.status.value],
-            "accepted": command.accepted, "rejected": command.rejected,
-            "defect_number": defect_number,
-            "instrument_ids": [str(value) for value in command.instrument_ids],
-        }, uow)
+        result = inspect_box_in_transaction(command, uow)
         uow.commit()
-        return updated_box, inspection, serials
+        return result
+
+
+def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWork,
+                               ) -> tuple[ProductionBox, QcInspection, Sequence[SerialUnit]]:
+    """Приёмка коробки ОТК в транзакции вызывающего: числом (партией) или списком решённых изделий (ОТК по изделиям)."""
+    box = uow.boxes.get(command.box_id)
+    if box is None:
+        raise KeyError(f"Production box not found: {command.box_id}")
+    # Места коробки делят приёмка партией и решения по изделиям: строка задания под замок до конца транзакции — до
+    # проверок версии и «уже принята», чтобы гонка двух приёмок давала понятный отказ, а не нарушение UNIQUE.
+    uow.production.lock(box.task_id)
+    fresh = getattr(uow.boxes, "fresh", None)
+    box = fresh(command.box_id) if fresh is not None else box
+    if box is None:
+        raise KeyError(f"Production box not found: {command.box_id}")
+    if box.version != command.expected_version:
+        raise ProductionValidationError("Коробка изменилась после загрузки формы")
+    if uow.qc.by_box(box.id) is not None:
+        raise ProductionValidationError("Коробка уже принята ОТК")
+    task = uow.production.get(box.task_id)
+    if task is None:
+        raise KeyError(f"Production task not found: {box.task_id}")
+    # Сетевой график: ОТК принимает выход финальной операции (из неё выходит изделие), а не max номера.
+    if box.operation_id != task.final_operation.id:
+        raise ProductionValidationError("ОТК принимает только выход последней операции")
+    if box.available != box.available.to_integral_value():
+        raise ProductionValidationError("Поштучный контроль требует целого количества")
+    if command.accepted < 0 or command.rejected < 0 or command.accepted + command.rejected <= 0:
+        raise ProductionValidationError("Укажите количество годных и брака ОТК")
+    if command.accepted + command.rejected != int(box.available):
+        raise ProductionValidationError("Годные и брак ОТК должны покрывать остаток коробки")
+    if len(set(command.instrument_ids)) != len(command.instrument_ids):
+        raise ProductionValidationError("Одно СИ выбрано дважды")
+    for instrument_id in command.instrument_ids:
+        instrument = uow.instruments.get(instrument_id)
+        if instrument is None:
+            raise ProductionValidationError("Средство измерения не найдено")
+        instrument.validate_for(command.now)
+    character = str(command.defect_character or "").strip()
+    description = str(command.defect_description or "").strip()
+    if command.rejected and (not character or not description):
+        raise ProductionValidationError("Для брака ОТК обязательны характер и описание")
+    by_items = bool(command.accepted_serial_ids or command.rejected_serial_ids)
+    if by_items and (len(command.accepted_serial_ids) != command.accepted
+                     or len(command.rejected_serial_ids) != command.rejected):
+        raise ProductionValidationError("Номера изделий не сходятся с годными и браком коробки")
+    reviews = getattr(uow, "qc_reviews", None)
+    if not by_items and reviews is not None and reviews.items_in_progress(task.id):
+        raise ProductionValidationError(
+            "Изделия этого задания проверяются по номерам — решение коробки запишется само, когда решены все её изделия")
+    if command.defect_number is not None and not (by_items and command.rejected):
+        raise ProductionValidationError("Номер брака изделия переносится только в брак коробки, решённой по изделиям")
+    defect_number = (command.defect_number or f"Б-{uow.defects.reserve_number()}") if command.rejected else None
+    # Приёмка ОТК и есть подтверждение коробки (владелец, 13.10): мастер её больше не подтверждает.
+    updated_box = box.qc_accept(Decimal(command.rejected), command.actor.name, command.now)
+    uow.serials.ensure_task(task.id, task.number, task.quantity)
+    serials = (uow.serials.assign_qc_items(box.id, command.accepted_serial_ids, command.rejected_serial_ids)
+               if by_items else uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected))
+    inspection = QcInspection(
+        id=uuid4(), box_id=box.id, inspector_id=command.actor.id,
+        inspected_at=command.now, accepted=command.accepted,
+        rejected=command.rejected, defect_number=defect_number,
+        defect_character=character, defect_description=description,
+        instrument_ids=command.instrument_ids,
+    )
+    uow.boxes.save(updated_box)
+    uow.qc.add(inspection)
+    _audit(box.id, "production.qc_accepted", command.actor, command.now, {
+        "number": box.number, "status": [box.status.value, updated_box.status.value],
+        "accepted": command.accepted, "rejected": command.rejected,
+        "defect_number": defect_number,
+        "instrument_ids": [str(value) for value in command.instrument_ids],
+        **({"by_items": True} if by_items else {}),
+    }, uow)
+    return updated_box, inspection, serials
 
 
 def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWork) -> QcDecision:
