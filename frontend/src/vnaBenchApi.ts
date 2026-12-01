@@ -1,4 +1,4 @@
-import { api, type VnaTransfer, type VswrTracePoint } from "./api";
+import { api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
 
 /* Клиент «ВАЦ — рабочее место» (план «ВАЦ только через ERP», слайс S5). Все формы экрана — в этом одном файле, по
    контракту сервера `backend/app/workflows/vna_bench_api.py` (S3/S4): входы — его модели SessionInput/Target/CheckInput,
@@ -96,7 +96,9 @@ export type VnaBenchTarget =
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;
     item: string; operation_id?: string | null;
-  };
+  }
+  /** «Собрать сборку из базы»: разъёмы сторон А и Б, кабель и длина; без задания (владелец 01.12.2026). */
+  | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string };
 
 export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrument" }> & {
   interfaces_text: string;
@@ -123,7 +125,15 @@ export interface VnaBenchPlan {
   connection_hint: string | null;
   /** Почему замер по плану невозможен (нет полосы в ЭТК, профиль > 4001 точки, другая калибровка). */
   refusal: VnaBenchRefusal | null;
+  /** Переходы между кабелями стенда (концы SMA) и разъёмами изделия; `characterized` — у перехода есть свой файл. */
+  adapters?: VnaBenchAdapter[];
+  /** КБ: почему поправка на переходы не вносится (или какой переход нужен). */
+  adapter_note?: string | null;
+  /** «Сначала померьте переход СИ.0xx»: какой переход мерить первым. */
+  adapter_to_measure?: VnaBenchAdapter | null;
 }
+
+export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean }
 
 export interface VnaBenchConnection {
   no: number;
@@ -143,6 +153,8 @@ export interface VnaBenchVerdict {
   reason: string | null;
   /** Окончательный (после трёх подключений или сразу) — можно записывать. */
   final: boolean;
+  /** КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026). */
+  decision_needed?: boolean;
 }
 
 export interface VnaBenchItem {
@@ -415,6 +427,20 @@ export interface VnaHistoryRow {
   max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
 }
 
+/** Разъём БД.КОАКС для «Собрать сборку из базы»: КСВ и «Частота до» — как их читает генератор ЭТК. */
+export interface AdhocConnector {
+  article: string; name: string; series: string; wires: string[];
+  vswr_text: string; vswr: number | null; max_ghz: number | null;
+}
+export interface AdhocChoices { connectors: AdhocConnector[]; cables: string[] }
+export interface AdhocAssembly { connector_a: string; connector_b: string; cable: string; length_mm: number }
+/** Норма по комплектующим (контракт ЭТК `coaxVswrNorm`): «undefined» — с причиной, без подстановки. */
+export interface AdhocNorm {
+  status: "ok" | "undefined"; reason: string; vswrMax: number | null; bandMhz: [number, number | null];
+  s21Db: number | null; lengthM: number | null; cable: { name: string; lossDbM: number | null };
+  ends: { side: "A" | "B"; article: string; vswrText: string; vswr: number | null; maxGhz: number | null }[];
+}
+
 export const vnaBenchApi = {
   /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по Москве. */
   history: (range: { from?: string; to?: string } = {}) => {
@@ -441,6 +467,16 @@ export const vnaBenchApi = {
   /** Следующее подключение «на границе» (поворот на 120°). */
   nextConnection: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }),
+  /** «Принять» / «Брак»: КБ «на границе» и после перемера — решение контролёра. */
+  decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
+  /** «Паспорт качества» сборки из базы (без задания): номер «дата-короткий номер», без заводского № и заказа. */
+  adhocPassport: (sessionId: string, itemId: string) =>
+    api<CableAssemblyPassport>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
+  /** «Собрать сборку из базы»: разъёмы БД.КОАКС и коаксиальные кабели справочников. */
+  adhocChoices: () => api<AdhocChoices>(`${BASE}/adhoc/choices`),
+  /** Норма КСВН сборки по комплектующим — то же правило, что у генератора ЭТК (Γ1 + Γ2 через затухание кабеля). */
+  adhocNorm: (input: AdhocAssembly) => post<AdhocNorm>("/adhoc/norm", input),
   /** Записать окончательный результат в карточку СИ / в замеры КСВН изделия. */
   record: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/record`, { version }),
