@@ -27,6 +27,13 @@ from tests.workflows.test_marking_outside import OUTSIDE, body, make_group
 KB = [f"FRX.591К.3.КБ1.{k}" for k in range(1, 6)]
 
 
+@pytest.fixture(autouse=True)
+def launched_before_launch_numbers(monkeypatch):
+    """Эти задания — как запущенные до 01.12.2026: номеров при запуске нет, их выдаёт печать (тот путь остаётся)."""
+    from app.modules.production import application
+    monkeypatch.setattr(application, "issue_factory_numbers_at_launch", lambda *args, **kwargs: None)
+
+
 def _numbers(factory, task_id):
     with factory() as uow:
         return [(row.position, row.item_serial, row.product_designation, row.factory_number)

@@ -615,7 +615,7 @@ def task_measurements(
     required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
-                 "project": task.project, "item": task.item},
+                 "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
         "etk": {"item_index": etk["item_index"], "revision": etk["revision"], "current_revision": etk["current_revision"]},
         "norm": _norm_result(norm),
         "control": control,

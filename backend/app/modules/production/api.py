@@ -1884,6 +1884,10 @@ def launch(
     from .cutting import cutting_recipe
     with uow_factory() as uow:
         task = uow.production.get(UUID(response["task"]["id"]))
+        # Отказ распределителя запуск не срывает (`issue_factory_numbers_at_launch`) — мастер видит, что номеров нет.
+        if any(not unit.factory_number for unit in uow.serials.list_for_task(task.id)):
+            response["warnings"].append("Заводские номера изделий не выданы — выдайте их кнопкой «Выдать заводские "
+                                        "номера» в ОТК → «Замеры КСВН»; отказ назовёт причину")
         operator = uow.operators.get(principal.actor.id)
         recipe, reason = cutting_recipe(task.project, operator.site if operator else "", card.document, task.operations)
         member = uow.cutting.for_operation(recipe.operation_id) if recipe else None

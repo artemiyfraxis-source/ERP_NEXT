@@ -1225,8 +1225,10 @@ class SqlAlchemyProductionRepository:
             raise ProductionValidationError("Задание входит в историю резки — используйте отмену")
         numbered = self.session.scalar(select(ProductionSerialRow.factory_number).where(
             ProductionSerialRow.task_id == task_id, ProductionSerialRow.factory_number.is_not(None)).limit(1))
-        if numbered is not None:
-            # 0222: напечатанный заводской номер не освобождается — задание с ним только отменяют.
+        if numbered is not None and task_id in self.marks_issued([task_id]):
+            # 0222: напечатанный заводской номер не освобождается — задание с ним только отменяют. Номера, выданные при
+            # запуске (01.12) заданию без работы и без выданных этикеток, нигде не напечатаны и уходят вместе с ним
+            # (решено агентом: иначе удаление проекта перестало бы убирать задания, по которым ничего не сделано).
             raise ProductionValidationError(f"У задания напечатан заводской номер {numbered} — используйте отмену")
         if self.resources is not None:
             self.resources.remove_task(task_id)

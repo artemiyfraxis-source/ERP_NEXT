@@ -1,4 +1,4 @@
-// «Паспорт кабельной сборки» (ОТК): изделие, серийный номер, ЭТК, кабель и разъёмы, норма с основанием и результаты
+// «Паспорт кабельной сборки» (ОТК): изделие, заводской номер, ЭТК, кабель и разъёмы, норма с основанием и результаты
 // проверок ОТК. Данные — ответ сервера `.../serials/{n}/passport`. Проверки идут списком `checks`: КСВН по ВАЦ — первая,
 // другие разделы ОТК добавляются сюда же (`CHECK_RENDERERS`), а проверка неизвестного вида печатается общей строкой.
 // Печать — тот же скрытый iframe, что и у остальных бланков (print.ts → openPrintHtml): бланк чёрно-белый, на A4.
@@ -17,6 +17,7 @@ function escapeHtml(value: string | number | null | undefined): string {
 }
 
 const DASH = "—";
+export const NO_FACTORY_NUMBER = "заводской номер не выдан";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? DASH : formatNumber(value, { digits }));
 
 export const PASSPORT_CSS = `
@@ -96,10 +97,10 @@ function genericCheck(check: PassportCheck): string {
 /** Изделие вне выборки «1 из N» без своего замера: КСВН подтверждает выборка партии — её изделия и последние вердикты. */
 function vswrSampleSection(sample: NonNullable<CableAssemblyPassport["vswr_sample"]>): string {
   const lead = `КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило.`;
-  const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.serial_number ?? DASH)}</td>` +
+  const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.factory_number ?? unit.serial_number ?? DASH)}</td>` +
     `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
   return `<section class="check"><h2>КСВН по ВАЦ</h2><p>${escapeHtml(lead)} Выборка партии:</p>` +
-    `<table><thead><tr><th>№ в партии</th><th>Серийный номер</th><th>Результат</th><th>Макс. КСВН</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+    `<table><thead><tr><th>№ в партии</th><th>Заводской №</th><th>Результат</th><th>Макс. КСВН</th></tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 
 /** Раздел паспорта по виду проверки; новый вид проверки ОТК — новая запись здесь. */
@@ -107,14 +108,18 @@ const CHECK_RENDERERS: Record<string, (check: PassportCheck, passport: CableAsse
 
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const { product, etk, norm } = passport;
-  const title = `Паспорт кабельной сборки ${product.serial_number ?? ""}`.trim();
+  // Заводской № FRX.<проект>.<изделие>.<k> (владелец 01.12: «в паспорте должны быть понятные номера»); внутренняя
+  // позиция задания «ПЗ-0083-0001» — только справочно в строке «Задание».
+  const factory = product.factory_number?.trim() || "";
+  const title = `Паспорт кабельной сборки ${factory}`.trim();
+  const position = product.serial_number ? `, позиция ${product.position} (${product.serial_number})` : "";
   const customer = norm.status === "ok" && norm.source === "customer";
   const normText = norm.status === "ok" ? `КСВН не более ${num(norm.vswr_max)}${customer ? " (норма заказчика)" : ""}` : `не определена — ${norm.reason || "причина не указана"}`;
   const etkText = etk.techcard_id ? `${etk.item_index}, ревизия ${etk.revision ?? DASH}` : "ЭТК не найдена";
   const productRows: [string, string][] = [
     ["Изделие", product.name],
-    ["Серийный номер", product.serial_number ?? ""],
-    ["Задание", product.task_number],
+    ["Заводской №", factory || NO_FACTORY_NUMBER],
+    ["Задание", `${product.task_number}${position}`],
     ["Проект", `${product.project}${product.item ? ` / ${product.item}` : ""}`],
     ["ЭТК и ревизия", etkText],
     // «RG-316 (MIL-DTL-17/113)» — стандарт кабеля из «Коаксиальных кабелей» (владелец 25.10); не заполнен — «—», не догадка.
@@ -140,7 +145,7 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const inspector = passport.inspector?.name ?? "";
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
     `<h1>Паспорт кабельной сборки</h1>` +
-    `<p class="lead">${escapeHtml(product.name)}, серийный номер <b>${escapeHtml(product.serial_number ?? DASH)}</b></p>` +
+    `<p class="lead">${escapeHtml(product.name)}, ${factory ? `заводской № <b>${escapeHtml(factory)}</b>` : NO_FACTORY_NUMBER}</p>` +
     `<h2>Изделие</h2>${factsTable(productRows)}${endsTable(product.ends)}` +
     `<h2>Норма</h2>${factsTable(normRows)}` +
     checks +

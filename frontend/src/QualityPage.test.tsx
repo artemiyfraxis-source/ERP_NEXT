@@ -543,7 +543,7 @@ const measurement = (verdict: "pass" | "fail" | "border", extra: object = {}) =>
   inspector: { id: "u", name: "Контролёр Иванов" }, measured_at: "2026-10-22T10:00:00+03:00", file_name: "a.s1p", points: 3, file_meta: {}, trace, ...extra,
 });
 const overview = (norm: object, latest: unknown = null, control: { mode: string; every: number | null } = { mode: "all", every: null }) => ({
-  task: { id: branched.id, number: "ПЗ-0001", name: "Жгут", quantity: 10, project: "591K.3", item: "591K.3.КБ1" },
+  task: { id: branched.id, number: "ПЗ-0001", name: "Жгут", quantity: 10, project: "591K.3", item: "591K.3.КБ1", version: 4, status: "В работе" },
   etk: { item_index: "КБ1", revision: 3, current_revision: 3 }, norm, control,
   required: control.mode === "sample" ? { total: 1, measured: latest ? 1 : 0 } : { total: 10, measured: latest ? 1 : 0 },
   serials: [
@@ -615,7 +615,7 @@ it("shows no measurement columns of dashes before anything is measured", async (
 it("shows the units with their latest measurement and verdict colours", async () => {
   const group = await openVswr(okNorm, measurement("pass"));
   expect(within(group).getByText(/Норма ≤ 2,06 по комплектующим: SMA-J 1,25, SMA-J 1,3/)).toBeInTheDocument();
-  for (const title of ["Серийный номер", "Попыток", "Макс. КСВН", "На частоте, МГц", "Вердикт", "Контролёр", "Дата"]) {
+  for (const title of ["Заводской №", "Позиция задания", "Попыток", "Макс. КСВН", "На частоте, МГц", "Вердикт", "Контролёр", "Дата"]) {
     expect(within(group).getAllByText(title).length).toBeGreaterThan(0);
   }
   const first = within(group).getByText("ПЗ-0001-01").closest("tr") as HTMLElement;
@@ -623,6 +623,29 @@ it("shows the units with their latest measurement and verdict colours", async ()
   expect(within(group).getByText("Контролёр Иванов")).toBeInTheDocument();
   expect(within(group).getAllByRole("button", { name: /^Снять с ВАЦ / })).toHaveLength(2);
   expect(within(group).getByRole("link", { name: "Файл" })).toHaveAttribute("href", "/api/production/vswr/measurements/78000000-0000-0000-0000-000000000001/file");
+});
+
+it("issues the factory numbers of a task and then shows them instead of the button", async () => {
+  const posted: unknown[] = [];
+  let given = false;
+  const numbered = () => {
+    const base = { ...overview(okNorm), task: { ...overview(okNorm).task, quantity: 2 } };   // все изделия задания в реестре
+    return given ? { ...base, serials: base.serials.map((row) => ({ ...row, factory_number: `FRX.591К.3.КБ1.${row.position}` })) } : base;
+  };
+  qualityFetch({ instruments: [vna], vswrTasks: [listed()], get: (path) => (path === vswrBase ? json(numbered()) : null) }, (path, body) => {
+    if (path !== `/api/production/tasks/${branched.id}/factory-numbers`) return null;
+    posted.push(body); given = true;
+    return json({ task_id: branched.id, issued: 2, serials: [1, 2].map((k) => ({ position: k, serial_number: `ПЗ-0001-0${k}`, factory_number: `FRX.591К.3.КБ1.${k}` })) });
+  });
+  render(<QualityPage principal={qc} />);
+  const group = await pickTask();
+  expect(within(group).getAllByText("не выдан")).toHaveLength(2);
+  fireEvent.click(within(group).getByRole("button", { name: "Выдать заводские номера" }));
+  expect(await within(group).findByText("FRX.591К.3.КБ1.2")).toBeInTheDocument();
+  expect(posted).toEqual([{ version: 4 }]);
+  expect(screen.getByText("Заводские номера выданы: FRX.591К.3.КБ1.1 … FRX.591К.3.КБ1.2")).toBeInTheDocument();
+  expect(within(group).queryByRole("button", { name: "Выдать заводские номера" })).not.toBeInTheDocument();
+  expect(within(group).getByRole("button", { name: "Снять с ВАЦ FRX.591К.3.КБ1.1" })).toBeInTheDocument();
 });
 
 it("takes «на границе» from the server decision, never from its own margin", () => {
@@ -651,6 +674,23 @@ it("resolves a scanned serial: the ERP number, the factory FRX label within the 
   expect(resolveScan("3", tasks, branched.id)).toEqual({ taskId: branched.id, position: 3 });
   expect(resolveScan("11", tasks, branched.id)).toBeNull();
   expect(resolveScan("ПЗ-0009-0001", tasks, branched.id)).toBeNull();
+});
+
+it("flow mode: a factory number is found by the server, its k is not taken for a position", async () => {
+  const asked: unknown[] = [];
+  qualityFetch({ instruments: [vna], vswrTasks: [listed()], get: (path) => (path === vswrBase ? json(overview(okNorm)) : null) }, (path, body) => {
+    if (path !== "/api/production/vna-bench/resolve") return null;
+    asked.push(body);
+    return json({ candidates: [{ kind: "assembly", task_id: branched.id, task_number: "ПЗ-0001", position: 2, serial: "FRX.591К.3.КБ1.7",
+      name: "Жгут", item: "591K.3.КБ1", operation_id: null }] });
+  });
+  render(<QualityPage principal={qc} />);
+  await pickTask();
+  fireEvent.click(screen.getByRole("button", { name: "Поток: скан → замер → следующий" }));
+  fireEvent.change(screen.getByLabelText("Серийный номер"), { target: { value: "FRX.591К.3.КБ1.7" } });
+  fireEvent.click(screen.getByRole("button", { name: "Замерить" }));
+  expect(await screen.findByRole("dialog", { name: "Замер КСВН ПЗ-0001-02" })).toBeInTheDocument();
+  expect(asked).toEqual([{ query: "FRX.591К.3.КБ1.7" }]);
 });
 
 it("flow mode: a scanned serial opens its measurement with the VNA capture", async () => {

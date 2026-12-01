@@ -45,6 +45,24 @@ it("prints every part of the passport", () => {
   }
 });
 
+it("names the item by its factory number and keeps the task position only as a reference", () => {
+  const base = passport();
+  const html = flat(buildCoaxPassportHtml({ ...base, product: { ...base.product, factory_number: "FRX.716К.1.КБ2.7" } }));
+  expect(html).toContain("<title>Паспорт кабельной сборки FRX.716К.1.КБ2.7</title>");
+  expect(html).toContain("заводской № <b>FRX.716К.1.КБ2.7</b>");
+  expect(html).toContain("<th>Заводской №</th><td>FRX.716К.1.КБ2.7</td>");
+  expect(html).toContain("<td>ПЗ-0001, позиция 1 (ПЗ-1-01)</td>");
+  expect(html).not.toContain("<b>ПЗ-1-01</b>");
+  expect(html).not.toMatch(/Серийный номер/);
+});
+
+it("says the factory number is not issued instead of printing the task position as the number", () => {
+  const html = flat(buildCoaxPassportHtml(passport()));
+  expect(html).toContain("<th>Заводской №</th><td>заводской номер не выдан</td>");
+  expect(html).toContain("Кабель SMA-SMA, заводской номер не выдан</p>");
+  expect(html).toContain("<title>Паспорт кабельной сборки</title>");
+});
+
 it("escapes names and uses black on white with no inline style", () => {
   const html = buildCoaxPassportHtml(passport());
   expect(html).toContain("Иванов &lt;И.&gt;");

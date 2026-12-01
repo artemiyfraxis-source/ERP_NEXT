@@ -143,7 +143,7 @@ def test_one_click_creates_the_task_the_manual_launch_creates_and_the_row_disapp
         stored = uow.production.get(UUID(created["id"]))
         assert stored.source_idempotency_key == f"{BOARD_KEY_PREFIX}{row['techcard_id']}:1"
         audit = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.aggregate_id == UUID(created["id"]))).all()
-        assert [item.event_type for item in audit] == ["production.launched"]
+        assert [item.event_type for item in audit] == ["production.launched", "production.factory_numbers_issued"]
     left = {(item["project"], item["index"]) for item in _rows(client)["items"]}
     assert ("901К.1", "КБ1") not in left
 
