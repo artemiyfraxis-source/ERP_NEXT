@@ -5,7 +5,8 @@ import pytest
 
 from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
-    attenuation_curve, cable_card, cable_max_ghz, cable_standard, connector_cells, loss_db_m, parse_vswr, vswr_norm,
+    attenuation_curve, cable_card, cable_family_card, cable_max_ghz, cable_standard, connector_cells, loss_db_m,
+    parse_vswr, vswr_at, vswr_bands, vswr_norm,
 )
 
 
@@ -117,3 +118,89 @@ def test_the_passport_standard_is_the_cell_of_the_cable_row_or_nothing():
     wires = [{"Марка": "RG-316", "Стандарт": "MIL-DTL-17/113"}, {"Марка": "RG-58", "Стандарт": ""}]
     assert cable_standard(wires, "RG316") == "MIL-DTL-17/113"
     assert cable_standard(wires, "RG-58") == "" and cable_standard(wires, "RG-174") == ""
+
+
+def _span_card(name: str, max_ghz: object, span_to: object) -> object:
+    return card_from_seed({"name": name, "max_operating_ghz": max_ghz,
+                           "vna_span": {"from_mhz": 10, "to_ghz": span_to} if span_to is not None else {},
+                           "attenuation": [{"freq_mhz": 1, "value": "0,013", "unit": "dB/m"},
+                                           {"freq_mhz": 1000, "value": "0,7", "unit": "dB/m"}]}, 0)
+
+
+SMA_124 = [_row("SMA-C58P", "≤1,398", "12,4", wire="RG58")]
+SMA_ENDS = [("A", "SMA-C58P"), ("B", "SMA-C58P")]
+
+
+def test_rg58_with_sma_band_is_capped_at_the_cable_range_of_1_ghz():
+    """Owner 01.12.2026: no rated frequency on the RG-58 card — the top of its range (1 GHz) bounds the band, not the
+    SMA 12,4 GHz; the lower edge stays 1 МГц (СТО ФРАК-002 13.2), the norm stays the connectors'."""
+    rg58 = _span_card("RG-58", None, 1.0)
+    own = vswr_norm(SMA_ENDS, SMA_124, rg58, "RG-58", 510)
+    assert own["bandMhz"] == [1.0, 1000.0] and own["status"] == "ok"
+    family = vswr_norm(SMA_ENDS, SMA_124, None, "RG58C/U", 510, family=rg58)
+    assert family["bandMhz"] == [1.0, 1000.0] and family["vswrMax"] == 1.99
+    assert family["cable"]["lossDbM"] is None  # the family card bounds the band, its loss never loosens the norm
+    assert cable_family_card([rg58], "RG58C/U") is rg58 and cable_family_card([rg58], "RG-58") is None
+    # the own row's cell still decides first
+    assert vswr_norm(SMA_ENDS, SMA_124, None, "RG58C/U", 510, [{"Марка": "RG-58 C/U", "Частота до, ГГц": "0,5"}],
+                     family=rg58)["bandMhz"] == [1.0, 500.0]
+
+
+def test_a_cable_without_a_range_keeps_the_connector_band():
+    assert vswr_norm(SMA_ENDS, SMA_124, None, "RG58C/U", 510)["bandMhz"] == [1.0, 12400.0]
+    bare = _span_card("XYZ-1", None, None)
+    assert vswr_norm(SMA_ENDS, SMA_124, bare, "XYZ-1", 510)["bandMhz"] == [1.0, 12400.0]
+    assert vswr_norm(SMA_ENDS, SMA_124, None, "XYZ-1 A", 510, family=bare)["bandMhz"] == [1.0, 12400.0]
+
+
+def test_rg316_keeps_its_own_band_and_the_rating_comes_before_the_range():
+    rows = [_row("SMA-C174P", "1,3", "18"), _row("SMA-C316F", "1,3", "18")]
+    assert vswr_norm(ENDS, rows, _span_card("RG-316", 3, 3.0), "RG-316", 285)["bandMhz"] == [1.0, 3000.0]
+    # RG-223: rated 12,4 GHz, the shop's range 3 GHz — the rating is the cable's «Частота до»
+    assert vswr_norm(ENDS, rows, _span_card("RG-223", 12.4, 3.0), "RG-223", 285)["bandMhz"] == [1.0, 12400.0]
+    # no rating (LMR-240): the top of the range
+    assert cable_max_ghz([], _span_card("LMR-240", None, 6.0), "LMR-240") == 6.0
+
+
+# --- Rule А (owner 01.12.2026): each connector's КСВН at the band top from its «КСВН по полосам» steps ------------------
+
+C58P_BANDS = [{"to_ghz": 3, "vswr": "1,2"}, {"to_ghz": 6, "vswr": 1.3}, {"to_ghz": 12.4, "vswr": 1.4}]
+
+
+def test_vswr_steps_are_read_from_a_list_or_its_json_and_sorted():
+    assert vswr_bands(C58P_BANDS[::-1]) == ((3.0, 1.2), (6.0, 1.3), (12.4, 1.4))
+    assert vswr_bands('[{"to_ghz": 3, "vswr": 1.2}]') == ((3.0, 1.2),)
+    assert vswr_bands("не список") == () and vswr_bands(None) == () and vswr_bands([{"to_ghz": 3}]) == ()
+    assert vswr_at(((3.0, 1.2), (6.0, 1.3)), 3.0) == (3.0, 1.2)
+    assert vswr_at(((3.0, 1.2), (6.0, 1.3)), 4.0) == (6.0, 1.3)
+    assert vswr_at(((3.0, 1.2), (6.0, 1.3)), 7.0) is None and vswr_at(((3.0, 1.2),), None) == (3.0, 1.2)
+    assert vswr_at(((3.0, 1.3), (6.0, 1.2)), 4.0) == (6.0, 1.3)  # never better than the worst step inside the band
+
+
+def test_the_connector_vswr_is_taken_at_the_band_top_from_its_steps():
+    rows = [_row("SMA-C58P", "≤1,398", "12,4", wire="RG58") | {"КСВН по полосам": C58P_BANDS}]
+    shop58 = _span_card("RG-58 C/U", 3, 3.0)
+    norm = vswr_norm(SMA_ENDS, rows, shop58, "RG58C/U", 510)
+    assert norm["bandMhz"] == [1.0, 3000.0]
+    assert [(end["vswr"], end["vswrBand"]) for end in norm["ends"]] == [(1.2, {"toGhz": 3.0, "vswr": 1.2})] * 2
+    gamma = (0.2 / 2.2) * (1 + 10 ** (-2 * 0.013 * 0.51 / 20))
+    assert norm["vswrMax"] == round((1 + gamma) / (1 - gamma), 2) == 1.44
+    # the same connector on the generic RG-58 (band to 1 GHz) takes the same first step; without a cable — 12,4 GHz → 1,4
+    assert [end["vswr"] for end in vswr_norm(SMA_ENDS, rows, None, "XYZ", 510)["ends"]] == [1.4, 1.4]
+
+
+def test_a_connector_without_steps_keeps_its_single_vswr():
+    norm = vswr_norm(SMA_ENDS, SMA_124, _span_card("RG-58 C/U", 3, 3.0), "RG58C/U", 510)
+    assert [end["vswr"] for end in norm["ends"]] == [1.398, 1.398] and all("vswrBand" not in end for end in norm["ends"])
+    # steps that stop below the band top do not rate it: the single value stays
+    short = [_row("SMA-C58P", "≤1,398", "12,4") | {"КСВН по полосам": [{"to_ghz": 1, "vswr": 1.1}]}]
+    assert [end["vswr"] for end in vswr_norm(SMA_ENDS, short, _span_card("RG-58 C/U", 3, 3.0), "RG58C/U", 510)["ends"]] == [1.398, 1.398]
+
+
+def test_a_customer_norm_overrides_the_component_norm():
+    from app.modules.references.coax_vswr import customer_norm, with_customer_norm
+    rows = [_row("SMA-C58P", "≤1,398", "12,4") | {"КСВН по полосам": C58P_BANDS}]
+    components = vswr_norm(SMA_ENDS, rows, _span_card("RG-58 C/U", 3, 3.0), "RG58C/U", 510)
+    norm = with_customer_norm(components, customer_norm({"vswrMax": "1,3", "fromMhz": 10, "toMhz": 2500, "basis": "КД 831К."}))
+    assert (norm["source"], norm["vswrMax"], norm["bandMhz"]) == ("customer", 1.3, [10.0, 2500.0])
+    assert norm["components"]["vswrMax"] == 1.44

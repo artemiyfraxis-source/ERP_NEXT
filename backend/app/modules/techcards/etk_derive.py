@@ -276,6 +276,25 @@ def _other_fields(op: Mapping[str, Any]) -> dict[str, Any]:
     return rest
 
 
+def _vswr_norm(op: Mapping[str, Any]) -> str:
+    """The «Контроль КСВН» norm of an operation in one line — «≤ 1,99 в 1…12400 МГц», «норма заказчика ≤ 1,5 в
+    700…2700 МГц», «не определена в 1…6000 МГц»: a revision that moves the band or the limit says so in its own row
+    (owner 01.12.2026), not only inside the step text. No norm — ''."""
+    fields = op.get("fields") if isinstance(op.get("fields"), Mapping) else {}
+    norm = fields.get("coaxVswrNorm")
+    if not isinstance(norm, Mapping) or not norm:
+        return ""
+    band = list(norm.get("bandMhz") or []) if isinstance(norm.get("bandMhz"), (list, tuple)) else []
+    band += [None, None]
+    low = etk_builder._format(band[0], 2) if band[0] is not None else "?"
+    high = etk_builder._format(band[1], 2) if band[1] is not None else "?"
+    if norm.get("status") == "ok" and norm.get("vswrMax") is not None:
+        head = ("норма заказчика " if norm.get("source") == "customer" else "") + f"≤ {etk_builder._format(norm['vswrMax'], 3)}"
+    else:
+        head = "не определена"
+    return f"{head} в {low}…{high} МГц"
+
+
 # (Russian label, how the text is read from an operation); the order is the order of the journal.
 _FIELDS: tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...] = (
     ("Результат", lambda op: _rows(op.get("result"))),
@@ -287,6 +306,7 @@ _FIELDS: tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...] = (
     ("Безопасность", lambda op: _text((op.get("card") or {}).get("safety") if isinstance(op.get("card"), Mapping) else "")),
     ("Брак", lambda op: _text((op.get("card") or {}).get("defects") if isinstance(op.get("card"), Mapping) else "")),
     ("Заглубление контакта", _field_depth),
+    ("Норма КСВН", _vswr_norm),
     ("Параметры операции", lambda op: _text(_other_fields(op))),
 )
 

@@ -4162,6 +4162,226 @@
    "verified": true
   },
   {
+   "name": "RG-58 C/U",
+   "family": "Балтик Сигнал BS1889 «Кабель RG-58 C/U (черный)» — RG-58 цеха (владелец 01.12.2026)",
+   "construction": {
+    "core": {
+     "material": "медь лужёная витая",
+     "d_mm": 0.92
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 2.95
+    },
+    "shield": {
+     "type": "оплётка алюминий омеднённый лужёный",
+     "d_mm": 3.5
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 5.0
+    }
+   },
+   "connectors": [
+    {
+     "family": "BNC",
+     "max_ghz": 4,
+     "note": "4 ГГц"
+    },
+    {
+     "family": "TNC",
+     "max_ghz": 11,
+     "note": "11 ГГц стандарт; 18 у отдельных серий"
+    },
+    {
+     "family": "N",
+     "max_ghz": 11,
+     "note": "11 ГГц стандарт; 18 ГГц у прецизионных/улучшенных серий"
+    },
+    {
+     "family": "SMA",
+     "max_ghz": 18,
+     "note": "18 ГГц стандарт; 26.5 ГГц только у прецизионных серий"
+    },
+    {
+     "family": "UHF (PL-259)",
+     "max_ghz": 0.3,
+     "note": "~300 МГц, надёжно до ~100 МГц; импеданс непостоянный"
+    }
+   ],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 3.0,
+    "narrowing": [
+     {
+      "connector": "UHF (PL-259)",
+      "to_ghz": 0.3
+     }
+    ],
+    "note": ""
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 150,
+     "value": 19.3,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 280,
+     "value": 28.25,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 350,
+     "value": 33.4,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 37.6,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 800,
+     "value": 51.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 900,
+     "value": 53.5,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 1200,
+     "value": 63.5,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 1500,
+     "value": 71.5,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 1800,
+     "value": 77.5,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 1900,
+     "value": 79.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 2000,
+     "value": 81.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 2500,
+     "value": 98.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 2700,
+     "value": 105.2,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 114.0,
+     "unit": "dB/100m",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "basis": "таблица «Затухание на 100 м» страницы BS1889"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "fc_ghz": 32.5,
+   "fc_note": "calc (D 2.95, d 0.92, Vp 66 %)",
+   "max_operating_ghz": 3,
+   "max_operating_note": "3 (Балтик Сигнал BS1889: «лучшие показатели затухания … в диапазоне частот до 3 ГГц», таблица затухания до 3000 МГц); https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 66,
+    "capacitance_pf_m": 101,
+    "shielding_db": 60.0,
+    "voltage_max_v": 1000.0,
+    "bend_static_mm": 20,
+    "bend_dynamic_mm": 50,
+    "temp_min_c": -60,
+    "temp_max_c": 70,
+    "weight_g_m": 29.5
+   },
+   "param_notes": {
+    "shielding_db": "≥ 60 дБ (Балтик Сигнал)",
+    "voltage_max_v": "1000 В — испытательное напряжение изоляции и пробой оболочки (Балтик Сигнал)",
+    "return_loss": "возвратные потери ≥ 20 дБ, то есть КСВН кабеля ≤ 1,22 (Балтик Сигнал)",
+    "mechanical": "радиус изгиба 20 мм однократный / 50 мм многократный; монтаж −20…+50 °C; 2,95 кг на 100 м; оплётка 112×0,1 мм; жила 19×0,18 мм"
+   },
+   "notes_ru": "Кабель, который цех берёт под обозначением RG-58 C/U (RG58C/U): Балтик Сигнал, артикул BS1889 (владелец 01.12.2026). Затухание опубликовано до 3 ГГц, рабочая полоса — до 3 ГГц. Оплётка — лужёный омеднённый алюминий, не медь, как у Belden 8262 (карточка RG-58).",
+   "sources": [
+    "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+    "https://baltic-signal.ru/upload/shop_3/1/1/4/item_1146/shop_property_file_1146_1409.pdf"
+   ],
+   "changed": [],
+   "confidence": "высокая",
+   "verified": true
+  },
+  {
    "name": "RG-174",
    "family": "M17/119, Belden 8216 (H+S RG_174_/U — близкий, но другой кабель)",
    "construction": {

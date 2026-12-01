@@ -75,14 +75,19 @@ const NEW_TYPE: Record<CableKind, Record<string, string>> = {
   lan: { [TYPE]: "витая пара (LAN)" },
 };
 /** «Частота до, ГГц» of a coax cable (owner 25.10.2026: one frequency field, as at the connectors): its БД.ПРОВ cell,
-    else the rated maximum operating frequency of its own card (`from` says so); a family card's («как у») is no value
-    here, as in the VSWR norm (backend `coax_vswr.cable_max_ghz`). Never the cut-off or the VNA span. */
+    else the top of its card's working band — the rated frequency, else the top of the card's range; a cable without
+    its own card takes its family card's («как у», owner 01.12.2026: the assembly is never rated above the cable's
+    band). The same value bounds the VSWR norm band (backend `coax_vswr.cable_max_ghz`). Never the cut-off. */
 export const MAX_GHZ = "Частота до, ГГц";
 export function coaxMaxGhz(row: CableRow): { text: string; from?: string } | null {
   const own = (row.record?.fields[MAX_GHZ] ?? "").trim();
   if (own) return { text: own };
-  const value = row.card_exact ? row.card?.max_operating_ghz : null;
-  return value !== null && value !== undefined && row.card ? { text: num(value), from: `рабочая частота по карточке ${row.card.name}` } : null;
+  const card = row.card;
+  if (!card) return null;
+  const whose = row.card_exact ? `по карточке ${card.name}` : `как у ${card.name}`;
+  if (card.max_operating_ghz !== null && card.max_operating_ghz !== undefined) return { text: num(card.max_operating_ghz), from: `рабочая частота ${whose}` };
+  if (card.span_to_ghz !== null && card.span_to_ghz !== undefined) return { text: num(card.span_to_ghz), from: `верх диапазона частот ${whose}` };
+  return null;
 }
 /** A coax parameter of a row: its БД.ПРОВ cell, else the card's value — `from` says whose (a family card's is «как у»). */
 export function coaxParam(row: CableRow, item: CoaxParamColumn): { text: string; from?: string; family?: boolean } | null {
@@ -220,7 +225,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
         : <span className="cable-clip" title={href}>{href}</span>;
     },
   });
-  // «Частота до, ГГц»: the cell, else the card's rated frequency (as the VSWR norm reads it); the cell edit writes the cell.
+  // «Частота до, ГГц»: the cell, else the card's band top (as the VSWR norm reads it); the cell edit writes the cell.
   const maxGhzColumn = (): DataColumn<CableRow> => {
     const base = textColumn(MAX_GHZ);
     return {
