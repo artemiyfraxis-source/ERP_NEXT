@@ -46,6 +46,7 @@ from app.modules.production.instrument_characterization import application, char
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
 from app.modules.production.mating_api import record_batch
+from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
 from app.modules.production.kit_characterization_data import CharacterizationCurve
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow, RfRepository
@@ -557,7 +558,41 @@ def _face_text(face: tuple[str, str]) -> str:
     return f"{face[0]} {face[1]}"
 
 
-def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows) -> tuple[list[dict], str | None, dict | None]:
+ADAPTER_CONTROL_DAYS = 365       # СТО 15.3: следующий контроль перехода — через 12 мес.
+ADAPTER_CONTROL_MATINGS = 100    # … или после 100 сочленений, что наступит раньше
+
+
+def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
+    """СТО ред. 2 п. 12.5.3: the adapter's file holds while its next control (15.3: 12 months or 100 matings) has not
+    come and the item's band is within the adapter's applicability by 13.1. '' — the file holds."""
+    measured = characterization(uow.instrument_files.get(card.id, file.id))
+    if measured is None:
+        return f"файл перехода {card.inventory_number} не читается как замер ВАЦ"
+    when = measured.measured_on
+    if (today - when).days > ADAPTER_CONTROL_DAYS:
+        return f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. — следующий контроль (СТО 15.3)"
+    since = datetime.combine(when, time.min, tzinfo=MOSCOW)
+    matings = uow.session.execute(select(InstrumentMatingRow.side, func.sum(InstrumentMatingRow.delta)).where(
+        InstrumentMatingRow.instrument_id == card.id, InstrumentMatingRow.created_at >= since)
+        .group_by(InstrumentMatingRow.side)).all()
+    used = max((int(total or 0) for _, total in matings), default=0)
+    if used >= ADAPTER_CONTROL_MATINGS:
+        return (f"после замера перехода {card.inventory_number} от {when:%d.%m.%Y} — {used} сочленений, контроль — каждые "
+                f"{ADAPTER_CONTROL_MATINGS} (СТО 15.3)")
+    if top_hz is not None:
+        judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
+                             uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model))
+        fit = judged.fit_ghz
+        if not fit:
+            return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
+        if top_hz / 1e9 > fit + 1e-9:
+            return (f"переход {card.inventory_number} пригоден до {number_text(fit, 2)} ГГц, а полоса изделия — до "
+                    f"{number_text(top_hz / 1e9, 2)} ГГц (СТО 12.5.3)")
+    return ""
+
+
+def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
+                   top_hz: float | None = None) -> tuple[list[dict], str | None, dict | None]:
     """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
     item connector, with its characterization file. → (chain, refusal text, the adapter to measure first)."""
     rf = RfRepository(uow.session)
@@ -590,7 +625,10 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows) -> tuple[list[di
             else:
                 continue
             file = _latest_file(uow, instrument_id)
-            candidates.append(dict(side="left" if index == 0 else "right", end=side, instrument_id=str(instrument_id),
+            problem = ("" if file is None or today is None
+                       else _adapter_file_problem(uow, card, details[instrument_id], file, today, top_hz,
+                                                  row.snapshot.get("vna_model") or bench.VNA_MODEL))
+            candidates.append(dict(problem=problem, side="left" if index == 0 else "right", end=side, instrument_id=str(instrument_id),
                                    number=card.inventory_number, name=card.name, reversed=reversed_,
                                    text=" – ".join(_face_text(f) for f in faces),
                                    file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
@@ -598,10 +636,13 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows) -> tuple[list[di
         if not candidates:
             return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text((item[0], 'розетка' if item[1] == 'вилка' else 'вилка'))} "
                            f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
-        chosen = next((c for c in candidates if c["file_id"]), candidates[0])
+        chosen = (next((c for c in candidates if c["file_id"] and not c["problem"]), None)
+                  or next((c for c in candidates if c["file_id"]), candidates[0]))
         chain.append(chosen)
         if not chosen["file_id"]:
             return chain, f"Сначала померьте переход {chosen['number']} ({chosen['text']}) — без его файла поправку не учесть", chosen
+        if chosen["problem"]:
+            return chain, f"Сначала померьте переход {chosen['number']} ({chosen['text']}) заново: {chosen['problem']}", chosen
     return chain, None, None
 
 
@@ -1572,7 +1613,7 @@ def _scale_text(trace) -> str:
 TRACE_NAMES = {"SWR": "КСВН", "MLOG": "Модуль", "PHAS": "Фаза", "GDEL": "ГВЗ", "SMIT": "Вольперт-Смит"}
 
 
-def _plan(uow, row, target: Target, refs: Callable | None = None) -> tuple[dict, dict | None]:
+def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime | None = None) -> tuple[dict, dict | None]:
     _planar_only(row)
     """The plan card and the run metadata; a refusal is reported in the plan, not raised."""
     profile, model = _profile(row), row.snapshot.get("vna_model") or bench.VNA_MODEL
@@ -1605,7 +1646,7 @@ def _plan(uow, row, target: Target, refs: Callable | None = None) -> tuple[dict,
                 return refused("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»")
             desc["band_mhz"] = [profile.start_hz / 1e6, top / 1e6]
             chain, problem, first = _adapter_chain(uow, row, [("A", desc["connector_a"]), ("B", desc["connector_b"])],
-                                                   refs()[0])
+                                                   refs()[0], as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(), top)
             if problem:
                 card_, _ = refused("adapter_uncharacterized" if first else "no_adapter", problem)
                 return {**card_, "adapters": _chain_view(chain), "adapter_to_measure": _chain_view([first])[0] if first else None}, None
@@ -1695,9 +1736,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None) -> tuple[dict,
 
 
 @router.post(PREFIX + "/sessions/{session_id}/plan")
-def plan(session_id: UUID, payload: PlanInput, principal: Person, factory: Factory, refs_factory: Refs):
+def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, factory: Factory, refs_factory: Refs):
     with _refusals(), factory() as uow:
-        return _plan(uow, _owned(uow, session_id, principal), payload.target, lambda: _coax_refs(refs_factory))[0]
+        return _plan(uow, _owned(uow, session_id, principal), payload.target, lambda: _coax_refs(refs_factory), now)[0]
 
 
 def _gates(uow, row, now, kind):
@@ -1764,7 +1805,7 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
     def action(uow, repository, row):
         _version(row, payload.version)
         _gates(uow, row, now, payload.target.kind)
-        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory))
+        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now)
         if plan_card["refusal"]:
             raise Refusal(plan_card["refusal"]["code"], plan_card["refusal"]["message"])
         if meta["kind"] == "assembly":
@@ -2314,8 +2355,13 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
         return "calibration", [cable(0 if target == "port1" else 1, "calibration")]
     if kind == "instrument":
         return "measurement", _instrument_matings(row, item)
-    if kind in ("assembly", "adhoc"):
+    if kind == "assembly":
         return "measurement", [cable(0), cable(1)]
+    if kind == "adhoc":
+        # Переход стенда стыкуется с кабелем и с изделием на каждой развёртке — его сочленения тоже считаются (10.7, 15.3).
+        adapters = (item.get("adhoc") or {}).get("adapters") or []
+        return "measurement", [cable(0), cable(1)] + [dict(instrument_id=a["instrument_id"], end=end, delta=1, kind="measurement")
+                                                       for a in adapters for end in ("A", "B")]
     if kind == "control_standard":
         return "measurement", card(item["instrument_id"], "A", "B") + [cable(0), cable(1)]
     if kind == "flex":

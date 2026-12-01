@@ -1194,7 +1194,7 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
         session.add(ProductionInstrumentRow(id=adapter, version=1, inventory_number="СИ.031", name="Переходник SMA male–SMA male",
                     instrument_type="Оснастка", kind="Принадлежность", status="Действует", serial_number=""))
         session.flush()
-        RfRepository(session).save(adapter, RfDetails((port("SMA"), port("SMA")), "adapter", True, "Паспорт"))
+        RfRepository(session).save(adapter, RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35"))
         session.commit()
     view = calibrate(env)
     target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
@@ -1204,13 +1204,27 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert refused["adapter_to_measure"]["number"] == "СИ.031" and refused["adapters"][0]["characterized"] is False
     measure(env, state(env), target, expect=409)
     # The adapter's own file on the «ОТК — переход» grid: an ideal thru — the item reads the same after the correction.
-    points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
-    content = touchstone(points, [0j] * len(points), [1 + 0j] * len(points))
-    with env["sessions"]() as session:
-        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter, kind="Прочее",
-                    file_name="Замер ВАЦ S50180, АКМ, 30.11.2026, СИ.031.s2p", content=content, uploaded_at=env["clock"].now,
-                    uploaded_by=session.scalar(select(VnaSessionRow.operator_id))))
-        session.commit()
+    def upload(day, stop_hz=18e9):
+        points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
+        points = [f for f in points if f <= stop_hz]
+        content = touchstone(points, [0j] * len(points), [1 + 0j] * len(points))
+        with env["sessions"]() as session:
+            session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter, kind="Прочее",
+                        file_name=f"Замер ВАЦ S50180, АКМ, {day:%d.%m.%Y}, СИ.031.s2p", content=content,
+                        uploaded_at=env["clock"].now + timedelta(minutes=len(uploads)),
+                        uploaded_by=session.scalar(select(VnaSessionRow.operator_id))))
+            session.commit()
+        uploads.append(day)
+    uploads = []
+
+    def refusal():
+        return post(env, session_path(view, "/plan"), {"target": target})["refusal"]["message"]
+    today = env["clock"].now.date()
+    upload(today - timedelta(days=400))                   # СТО 15.3: older than the 12-month control
+    assert "старше 12 мес." in refusal() and "Сначала померьте переход СИ.031" in refusal()
+    upload(today - timedelta(days=2), stop_hz=3e9)        # СТО 12.5.3: the item's band is above the applicability
+    assert "пригоден до 2,99 ГГц, а полоса изделия — до 6 ГГц" in refusal()
+    upload(today - timedelta(days=1))
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
         name="Переходник SMA male–SMA male", text="SMA вилка – SMA вилка", characterized=True)]
@@ -1220,6 +1234,9 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     item = state(env)["session"]["items"][-1]
     assert item["verdict"]["code"] == "pass" and abs(item["verdict"]["worst_vswr"] - 1.2) < 0.01
     assert item["plan"]["adapters"][0]["characterized"]
+    assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
+    monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
+    assert "1 сочленений, контроль — каждые 1" in refusal()
 
 
 def connect_next(env, item):

@@ -11,14 +11,13 @@ target 'dut') and the repeat rule (an `adhoc` item «на границе» is re
 Downgrade refuses (loudly, before touching the table) while `adhoc` rows exist: the old CHECKs cannot hold them and the
 bench journal is append-only.
 
-Numbering: the coordinator renumbers / re-parents this revision at merge (0223_production_qc_reviews, PR #1074, is not on
-main yet); for now it follows the main head.
+The first migration after 0222_production_serial_factory_number on main (#1076).
 """
 
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0225_vna_adhoc_assembly"
+revision = "0223_vna_adhoc_assembly"
 down_revision = "0222_production_serial_factory_number"
 branch_labels = None
 depends_on = None
@@ -57,7 +56,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     count = op.get_bind().execute(sa.text(f"SELECT count(*) FROM {TABLE} WHERE kind = 'adhoc'")).scalar_one()
     if count:
-        raise RuntimeError(f"{TABLE}: {count} замер(ов) сборки из базы (0225) — старые правила их не допускают; "
+        raise RuntimeError(f"{TABLE}: {count} замер(ов) сборки из базы (0223) — старые правила их не допускают; "
                            "журнал стенда только дополняется, откат невозможен")
     with op.batch_alter_table(TABLE) as batch:
         batch.drop_constraint(ADHOC[0], type_="check")

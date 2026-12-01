@@ -47,7 +47,7 @@ ITEM_CHECKS = {
     "ck_vna_bench_items_assembly": "(kind = 'assembly' AND task_id IS NOT NULL AND product_position >= 1) OR "
                                    "(kind <> 'assembly' AND task_id IS NULL AND product_position IS NULL)",
     "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
-    # Сборка из базы (0225): что мерили — разъёмы, кабель, длина, норма и полоса — есть ровно у этого вида.
+    # Сборка из базы (0223): что мерили — разъёмы, кабель, длина, норма и полоса — есть ровно у этого вида.
     "ck_vna_bench_items_adhoc": "(kind = 'adhoc') = (adhoc IS NOT NULL)",
     "ck_vna_bench_items_recorded_file": "recorded_file_id IS NULL OR kind = 'instrument'",
     "ck_vna_bench_items_vswr": "vswr_measurement_id IS NULL OR kind = 'assembly'",

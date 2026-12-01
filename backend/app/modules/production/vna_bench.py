@@ -30,7 +30,7 @@ from .vna_dsp import TwoPort, remove_fixtures, select_band, write_touchstone
 from .vna_sessions import Profile, Standard, fingerprint
 from .vna_screens import FULL_BAND_HZ
 
-# «adhoc» — сборка из справочников без задания (владелец 01.12.2026, 0225).
+# «adhoc» — сборка из справочников без задания (владелец 01.12.2026, 0223).
 ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards", "adhoc")
 TARGETS = ("dut", "port1", "port2", "thru", "thru_bent")
 VERDICTS = ("pass", "border", "fail", "not_judged")

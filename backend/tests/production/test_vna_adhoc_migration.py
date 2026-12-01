@@ -1,4 +1,4 @@
-"""0225_vna_adhoc_assembly: a bench item «сборка из базы» (owner, 01.12.2026) — up, down, up."""
+"""0223_vna_adhoc_assembly: a bench item «сборка из базы» (owner, 01.12.2026) — up, down, up."""
 
 from pathlib import Path
 import sqlite3
@@ -13,7 +13,7 @@ from tests.migrations.seed_any_revision import seed
 from tests.production.test_vna_bench_migration import _first, _session
 
 PARENT = "0222_production_serial_factory_number"
-REVISION = "0225_vna_adhoc_assembly"
+REVISION = "0223_vna_adhoc_assembly"
 ADHOC = '{"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316", "length_mm": 150}'
 
 
@@ -51,7 +51,7 @@ def database(tmp_path, monkeypatch):
         return values
 
     with sqlite3.connect(path) as db:
-        with pytest.raises(sqlite3.IntegrityError):   # before 0225 there is no such kind
+        with pytest.raises(sqlite3.IntegrityError):   # before 0223 there is no such kind
             item(db, kind="adhoc", instrument_id=None)
         old = item(db, verdict="pass")
     command.upgrade(config, REVISION)
