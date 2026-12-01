@@ -172,7 +172,7 @@ def test_a_handed_box_opens_its_items_and_the_board_keeps_the_rest_out(productio
     task_card = client.get(f"/api/production/qc/tasks/{task['id']}").json()
     assert [(item["position"], item["state"], item["in_qc"], item["in_sample"]) for item in task_card["items"]] == [
         (1, "waiting", True, True), (2, "waiting", True, True), (3, "idle", False, True)]
-    assert task_card["items_mode"] is True and task_card["norm"]["vswr_max"] == 1.35 and task_card["without_numbers"] == 3
+    assert task_card["items_mode"] is True and task_card["norm"]["vswr_max"] == 1.35 and task_card["without_numbers"] == 0
     assert (task_card["vswr"]["measured"], task_card["vswr"]["total"]) == (0, 3) and task_card["measurements"] == []
     # Номера внутри задания взаимозаменяемы до решения: третий тоже можно взять, пока есть место в сданной коробке.
     third = client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"][2]

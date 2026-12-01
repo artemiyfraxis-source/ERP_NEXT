@@ -103,7 +103,8 @@ def _serial_on_item(document: Mapping[str, Any]) -> bool:
 def items_mode(document: Mapping[str, Any], serials: list[SerialUnit], reviewed: bool = False) -> bool:
     """ОТК по изделиям, если есть хоть одно: заводской номер на изделии, КСВН «каждое изделие», «Паспорт по ВАЦ»;
     иначе партией (решение владельца 27.11 №3). Изделия уже проверяются по номерам — так и остаётся."""
-    if reviewed or any(serial.factory_number for serial in serials) or _serial_on_item(document):
+    # Заводской номер выдаётся при запуске любому заданию (#1073): по изделиям решает ЭТК — номер на изделии.
+    if reviewed or _serial_on_item(document):
         return True
     if coax_config(document) is None:
         return False
@@ -140,7 +141,7 @@ def _checklist(plan: dict, context: dict, serial: SerialUnit):
     vswr = dict(plan["vswr"] or {}, basis=context.get("basis"), source=context.get("source")) if plan["vswr"] else None
     return build_checklist(ChecklistFacts(
         checks=plan["checks"], coax=context["coax"], vswr=vswr, position=serial.position, marks=_marks(document),
-        factory_number=serial.factory_number, passport=bool((context.get("control") or {}).get("passport")),
+        factory_number=serial.factory_number if _serial_on_item(document) else None, passport=bool((context.get("control") or {}).get("passport")),
         length_mm=(coax.get("finishedLength") or coax.get("cableLength")) if coax else None,
     ))
 
