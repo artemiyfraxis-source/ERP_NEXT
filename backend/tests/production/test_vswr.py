@@ -282,6 +282,17 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.BORDER
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.05"))
     assert u12 == Decimal("0.0221") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.BORDER
+    # Review #1082: U per point, each in its own band — norm 1,35: 1,32 at 8 ГГц is a clear pass (U 0,0273), but 1,319
+    # at 12 ГГц is within U 0,0365 of the norm: the КБ is «на границе», as the СИ passport would judge it.
+    from app.modules.production.vswr import point_uncertainty
+    u, mhz = point_uncertainty(planar, [(8e9, 1.32), (12e9, 1.319)], Decimal("1.32"), Decimal("8000"), Decimal("1.35"))
+    assert (u, mhz) == (Decimal("0.0365"), Decimal("12000.000"))
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"), u, [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"),
+                          vna_uncertainty(planar, Decimal("8000"), Decimal("1.35")), [])[0] is VswrVerdict.PASS   # peak only
+    # An adapter's widening never switches the ±U zone off (13.3 п. 5 judges the VNA's own U).
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.05"), [],
+                          Decimal("0.0165"))[0] is VswrVerdict.BORDER
     # 1,10: border zone everywhere.
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
     assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER

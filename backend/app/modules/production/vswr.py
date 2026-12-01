@@ -275,8 +275,39 @@ ASSEMBLY_REPEAT_TEXT = "нужен перемер: отключите сборк
 CONTROLLER_DECISION_TEXT = "перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак»"
 
 
+AWAITING_CONTROLLER = "Перемер изделия тоже на границе допуска — ожидается решение контролёра («Принять» или «Брак»)"
+
+
+def awaiting_controller(latest: VswrMeasurement | None) -> bool:
+    """12.4.1: a re-measure again «на границе» waits for the controller (`border_decision`); no new measurement of the
+    position closes the series meanwhile."""
+    return latest is not None and latest.verdict is VswrVerdict.BORDER and latest.repeat_of is not None
+
+
+def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: Decimal,
+                      extra: Decimal = Decimal("0")) -> tuple[Decimal | None, Decimal]:
+    """СТО 4.1, 13.3: U of every point is the U of the band that point falls in, for the norm value — as the СИ passport
+    judges (`instrument_norms._decide`). The deciding U: the peak's own unless the peak is a clear pass at its frequency;
+    then the highest point that is within ±U at its own frequency (a point of a coarser band can be «на границе»
+    while the peak is not). `extra` — a stand adapter left in the КБ (12.5.3). → (U, its frequency, МГц)."""
+    base = vna_uncertainty(instrument, mhz, limit)
+    if base is None:
+        return None, mhz
+    allowance = base + extra
+    if peak >= limit - allowance:
+        return allowance, mhz
+    border = None
+    for frequency, value in points:
+        point_mhz = Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP)
+        u = vna_uncertainty(instrument, point_mhz, limit) + extra
+        if Decimal(str(value)) >= limit - u and (border is None or Decimal(str(value)) > border[0]):
+            border = (Decimal(str(value)), u, point_mhz)
+    return (border[1], border[2]) if border else (allowance, mhz)
+
+
 def decide_by_rule(
     peak: Decimal, mhz: Decimal, limit: Decimal, allowance: Decimal | None, previous: Sequence[VswrMeasurement],
+    vna_allowance: Decimal | None = None,
 ) -> tuple[VswrVerdict, str, UUID | None, tuple[dict, ...]]:
     """Правило решения СТО ФРАК-002-2026 ред. 2 п. 13.3 и 12.4.1 для замера сборки: наибольший КСВН в пределах ±U ВАЦ
     от нормы — «на границе допуска», нужен один перемер (поворот разъёма ~120°). Перемер решает сам: ниже нормы − U —
@@ -299,7 +330,9 @@ def decide_by_rule(
             return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} "
                     f"за вычетом погрешности ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
         return (VswrVerdict.BORDER, f"На границе допуска — {CONTROLLER_DECISION_TEXT}", origin.id, ())
-    if allowance is not None and not vswr_resolvable(limit, allowance):
+    # 13.3 п. 5 is about the VNA's own accuracy: an adapter's widening (`allowance` − `vna_allowance`) never turns the
+    # ±U zone off — that would let a cancelling reflection pass by the norm alone.
+    if allowance is not None and not vswr_resolvable(limit, vna_allowance if vna_allowance is not None else allowance):
         return ((VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL),
                 f"Норма {_vswr_text(limit)} ниже точности ВАЦ (норма − 1 < 2U, U ±{_vswr_text(allowance)}) — "
                 "решено по норме без зоны «на границе»", None, ())
@@ -352,6 +385,10 @@ class RecordVswrCommand:
     # False: this attempt starts a new decision even after an open «на границе» series — the VNA workplace sets it
     # when the series' calibration was replaced (a repeat must be made under one calibration, СТО п. 11.5, 12.4).
     continue_series: bool = True
+    # СТО 12.5.3 (изм. 1): a stand adapter left in the КБ (no correction) widens U by its worst mismatch over the band —
+    # a reflection that cancels the КБ's own cannot turn a fail into a pass. Added to the VNA U of every point.
+    extra_uncertainty: Decimal = Decimal("0")
+    extra_uncertainty_reason: str = ""
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -560,6 +597,8 @@ def record_vswr(
             raise ProductionValidationError(
                 f"Изделие {serial.serial_number} уже прошло ОТК («{serial.status.value}») — КСВН меряют до приёмки",
             )
+        if awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
+            raise ProductionValidationError(AWAITING_CONTROLLER)
         instrument = uow.instruments.get(command.instrument_id)
         if instrument is None:
             raise ProductionValidationError("Средство измерения не найдено")
@@ -576,12 +615,19 @@ def record_vswr(
             parsed, norm, mapping, low, high, command, end_traces,
         )
         limit = norm_limit(norm)
-        allowance = vna_uncertainty(instrument, max_mhz, limit) if limit is not None else None
+        allowance, allowance_mhz = None, None
+        if limit is not None:
+            judged = {item["trace_name"] for item in results}
+            points = [point for trace in parsed if trace.name in judged for point in trace.points
+                      if float(low) * 1e6 - 0.5 <= point[0] <= float(high) * 1e6 + 0.5]
+            allowance, allowance_mhz = point_uncertainty(instrument, points, max_vswr, max_mhz, limit,
+                                                         command.extra_uncertainty)
         repeat_of, repeat_set = None, ()
         if complete and not manual and limit is not None:
             verdict, rule_reason, repeat_of, repeat_set = decide_by_rule(
                 max_vswr, max_mhz, limit, allowance,
-                uow.vswr.list_for_serial(serial.id) if command.continue_series else ())
+                uow.vswr.list_for_serial(serial.id) if command.continue_series else (),
+                allowance - command.extra_uncertainty if allowance is not None else None)
             reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
         primary_name = next((item["trace_name"] for item in results if item["max_vswr"] == float(max_vswr)), None)
         primary = next(item for item in traces if item.name == primary_name) if primary_name else next(
@@ -592,6 +638,11 @@ def record_vswr(
         file_meta["evidence_signature"] = signature
         if len(traces) > 1 or primary.name != "S11":
             file_meta["summary_trace"] = primary.name
+        if allowance is not None:
+            file_meta["uncertainty_at_mhz"] = float(allowance_mhz)
+        if command.extra_uncertainty:
+            file_meta.update(uncertainty_extra=float(command.extra_uncertainty),
+                             uncertainty_extra_reason=command.extra_uncertainty_reason)
         if any(entry["capture_verified"] for entry in signature) and not complete:
             file_meta["capture_warnings"] = [item["reason"] for item in results if not item["complete"]]
         attempt = uow.vswr.next_attempt(serial.id)

@@ -4044,45 +4044,50 @@ function Invoke-S2Command {
             $kit = $kits[0]
             if (-not $owner.profile) { throw 'ВАЦ: профиль ещё не применён' }
             # 2.13.6: every calibration step runs held on the internal trigger, the operator's mode restored after.
-            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'
-            Assert-S2Profile $scpi $owner.profile
-            foreach ($standard in $argsValue.standards) {
-                $matches = @($kit.standards | Where-Object { (ConvertTo-VnaCanonical $_) -ceq (ConvertTo-VnaCanonical $standard) })
-                if ($matches.Count -ne 1) { throw 'ВАЦ: стандарт или перестановка портов отсутствуют в манифесте' }
-            }
-            $actualDefinition = $kit.definition
-            if ($argsValue.method -ceq 'acm') {
-                $definition = $Status.kit_definitions.($argsValue.kit_id)
-                [void](Assert-S2Acm $scpi $definition.serial_number $owner.profile.start_hz $owner.profile.stop_hz $kit.definition)
-            } elseif ($argsValue.method -cin @('solt1','solt2')) {
-                # The implementation is available for commissioning but never advertised as a station method yet.
-                # Refuse changing a kit that was not backed up during prepare.
-                if ([int]$kit.slot -ne [int]$owner.slot) { throw 'ВАЦ: набор SOLT должен быть выбран до начала сессии для резервирования' }
-                $actualDefinition = Get-S2ManualDefinition $scpi $kit $owner.profile
-                foreach ($standard in @($argsValue.standards)) {
-                    $mapping = @($kit.assignments | Where-Object { $_.kind -ceq $standard.kind -and $_.label -ceq $standard.label -and
-                        (ConvertTo-VnaCanonical @($_.ports)) -ceq (ConvertTo-VnaCanonical @($standard.ports)) })
-                    if ($mapping.Count -ne 1) { throw 'ВАЦ: назначение меры отсутствует в манифесте' }
-                    $item = $mapping[0]
-                    $definition = @($actualDefinition.standards | Where-Object { $_.index -eq $item.standard_index })
-                    if ($definition.Count -ne 1 -or $definition[0].properties.TYPE -cne $standard.kind -or $definition[0].properties.LABel -cne $standard.label) { throw 'ВАЦ: мера не соответствует назначению' }
-                    Set-S2Checked $scpi "$collect.CKIT.ORDer.SELect" ([int]$item.class_index)
-                    $indices = @($standard.ports) -join ','
-                    Set-S2Checked $scpi ("$collect.CKIT.ORDer." + $standard.kind + "($indices)") ([int]$item.standard_index)
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
+            try {
+                Assert-S2Profile $scpi $owner.profile
+                foreach ($standard in $argsValue.standards) {
+                    $matches = @($kit.standards | Where-Object { (ConvertTo-VnaCanonical $_) -ceq (ConvertTo-VnaCanonical $standard) })
+                    if ($matches.Count -ne 1) { throw 'ВАЦ: стандарт или перестановка портов отсутствуют в манифесте' }
                 }
-                Invoke-S2Io $scpi "$collect.CLEar" call
-                Set-S2Checked $scpi 'TRIGger.SEQuence.SOURce' 'INT'
-                Set-S2Checked $scpi 'SENSe(1).CORRection.TRIGger.FREE.STATe' $true
-                if ($argsValue.method -ceq 'solt1') { Invoke-S2Io $scpi "$collect.METHod.SOLT1" set 1 }
-                else { Set-S2Ports $scpi "$collect.METHod.SOLT2" @(1,2) }
-            } else {
-                throw 'ВАЦ: неизвестный способ калибровки'
+                $actualDefinition = $kit.definition
+                if ($argsValue.method -ceq 'acm') {
+                    $definition = $Status.kit_definitions.($argsValue.kit_id)
+                    [void](Assert-S2Acm $scpi $definition.serial_number $owner.profile.start_hz $owner.profile.stop_hz $kit.definition)
+                } elseif ($argsValue.method -cin @('solt1','solt2')) {
+                    # The implementation is available for commissioning but never advertised as a station method yet.
+                    # Refuse changing a kit that was not backed up during prepare.
+                    if ([int]$kit.slot -ne [int]$owner.slot) { throw 'ВАЦ: набор SOLT должен быть выбран до начала сессии для резервирования' }
+                    $actualDefinition = Get-S2ManualDefinition $scpi $kit $owner.profile
+                    foreach ($standard in @($argsValue.standards)) {
+                        $mapping = @($kit.assignments | Where-Object { $_.kind -ceq $standard.kind -and $_.label -ceq $standard.label -and
+                            (ConvertTo-VnaCanonical @($_.ports)) -ceq (ConvertTo-VnaCanonical @($standard.ports)) })
+                        if ($mapping.Count -ne 1) { throw 'ВАЦ: назначение меры отсутствует в манифесте' }
+                        $item = $mapping[0]
+                        $definition = @($actualDefinition.standards | Where-Object { $_.index -eq $item.standard_index })
+                        if ($definition.Count -ne 1 -or $definition[0].properties.TYPE -cne $standard.kind -or $definition[0].properties.LABel -cne $standard.label) { throw 'ВАЦ: мера не соответствует назначению' }
+                        Set-S2Checked $scpi "$collect.CKIT.ORDer.SELect" ([int]$item.class_index)
+                        $indices = @($standard.ports) -join ','
+                        Set-S2Checked $scpi ("$collect.CKIT.ORDer." + $standard.kind + "($indices)") ([int]$item.standard_index)
+                    }
+                    Invoke-S2Io $scpi "$collect.CLEar" call
+                    Set-S2Checked $scpi 'TRIGger.SEQuence.SOURce' 'INT'
+                    Set-S2Checked $scpi 'SENSe(1).CORRection.TRIGger.FREE.STATe' $true
+                    if ($argsValue.method -ceq 'solt1') { Invoke-S2Io $scpi "$collect.METHod.SOLT1" set 1 }
+                    else { Set-S2Ports $scpi "$collect.METHod.SOLT2" @(1,2) }
+                } else {
+                    throw 'ВАЦ: неизвестный способ калибровки'
+                }
+                $owner.definition_hash = Get-VnaDigest (ConvertTo-VnaCanonical $actualDefinition)
+                $owner.calibration = @{ method = $argsValue.method; kit_id = $argsValue.kit_id; standards = @($argsValue.standards); definition = $kit.definition; kit = $kit }
+                Write-VnaJson $OwnerPath $owner
+                $done = $true
+            } finally {
+                # SOLT keeps the internal free trigger it set for its standards; the ACM path — and any failure —
+                # returns to the operator's mode.
+                if (-not $done -or $argsValue.method -ceq 'acm') { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             }
-            $owner.definition_hash = Get-VnaDigest (ConvertTo-VnaCanonical $actualDefinition)
-            $owner.calibration = @{ method = $argsValue.method; kit_id = $argsValue.kit_id; standards = @($argsValue.standards); definition = $kit.definition; kit = $kit }
-            Write-VnaJson $OwnerPath $owner
-            # SOLT keeps the internal free trigger it set for its standards; the ACM path returns to the operator's mode.
-            if ($argsValue.method -ceq 'acm') { Exit-S2Hold $scpi $owner $OwnerPath $before }
             $result.kit_fingerprint = $argsValue.kit_fingerprint; $result.definition_hash = $owner.definition_hash
         }
         'acm_calibrate' {
@@ -4394,7 +4399,10 @@ $script:VnaQuickOps = @('apply_screen','device_status','store_memory','release',
 $script:VnaHarmlessOps = @('apply_screen','capture','device_status','store_memory')
 function Test-VnaHarmless {
     param($Command)
-    return $Command -and [string]$Command.source -cne 'arinst' -and [string]$Command.op -cin $script:VnaHarmlessOps
+    # Only a bench session (protocol 2): a lost screen, sweep, reading or memory there leaves the calibration alone and
+    # ERP offers «Повторить». The measurement sessions of protocol 1 and Arinst keep the strict COM fence.
+    return $Command -and [string]$Command.source -cne 'arinst' -and [int]$Command.protocol_version -eq 2 -and
+        [string]$Command.op -cin $script:VnaHarmlessOps
 }
 function Get-VnaWorkerLimitSec {
     param($Command)

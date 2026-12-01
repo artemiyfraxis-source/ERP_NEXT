@@ -390,3 +390,20 @@ def test_history_names_vswr_and_loss():
     entry = history_entry(instrument(), rf(), characterization(_s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, 0.01, 0.99)])))
     assert entry.summary == ("КСВН: соответствует норме до 18 ГГц; потери: норма ниже точности ВАЦ — не оценивается; "
                              "пригоден до 18 ГГц")
+
+def test_a_stored_measurement_keeps_the_u_it_was_judged_by():
+    """Review #1082: СИ passports and labels never shift retroactively — a file measured up to 01.12.2026 keeps the
+    ред. 1 изм. 1 U (±0,022 at КСВН 1,2, proportional); a file the bench marks, or measured later, gets ред. 2."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.modules.production.instrument_norms import U_RED2_MARK
+
+    old = SimpleNamespace(comments=("S2VNA Planar S50180",), measured_on=date(2026, 11, 16))
+    marked = SimpleNamespace(comments=(U_RED2_MARK,), measured_on=date(2026, 12, 1))
+    later = SimpleNamespace(comments=(), measured_on=date(2026, 12, 2))
+    assert uncertainty_for("S50180", old).for_value(5, 1.35) == 0.0248     # 0,022 · 1,35 / 1,2
+    assert uncertainty_for("S50180", old).line.startswith("±0,022 при КСВН 1,2 до 10 ГГц")
+    assert uncertainty_for("S50180", marked).for_value(5, 1.35) == 0.0273  # 0,015 · 1,35²
+    assert uncertainty_for("S50180", later).for_value(5, 1.35) == 0.0273
+    assert uncertainty_for("S50180").for_value(5, 1.35) == 0.0273          # a new sweep

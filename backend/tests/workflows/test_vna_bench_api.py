@@ -1041,7 +1041,13 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
         assert [r.connection_no for r in rows] == [1, 2] and all(r.vswr_measurement_id for r in rows)
         assert len({r.group_id for r in rows}) == 1 and rows[1].result["repeat_of"] is not None
     assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration (no LOAD since 26.11) + two sweeps
-    # «Измерить заново»: a new item of the same position starts a fresh series, even after an open border one.
+    # Review #1082: while the re-measure waits for the controller, «Измерить» on that position is refused — only the
+    # controller's decision closes the series.
+    view = state(env)
+    refused = measure(env, view, target, expect=409)["detail"]
+    assert refused["code"] == "stale" and "ожидается решение контролёра" in refused["message"]
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "accept"})
+    # «Измерить заново» after the decision: a new item of the same position starts a fresh series.
     for _ in range(2):   # the first new item ends «на границе»; the second must not become its repeat
         view = state(env)
         measure(env, view, target)
@@ -1641,7 +1647,10 @@ def test_an_adapter_file_that_misses_the_band_never_blocks_the_assembly(env, mon
     assert [(a["correction"], a["file_name"]) for a in adapters] == [(False, file_name)]
     assert note in plan["connection_hint"]
     assert item["verdict"]["code"] in ("pass", "border", "fail") and note in item["verdict"]["reason"]
-    assert "deembedding" not in settings and settings["adapter_notes"] == [note]
+    assert "deembedding" not in settings and settings["adapter_notes"][0] == note
+    # Review #1082: the adapter left in the КБ widens U by its worst |Γ| — here from its norm (the file stops at 3 ГГц).
+    assert settings["adapter_notes"][1].startswith("U расширена на ±") and "СИ.020 |Γ| ≤ 0,0476 (норма)" in settings["adapter_notes"][1]
+    assert settings["uncertainty_extra"] > 0 and settings["uncertainty_extra_reason"] == settings["adapter_notes"][1]
     assert not record_name.endswith("без переходов стенда.s2p")
     assert matings(env, adapter_id) == 2
 
@@ -1761,3 +1770,40 @@ def test_a_lost_answer_during_calibration_still_recovers_strictly(env):
     assert view["session"]["state"] == "recovery_required" and not view["session"]["can_retry"]
     refused = post(env, session_path(view, "/retry"), {"version": view["session"]["version"]}, expect=409)["detail"]
     assert refused["code"] == "stale" and "Восстановить" in refused["message"]
+
+
+def test_stand_adapters_are_judged_again_before_every_assembly_sweep(env, monkeypatch):
+    """Review #1082: the adapter's validity (12 months / 100 matings / 13.1) is checked before every КБ sweep, not only
+    at session opening: an adapter that lost its validity meanwhile stays in the КБ, uncorrected, with U widened."""
+    from app.workflows import vna_bench_api as bench_api
+
+    task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    view = calibrate_from_waiting(env, state(env))
+    monkeypatch.setattr(bench_api, "_adapter_file_problem",
+                        lambda *args: "после замера перехода СИ.020 — 100 сочленений, контроль — каждые 100 (СТО 15.3)")
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert "поправка на переход СИ.020 не внесена: после замера перехода СИ.020 — 100 сочленений" in item["verdict"]["reason"]
+    with env["sessions"]() as session:
+        from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+        settings = session.scalar(select(ProductionVswrMeasurementRow)).file_meta["capture_settings"]
+    assert [a["correction"] for a in settings["adapters"]] == [False] and settings["uncertainty_extra"] > 0
+
+
+def test_a_lost_capture_still_counts_its_matings(env):
+    view = calibrate(env)
+    env["stub"].errors["capture"] = "ВАЦ не ответил за 120 с на «capture»"
+    measure(env, view)
+    env["stub"].drive()
+    view = state(env)
+    assert view["session"]["state"] == "recovery_required" and view["session"]["can_retry"]
+    del env["stub"].errors["capture"]
+    post(env, session_path(view, "/retry"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    # 10.7: the calibration, the lost sweep (it mated the item all the same) and the repeated one.
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2

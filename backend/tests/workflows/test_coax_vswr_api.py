@@ -796,7 +796,13 @@ def test_a_border_assembly_is_decided_by_one_re_measure(production_api, repeat, 
         assert [entry["attempt"] for entry in decided["repeat_set"]] == [origin["attempt"], decided["attempt"]]
     serial = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"][0]
     assert serial["latest"]["verdict"] == final and serial["attempts"] == 2
-    # Перемер сделан: следующий замер «на границе» начинает новую серию, а не становится вторым перемером.
+    if final == "border":
+        # Ревью #1082: пока перемер ждёт контролёра, новый замер позиции не принимается — серию закрывает только решение.
+        response = client.post("/api/production/vswr", json=_body(task, vna, _both([(1000, 1.1), (1800, 1.355), (3000, 1.2)]),
+                                                                  name="1.355.s2p"))
+        assert response.status_code == 422 and "ожидается решение контролёра" in response.text
+        return
+    # Перемер решил сам: следующий замер «на границе» начинает новую серию, а не становится вторым перемером.
     fresh = _peak(client, task, vna, 1.355)
     assert fresh["verdict"] == "border" and fresh["repeat_of"] is None
 

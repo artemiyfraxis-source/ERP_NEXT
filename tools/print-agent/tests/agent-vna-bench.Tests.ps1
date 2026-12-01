@@ -572,13 +572,36 @@ Describe 'ВАЦ v2: рабочее место' {
         $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'
         (Read-VnaJson $ownerPath).trigger_before | Should Be $null
     }
+    It 'потерянный ответ экрана или развёртки сеанса рабочего места не ставит блокировку COM; калибровка и протокол 1 — ставят (2.13.6)' {
+        $quarantine = Join-Path (Get-VnaControlRoot) 'quarantine.json'
+        $cases = @(@{ op = 'capture'; protocol = 2; fenced = $false }, @{ op = 'apply_screen'; protocol = 2; fenced = $false },
+                   @{ op = 'acm_calibrate'; protocol = 2; fenced = $true }, @{ op = 'capture'; protocol = 1; fenced = $true })
+        try {
+            foreach ($case in $cases) {
+                # The watchdog stops a hung worker (Stop-VnaWorker).
+                Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue
+                $command = New-BenchEnvelope $case.op @{} $case.protocol
+                $entry = Get-VnaJournal $command; $entry.state = 'executing'; Write-VnaJson (Get-VnaCommandPath $command) $entry
+                $process = [pscustomobject]@{ HasExited = $true }; $process | Add-Member ScriptMethod Dispose {}
+                Stop-VnaWorker @{ process = $process; command = $command; started = [DateTime]::UtcNow } 'ВАЦ: превышено время'
+                (Test-Path -LiteralPath $quarantine) | Should Be $case.fenced
+                (Read-VnaJson (Get-VnaCommandPath $command)).state | Should Be 'uncertain'
+                # The agent restarted with the command still executing (Get-VnaJournal).
+                Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue
+                $again = New-BenchEnvelope $case.op @{} $case.protocol
+                $entry = Get-VnaJournal $again; $entry.state = 'executing'; Write-VnaJson (Get-VnaCommandPath $again) $entry
+                (Get-VnaJournal $again).state | Should Be 'uncertain'
+                (Test-Path -LiteralPath $quarantine) | Should Be $case.fenced
+            }
+        } finally { Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue; $script:VnaWorker = $null }
+    }
     Context 'сроки операций (моки только здесь — Pester 3 держит их до конца блока)' {
         It 'зависшая операция останавливается по своему сроку с понятной причиной; безвредная — без блокировки COM (2.13.6)' {
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen' }) | Should Be 45
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture' }) | Should Be 120
             Get-VnaWorkerLimitSec $null | Should Be 8
             [IO.File]::WriteAllText((Join-Path (Get-VnaControlRoot) 'com-last.txt'), 'call DISPlay.WINDow(1).TRACe(1).Y.SCALe.AUTO')
-            $message = Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'apply_screen' })
+            $message = Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'apply_screen'; protocol_version = 2 })
             $message | Should Match 'за 45 с на «apply_screen» \(последний вызов COM: call DISPlay\.WINDow\(1\)\.TRACe\(1\)\.Y\.SCALe\.AUTO\)'
             $message | Should Match 'нажмите «Повторить»'
             Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'acm_calibrate' }) | Should Match 'требуется «Восстановить»'
@@ -588,7 +611,7 @@ Describe 'ВАЦ v2: рабочее место' {
             Mock Start-VnaWorker {}
             Mock Invoke-VnaSessionApi { [pscustomobject]@{} }
             Mock Assert-VnaLease {}
-            $command = [pscustomobject]@{ op = 'apply_screen'; session_id = '11111111-1111-1111-1111-111111111111' }
+            $command = [pscustomobject]@{ op = 'apply_screen'; protocol_version = 2; session_id = '11111111-1111-1111-1111-111111111111' }
             $script:VnaWorker = @{ process = [pscustomobject]@{ HasExited = $false }; command = $command; started = [DateTime]::UtcNow.AddSeconds(-40) }
             Update-VnaWorker 'http://test' 'token'
             Assert-MockCalled Stop-VnaWorker -Times 0 -Exactly -Scope It
@@ -596,7 +619,8 @@ Describe 'ВАЦ v2: рабочее место' {
             Update-VnaWorker 'http://test' 'token'
             Assert-MockCalled Stop-VnaWorker -Times 1 -Exactly -Scope It -ParameterFilter { $Reason -like '*за 45 с на «apply_screen»*«Повторить»*' }
             $script:VnaWorker = $null
-            (Test-VnaHarmless ([pscustomobject]@{ op = 'capture' })) | Should Be $true
+            (Test-VnaHarmless ([pscustomobject]@{ op = 'capture'; protocol_version = 2 })) | Should Be $true
+            (Test-VnaHarmless ([pscustomobject]@{ op = 'capture'; protocol_version = 1 })) | Should Be $false
             (Test-VnaHarmless ([pscustomobject]@{ op = 'acm_calibrate' })) | Should Be $false
         }
     }
