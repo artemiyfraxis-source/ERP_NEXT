@@ -182,7 +182,7 @@ it("opens the methodology page from the choice step", async () => {
   // Короткая инструкция: каждый шаг со ссылкой на пункт СТО, без меток «уточнить».
   expect(within(page).getAllByText(/^СТО (разд\.|п\.)/).length).toBeGreaterThanOrEqual(9);
   expect(within(page).queryByText(/уточнить/)).not.toBeInTheDocument();
-  expect(within(page).getByText(/N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м/)).toBeInTheDocument();
+  expect(within(page).getByText(/SMA — 0,56 Н·м; 3,5 мм без SMA — 0,8–1,0 Н·м; N — 1,1–1,5 Н·м/)).toBeInTheDocument();
   fireEvent.click(within(page).getByRole("button", { name: "Полный текст СТО ФРАК-002-2026" }));
   const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
   expect(within(sto).getByRole("heading", { name: "11. Калибровка" })).toBeInTheDocument();

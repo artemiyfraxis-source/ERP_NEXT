@@ -767,9 +767,9 @@ it("asks before closing the session and closes it only after the confirmation", 
 });
 
 
-it("names an item by its factory number and keeps the task position only after it", () => {
-  expect(targetTitle({ ...kb, serial: "FRX.591К.3.КБ1.3" })).toBe("FRX.591К.3.КБ1.3 · Кабель КБ1 · ПЗ-0001, поз. 3");
-  expect(targetTitle(kb)).toBe("ПЗ-0001 · 591К.3.КБ1, изделие № 3 · Кабель КБ1");
+it("names an item by its factory number; the task number «ПЗ-…» never labels it (owner, 01.12)", () => {
+  expect(targetTitle({ ...kb, serial: "FRX.591К.3.КБ1.3" })).toBe("FRX.591К.3.КБ1.3 · Кабель КБ1");
+  expect(targetTitle(kb)).toBe("591К.3.КБ1 № 3 · Кабель КБ1");
 });
 
 it("looks up the item named by the ОТК link once and preselects it without opening a session", async () => {
