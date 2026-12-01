@@ -32,6 +32,7 @@ from app.modules.production.domain import ProductionValidationError
 from app.modules.production.vswr import (
     VERDICT_NAMES,
     VSWR_FILE_LIMIT,
+    LossVerdict,
     RecordVswrCommand,
     VswrMeasurement,
     VswrFileInput,
@@ -56,7 +57,7 @@ from app.modules.references.coax_vswr import (
     customer_of,
     with_customer_norm,
 )
-from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.identity.infrastructure import IdentityDepartmentRow, IdentityUserRow
 from app.modules.production.instrument_serials import is_in_house_serial
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
@@ -313,10 +314,19 @@ def _num(value: Any) -> float | None:
 
 def vswr_decision(item: VswrMeasurement) -> dict[str, Any]:
     """Решение по замеру сборки — как его записал сервер по правилу СТО ФРАК-002-2026 п. 13.3 (`vswr.decide_by_rule`):
-    «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения."""
-    status = item.verdict.value
+    «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения. Затухание выше
+    нормы (0226) — «fail», как КСВН."""
+    status = item.outcome.value
     return {"status": status, "uncertainty": _num(item.uncertainty),
             "text": item.verdict_reason if status == "border" else ""}
+
+
+def _loss_result(item: VswrMeasurement) -> dict[str, Any] | None:
+    """Затухание замера (0226): пик, его частота, норма и решение; замер без S21 / S12 или до 0226 — None."""
+    if item.loss_peak_db is None:
+        return None
+    return {"peak_db": _num(item.loss_peak_db), "peak_mhz": _num(item.loss_peak_mhz), "norm_db": _num(item.loss_norm_db),
+            "verdict": None if item.loss_verdict is LossVerdict.UNDEFINED else item.loss_verdict.value}
 
 
 def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[str, Any]:
@@ -326,7 +336,9 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "band_mhz": [_num(item.band_from_mhz), _num(item.band_to_mhz)],
         "max_vswr": _num(item.max_vswr), "max_vswr_mhz": _num(item.max_vswr_mhz),
         "norm": item.norm, "norm_vswr_max": _num(item.norm_vswr_max),
-        "verdict": item.verdict.value, "verdict_name": VERDICT_NAMES[item.verdict],
+        # «verdict» — готовность изделия: худшее из КСВН и затухания (0226); «vswr_verdict» — решение по одному КСВН.
+        "verdict": item.outcome.value, "verdict_name": VERDICT_NAMES[item.outcome],
+        "vswr_verdict": item.verdict.value, "loss": _loss_result(item),
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
         "repeat_of": str(item.repeat_of) if item.repeat_of is not None else None, "repeat_set": list(item.repeat_set),
@@ -472,8 +484,8 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
             units.append({
                 "position": position, "serial_number": serial.serial_number if serial else None,
                 "factory_number": serial.factory_number if serial else None,
-                "verdict": item.verdict.value if item else None,
-                "verdict_name": VERDICT_NAMES[item.verdict] if item else None,
+                "verdict": item.outcome.value if item else None,
+                "verdict_name": VERDICT_NAMES[item.outcome] if item else None,
                 "max_vswr": _num(item.max_vswr) if item else None,
             })
     return {"every": control["every"], "units": units}
@@ -601,7 +613,7 @@ def _progress(uow_factory, task, required: list[int]) -> dict[str, Any]:
     peaks = [item.max_vswr for item in latest.values() if item.max_vswr is not None]
     return {
         "measured": count,
-        "failed": sum(item.verdict is VswrVerdict.FAIL for item in latest.values()),
+        "failed": sum(item.outcome is VswrVerdict.FAIL for item in latest.values()),
         "max_vswr": _num(max(peaks)) if peaks else None,
     }
 
@@ -763,15 +775,18 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         if points:
             measurement["points"] = points
         check = {
-            "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.verdict.value,
-            "verdict_name": VERDICT_NAMES[latest.verdict],
+            "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.outcome.value,
+            "verdict_name": VERDICT_NAMES[latest.outcome], "vswr_verdict": latest.verdict.value,
             "measurement": measurement,
             "instrument": instrument, "attempts": len(rows),
             "inspector": {"id": str(latest.inspector_id), "name": latest.inspector_name},
             "inspected_at": latest.measured_at.isoformat(),
             "calibration": calibration, "power_dbm": power,
         }
-        _with_loss(check, loss_norm)
+        if measurement["loss"] is not None:
+            check["loss"] = measurement["loss"]      # записано стендом (0226)
+        else:
+            _with_loss(check, loss_norm)            # замер до 0226 — по его трассам
         checks.append(check)
         # Начальник ОТК (должность «Начальник ОТК» в «Сотрудниках») подписывает принятое изделие той же датой, что
         # контролёр (владелец 01.12.2026: «дату такую же»); его нет — строки для руки.
@@ -822,19 +837,16 @@ def loss_norm_result(norm: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _with_loss(check: dict[str, Any], loss_norm: Mapping[str, Any]) -> None:
-    """Затухание замера в проверке — по трассам S21 / S12 записи (прорежены по наибольшим потерям) и норме паспорта.
-    Затухание выше нормы — изделие «Не годно», как по КСВН (владелец 01.12.2026): решение проверки, архив и текст
-    приёмки — по худшему; `vswr_verdict` — решение строки КСВН (стенд судит по КСВН)."""
-    check["vswr_verdict"] = check["verdict"]
+    """Затухание замера до 0226 (решение по затуханию тогда не записывалось): пик по трассам S21 / S12 записи и норма
+    паспорта — для строки «Затухание», без решения: такой замер затуханием не бракуется (как у стенда и вкладки
+    «Паспорта», 0226: undefined не мешает)."""
+    check.setdefault("vswr_verdict", check["verdict"])
     found = peak(loss_series(check))
     if found is None:
         check["loss"] = None
         return
     limit = loss_norm.get("loss_max_db") if loss_norm.get("status") == "ok" else None
-    verdict = None if limit is None else "pass" if found[1] <= float(limit) + 1e-9 else "fail"
-    check["loss"] = {"peak_db": round(found[1], 3), "peak_mhz": found[0], "norm_db": limit, "verdict": verdict}
-    if verdict == "fail" and check["verdict"] != "fail":
-        check.update(verdict="fail", verdict_name=VERDICT_NAMES[VswrVerdict.FAIL])
+    check["loss"] = {"peak_db": round(found[1], 3), "peak_mhz": found[0], "norm_db": limit, "verdict": None}
 
 
 def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, float | None, int | None]:
@@ -867,16 +879,26 @@ def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, An
             int(points) if isinstance(points, (int, float)) and points > 1 else None)
 
 
+OTK_DEPARTMENTS = ("отк", "отдел технического контроля", "отдел отк")
 OTK_HEAD_TITLE = "начальник отк"
 
 
+def _folded(text: object) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
 def otk_head(uow) -> str:
-    """ФИО начальника ОТК — действующий сотрудник с должностью «Начальник ОТК» («Сотрудники», поле «Должность»);
-    нет такого — ''. Несколько — первый по алфавиту."""
+    """ФИО начальника ОТК для подписи паспорта: руководитель отдела «ОТК» («Сотрудники» → отделы и их руководители);
+    отдела или руководителя нет — действующий сотрудник с должностью «Начальник ОТК»; нет и его — ''."""
+    heads = uow.session.execute(select(IdentityDepartmentRow.name, IdentityUserRow.name).join(
+        IdentityUserRow, IdentityUserRow.id == IdentityDepartmentRow.head_user_id,
+    ).where(IdentityUserRow.active.is_(True)).order_by(IdentityDepartmentRow.position)).all()
+    head = next((" ".join(name.split()) for department, name in heads if _folded(department) in OTK_DEPARTMENTS), "")
+    if head:
+        return head
     rows = uow.session.scalars(select(IdentityUserRow).where(IdentityUserRow.active.is_(True),
                                                              IdentityUserRow.job_title != ""))
-    found = sorted(" ".join(row.name.split()) for row in rows
-                   if " ".join((row.job_title or "").split()).casefold() == OTK_HEAD_TITLE)
+    found = sorted(" ".join(row.name.split()) for row in rows if _folded(row.job_title) == OTK_HEAD_TITLE)
     return found[0] if found else ""
 
 

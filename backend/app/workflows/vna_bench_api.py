@@ -945,7 +945,7 @@ def history(_principal: Person, factory: Factory, instrument_id: UUID | None = N
             return {"rows": [], "truncated": False}
         m, s, t = ProductionVswrMeasurementRow, ProductionSerialRow, ProductionTaskRow
         # Only the journal's columns: no curve (`trace`, `traces`) or file bodies of up to 500 measurements.
-        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.max_vswr, m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
+        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.loss_verdict, m.max_vswr, m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
                         s.factory_number, s.serial_number, s.position, t.name, t.item, t.project, t.number)
                  .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
@@ -956,7 +956,8 @@ def history(_principal: Person, factory: Factory, instrument_id: UUID | None = N
         found = uow.session.execute(query).all()
         rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
                      serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
-                     task_number=r.number, position=r.position, attempt=r.attempt, verdict=r.verdict,
+                     task_number=r.number, position=r.position, attempt=r.attempt,
+                     verdict="fail" if r.loss_verdict == "fail" else r.verdict,
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
                      operator=r.inspector_name) for r in found[:HISTORY_LIMIT]]
@@ -3044,7 +3045,8 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "",
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
-    _add(repository, row, command, artifact.id, item, measurement.verdict.value, dict(
+    # Результат изделия на стенде — худшее из КСВН и затухания (0226).
+    _add(repository, row, command, artifact.id, item, measurement.outcome.value, dict(
         measurement_id=str(measurement.id), attempt=measurement.attempt, max_vswr=float(measurement.max_vswr),
         max_vswr_mhz=float(measurement.max_vswr_mhz),
         reason="; ".join(filter(None, (measurement.verdict_reason, *notes))),

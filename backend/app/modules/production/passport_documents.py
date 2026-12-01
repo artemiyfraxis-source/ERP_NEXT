@@ -155,12 +155,14 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     ids = [serial.id for serial, _task in pairs]
     latest: dict[UUID, tuple[int, str, datetime]] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, verdict, at in session.execute(select(
+        for serial_id, attempt, verdict, loss, at in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
-                ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.measured_at,
+                ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
+                ProductionVswrMeasurementRow.measured_at,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                latest[serial_id] = (attempt, verdict, at)
+                # Готовность — худшее из КСВН и затухания (0226).
+                latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     return [RegisterItem(
         task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,

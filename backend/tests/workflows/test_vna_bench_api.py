@@ -91,6 +91,7 @@ class Agent:
 
     def __init__(self, env):
         self.env, self.dut_vswr, self.temps, self.acm_serial = env, 1.02, dict(TEMPS), ACM_SERIAL
+        self.dut_s21 = 0.99   # |S21| = |S12| of the default DUT
         self.connected = None   # None: the default DUT; ("kit", definition) or ("load",) or ("thru",)
         self.confidence_offset = 0.0
         self.errors = {}
@@ -113,7 +114,7 @@ class Agent:
             return touchstone(f, [complex(0.005)] * n, [complex(1e-6)] * n)
         if self.connected == ("thru",):
             return touchstone(f, [complex(0.005)] * n, [complex(0.99)] * n)
-        return touchstone(f, [gamma(self.dut_vswr)] * n, [complex(0.99)] * n)
+        return touchstone(f, [gamma(self.dut_vswr)] * n, [complex(self.dut_s21)] * n)
 
     def answer(self, command):
         op, args = command["op"], command["args"]
@@ -1854,3 +1855,45 @@ def _si_grid_session_calibrate(env):
         row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
         session.commit()
     return calibrate_from_waiting(env, state(env))
+
+
+
+def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, monkeypatch):
+    """0226 (владелец 01.12.2026): затухание выше нормы — брак на стенде, как КСВН: КСВН 1,02 годен, |S21| 0,9
+    (0,92 дБ) при норме затухания 0,4 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,06·√6) — результат изделия «Брак»."""
+    from copy import deepcopy
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow, ProductionVswrMeasurementRow
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_sessions import session_plan
+
+    plan_data, _ = session_plan("acm")
+    plan_data = deepcopy(plan_data)
+    plan_data["profile"]["norm"].update(cable={"name": "RG-316", "lossDbM": 0.1}, lengthM=0.5,
+                                        ends=[{"side": "A", "article": "SMA-1"}, {"side": "B", "article": "SMA-2"}])
+    task_id, operation_id = uuid4(), uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="VNA-2", source_idempotency_key="vna-loss", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ1", name="Кабель", quantity=1,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
+    monkeypatch.setattr(bench_api, "task_norm", lambda *args: deepcopy(plan_data["profile"]["norm"]))
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    view = calibrate_from_waiting(env, state(env))
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    post(env, session_path(view, "/plan"), {"target": target})
+    env["stub"].dut_s21 = 0.9
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail"
+    with env["sessions"]() as session:
+        row = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.measured_at.desc())).first()
+        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.4)
+        assert float(row.loss_peak_db) == pytest.approx(0.915, abs=1e-3)

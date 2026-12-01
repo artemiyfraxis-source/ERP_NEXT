@@ -222,7 +222,8 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
     return {
         "id": str(item.id), "attempt": item.attempt, "max_vswr": float(item.max_vswr),
         "max_vswr_mhz": float(item.max_vswr_mhz), "norm_vswr_max": float(item.norm_vswr_max) if item.norm_vswr_max is not None else None,
-        "verdict": item.verdict.value, "verdict_name": VERDICT_NAMES[item.verdict], "measured_at": item.measured_at.isoformat(),
+        "verdict": item.outcome.value, "verdict_name": VERDICT_NAMES[item.outcome], "measured_at": item.measured_at.isoformat(),
+        "loss_verdict": item.loss_verdict.value,
         "inspector": item.inspector_name,
         "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
     }

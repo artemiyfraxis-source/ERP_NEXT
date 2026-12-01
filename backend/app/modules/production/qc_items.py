@@ -344,7 +344,8 @@ def _aware(moment: datetime) -> datetime:
 
 
 def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[str]:
-    """Почему «Годен» нельзя: обязательная строка не «годно», КСВН не померен, не годен или «на границе»."""
+    """Почему «Годен» нельзя: обязательная строка не «годно», КСВН не померен, не годен или «на границе», затухание
+    выше нормы (0226: готовность — худшее из КСВН и затухания)."""
     problems = []
     for item in review.checks:
         if not item.required or item.kind == "passport":
@@ -356,6 +357,8 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
                 problems.append("КСВН на границе допуска — нужен повтор")
             elif vswr.verdict is not VswrVerdict.PASS:
                 problems.append("КСВН не годен")
+            elif vswr.outcome is not VswrVerdict.PASS:
+                problems.append("Затухание выше нормы")
         elif item.result != "ok":
             problems.append(f"«{item.title}» — {'не годно' if item.result == 'fail' else 'не проверено'}")
     return problems

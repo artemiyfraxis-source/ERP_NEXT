@@ -398,22 +398,28 @@ def test_section_2_is_an_even_grid_in_the_owners_order():
 
 
 def test_a_loss_above_the_norm_makes_the_item_not_accepted():
-    """Владелец 01.12.2026: затухание «Не годно» — изделие не годно, как по КСВН: решение проверки, архив, текст."""
+    """0226 (владелец 01.12.2026): записанное стендом затухание «Не годно» — изделие не годно, как по КСВН: строка КСВН —
+    «Годно» (решение по КСВН), строка затухания — «Не годно», приёмки, штампа и архива нет. Замер до 0226 (решения по
+    затуханию нет) затуханием не бракуется: пик и норма печатаются без флажка."""
     from app.workflows.coax_passport_archive import passport_basis
+    from app.workflows.coax_passport_pdf import _acceptance_rows
     from app.workflows.coax_vswr_api import _with_loss
 
     passport = _v3_passport(loss_db=2.4)
     check = passport["checks"][0]
     check["measurement"]["id"] = "6f1b6c1e-0000-4000-8000-000000000001"
-    _with_loss(check, passport["norm"]["loss"])
-    assert check["verdict"] == "fail" and check["verdict_name"] == "Не годно" and check["vswr_verdict"] == "pass"
-    assert check["loss"]["verdict"] == "fail" and check["loss"]["norm_db"] == 2.3
+    check.update(verdict="fail", verdict_name="Не годно", vswr_verdict="pass",
+                 loss={"peak_db": 2.4, "peak_mhz": 5991.7, "norm_db": 2.3, "verdict": "fail"})
     assert passport_basis(passport) is None
+    results, _plain = _acceptance_rows(passport)
+    assert [options for _label, _value, options in results] == [
+        (("Годно", True), ("Не годно", False)), (("Годно", False), ("Не годно", True))]
     text = " ".join(_text(coax_passport_pdf_of(passport)).split())
     assert "годным для эксплуатации не признано" in text and "ПРИНЯТО" not in text
-    good = _v3_passport()
-    _with_loss(good["checks"][0], good["norm"]["loss"])
-    assert good["checks"][0]["verdict"] == "pass" and good["checks"][0]["loss"]["verdict"] == "pass"
+    old = _v3_passport(loss_db=2.4)
+    _with_loss(old["checks"][0], old["norm"]["loss"])
+    assert old["checks"][0]["verdict"] == "pass" and old["checks"][0]["loss"]["verdict"] is None
+    assert old["checks"][0]["loss"]["norm_db"] == 2.3 and round(old["checks"][0]["loss"]["peak_db"], 2) == 2.4
 
 
 def coax_passport_pdf_of(passport):

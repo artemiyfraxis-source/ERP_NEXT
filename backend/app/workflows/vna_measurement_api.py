@@ -283,7 +283,7 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
                 file_name="", content=b"", files=files, port_mapping=mapping, norm=norm,
                 actor=principal.actor, now=now,
             ), uow, manage_transaction=False)
-            if measurement.verdict is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
+            if measurement.outcome is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
                 raise SessionConflict("Метод сессии не допускает автоматическую приёмку — "
                                       "выполните повторный замер по подтверждённому плану")
             repository.mark_recorded(session_id, expected_version=payload.expected_version,

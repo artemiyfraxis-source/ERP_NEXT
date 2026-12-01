@@ -19,11 +19,14 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import Enum
 from hashlib import sha256
 import json
+import math
 from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
+
+from app.modules.references.coax_vswr import assembly_loss_norm
 
 from .domain import ProductionValidationError
 from .instrument_norms import uncertainty_for, vna_model, vswr_resolvable
@@ -93,6 +96,38 @@ class VswrFile:
     content: bytes = field(default=b"", repr=False, compare=False)
 
 
+class LossVerdict(str, Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    UNDEFINED = "undefined"
+
+
+@dataclass(frozen=True)
+class LossResult:
+    peak_db: Decimal | None = None
+    peak_mhz: Decimal | None = None
+    norm_db: Decimal | None = None
+    verdict: LossVerdict = LossVerdict.UNDEFINED
+
+
+def loss_result(traces: Sequence[VnaTrace], norm: Mapping[str, Any], low: Decimal, high: Decimal) -> LossResult:
+    """Затухание сборки в полосе нормы: наибольшие вносимые потери −20·lg|S| по S21 и S12 (худшее) на полном разрешении
+    файла; норма — `assembly_loss_norm` снимка нормы. Нет S21 / S12 — пусто; нормы нет — undefined."""
+    points = [(frequency, -20 * math.log10(value)) for trace in traces if trace.name.endswith(("S21", "S12"))
+              for frequency, value in trace.points
+              if value > 0 and float(low) * 1e6 - 0.5 <= frequency <= float(high) * 1e6 + 0.5]
+    if not points:
+        return LossResult()
+    frequency, value = max(points, key=lambda point: point[1])
+    peak = Decimal(str(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    mhz = min(max(Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP), low), high)
+    found = assembly_loss_norm(norm)
+    if found["status"] != "ok" or found["lossMaxDb"] is None:
+        return LossResult(peak, mhz)
+    limit = Decimal(str(found["lossMaxDb"])).quantize(Decimal("0.001"))
+    return LossResult(peak, mhz, limit, LossVerdict.PASS if peak <= limit else LossVerdict.FAIL)
+
+
 @dataclass(frozen=True)
 class VswrMeasurement:
     id: UUID
@@ -126,6 +161,18 @@ class VswrMeasurement:
     uncertainty: Decimal | None = None   # U ВАЦ на частоте максимума; None — погрешность ВАЦ неизвестна
     repeat_of: UUID | None = None        # замер «на границе», который этот замер повторяет
     repeat_set: tuple[dict, ...] = ()    # у замера, решившего повтор: все подключения повтора и их максимумы
+    # Затухание сборки (0226, владелец 01.12.2026: «так же по затуханию»): наибольшие вносимые потери по S21 / S12 в
+    # полосе нормы, норма по комплектующим и своё решение; `verdict` остаётся решением по КСВН.
+    loss_peak_db: Decimal | None = None
+    loss_peak_mhz: Decimal | None = None
+    loss_norm_db: Decimal | None = None
+    loss_verdict: LossVerdict = field(default_factory=lambda: LossVerdict.UNDEFINED)
+
+    @property
+    def outcome(self) -> VswrVerdict:
+        """Готовность изделия по замеру — худшее из КСВН и затухания: затухание выше нормы — брак; затухание без
+        нормы не мешает."""
+        return VswrVerdict.FAIL if self.loss_verdict is LossVerdict.FAIL else self.verdict
 
 
 class VswrRepository(Protocol):
@@ -633,6 +680,8 @@ def record_vswr(
                 uow.vswr.list_for_serial(serial.id) if command.continue_series else (),
                 allowance - command.extra_uncertainty if allowance is not None else None)
             reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
+        # Затухание — своё решение рядом с КСВН (0226); готовность изделия — худшее из двух (`outcome`).
+        loss = loss_result(parsed, norm, low, high)
         primary_name = next((item["trace_name"] for item in results if item["max_vswr"] == float(max_vswr)), None)
         primary = next(item for item in traces if item.name == primary_name) if primary_name else next(
             item for item in traces if item.name.endswith(("S11", "S22")))
@@ -662,6 +711,7 @@ def record_vswr(
             end_results=results, complete=complete, traces=traces, files=files,
             uncertainty=allowance, repeat_of=repeat_of,
             repeat_set=tuple({**entry, "attempt": entry["attempt"] or attempt} for entry in repeat_set),
+            loss_peak_db=loss.peak_db, loss_peak_mhz=loss.peak_mhz, loss_norm_db=loss.norm_db, loss_verdict=loss.verdict,
         )
         uow.vswr.add(measurement, content)
         uow.audit.add(AuditEvent(
@@ -674,6 +724,9 @@ def record_vswr(
                 "verdict": verdict.value, "manual": manual, "file_name": file_name,
                 "uncertainty": str(allowance) if allowance is not None else None,
                 "repeat_of": str(repeat_of) if repeat_of is not None else None,
+                "loss_peak_db": str(loss.peak_db) if loss.peak_db is not None else None,
+                "loss_norm_db": str(loss.norm_db) if loss.norm_db is not None else None,
+                "loss_verdict": loss.verdict.value,
             },
         ))
         if manage_transaction:
