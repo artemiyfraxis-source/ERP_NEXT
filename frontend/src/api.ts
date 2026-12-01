@@ -633,7 +633,7 @@ export type WarehouseRowEdit = Partial<Record<
   | "storage_location" | "unit_mass_g" | "expiry_date" | "manufacturer" | "description" | "storage_conditions"
   | "datasheet" | "certificate" | "inbound" | "written_off" | "reserved",
   string
->>;
+>> & { expiry_required?: boolean };
 
 /** SK-14: the item type dictionary, rows per type as written on the stock, and the dropdown choices. */
 export interface WarehouseItemTypes {

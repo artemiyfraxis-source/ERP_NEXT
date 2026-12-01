@@ -40,7 +40,6 @@ EPSILON = 1e-6
 FIELDS: dict[str, dict[str, str]] = {
     "lot": {
         "grn": "ГРН",
-        "quantity": "Количество",
         "name": "Наименование",
         "article": "Артикул",
         "place": "Место",
@@ -48,8 +47,8 @@ FIELDS: dict[str, dict[str, str]] = {
         "place_warehouse": "Место · склад",
         "manufacturer_place": "Производитель · место · склад",
         "received": "Дата поступления",
-        "series": "Серия изготовителя",
-        "received_series": "Поступление и серия",
+        "series": "Партия поставщика",
+        "received_series": "Поступление и партия",
         "manufacturer": "Производитель",
         "purpose": "Назначение",
     },
@@ -114,7 +113,7 @@ GRN_FIELDS = {
     "passport": "Производитель и партия", "receipt_quality": "Поступление и ВК",
     "article": "Артикул", "manufacturer": "Производитель", "series": "Партия изготовителя",
     "purpose": "Назначение",
-    "article_quantity": "Артикул и количество",
+    "article_quantity": "Артикул",  # kept for old saved templates: the article only, never a number
 }
 for _kind in ("lot", "intake"):
     FIELDS[_kind].update(GRN_FIELDS)
@@ -315,6 +314,12 @@ def _received(data: GrnLabelData) -> str:
     return f"поступило {data.received_on.strftime('%d.%m.%Y')}" if data.received_on else ""
 
 
+def _customer_tag(data: GrnLabelData) -> str:
+    """Whose material a customer-supplied (CSM) lot is: «для 663К.2» — last in the line, so a long line cuts it first."""
+    order = str((data.context or {}).get("customer_order") or "").strip() if data.category == "CSM" else ""
+    return f"для {order}" if order else ""
+
+
 def _common(data: GrnLabelData) -> dict[str, str]:
     return {
         "grn": data.grn,
@@ -322,7 +327,7 @@ def _common(data: GrnLabelData) -> dict[str, str]:
         "name": data.item_name,
         "place": data.place,
         "warehouse": data.warehouse,
-        "place_warehouse": " · ".join(part for part in (data.place, data.warehouse) if part),
+        "place_warehouse": " · ".join(part for part in (data.place, data.warehouse, _customer_tag(data)) if part),
         "received": _received(data),
         **(_grn_values(data) if data.category else {}),
     }
@@ -354,7 +359,7 @@ def _grn_values(data: GrnLabelData) -> dict[str, str]:
         "receipt_quality": " · ".join(part for part in (_received(data), quality) if part),
         "article": data.sku, "manufacturer": data.manufacturer, "series": data.manufacturer_batch,
         "purpose": data.purpose,
-        "article_quantity": " · ".join(part for part in (data.sku, f"{data.quantity} {data.unit}".strip()) if part),
+        "article_quantity": data.sku,
     }
 
 
@@ -381,15 +386,17 @@ def _place(data: GrnLabelData) -> str:
 
 def lot_content(data: GrnLabelData) -> LabelContent:
     """A warehouse lot. The article is left out only when it is the name itself (it is already printed)."""
-    series = f"серия {data.manufacturer_batch}" if data.manufacturer_batch else ""
+    series = f"партия {data.manufacturer_batch}" if data.manufacturer_batch else ""
     values = _common(data) | {
         "article": data.sku if data.sku and data.sku != data.item_name else "",
         "series": series,
         "received_series": " · ".join(part for part in (_received(data), series) if part),
         "manufacturer": data.manufacturer,
-        "manufacturer_place": " · ".join(part for part in (data.manufacturer, _place(data)) if part),
+        "manufacturer_place": " · ".join(part for part in (data.manufacturer, _place(data), _customer_tag(data)) if part),
         "purpose": data.purpose,
     }
+    # Owner 01.12: a lot's quantity is dynamic and is never printed, even by an old saved template that asks for it.
+    values["quantity"] = ""
     return LabelContent("lot", data.grn, values, data.category, data.grn_id, data.grn_number,
                         _source(data))
 

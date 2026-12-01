@@ -336,7 +336,7 @@ function TsdLot({ lot, readOnly, who, setWho, onChanged, onBack, onDone }: {
     <div className="muted">
       {lot.name && lot.article !== lot.name ? `${lot.article} · ` : ""}
       {lot.warehouse} · место <span className="mono">{lot.storage_location || "—"}</span>
-      {lot.series ? ` · серия ${lot.series}` : ""}
+      {lot.series ? ` · партия ${lot.series}` : ""}
     </div>
     <div className="tsd-qty">{lot.balance} {unit}</div>
     {lot.available !== lot.balance && <div className="muted">
