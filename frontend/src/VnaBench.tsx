@@ -129,7 +129,9 @@ const targetKey = (target: VnaBenchTarget) => target.kind === "instrument"
   ? `si:${target.instrument_id}` : `kb:${target.task_id}:${target.position}`;
 export const targetTitle = (target: VnaBenchTarget) => target.kind === "instrument"
   ? `${target.number} · ${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`
-  : `${target.task_number} · ${target.item}, изделие № ${target.position}${target.serial !== null && target.serial !== undefined ? ` (${target.serial})` : ""} · ${target.name}`;
+  // Изделие называется заводским номером FRX… (владелец 01.12); задание и позиция — справочно после него.
+  : target.serial ? `${target.serial} · ${target.name} · ${target.task_number}, поз. ${target.position}`
+    : `${target.task_number} · ${target.item}, изделие № ${target.position} · ${target.name}`;
 
 type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<void>;
 type Tab = "measure" | "checks" | "screens";

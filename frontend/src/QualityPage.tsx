@@ -531,8 +531,8 @@ function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft
           <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
           <button type="button" className="link-button" onClick={openVswr}>Протокол замеров</button>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
-            {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.serial_number}`}
-              onClick={() => void passport(unit.position)}>№ {unit.position}</button>)}
+            {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.factory_number || unit.serial_number}`}
+              onClick={() => void passport(unit.position)}>{unit.factory_number || `№ ${unit.position}`}</button>)}
             {passed.length > 12 && <button type="button" className="link-button" onClick={openVswr}>ещё {passed.length - 12}</button>}
           </span>}
           {printError && <small className="danger-text" role="alert">{printError}</small>}

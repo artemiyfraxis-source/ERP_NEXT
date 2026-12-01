@@ -63,13 +63,15 @@ from .domain import (
 from .flow import FlowPlan, FlowStep, plan_flow
 from .plan import kit_stage_key
 from .scheduling import ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
-from .marking_sources import expand_serial
-from .traceability import clean_designation, factory_number, factory_number_key
+from .marking_sources import expand_serial, serial_source
+from .traceability import clean_designation, default_designation, factory_number, factory_number_key
 
 logger = logging.getLogger(__name__)
 
 # 0222: заводские номера изделий выданы при печати этикетки (first/last — номера, count — сколько изделий).
 FACTORY_NUMBERS_ISSUED_EVENT = "production.factory_numbers_issued"
+# Заводские номера при запуске не выданы (отказ распределителя): задание запущено, номера выдаются кнопкой позже.
+FACTORY_NUMBERS_DEFERRED_EVENT = "production.factory_numbers_deferred"
 
 # Владелец 22.10: «запущенное — когда его поставили на кого-то; если поставили и убрали, то оно уже не запущено».
 UNSTARTED_CANCEL_REASON = "Снят последний исполнитель — задание не начато"
@@ -136,6 +138,7 @@ class ProductionRepository(Protocol):
     def add(self, task: ProductionTask, launch_seq: int | None = None) -> None: ...
     def worked(self, task_ids: Sequence[UUID]) -> set[UUID]: ...
     def marks_issued(self, task_ids: Sequence[UUID]) -> set[UUID]: ...
+    def printed_factory_numbers(self, task_ids: Sequence[UUID]) -> dict[UUID, str]: ...
     def mark_events(self, task_ids: Sequence[UUID]) -> Sequence[MarkEvent]: ...
     def delete(self, task_id: UUID) -> None: ...
 
@@ -378,6 +381,7 @@ def launch_task(command: LaunchProductionCommand, uow: UnitOfWork) -> tuple[Prod
     uow.production.add(task, launch_seq)
     uow.serials.ensure_task(task.id, task.number, task.quantity)
     _audit(task, "production.launched", command.actor, command.now, {"number": task.number}, uow)
+    issue_factory_numbers_at_launch(task, command.cutting_document, command.actor, command.now, uow)
     if command.cutting_document is not None and getattr(uow, "cutting", None) is not None:
         from .cutting import cutting_recipes
         operator = uow.operators.get(command.actor.id)
@@ -1139,6 +1143,39 @@ def issue_mark_serials_in(task, numbered, actor, now, uow, designation=None, pen
     if found is not None and numbered and task.id not in uow.production.marks_issued([task.id]):
         _audit(task, MARKS_ISSUED_EVENT, actor, now, {"first": found[0], "last": found[1]}, uow)
     return found
+
+
+def factory_designation(task: ProductionTask, document) -> tuple[str | None, str | None]:
+    """(изделие, номерной шаблон) заводского номера задания: из ЭТК (`serial_source`: шаблон FRX…{№}, обозначение
+    технолога), без ЭТК — «КБ<n>» позиции. ЭТК противоречит сама себе — ValueError."""
+    return serial_source(document, task) if document else (default_designation(task.item), None)
+
+
+def issue_factory_numbers_at_launch(task: ProductionTask, document, actor: Actor, now: datetime, uow) -> str | None:
+    """Заводские номера всех изделий задания сразу при запуске (владелец 01.12: «вообще все теперь должны иметь такой
+    номер вместо ПЗ»): тот же распределитель и порядок замков, что у печати (`allocate_factory_numbers_in`); печать
+    этикеток потом берёт хранимые. ``document`` — ЭТК, по которой запускают (изделие и шаблон), нет — «КБ<n>».
+
+    Отказ распределителя (номер уже у другого задания, ЭТК противоречит сама себе, нет обозначения) запуск не
+    останавливает (решено агентом: запуск важнее номера, а отказ приходит до записи номеров — полузаписи нет): задание
+    запускается без номеров, причина — в журнале (`FACTORY_NUMBERS_DEFERRED_EVENT`), номера выдаются потом кнопкой
+    «Выдать заводские номера» (её отказ называет ту же причину). Если хоть один номер уже записан, отказ не глотается —
+    весь запуск откатывается. Возвращает причину отказа или None."""
+    try:
+        designation, template = factory_designation(task, document)
+        if not designation:
+            raise ProductionValidationError(f"У позиции «{task.item}» нет обозначения изделия для заводского номера")
+        serial_range = issue_mark_serials_in(task, False, actor, now, uow, designation)
+        allocate_factory_numbers_in(task, serial_range, designation, actor, now, uow, template=template)
+        if not all(unit.factory_number for unit in uow.serials.list_for_task(task.id)):
+            raise ProductionValidationError(
+                f"Заводской номер для проекта «{task.project}» и изделия «{designation}» не составить")
+    except ValueError as error:
+        if any(unit.factory_number for unit in uow.serials.list_for_task(task.id)):
+            raise
+        _audit(task, FACTORY_NUMBERS_DEFERRED_EVENT, actor, now, {"reason": str(error)}, uow)
+        return str(error)
+    return None
 
 
 def allocate_factory_numbers_in(task: ProductionTask, serial_range: tuple[int, int] | None, designation: str | None,

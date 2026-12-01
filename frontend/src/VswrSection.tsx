@@ -11,6 +11,7 @@ import {
   type VnaCaptureSettings,
 } from "./api";
 import { useCanPrint } from "./rights";
+import { vnaBenchApi } from "./vnaBenchApi";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate, formatNumber } from "./format";
@@ -143,6 +144,13 @@ export interface VswrRejectRequest { taskId: string; serialNumber: string; descr
 const rejectDescription = (serial: string, measurement: VswrMeasurement) =>
   `Изделие ${serial}: макс. КСВН ${num(measurement.max_vswr)} на ${num(measurement.max_vswr_mhz, 1)} МГц при норме ${num(measurement.norm_vswr_max) || "не определена"}`;
 
+/** Номер изделия для людей: заводской FRX…, пока не выдан — внутренняя позиция задания. */
+export const unitNumber = (row: Pick<VswrSerialRow, "factory_number" | "serial_number">) => row.factory_number || row.serial_number;
+
+/** Нужна ли кнопка «Выдать заводские номера»: у части изделий задания номера нет (или изделия ещё не в реестре). */
+export const lacksFactoryNumbers = (overview: VswrTaskOverview) => overview.task.status !== "Отменено"
+  && (overview.serials.length < overview.task.quantity || overview.serials.some((row) => !row.factory_number));
+
 /** Нужен ли изделию замер, которого ещё нет: в выборке (или контроль каждого) и не мерено. */
 const awaiting = (row: VswrSerialRow, control: VswrControl) => control.mode !== "none" && row.in_sample && !row.latest;
 
@@ -167,6 +175,8 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
   const [scan, setScan] = useState("");
   const [scanError, setScanError] = useState("");
   const [pendingScan, setPendingScan] = useState<{ taskId: string; position: number } | null>(null);
+  const [issuing, setIssuing] = useState(false);
+  const [issued, setIssued] = useState("");
   const scanInput = useRef<HTMLInputElement>(null);
 
   async function load(id: string) {
@@ -189,7 +199,7 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
   }
 
   useEffect(() => {
-    setOverview(null); setMeasuring(null);
+    setOverview(null); setMeasuring(null); setIssued("");
     void load(taskId);
     return () => { request.current += 1; };
   }, [taskId]);
@@ -214,8 +224,38 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
     }
   }
 
-  function submitScan() {
-    const found = resolveScan(scan, choices, taskId);
+  async function issueFactoryNumbers(target: VswrTaskOverview) {
+    if (target.task.version === undefined) return;
+    setIssuing(true); setError(""); setIssued("");
+    try {
+      const result = await productionApi.issueFactoryNumbers(target.task.id, target.task.version);
+      const numbers = result.serials.map((row) => row.factory_number);
+      setIssued(result.issued ? `Заводские номера выданы: ${numbers[0]} … ${numbers[numbers.length - 1]}` : "Заводские номера уже были выданы");
+      await load(target.task.id);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Заводские номера не выданы");
+    } finally {
+      setIssuing(false);
+    }
+  }
+
+  /** Заводской номер другого задания: счёт идёт по (проект, изделие) через запуски, поэтому k — не позиция; изделие
+      находит сервер по хранимому номеру (тот же поиск, что у стенда ВАЦ). */
+  async function factoryScan(text: string): Promise<{ taskId: string; position: number } | null> {
+    try {
+      const found = (await vnaBenchApi.resolve(text)).candidates.filter((item) => item.kind === "assembly" && item.serial);
+      return found.length === 1 && found[0].kind === "assembly" ? { taskId: found[0].task_id, position: found[0].position } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function submitScan() {
+    // Заводской номер с этикетки — сначала среди изделий открытого задания, затем по хранимым номерам на сервере.
+    const own = overview?.serials.find((row) => row.factory_number && scanKey(row.factory_number) === scanKey(scan));
+    if (own) { setScan(""); setScanError(""); setMeasuring({ row: own, capture: true }); return; }
+    const factory = /^FR[XХ]\./.test(scanKey(scan));
+    const found = factory ? await factoryScan(scan.trim()) : resolveScan(scan, choices, taskId);
     setScan("");
     if (!found) { setScanError(`«${scan.trim()}» — не серийный номер заданий на замер КСВН.`); return; }
     setScanError("");
@@ -230,6 +270,9 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
   const sample = control.mode === "sample";
   const measuredAny = Boolean(overview?.serials.some((row) => row.latest));
   const failed = overview?.serials.filter((row) => row.latest?.verdict === "fail").length ?? 0;
+  // Паспорт — только по записанному замеру: своему или, вне выборки «1 из N», выборки партии. GET паспорта следа не
+  // оставляет, и паспорт до любой работы мог бы унести номер, который после удаления проекта выдадут снова.
+  const sampleMeasured = Boolean(overview?.serials.some((row) => row.in_sample && row.latest));
   const reasons = Boolean(overview?.serials.some((row) => row.latest?.verdict === "fail" && row.latest.verdict_reason));
   const anyMax = choices.some((item) => item.required.max_vswr != null);
   const anyFailed = choices.some((item) => item.required.failed);
@@ -256,7 +299,10 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
 
   const columns: DataColumn<VswrSerialRow>[] = [
     { key: "position", title: "№", value: (row) => row.position, numeric: true, width: 48 },
-    { key: "serial", title: "Серийный номер", value: (row) => row.serial_number },
+    { key: "factory", title: "Заводской №", value: (row) => row.factory_number ?? "",
+      render: (row) => row.factory_number || <span className="muted">не выдан</span> },
+    { key: "serial", title: "Позиция задания", value: (row) => row.serial_number,
+      render: (row) => <span className="muted">{row.serial_number}</span> },
     ...(sample ? [{ key: "sample", title: "Выборка", filter: true, value: (row: VswrSerialRow) => (row.in_sample ? "в выборке" : "вне выборки"),
       render: (row: VswrSerialRow) => (row.in_sample ? <StatusChip status="в выборке" tone="info" /> : <span className="muted">вне выборки</span>) }] : []),
     { key: "verdict", title: "Вердикт", value: (row) => VSWR_TONES[vswrTone(row.latest)].label, filter: true, render: (row) => verdictChip(row.latest) },
@@ -279,13 +325,13 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
     {
       key: "actions", title: "Действия", value: () => "", render: (row) => <span className="vswr-actions">
         {canUpload && <button type="button" className="secondary small"
-          aria-label={`Снять с ВАЦ ${row.serial_number}`} onClick={() => setMeasuring({ row, capture: true })}>Снять с ВАЦ</button>}
-        {canUpload && <button type="button" className="link-button" aria-label={`Замер из файла ${row.serial_number}`}
+          aria-label={`Снять с ВАЦ ${unitNumber(row)}`} onClick={() => setMeasuring({ row, capture: true })}>Снять с ВАЦ</button>}
+        {canUpload && <button type="button" className="link-button" aria-label={`Замер из файла ${unitNumber(row)}`}
           onClick={() => setMeasuring({ row, capture: false })}>Из файла…</button>}
-        {canPrint && (row.latest || (sample && !row.in_sample)) && <button type="button" className="link-button" onClick={() => void openPassport(row)}>Паспорт</button>}
+        {canPrint && (row.latest || (sample && !row.in_sample && sampleMeasured)) && <button type="button" className="link-button" onClick={() => void openPassport(row)}>Паспорт</button>}
         {row.latest && <a className="link-button" href={productionApi.vswrFileUrl(row.latest.id)} download>Файл</a>}
         {row.latest?.verdict === "fail" && canReject(taskId) && <button type="button" className="link-button danger-text" onClick={() => onReject({
-          taskId, serialNumber: row.serial_number, description: rejectDescription(row.serial_number, row.latest!),
+          taskId, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), row.latest!),
         })}>В брак ОТК</button>}
       </span>,
     },
@@ -314,15 +360,18 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
         <span className="vswr-group-name">{overview.task.name}</span>
         {overview.etk && <span className="muted">ЭТК {overview.etk.item_index || "задания"}{overview.etk.revision != null ? `, ред. ${overview.etk.revision}` : ""}</span>}
         <span className={`vswr-count${failed ? " has-reject" : ""}`} role="status">{progressText(control, { ...overview.required, failed })}</span>
+        {canUpload && lacksFactoryNumbers(overview) && <button type="button" className="secondary small" disabled={issuing}
+          onClick={() => void issueFactoryNumbers(overview)}>{issuing ? "Выдаю номера…" : "Выдать заводские номера"}</button>}
       </div>
+      {issued && <div className="success-banner" role="status">{issued}</div>}
       <p className={`vswr-norm${overview.norm.status === "ok" ? "" : " is-undefined"}`}><span>{normLine(overview.norm)}</span> <span className="vswr-control">· {controlText(overview.control)}</span></p>
       <p className="vswr-legend" aria-label="Цвета вердикта">{(["pass", "edge", "fail", "none"] as VswrTone[]).map((key) =>
         <span key={key}><StatusChip status={VSWR_TONES[key].label} tone={VSWR_TONES[key].tone} /> {VSWR_TONES[key].hint}</span>)}</p>
-      {flow && canUpload && <form className="vswr-flow" onSubmit={(event) => { event.preventDefault(); submitScan(); }}>
-        <label>Серийный номер<input ref={scanInput} name="serial-scan" autoComplete="off" value={scan} placeholder="Сканируйте наклейку изделия…"
+      {flow && canUpload && <form className="vswr-flow" onSubmit={(event) => { event.preventDefault(); void submitScan(); }}>
+        <label>Заводской номер или позиция<input ref={scanInput} name="serial-scan" autoComplete="off" value={scan} placeholder="Сканируйте наклейку изделия…"
           onChange={(event) => setScan(event.target.value)} /></label>
         <button type="submit" className="primary small" disabled={!scan.trim()}>Замерить</button>
-        {next && <button type="button" className="secondary small" onClick={() => setMeasuring({ row: next, capture: true })}>Следующий без скана: {next.serial_number}</button>}
+        {next && <button type="button" className="secondary small" onClick={() => setMeasuring({ row: next, capture: true })}>Следующий без скана: {unitNumber(next)}</button>}
         {scanError && <small className="danger-text" role="alert">{scanError}</small>}
       </form>}
       <DataTable label="Изделия задания" storageKey="quality-vswr" rows={overview.serials} columns={columns} rowKey={(row) => row.serial_id}
@@ -337,7 +386,7 @@ export function VswrSection({ instruments, choices, taskId, onTaskChange, onOver
       onPassport={canPrint ? () => openPassport(measuring.row, overview.task.id) : undefined}
       onRepeat={() => setMeasuring((current) => current && { row: current.row, capture: true, round: (current.round ?? 0) + 1 })}
       next={flow ? () => setMeasuring(null) : next ? () => setMeasuring({ row: next, capture: true }) : undefined}
-      nextLabel={flow ? "Сканировать следующий" : next ? `Следующий: ${next.serial_number}` : ""}
+      nextLabel={flow ? "Сканировать следующий" : next ? `Следующий: ${unitNumber(next)}` : ""}
       canReject={canReject(taskId)} onReject={(rejected) => { setMeasuring(null); onReject(rejected); }} />}
   </div>;
 }
@@ -432,8 +481,8 @@ function VswrUploadWindow({ task, norm, row, instruments, capture, flow, close, 
   useEffect(() => { if (result) nextButton.current?.focus(); }, [result]);
 
   const tone = result ? VSWR_TONES[vswrTone(result)] : null;
-  return <PageWindow label={`Замер КСВН ${row.serial_number}`} width={860} close={close}><div className="panel vswr-upload">
-    <div className="manual-stock-head"><h2>Замер КСВН · {row.serial_number}</h2><span className="page-count">{task.number}</span></div>
+  return <PageWindow label={`Замер КСВН ${unitNumber(row)}`} width={860} close={close}><div className="panel vswr-upload">
+    <div className="manual-stock-head"><h2>Замер КСВН · {unitNumber(row)}</h2><span className="page-count">{task.number}</span></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!result && <>
       <p className={`vswr-norm${undefinedNorm ? " is-undefined" : ""}`}>{normLine(norm)}</p>
@@ -490,7 +539,7 @@ function VswrUploadWindow({ task, norm, row, instruments, capture, flow, close, 
       <VswrChart trace={result.trace ?? []} normMax={result.norm_vswr_max} band={result.band_mhz} maxVswr={result.max_vswr} maxMhz={result.max_vswr_mhz} />
       <div className="form-actions">
         {result.verdict === "fail" && canReject && <button className="secondary small" onClick={() => onReject({
-          taskId: task.id, serialNumber: row.serial_number, description: rejectDescription(row.serial_number, result),
+          taskId: task.id, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), result),
         })}>В брак ОТК</button>}
         {onPassport && result.verdict !== "border" && <button className="secondary small" onClick={() => void onPassport()}>Паспорт</button>}
         <button className="secondary small" onClick={close}>Закрыть</button>

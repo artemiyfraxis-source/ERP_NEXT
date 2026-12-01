@@ -679,3 +679,52 @@ def test_cli_leaves_the_journal_of_a_project_that_still_has_a_card(client, erp):
 
     assert code == 1 and "карточка ещё есть" in text
     assert _journal_rows(erp, "708К.4") == {"708К.4": 1}
+
+
+# ── Заводские номера при удалении проекта (01.12.2026: номера выдаются при запуске) ──────────────────────────────────
+
+def _factory_numbers(state, task_id):
+    from app.modules.production.infrastructure import ProductionSerialRow
+    with state.sessions() as session:
+        return list(session.scalars(select(ProductionSerialRow.factory_number).where(
+            ProductionSerialRow.task_id == task_id).order_by(ProductionSerialRow.position)))
+
+
+def _printed(state, task):
+    """Этикетки с «№ изделия» выданы (печать / «Отметить напечатанные вне ERP»): номера ушли на изделия."""
+    from app.modules.production.domain import MARKS_ISSUED_EVENT
+    with state.sessions() as session:
+        session.add(AuditEventRow(id=uuid4(), aggregate_id=task.id, event_type=MARKS_ISSUED_EVENT, actor_id=OPERATOR,
+                                  actor_name="Мастер", actor_department="", occurred_at=NOW, details={"first": 1, "last": 2}))
+        session.commit()
+
+
+def test_deleting_a_project_keeps_printed_numbers_and_a_recreated_project_never_reissues_them(erp):
+    printed = _task(erp, "708К.4", "КБ1")
+    unprinted = _task(erp, "708К.4", "КБ1")
+    assert _factory_numbers(erp, printed.id) == ["FRX.708К.4.КБ1.1", "FRX.708К.4.КБ1.2"]   # выданы при запуске
+    assert _factory_numbers(erp, unprinted.id) == ["FRX.708К.4.КБ1.3", "FRX.708К.4.КБ1.4"]
+    _printed(erp, printed)
+
+    tails = _purge(erp)
+
+    tasks = _left(erp)[1]
+    assert printed.id in tasks and unprinted.id not in tasks   # без напечатанных этикеток — удалено вместе с номерами
+    assert ("production", "напечатан заводской номер FRX.708К.4.КБ1.1, номер не освобождается") in {
+        (entry["section"], entry["reason"]) for entry in tails.payload()["kept"]}
+    again = _task(erp, "708К.4", "КБ1")   # проект заведён заново
+    numbers = _factory_numbers(erp, again.id)
+    assert numbers == ["FRX.708К.4.КБ1.3", "FRX.708К.4.КБ1.4"]   # нигде не напечатанные 3–4 — снова свободны
+    assert not set(numbers) & set(_factory_numbers(erp, printed.id))   # напечатанные 1–2 не повторяются
+
+
+def test_a_task_with_printed_numbers_is_refused_by_a_direct_delete(erp):
+    task = _task(erp, "708К.4", "КБ1")
+    _printed(erp, task)
+    with erp.production_uow_factory() as uow, pytest.raises(ProductionValidationError, match="FRX.708К.4.КБ1.1"):
+        uow.production.delete(task.id)
+    unprinted = _task(erp, "708К.4", "КБ2")
+    with erp.production_uow_factory() as uow:
+        uow.production.delete(unprinted.id)
+        uow.commit()
+    assert unprinted.id not in _left(erp)[1]
