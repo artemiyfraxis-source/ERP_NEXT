@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { productionApi, type ProductionBox, type ProductionOperation, type ProjectTechcard } from "./api";
 import { parseDefects } from "./etkOperation";
 import { etkOpRuns } from "./etkRoute";
+import { qualityApi, type QcReworkItem } from "./qualityApi";
 import "./pfTask.css";
+import "./quality.css";
 
 /** Задание по ПФ (13.10): у операции задания есть операции ЭТК. Пусто — прежняя операция с одной операцией ЭТК. */
 export function isPfOperation(operation: Pick<ProductionOperation, "etk_ops">): boolean {
@@ -40,6 +42,32 @@ export function requirementsOf(card: ProjectTechcard, positions: number[]): Requ
   }).filter((item) => item.controls.length || item.defects.length);
 }
 
+/** Доработка от ОТК (план ОТК v2 §2.4): изделия задания «На доработке» — строкой в карточке финальной операции; после
+ *  «Сдать после доработки» изделие снова ждёт ОТК (новая попытка, все проверки заново). Не финальная операция — пусто. */
+export function ReworkRows({ taskId, operationId }: { taskId: string; operationId: string }) {
+  const [items, setItems] = useState<QcReworkItem[]>([]);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const load = () => qualityApi.rework(taskId, operationId).then((result) => setItems(result.items)).catch(() => setItems([]));
+  useEffect(() => { void load(); }, [taskId, operationId]);
+  if (!items.length) return null;
+  async function done(item: QcReworkItem) {
+    setBusy(item.serial_id);
+    setError("");
+    try { await qualityApi.reworkDone(item.serial_id); await load(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Не сдано"); }
+    finally { setBusy(""); }
+  }
+  return <div className="pf-rework" role="group" aria-label="Доработка от ОТК">
+    {items.map((item) => <div key={item.serial_id} className="pf-rework-row">
+      <span><b>Доработка {item.short}</b> — {item.reason || "причину спросите у ОТК"}</span>
+      <button type="button" className="secondary small" disabled={Boolean(busy)} aria-label={`Сдать после доработки ${item.number}`}
+        onClick={() => void done(item)}>{busy === item.serial_id ? "Сдаю…" : "Сдать после доработки"}</button>
+    </div>)}
+    {error && <small className="pf-hint" role="alert">{error}</small>}
+  </div>;
+}
+
 /** Блоки карточки монтажника по ПФ: что получить от предыдущей задачи и требования к операциям ПФ (свёрнуты). */
 export function PfCardBlocks({ taskId, operation, onBehalfOf = "", showInputs }: {
   taskId: string; operation: ProductionOperation; onBehalfOf?: string; showInputs: boolean;
@@ -65,6 +93,7 @@ export function PfCardBlocks({ taskId, operation, onBehalfOf = "", showInputs }:
     return () => { live = false; };
   }, [asked, taskId, operation.id, operation.etk_ops]);
   return <div className="pf-block">
+    {operation.final && <ReworkRows taskId={taskId} operationId={operation.id} />}
     {showInputs && <div className="pf-boxes"><b>Получить от предыдущей задачи:</b>{" "}
       {error ? <span className="pf-hint">{error}</span>
         : boxes === null ? <span className="pf-hint">Загрузка…</span>

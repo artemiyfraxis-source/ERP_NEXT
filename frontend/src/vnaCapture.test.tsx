@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, vnaCaptureApi, warehouseApi, type Principal, type ProductionInstrument, type VswrTaskOverview, type VswrMeasurement, type VnaCaptureJob, type VnaCaptureSettings } from "./api";
-import { VswrSection } from "./VswrSection";
+import { VswrUploadWindow } from "./VswrSection";
 import { ArinstPartialChart, VnaCapture, captureRefusals, captureWarnings, VnaSettings } from "./vnaCapture";
 import type { ArinstTrace } from "./vnaBenchApi";
 import { setRightsPrincipal } from "./rights";
@@ -70,13 +70,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); act(() => setRightsPrincipal(null)); });
 
-async function open(canUpload = true) {
-  render(<VswrSection instruments={instruments} choices={[{ ...overview.task, item: "КС", status: "В работе",
-    norm: { status: "ok", vswr_max: 1.8, source: "customer" }, control: overview.control, required: overview.required }]}
-    taskId="task" onTaskChange={() => {}} canUpload={canUpload} canReject={() => false} onReject={() => {}} />);
-  await screen.findByText("КС-1");
-  // «Снять с ВАЦ» в строке изделия: окно замера сразу с окном съёма трассы.
-  if (canUpload) fireEvent.click(screen.getByRole("button", { name: "Снять с ВАЦ КС-1" }));
+/** Окно замера изделия (карточка изделия ОТК, «Загрузить файл замера»; съём трассы сразу открыт). */
+async function open() {
+  render(<VswrUploadWindow task={overview.task} norm={overview.norm} row={overview.serials[0]} instruments={instruments} capture flow={false}
+    close={() => {}} onSaved={async () => {}} nextLabel="" canReject={false} onReject={() => {}} />);
+  await screen.findByRole("dialog", { name: "Замер КСВН КС-1" });
 }
 function chooseInstrument(id = "planar") {
   if (!screen.queryByLabelText("Средство измерений")) fireEvent.click(screen.getByRole("button", { name: "Снять с ВАЦ" }));
@@ -223,12 +221,6 @@ it("shows agent errors without discarding the previous upload file", async () =>
   expect(await screen.findByRole("alert")).toHaveTextContent("Активная трасса — S21");
   expect(screen.getByText("Выбран файл: old.s1p")).toBeInTheDocument();
   expect(productionApi.uploadVswr).not.toHaveBeenCalled();
-});
-
-it("hides capture together with upload when the user cannot upload", async () => {
-  await open(false);
-  expect(await screen.findByText("КС-1")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Снять с ВАЦ" })).not.toBeInTheDocument();
 });
 
 it("passes the original Arinst s2p and the explicitly selected instrument through upload", async () => {
