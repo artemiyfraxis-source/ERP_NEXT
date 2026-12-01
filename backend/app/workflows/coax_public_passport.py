@@ -30,7 +30,7 @@ from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicP
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
 from app.workflows.coax_passport_archive import issued_pdf
 from app.workflows.coax_passport_pdf import (
-    chart_axes, decision_date, frequency_ticks, series_name, ghz, instrument_text, measured_text, norm_text, number, vswr_check,
+    decision_date, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_text, number, vswr_check,
     vswr_series,
 )
 from app.workflows.coax_vswr_api import passport_data
@@ -143,45 +143,57 @@ def _band(band) -> str:
 
 
 def _svg(series, norm_max: float | None) -> str:
+    """Тот же график, что в PDF: шкала КСВН по данным, ось частоты по всей полосе, норма — линией, если она рядом с
+    данными, иначе подписью «выше шкалы»; наибольший КСВН — точкой."""
     if not series:
         return ""
-    low, high, minimum, maximum, step = chart_axes(series, norm_max)
-    if high <= low:
+    frequencies = [mhz for _label, points in series for mhz, _value in points]
+    if max(frequencies) <= min(frequencies):
         return ""
-    left, top, width, height = 46, 10, 600, 190
+    axis, scale = frequency_axis(min(frequencies), max(frequencies)), vswr_scale(series, norm_max)
+    left, top, width, height = 50, 12, 640, 240
 
     def x_of(mhz: float) -> float:
-        return left + (mhz - low) / (high - low) * width
+        return left + (mhz - axis.minimum) / (axis.maximum - axis.minimum) * width
 
     def y_of(value: float) -> float:
-        return top + (maximum - min(maximum, max(minimum, value))) / (maximum - minimum) * height
+        return top + (scale.maximum - min(scale.maximum, max(scale.minimum, value))) / (scale.maximum - scale.minimum) * height
 
-    body = ['<svg viewBox="0 0 720 230" role="img" aria-label="КСВН по частоте"><title>КСВН по частоте</title>']
-    for index in range(round((maximum - minimum) / step) + 1):
-        value = minimum + index * step
+    body = ['<svg viewBox="0 0 720 300" role="img" aria-label="КСВН по частоте"><title>КСВН по частоте</title>']
+    for mhz in axis.minor:
+        body.append(f'<line x1="{x_of(mhz):.1f}" y1="{top}" x2="{x_of(mhz):.1f}" y2="{top + height}" stroke="#f0f0f0"/>')
+    for value in scale.ticks:
         y = y_of(value)
-        body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width}" y2="{y:.1f}" stroke="#e1e1e1"/>')
+        body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width}" y2="{y:.1f}" stroke="#dcdcdc"/>')
         body.append(f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end">{number(value)}</text>')
+    for mhz in axis.ticks:
+        body.append(f'<line x1="{x_of(mhz):.1f}" y1="{top}" x2="{x_of(mhz):.1f}" y2="{top + height}" stroke="#dcdcdc"/>')
+        body.append(f'<text x="{x_of(mhz):.1f}" y="{top + height + 18}" text-anchor="middle">{axis.label(mhz)}</text>')
     body.append(f'<rect x="{left}" y="{top}" width="{width}" height="{height}" fill="none" stroke="#9a9a9a"/>')
-    for mhz in frequency_ticks(low, high):
-        body.append(f'<line x1="{x_of(mhz):.1f}" y1="{top}" x2="{x_of(mhz):.1f}" y2="{top + height}" stroke="#e1e1e1"/>')
-        body.append(f'<text x="{x_of(mhz):.1f}" y="{top + height + 18}" text-anchor="middle">{ghz(mhz)}</text>')
-    body.append(f'<text x="{left + width + 8}" y="{top + height + 18}">ГГц</text>')
-    if norm_max is not None and norm_max <= maximum:
+    body.append(f'<text x="{left + width / 2:.0f}" y="{top + height + 40}" text-anchor="middle">Частота, {axis.unit}</text>')
+    if norm_max is not None and scale.norm_shown:
         y = y_of(norm_max)
         body.append(f'<line x1="{left}" y1="{y:.1f}" x2="{left + width}" y2="{y:.1f}" stroke="#c81e1e" '
                     'stroke-width="2" stroke-dasharray="7 5"/>')
-        body.append(f'<text x="{left + width + 8}" y="{y + 4:.1f}" fill="#c81e1e">норма {number(norm_max)}</text>')
-    colors = ("#1950be", "#111111", "#787878")
-    for (label, points), color in zip(series, colors):
+    elif norm_max is not None:
+        body.append(f'<text x="{left + width - 8}" y="{top + 18}" text-anchor="end" fill="#c81e1e">'
+                    f'норма ≤ {number(norm_max)} — выше шкалы</text>')
+    styles = (("#1950be", "3", ""), ("#111111", "2", ' stroke-dasharray="6 4"'), ("#787878", "2", ""))
+    for (label, points), (color, line, dash) in zip(series, styles):
         path = " ".join(f"{x_of(mhz):.1f},{y_of(value):.1f}" for mhz, value in sorted(points))
-        body.append(f'<polyline points="{path}" fill="none" stroke="{color}" stroke-width="2"><title>{escape(series_name(label))}</title></polyline>')
+        body.append(f'<polyline points="{path}" fill="none" stroke="{color}" stroke-width="{line}"{dash}>'
+                    f'<title>{escape(series_name(label))}</title></polyline>')
+    worst_mhz, worst = max(((mhz, value) for _label, points in series for mhz, value in points), key=lambda point: point[1])
+    body.append(f'<circle cx="{x_of(worst_mhz):.1f}" cy="{y_of(worst):.1f}" r="4" fill="#c81e1e"/>')
+    anchor = "end" if x_of(worst_mhz) > left + width * 0.7 else "start"
+    shift = -8 if anchor == "end" else 8
+    body.append(f'<text x="{x_of(worst_mhz) + shift:.1f}" y="{max(top + 14, y_of(worst) - 8):.1f}" text-anchor="{anchor}" '
+                f'font-weight="700" fill="#111">макс. {number(worst, 3)} на {frequency_text(worst_mhz)}</text>')
     body.append("</svg>")
     legend = "".join(f'<span class="s{index}">{escape(series_name(label))}</span>' for index, (label, _points) in enumerate(series[:3]))
     if norm_max is not None:
-        legend += f'<span class="sn">норма {number(norm_max)}</span>'
+        legend += f'<span class="sn">норма ≤ {number(norm_max)}{"" if scale.norm_shown else " (выше шкалы)"}</span>'
     return "".join(body) + f'<p class="legend">{legend}</p>'
-
 
 
 def _rows(rows) -> str:

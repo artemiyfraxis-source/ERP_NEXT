@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from io import BytesIO
+import math
 from typing import Any
 
 from app.shared.clock import MOSCOW
@@ -22,7 +24,6 @@ from app.shared.fraxis_document import COMPANY, FONT, INK, MUTED, RULE, SOFT, Fr
 DASH = "—"
 BLANK = "____________"
 NORM_COLOR = (200, 30, 30)
-END_COLORS = ((25, 80, 190), (17, 17, 17), (120, 120, 120))
 
 TRANSPORT = ("Перевозить в закрытом транспорте, в упаковке, защищающей от влаги и механических повреждений. Хранить в "
              "упаковке изготовителя. Особые условия по документации заказа (пункт, температура, влажность) "
@@ -75,9 +76,10 @@ def day(value: Any) -> str:
 
 
 def band_text(band: Sequence[Any] | None) -> str:
+    """[10, 1000] → «10 МГц – 1 ГГц»."""
     if not band or len(band) < 2 or band[0] is None or band[1] is None:
         return ""
-    return f"{ghz(band[0])} – {ghz(band[1])}"
+    return f"{frequency_text(band[0])} – {frequency_text(band[1])}"
 
 
 def vswr_check(passport: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -96,7 +98,7 @@ def measured_text(passport: Mapping[str, Any]) -> str:
     measurement = (check or {}).get("measurement") or {}
     if measurement.get("max_vswr") is not None:
         at = measurement.get("max_vswr_mhz")
-        return number(measurement["max_vswr"]) + (f" (наибольший, на {ghz(at)} ГГц)" if at is not None else "")
+        return number(measurement["max_vswr"], 3) + (f" (наибольший, на {frequency_text(at)})" if at is not None else "")
     sample = passport.get("vswr_sample")
     if sample:
         return f"выборочный контроль 1 из {sample['every']}"
@@ -142,32 +144,81 @@ def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
     return series
 
 
-def chart_axes(series, norm_max: float | None) -> tuple[float, float, float, float, float]:
-    """(от МГц, до МГц, КСВН низ, КСВН верх, шаг) — шкала по данным и норме: от 1,0 до чуть выше большего из них."""
-    frequencies = [mhz for _label, points in series for mhz, _value in points]
+@dataclass(frozen=True)
+class VswrScale:
+    """Шкала КСВН по данным (владелец 01.12: «деления явно неверные, график нечитаемый»): от 1,00 (или ниже минимума)
+    до наибольшего с запасом, круглые деления; норма на шкале, только если она не дальше ~1,5 размаха шкалы."""
+    minimum: float
+    maximum: float
+    step: float
+    norm_shown: bool
+
+    @property
+    def ticks(self) -> list[float]:
+        return [self.minimum + index * self.step for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+
+def vswr_scale(series, norm_max: float | None) -> VswrScale:
     values = [value for _label, points in series for _mhz, value in points]
-    top_value = max([*values, norm_max or 1.0])
-    top_value = min(top_value, 3.0)
-    span = max(top_value - 1.0, 0.05) * 1.15
-    step = next(step for step in (0.02, 0.05, 0.1, 0.2, 0.5) if span / step <= 6)
-    maximum = 1.0 + step * (int(span / step) + 1)
-    return min(frequencies), max(frequencies), 1.0, maximum, step
+    low, high = min(values), min(max(values), 5.0)
+    span = max(high - 1.0, 0.02)
+    step = next((step for step in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5) if (span * 1.25) / step <= 5), 1.0)
+    minimum = max(1.0, math.floor(low / step + 1e-9) * step)
+    maximum = math.ceil((high + 0.25 * span) / step - 1e-9) * step
+    shown = norm_max is not None and norm_max - minimum <= 1.5 * (maximum - minimum)
+    if shown and norm_max is not None and norm_max + step / 2 > maximum:
+        maximum = math.ceil((norm_max + step / 2) / step - 1e-9) * step
+    return VswrScale(round(minimum, 4), round(maximum, 4), step, shown)
 
 
-def frequency_ticks(low_mhz: float, high_mhz: float) -> list[float]:
-    """Круглые отметки частоты (МГц) внутри полосы: шаг 0,1 / 0,2 / 0,25 / 0,5 / 1 / 2 / 5 ГГц — не больше шести."""
-    span = (high_mhz - low_mhz) / 1000
-    step = next((step for step in (0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10) if span / step <= 6), 20) * 1000
-    first = -(-low_mhz // step) * step
-    ticks = []
-    value = first
-    while value <= high_mhz + 1e-6:
-        ticks.append(value)
-        value += step
-    return ticks
+@dataclass(frozen=True)
+class FrequencyAxis:
+    """Ось частоты по всей полосе с круглыми концами: 10–1000 МГц → 0, 100 … 1000 МГц; от 3 ГГц — в ГГц."""
+    minimum: float     # МГц
+    maximum: float
+    step: float
+    unit: str
+    divisor: float
+
+    @property
+    def ticks(self) -> list[float]:
+        return [self.minimum + index * self.step for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+    @property
+    def minor(self) -> list[float]:
+        return [self.minimum + self.step / 2 + index * self.step for index in range(round((self.maximum - self.minimum) / self.step))]
+
+    def label(self, mhz: float) -> str:
+        return f"{mhz / self.divisor:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def frequency_axis(low_mhz: float, high_mhz: float) -> FrequencyAxis:
+    unit, divisor = ("МГц", 1.0) if high_mhz < 3000 else ("ГГц", 1000.0)
+    span = (high_mhz - low_mhz) / divisor
+    nice = (0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)
+    step = next((step for step in nice if span / step <= 10), 2000) * divisor
+    minimum = math.floor(low_mhz / step + 1e-9) * step
+    maximum = math.ceil(high_mhz / step - 1e-9) * step
+    return FrequencyAxis(minimum, maximum, step, unit, divisor)
+
+
+def frequency_text(mhz: Any) -> str:
+    """898,3 → «898 МГц»; 2400 → «2,4 ГГц»."""
+    if mhz is None:
+        return ""
+    value = float(mhz)
+    if value < 1000:
+        return f"{value:.0f} МГц" if value >= 10 else f"{value:.1f} МГц".replace(".", ",")
+    return f"{value / 1000:.3f}".rstrip("0").rstrip(".").replace(".", ",") + " ГГц"
 
 
 # --- лист ----------------------------------------------------------------------------------------------------------
+
+
+CHART_HEIGHT = 56.0
+S11_COLOR, S22_COLOR = (25, 80, 190), (17, 17, 17)
+# Линии кривых: S11 — синяя сплошная, S22 — чёрная штриховая (различимы и на чёрно-белой печати).
+TRACE_STYLES = ((S11_COLOR, 0.6, None), (S22_COLOR, 0.45, (1.4, 0.8)), ((120, 120, 120), 0.45, None))
 
 
 def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
@@ -177,72 +228,100 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         return
     norm = passport.get("norm") or {}
     norm_max = float(norm["vswr_max"]) if norm.get("status") == "ok" and norm.get("vswr_max") is not None else None
-    low, high, minimum, maximum, step = chart_axes(series, norm_max)
+    frequencies = [mhz for _label, points in series for mhz, _value in points]
+    band = ((check or {}).get("measurement") or {}).get("band_mhz") or ()
+    low = float(band[0]) if len(band) > 1 and band[0] is not None else min(frequencies)
+    high = float(band[1]) if len(band) > 1 and band[1] is not None else max(frequencies)
     if high <= low:
         return
-    height, width = 32.0, 118.0
-    if pdf.get_y() + height + 16 > pdf.h - pdf.b_margin:
+    axis, scale = frequency_axis(low, high), vswr_scale(series, norm_max)
+    height = CHART_HEIGHT
+    if pdf.get_y() + height + 20 > pdf.h - pdf.b_margin:
         pdf.add_page()
-    left, top = pdf.l_margin + 12, pdf.get_y() + 5
+    left, top = pdf.l_margin + 11, pdf.get_y() + 5
+    width = pdf.w - pdf.r_margin - left - 1
 
     def x_of(mhz: float) -> float:
-        return left + (mhz - low) / (high - low) * width
+        return left + (mhz - axis.minimum) / (axis.maximum - axis.minimum) * width
 
     def y_of(value: float) -> float:
-        return top + (maximum - min(maximum, max(minimum, value))) / (maximum - minimum) * height
+        return top + (scale.maximum - min(scale.maximum, max(scale.minimum, value))) / (scale.maximum - scale.minimum) * height
 
-    pdf.set_font(FONT, size=6.4)
+    # Сетка: мелкая — между делениями, основная — на делениях с подписями.
     pdf.set_line_width(0.1)
-    ticks = round((maximum - minimum) / step)
-    for index in range(ticks + 1):
-        value = minimum + index * step
-        pdf.set_draw_color(225, 225, 225)
-        pdf.line(left, y_of(value), left + width, y_of(value))
-        pdf.set_text_color(*SOFT)
-        label = number(value, 2)
-        pdf.text(left - 1.5 - pdf.get_string_width(label), y_of(value) + 0.9, label)
-    pdf.set_draw_color(*RULE)
-    pdf.rect(left, top, width, height)
-    for mhz in frequency_ticks(low, high):
-        label = ghz(mhz)
-        pdf.set_draw_color(225, 225, 225)
+    pdf.set_draw_color(238, 238, 238)
+    for mhz in axis.minor:
         pdf.line(x_of(mhz), top, x_of(mhz), top + height)
-        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.2, label)
-    pdf.text(left + width / 2 - pdf.get_string_width("Частота, ГГц") / 2, top + height + 6.6, "Частота, ГГц")
-    pdf.text(pdf.l_margin, top - 3.2, "КСВН")
-    if norm_max is not None and norm_max <= maximum:
+    for value in scale.ticks[:-1]:
+        pdf.line(left, y_of(value + scale.step / 2), left + width, y_of(value + scale.step / 2))
+    pdf.set_draw_color(210, 210, 210)
+    pdf.set_font(FONT, size=7.4)
+    pdf.set_text_color(*SOFT)
+    digits = 3 if scale.step < 0.01 else 2
+    for value in scale.ticks:
+        pdf.line(left, y_of(value), left + width, y_of(value))
+        label = number(value, digits)
+        pdf.text(left - 1.5 - pdf.get_string_width(label), y_of(value) + 1.1, label)
+    for mhz in axis.ticks:
+        pdf.line(x_of(mhz), top, x_of(mhz), top + height)
+        label = axis.label(mhz)
+        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
+    pdf.set_draw_color(*RULE)
+    pdf.set_line_width(0.25)
+    pdf.rect(left, top, width, height)
+    pdf.set_text_color(*INK)
+    caption = f"Частота, {axis.unit}"
+    pdf.text(left + width / 2 - pdf.get_string_width(caption) / 2, top + height + 7.6, caption)
+    pdf.text(pdf.l_margin, top - 3.4, "КСВН")
+    norm_label = f"норма ≤ {number(norm_max)}" if norm_max is not None else ""
+    if norm_max is not None and scale.norm_shown:
         pdf.set_draw_color(*NORM_COLOR)
-        pdf.set_line_width(0.35)
-        pdf.set_dash_pattern(dash=1.2, gap=0.9)
+        pdf.set_line_width(0.4)
+        pdf.set_dash_pattern(dash=1.6, gap=1.0)
         pdf.line(left, y_of(norm_max), left + width, y_of(norm_max))
         pdf.set_dash_pattern()
         pdf.set_text_color(*NORM_COLOR)
-        pdf.text(left + width + 1.5, y_of(norm_max) + 0.9, f"норма {number(norm_max)}")
-    for (label, points), color in zip(series, END_COLORS):
+        pdf.text(left + width - pdf.get_string_width(norm_label) - 1, y_of(norm_max) - 1.2, norm_label)
+    elif norm_label:
+        # Норма далеко над данными: её линия сплющила бы кривые в полоску внизу — подпись у верхнего края шкалы.
+        pdf.set_text_color(*NORM_COLOR)
+        text = f"{norm_label} — выше шкалы"
+        pdf.text(left + width - pdf.get_string_width(text) - 1.5, top + 3.6, text)
+    for (_label, points), (color, line, dash) in zip(series[:3], TRACE_STYLES):
         pdf.set_draw_color(*color)
-        pdf.set_line_width(0.3)
+        pdf.set_line_width(line)
+        if dash:
+            pdf.set_dash_pattern(dash=dash[0], gap=dash[1])
         pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(points)])
+        pdf.set_dash_pattern()
     # Наибольший КСВН в полосе — точкой и подписью: на него смотрят при приёмке.
     worst_mhz, worst = max(((mhz, value) for _label, points in series for mhz, value in points), key=lambda point: point[1])
     pdf.set_fill_color(*NORM_COLOR)
-    pdf.ellipse(x_of(worst_mhz) - 0.9, y_of(worst) - 0.9, 1.8, 1.8, style="F")
+    pdf.ellipse(x_of(worst_mhz) - 1.1, y_of(worst) - 1.1, 2.2, 2.2, style="F")
     pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
-    pdf.set_font(FONT, size=6.4)
+    pdf.set_font(FONT, "B", 7.4)
     pdf.set_text_color(*INK)
-    note = f"макс. {number(worst, 3)} на {ghz(worst_mhz)} ГГц"
-    note_x = min(x_of(worst_mhz) + 1.5, left + width - pdf.get_string_width(note) - 1)
-    pdf.text(note_x, y_of(worst) - 1.6, note)
-    legend_y = top + 7
-    pdf.set_font(FONT, size=6.6)
-    for (label, _points), color in zip(series, END_COLORS):
+    note = f"макс. {number(worst, 3)} на {frequency_text(worst_mhz)}"
+    note_width = pdf.get_string_width(note)
+    fits_right = x_of(worst_mhz) + 2 + note_width < left + width - 1
+    pdf.text(x_of(worst_mhz) + 2 if fits_right else x_of(worst_mhz) - 2 - note_width, max(top + 8, y_of(worst) - 2.2), note)
+    # Легенда строкой под осью частоты.
+    pdf.set_font(FONT, size=7.4)
+    x, y = left, top + height + 11.5
+    entries = [(series_name(label), *style) for (label, _points), style in zip(series[:3], TRACE_STYLES)]
+    if norm_label:
+        entries.append((norm_label + ("" if scale.norm_shown else " (выше шкалы)"), NORM_COLOR, 0.4, (1.6, 1.0)))
+    for text, color, line, dash in entries:
         pdf.set_draw_color(*color)
-        pdf.set_line_width(0.5)
-        pdf.line(left + width + 1.5, legend_y + 6, left + width + 6, legend_y + 6)
+        pdf.set_line_width(line)
+        if dash:
+            pdf.set_dash_pattern(dash=dash[0], gap=dash[1])
+        pdf.line(x, y - 1, x + 7, y - 1)
+        pdf.set_dash_pattern()
         pdf.set_text_color(*INK)
-        pdf.text(left + width + 7, legend_y + 6.8, series_name(label))
-        legend_y += 3.6
-    pdf.set_text_color(*INK)
-    pdf.set_y(top + height + 8)
+        pdf.text(x + 8.5, y, text)
+        x += 8.5 + pdf.get_string_width(text) + 8
+    pdf.set_y(y + 2.5)
 
 
 def series_name(label: str) -> str:
@@ -291,25 +370,29 @@ def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
     return [{"label": label, "value": value} for label, value in rows if value]
 
 
-def _rows_section(pdf: FraxisPdf, title: str, rows: Sequence[Mapping[str, str]]) -> None:
+def _parameters(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """«Параметры» одной таблицей в две пары столбцов: разъёмы, длина, кабель и его конструкция, механические,
+    климатические и справочные электрические параметры кабеля — лист «итогового паспорта» помещается на страницу."""
+    certificate = passport.get("certificate") or {}
+    rows = [*_parameter_rows(passport), *(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
+            *(certificate.get("electrical") or ())]
     if not rows:
         return
-    pdf.section(title, keep=min(12 + 5 * len(rows), 40))
-    pdf.rows(("Характеристика", "Значение"), [(row["label"], row["value"]) for row in rows], (46, 54))
+    pdf.section("Параметры", keep=min(8 + 5 * ((len(rows) + 1) // 2), 40))
+    pdf.pairs([(row["label"], row["value"]) for row in rows])
 
 
 def _electrical(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """КСВН — норма против измеренного (наибольший, три знака, на какой частоте), полоса; ниже — график."""
     norm = passport.get("norm") or {}
     check = vswr_check(passport)
     measurement = (check or {}).get("measurement") or {}
     rows = [("КСВН", norm_text(norm), measured_text(passport))]
     band, measured_band = band_text(norm.get("band_mhz")), band_text(measurement.get("band_mhz"))
     if band or measured_band:
-        rows.append(("Диапазон рабочих частот, ГГц", band or DASH, measured_band))
-    for row in (passport.get("certificate") or {}).get("electrical") or ():
-        rows.append((row["label"], row["value"], ""))
+        rows.append(("Диапазон рабочих частот", band or DASH, measured_band))
     pdf.section("Электрические характеристики", keep=10 + 6 * len(rows))
-    pdf.rows(("Характеристика", "Значение (норма)", "Измерено"), rows, (34, 36, 30))
+    pdf.rows(("Характеристика", "Норма", "Измерено"), rows, (30, 34, 36))
     if norm.get("basis"):
         pdf.note(f"Норма КСВН: {norm['basis']}.")
     _chart(pdf, passport)
@@ -317,7 +400,7 @@ def _electrical(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
 
 def _acceptance(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     pdf.section("Приёмка ОТК", keep=24)
-    pdf.paragraph("ОТК подтверждает соответствие изделия требованиям, указанным в паспорте.")
+    pdf.paragraph("ОТК подтверждает соответствие изделия требованиям, указанным в паспорте.", size=8)
     checks = list(passport.get("checks") or ())
     rows = []
     for check in checks:
@@ -391,6 +474,29 @@ def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
     pdf.set_text_color(*INK)
 
 
+def _sheet(passport: Mapping[str, Any], factory: str, issued: str, created: datetime | None, public_url: str, *,
+           split: bool) -> FraxisPdf:
+    pdf = FraxisPdf(form=f"Паспорт качества {factory}".strip() + " · Fraxis ERP", created=created)
+    pdf.set_title(f"Паспорт качества {factory}".strip())
+    qr_size = 22.0 if public_url else 0.0
+    top = pdf.top("Паспорт качества", "Quality certificate", f"№ {factory}" if factory else "№ ____________",
+                  [f"Дата выдачи {issued or '______________'}"], aside_width=qr_size)
+    if public_url:
+        _qr(pdf, public_url, top, qr_size)
+    _product(pdf, passport, factory)
+    _parameters(pdf, passport)
+    _electrical(pdf, passport)
+    _acceptance(pdf, passport)
+    if split:
+        pdf.add_page()
+    _basis(pdf, passport)
+    _texts(pdf)
+    _signs(pdf, passport)
+    if public_url:
+        pdf.note(f"Электронный паспорт: {public_url}")
+    return pdf
+
+
 def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> bytes:
     """PDF «Паспорта качества» по JSON `serial_passport`; `public_url` — адрес электронного паспорта для QR (пусто —
     публичный адрес ERP или ключ не заданы: QR нет, лист тот же)."""
@@ -407,23 +513,9 @@ def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> b
             created = None
     if created is not None and created.tzinfo is None:
         created = created.replace(tzinfo=MOSCOW)
-    pdf = FraxisPdf(form=f"Паспорт качества {factory}".strip() + " · Fraxis ERP", created=created)
-    pdf.set_title(f"Паспорт качества {factory}".strip())
-    qr_size = 22.0 if public_url else 0.0
-    top = pdf.top("Паспорт качества", "Quality certificate", f"№ {factory}" if factory else "№ ____________",
-                  [f"Дата выдачи {issued or '______________'}"], aside_width=qr_size)
-    if public_url:
-        _qr(pdf, public_url, top, qr_size)
-    _product(pdf, passport, factory)
-    _basis(pdf, passport)
-    _rows_section(pdf, "Параметры", _parameter_rows(passport))
-    certificate = passport.get("certificate") or {}
-    _rows_section(pdf, "Механические характеристики", certificate.get("mechanical") or ())
-    _rows_section(pdf, "Климатические характеристики", certificate.get("climatic") or ())
-    _electrical(pdf, passport)
-    _acceptance(pdf, passport)
-    _texts(pdf)
-    _signs(pdf, passport)
-    if public_url:
-        pdf.note(f"Электронный паспорт: {public_url}")
+    # «Итоговый паспорт» (владелец 01.12): всё на одной странице, если помещается; иначе первая — изделие, параметры,
+    # КСВН с графиком и решение ОТК, вторая — основание, условия, гарантии и подписи.
+    pdf = _sheet(passport, factory, issued, created, public_url, split=False)
+    if pdf.page_no() > 1:
+        pdf = _sheet(passport, factory, issued, created, public_url, split=True)
     return bytes(pdf.output())

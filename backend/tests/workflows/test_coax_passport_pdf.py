@@ -72,7 +72,7 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     assert response.headers["content-type"] == "application/pdf"
     text = _text(response.content)
     assert "Паспорт качества" in text and factory in text
-    assert "не более 1,51" in text and "1,30 (наибольший, на 2,4 ГГц)" in text
+    assert "не более 1,51" in text and "1,300 (наибольший, на 2,4 ГГц)" in text
     assert "ООО «Ромашка»" in text and "ИНН 5040191181" in text
     # QR и подпись под ним ведут на электронный паспорт; номер задания «ПЗ-…» в паспорте не печатается.
     assert passport["public_url"] == item_passport_url(factory)

@@ -121,7 +121,7 @@ class FraxisPdf(FPDF):
         """Подпись раздела мелкими заглавными; `keep` мм — сколько должно поместиться под ней, иначе с нового листа."""
         if self.get_y() + 6 + keep > self.h - self.b_margin:
             self.add_page()
-        self.ln(3)
+        self.ln(2.2)
         self.set_font(FONT, "B", 7.6)
         self.set_text_color(51, 51, 51)
         self.set_char_spacing(0.35)
@@ -181,6 +181,21 @@ class FraxisPdf(FPDF):
                 row = table.row()
                 for text in values:
                     row.cell(text or " ")
+
+    def pairs(self, rows: Sequence[tuple[str, str]]) -> None:
+        """Строки «характеристика — значение» в две пары столбцов (левый столбец сверху вниз, затем правый)."""
+        self._table_style()
+        self.set_font(FONT, size=8)
+        label = FontFace(emphasis="", size_pt=7.6, color=MUTED, fill_color=LABEL_FILL)
+        value = FontFace(emphasis="", size_pt=8, color=INK)
+        half = (len(rows) + 1) // 2
+        with self.table(col_widths=(27, 23, 27, 23), first_row_as_headings=False, line_height=3.4,
+                        padding=(0.7, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
+            for index in range(half):
+                row = table.row()
+                for caption, text in (rows[index], rows[index + half] if index + half < len(rows) else ("", "")):
+                    row.cell(caption or " ", style=label if caption else value)
+                    row.cell(text or " ", style=value)
 
     def signs(self, blocks: Sequence[tuple[str, Sequence[tuple[str, str]]]], *, first: float = 0.0) -> None:
         """Подписи «кто — строки»; `first` мм слева оставлены (под штамп). Каждая строка — подпись и линия под руку."""
