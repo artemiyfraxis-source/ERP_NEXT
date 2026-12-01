@@ -97,7 +97,7 @@ LOT_ROW_FIELDS = {
     "article": "АРТИКУЛ",
     "maker_article": "АРТИКУЛ ПРОИЗВОДИТЕЛЯ",
     "supplier_article": "АРТИКУЛ ПОСТАВЩИКА",
-    "series": "СЕРИЯ",
+    "series": "ПАРТИЯ ПОСТАВЩИКА",
     "name": "НАИМЕНОВАНИЕ",
     "item_type": "ТИП",
     "unit": "ЕД.ИЗМ",

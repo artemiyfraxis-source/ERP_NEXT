@@ -416,7 +416,7 @@ function StockPage({ admin, readOnly, canEditReferences, views }: { admin: boole
         </form>
         <label className="check-inline"><input type="checkbox" checked={includeZero} onChange={(event) => setIncludeZero(event.target.checked)} />показывать нулевые</label>
         <label className="inline-select">группировать<select aria-label="Группировка склада" value={groupBy} onChange={(event) => setGroupBy(event.target.value as typeof groupBy)}>
-          <option value="">нет</option><option value="type">по типу</option><option value="place">по месту (полка)</option><option value="name">по наименованию</option><option value="series">по серии</option><option value="grn">по ГРН</option>
+          <option value="">нет</option><option value="type">по типу</option><option value="place">по месту (полка)</option><option value="name">по наименованию</option><option value="series">по партии поставщика</option><option value="grn">по ГРН</option>
         </select></label>
         <select aria-label="Склад" value={warehouse} onChange={(event) => setWarehouse(event.target.value)}>
           <option value="">Все склады</option><option value="ЦАР">ЦАР</option><option value="ЖУК">ЖУК</option>
@@ -720,7 +720,7 @@ function warehouseGroups(
       return {
         totals: groupTotal ? { ...groupTotal } : complete ? { ...loadedTotals(groupLots), articles: articleMap.size } : null,
         key: `${groupBy}:${groupKey}`,
-        label: !groupBy ? "" : groupKey || ({ type: "Без типа", place: "Без места", name: "Без наименования", series: "Без серии", grn: "Без ГРН" })[groupBy],
+        label: !groupBy ? "" : groupKey || ({ type: "Без типа", place: "Без места", name: "Без наименования", series: "Без партии поставщика", grn: "Без ГРН" })[groupBy],
         // A row is one lot (owner 27.10.2026: lots of one article differ in ГРН, place and documents — «объединять
         // одинаковый артикул неправильно»); the group heading still counts the articles.
         articles: groupLots
@@ -1122,12 +1122,12 @@ function MoveStockDialog({ preset, lots, busy, mutate, onClose }: {
   </div>;
 }
 
-type RowEditField = Exclude<keyof WarehouseRowEdit, "inbound" | "written_off" | "reserved">;
+type RowEditField = Exclude<keyof WarehouseRowEdit, "inbound" | "written_off" | "reserved" | "expiry_required">;
 
 // SK-7 row edit: reference and passport fields. Stock quantities are changed through warehouse operations.
 const ROW_EDIT_TEXT: Array<[RowEditField, string]> = [
   ["article", "Артикул номенклатуры"], ["maker_article", "Артикул производителя"], ["supplier_article", "Артикул поставщика"],
-  ["series", "Серия"], ["name", "Наименование"], ["item_type", "Тип"], ["unit", "Ед. изм."],
+  ["series", "Партия поставщика"], ["name", "Наименование"], ["item_type", "Тип"], ["unit", "Ед. изм."],
   ["purpose", "Назначение"], ["storage_location", "Место хранения"], ["unit_mass_g", "Масса 1 шт, г"],
   ["expiry_date", "Срок годности"], ["manufacturer", "Производитель"], ["description", "Описание"],
   ["storage_conditions", "Условия хранения"], ["datasheet", "Datasheet"], ["certificate", "Сертификат"],
@@ -1400,7 +1400,7 @@ function LotEditDialog({ lot, disabled, mutate, onClose }: {
         <div className="move-grid three">
           <label>Артикул номенклатуры<input required value={article} onChange={(event) => setArticle(event.target.value)} /></label>
           <label>Наименование<input value={name} onChange={(event) => setName(event.target.value)} /></label>
-          <label>Серия<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
+          <label>Партия поставщика<input value={series} onChange={(event) => setSeries(event.target.value)} /></label>
         </div>
         <div className="move-actions"><button className="secondary" disabled={disabled}>Сохранить карточку</button></div>
       </form>

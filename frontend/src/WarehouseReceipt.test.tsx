@@ -163,15 +163,15 @@ it("types an article and a quantity: the lookup fills only the empty cells, quie
   await openSupply();
   fireEvent.change(screen.getByLabelText("Поставщик"), { target: { value: "ООО Ромашка" } });
   fireEvent.change(screen.getByLabelText("№ счёта"), { target: { value: "С-7" } });
-  type("Серия", "МОЯ");
+  type("Партия поставщика", "МОЯ");
   type("Артикул", "N-C58P");
   type("Кол-во", "10");
 
   await waitFor(() => expect(cellOf("Наименование")).toHaveValue("N-male RG-58"));
-  expect(cellOf("Серия")).toHaveValue("МОЯ");
+  expect(cellOf("Партия поставщика")).toHaveValue("МОЯ");
   expect(cellOf("Производитель")).toHaveValue("Amphenol");
   expect(cellOf("Наименование")).toHaveClass("wr-auto");
-  expect(cellOf("Серия")).not.toHaveClass("wr-auto");
+  expect(cellOf("Партия поставщика")).not.toHaveClass("wr-auto");
   const lookup = calls.find((call) => call.path.startsWith("/api/stock/article-info"))!;
   const query = new URLSearchParams(lookup.path.split("?")[1]);
   expect(Object.fromEntries(query)).toEqual({ q: "N-C58P", supplier: "ООО Ромашка", invoice_number: "С-7", warehouse: "ЦАР" });
@@ -191,7 +191,7 @@ it("pastes a legacy block with a header row: lines and the empty header fields",
   fireEvent.paste(cellOf("Артикул"), { clipboardData: { getData: () => block } });
 
   expect(cellOf("Артикул", 1)).toHaveValue("A-1");
-  expect(cellOf("Серия", 1)).toHaveValue("13");
+  expect(cellOf("Партия поставщика", 1)).toHaveValue("13");
   expect(cellOf("Кол-во", 1)).toHaveValue("1500.5");
   expect(cellOf("Артикул", 2)).toHaveValue("A-2");
   expect(cellOf("Ед.", 2)).toHaveValue("м");

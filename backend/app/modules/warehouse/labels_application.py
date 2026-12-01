@@ -249,13 +249,8 @@ def _builtin_render(content: LabelContent, settings: PrintSettings) -> tuple[Lab
 
 
 def render_saved(template: LabelTemplate, content: LabelContent, settings: PrintSettings) -> LabelLayout:
-    """A saved or designed template. The built-in (legacy) layout is the designer's default for a category too, so a
-    template that is exactly that layout renders as the built-in one does — without the category's strict rules
-    (both codes, passport fields). Saving the default unchanged therefore never changes what prints."""
-    if content.category:
-        label_format = format_key(settings.width_mm, settings.height_mm)
-        if any(template == default_template(content.kind, label_format, code_type) for code_type in ("qr", "code128", "both")):
-            content = replace(content, category="")
+    """A saved or designed template. A category template needs one code that carries the full ГРН; the rest is the
+    user's choice, so the built-in layout and a saved copy of it print the same."""
     return render(template, content, settings)
 
 
@@ -390,10 +385,13 @@ def save_label_template(uow, kind: str, label_format: str, raw, expected_version
                         actor: Actor, now: datetime, *, category: str = "", form: FormMetadata | None = None) -> dict:
     """TemplateError / ValueError — not a valid template (Russian); StaleTemplate — saved by someone in between."""
     template = parse_template(raw, kind, label_format)
-    check_renders(template, kind, label_format, settings, category=category, form=form)
+    layout = check_renders(template, kind, label_format, settings, category=category, form=form)
     stored = save_template(uow, kind, label_format, template, expected_version, actor, now, category=category,
                            printer_name=settings.printer_name if category else "", form=form)
-    return _template_view(template, stored, label_format, category)
+    view = _template_view(template, stored, label_format, category)
+    if layout.skipped:
+        view["warnings"] = ["Штрихкод не помещается по ширине и не будет напечатан — уберите его или оставьте только QR"]
+    return view
 
 
 def reset_label_template(uow, kind: str, label_format: str, settings: PrintSettings, actor: Actor, now: datetime,

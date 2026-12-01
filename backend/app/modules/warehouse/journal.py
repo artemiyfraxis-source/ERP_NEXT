@@ -149,7 +149,7 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
         return f"Перенос места целиком: {_route(details)}"
     if event_type == "warehouse.identity_edited":
         parts = [f"{label}: {_text(details, key)}" for key, label in
-                 (("article", "артикул"), ("name", "наименование"), ("series", "серия")) if _text(details, key)]
+                 (("article", "артикул"), ("name", "наименование"), ("series", "партия поставщика")) if _text(details, key)]
         return "Правка артикула и наименования" + (f": {'; '.join(parts)}" if parts else "")
     if event_type == "warehouse.row_edited":
         reason = _text(details, "reason")

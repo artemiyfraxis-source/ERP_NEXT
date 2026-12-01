@@ -295,7 +295,7 @@ it("edits article, description, and manufacturer series without changing the lot
   fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
   fireEvent.change(screen.getAllByLabelText("Артикул номенклатуры")[0], { target: { value: "CON-001" } });
   fireEvent.change(screen.getAllByLabelText("Наименование")[0], { target: { value: "Разъём питания" } });
-  fireEvent.change(screen.getAllByLabelText("Серия")[0], { target: { value: "LOT-2410" } });
+  fireEvent.change(screen.getAllByLabelText("Партия поставщика")[0], { target: { value: "LOT-2410" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить карточку" }));
 
   await waitFor(() => expect(payload).toEqual({
@@ -837,15 +837,15 @@ it("the column the rows are grouped by is the group header, not a column of ever
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
   // Grouped by series (the default): «Серия» is the header «LOT-2409 · 1».
-  expect(screen.queryByRole("columnheader", { name: "Серия" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "Партия поставщика" })).not.toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: "Тип" })).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "type" } });
-  expect(screen.getByRole("columnheader", { name: "Серия" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: "Партия поставщика" })).toBeInTheDocument();
   expect(screen.queryByRole("columnheader", { name: "Тип" })).not.toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "" } });
-  expect(screen.getByRole("columnheader", { name: "Серия" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: "Партия поставщика" })).toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: "Тип" })).toBeInTheDocument();
 });
 
@@ -876,7 +876,7 @@ it("the default order is the one of the SUPPLYMAP stock view: тип, ГРН, о
   expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
 
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "" } });
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Серия", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("«Колонки» switches the optional columns off and remembers the choice; the name stays", async () => {
@@ -886,7 +886,7 @@ it("«Колонки» switches the optional columns off and remembers the choic
   await screen.findByText("GHR-04V-S");
   const chooser = openChooser();
   expect(chooser.getByLabelText("Наименование")).toBeDisabled();
-  expect(chooser.queryByLabelText("Серия")).not.toBeInTheDocument();
+  expect(chooser.queryByLabelText("Партия поставщика")).not.toBeInTheDocument();
   expect(chooser.getByLabelText("Места")).toBeChecked();
   expect(chooser.getByLabelText("Места")).toBeDisabled();
   expect(chooser.getByLabelText("Свободно")).toBeChecked();
@@ -942,7 +942,7 @@ it("a column moves past the one that is switched off, and the group column keeps
 
   // «Серия» is the group header now: grouping by type frees it, and it stands where the default order put it.
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "type" } });
-  expect(headerNames()).toEqual(["Места", "ГРН", "Свободно", "Резерв", "Серия", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Места", "ГРН", "Свободно", "Резерв", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("the chooser of «Колонки» keeps the focus on the arrow that was pressed; Escape and a tap outside close it", async () => {
@@ -1051,7 +1051,7 @@ it("a click on a header still sorts the rows; the sort column keeps its sort aft
 
   // Moving the sorted column does not drop the sort.
   fireEvent.click(openChooser().getByRole("button", { name: "Ниже: Свободно" }));
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Резерв", "Свободно", "Партий", "Места", "Серия", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Резерв", "Свободно", "Партий", "Места", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
   expect(screen.getByRole("columnheader", { name: /^Свободно/ })).toHaveAttribute("aria-sort", "ascending");
 });
 
@@ -1078,16 +1078,16 @@ it("the lot table has its own order and set of columns; «Назначение»
   fireEvent.click(openChooser().getByRole("button", { name: "Ниже: Тип" }));
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
   const table = screen.getByRole("table", { name: "Таблица склада" });
-  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Серия", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
 
   const chooser = openChooser();
   fireEvent.click(chooser.getByLabelText("Назначение"));
-  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Серия", "Артикул номенклатуры", "Наименование", "Назначение", "Склад"]);
+  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Назначение", "Склад"]);
   expect(within(table).getByText("FRX.001")).toBeInTheDocument();
   // Two steps: past the name and our article; empty maker/supplier articles are absent.
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Назначение" }));
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Назначение" }));
-  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Серия", "Назначение", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames(within(table))).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Назначение", "Артикул номенклатуры", "Наименование", "Склад"]);
 
   // Back to the article table: its own order is as the viewer left it.
   fireEvent.click(screen.getByRole("button", { name: "Остатки по позициям" }));
@@ -1192,7 +1192,7 @@ it("a saved set that does not know «Резерв» or «Свободно» gets
   await screen.findByText("GHR-04V-S");
   expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
-  expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).toEqual(["Склад", "Остаток", "Место", "Серия", "Артикул номенклатуры", "Свободно", "Резерв", "Наименование", "ГРН", "Тип"]);
+  expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).toEqual(["Склад", "Остаток", "Место", "Партия поставщика", "Артикул номенклатуры", "Свободно", "Резерв", "Наименование", "ГРН", "Тип"]);
 });
 
 it("a long name is cut to its column and carries the full text as a tooltip", async () => {
@@ -1375,7 +1375,7 @@ it("the lot table shows the maker's and the supplier's article beside ours once 
 
   const chooser = openChooser();
   for (const name of ["Артикул производителя", "Артикул поставщика"]) fireEvent.click(chooser.getByRole("checkbox", { name }));
-  expect(headerNames(table)).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Серия", "Артикул номенклатуры",
+  expect(headerNames(table)).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Артикул номенклатуры",
     "Артикул производителя", "Артикул поставщика", "Наименование", "Склад"]);
   expect(await table.findByText("VLnhv-6.0-12(100)")).toBeInTheDocument();
   expect(table.getByText("1396474")).toBeInTheDocument();

@@ -807,7 +807,7 @@ def _legacy_differences(lot: StockLot, row: LegacyStockRow) -> list[str]:
         "МЕСТО ХРАНЕНИЯ": (lot.storage_location, normalize_location_as_is(row.storage_location)),
         "АРТИКУЛ": (lot.article, row.article or row.name),
         "НАИМЕНОВАНИЕ": (lot.name, row.name),
-        "СЕРИЯ": (lot.series, row.series),
+        "ПАРТИЯ ПОСТАВЩИКА": (lot.series, row.series),
         "ТИП": (lot.item_type, row.item_type),
         "НАЗНАЧЕНИЕ": (lot.purpose, row.purpose),
         "ЕД.ИЗМ": (lot.unit, row.unit),

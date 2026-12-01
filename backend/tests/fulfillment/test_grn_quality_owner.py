@@ -55,6 +55,8 @@ def bind(client, request, lot):
 
 def stock(client, sessions, *, project="591К.3", category="PPM", released=True):
     values = {"grn_category": category}
+    if not released:  # a clean receipt is released by the storekeeper now; a required expiry without a date stays IQH
+        values["expiry_required"] = True
     if category == "CSM":
         values["grn_context"] = csm_context(sessions, project)
     response = _accept(client, _receipt(client)["id"], **values)
