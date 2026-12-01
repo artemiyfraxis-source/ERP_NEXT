@@ -620,9 +620,14 @@ export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean;
         onClick={() => { if (window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`)) void act("abort", () => vnaBenchApi.abort(session.id, session.version)); }}>Прервать</button>}
     </div>}
     {session?.state === "recovery_required" && !session.command && <div className="vna-bench-command" role="alert">
-      <span>Ответ ВАЦ потерян — восстановите сеанс: прибор остановится и вернёт настройки оператора, результат текущего шага не сохранится.
+      <span>{session.can_retry
+        ? "Ответ ВАЦ потерян — повторите шаг: ERP перечитает прибор и, если калибровка цела, выполнит шаг ещё раз в этом сеансе."
+        : "Ответ ВАЦ потерян — восстановите сеанс: прибор остановится и вернёт настройки оператора, результат текущего шага не сохранится."}
         {session.error ? ` Причина: ${session.error}` : ""}</span>
-      {canRecover && <button type="button" className="primary small" disabled={Boolean(busy)}
+      {canRecover && session.can_retry && <button type="button" className="primary small" disabled={Boolean(busy)}
+        onClick={() => void act("retry", () => vnaBenchApi.retry(session.id, session.version))}>
+        {busy === "retry" ? "Повторяем…" : "Повторить"}</button>}
+      {canRecover && <button type="button" className={session.can_retry ? "secondary small" : "primary small"} disabled={Boolean(busy)}
         onClick={() => void act("recover", () => vnaBenchApi.abort(session.id, session.version))}>
         {busy === "recover" ? "Восстанавливаем…" : "Восстановить"}</button>}
       {canEdit && session.can_release_unrestored && <button type="button" className="secondary small" disabled={Boolean(busy)}
@@ -841,7 +846,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     setPlan(null); setError("");
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
-      if (request === planRequest.current) setPlan(result);
+      if (request !== planRequest.current) return;
+      setPlan(result);
+      // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
+      if (!result.refusal && ready && canEdit && !busy && session && session.owned !== false)
+        void act("preview", () => vnaBenchApi.preview(session.id, session.version, next));
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
     }

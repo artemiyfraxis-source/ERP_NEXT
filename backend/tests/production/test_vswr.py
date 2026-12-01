@@ -265,21 +265,34 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     from app.modules.production.instrument_norms import uncertainty_for
 
     planar = SimpleNamespace(name="Анализатор цепей Planar S50180", doc_designation="")
-    assert vna_uncertainty(planar, Decimal("5000"), Decimal("1.05")) == Decimal("0.0193")   # 0,01925 → half up
-    assert uncertainty_for("S50180").for_value(5, 1.05) == 0.0193
-    assert vna_uncertainty(planar, Decimal("1800"), Decimal("1.35")) == Decimal("0.0248")   # 0,02475 → half up
-    assert decide_by_rule(Decimal("1.3748"), Decimal("1800"), Decimal("1.35"), Decimal("0.0248"), [])[0] is VswrVerdict.BORDER
-    assert decide_by_rule(Decimal("1.3749"), Decimal("1800"), Decimal("1.35"), Decimal("0.0248"), [])[0] is VswrVerdict.FAIL
+    # ред. 2, 4.1: U = 0,015·КСВН² to 10 GHz, 0,020·КСВН² above (РЭ ч. 1 табл. 24).
+    assert vna_uncertainty(planar, Decimal("5000"), Decimal("1.05")) == Decimal("0.0165")   # 0,0165375 → 0,0165
+    assert uncertainty_for("S50180").for_value(5, 1.05) == 0.0165
+    assert vna_uncertainty(planar, Decimal("1800"), Decimal("1.35")) == Decimal("0.0273")   # 0,0273375 → 0,0273
+    assert decide_by_rule(Decimal("1.3773"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.3774"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.FAIL
     # 1,02: not resolvable at any band — decided by the norm alone, never «на границе».
     for mhz in ("5000", "12000"):
         u = vna_uncertainty(planar, Decimal(mhz), Decimal("1.02"))
         verdict, reason, _, _ = decide_by_rule(Decimal("1.019"), Decimal(mhz), Decimal("1.02"), u, [])
         assert verdict is VswrVerdict.PASS and "ниже точности ВАЦ" in reason
         assert decide_by_rule(Decimal("1.021"), Decimal(mhz), Decimal("1.02"), u, [])[0] is VswrVerdict.FAIL
-    # 1,05: border zone to 10 GHz (U 0,0193), none above (U 0,0254: 0,05 < 0,0508).
-    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0193"), [])[0] is VswrVerdict.BORDER
+    # 1,05: a border zone in the whole band now (СТО 13.3 п. 5: U ±0,0165 / ±0,0221, 2U < 0,05); with the proportional
+    # U of изм. 1 it had none above 10 GHz and 1,06 at 12 GHz failed at once.
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.BORDER
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.05"))
-    assert u12 == Decimal("0.0254") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.FAIL
+    assert u12 == Decimal("0.0221") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.BORDER
+    # Review #1082: U per point, each in its own band — norm 1,35: 1,32 at 8 ГГц is a clear pass (U 0,0273), but 1,319
+    # at 12 ГГц is within U 0,0365 of the norm: the КБ is «на границе», as the СИ passport would judge it.
+    from app.modules.production.vswr import point_uncertainty
+    u, mhz = point_uncertainty(planar, [(8e9, 1.32), (12e9, 1.319)], Decimal("1.32"), Decimal("8000"), Decimal("1.35"))
+    assert (u, mhz) == (Decimal("0.0365"), Decimal("12000.000"))
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"), u, [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"),
+                          vna_uncertainty(planar, Decimal("8000"), Decimal("1.35")), [])[0] is VswrVerdict.PASS   # peak only
+    # An adapter's widening never switches the ±U zone off (13.3 п. 5 judges the VNA's own U).
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.05"), [],
+                          Decimal("0.0165"))[0] is VswrVerdict.BORDER
     # 1,10: border zone everywhere.
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
     assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER

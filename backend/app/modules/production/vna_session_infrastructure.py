@@ -277,6 +277,12 @@ class VnaSessionRepository:
             self._abort(row, now)
         elif action == "recover" and row.state == "recovery_required":
             self._abort(row, now)
+        elif is_bench and action == "retry" and bench.retryable(row):
+            # «Повторить»: the device is read again, then the lost step re-issued in the same session (owner 01.12.2026).
+            steps = row.steps[:row.step] + bench.retry_steps(row) + row.steps[row.step + 1:]
+            check = steps[row.step]
+            self._change(row, now, steps=steps, state=self._executing(row, check["op"]), error="")
+            self._enqueue(row, check["op"], check["args"], now)
         elif (action == "release_unrestored" and row.state == "recovery_required" and row.purpose == "bench"
               and protocol(row) == 2):
             # Admin escape when restoring keeps failing: the agent stops controlling the VNA without loading the
@@ -474,6 +480,10 @@ class VnaSessionRepository:
         self._next(row, row.step + 1, now)
         if error:
             self._change(row, now, error=error[:2000])
+
+    def require_recovery(self, row, now, error: str):
+        """Bench: the re-read before «Повторить» showed the calibration gone — the strict recovery path again."""
+        self._change(row, now, state="recovery_required", error=error[:2000])
 
     def abandon(self, row, now):
         """Bench: the admin's release without restoring was accepted — control ended, nothing is recorded."""

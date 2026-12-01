@@ -106,7 +106,7 @@ def due_items(latest: dict[str, tuple[datetime, bool, datetime | None]], now: da
 
 
 # ---- Evaluators of the bench checks (port of tools/vna-measure/checks.ps1) ------------------------------------------
-# The limits are the instrument's accuracy (СТО ФРАК-002-2026, 4.1 = РЭ S50180 ч. 1, табл. 23). The VSWR and
+# The limits are the instrument's accuracy (СТО ФРАК-002-2026, 4.1 = РЭ S50180 ч. 1 вер. 26.1, табл. 24). The VSWR and
 # transmission U come from the VNA entry of backend/data/rf-norms.json — the same table the passports use.
 
 VNA_MODEL = "S50180"
@@ -123,7 +123,7 @@ def reflection_u_db(hz: float) -> float:
 
 
 def table_vswr_u(model: str = VNA_MODEL) -> VswrU:
-    """U of a VSWR value at a frequency from the stored VNA table (РЭ S50180 ч. 1, табл. 23): `Uncertainty.for_value`,
+    """U of a VSWR value at a frequency from the stored VNA table (РЭ S50180 ч. 1, табл. 24): `Uncertainty.for_value`,
     the same rule as the passport and ОТК verdicts."""
     table = uncertainty_for(model)
     if table is None:
@@ -326,18 +326,29 @@ def kit_response(standard: KitStandard, hz: float, system_z0: float = 50.0) -> c
     return numerator / denominator
 
 
+# РЭ S50180 ч. 1 вер. 26.1, табл. 13 (СТО ФРАК-002-2026 ред. 2, 14): the error of the LOAD description, ±0,005 up to
+# 10 GHz and ±0,008 above. The 0,05 there is the LOAD's own |Γ| limit, not the error of its description.
+LOAD_DESCRIPTION_GAMMA = ((10e9, 0.005), (math.inf, 0.008))
+
+
 @dataclass(frozen=True)
 class KitTolerance:
-    """δ — the uncertainty of the standard's description (МП п. 10.6.61). LOAD: described Γ = 0, |Γ| ≤ 0,05 (РЭ ч. 1,
-    табл. 13). OPEN, SHORT and thrus have no stated δ in the documents: 0, the stricter criterion — U alone."""
+    """δ — the uncertainty of the standard's description (МП п. 10.6.61). LOAD: described Γ = 0 with the description
+    error of РЭ ч. 1, табл. 13 per band (`LOAD_DESCRIPTION_GAMMA`; a band edge belongs to the lower band). OPEN, SHORT
+    and thrus have no stated δ in the documents: 0, the stricter criterion — U alone."""
     reflection_db: float = 0.0
-    load_gamma: float = 0.05
+    load_gamma: tuple[tuple[float, float], ...] = LOAD_DESCRIPTION_GAMMA   # (to Hz, ±|Γ|)
     thru_db: float = 0.0
 
     def __post_init__(self):
-        values = (self.reflection_db, self.load_gamma, self.thru_db)
-        if not all(math.isfinite(v) and v >= 0 for v in values):
+        if isinstance(self.load_gamma, (int, float)):   # one value for the whole band
+            object.__setattr__(self, "load_gamma", ((math.inf, float(self.load_gamma)),))
+        values = (self.reflection_db, self.thru_db, *(value for _, value in self.load_gamma))
+        if not self.load_gamma or not all(math.isfinite(v) and v >= 0 for v in values):
             raise ProductionValidationError("Погрешность описания меры не может быть отрицательной.")
+
+    def load_at(self, hz: float) -> float:
+        return next((value for top, value in self.load_gamma if hz <= top), self.load_gamma[-1][1])
 
 
 @dataclass(frozen=True)
@@ -365,7 +376,7 @@ def kit_standard(standard: KitStandard, port: int, sweeps: Sequence[TwoPort], to
                 measured = data.trace("S11" if port == 1 else "S22")[index]
                 if standard.type == "LOAD":
                     u = vswr_u(hz, 1.0) / 2   # near Γ = 0 a VSWR error δS is a |Γ| error of δS/2
-                    pairs = [(abs(abs(measured) - abs(model)), math.hypot(u, tolerance.load_gamma))]
+                    pairs = [(abs(abs(measured) - abs(model)), math.hypot(u, tolerance.load_at(hz)))]
                 else:
                     pairs = [(abs(db(measured) - db(model)), math.hypot(reflection_u_db(hz), tolerance.reflection_db))]
             for deviation, limit in pairs:

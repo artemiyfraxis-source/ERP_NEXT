@@ -210,6 +210,8 @@ export interface VnaBenchSession {
   can_recover?: boolean;
   /** Администратор: закрыть сеанс без восстановления настроек S2VNA, когда восстановление не проходит. */
   can_release_unrestored?: boolean;
+  /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
+  can_retry?: boolean;
   error?: string | null;
   started_at: string;
   operator: string | null;
@@ -488,9 +490,15 @@ export const vnaBenchApi = {
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks/${id(checkId)}/next`, { version }),
   /** Прервать текущую команду и вернуть прибор оператору. */
   abort: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/abort`, { version }),
+  /** «Повторить»: перечитать прибор и, если калибровка цела, выполнить потерянный шаг ещё раз в том же сеансе. */
+  retry: (sessionId: string, version: number) => post<VnaBenchState>(`/sessions/${id(sessionId)}/retry`, { version }),
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
+  /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
+   *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
+  preview: (sessionId: string, version: number, target: VnaBenchTarget) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/preview`, { version, target }),
   /** «Показать на ВАЦ»: сохранённый экран — на S2VNA в откалиброванном сеансе, без развёртки; калибровка остаётся. */
   showScreen: (sessionId: string, version: number, screenId: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/screen`, { version, screen_id: screenId }),

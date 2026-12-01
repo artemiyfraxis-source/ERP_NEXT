@@ -1,8 +1,9 @@
 """SMA-MF06 «Характеристика мер» on the Planar bench and its consumption by Arinst; pure, no database.
 
-Two ACM-calibrated passes per session (each one the full СТО 11.2/11.4 calibration with confidence test and LOAD
-checks): «до 3 ГГц» 2…3000 MHz and «3–6 ГГц» 3000…6000 MHz, both on an exact 1 MHz grid (≤ 4001 points — the ACM
-confidence limit). A piece's stored curve is the merged 1 MHz curve cut to its confirmed band. Its even 2 MHz nodes
+Two ACM-calibrated passes per session (each one the СТО 11.2 calibration, accepted by reading the device back, 11.4):
+«до 3 ГГц» 2…3000 MHz and «3–6 ГГц» 3000…6000 MHz, both on an exact 1 MHz grid (≤ 4001 points). The ACM confidence test
+is not run after a calibration (owner 26.11.2026): it is ACM maintenance only — monthly and every 100 matings (СТО 10.7,
+14). A piece's stored curve is the merged 1 MHz curve cut to its confirmed band. Its even 2 MHz nodes
 are the interpolation source for Arinst; the odd 1 MHz points are the measured midpoints that validate linear
 interpolation (`arinst_standard_loader.validate_midpoints`), rechecked from the stored bytes on every load.
 
@@ -44,7 +45,11 @@ ALLOCATED_UNCERTAINTY = 0.01
 # is not within its allocation and the piece is re-measured.
 JOIN_STEP_LIMIT = ALLOCATED_UNCERTAINTY
 PROCESSING_VERSION = "kit-characterization-bench-v1"
-TORQUE = "0,56 Н·м"
+# СТО ФРАК-002-2026 ред. 2, прил. Б (coordinator 01.12.2026): any joint with an SMA side — 0,56 Н·м, the SMA cable plug
+# on a 3,5 мм ACM port or adapter included; a precision 3,5 мм pair without SMA (ACM, ADP1A, 6650F27) — 0,9 Н·м.
+TORQUE_SMA = "0,56 Н·м"
+TORQUE_PRECISION = "0,9 Н·м"
+TORQUE = TORQUE_SMA   # the screen field «torque» reads as the SMA torque of the hints
 PREVIEW_POINTS = 121
 KIND_NAMES = {"OPEN": "ХХ", "SHORT": "КЗ", "LOAD": "нагрузка", "THRU": "проход"}
 GENDER_NAMES = {"male": "вилка", "female": "розетка"}
@@ -92,7 +97,7 @@ SIDE_ACCUSATIVE = {1: "сторону 1 (маркировка)", 2: "сторо�
 def fixture_hint() -> str:
     """How an F–F fixture is captured: this defines its sides for every later piece capture."""
     return (f"между концами кабелей: {SIDE_NAMES[1]} — к кабелю порта 1, {SIDE_NAMES[2]} — к кабелю порта 2. "
-            f"SMA затягивайте ключом {TORQUE}")
+            f"SMA затягивайте ключом {TORQUE_SMA}")
 
 
 def cable_side(port: int, reversed_: bool) -> int:
@@ -105,7 +110,7 @@ def cable_side(port: int, reversed_: bool) -> int:
 def connection_hint(kind: str, gender: str, label: str, fixtures: list[tuple[str, bool]]) -> str:
     """Where the operator connects the piece, each fixture side named; the reference plane follows from it.
     Fixtures: (number, reversed) — port 1 first."""
-    tighten = f"SMA затягивайте ключом {TORQUE}"
+    tighten = f"SMA затягивайте ключом {TORQUE_SMA}"
     if kind == "THRU" and gender == "female":
         return f"{label} — между концами кабелей портов 1 и 2 (сторона 1 меры — к порту 1). {tighten}"
     if kind == "THRU":
