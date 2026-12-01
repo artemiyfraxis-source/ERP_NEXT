@@ -1204,3 +1204,77 @@ def test_a_direct_open_after_twelve_idle_hours_is_not_blocked(env):
     env["clock"].now += timedelta(hours=12, minutes=1)
     control_heartbeat(env["agent"])
     assert post(env, "/sessions")["session"]["status"] == "open"   # no state read in between
+
+
+def _history_row(env, task, position, factory_number, measured_at, verdict, max_vswr, inspector, attempt=1, instrument=None):
+    from decimal import Decimal
+
+    from app.modules.production.infrastructure import ProductionSerialRow, ProductionVswrMeasurementRow
+    serial_id = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionSerialRow(id=serial_id, serial_number=f"{task}-{position:04d}", task_id=env["task"][task],
+                    position=position, status="created", item_serial=position if factory_number else None, factory_number=factory_number,
+                    product_designation=factory_number.rsplit(".", 2)[1] if factory_number else None))
+        session.flush()
+        session.add(ProductionVswrMeasurementRow(
+            id=uuid4(), serial_id=serial_id, attempt=attempt, instrument_id=instrument or UUID(S2_INSTRUMENT),
+            band_from_mhz=Decimal(1), band_to_mhz=Decimal(6000), max_vswr=Decimal(str(max_vswr)), max_vswr_mhz=Decimal(1200),
+            norm={}, norm_vswr_max=Decimal("1.5"), verdict=verdict, verdict_manual=False, verdict_reason="",
+            inspector_id=uuid4(), inspector_name=inspector, measured_at=measured_at, file_name="a.s2p", content=b"x",
+            points=2, file_meta={}, trace=[]))
+        session.commit()
+
+
+def test_history_lists_the_bench_measurements_newest_first_and_filters_by_moscow_day(env):
+    from app.modules.production.infrastructure import ProductionTaskRow
+    env["task"] = {}
+    with env["sessions"]() as session:
+        for number, item, project in (("ИС-1", "КБ1", "831К."), ("ИС-2", "КБ2", "708К.")):
+            task_id = uuid4()
+            env["task"][number] = task_id
+            session.add(ProductionTaskRow(id=task_id, number=number, source_idempotency_key=number, source_fingerprint="x",
+                        version=1, created_at=env["clock"].now, project=project, item=item, name=f"Кабель {item}", quantity=3,
+                        status="Запущено", launched_by="Admin"))
+        session.commit()
+    day = datetime(2026, 11, 27, 9, 0, tzinfo=__import__("datetime").timezone.utc)
+    _history_row(env, "ИС-1", 1, "FRX.831К.КБ1.1", day, "pass", 1.27, "Иванов")
+    _history_row(env, "ИС-1", 2, "FRX.831К.КБ1.2", day + timedelta(hours=1), "fail", 2.4, "Петров")
+    _history_row(env, "ИС-2", 1, None, day + timedelta(days=2), "pass", 1.1, "Иванов")
+    _history_row(env, "ИС-2", 2, "FRX.708К.1.2", day + timedelta(days=3), "pass", 1.2, "Иванов", instrument=env["ids"]["dut"])
+    rows = env["admin"].get(URL + "/history").json()["rows"]
+    assert [r["serial_number"] for r in rows] == ["ИС-2-0001", "ИС-1-0002", "ИС-1-0001"]   # other instrument's row is absent
+    assert rows[1]["factory_number"] == "FRX.831К.КБ1.2" and rows[1]["verdict"] == "fail"
+    assert rows[1]["max_vswr"] == 2.4 and rows[1]["operator"] == "Петров" and rows[1]["project"] == "831К." and rows[1]["item"] == "КБ1"
+    assert rows[0]["factory_number"] is None
+    assert set(rows[1]) == {"id", "measured_at", "factory_number", "serial_number", "product", "item", "project", "task_number",
+                            "position", "attempt", "verdict", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "operator"}
+    assert rows[1]["task_number"] == "ИС-1" and rows[1]["position"] == 2 and rows[1]["norm_vswr_max"] == 1.5
+    one_day = env["admin"].get(URL + "/history", params={"date_from": "2026-11-27", "date_to": "2026-11-27"}).json()
+    assert len(one_day["rows"]) == 2 and not one_day["truncated"]
+    assert env["admin"].get(URL + "/history", params={"date_from": "2026-11-28"}).json()["rows"][0]["serial_number"] == "ИС-2-0001"
+    assert env["admin"].get(URL + "/history", params={"date_from": "2026-12-01", "date_to": "2026-11-01"}).status_code == 422
+
+
+def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(env):
+    from app.modules.production.infrastructure import ProductionSerialRow, ProductionTaskRow
+    task_id = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="ИС-9", source_idempotency_key="r", source_fingerprint="x", version=1,
+                    created_at=env["clock"].now, project="831К.", item="КБ1", name="Кабель", quantity=3, status="Запущено",
+                    launched_by="Admin"))
+        session.flush()
+        session.add(ProductionSerialRow(id=uuid4(), serial_number="ИС-9-0003", task_id=task_id, position=3, status="created",
+                    item_serial=3, factory_number="FRX.831К.КБ1.3", product_designation="КБ1"))
+        session.commit()
+    for query in ("FRX.831К.КБ1.3", "frx.831k.kb1.3"):
+        found = post(env, "/resolve", {"query": query})["candidates"]
+        assert [(c["kind"], c["position"], c["serial"]) for c in found] == [("assembly", 3, "FRX.831К.КБ1.3")]
+    assert post(env, "/resolve", {"query": "FRX.831К.КБ1.9"})["candidates"] == []
+
+
+@pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])
+def test_history_follows_the_bench_right(env, monkeypatch, permissions, status):
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=Actor(id=uuid4(), name="Наблюдатель", department="ОТК"), email="viewer@example.test",
+        roles=frozenset(), permissions=permissions))
+    assert env["admin"].get(URL + "/history").status_code == status

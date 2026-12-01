@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { failureText, type ProjectTechcard } from "./api";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
-import { etkDocOperations, etkTitle, harnessPins, navSub, type EtkDocOperation } from "./etkDocOps";
+import { etkDocOperations, etkOpNote, etkTitle, harnessPins, type EtkDocOperation } from "./etkDocOps";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
 import { etkRouteChips, etkRouteOf, formatTimeTotal, type EtkPfGroup } from "./etkRoute";
 import { PageWindow } from "./PageWindow";
@@ -73,7 +73,6 @@ export function GenPfScheme({ preview }: { preview: PreviewState }) {
   const batch = Number(String((document?.kit as { part_quantity?: unknown } | undefined)?.part_quantity ?? "").replace(",", ".")) || 1;
   const configOp = etkConfigOp(document as Record<string, unknown> | null);
   const title = (item: EtkDocOperation) => String(configOp(item as unknown as Record<string, unknown>).label ?? "").trim() || etkTitle(item);
-  const sub = (item: EtkDocOperation) => navSub(item);
   const pins = route ? harnessPins(list) : {};
   const art = (group: EtkPfGroup, inputs: string[]) => etkPfArt({
     group, inputs, document: document as Record<string, unknown> | null, pins, batch,
@@ -82,7 +81,7 @@ export function GenPfScheme({ preview }: { preview: PreviewState }) {
   // Щелчок по операции раскрывает её ПФ (шире, эскиз крупнее, коды карт); второй щелчок — сворачивает.
   const pick = (position: number) => setCurrent((open) => (open === position ? 0 : position));
   const diagram = (actions?: ReactNode) => route && <EtkRouteDiagram route={route} list={list} batch={batch} current={current}
-    onPick={pick} title={title} sub={sub} art={art} heading={false} actions={actions} />;
+    onPick={pick} title={title} opNote={etkOpNote} art={art} heading={false} actions={actions} />;
   return <div className="gen-pf-scheme" aria-busy={loading}>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {loading && <div className={card ? "gen-pf-status" : "empty"} role="status">Строим схему…</div>}

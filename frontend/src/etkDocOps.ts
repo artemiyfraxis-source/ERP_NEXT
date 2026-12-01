@@ -1,6 +1,7 @@
 import type { ProjectTechcard } from "./api";
-import { pinCoreColor, withCoreColors } from "./etkCoreColors";
+import { pinCoreColor, pinCoreName, withCoreColors } from "./etkCoreColors";
 import { etkOperationName, recordCategory } from "./etkOperation";
+import { parseColors } from "./wireColors";
 
 /* Операции собранного документа ЭТК так, как их показывают схема ПФ и маршрут: техкарта (ProjectEtk) и схема ПФ
    генератора (GenPfScheme) читают их одними функциями. */
@@ -16,7 +17,7 @@ export type EtkDocOperation = {
   connector_article?: string;
   edited?: { at?: string; by?: string };
   card?: null | { name?: string };
-  fields?: { wires?: Array<{ name?: string; art?: string; pins?: number[] }> };
+  fields?: { wires?: Array<{ name?: string; art?: string; pins?: number[] }>; twist?: { pitch?: string | number } };
 };
 
 const WITH_COLORS = new WeakMap<object, unknown[]>();
@@ -65,4 +66,39 @@ export function etkTitle(operation: EtkDocOperation): string {
   const title = /[А-Яа-яЁё]/.test(last) || !/^[A-Za-z]+_\S+$/.test(last) ? last : "";
   const category = opCode(operation) ? recordCategory(opCode(operation)) : "";
   return etkOperationName(operation.card?.name || "", operation.type) || title || (category && category !== "Прочее" ? category : "") || "Операция";
+}
+
+/** Короткая человеческая пометка операции в блоке ПФ, справа и приглушённо: шаг свивки («шаг 20 мм»). Кода карты и
+ *  типа операции здесь нет: их на экране не показывают (Василий 01.12). */
+export function etkOpNote(operation: EtkDocOperation): string {
+  const pitch = String(operation.fields?.twist?.pitch ?? "").trim();
+  return pitch ? `шаг ${pitch} мм` : "";
+}
+
+export type EtkPinRow = { connector: string; pin: number; wire: string; color: string; section: string };
+
+/** Сечение из названия провода: отдельное число («НВ4 0,12 белый, синий» → «0,12»); марка «НВ4» числом не считается. */
+export function wireSection(name: string): string {
+  return /(?:^|\s)(\d+(?:[.,]\d+)?(?:\s*[xх×]\s*\d+(?:[.,]\d+)?)?)(?=\s|,|$)/i.exec(name)?.[1].replace(/\s+/g, "") ?? "";
+}
+
+/** Куда какой провод встаёт: строка на контакт разъёма — «провод · цвет · сечение → № контакта» — по операциям монтажа
+ *  контактов (`fields.wires[].pins`) только этих операций ПФ, то есть только его разъёмов и сторон. */
+export function etkPfPinRows(operations: EtkDocOperation[]): EtkPinRow[] {
+  const rows: EtkPinRow[] = [];
+  operations.forEach((operation) => {
+    const connector = [String(operation.connector || "").trim(), String(operation.side || "").trim()].filter(Boolean).join(" · ");
+    (operation.fields?.wires ?? []).forEach((wire) => {
+      const name = String(wire.art || wire.name || "").trim();
+      const tail = name.replace(/^.*?\d(?:[.,]\d+)?\s+(?=\D)/, "");
+      const own = tail === name ? [] : parseColors(tail);
+      (wire.pins ?? []).forEach((pin, at) => {
+        rows.push({
+          connector, pin, wire: String(wire.name || wire.art || "").trim(),
+          color: pinCoreName(wire as Record<string, unknown>, pin) || own[at] || "", section: wireSection(name),
+        });
+      });
+    });
+  });
+  return rows.sort((left, right) => left.connector.localeCompare(right.connector, "ru") || left.pin - right.pin);
 }

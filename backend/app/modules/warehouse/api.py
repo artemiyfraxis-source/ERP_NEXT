@@ -358,6 +358,8 @@ class MaterialOwnerPayload(BaseModel):
 
 
 material_owners_view_principal = require_section(("warehouse", "receiving"), "view")
+# Owners are created during receiving: the same two sections, on edit.
+material_owners_edit_principal = require_section(("warehouse", "receiving"), "edit")
 
 
 @router.get("/material-owners")
@@ -371,7 +373,7 @@ def material_owners(
 @router.post("/material-owners")
 def add_material_owner(
     payload: MaterialOwnerPayload,
-    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    principal: Annotated[Principal, Depends(material_owners_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:
