@@ -408,7 +408,21 @@ export const arinstBenchApi = {
     `/api/production/vna-sessions/${id(sessionId)}/artifacts/${id(artifactId)}`,
 };
 
+/** Строка «Журнала замеров» ВАЦ: один замер КСВН изделия (производственная карточка и заводской номер — как на этикетке). */
+export interface VnaHistoryRow {
+  id: string; measured_at: string; factory_number: string | null; serial_number: string; product: string; item: string;
+  project: string; task_number: string; position: number; attempt: number; verdict: "pass" | "fail" | "border";
+  max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
+}
+
 export const vnaBenchApi = {
+  /** Журнал замеров прибора, новые сверху; дни — `ГГГГ-ММ-ДД` по Москве. */
+  history: (range: { from?: string; to?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (range.from) query.set("date_from", range.from);
+    if (range.to) query.set("date_to", range.to);
+    return api<{ rows: VnaHistoryRow[]; truncated: boolean }>(`${BASE}/history${query.size ? `?${query}` : ""}`);
+  },
   /** Состояние рабочего места: прибор, калибровка, сроки проверок, открытый сеанс. */
   state: () => api<VnaBenchState>(`${BASE}/state`),
   /** Открыть сеанс рабочего места (purpose='bench'). */
