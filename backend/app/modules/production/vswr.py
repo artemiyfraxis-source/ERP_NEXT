@@ -582,7 +582,7 @@ def record_vswr(
             verdict, rule_reason, repeat_of, repeat_set = decide_by_rule(
                 max_vswr, max_mhz, limit, allowance,
                 uow.vswr.list_for_serial(serial.id) if command.continue_series else ())
-            reason = rule_reason or reason
+            reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
         primary_name = next((item["trace_name"] for item in results if item["max_vswr"] == float(max_vswr)), None)
         primary = next(item for item in traces if item.name == primary_name) if primary_name else next(
             item for item in traces if item.name.endswith(("S11", "S22")))

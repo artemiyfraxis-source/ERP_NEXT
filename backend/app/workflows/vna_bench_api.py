@@ -551,7 +551,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
             artifact = repository.artifact(worst.command_id)
             data = read_touchstone(bytes(artifact.content), artifact.file_name)
             data = (_instrument_data(uow, run, data)[0] if run["kind"] == "instrument"
-                    else select_band(_assembly_data(uow, (row.snapshot.get("assembly") or {}).get("adapters"), data),
+                    else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data),
                                      _profile(row).stop_hz))
             trace = _trace(data)
         except JUDGE_ERRORS:
@@ -1518,7 +1518,7 @@ def _scale_text(trace) -> str:
 TRACE_NAMES = {"SWR": "КСВН", "MLOG": "Модуль", "PHAS": "Фаза", "GDEL": "ГВЗ", "SMIT": "Вольперт-Смит"}
 
 
-def _plan(uow, row, target: Target) -> tuple[dict, dict | None]:
+def _plan(uow, row, target: Target, kb_plan: dict | None = None, now: datetime | None = None) -> tuple[dict, dict | None]:
     _planar_only(row)
     """The plan card and the run metadata; a refusal is reported in the plan, not raised."""
     profile, model = _profile(row), row.snapshot.get("vna_model") or bench.VNA_MODEL
@@ -1580,6 +1580,9 @@ def _plan(uow, row, target: Target) -> tuple[dict, dict | None]:
                              chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"))
             return plan, meta
         assembly = row.snapshot.get("assembly")
+        if not assembly and kb_plan is not None:
+            # Изм. 1 к ред. 2: a КБ in a session already calibrated on the СИ grid, when that grid serves it.
+            assembly = _grid_assembly(uow, row, target, kb_plan, now)
         if not assembly:
             return refused("other_calibration", "Сеанс откалиброван на сетке перехода — для КБ откройте сеанс с заданием")
         if target.task_id is None or str(target.task_id) != assembly["task_id"] or target.position is None:
@@ -1593,17 +1596,103 @@ def _plan(uow, row, target: Target) -> tuple[dict, dict | None]:
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {task.number} № {target.position}: сторона А — к {_through(assembly, 'left', 1)}, "
                             f"сторона Б — к {_through(assembly, 'right', 2)}")
+        if assembly.get("band_note"):
+            plan["connection_hint"] += ". " + assembly["band_note"]
         meta = bench.run("assembly", task_id=assembly["task_id"], product_position=target.position, task_number=task.number,
-                         task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"))
+                         task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"),
+                         **({"assembly": assembly} if not row.snapshot.get("assembly") else {}))
         return plan, meta
     except (ProductionValidationError, VnaDataError, ValueError) as error:
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
 
+GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
+
+
+def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
+    """The КБ plan (ETK norm, А.2 step, adapters) for a КБ target in a session calibrated on the СИ grid; None
+    otherwise. Read before the session's own unit of work: the planner opens its own."""
+    if target.kind != "assembly" or target.task_id is None:
+        return None
+    with factory() as uow:
+        row = uow.session.get(VnaSessionRow, session_id)
+        if row is None or row.snapshot.get("profile_kind") != "adapter" or row.snapshot.get("assembly"):
+            return None
+        task = uow.production.get(target.task_id)
+        if task is None:
+            raise KeyError("Задание не найдено")
+        operation_id = target.operation_id or _vswr_operation(task)
+        vna_id = row.instrument_id
+    if operation_id is None:
+        raise Refusal("no_band", "В задании нет операции «Контроль КСВН»")
+    return dict(vna_plan(target.task_id, operation_id, vna_id, principal, now, factory, techcards_factory, refs_factory),
+                operation_id=str(operation_id))
+
+
+def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
+    """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
+    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
+    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
+    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
+    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    profile = _profile(row)
+    source = kb_plan["profile"]
+    chains = kb_plan["chains"]
+    band = source.get("band_mhz") or [None, None]
+    if band[0] is None or band[1] is None or source.get("limit_line", {}).get("vswr_max") is None:
+        raise ValueError("План замера КБ не готов: " + "; ".join(source.get("problems") or ["нет нормы КСВН"]))
+    low, high = float(band[0]) * 1e6, float(band[1]) * 1e6
+    if source.get("target_step_mhz") is None:
+        raise ValueError("Шаг сетки по прил. А.2 не вычислить: в ЭТК нет длины или коэффициента укорочения кабеля — "
+                         "откройте сеанс для КБ")
+    step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
+    tolerance = 1.0
+    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+        raise ValueError(f"Сетка калибровки сеанса {number_text(profile.start_hz / 1e6, 3)}–"
+                         f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
+                         f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                         "откройте сеанс для КБ")
+    if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
+        raise ValueError(f"Шаг сетки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
+                         f"{number_text(float(source['target_step_mhz']), 4)} МГц — откройте сеанс для КБ")
+    through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
+               and chains.get("mode") == "two_port"
+               and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
+    if not through and (kb_plan["status"] != "ready" or chains.get("status") != "ready"
+                        or not chains.get("automatic_acceptance")):
+        raise ValueError("План замера КБ требует согласования метода — используйте сессию ОТК")
+    calibration = chains.get("calibration_connections")
+    if (isinstance(calibration, list) or not calibration
+            or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
+        raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
+    judged_low = max(low, profile.start_hz)
+    note = ""
+    if judged_low > low + tolerance:
+        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
+                "калибровки; для коаксиальной сборки не нормируется")
+    norm = dict(kb_plan["profile"]["norm"])
+    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
+    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
+    adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
+    task = uow.production.get(target.task_id)
+    return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
+                adapters=adapters, grid="СИ")
+
+
+def _run_assembly(row, item: dict) -> dict:
+    """The КБ data of a run: its own (a КБ in a СИ-grid session) or the session's (a session opened for the КБ)."""
+    return item.get("assembly") or row.snapshot.get("assembly") or {}
+
+
 @router.post(PREFIX + "/sessions/{session_id}/plan")
-def plan(session_id: UUID, payload: PlanInput, principal: Person, factory: Factory):
-    with _refusals(), factory() as uow:
-        return _plan(uow, _owned(uow, session_id, principal), payload.target)[0]
+def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, factory: Factory,
+         techcards_factory: Techcards, refs_factory: Refs):
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+        with factory() as uow:
+            return _plan(uow, _owned(uow, session_id, principal), payload.target, kb_plan, now)[0]
 
 
 def _gates(uow, row, now, kind):
@@ -1667,13 +1756,16 @@ def show_screen(session_id: UUID, payload: ShowScreenInput, principal: Person, n
 def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, factory: Factory,
             techcards_factory: Techcards, refs_factory: Refs):
     """«Измерить»: the item is connected — read the device, put its screen and sweep (connection 1)."""
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+
     def action(uow, repository, row):
         _version(row, payload.version)
         _gates(uow, row, now, payload.target.kind)
-        plan_card, meta = _plan(uow, row, payload.target)
+        plan_card, meta = _plan(uow, row, payload.target, kb_plan, now)
         if plan_card["refusal"]:
             raise Refusal(plan_card["refusal"]["code"], plan_card["refusal"]["message"])
-        if meta["kind"] == "assembly":
+        if meta["kind"] == "assembly" and row.snapshot.get("assembly"):
             assembly = row.snapshot["assembly"]
             task = uow.production.get(UUID(assembly["task_id"]))
             document, etk, current = _task_etk(techcards_factory, task)
@@ -2079,7 +2171,7 @@ def _assembly_matings(row, item, cable) -> list[dict]:
     """A КБ sweep (10.7): straight on the cable ends both mate each time; through stand adapters the КБ mates the
     adapter's outer end each time, and the cable–adapter joints are counted with the first connection of the item
     (the adapters stay on the cables — a margin, never a shortfall)."""
-    adapters = (row.snapshot.get("assembly") or {}).get("adapters") or []
+    adapters = _run_assembly(row, item).get("adapters") or []
     entries = []
     for index, side in enumerate(("left", "right")):
         chain = sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"])
@@ -2297,7 +2389,8 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
                 "smoothing_enabled": False, "averaging_enabled": False, "qualification_reason": "",
                 "automatic_acceptance": True, "bench_command_id": str(command.id)}
     file_name, content = artifact.file_name, bytes(artifact.content)
-    adapters = row.snapshot["assembly"].get("adapters") or []
+    assembly = _run_assembly(row, item)
+    adapters = assembly.get("adapters") or []
     notes = [_adapter_note(a) for a in adapters if not a.get("correction", True)]
     if adapters:
         # 12.5.4: the adapter files and their SHA-256 go with the record; an adapter not corrected is said so (изм. 1).
@@ -2306,6 +2399,8 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
                            reversed=a["reversed"], correction=a.get("correction", True), reason=a.get("reason", ""),
                            evidence=a.get("evidence", "")) for a in adapters]
         settings.update(adapters=provenance, adapter_notes=notes, raw_sha256=artifact.sha256)
+    if assembly.get("band_note"):
+        settings["band_note"] = assembly["band_note"]
     if any(a.get("correction", True) for a in adapters):
         clean = _assembly_data(uow, adapters, data)
         settings["deembedding"] = "T-matrix"
@@ -2321,7 +2416,8 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
                            capture_verified=True, evidence_id=artifact.id),)
     measurement = record_vswr(RecordVswrCommand(
         task_id=UUID(item["task_id"]), position=item["product_position"], instrument_id=row.instrument_id, file_name="",
-        content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=row.snapshot["assembly"]["norm"],
+        content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
+        reason=assembly.get("band_note") or "",
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
     _add(repository, row, command, artifact.id, item, measurement.verdict.value, dict(
         measurement_id=str(measurement.id), attempt=measurement.attempt, max_vswr=float(measurement.max_vswr),

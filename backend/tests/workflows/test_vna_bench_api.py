@@ -1397,3 +1397,56 @@ def test_an_adapter_file_that_misses_the_band_never_blocks_the_assembly(env, mon
     assert "deembedding" not in settings and settings["adapter_notes"] == [note]
     assert not record_name.endswith("без переходов стенда.s2p")
     assert matings(env, adapter_id) == 2
+
+
+def _si_grid_session(env):
+    """A session opened without a КБ and calibrated on the СИ grid as at the bench on 01.12.2026: 10 МГц – 18 ГГц,
+    1601 points (the grid of СИ.034/СИ.035 files)."""
+    post(env, "/sessions")
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
+        session.commit()
+    env["stub"].drive()
+    return calibrate_from_waiting(env, state(env))
+
+
+def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, monkeypatch):
+    """СТО ред. 2 изм. 1 (owner 01.12.2026): no new session for a КБ when the calibrated СИ grid covers its band from
+    10 МГц and the grid step meets А.2; judged from 10 МГц, «1–10 МГц не измерялось» recorded, the adapter removed on
+    the very same grid (no interpolation)."""
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
+    plan_data["profile"]["target_step_mhz"] = 20.0   # a short КБ: А.2 allows 20 МГц, the grid steps 11,24 МГц
+    view = _si_grid_session(env)
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    note = "1–10 МГц не измерялось: вне сетки калибровки; для коаксиальной сборки не нормируется"
+    assert plan["refusal"] is None and plan["band_mhz"] == [10.0, 6000.0], plan
+    assert "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"] and note in plan["connection_hint"]
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass" and note in item["verdict"]["reason"], item
+    with env["sessions"]() as session:
+        record = session.scalar(select(ProductionVswrMeasurementRow))
+        assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (10.0, 6000.0)
+        assert note in record.verdict_reason and record.norm["bandNote"] == note
+        settings = record.file_meta["capture_settings"]
+        assert settings["band_note"] == note and settings["deembedding"] == "T-matrix"
+        assert [(a["inventory_number"], a["correction"], a["evidence"]) for a in settings["adapters"]] == [
+            ("СИ.020", True, "точки файла без пересчёта")]
+    assert matings(env, adapter_id) == 2
+
+
+@pytest.mark.parametrize("change,message", [
+    (dict(target_step_mhz=10.49), "Шаг сетки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
+    (dict(target_step_mhz=20.0, band_mhz=[1.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
+])
+def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message):
+    task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
+    plan_data["profile"].update(change)
+    view = _si_grid_session(env)
+    plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
+    assert plan["refusal"] and message in plan["refusal"]["message"], plan
