@@ -84,10 +84,10 @@ def test_the_committed_maker_cards_are_sourced_in_known_units():
         assert card.attenuation and all(point.source and point.unit in ATTENUATION_UNITS for point in card.attenuation)
         assert card.max_operating_ghz and not type_card(card, cards).is_maker_card
     bs1889 = next(card for card in makers if card.article == "BS1889")
-    # rated to 3 ГГц (the maker's page and the owner; the passport's «0–6000» is in the note), 114 дБ/100 м at 3000 МГц,
-    # return loss ≥ 20 дБ
-    assert bs1889.name == BS1889 and bs1889.max_operating_ghz == 3 and bs1889.params["return_loss_db"] == 20
-    assert "0–6000" in bs1889.max_operating_note and bs1889.span_to_ghz == 3
+    # the passport beats the web page (owner 01.12.2026): «Рабочая частота 0–6000 МГц», the page's «до 3 ГГц» in the
+    # note; 114 дБ/100 м at 3000 МГц, return loss ≥ 20 дБ
+    assert bs1889.name == BS1889 and bs1889.max_operating_ghz == 6 and bs1889.params["return_loss_db"] == 20
+    assert "до 3 ГГц" in bs1889.max_operating_note and bs1889.span_to_ghz == 6
     assert bs1889.attenuation[-1].freq_mhz == 3000 and bs1889.attenuation[-1].loss_db_m == Decimal("1.14")
 
 
@@ -128,7 +128,7 @@ def test_the_norm_uses_the_picked_cards_loss_and_rated_frequency():
     config = {"mode": "coax", "coax": {"cableLength": 510, "cableArt": "RG58C/U", "cableName": "RG58C/U",
                                        "sideA": {"article": "SMA-C58P"}, "sideB": {"article": "SMA-C58P"}}}
     norm = enrich_coax_vswr_norm(config, rows, cards)["coax"]["vswrNorm"]
-    assert norm["cable"]["name"] == BS1889 and norm["bandMhz"] == [1.0, 3000.0] and norm["cable"]["lossDbM"] > 0
+    assert norm["cable"]["name"] == BS1889 and norm["bandMhz"] == [1.0, 6000.0] and norm["cable"]["lossDbM"] > 0
     picked = enrich_coax_vswr_norm({**config, "coax": {**config["coax"], "cableCard": "RG-58"}}, rows, cards)
     # the type card (Belden 8262): another loss, no rated frequency — the band is the connectors'
     assert picked["coax"]["vswrNorm"]["cable"]["name"] == "RG-58" and picked["coax"]["vswrNorm"]["bandMhz"] == [1.0, 12400.0]
@@ -177,21 +177,21 @@ def test_the_committed_bands_file_is_valid_and_gives_sma_c58p_its_analog():
     assert bands_label(entries["59K13O-1M4A4"]["text"]) == "≤1,07 до 1 ГГц; ≤1,09 до 3 ГГц; ≤1,22 до 6 ГГц"
 
 
-# --- 0228: the columns and their constraints ---
+# --- 0224: the columns and their constraints ---
 
 def test_migration_adds_maker_columns_and_refuses_half_a_maker(tmp_path, monkeypatch):
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     database = tmp_path / "erp.db"
     config = Config(Path(__file__).parents[2] / "alembic.ini")
     config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{database.as_posix()}")
-    command.upgrade(config, "0222_production_serial_factory_number")
+    command.upgrade(config, "0223_vna_adhoc_assembly")
     insert = ("INSERT INTO coax_cables (id, name, name_key, family, span_note, fc_note, max_operating_note, notes,"
               " param_notes, sources, confidence, verified, changes, position, imported_at{extra})"
               " VALUES (?, ?, ?, '', '', '', '', '', '{{}}', '[]', '', 1, '[]', 0, '2026-12-01'{values})")
     with sqlite3.connect(database) as connection:
         connection.execute(insert.format(extra="", values=""), ("c1", "RG-58", "rg58"))
         before = connection.execute("SELECT * FROM coax_cables").fetchall()
-    command.upgrade(config, "0228_coax_cable_makers")
+    command.upgrade(config, "0224_coax_cable_makers")
     maker = insert.format(extra=", maker, article, base_type", values=", ?, ?, ?")
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT maker, article, base_type, documents FROM coax_cables").fetchall() == [("", "", "", None)]
@@ -201,6 +201,6 @@ def test_migration_adds_maker_columns_and_refuses_half_a_maker(tmp_path, monkeyp
                     ("c5", "C", "c", "Baltic Signal", "BS1889", "RG-58")):      # the same article twice
             with pytest.raises(sqlite3.IntegrityError):
                 connection.execute(maker, bad)
-    command.downgrade(config, "0222_production_serial_factory_number")
+    command.downgrade(config, "0223_vna_adhoc_assembly")
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT * FROM coax_cables").fetchall() == before

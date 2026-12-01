@@ -19,8 +19,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0228_coax_cable_makers"
-down_revision = "0222_production_serial_factory_number"
+revision = "0224_coax_cable_makers"
+down_revision = "0223_vna_adhoc_assembly"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

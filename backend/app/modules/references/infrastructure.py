@@ -804,7 +804,7 @@ class CoaxCableRow(Base):
         CheckConstraint("temp_min_c IS NULL OR temp_max_c IS NULL OR temp_min_c < temp_max_c", name="ck_coax_cables_temp_range"),
         CheckConstraint("voltage_max_v IS NULL OR voltage_max_v > 0", name="ck_coax_cables_voltage_positive"),
         CheckConstraint("weight_g_m IS NULL OR weight_g_m > 0", name="ck_coax_cables_weight_positive"),
-        # 0228: a maker's card (maker + article, its type card), the rated span's lower end, return loss, documents
+        # 0224: a maker's card (maker + article, its type card), the rated span's lower end, return loss, documents
         CheckConstraint("(maker = '') = (article = '')", name="ck_coax_cables_maker_article"),
         CheckConstraint("maker = '' OR base_type <> ''", name="ck_coax_cables_maker_type"),
         CheckConstraint("min_operating_mhz IS NULL OR min_operating_mhz >= 0", name="ck_coax_cables_min_operating_positive"),
