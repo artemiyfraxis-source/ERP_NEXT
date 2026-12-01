@@ -502,9 +502,14 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     """Как в паспортах Планара: сначала то, что проверяется при выпуске (норма КСВН), затем справочные данные."""
     rows = technical_rows(passport)
     pdf.section("2 Основные технические данные", keep=min(10 + 5.4 * ((len(rows) + 1) // 2), 40))
-    control = passport.get("control") or {}
-    label = f"КСВН (выборочно 1 из {control.get('every')})" if control.get("mode") == "sample" else "КСВН"
-    pdf.fields([[(label, norm_line(passport.get("norm") or {}))]])
+    # Владелец 01.12.2026: «надо показывать просто максимум без лишнего» — норма и полоса двумя строками, без основания
+    # нормы (оно — в свойствах PDF, `norm_line`).
+    norm = passport.get("norm") or {}
+    if norm.get("status") == "ok":
+        pdf.fields([[("КСВН, не более", number(written_norm(norm.get("vswr_max"))))],
+                    [("Диапазон частот", band_text(norm.get("band_mhz")) or DASH)]])
+    else:
+        pdf.fields([[("КСВН, не более", norm_line(norm))]])
     if rows:
         pdf.pairs(rows)
         pdf.note(REFERENCE_NOTE, size=8.0)
@@ -668,6 +673,7 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     pdf = FraxisPdf(form=f"{designation} · Паспорт{' · ЧЕРНОВИК' if is_draft(passport) else ''} · Fraxis ERP",
                     created=created)
     pdf.set_title(f"Паспорт {designation}")
+    pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
     qr_size = 22.0 if public_url else 0.0
     meta = (f"ЧЕРНОВИК: {DRAFT_MARK}",) if is_draft(passport) else ()
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
