@@ -14,35 +14,78 @@ const check: PassportCheck = {
   },
 };
 
+const certificate = {
+  issued_on: "2026-12-01", made_on: "2026-10-22", made_on_source: "measurement" as const, customer: "ООО «Ромашка»",
+  order_number: "716К.1", batch: "ПЗ-0001", quantity: 1,
+  parameters: [
+    { label: "Разъём (сторона 1)", value: "SMA-male (SMA-J 1,25)" }, { label: "Длина, м", value: "1,5" },
+    { label: "Марка кабеля", value: "RG-316 (MIL-DTL-17/113)" }, { label: "Изоляция (материал)", value: "ПТФЭ сплошной" },
+  ],
+  mechanical: [{ label: "Мин. радиус изгиба кабеля, мм", value: "12,7 (однократный изгиб)" }],
+  climatic: [{ label: "Диапазон рабочей температуры кабеля, °C", value: "−55 … +200" }],
+  electrical: [{ label: "Волновое сопротивление, Ом", value: "50 ±2" }, { label: "Погонная ёмкость, пФ/м", value: "96,5" }],
+};
+
 const passport = (checks: PassportCheck[] = [check], over: Partial<CableAssemblyPassport> = {}): CableAssemblyPassport => ({
   product: {
     task_number: "ПЗ-0001", project: "716К.1", item: "716К.1.КБ2", name: "Кабель SMA-SMA", serial_number: "ПЗ-1-01", position: 1,
+    factory_number: "FRX.716К.1.КБ2.3",
     cable: { name: "RG-316", loss_db_m: 0.9 }, length_m: 1.5,
-    ends: [{ side: "А", article: "SMA-J 1,25", vswr_text: "≤ 1,25", vswr: 1.25, max_ghz: 6 }, { side: "Б", article: "SMA-J 1,3", vswr_text: "", vswr: 1.3, max_ghz: 6 }],
+    ends: [{ side: "A", article: "SMA-J 1,25", vswr_text: "≤ 1,25", vswr: 1.25, max_ghz: 6 }, { side: "B", article: "SMA-J 1,3", vswr_text: "", vswr: 1.3, max_ghz: 6 }],
   },
   etk: { techcard_id: "t", item_index: "716К.1.КБ2", revision: 3, product_name: "Кабель" },
   norm: { status: "ok", reason: "", vswr_max: 2.06, band_mhz: [1700, 1900], basis: "ЭТК 716К.1.КБ2, ревизия 3" },
   checks, verdict: checks[0]?.verdict ?? null, inspector: checks[0]?.inspector ?? null, inspected_at: checks[0]?.inspected_at ?? null,
+  certificate,
   ...over,
 });
 
 // Числа форматируются узким пробелом разрядов — в проверках приводим любые пробелы к обычному.
-const flat = (html: string) => html.replace(/[   ]/g, " ");
+const flat = (html: string) => html.replace(/[   ]/g, " ").replaceAll("&nbsp;", " ");
+
+it("prints the «Паспорт качества» form: header, sections, VSWR norm next to the measured value", () => {
+  const html = flat(buildCoaxPassportHtml(passport()));
+  for (const part of [
+    "Паспорт качества № FRX.716К.1.КБ2.3", "Quality certificate", "Дата выдачи", "01.12.2026 г.", "Кабель SMA-SMA", "1 шт.",
+    "Дата изготовления</th><td>22.10.2026", "Заводской №</th><td>FRX.716К.1.КБ2.3", "Номер партии</th><td>ПЗ-0001",
+    "Кому выдан</th><td>ООО «Ромашка»", "Номер заказа</th><td>716К.1",
+    "по технологической документации изготовителя (ЭТК 716К.1.КБ2, ревизия 3)",
+    "<h2>Параметры</h2>", "SMA-male (SMA-J 1,25)", "RG-316 (MIL-DTL-17/113)", "ПТФЭ сплошной",
+    "<h2>Механические характеристики</h2>", "12,7 (однократный изгиб)", "<h2>Климатические характеристики</h2>", "−55 … +200",
+    "<th>Значение</th><th>Измерено</th>", "<td>КСВН</td><td>не более 2,06</td><td>1,62 (наибольший, на 1,813 ГГц)</td>",
+    "<td>Диапазон рабочих частот, ГГц</td><td>1,7 – 1,9</td><td>1,7 – 1,9</td>", "50 ±2", "96,5",
+    "Условия транспортирования и хранения", "Гарантии изготовителя", "По договору, п. ______",
+    "Применение в аппаратуре заказчика и рекламации", "<h2>Приёмка</h2>", "запись замера от 22.10.2026", "СИ-021",
+    "свидетельство о поверке № С-ВУ/01-2026 от 01.03.2026, действительно до 01.03.2027", "Нормативные ссылки",
+    "Штамп ОТК", "Контролёр ОТК: ____", "Дата: ____",
+  ]) {
+    expect(html).toContain(part);
+  }
+  for (const absent of ["Чертёж заказчика", "Пункт чертежа", "ТХ / спецификация", "Паспорт кабельной сборки", "<svg"]) {
+    expect(html).not.toContain(absent);
+  }
+  expect(html).not.toMatch(/null|undefined|Invalid Date|NaN/);
+});
+
+it("falls back to the internal serial when no factory number is issued, and leaves blanks for missing data", () => {
+  const html = flat(buildCoaxPassportHtml(passport([], {
+    product: { ...passport().product, factory_number: null },
+    certificate: { ...certificate, customer: null, made_on: null, made_on_source: null, mechanical: [], climatic: [] },
+  })));
+  expect(html).toContain("Паспорт качества № ПЗ-1-01");
+  expect(html).toContain("Заводской №</th><td>ПЗ-1-01 <span class=\"blank\">(заводской номер не выдан)</span>");
+  expect(html).toContain("Кому выдан</th><td><span class=\"blank\">____");
+  expect(html).not.toContain("Механические характеристики");
+  expect(html).not.toContain("Климатические характеристики");
+  expect(html).toContain("<td>КСВН</td><td>не более 2,06</td><td>—</td>");
+  expect(html).toContain("Протокол (запись) приёмки № ____");
+});
 
 it("prints an honest warning instead of a null verification certificate", () => {
   const html = buildCoaxPassportHtml(passport([{ ...check, instrument: { ...check.instrument!, verification_number: null, verified_at: null, verification_due: null } }]));
   expect(html).toContain("Поверка не подтверждена");
-  expect(html).not.toContain("свидетельство №");
+  expect(html).not.toContain("свидетельство о поверке №");
   expect(html).not.toMatch(/null|undefined|Invalid Date/);
-});
-
-it("prints every part of the passport", () => {
-  const html = flat(buildCoaxPassportHtml(passport()));
-  for (const part of ["Паспорт кабельной сборки", "ПЗ-1-01", "ПЗ-0001", "716К.1 / 716К.1.КБ2", "ревизия 3", "RG-316", "затухание 0,9 дБ/м",
-    "SMA-J 1,25", "до 6 ГГц", "КСВН не более 2,06", "ЭТК 716К.1.КБ2, ревизия 3", "1,62", "1 812,5 МГц", "<svg", "СИ-021", "С-ВУ/01-2026",
-    "01.03.2026", "действительно до 01.03.2027", "Контролёр ОТК", "Дата: ____________"]) {
-    expect(html).toContain(part);
-  }
 });
 
 it("escapes names and uses black on white with no inline style", () => {
@@ -53,28 +96,12 @@ it("escapes names and uses black on white with no inline style", () => {
   expect(html).toContain("background: #fff");
 });
 
-it("iterates the checks: another kind of check is appended as its own section", () => {
-  const other: PassportCheck = { kind: "isolation", title: "Сопротивление изоляции", verdict: "fail", verdict_name: "Не годно", attempts: 1, inspector: { id: "u", name: "Петров" }, inspected_at: "2026-10-22T11:00:00+03:00", instrument: null };
-  const html = buildCoaxPassportHtml(passport([check, other]));
-  expect(html.match(/<section class="check">/g)).toHaveLength(2);
-  expect(html).toContain("<h2>КСВН по ВАЦ</h2>");
-  expect(html).toContain("<h2>Сопротивление изоляции</h2>");
-  expect(html).toContain("Петров");
-});
-
 it("states an undefined norm with its reason and a hand-set verdict", () => {
   const manual: PassportCheck = { ...check, verdict: "fail", verdict_name: "Не годно", measurement: { ...check.measurement!, verdict: "fail", verdict_name: "Не годно", verdict_manual: true, verdict_reason: "Нет КСВ у разъёма", norm_vswr_max: null } };
   const html = buildCoaxPassportHtml(passport([manual], { norm: { status: "undefined", reason: "у разъёма нет КСВ", vswr_max: null, band_mhz: null, basis: "ЭТК 716К.1.КБ2, ревизия 3" } }));
   expect(html).toContain("не определена — у разъёма нет КСВ");
-  expect(html).toContain("Вердикт назначен вручную");
-  expect(html).toContain("Нет КСВ у разъёма");
-  expect(html).not.toContain("Норма ≤");
-});
-
-it("prints a passport with no checks yet", () => {
-  const html = buildCoaxPassportHtml(passport([]));
-  expect(html).toContain("Проверки ОТК по изделию ещё не проводились.");
-  expect(html).not.toContain("<svg");
+  expect(html).toContain("вердикт назначен вручную: Нет КСВ у разъёма");
+  expect(html).toContain("результат — Не годно");
 });
 
 it("a unit outside the 1-of-N sample refers to the batch sample and its verdicts", () => {
@@ -86,29 +113,27 @@ it("a unit outside the 1-of-N sample refers to the batch sample and its verdicts
   expect(html).toContain("КСВН: контроль выборочный 1 из 50 — изделие в выборку не входило.");
   expect(html).toContain("<td>1</td><td>ПЗ-1-01</td><td>Годно</td><td>1,42</td>");
   expect(html).toContain("<td>51</td><td>—</td><td>не измерено</td><td>—</td>");
-  expect(html).toContain("выборочный, 1 из 50");
-  expect(html).not.toContain("Проверки ОТК по изделию ещё не проводились");
-  // Замеренное изделие печатается как раньше — своим замером, без раздела выборки.
+  expect(html).toContain("<td>выборочный контроль 1 из 50</td>");
   const measured = buildCoaxPassportHtml(passport([check], { control: { mode: "sample", every: 50 }, vswr_sample: null }));
   expect(measured).not.toContain("в выборку не входило");
-  expect(measured).toContain("cable.s1p");
+  expect(measured).toContain("Контроль КСВН партии — выборочный, 1 из 50.");
 });
 
-it("a customer norm prints as the acceptance norm with its basis and the components norm for reference", () => {
+it("a customer norm prints as the acceptance norm with its basis", () => {
   const html = flat(buildCoaxPassportHtml(passport([check], { norm: {
     status: "ok", reason: "", vswr_max: 1.5, band_mhz: [700, 2700], source: "customer",
     basis: "ЭТК 716К.1.КБ2, ревизия 3; ТУ 16-505.123, п. 3.4",
     components: { status: "ok", reason: "", vswr_max: 2.06, band_mhz: [1, 6000] },
   } })));
-  expect(html).toContain("КСВН не более 1,5 (норма заказчика)");
-  expect(html).toContain("ЭТК 716К.1.КБ2, ревизия 3; ТУ 16-505.123, п. 3.4");
-  expect(html).toContain("700 … 2 700");
-  expect(html).toContain("<th>Норма по комплектующим (справочно)</th><td>КСВН не более 2,06</td>");
+  expect(html).toContain("не более 1,5 (норма заказчика)");
+  expect(html).toContain("Норма КСВН: ЭТК 716К.1.КБ2, ревизия 3; ТУ 16-505.123, п. 3.4.");
+  expect(html).toContain("0,7 – 2,7");
 });
 
-it("prints the cable with its standard, «—» when the cable list has none — never a guess (владелец 25.10)", () => {
-  const withStandard = passport();
-  withStandard.product.cable = { name: "RG-316", loss_db_m: 0.9, standard: "MIL-DTL-17/113" };
-  expect(flat(buildCoaxPassportHtml(withStandard))).toContain("RG-316 (MIL-DTL-17/113), затухание 0,9 дБ/м");
-  expect(flat(buildCoaxPassportHtml(passport()))).toContain("RG-316 (—), затухание 0,9 дБ/м");
+it("an answer without the certificate block (older server) still prints the parameters it has", () => {
+  const html = flat(buildCoaxPassportHtml(passport([check], { certificate: undefined })));
+  expect(html).toContain("<td>Разъём (сторона 1)</td><td>SMA-J 1,25</td>");
+  expect(html).toContain("<td>Длина, м</td><td>1,5</td>");
+  expect(html).toContain("Номер заказа</th><td>716К.1");
+  expect(html).not.toMatch(/null|undefined|Invalid Date|NaN/);
 });
