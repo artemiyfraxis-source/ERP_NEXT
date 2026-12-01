@@ -457,7 +457,9 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> list[list[tuple[str, str]]]
         worst = measurement.get("max_vswr")
         at = measurement.get("max_vswr_mhz")
         value = (f"{number(worst, 3)} (наибольший, на {frequency_text(at)})" if worst is not None else DASH)
-        rows.append([("КСВН измеренный", f"{value} — {check.get('verdict_name') or DASH}{manual}")])
+        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if check.get("verdict") == "border" and allowance else ""
+        rows.append([("КСВН измеренный", f"{value} — {check.get('verdict_name') or DASH}{zone}{manual}")])
         rows.append([("Средство измерений", instrument_text(check.get("instrument")))])
         if check.get("conditions"):
             rows.append([("Условия замера", str(check["conditions"]))])
@@ -465,6 +467,16 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> list[list[tuple[str, str]]]
     if rows and control.get("mode") == "sample":
         rows.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
     return rows
+
+
+DRAFT_MARK = "на границе — требуется перемер"
+DRAFT_TEXT = ("КСВН на границе допуска (в пределах ± U ВАЦ от нормы, СТО ФРАК-002-2026 п. 13.3) — требуется перемер; "
+              "паспорт не выдаётся до повторного замера или решения контролёра (п. 12.4)")
+
+
+def is_draft(passport: Mapping[str, Any]) -> bool:
+    """Изделие «на границе допуска» (три зоны, как у стенда ВАЦ): паспорт только черновиком, в архив не идёт."""
+    return any(check.get("verdict") == "border" for check in passport.get("checks") or ())
 
 
 def _accepted(passport: Mapping[str, Any]) -> bool:
@@ -483,6 +495,8 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     if _accepted(passport):
         pdf.paragraph(f"{identity} изготовлено и принято в соответствии с обязательными требованиями государственных "
                       "(национальных) стандартов, действующей технической документацией и признано годным для эксплуатации.")
+    elif is_draft(passport):
+        pdf.paragraph(f"{identity} решение о приёмке не принято: {DRAFT_TEXT}.", bold=True)
     else:
         pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
     rows = _acceptance_rows(passport)
@@ -561,10 +575,12 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     одно, 7.10; «Консервация», «Движение изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о
     цене») исключены по 8.1 / 7.3."""
     designation = document_designation(factory)
-    pdf = FraxisPdf(form=f"{designation} · Паспорт · Fraxis ERP", created=created)
+    pdf = FraxisPdf(form=f"{designation} · Паспорт{' · ЧЕРНОВИК' if is_draft(passport) else ''} · Fraxis ERP",
+                    created=created)
     pdf.set_title(f"Паспорт {designation}")
     qr_size = 22.0 if public_url else 0.0
-    top = pdf.top("Паспорт", "Passport", designation, (), aside_width=qr_size)
+    meta = (f"ЧЕРНОВИК: {DRAFT_MARK}",) if is_draft(passport) else ()
+    top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
     # Первая страница самодостаточна (владелец 01.12): сведения, технические данные, приёмка с графиком и подписями.

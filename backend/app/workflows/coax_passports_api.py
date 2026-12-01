@@ -29,7 +29,9 @@ router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
 
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
-REASONS = {REJECTED: "не принято ОТК", UNMEASURED: "не измерено", NO_NUMBER: "номер не выдан"}
+BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
+REASONS = {REJECTED: "не принято ОТК", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
+           NO_NUMBER: "номер не выдан"}
 
 
 def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any]]:
@@ -56,10 +58,12 @@ def _status(item: RegisterItem, control: dict[str, Any], sample: list[RegisterIt
         measured = [unit.verdict for unit in sample if unit.verdict]
         if not measured:
             return UNMEASURED
-        return READY if all(value == "pass" for value in measured) else REJECTED
+        if all(value == "pass" for value in measured):
+            return READY
+        return BORDER if "border" in measured and "fail" not in measured else REJECTED
     if verdict is None:
         return UNMEASURED
-    return READY if verdict == "pass" else REJECTED
+    return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
 
 
 def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterItem, str]]:

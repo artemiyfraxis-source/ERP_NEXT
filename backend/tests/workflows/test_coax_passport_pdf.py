@@ -214,3 +214,24 @@ def test_passports_tab_tells_a_rejected_item(production_api):  # noqa: F811
     items = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"][0]["items"]
     assert items[0]["status"] == "rejected" and items[0]["reason"] == "не принято ОТК" and items[0]["pdf_url"] == ""
     assert client.get("/api/production/passports/project", params={"project": "000"}).status_code == 404
+
+
+def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
+    """Три зоны, как у стенда ВАЦ (СТО ФРАК-002-2026 п. 13.3): «на границе» — черновик «требуется перемер», без
+    «признано годным» и без записи в архив."""
+    from app.workflows.coax_passport_archive import passport_basis, passport_status
+    from app.workflows.coax_passport_pdf import coax_passport_pdf
+
+    check = {"kind": "vswr", "title": "КСВН по ВАЦ", "verdict": "border", "verdict_name": "На границе допуска",
+             "inspected_at": "2026-12-01T12:00:00+03:00",
+             "measurement": {"id": "m1", "attempt": 1, "max_vswr": 1.452, "max_vswr_mhz": 3641.7,
+                             "band_mhz": [10, 6000], "decision": {"status": "border", "uncertainty": 0.0264},
+                             "trace": [{"mhz": 10, "vswr": 1.01}, {"mhz": 3641.7, "vswr": 1.452}, {"mhz": 6000, "vswr": 1.2}]}}
+    passport = {"product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.3", "project": "831К.1"},
+                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000]}, "checks": [check],
+                "inspected_at": "2026-12-01T12:00:00+03:00", "certificate": {"made_on": "2026-12-01"}}
+    text = " ".join(_text(coax_passport_pdf(passport)).split())
+    assert "ЧЕРНОВИК" in text and "требуется перемер" in text and "решение о приёмке не принято" in text
+    assert "признано годным" not in text and "Первая выдача" not in text
+    assert "1,452 (наибольший, на 3,642 ГГц) — На границе допуска (норма ± U ВАЦ, U ±0,026)" in text
+    assert passport_basis(passport) is None and passport_status("FRX.831К.КБ2.3", passport) == "на границе — требуется перемер"

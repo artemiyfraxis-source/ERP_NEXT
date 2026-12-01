@@ -48,7 +48,11 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
     sample = passport.get("vswr_sample") or {}
     if not passport.get("checks") and not any(unit.get("verdict") for unit in sample.get("units") or ()):
         return "не измерено"
-    return "" if passport_basis(passport) is not None else "не принято ОТК"
+    if passport_basis(passport) is not None:
+        return ""
+    verdicts = [check.get("verdict") for check in passport.get("checks") or ()] or [
+        unit.get("verdict") for unit in sample.get("units") or () if unit.get("verdict")]
+    return "на границе — требуется перемер" if "border" in verdicts and "fail" not in verdicts else "не принято ОТК"
 
 
 def revision_row(version: int, issued_at: datetime, basis_key: str) -> dict[str, Any]:
