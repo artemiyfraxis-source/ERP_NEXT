@@ -40,6 +40,7 @@ HEAD_FILL = (230, 230, 230)
 STRIPE_FILL = (250, 250, 250)
 
 PAGE_MARGIN = 11.0
+GRID = (20, 30, 20, 30)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
 BOTTOM_MARGIN = 16.0
 LOGO_WIDTH = 46.0
 
@@ -147,13 +148,14 @@ class FraxisPdf(FPDF):
         self.set_line_width(0.21)
         self.set_text_color(*INK)
 
-    def fields(self, rows: Sequence[Sequence[tuple[str, str]]]) -> None:
-        """Сетка «подпись — значение»: строка из двух пар или одной пары на всю ширину (как `.fields` PL / DN)."""
+    def fields(self, rows: Sequence[Sequence[tuple[str, str]]], *, bold: bool = True) -> None:
+        """Сетка «подпись — значение»: строка из двух пар или одной пары на всю ширину (как `.fields` PL / DN);
+        `bold=False` — значения обычным шрифтом (поясняющий текст)."""
         self._table_style()
-        self.set_font(FONT, "B", 9)
+        self.set_font(FONT, "B" if bold else "", 9)
         label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
-        value = FontFace(emphasis="BOLD", size_pt=9, color=INK)
-        with self.table(col_widths=(20, 30, 20, 30), first_row_as_headings=False, line_height=3.9,
+        value = FontFace(emphasis="BOLD" if bold else "", size_pt=9, color=INK)
+        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9,
                         padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
             for pairs in rows:
                 row = table.row()
@@ -189,7 +191,8 @@ class FraxisPdf(FPDF):
         label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
         value = FontFace(emphasis="", size_pt=9, color=INK)
         half = (len(rows) + 1) // 2
-        with self.table(col_widths=(20, 31, 18, 31), first_row_as_headings=False, line_height=3.9,
+        # Те же столбцы, что у `fields`: границы таблиц раздела идут одной линией.
+        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9,
                         padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
             for index in range(half):
                 row = table.row()

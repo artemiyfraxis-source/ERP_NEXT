@@ -261,3 +261,49 @@ def with_customer_norm(components: Mapping[str, Any], customer: Mapping[str, Any
         source=SOURCE_CUSTOMER, basis=customer["basis"], customer=dict(customer), components=deepcopy(base),
     )
     return norm
+
+
+# --- Запись нормы КСВН и норма вносимых потерь (владелец 01.12.2026) --------------------------------------------------
+
+VSWR_NORM_STEP = 0.05
+
+
+def rounded_vswr_norm(value: float | None) -> float | None:
+    """A computed VSWR norm as it is written: to the NEAREST 0,05 (owner 01.12.2026: «не принято писать 1,44», then
+    «не обязательно вверх, 1,96 можно и вниз»): 1,44 → 1,45, 1,42 → 1,40, 1,96 → 1,95, half-way 1,425 → 1,45."""
+    if value is None:
+        return None
+    steps = float(value) / VSWR_NORM_STEP
+    return round(math.floor(steps + 0.5 + 1e-9) * VSWR_NORM_STEP, 2)
+
+
+# Разъём без своей нормы потерь в БД.КОАКС (поля потерь у разъёмов нет): предел MIL-PRF-39012 для SMA —
+# «RF insertion loss: 0,06·√f (ГГц) дБ, max» на разъём (тот же предел у переходов SMA, `rf-norms.json`, MIL-PRF-55339).
+CONNECTOR_LOSS_K = 0.06
+CONNECTOR_LOSS_SOURCE = "MIL-PRF-39012 (SMA): 0,06·√f дБ на разъём"
+LOSS_NORM_STEP = 0.1
+
+
+def insertion_loss_norm(
+    cable_db_m: float | None, length_m: float | None, top_mhz: float | None, connectors: int = 2, *,
+    connector_k: float = CONNECTOR_LOSS_K, customer_db: float | None = None,
+) -> dict[str, Any]:
+    """Insertion-loss norm of an assembly «по комплектующим», like its VSWR norm: the maker's cable attenuation at the top
+    of the band × length + each connector's loss k·√f(GHz) at that frequency, rounded UP to 0,1 dB (a good assembly is
+    never above the written norm). A customer / КД norm (`customer_db`) overrides. Returns {status, reason, lossMaxDb,
+    cableDb, connectorDb, topMhz, source}; no cable loss, length or band top — "undefined" with the reason."""
+    result: dict[str, Any] = {"status": STATUS_UNDEFINED, "reason": "", "lossMaxDb": None, "cableDb": None,
+                              "connectorDb": None, "topMhz": top_mhz, "source": "components"}
+    if customer_db is not None and customer_db > 0:
+        result.update(status=STATUS_OK, lossMaxDb=round(float(customer_db), 2), source=SOURCE_CUSTOMER)
+        return result
+    missing = [text for text, value in (("затухание кабеля", cable_db_m), ("длина сборки", length_m),
+                                        ("верхняя частота полосы", top_mhz)) if value is None or value <= 0]
+    if missing:
+        result["reason"] = "нет данных: " + ", ".join(missing)
+        return result
+    cable = float(cable_db_m) * float(length_m)
+    connector = connectors * connector_k * math.sqrt(float(top_mhz) / 1000)
+    total = math.ceil((cable + connector) / LOSS_NORM_STEP - 1e-9) * LOSS_NORM_STEP
+    result.update(status=STATUS_OK, lossMaxDb=round(total, 1), cableDb=round(cable, 3), connectorDb=round(connector, 3))
+    return result

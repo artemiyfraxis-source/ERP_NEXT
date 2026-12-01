@@ -47,13 +47,18 @@ from app.shared.project_number import normalize_project_number
 from app.modules.references.coax_vswr import (
     SOURCE_CUSTOMER,
     CustomerNormError,
+    attenuation_curve,
     cable_card,
     cable_standard,
     components_of,
     customer_norm,
     customer_of,
+    insertion_loss_norm,
+    loss_db_m,
+    parse_number,
     with_customer_norm,
 )
+from app.modules.production.instrument_serials import is_in_house_serial
 from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
@@ -352,6 +357,9 @@ def _instrument_result(instrument) -> dict[str, Any] | None:
     return {
         "id": str(instrument.id), "name": instrument.name, "instrument_type": instrument.instrument_type,
         "inventory_number": instrument.inventory_number,
+        # Заводской номер изготовителя («зав. №» в паспорте изделия); внутренний «ФР-…» — не заводской.
+        "serial_number": (instrument.serial_number.strip() if getattr(instrument, "serial_number", "")
+                          and not is_in_house_serial(instrument.serial_number) else None),
         "verification_number": instrument.verification_number,
         "verified_at": instrument.verified_at.isoformat() if instrument.verified_at is not None else None,
         "verification_due": instrument.verification_due.isoformat() if instrument.verification_due is not None else None,
@@ -775,6 +783,8 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
                        else "ЭТК задания не найдена")
                       + (f"; {norm['basis']}" if isinstance(norm, Mapping) and norm.get("basis") else "")),
             "from_snapshot": latest is not None,
+            "loss": passport_loss_norm(norm, etk_side, cable_card(loaded[1], str(cable.get("name")))
+                                       if loaded is not None and cable.get("name") else None),
         },
         "checks": checks,
         "control": control,
@@ -785,6 +795,24 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         "inspected_at": checks[0]["inspected_at"] if checks else None,
         "certificate": certificate,
     }
+
+
+def passport_loss_norm(norm: Mapping[str, Any], etk_side: Mapping[str, Any], card) -> dict[str, Any]:
+    """Норма вносимых потерь паспорта (владелец 01.12.2026: «так же по затуханию») — `insertion_loss_norm` на верхней
+    частоте полосы нормы: затухание кабеля по его карточке (лог-лог по точкам изготовителя), длина из ЭТК, разъёмов —
+    по концам сборки; норма заказчика `lossMaxDb`, если задана, — главнее."""
+    band = _norm_result(norm).get("band_mhz") or ()
+    top = float(band[1]) if len(band) > 1 and band[1] is not None else None
+    cable_loss = loss_db_m(attenuation_curve(card.attenuation), top) if card is not None and top else None
+    if cable_loss is None and norm.get("source") != SOURCE_CUSTOMER:
+        cable_loss = parse_number((norm.get("cable") or {}).get("lossDbM")) if isinstance(norm.get("cable"), Mapping) else None
+    customer = customer_of(norm) or {}
+    ends = [end for end in etk_side.get("ends") or () if isinstance(end, Mapping)]
+    found = insertion_loss_norm(cable_loss, parse_number(etk_side.get("lengthM")), top, len(ends) or 2,
+                                customer_db=parse_number(customer.get("lossMaxDb")))
+    return {"status": found["status"], "reason": found["reason"], "loss_max_db": found["lossMaxDb"],
+            "cable_db": found["cableDb"], "connector_db": found["connectorDb"], "top_mhz": found["topMhz"],
+            "source": found["source"]}
 
 
 def _customer(uow_factory, project: str) -> str | None:
@@ -822,5 +850,5 @@ def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mappi
                                      name, standard, card, wire),
         "mechanical": mechanical_rows(card),
         "climatic": climatic_rows(card, wire),
-        "electrical": electrical_rows(card, wire, cable.get("lossDbM"), band_to),
+        "electrical": electrical_rows(card, wire, band_to),
     }

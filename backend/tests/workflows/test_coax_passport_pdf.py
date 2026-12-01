@@ -79,12 +79,17 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
                     "6 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ", "7 ОСОБЫЕ ОТМЕТКИ"):
         assert section in text, section
     assert "признано годным для эксплуатации" in text
-    # Норма — «просто максимум без лишнего» (владелец 01.12): две строки, вверх до 0,05 (норма ЭТК 1,51 → «1,55»);
-    # основание нормы — только в свойствах PDF.
+    # Норма — «просто максимум без лишнего» (владелец 01.12): до ближайших 0,05 (норма ЭТК 1,51 → «1,50»); основание
+    # нормы — только в свойствах PDF. Итог — «пик, норма, решение» без «запаса».
     flat = " ".join(text.split())
-    assert "КСВН, не более 1,55" in flat and "Диапазон частот" in flat and "по комплектующим" not in flat
+    assert "КСВН, не более 1,50" in flat and "Диапазон частот" in flat and "по комплектующим" not in flat
     assert "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in PdfReader(BytesIO(response.content)).metadata.subject
-    assert "1,300 (наибольший, на 2,4 ГГц), норма ≤ 1,55, запас 0,250 — Годно" in flat
+    assert "КСВН пик 1,30 (на 2,40 ГГц), норма ≤ 1,50 — Годно" in flat and "запас" not in flat
+    # Средство измерений простым текстом, без инвентарного номера.
+    assert "Векторный анализатор цепей Arinst VNA-DL, поверка до 01.09.2027 (свидетельство № ПВ-2026-17)." in flat
+    assert "ВАЦ-01" not in flat
+    # Начальник ОТК не задан — место «М.П.» пустое, строки начальника пустые; подписи с двух сторон одинаковые.
+    assert "М.П. (штамп ОТК)" in flat and "ПРИНЯТО" not in flat and "Расшифровка" not in flat
     assert "Диапазон рабочих частот" not in flat
     # Комплект поставки, гарантии с исключениями, транспортирование и хранение — как в паспортах кабельных сборок Планара.
     assert "Комплект поставки" in flat and "Гарантия не распространяется" in flat and "Транспортирование" in flat
@@ -161,7 +166,7 @@ def test_public_page_shows_only_the_allowed_fields(production_api):  # noqa: F81
     page = client.get(item_passport_path(factory, public_settings()))
     assert page.status_code == 200, page.text
     html = page.text
-    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,55", "1,30", "Годно", "22.09.2026",
+    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,50", "1,30", "Годно", "22.09.2026",
                   "Arinst VNA-DL", "ПВ-2026-17", "01.09.2027", "Скачать PDF"):
         assert shown in html, shown
     for hidden in (task["id"], task["number"], passport["product"]["serial_number"], "ВАЦ-01", "Контролёр",
@@ -239,16 +244,92 @@ def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
     text = " ".join(_text(coax_passport_pdf(passport)).split())
     assert "ЧЕРНОВИК" in text and "требуется перемер" in text and "решение о приёмке не принято" in text
     assert "признано годным" not in text and "Первая выдача" not in text
-    assert "1,452 (наибольший, на 3,642 ГГц) — На границе допуска (норма ± U ВАЦ, U ±0,026)" in text
+    assert "пик 1,452 (на 3,64 ГГц), норма ≤ 1,45 — На границе допуска (норма ± U ВАЦ, U ±0,026)" in text
     assert passport_basis(passport) is None and passport_status("FRX.831К.КБ2.3", passport) == "на границе — требуется перемер"
 
 
-def test_the_written_norm_is_rounded_up_to_005():
-    """Владелец 01.12.2026: норма КСВН в паспорте — вверх до 0,05 («≤ 1,45», не 1,44); годное изделие никогда не
-    оказывается выше написанной нормы."""
+def test_the_written_norm_is_rounded_to_the_nearest_005():
+    """Владелец 01.12.2026: норма КСВН — до БЛИЖАЙШИХ 0,05 («не принято писать 1,44», «1,96 можно и вниз»)."""
     from app.workflows.coax_passport_pdf import norm_line, written_norm
 
-    assert [written_norm(value) for value in (1.44, 1.45, 1.3, 1.51, 1.2, 1.4001)] == [1.45, 1.45, 1.3, 1.55, 1.2, 1.45]
+    assert [written_norm(value) for value in (1.44, 1.45, 1.3, 1.51, 1.2, 1.4001, 1.42, 1.96, 1.425)] == [
+        1.45, 1.45, 1.3, 1.5, 1.2, 1.4, 1.4, 1.95, 1.45]
     assert written_norm(None) is None
     assert norm_line({"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000]}).startswith(
         "не более 1,45 в полосе 10 МГц – 6 ГГц")
+
+
+def _v3_passport(*, approval=True, loss_db=2.14):
+    """Паспорт v3 831К.КБ2.1 (владелец 01.12.2026): S11/S22 КСВН и S21/S12 |S| — пик затухания `loss_db` на 5,99 ГГц."""
+    import math
+
+    def trace(name, quantity, points):
+        return {"name": name, "quantity": quantity, "trace": [{"mhz": mhz, "value": value} for mhz, value in points]}
+
+    magnitude = 10 ** (-loss_db / 20)
+    s21 = [(10, 0.993), (3000, 10 ** (-1.33 / 20)), (5991.7, magnitude), (6000, magnitude * 1.001)]
+    passport = {
+        "product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.1", "project": "831К.1", "length_m": 1.0},
+        "etk": {}, "inspected_at": "2026-12-01T12:00:00+03:00", "certificate": {"made_on": "2026-12-01"},
+        "norm": {"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000],
+                 "loss": {"status": "ok", "loss_max_db": 2.3, "cable_db": 1.934, "connector_db": 0.294, "top_mhz": 6000}},
+        "inspector": {"name": "Васильев А."},
+        "checks": [{
+            "kind": "vswr", "verdict": "pass", "verdict_name": "Годно", "inspected_at": "2026-12-01T12:00:00+03:00",
+            "instrument": {"name": "Planar S50180", "instrument_type": "ВАЦ", "serial_number": "26030095",
+                           "inventory_number": "СИ.002", "verification_due": "2027-08-20"},
+            "calibration": {"kit": "АКМ ACM2520", "serial_number": "26140008", "date": "2026-12-01"}, "power_dbm": -5,
+            "conditions": "поправка на переходы СИ.034 и СИ.035",
+            "measurement": {"max_vswr": 1.384, "max_vswr_mhz": 3664.2, "band_mhz": [10, 6000], "points": 533,
+                            "traces": [trace("S11", "vswr", [(10, 1.02), (3652.9, 1.36), (6000, 1.2)]),
+                                       trace("S12", "magnitude", [(f, v * 0.9999) for f, v in s21]),
+                                       trace("S21", "magnitude", s21),
+                                       trace("S22", "vswr", [(10, 1.03), (3664.2, 1.384), (6000, 1.25)])]},
+        }],
+    }
+    assert math.isclose(-20 * math.log10(magnitude), loss_db)
+    if approval:
+        passport["approval"] = {"head": "Касаточкин В.", "date": "2026-12-01"}
+    return passport
+
+
+def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
+    """Владелец 01.12.2026: итог «пик, норма — Годно» по КСВН и затуханию; норма затухания в разделе 2; средство —
+    простым текстом без поправки на переходы; четыре графика; штамп ОТК «Принято» и одинаковые «ФИО / Подпись / Дата»."""
+    from app.workflows.coax_passport_pdf import chart_panels, coax_passport_pdf
+
+    passport = _v3_passport()
+    text = " ".join(_text(coax_passport_pdf(passport)).split())
+    assert "КСВН, не более 1,45" in text and "Затухание, не более 2,3 дБ" in text
+    assert "КСВН пик 1,38 (на 3,66 ГГц), норма ≤ 1,45 — Годно" in text
+    assert "Затухание пик 2,14 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ — Годно" in text
+    assert ("Векторный анализатор цепей Planar S50180, зав. № 26030095, поверка до 20.08.2027. Калибровка: АКМ ACM2520, "
+            "зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.") in text
+    for hidden in ("СИ.034", "СИ.035", "поправк", "СИ.002", "запас", "Расшифровка", "М.П. (штамп ОТК)"):
+        assert hidden not in text, hidden
+    assert "ОТК ПРИНЯТО ООО «ЗЭП «ФРАКСИС» 01.12.2026" in text and "Касаточкин В." in text
+    assert text.count("ФИО") == 2 and text.count("Подпись") >= 2
+    panels = chart_panels(passport)
+    assert [panel.title for panel in panels] == ["КСВН, порт 1 (S11)", "КСВН, порт 2 (S22)", "Затухание S21, дБ",
+                                                 "Затухание S12, дБ"]
+    assert [panel.norm for panel in panels] == [1.45, 1.45, 2.3, 2.3]
+    assert panels[0].scale.ticks == [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6]
+    assert panels[2].scale.ticks == [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+    # Затухание выше нормы — строка «Не годно»; начальника ОТК нет — пустое «М.П.».
+    worse = " ".join(_text(coax_passport_pdf(_v3_passport(approval=False, loss_db=2.4))).split())
+    assert "Затухание пик 2,40 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ — Не годно" in worse
+    assert "М.П. (штамп ОТК)" in worse and "ПРИНЯТО" not in worse and "Касаточкин" not in worse
+
+
+def test_cable_attenuation_row_is_the_makers_table_only():
+    """«Затухание кабеля, дБ/м»: верхние точки таблицы изготовителя в полосе, на круглых ГГц; выше таблицы — ничего."""
+    from app.modules.references.cable_structure import card_from_seed
+    from app.workflows.coax_passport_form import electrical_rows, maker_attenuation_text
+
+    points = [(150, 19.3), (900, 53.5), (1800, 77.2), (2000, 81.0), (2700, 105.2), (3000, 114.0)]
+    card = card_from_seed({"name": "RG-58 C/U", "attenuation": [{"freq_mhz": f, "value": v, "unit": "dB/100m"}
+                                                                for f, v in points]}, 0)
+    assert maker_attenuation_text(card, 6000) == "0,81 (2 ГГц); 1,14 (3 ГГц)"
+    assert maker_attenuation_text(card, 1000) == "0,19 (150 МГц); 0,54 (900 МГц)"
+    assert maker_attenuation_text(None, 6000) == ""
+    assert {"label": "Затухание кабеля, дБ/м", "value": "0,81 (2 ГГц); 1,14 (3 ГГц)"} in electrical_rows(card, {}, 6000)

@@ -5,7 +5,8 @@ import pytest
 
 from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
-    attenuation_curve, cable_card, cable_max_ghz, cable_standard, connector_cells, loss_db_m, parse_vswr, vswr_norm,
+    attenuation_curve, cable_card, cable_max_ghz, cable_standard, connector_cells, insertion_loss_norm, loss_db_m,
+    parse_vswr, rounded_vswr_norm, vswr_norm,
 )
 
 
@@ -117,3 +118,23 @@ def test_the_passport_standard_is_the_cell_of_the_cable_row_or_nothing():
     wires = [{"Марка": "RG-316", "Стандарт": "MIL-DTL-17/113"}, {"Марка": "RG-58", "Стандарт": ""}]
     assert cable_standard(wires, "RG316") == "MIL-DTL-17/113"
     assert cable_standard(wires, "RG-58") == "" and cable_standard(wires, "RG-174") == ""
+
+
+def test_a_computed_vswr_norm_is_written_to_the_nearest_005():
+    """Owner 01.12.2026: 1,44 → 1,45, 1,42 → 1,40, 1,96 → 1,95; half-way up."""
+    assert [rounded_vswr_norm(value) for value in (1.44, 1.42, 1.96, 1.425, 1.3, 2.06, 1.85)] == [
+        1.45, 1.4, 1.95, 1.45, 1.3, 2.05, 1.85]
+    assert rounded_vswr_norm(None) is None
+
+
+def test_insertion_loss_norm_by_components_is_cable_plus_connectors_rounded_up_to_01():
+    """831К.КБ2: BS1889 1,934 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 (MIL-PRF-39012 SMA) = 2,228 → «≤ 2,3 дБ»."""
+    norm = insertion_loss_norm(1.934, 1.0, 6000, 2)
+    assert norm["status"] == "ok" and norm["lossMaxDb"] == 2.3 and norm["source"] == "components"
+    assert norm["cableDb"] == 1.934 and norm["connectorDb"] == pytest.approx(0.294, abs=1e-3)
+    assert insertion_loss_norm(1.0, 2.0, 1000, 2)["lossMaxDb"] == 2.2   # 2,0 + 0,12 → 2,2 (вверх)
+    assert insertion_loss_norm(1.0, 1.9, 1000, 0)["lossMaxDb"] == 1.9   # ровно 1,9 — не 2,0
+    customer = insertion_loss_norm(1.934, 1.0, 6000, 2, customer_db=3.0)
+    assert customer["lossMaxDb"] == 3.0 and customer["source"] == "customer"
+    missing = insertion_loss_norm(None, 1.0, 6000)
+    assert missing["status"] == "undefined" and missing["lossMaxDb"] is None and "затухание кабеля" in missing["reason"]

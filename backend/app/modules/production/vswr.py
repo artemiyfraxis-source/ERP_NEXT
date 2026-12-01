@@ -228,8 +228,10 @@ def peak_index(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal)
     return best
 
 
-def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = ()) -> list[VswrPoint]:
-    """Не больше `limit` точек: из каждого отрезка — точка с наибольшим КСВН (огибающая пиков) и точки `keep`."""
+def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = (),
+               *, lowest: bool = False) -> list[VswrPoint]:
+    """Не больше `limit` точек: из каждого отрезка — точка с наибольшим КСВН (огибающая пиков) и точки `keep`;
+    `lowest` — с наименьшим значением (|S21|: огибающая наибольших потерь, паспорт берёт из неё пик затухания)."""
     if len(points) <= limit:
         return list(points)
     chosen = {index for index in keep if 0 <= index < len(points)}
@@ -238,7 +240,8 @@ def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequ
     for bucket in range(buckets):
         start, end = bucket * total // buckets, (bucket + 1) * total // buckets
         if start < end:
-            chosen.add(max(range(start, end), key=lambda index: points[index][1]))
+            pick = min if lowest else max
+            chosen.add(pick(range(start, end), key=lambda index: points[index][1]))
     return [points[index] for index in sorted(chosen)]
 
 
@@ -442,6 +445,7 @@ def _evaluate(
         points=len(item.points),
         trace=tuple((round(f / 1e6, 6), round(v, 4)) for f, v in downsample(
             item.points, keep=((peaks[item.name],) if item.name in peaks else ()),
+            lowest=not item.name.endswith(("S11", "S22")),
         )), samples=item.points, complex_samples=item.complex_points,
     ) for item in sorted(parsed, key=lambda item: item.name))
     return tuple(results), complete, verdict, manual, reason, maximum, mhz, traces

@@ -3,8 +3,9 @@
 
 Содержание — форма Василия Касаточкина без чертежа заказчика (`coax_passport_form.py`, #1069), разложенная по листу PL / DN
 (`app/shared/fraxis_document.py`): шапка с логотипом, реквизитами, крупным заводским номером и QR-кодом электронного
-паспорта; «Изделие» сеткой; разделы параметров таблицами; электрические — норма против измеренного и маленький график
-КСВН с линией нормы; приёмка ОТК со средством измерений и сроком поверки; подписи с местом под штамп ОТК.
+паспорта; «Изделие» сеткой; разделы параметров таблицами; нормы КСВН и затухания; итог приёмки коротко (пик, норма,
+решение), средство измерений простым текстом и четыре графика (КСВН портов, затухание S21 / S12) с линиями норм; подписи
+контролёра и начальника ОТК и штамп ОТК «Принято» на месте «М.П.».
 Рисует только то, что дал `serial_passport` (JSON паспорта): значения без данных — пустая клетка для руки.
 Один и тот же паспорт — те же байты: дата выдачи — дата решения ОТК, дата создания PDF — она же.
 """
@@ -19,6 +20,7 @@ import math
 import re
 from typing import Any
 
+from app.modules.references.coax_vswr import rounded_vswr_norm
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, INK, MUTED, RULE, SOFT, FraxisPdf, png_qr
 
@@ -45,9 +47,6 @@ CLAIMS = ("Изготовитель отвечает за качество из�
 DISPOSAL = ("Специальных мер безопасности не требуется. Изделие, непригодное для эксплуатации, утилизируют как лом цветных "
             "металлов и полимерных материалов (пункт сбора отработавшего электротехнического оборудования или вторичного "
             "сырья) в порядке, установленном у потребителя.")
-# Норма КСВН пишется в паспорте с округлением вверх до 0,05 (владелец 01.12.2026: «≤ 1,45», не 1,44): округление
-# вверх, чтобы у годного изделия измеренное значение никогда не оказалось выше написанной нормы.
-NORM_STEP = 0.05
 
 
 # --- значения ------------------------------------------------------------------------------------------------------
@@ -88,15 +87,25 @@ def band_text(band: Sequence[Any] | None) -> str:
 
 
 def written_norm(value: Any) -> float | None:
-    """Норма КСВН, как она пишется в паспорте: вверх до 0,05 (1,44 → 1,45; 1,30 → 1,30)."""
-    if value is None:
-        return None
-    return round(math.ceil(float(value) / NORM_STEP - 1e-6) * NORM_STEP, 2)
+    """Норма КСВН, как она пишется в паспорте: до БЛИЖАЙШИХ 0,05 (владелец 01.12.2026: 1,44 → 1,45, 1,42 → 1,40,
+    1,96 → 1,95) — `rounded_vswr_norm` расчёта нормы."""
+    return rounded_vswr_norm(float(value)) if value is not None else None
 
 
 def norm_max_of(norm: Mapping[str, Any]) -> float | None:
-    """Написанная норма для графика и таблиц; норма не определена — None."""
+    """Написанная норма КСВН для графика и таблиц; норма не определена — None."""
     return written_norm(norm.get("vswr_max")) if norm.get("status") == "ok" else None
+
+
+def loss_max_of(norm: Mapping[str, Any]) -> float | None:
+    """Норма вносимых потерь сборки, дБ (`norm.loss`, `insertion_loss_norm`); не определена — None."""
+    loss = norm.get("loss") if isinstance(norm.get("loss"), Mapping) else {}
+    return float(loss["loss_max_db"]) if loss.get("status") == "ok" and loss.get("loss_max_db") is not None else None
+
+
+def norm_number(value: float, unit: str = "") -> str:
+    """Норма как написана: КСВН — «1,45», потери — «2,3» (до 0,1 дБ)."""
+    return number(value, 1 if unit else 2)
 
 
 def plural(count: int, one: str, few: str, many: str) -> str:
@@ -129,18 +138,27 @@ def measured_text(passport: Mapping[str, Any]) -> str:
     return DASH
 
 
-def instrument_text(instrument: Mapping[str, Any] | None, *, inventory: bool = True) -> str:
+# Тип СИ в реестре — коротко («ВАЦ»), в паспорте — словами.
+INSTRUMENT_KINDS = {"ВАЦ": "Векторный анализатор цепей"}
+
+
+def instrument_text(instrument: Mapping[str, Any] | None) -> str:
+    """Средство измерений простым текстом (владелец 01.12.2026: «прибор такой-то»): «Векторный анализатор цепей Planar
+    S50180, зав. № 26030095, поверка до 20.08.2027». Инвентарный номер — внутренний, в паспорт не идёт."""
     if not instrument:
         return "СИ не указано"
-    name = ", ".join(part for part in (instrument.get("name"), instrument.get("instrument_type")) if part)
-    if inventory and instrument.get("inventory_number"):
-        name += f", инв. № {instrument['inventory_number']}"
-    if instrument.get("verification_number") and instrument.get("verified_at") and instrument.get("verification_due"):
-        return (f"{name}; свидетельство о поверке № {instrument['verification_number']} от {day(instrument['verified_at'])}, "
-                f"действительно до {day(instrument['verification_due'])}")
+    name = str(instrument.get("name") or "").strip()
+    kind = INSTRUMENT_KINDS.get(str(instrument.get("instrument_type") or "").strip(), str(instrument.get("instrument_type") or "").strip())
+    text = " ".join(part for part in (kind if kind and not name.casefold().startswith(kind.casefold()) else "", name) if part)
+    if instrument.get("serial_number"):
+        text += f", зав. № {instrument['serial_number']}"
     if instrument.get("verification_due"):
-        return f"{name}; поверка действительна до {day(instrument['verification_due'])}"
-    return f"{name}; поверка не подтверждена"
+        text += f", поверка до {day(instrument['verification_due'])}"
+        if instrument.get("verification_number"):
+            text += f" (свидетельство № {instrument['verification_number']})"
+    else:
+        text += ", поверка не подтверждена"
+    return text
 
 
 def decision_date(passport: Mapping[str, Any]) -> str:
@@ -239,41 +257,144 @@ def frequency_text(mhz: Any) -> str:
 # --- лист ----------------------------------------------------------------------------------------------------------
 
 
-CHART_HEIGHT = 62.0
-CHART_MIN_HEIGHT = 38.0
 LEGAL_HEIGHT = 118.0  # разделы 4–7 при одной редакции, мм
-S11_COLOR, S22_COLOR = (25, 80, 190), (17, 17, 17)
-# Линии кривых: S11 — синяя потолще, S22 — чёрная тонкая поверх, обе сплошные: у кабеля КСВН частой «пилой», штрих на
-# ней сливается в кашу; на чёрно-белой печати синяя — серая и толще чёрной.
-TRACE_STYLES = ((S11_COLOR, 0.5, None), (S22_COLOR, 0.25, None), ((120, 120, 120), 0.3, None))
+CURVE_COLOR = (25, 80, 190)
+CHART_GAP = 7.0       # между колонками графиков, мм (там подписи шкалы правого графика)
+AXIS_ROOM = 8.0       # слева от поля графика — подписи шкалы
+PANEL_MIN, PANEL_MAX = 23.0, 40.0  # высота поля графика, мм
+PANEL_EXTRA = 8.6     # заголовок над полем и подписи частот под ним, мм
+SIGNS_HEIGHT = 25.0  # отступ, заголовок и три строки подписей
+STAMP_COLOR = (20, 50, 140)
 
 
-def _acceptance_height(passport: Mapping[str, Any]) -> float:
-    """Высота после графика на первой странице (мм): подписи приёмки."""
-    return 26.0
+def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
+    """Кривые затухания замера: |S21| и |S12| (`traces` с величиной magnitude) → вносимые потери −20·lg|S|, дБ."""
+    measurement = (check or {}).get("measurement") or {}
+    series = []
+    for trace in measurement.get("traces") or ():
+        name = str(trace.get("name") or "")
+        if trace.get("quantity") != "magnitude" or not name.endswith(("S21", "S12")):
+            continue
+        points = [(float(point["mhz"]), -20 * math.log10(float(point["value"]))) for point in trace.get("trace") or ()
+                  if point.get("mhz") is not None and point.get("value") is not None and float(point["value"]) > 0]
+        if points:
+            series.append((name, points))
+    # Прямое направление первым: S21, затем S12.
+    return sorted(series, key=lambda item: not item[0].endswith("S21"))
 
 
-def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+def peak(series: Sequence[tuple[str, Sequence[tuple[float, float]]]]) -> tuple[float, float] | None:
+    """(МГц, значение) наибольшего значения всех кривых; кривых нет — None."""
+    points = [point for _label, values in series for point in values]
+    return max(points, key=lambda point: point[1]) if points else None
+
+
+def peak_frequency(mhz: Any) -> str:
+    """Частота пика в итоге и на графиках: «3,66 ГГц», «898 МГц»."""
+    value = float(mhz)
+    if value >= 1000:
+        return f"{value / 1000:.2f}".replace(".", ",") + " ГГц"
+    return f"{value:.0f} МГц"
+
+
+@dataclass(frozen=True)
+class Scale:
+    """Шкала значений графика: от `minimum` до `maximum` круглыми делениями `step`."""
+    minimum: float
+    maximum: float
+    step: float
+
+    @property
+    def ticks(self) -> list[float]:
+        return [round(self.minimum + index * self.step, 4) for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+
+def _scale(low: float, high: float, steps: Sequence[float], most: int) -> Scale:
+    """От `low` до `high` и ещё больше полделения сверху (место подписи нормы над её линией), делений не больше `most`."""
+    step = next((step for step in steps if (high + 0.6 * step - low) / step <= most), steps[-1])
+    return Scale(low, round(math.ceil((high + 0.6 * step) / step - 1e-9) * step, 4), step)
+
+
+def vswr_panel_scale(values: Sequence[float], norm_max: float | None) -> Scale:
+    """КСВН от 1,0 делениями 0,1 (0,2 / 0,5 при большом КСВН) с местом над нормой и пиком (владелец 01.12: «читаемые
+    деления»)."""
+    return _scale(1.0, min(max([*values, norm_max or 1.0]), 6.0), (0.1, 0.2, 0.5, 1.0), 7)
+
+
+def loss_panel_scale(values: Sequence[float], norm_max: float | None) -> Scale:
+    """Затухание, дБ, от 0 круглыми делениями (0,1 … 5 дБ), с местом над нормой и пиком."""
+    return _scale(0.0, max([*values, norm_max or 0.0, 0.1]), (0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0), 7)
+
+
+@dataclass(frozen=True)
+class Panel:
+    title: str
+    points: Sequence[tuple[float, float]]
+    scale: Scale
+    norm: float | None
+    unit: str  # «» у КСВН, «дБ» у затухания
+
+
+def vswr_title(label: str) -> str:
+    """«S11» → «КСВН, порт 1 (S11)», «A:S11» → «КСВН, конец A (S11)»."""
+    if ":" in label:
+        end, parameter = label.split(":", 1)
+        return f"КСВН, конец {end} ({parameter})"
+    return {"S11": "КСВН, порт 1 (S11)", "S22": "КСВН, порт 2 (S22)"}.get(label, label or "КСВН")
+
+
+def chart_panels(passport: Mapping[str, Any]) -> list[Panel]:
+    """Графики паспорта (владелец 01.12: «два графика на одном плохо — лучше 4»): КСВН каждого порта и затухание S21 и
+    S12 отдельно, у пары графиков одна шкала, на каждом — линия нормы."""
     check = vswr_check(passport)
-    series = vswr_series(check)
-    if not series:
+    norm = passport.get("norm") or {}
+    vswr, loss = vswr_series(check)[:2], loss_series(check)[:2]
+    vswr_norm, loss_norm = norm_max_of(norm), loss_max_of(norm)
+    panels = []
+    if vswr:
+        scale = vswr_panel_scale([value for _label, points in vswr for _mhz, value in points], vswr_norm)
+        panels += [Panel(vswr_title(label), points, scale, vswr_norm, "") for label, points in vswr]
+    if loss:
+        scale = loss_panel_scale([value for _label, points in loss for _mhz, value in points], loss_norm)
+        panels += [Panel(f"Затухание {label.split(':')[-1]}, дБ", points, scale, loss_norm, "дБ") for label, points in loss]
+    return panels
+
+
+def _charts(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """Графики сеткой 2×2 (одна кривая — на всю ширину): ось частоты по полосе замера круглыми ГГц, шкала круглыми
+    делениями, норма — красной штриховой с подписью, пик — точкой и в заголовке графика."""
+    panels = chart_panels(passport)
+    check = vswr_check(passport)
+    if not panels:
         return
-    norm_max = norm_max_of(passport.get("norm") or {})
-    frequencies = [mhz for _label, points in series for mhz, _value in points]
+    frequencies = [mhz for panel in panels for mhz, _value in panel.points]
     band = ((check or {}).get("measurement") or {}).get("band_mhz") or ()
     low = float(band[0]) if len(band) > 1 and band[0] is not None else min(frequencies)
     high = float(band[1]) if len(band) > 1 and band[1] is not None else max(frequencies)
     if high <= low:
         return
-    axis, scale = frequency_axis(low, high), vswr_scale(series, norm_max)
-    # Высота — сколько остаётся на первой странице до решения ОТК (оно на той же странице), от 42 до 62 мм.
-    available = pdf.h - pdf.b_margin - pdf.get_y() - 25 - _acceptance_height(passport)
-    height = max(CHART_MIN_HEIGHT, min(CHART_HEIGHT, available))
-    if pdf.get_y() + height + 20 > pdf.h - pdf.b_margin:
+    axis = frequency_axis(low, high)
+    columns = 1 if len(panels) == 1 else 2
+    rows = math.ceil(len(panels) / columns)
+    # Высота поля — сколько остаётся на первой странице над подписями ОТК, в пределах 26–40 мм.
+    available = (pdf.h - pdf.b_margin - pdf.get_y() - SIGNS_HEIGHT - 2) / rows - PANEL_EXTRA
+    height = max(PANEL_MIN, min(PANEL_MAX, available))
+    if pdf.get_y() + rows * (height + PANEL_EXTRA) > pdf.h - pdf.b_margin:
         pdf.add_page()
-        height = CHART_HEIGHT
-    left, top = pdf.l_margin + 11, pdf.get_y() + 8
-    width = pdf.w - pdf.r_margin - left - 1
+        height = PANEL_MAX
+    width = (pdf.content_width - columns * AXIS_ROOM - (columns - 1) * CHART_GAP) / columns
+    top = pdf.get_y() + 1.0
+    for index, panel in enumerate(panels):
+        column, row = index % columns, index // columns
+        left = pdf.l_margin + AXIS_ROOM + column * (width + AXIS_ROOM + CHART_GAP)
+        _panel(pdf, panel, axis, left, top + row * (height + PANEL_EXTRA) + 4.2, width, height)
+    pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
+    pdf.set_y(top + rows * (height + PANEL_EXTRA))
+
+
+def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: float, width: float,
+           height: float) -> None:
+    scale = panel.scale
 
     def x_of(mhz: float) -> float:
         return left + (mhz - axis.minimum) / (axis.maximum - axis.minimum) * width
@@ -281,110 +402,55 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     def y_of(value: float) -> float:
         return top + (scale.maximum - min(scale.maximum, max(scale.minimum, value))) / (scale.maximum - scale.minimum) * height
 
-    # Сетка: мелкая — между делениями, основная — на делениях с подписями.
+    unit = f" {panel.unit}" if panel.unit else ""
+    digits = 1 if scale.step >= 0.1 and abs(scale.step * 10 - round(scale.step * 10)) < 1e-9 else 2
+    # Заголовок: что на графике — слева, пик — справа.
+    worst = max(panel.points, key=lambda point: point[1])
+    pdf.set_font(FONT, "B", 7.6)
+    pdf.set_text_color(*INK)
+    pdf.text(left, top - 1.6, panel.title)
+    pdf.set_font(FONT, size=7.2)
+    note = f"пик {number(worst[1])}{unit} на {peak_frequency(worst[0])}"
+    pdf.text(left + width - pdf.get_string_width(note), top - 1.6, note)
+    # Сетка: вертикали на делениях частоты, горизонтали на делениях шкалы.
+    pdf.set_draw_color(225, 225, 225)
     pdf.set_line_width(0.1)
-    pdf.set_draw_color(240, 240, 240)
-    for mhz in axis.minor:
-        pdf.line(x_of(mhz), top, x_of(mhz), top + height)
-    for value in scale.ticks[:-1]:
-        pdf.line(left, y_of(value + scale.step / 2), left + width, y_of(value + scale.step / 2))
-    pdf.set_draw_color(218, 218, 218)
-    pdf.set_font(FONT, size=7.4)
+    pdf.set_font(FONT, size=6.8)
     pdf.set_text_color(*SOFT)
-    digits = 3 if scale.step < 0.01 else 2
     for value in scale.ticks:
         pdf.line(left, y_of(value), left + width, y_of(value))
         label = number(value, digits)
-        pdf.text(left - 1.5 - pdf.get_string_width(label), y_of(value) + 1.1, label)
+        pdf.text(left - 1.2 - pdf.get_string_width(label), y_of(value) + 1.0, label)
     for mhz in axis.ticks:
         pdf.line(x_of(mhz), top, x_of(mhz), top + height)
         label = axis.label(mhz)
-        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
+        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.2, label)
+    pdf.text(x_of(axis.ticks[-1]) + pdf.get_string_width(axis.label(axis.ticks[-1])) / 2 + 1.0, top + height + 3.2,
+             axis.unit)
     pdf.set_draw_color(*RULE)
-    pdf.set_line_width(0.25)
-    pdf.rect(left, top, width, height)
-    pdf.set_text_color(*INK)
-    caption = f"Частота, {axis.unit}"
-    pdf.text(left + width - pdf.get_string_width(caption), top + height + 7.6, caption)
-    pdf.text(pdf.l_margin, top - 3.4, "КСВН")
-    norm_label = f"норма ≤ {number(norm_max)}" if norm_max is not None else ""
-    worst_mhz, worst = max(((mhz, value) for _label, points in series for mhz, value in points), key=lambda point: point[1])
-    worst_right = x_of(worst_mhz) > left + width * 0.55
-    if norm_max is not None and scale.norm_shown:
-        pdf.set_draw_color(*NORM_COLOR)
-        pdf.set_line_width(0.4)
-        pdf.set_dash_pattern(dash=1.6, gap=1.0)
-        pdf.line(left, y_of(norm_max), left + width, y_of(norm_max))
-        pdf.set_dash_pattern()
-        pdf.set_text_color(*NORM_COLOR)
-        pdf.set_font(FONT, "B", 7.4)
-        # Подпись нормы — на свободном от подписи максимума конце линии.
-        norm_x = left + 1.2 if worst_right else left + width - pdf.get_string_width(norm_label) - 1.2
-        pdf.text(norm_x, y_of(norm_max) - 1.2, norm_label)
-        pdf.set_font(FONT, size=7.4)
-    elif norm_label:
-        # Норма далеко над данными: её линия сплющила бы кривые в полоску внизу — подпись у верхнего края шкалы.
-        pdf.set_text_color(*NORM_COLOR)
-        text = f"{norm_label} — выше шкалы"
-        pdf.text(left + width - pdf.get_string_width(text) - 1.5, top + 3.6, text)
-    for (_label, points), (color, line, dash) in zip(series[:3], TRACE_STYLES):
-        pdf.set_draw_color(*color)
-        pdf.set_line_width(line)
-        if dash:
-            pdf.set_dash_pattern(dash=dash[0], gap=dash[1])
-        pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(points)])
-        pdf.set_dash_pattern()
-    # Наибольший КСВН в полосе — маркером с выноской, как маркер на экране ВАЦ: подпись в чистом поле над линией нормы
-    # (кривые туда не заходят), иначе — рядом с точкой.
-    wx, wy = x_of(worst_mhz), y_of(worst)
-    pdf.set_font(FONT, "B", 7.4)
-    note = f"макс. {number(worst, 3)} на {frequency_text(worst_mhz)}"
-    note_width = pdf.get_string_width(note) + 2.4
-    room = (y_of(norm_max) - top) if norm_max is not None and scale.norm_shown else 0.0
-    box = 3.4
-    if room >= box + 0.5 and wy - y_of(norm_max) >= 1.5:
-        box_x = min(max(wx - note_width / 2, left + 0.6), left + width - note_width - 0.6)
-        box_y = top + (room - box) / 2
-        pdf.set_draw_color(*INK)
-        pdf.set_line_width(0.2)
-        pdf.line(wx, box_y + box, wx, wy - 1.2)
-    else:
-        # Нет поля над нормой — подпись сбоку от точки, на её высоте (белая плашка поверх кривых).
-        fits_right = wx + 2.5 + note_width < left + width - 1
-        box_x = wx + 2.5 if fits_right else wx - 2.5 - note_width
-        box_y = min(max(top + 0.5, wy - box / 2), top + height - box - 0.5)
-    pdf.set_fill_color(255, 255, 255)
-    pdf.set_draw_color(*INK)
     pdf.set_line_width(0.2)
-    pdf.rect(box_x, box_y, note_width, box, style="DF")
-    pdf.set_text_color(*INK)
-    pdf.text(box_x + 1.2, box_y + 2.6, note)
+    pdf.rect(left, top, width, height)
+    # Норма — красная штриховая, подпись над ней у того края, где нет пика.
+    if panel.norm is not None and scale.minimum <= panel.norm <= scale.maximum:
+        pdf.set_draw_color(*NORM_COLOR)
+        pdf.set_line_width(0.35)
+        pdf.set_dash_pattern(dash=1.4, gap=0.9)
+        pdf.line(left, y_of(panel.norm), left + width, y_of(panel.norm))
+        pdf.set_dash_pattern()
+        pdf.set_font(FONT, "B", 6.8)
+        pdf.set_text_color(*NORM_COLOR)
+        label = f"норма ≤ {norm_number(panel.norm, panel.unit)}{unit}"
+        right = x_of(worst[0]) < left + width / 2
+        x = left + width - pdf.get_string_width(label) - 1.0 if right else left + 1.0
+        pdf.text(x, y_of(panel.norm) - 0.9, label)
+    pdf.set_draw_color(*CURVE_COLOR)
+    pdf.set_line_width(0.3)
+    pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(panel.points)])
     pdf.set_fill_color(*NORM_COLOR)
     pdf.set_draw_color(255, 255, 255)
-    pdf.set_line_width(0.3)
-    pdf.ellipse(wx - 1.2, wy - 1.2, 2.4, 2.4, style="DF")
-    pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
-    # Легенда — в строке подписи оси частоты, у каждой кривой её наибольший КСВН и частота (как таблица пиков в протоколах
-    # измерений); норма подписана на своей линии, в легенду — только когда она выше шкалы.
-    pdf.set_font(FONT, size=7.4)
-    x, y = left, top + height + 7.6
-    entries = []
-    for (label, points), style in zip(series[:3], TRACE_STYLES):
-        peak_mhz, peak = max(points, key=lambda point: point[1])
-        entries.append((f"{series_name(label)}: наиб. {number(peak, 3)} на {frequency_text(peak_mhz)}", *style))
-    if norm_label and not scale.norm_shown:
-        entries.append((norm_label + " (выше шкалы)", NORM_COLOR, 0.4, (1.6, 1.0)))
-    for text, color, line, dash in entries:
-        pdf.set_draw_color(*color)
-        pdf.set_line_width(line)
-        if dash:
-            pdf.set_dash_pattern(dash=dash[0], gap=dash[1])
-        pdf.line(x, y - 1, x + 7, y - 1)
-        pdf.set_dash_pattern()
-        pdf.set_text_color(*INK)
-        pdf.text(x + 8.5, y, text)
-        x += 8.5 + pdf.get_string_width(text) + 8
-    pdf.set_y(y + 2.0)
+    pdf.set_line_width(0.25)
+    pdf.ellipse(x_of(worst[0]) - 1.0, y_of(worst[1]) - 1.0, 2.0, 2.0, style="DF")
+    pdf.set_text_color(*INK)
 
 
 def series_name(label: str) -> str:
@@ -471,7 +537,8 @@ def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Радиус изгиба, мм",
                 "Диапазон рабочей температуры кабеля, °C": "Температура, °C",
-                "Вносимые потери кабеля, дБ/м": "Потери, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
+                "Вносимые потери кабеля, дБ/м": "Затухание кабеля, дБ/м",
+                "Затухание кабеля, дБ/м": "Затухание кабеля, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
                 "Волновое сопротивление, Ом": "Импеданс, Ом"}
 
 
@@ -501,12 +568,14 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     pdf.section("2 Основные технические данные", keep=min(10 + 5.4 * ((len(rows) + 1) // 2), 40))
     # Владелец 01.12.2026: «надо показывать просто максимум без лишнего» — норма и полоса двумя строками, без основания
     # нормы (оно — в свойствах PDF, `norm_line`).
+    # Норма вносимых потерь — рядом с КСВН (владелец 01.12.2026: «так же по затуханию»).
     norm = passport.get("norm") or {}
-    if norm.get("status") == "ok":
-        pdf.fields([[("КСВН, не более", number(written_norm(norm.get("vswr_max"))))],
-                    [("Диапазон частот", band_text(norm.get("band_mhz")) or DASH)]])
-    else:
-        pdf.fields([[("КСВН, не более", norm_line(norm))]])
+    loss = loss_max_of(norm)
+    first = [("КСВН, не более", number(written_norm(norm.get("vswr_max"))) if norm.get("status") == "ok" else norm_line(norm))]
+    if loss is not None:
+        first.append(("Затухание, не более", f"{norm_number(loss, 'дБ')}{NBSP}дБ"))
+    pdf.fields([first, [("Диапазон частот", band_text(norm.get("band_mhz")) or DASH)]] if norm.get("status") == "ok"
+               else [first])
     if rows:
         pdf.pairs(rows)
 
@@ -523,41 +592,64 @@ def _section_4(pdf: FraxisPdf) -> None:
     pdf.blanks(("должность", "личная подпись", "расшифровка подписи", "год, месяц, число"))
 
 
-def conditions_text(check: Mapping[str, Any]) -> str:
-    """Условия замера: полоса и число точек (из самого замера), затем калибровка и поправки (`conditions`)."""
+def calibration_text(check: Mapping[str, Any]) -> str:
+    """Калибровка и настройка замера простым текстом (владелец 01.12.2026: «прибор такой-то, калибровка так»):
+    «Калибровка: АКМ ACM2520, зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.» Поправки на
+    переходы (СИ.034 / СИ.035) — внутренняя запись ОТК, в паспорт не идут."""
     measurement = check.get("measurement") or {}
-    series = vswr_series(check)
-    points = max((len(points) for _label, points in series), default=0)
-    band = band_text(measurement.get("band_mhz"))
-    sweep = ", ".join(part for part in (f"полоса {band}" if band else "",
-                                        f"{points} {plural(points, 'точка', 'точки', 'точек')}" if points > 1 else "") if part)
-    return "; ".join(part for part in (sweep, str(check.get("conditions") or "")) if part)
+    calibration = check.get("calibration") if isinstance(check.get("calibration"), Mapping) else {}
+    sentences = []
+    if calibration.get("kit"):
+        sentences.append("Калибровка: " + ", ".join(part for part in (
+            str(calibration["kit"]), f"зав. № {calibration['serial_number']}" if calibration.get("serial_number") else "",
+            day(calibration.get("date"))) if part) + ".")
+    points = measurement.get("points") or max((len(points) for _label, points in vswr_series(check)), default=0)
+    power = check.get("power_dbm")
+    sweep = [f"Мощность {number(power, 0)}{NBSP}дБм" if power is not None else "",
+             f"{points}{NBSP}{plural(int(points), 'точка', 'точки', 'точек')}" if points and int(points) > 1 else "",
+             band_text(measurement.get("band_mhz"))]
+    sweep = [part for part in sweep if part]
+    if sweep:
+        sentences.append(", ".join(sweep) + ".")
+    return " ".join(sentences)
 
 
-def _acceptance_rows(passport: Mapping[str, Any]) -> list[list[tuple[str, str]]]:
-    rows = []
+def _verdict(passed: bool) -> str:
+    return "Годно" if passed else "Не годно"
+
+
+def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[list[tuple[str, str]]], list[list[tuple[str, str]]]]:
+    """Итог приёмки коротко (владелец 01.12.2026: «итог нормальный — типа пик 1,38, норма»): строка КСВН и строка
+    затухания «пик … (на … ГГц), норма ≤ … — Годно»; затем средство измерений простым текстом (обычным шрифтом)."""
+    results: list[list[tuple[str, str]]] = []
+    plain: list[list[tuple[str, str]]] = []
+    norm = passport.get("norm") or {}
     for check in passport.get("checks") or ():
         measurement = check.get("measurement") or {}
         manual = f"; вердикт назначен вручную: {measurement.get('verdict_reason')}" if measurement.get("verdict_manual") else ""
-        worst = measurement.get("max_vswr")
-        at = measurement.get("max_vswr_mhz")
-        value = (f"{number(worst, 3)} (наибольший, на {frequency_text(at)})" if worst is not None else DASH)
-        norm_max = norm_max_of(passport.get("norm") or {})
-        if check.get("verdict") == "pass" and worst is not None and norm_max is not None:
-            # Запас до написанной нормы — как «норма и типовое» у Микрана: видно, насколько изделие лучше нормы.
-            value += f", норма ≤ {number(norm_max)}, запас {number(norm_max - round(float(worst), 3), 3)}"
+        worst, at = measurement.get("max_vswr"), measurement.get("max_vswr_mhz")
+        border = check.get("verdict") == "border"
+        value = DASH if worst is None else f"пик {number(worst, 3 if border else 2)}" + (
+            f" (на {peak_frequency(at)})" if at is not None else "")
+        norm_max = norm_max_of(norm)
+        if worst is not None and norm_max is not None:
+            value += f", норма ≤ {number(norm_max)}"
         allowance = (measurement.get("decision") or {}).get("uncertainty")
-        zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if check.get("verdict") == "border" and allowance else ""
-        rows.append([("Итог по КСВН", f"{value} — {check.get('verdict_name') or DASH}{zone}{manual}")])
-        # Средство и условия — одной строкой (как блок «Test Setup» протоколов): прибор, поверка, полоса, точки,
-        # калибровка и поправки.
-        conditions = conditions_text(check)
-        rows.append([("Средство, условия", "; ".join(part for part in (instrument_text(check.get("instrument")), conditions)
-                                                      if part))])
+        zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
+        results.append([("КСВН", f"{value} — {check.get('verdict_name') or DASH}{zone}{manual}")])
+        loss_peak = peak(loss_series(check))
+        if loss_peak is not None:
+            loss_max = loss_max_of(norm)
+            text = f"пик {number(loss_peak[1])}{NBSP}дБ (на {peak_frequency(loss_peak[0])})"
+            text += (f", норма ≤ {norm_number(loss_max, 'дБ')}{NBSP}дБ — {_verdict(loss_peak[1] <= loss_max + 1e-9)}"
+                     if loss_max is not None else ", норма не определена")
+            results.append([("Затухание", text)])
+        plain.append([("Средство измерений", " ".join(part for part in (
+            instrument_text(check.get("instrument")) + ".", calibration_text(check)) if part))])
     control = passport.get("control") or {}
-    if rows and control.get("mode") == "sample":
-        rows.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
-    return rows
+    if results and control.get("mode") == "sample":
+        plain.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
+    return results, plain
 
 
 DRAFT_MARK = "на границе — требуется перемер"
@@ -590,9 +682,11 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
         pdf.paragraph(f"{identity} решение о приёмке не принято: {DRAFT_TEXT}.", bold=True)
     else:
         pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
-    rows = _acceptance_rows(passport)
-    if rows:
-        pdf.fields(rows)
+    results, plain = _acceptance_rows(passport)
+    if results:
+        pdf.fields(results)
+    if plain:
+        pdf.fields(plain, bold=False)
     sample = passport.get("vswr_sample")
     if not passport.get("checks") and sample:
         pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило. "
@@ -601,7 +695,7 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
-    _chart(pdf, passport)
+    _charts(pdf, passport)
     _signs(pdf, passport)
 
 
@@ -625,28 +719,56 @@ def _section_7(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
               for row in revisions], (8, 14, 58, 20), align=("RIGHT", "LEFT", "LEFT", "LEFT"))
 
 
+def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
+    """(ФИО начальника ОТК, дата приёмки) — вход генератора `approval` {head, date}; нет — («», «»): пустые строки."""
+    approval = passport.get("approval") if isinstance(passport.get("approval"), Mapping) else {}
+    return str(approval.get("head") or "").strip(), day(approval.get("date"))
+
+
+def _stamp(pdf: FraxisPdf, x: float, y: float, width: float, height: float, date_text: str) -> None:
+    """Штамп ОТК «Принято» на месте «М.П.» (владелец 01.12.2026: «печать просто по ГОСТу, электронную»): прямоугольник
+    одним цветом, «ОТК» / «ПРИНЯТО» / организация / дата; без фамилий и украшений."""
+    pdf.set_draw_color(*STAMP_COLOR)
+    pdf.set_text_color(*STAMP_COLOR)
+    pdf.set_line_width(0.5)
+    pdf.rect(x, y, width, height, round_corners=True, corner_radius=1.6)
+    lines = (("B", 9.5, "ОТК"), ("B", 9.5, "ПРИНЯТО"), ("", 6.4, COMPANY), ("B", 7.6, date_text))
+    baseline = y + 5.0
+    for style, size, text in lines:
+        pdf.set_font(FONT, style, size)
+        pdf.text(x + (width - pdf.get_string_width(text)) / 2, baseline, text)
+        baseline += size * 0.43 + 0.6
+    pdf.set_text_color(*INK)
+
+
 def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК с
-    местом печати (М.П.)."""
-    if pdf.get_y() + 26 > pdf.h - pdf.b_margin:
+    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК —
+    одинаково «ФИО / Подпись / Дата» (владелец 01.12.2026); подпись живая — линия пустая. Слева — место печати: штамп
+    ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.»."""
+    if pdf.get_y() + SIGNS_HEIGHT > pdf.h - pdf.b_margin:
         pdf.add_page()
     pdf.ln(2)
     top = pdf.get_y()
-    stamp = 30.0
-    pdf.set_draw_color(*RULE)
-    pdf.set_line_width(0.21)
-    pdf.set_dash_pattern(dash=1, gap=1)
-    pdf.rect(pdf.l_margin, top, stamp, 20)
-    pdf.set_dash_pattern()
-    pdf.set_font(FONT, size=8)
-    pdf.set_text_color(*MUTED)
-    pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
+    stamp_width = 32.0
+    head, approved = approval_of(passport)
+    accepted = decision_date(passport)
+    if head and _accepted(passport):
+        _stamp(pdf, pdf.l_margin, top + 0.5, stamp_width, 19.0, approved or accepted)
+    else:
+        pdf.set_draw_color(*RULE)
+        pdf.set_line_width(0.21)
+        pdf.set_dash_pattern(dash=1, gap=1)
+        pdf.rect(pdf.l_margin, top, stamp_width, 20)
+        pdf.set_dash_pattern()
+        pdf.set_font(FONT, size=8)
+        pdf.set_text_color(*MUTED)
+        pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
     inspector = ((passport.get("inspector") or {}).get("name") or "").strip()
     pdf.set_y(top)
     pdf.signs([
-        ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", decision_date(passport)))),
-        ("Начальник ОТК", (("Подпись", ""), ("Расшифровка", ""), ("Дата", ""))),
-    ], first=stamp + 6, step=6.2)
+        ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", accepted))),
+        ("Начальник ОТК", (("ФИО", head), ("Подпись", ""), ("Дата", (approved or accepted) if head else ""))),
+    ], first=stamp_width + 6, step=6.2)
     pdf.set_y(max(pdf.get_y(), top + 21))
 
 

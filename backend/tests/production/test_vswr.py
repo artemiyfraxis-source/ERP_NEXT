@@ -228,6 +228,12 @@ def test_downsample_keeps_the_maximum_and_the_limit():
     assert points[3334] in kept and len(kept) <= TRACE_LIMIT
 
 
+
+def test_downsample_of_a_transmission_trace_keeps_the_worst_loss():
+    """|S21| прореживается по наименьшему значению: пик затухания паспорта не теряется."""
+    points = [(float(index), 1.0 - (0.5 if index == 777 else 0.0)) for index in range(2000)]
+    assert (777.0, 0.5) in downsample(points, lowest=True) and (777.0, 0.5) not in downsample(points)
+
 def test_real_arinst_export_is_recorded_with_sweep_parameters(setup):
     content = (Path(__file__).parent / "fixtures" / "arinst_vna_dl.s1p").read_bytes()
     measured = _record(

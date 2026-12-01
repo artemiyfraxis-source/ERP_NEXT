@@ -127,7 +127,7 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         "measured_band": _band(measurement.get("band_mhz")),
         "decision": decision, "date": date, "passed": bool(check and check.get("verdict") == "pass")
         or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
-        "instrument": instrument_text(check.get("instrument"), inventory=False) if check else "",
+        "instrument": instrument_text(check.get("instrument")) if check else "",
         "series": vswr_series(check),
         "norm_max": norm_max_of(norm),
     }
