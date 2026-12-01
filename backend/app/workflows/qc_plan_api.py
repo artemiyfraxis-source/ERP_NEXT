@@ -116,7 +116,8 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
             if item is None:
                 continue
             measured += position in required
-            units.append({"position": position, "serial_number": serial.serial_number, "verdict": item.verdict.value,
+            units.append({"position": position, "serial_number": serial.serial_number,
+                          "factory_number": serial.factory_number, "verdict": item.verdict.value,
                           "verdict_name": VERDICT_NAMES[item.verdict], "max_vswr": _num(item.max_vswr),
                           "instrument_id": str(item.instrument_id)})
     peaks = [unit["max_vswr"] for unit in units if unit["max_vswr"] is not None]

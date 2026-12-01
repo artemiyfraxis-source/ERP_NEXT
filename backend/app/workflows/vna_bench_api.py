@@ -1528,7 +1528,7 @@ def resolve(payload: ResolveInput, principal: Person, factory: Factory):
 
 
 def _factory_numbers(uow, task_id) -> dict[int, str]:
-    """Заводские номера изделий задания по позиции (0222): выданы при печати этикетки; до печати — нет."""
+    """Заводские номера изделий задания по позиции (0222): выдаются при запуске (01.12), раньше — при печати этикетки."""
     return dict(uow.session.execute(select(ProductionSerialRow.position, ProductionSerialRow.factory_number).where(
         ProductionSerialRow.task_id == task_id, ProductionSerialRow.factory_number.is_not(None))).all())
 
@@ -1818,7 +1818,8 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
             meta = {**head, "target": "dut", "group_id": str(uuid4()) if origin else str(last.group_id),
                     "connection_no": number, "task_id": run["task_id"], "product_position": run["product_position"],
                     "fresh_series": restarted}
-            what = f"изделие № {run['product_position']}"
+            what = (_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None
+                    ) or f"изделие № {run['product_position']}"
         label = bench.repeat_label(number, what)
         if restarted:
             label = ("Калибровка сменилась — серия повтора начата заново с подключения 1 (одна калибровка на решение). "

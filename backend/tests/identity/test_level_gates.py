@@ -21,7 +21,7 @@ from app.modules.shipping import api as shipping_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
-from app.workflows import employee_card_api, instrument_catalog_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
+from app.workflows import employee_card_api, factory_numbers_api, instrument_catalog_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -58,6 +58,8 @@ DEPENDENCIES = {
     "instrument_edit": instrument_catalog_api.instrument_edit_principal,
     # The registry became a «База данных» tab (ОТК-1, 27.11.2026): «Справочник» view or «ОТК» view opens it.
     "instrument_view": instrument_catalog_api.instrument_view_principal,
+    # «Выдать заводские номера» без печати этикеток (01.12.2026): мастер (Производство) или ОТК на правку.
+    "factory_numbers": factory_numbers_api.factory_numbers_principal,
 }
 
 

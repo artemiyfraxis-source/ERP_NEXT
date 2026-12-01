@@ -264,21 +264,10 @@ def render(template: LabelTemplate, content: LabelContent, settings: PrintSettin
         from .template import check_template
         from .template import format_key
         check_template(template, content.kind, format_key(settings.width_mm, settings.height_mm))
-        kinds = {element.kind for element in template.elements}
-        if not {"qr", "code128"} <= kinds:
-            raise ValueError("Этикетка ГРН требует QR и Code128; добавьте оба кода в шаблон")
-        from .template import PLACEHOLDER
-        fields = {element.field for element in template.elements if element.kind == "field"}
-        fields.update(key for element in template.elements if element.kind == "text"
-                      for key in PLACEHOLDER.findall(element.text or ""))
-        required = [{"grn"}, {"name"}, {"expiry"}, {"quality", "receipt_quality"}, {"passport"},
-                    {"received", "receipt_quality"}, {"context"}]
-        required.append({"article", "article_quantity"} if content.kind == "lot" else {"project_item"})
-        required.append({"quantity", "article_quantity"})
-        if content.value("form_footer"):
-            required.append({"form_footer"})
-        if any(not (group & fields) for group in required):
-            raise ValueError("В шаблоне ГРН отсутствуют обязательные поля паспорта, ВК или контекста")
+        # Owner 01.12: a ГРН template needs at least one code that carries the full ГРН (QR or Code128); every other
+        # field is the user's choice. Whether a code fits is decided below, where it is drawn.
+        if not any(element.kind in ("qr", "code128") for element in template.elements):
+            raise ValueError("Этикетка ГРН требует хотя бы один код с полным номером: добавьте QR или Code128")
         for code in (element for element in template.elements if element.kind in ("qr", "code128")):
             for other in template.elements:
                 if code is other:
@@ -305,7 +294,12 @@ def render(template: LabelTemplate, content: LabelContent, settings: PrintSettin
             if qr_module_dots is None:
                 qr_module_dots, qr_modules = module, size
         elif element.kind == "code128":
-            module = _draw_code128(canvas, element, content.code)
+            try:
+                module = _draw_code128(canvas, element, content.code)
+            except ValueError:
+                if not content.category:
+                    raise
+                module = None  # a category label prints without a bar that does not fit; the caller warns
             if module is None:
                 skipped.append(element.id)
             elif bar_module_dots is None:
@@ -314,9 +308,11 @@ def render(template: LabelTemplate, content: LabelContent, settings: PrintSettin
             _draw_logo(canvas, element)
         else:
             _draw_rule(canvas, element)
-    if content.category and (overflow or skipped):
-        raise ValueError("Данные ГРН не помещаются: " + ", ".join(overflow + skipped)
+    if content.category and overflow:
+        raise ValueError("Данные ГРН не помещаются: " + ", ".join(overflow)
                          + ". Увеличьте элементы или выберите этикетку 100×50 мм")
+    if content.category and qr_module_dots is None and bar_module_dots is None:
+        raise ValueError("Штрихкод не помещается по ширине — уберите его или оставьте только QR")
     # Threshold in the middle: the label is black and white, the smoothed edges of letters become a dot or not.
     image = canvas.image.point(lambda value: 0 if value < 128 else 255).convert("1", dither=Image.Dither.NONE)
     return LabelLayout(

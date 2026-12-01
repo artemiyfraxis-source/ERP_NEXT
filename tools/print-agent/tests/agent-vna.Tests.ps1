@@ -466,6 +466,21 @@ Describe 'Arinst: настройки и heartbeat' {
         Send-Heartbeat -Base 'http://test' -AuthToken 'mock-token'
         Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { ($Body.vna_sources -join ',') -eq 'arinst' -and -not $Body.vna }
     }
+    It 'лёгкий heartbeat (незакрытый сеанс) отдаёт прибор по наблюдению до 120 с; обычная проверка — 10 с (СИ.002, 01.12)' {
+        $root = Join-Path $TestDrive 'vna-control-light'; [void][IO.Directory]::CreateDirectory($root)
+        Mock Get-VnaControlRoot { $root }
+        $old = [DateTime]::UtcNow.AddSeconds(-60).ToString('o')
+        [IO.File]::WriteAllText((Join-Path $root 'observation.json'),
+            (@{ serial = '26030095'; observed_at = $old; name = 'Planar, S50180, 26030095, 26.2.2/2'; ready = $true } | ConvertTo-Json))
+        Get-VnaObservation | Should Be $null
+        (Get-VnaObservation -MaxAgeSec 120).serial | Should Be '26030095'
+        Mock Get-MachineId { 'pc-1' }
+        Mock Get-ArinstControlInventory { @() }
+        Mock Invoke-ErpApi { [pscustomobject]@{ ok = $true } }
+        Send-Heartbeat -Base 'http://test' -AuthToken 'mock-token' -Lightweight
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter {
+            @($Body.vna_controls.devices | Where-Object { $_.serial -eq '26030095' -and $_.control_ready }).Count -eq 1 }
+    }
     It 'heartbeat может объявить оба источника' {
         Mock Test-ArinstPresent { $true }
         Mock Get-VnaCapability { @{ name = 'S2VNA'; ready = $false } }

@@ -71,7 +71,7 @@ it("submits document URLs and optimistic version without browser-owned presence 
   fireEvent.change(await screen.findByLabelText("Документ УПД/М-15"), {
     target: { value: "https://files.test/upd.pdf" },
   });
-  fireEvent.change(screen.getByLabelText("Серия изготовителя"), {
+  fireEvent.change(screen.getByLabelText("Партия поставщика"), {
     target: { value: "LOT-2409" },
   });
   chooseCategories();
@@ -365,12 +365,12 @@ it("a row click opens the ВК as a window; Esc closes it, typed data asks befor
 
   await openRow();
   const again = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
-  fireEvent.change(within(again).getByLabelText("Серия изготовителя"), { target: { value: "LOT-1" } });
+  fireEvent.change(within(again).getByLabelText("Партия поставщика"), { target: { value: "LOT-1" } });
   fireEvent.keyDown(again, { key: "Escape" });
   const ask = screen.getByRole("dialog", { name: "Несохранённый входной контроль" });
   fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к строке" }));
   expect(screen.queryByRole("dialog", { name: "Несохранённый входной контроль" })).toBeNull();
-  expect(within(again).getByLabelText("Серия изготовителя")).toHaveValue("LOT-1");
+  expect(within(again).getByLabelText("Партия поставщика")).toHaveValue("LOT-1");
 
   fireEvent.click(within(again).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "Несохранённый входной контроль" })).getByRole("button", { name: "Закрыть без сохранения" }));
@@ -393,11 +393,11 @@ it("the ВК window shows the server error inside it and closes freely once the 
   render(<ReceivingPage />);
   await openRow();
   const dialog = await screen.findByRole("dialog", { name: "Входной контроль SM-20260921-01" });
-  fireEvent.change(within(dialog).getByLabelText("Серия изготовителя"), { target: { value: "LOT-1" } });
+  fireEvent.change(within(dialog).getByLabelText("Партия поставщика"), { target: { value: "LOT-1" } });
   chooseCategories();
   fireEvent.click(within(dialog).getByRole("button", { name: "Провести входной контроль" }));
   expect(await within(dialog).findByText("Строка изменена другим пользователем")).toBeInTheDocument();
-  expect(within(dialog).getByLabelText("Серия изготовителя")).toHaveValue("LOT-1"); // kept for a retry
+  expect(within(dialog).getByLabelText("Партия поставщика")).toHaveValue("LOT-1"); // kept for a retry
 
   fail = false;
   chooseCategories();
@@ -522,9 +522,9 @@ it("RC-13: splits a delivery into manufacturer batches, each with its own quanti
   fireEvent.change(screen.getByLabelText("№ УПД/М-15"), { target: { value: "УПД-512" } });
   fireEvent.click(screen.getByRole("button", { name: "+ партия" }));
   fireEvent.change(screen.getByLabelText("Партия 1: по УПД"), { target: { value: "6" } });
-  fireEvent.change(screen.getByLabelText("Партия 1: серия"), { target: { value: "A1" } });
+  fireEvent.change(screen.getByLabelText("Партия 1: партия поставщика"), { target: { value: "A1" } });
   fireEvent.change(screen.getByLabelText("Партия 2: по УПД"), { target: { value: "4" } });
-  fireEvent.change(screen.getByLabelText("Партия 2: серия"), { target: { value: "B2" } });
+  fireEvent.change(screen.getByLabelText("Партия 2: партия поставщика"), { target: { value: "B2" } });
   chooseCategories();
   fireEvent.click(screen.getByRole("button", { name: "Провести ВК по партиям (2)" }));
 
