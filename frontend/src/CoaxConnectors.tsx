@@ -5,6 +5,7 @@ import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { coaxShieldKind_ } from "./tcGenLogic";
 import { SortHint, compareNames, compareNumbers, firstNumber } from "./refSort";
+import { vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 import "./coaxConnectors.css";
 
 /* «База данных → Коаксиальные разъёмы» (owner 13.10.2026): БД.КОАКС — разъёмы базы и 311 разъёмов gsm-repiteri.ru —
@@ -143,11 +144,15 @@ const PRESETS: DataPreset<TechOperationRecord>[] = [
 // длинный текст источника ломал строки (владелец 19.10: «зачем мне источник … только ломает таблицу»).
 const DEPTH = "Заглубление контакта, мм";
 const DEPTH_SOURCE = "Заглубление контакта, источник";
+// «КСВН по полосам» (владелец 01.12.2026): ступени [{to_ghz, vswr}] из документа изготовителя или аналога АМЭЛ; заполняет
+// загрузка `load_cables`, норма КСВН берёт КСВН разъёма в своей полосе. Откуда — в подсказке.
+const BANDS = "КСВН по полосам";
+const BANDS_SOURCE = "КСВН по полосам, источник";
 
 // Поля, у которых в таблице своя колонка: такой же «свой столбец» («+ Столбец») второй раз не показывается.
 const BUILT_IN = new Set(["Артикул поставщика", "HEX обжима, мм", "Ссылка", "Цена, ₽", "Дата цены", "Монтаж", "Производитель",
   "Волновое сопротивление, Ом", "Частота до, ГГц", "КСВ", "Наименование", "Источник данных", "Тип пина", "Тип экрана",
-  "Полярность", "Примечание", DEPTH, DEPTH_SOURCE].map((name) => name.toLowerCase()));
+  "Полярность", "Примечание", DEPTH, DEPTH_SOURCE, BANDS, BANDS_SOURCE].map((name) => name.toLowerCase()));
 
 /** Ссылка на карточку товара: видно сайт, полный адрес — в подсказке; клик открывает карточку, строку не выбирает. */
 function SiteLink({ href }: { href: string }) {
@@ -226,6 +231,13 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
     { key: "ghz", title: "Частота, ГГц", hint: "Рабочая частота до, ГГц — из карточки разъёма", numeric: true, value: text("Частота до, ГГц"),
       render: (record) => pick(record.fields, "Частота до, ГГц") ? `до ${pick(record.fields, "Частота до, ГГц")}` : "—", edit: cardCell("Частота до, ГГц") },
     { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ") },
+    { key: "vswrBands", title: "КСВН по полосам", hint: "КСВН ≤ по полосам частот — документ изготовителя или аналог АМЭЛ (источник — в подсказке)",
+      value: (record) => vswrBandsLabel(pick(record.fields, BANDS)), wrap: true, maxWidth: 170,
+      render: (record) => {
+        const cell = pick(record.fields, BANDS), problem = vswrBandsProblem(cell), label = vswrBandsLabel(cell);
+        return <>{label ? <span title={pick(record.fields, BANDS_SOURCE) || undefined}>{label}</span> : "—"}
+          {problem && <span className="tone-warn" role="note" title={problem}> · ступени с ошибкой: {problem}</span>}</>;
+      } },
     { key: "ohm", title: "Ом", hint: "Волновое сопротивление, Ом", value: text("Волновое сопротивление, Ом"), numeric: true, edit: cell("Волновое сопротивление, Ом") },
     { key: "mfr", title: "Производитель", value: (record) => coaxMaker(record.fields), render: (record) => coaxMaker(record.fields) || "—", wrap: true, maxWidth: 120, edit: cell("Производитель") },
     // Свой столбец владельца («+ Столбец») — в конец данных, перед поставкой.
@@ -299,6 +311,7 @@ const CARD_ROWS: Array<[string, (fields: Fields) => string, boolean?]> = [
   ["Волновое сопротивление", (fields) => (pick(fields, "Волновое сопротивление, Ом") ? `${pick(fields, "Волновое сопротивление, Ом")} Ом` : "")],
   ["Частота до", (fields) => (pick(fields, "Частота до, ГГц") ? `${pick(fields, "Частота до, ГГц")} ГГц` : "")],
   ["КСВ", (fields) => pick(fields, "КСВ")],
+  ["КСВН по полосам", (fields) => vswrBandsLabel(pick(fields, BANDS))],
   ["Покрытие", (fields) => pick(fields, "Покрытие")],
   ["Производитель", coaxMaker],
   ["Поставщик", coaxSupplier],

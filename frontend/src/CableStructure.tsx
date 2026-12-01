@@ -542,6 +542,8 @@ const sourceName = (source: string): string => {
 /** The card of a coax cable holds only what the VNA check needs (owner 19.10.2026: «внутри карточки оставляем только
     параметры для векторника, ну и совместимые разъёмы»): header, markers, the source's attenuation, notes, sources.
     Construction and parameters are table columns; `aside` — the row's compatible connectors, next to the markers. */
+const DOC_KINDS: Record<string, string> = { passport: "паспорт", datasheet: "спецификация поставщика", page: "страница изготовителя" };
+
 export function CoaxCardView({ card, exact, aside, compact = false }: { card: CoaxCard; exact: boolean; aside?: ReactNode; compact?: boolean }) {
   // dB/m at a marker: a published point first (typical / nominal, then max), else the interpolated one.
   const lossAt = (mhz: number | null) => {
@@ -563,9 +565,17 @@ export function CoaxCardView({ card, exact, aside, compact = false }: { card: Co
   const flag = card.verified
     ? `проверено по datasheet${card.confidence ? ` · достоверность ${card.confidence}` : ""}`
     : card.confidence || "не проверено";
+  // A maker's card (owner 01.12.2026): the maker and the article first, the type card it falls back to.
+  const rated = card.max_operating_ghz === null ? ""
+    : card.min_operating_mhz !== null && card.min_operating_mhz !== undefined
+      ? `${num(card.min_operating_mhz / 1000)}–${num(card.max_operating_ghz)} ГГц` : `до ${num(card.max_operating_ghz)} ГГц`;
+  const returnLoss = card.params.return_loss_db;
   const facts: Array<[string, string, string | undefined]> = [
+    ["Изготовитель", card.maker ? `${card.maker}, арт. ${card.article}` : "", undefined],
+    ["Тип", card.maker && card.base_type && card.base_type !== card.name ? card.base_type : "", "карточка типа — запасной вариант, когда изготовитель не выбран"],
     ["Диапазон VNA", spanText(card), undefined],
-    ["Рабочая частота", card.max_operating_ghz !== null ? `до ${num(card.max_operating_ghz)} ГГц` : "", card.max_operating_note || undefined],
+    ["Рабочая частота", rated, card.max_operating_note || undefined],
+    ["Обратные потери", returnLoss !== undefined && returnLoss !== null ? `≥ ${num(returnLoss)} дБ` : "", undefined],
     ["Частота среза TE11", card.fc_ghz !== null ? `≈ ${num(card.fc_ghz)} ГГц` : "", card.fc_note ? ruDecimals(card.fc_note) : undefined],
     ["Температура", temp ? `${temp} °C` : "", undefined],
   ];
@@ -582,6 +592,10 @@ export function CoaxCardView({ card, exact, aside, compact = false }: { card: Co
         <dt>{label}</dt><dd>{value}</dd>
       </div>)}</dl>}
     </header>
+    {compact && card.maker && <p className="coax-note">{/* the record window shows the row; the maker's card adds who makes it */}
+      Изготовитель: <b>{card.maker}</b>, арт. <b>{card.article}</b>{rated ? ` · рабочая частота ${rated}` : ""}
+      {returnLoss !== undefined && returnLoss !== null ? ` · обратные потери ≥ ${num(returnLoss)} дБ` : ""}
+      {card.base_type && card.base_type !== card.name ? ` · тип ${card.base_type}` : ""}</p>}
     {card.span_note && <p className="coax-note">Диапазон: {ruDecimals(card.span_note)}</p>}
     <div className="coax-grid">
       <div className="coax-col">
@@ -624,7 +638,8 @@ export function CoaxCardView({ card, exact, aside, compact = false }: { card: Co
     {footnotes.map((text) => <p key={text} className="coax-legend">Экстраполяция: {text}.</p>)}
     </div>}
     {card.notes && <p className="coax-note">{ruDecimals(card.notes)}</p>}
-    {(card.sources.length > 0 || card.changes.length > 0) && <div className="coax-sources">
+    {(card.sources.length > 0 || card.changes.length > 0 || (card.documents?.length ?? 0) > 0) && <div className="coax-sources">
+      {(card.documents?.length ?? 0) > 0 && <span>Документы: {card.documents!.map((doc, index) => <a key={index} href={doc.url} target="_blank" rel="noreferrer" title={doc.url}>{DOC_KINDS[doc.kind] ?? doc.title}</a>)}</span>}
       {card.sources.length > 0 && <span>Источники: {card.sources.map((source, index) => <a key={index} href={source} target="_blank" rel="noreferrer" title={source}>{index + 1}</a>)}</span>}
       {card.changes.length > 0 && <details><summary>Исправлено при проверке: {card.changes.length}</summary><ul>{card.changes.map((change, index) => <li key={index}>{ruDecimals(change)}</li>)}</ul></details>}
     </div>}

@@ -309,7 +309,10 @@ def cable_rows(
             dia_hint=family_dia(key, index) if kind == CableKind.COAX and dia is None else None,
             card=card, card_exact=exact,
         ))
-    named = {row.key for row in rows if row.kind == CableKind.COAX}
+    # A БД.ПРОВ row the card is linked to by one of its names (owner 01.12.2026: ГСМ Репитеры «RG-58 C/U», арт. 1893 →
+    # Baltic Signal BS1889) is that card's row: the card is not listed again on its own.
+    named = {row.key for row in rows if row.kind == CableKind.COAX} | {
+        row.card.name_key for row in rows if row.kind == CableKind.COAX and row.card is not None and row.card_exact}
     for key, dia in index.items():
         if key not in joined:
             card, exact = card_for(key, cards)

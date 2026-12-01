@@ -8,6 +8,8 @@
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
 import { matchCableRec } from "./cableMatch";
+import { coaxCardChoice } from "./coaxCableCard";
+import type { CoaxCardChoice } from "./api";
 import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, markIsTube, markLabel, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube } from "./tcGenMarks";
 import { laserMarkOf, laserPrintedKey, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
@@ -15,7 +17,9 @@ import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 
 /** `art` — what the row actually uses (selects, gauge, terminals, ETK); `kd` — the КД article it replaced, display only. */
-export type Comp = { id: string; type: string; name: string; art: string; title?: string; kd?: string; qty: number | string; unit?: string; length?: number };
+export type Comp = { id: string; type: string; name: string; art: string; title?: string; kd?: string; qty: number | string; unit?: string; length?: number;
+  /** Страница поставщика из расчёта (коакс-кабель: по ней — карточка изготовителя, `coaxCableCard`). */
+  link?: string };
 export type TerRec = {
   id?: string; article: string; step: string; strip: string; lPlus: string; lMinus: string; applicator: string;
   awgFrom: string; awgTo: string; mm2From: string; mm2To: string; fields?: Record<string, string>;
@@ -62,6 +66,8 @@ export type GenData = {
   cableRecords?: CableRec[];
   /** Наконечники справочника (tcGenLugs.lugRecordsOf) — «Свободные концы» → «Наконечник». */
   lugRecords?: LugRec[];
+  /** Карточки коаксиальных кабелей (GET /api/references/coax-cards) — «Кабель по изготовителю». */
+  coaxCards?: CoaxCardChoice[];
 };
 
 /** Строка «Термоусадки на жгут». `auto` (владелец 17.10, 713К.4 КБ1): true — засев из состава, владелец её не трогал:
@@ -407,6 +413,9 @@ export type GenState = {
     markTubeLen?: string;
     /** «Паспорт по ВАЦ на каждое изделие» (владелец 27.11): контроль КСВН — каждое изделие, паспорт по замеру. */
     vswrPassport?: boolean;
+    /** «Кабель по изготовителю» (владелец 01.12.2026): карточка кабеля, выбранная технологом; пусто — предвыбор по
+     *  составу (`coaxCableCard.coaxCardChoice`). Уходит в build_config.coax.cableCard. */
+    cableCard?: string;
   };
   selectedTemplates: Record<string, string>;
   manualTemplates: string[];
@@ -572,7 +581,10 @@ export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   const vswrCust = cust && typeof cust === "object"
     ? { max: text(cust.vswrMax), from: text(cust.fromMhz), to: text(cust.toMhz), basis: String(cust.basis ?? "") } : S.coax.vswrCust;
   const vswrPassport = raw?.passport === true && mode === "all";
-  return { ...S, coax: { ...S.coax, vswrMode: mode, vswrEvery: every, ...(vswrCust ? { vswrCust } : {}), vswrPassport } };
+  // «Кабель по изготовителю» собранной карты возвращается в форму.
+  const cableCard = typeof (coax as { cableCard?: unknown }).cableCard === "string" ? (coax as { cableCard: string }).cableCard : S.coax.cableCard;
+  return { ...S, coax: { ...S.coax, vswrMode: mode, vswrEvery: every, ...(vswrCust ? { vswrCust } : {}), vswrPassport,
+    ...(cableCard ? { cableCard } : {}) } };
 }
 
 export type OpSpec = {
@@ -4387,6 +4399,7 @@ export function makeGen(D: GenData, S: GenState) {
     const endTut = getActiveOps().some((op) => op.endTut);
     const serial = S.coax.serialMark && !isFakra_() ? S.coax.marks?.find((mark) => mark.serial) : undefined;
     const cable = coaxBomCableComp_(), sleeve = coaxBomSleeve_();
+    const cableCard = coaxCardChoice(D.coaxCards || [], S.coax.cableCard, cable);
     const vswrControl = coaxVswrControl_(S.coax);
     // Норма заказчика — только у сборки с разъёмом на стороне В и проверкой КСВН.
     const vswrCustomer = sideB && vswrControl?.mode !== "none" ? coaxVswrCustomer_(S.coax.vswrCust) : null;
@@ -4417,6 +4430,7 @@ export function makeGen(D: GenData, S: GenState) {
           ...(serialTube ? { tubeLengthMm: printedMm } : S.coax.labelProfile ? { profile: { ...S.coax.labelProfile } } : {}) } } : {}),
         tutArt: tut?.art || "", tutName: tut?.name || "",
         cableArt: cable?.art || "", cableName: cable?.name || "",
+        ...(cableCard ? { cableCard } : {}),
         sleeveArt: sleeve?.art || "", sleeveName: sleeve?.name || "",
         shieldType: coaxShieldOf_("A"),
         sideA: mkSide(recA, S.coax.sideA ? S.coax.sideA.art : "", S.coax.pinA, S.coax.sideA ? S.coax.sideA.name : "", coaxShieldOf_("A"), fakra(S.coax.sideA)),

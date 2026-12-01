@@ -25,7 +25,7 @@ import re
 from copy import deepcopy
 from typing import Any, Iterable, Mapping, Sequence
 
-from .cable_structure import CoaxAttenuation, CoaxCard, card_for
+from .cable_structure import CoaxAttenuation, CoaxCard, card_for, chosen_card
 from .domain import CABLE_MAX_GHZ_FIELD, cable_key
 
 VSWR_COLUMN = "КСВ"
@@ -172,6 +172,19 @@ def cable_card(cards: Iterable[CoaxCard], name: str) -> CoaxCard | None:
     only a suggestion — its loss would loosen the norm, so none."""
     card, exact = card_for(cable_key(name), {card.name_key: card for card in cards})
     return card if exact else None
+
+
+def assembly_cable_card(cards: Iterable[CoaxCard], coax: Mapping[str, Any]) -> CoaxCard | None:
+    """The cable card of a coax assembly (owner 01.12.2026: «надо учесть, чтобы выбирать какой провод»): the card the
+    technologist picked in the generator (`coax.cableCard` — a maker's card «… Baltic Signal BS1889» or a type card);
+    not picked, or the base no longer has it — the card of the BOM's cable by its name or one of its names
+    (`cable_card`: `cableArt`, else `cableName`; a type card when the name is the type's)."""
+    cards = tuple(cards)
+    chosen = chosen_card(cards, coax.get("cableCard"))
+    if chosen is not None:
+        return chosen
+    name = str(coax.get("cableArt") or coax.get("cableName") or "").strip()
+    return cable_card(cards, name) if name else None
 
 
 def cable_family_card(cards: Iterable[CoaxCard], name: str) -> CoaxCard | None:

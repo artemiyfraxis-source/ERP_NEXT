@@ -1,0 +1,61 @@
+{
+ "about": "КСВН по полосам разъёмов БД.КОАКС (владелец 01.12.2026): ступенчатая функция [{to_ghz, vswr}] из документа изготовителя, иначе аналог АМЭЛ того же ряда, пола, исполнения и кабеля (coax-data-sources). Загружает load_cables: только в пустые ячейки. Журнал — docs/data/coax-sources-log.md.",
+ "checked_on": "2026-12-01",
+ "connectors": [
+  {
+   "article": "SMA-C58P",
+   "maker": "RUICHI",
+   "bands": [{"to_ghz": 12, "vswr": 1.2}],
+   "basis": "analog",
+   "source": "аналог АМЭЛ (RUICHI КСВН не публикует: даташит серии SMA даёт только «Максимальная частота 18 ГГц»): вилки кабельные прямые SMA под RG-58/U — SMA-ВКП-58-2-211 (обжим) «Диапазон рабочих частот 0 - 12 ГГц, КСВН не более 1,15» https://www.amel.ru/products/coaxial_connectors/vilki-kabelnye-pryamye-3876/sma_vkp_58_2_211/ (https://www.amel.ru/upload/iblock/16d/16d4635466b94962d33fe519428d159e.pdf) и SMA-ВКП-3.38-3-301 (прижим с пайкой) «0 - 12 ГГц, КСВН не более 1,2» https://www.amel.ru/products/coaxial_connectors/vilki-kabelnye-pryamye-3876/sma_vkp_3_38_3_301/ (https://www.amel.ru/upload/iblock/321/321143e9ce25c45f4fb3b9afee7ed409.pdf); взят худший КСВН группы — 1,2; открыто 01.12.2026"
+  },
+  {
+   "article": "SMA-C174P",
+   "cables": ["RG-316"],
+   "maker": "RUICHI",
+   "bands": [{"to_ghz": 12, "vswr": 1.15}],
+   "basis": "analog",
+   "source": "аналог АМЭЛ (RUICHI КСВН не публикует): вилка кабельная прямая SMA под RG-316 SMA-ВКП-1,5.21-3-005 «Диапазон рабочих частот 0 - 12 ГГц, КСВН не более 1,15» https://www.amel.ru/products/coaxial_connectors/vilki-kabelnye-pryamye-3876/sma_vkp_1_5_21_3_005/ (https://www.amel.ru/upload/iblock/971/971ef4cf57e442c2ad4ed12a6b2dc086.pdf); на RG-174 аналога АМЭЛ нет — строка RG-174 пустая; открыто 01.12.2026"
+  },
+  {
+   "article": "N-111L",
+   "bands": [{"to_ghz": 8, "vswr": 1.53}],
+   "basis": "analog",
+   "source": "аналог АМЭЛ (изготовитель разъёма ГСМ Репитеры арт. 2363 КСВН не публикует): N-J3 271B-7531 / N-J3Y 271B-7501, вилка кабельная прямая, RG-174/U, RG-188/U, RG-316/U — «8 ГГц, ≤1,53» https://amel.ru/products/coaxial_connectors/soediniteli-koaksialnye-tip-n/; открыто 01.12.2026"
+  },
+  {
+   "article": "N-231L",
+   "bands": [{"to_ghz": 8, "vswr": 1.53}],
+   "basis": "analog",
+   "source": "аналог АМЭЛ (изготовитель разъёма ГСМ Репитеры арт. 2741 КСВН не публикует): N-K3 272B-7531 / N-K3Y 272B-7501, розетка кабельная прямая, RG-174/U, RG-188/U, RG-316/U — «8 ГГц, ≤1,53» https://amel.ru/products/coaxial_connectors/soediniteli-koaksialnye-tip-n/; открыто 01.12.2026"
+  },
+  {
+   "article": "59K13O-1M4A4",
+   "maker": "Rosenberger",
+   "bands": [{"to_ghz": 1, "vswr": 1.07}, {"to_ghz": 3, "vswr": 1.09}, {"to_ghz": 6, "vswr": 1.22}],
+   "basis": "maker",
+   "source": "изготовитель: Rosenberger 59K13o-1M4A4 «Return loss ≥30 dB DC–1 GHz, ≥27 dB DC–3 GHz, ≥20 dB DC–6 GHz» https://products.rosenberger.com/radio-frequency/connectors/157636/59k13o-1m4a4-straight-jack (выписка 25.10.2026 в «Источник данных»); КСВН = (1+10^(−RL/20))/(1−10^(−RL/20))"
+  },
+  {
+   "article": "59K25H-1M4A4",
+   "maker": "Rosenberger",
+   "bands": [{"to_ghz": 1, "vswr": 1.11}, {"to_ghz": 3, "vswr": 1.13}, {"to_ghz": 6, "vswr": 1.33}],
+   "basis": "maker",
+   "source": "изготовитель: Rosenberger Technical Data Sheet 59K25H-1M4A4 «Return loss ≥26 dB DC–1 GHz, ≥24 dB DC–3 GHz, ≥17 dB DC–6 GHz» https://products.rosenberger.com/_ocassets/db/59K25H-1M4A4.pdf (выписка 25.10.2026); КСВН = (1+10^(−RL/20))/(1−10^(−RL/20))"
+  },
+  {
+   "article": "AMK11D-1M4Z5-Z",
+   "maker": "Rosenberger",
+   "bands": [{"to_ghz": 3, "vswr": 1.12}, {"to_ghz": 6, "vswr": 1.22}, {"to_ghz": 12, "vswr": 1.43}, {"to_ghz": 15, "vswr": 1.67}],
+   "basis": "maker",
+   "source": "изготовитель: Rosenberger Technical Data Sheet AMK11D-1M4Z5-Y (тот же разъём HFM, другая кодировка корпуса) «Return loss ≥25 dB DC–3 GHz, ≥20 dB 3–6, ≥15 dB 6–12, ≥12 dB 12–15 GHz» https://products.rosenberger.com/_ocassets/db/AMK11D-1M4Z5-Y.pdf (выписка 25.10.2026); КСВН = (1+10^(−RL/20))/(1−10^(−RL/20))"
+  },
+  {
+   "article": "2FA1-NZSP-C30E2",
+   "maker": "Amphenol RF",
+   "bands": [{"to_ghz": 6, "vswr": 1.23}],
+   "basis": "maker",
+   "source": "изготовитель: Amphenol RF, Customer Outline Drawing 2FA1-NXSP-C30E2 rev B, п. 2 «FREQUENCY RANGE: DC-6 GHz; VSWR (RETURN LOSS): 1.23 MAX» https://www.amphenolrf.com/en-us/part/2fa1-nzsp-c30e2/10217/ (выписка 25.10.2026)"
+  }
+ ]
+}
