@@ -177,21 +177,21 @@ def test_the_committed_bands_file_is_valid_and_gives_sma_c58p_its_analog():
     assert bands_label(entries["59K13O-1M4A4"]["text"]) == "≤1,07 до 1 ГГц; ≤1,09 до 3 ГГц; ≤1,22 до 6 ГГц"
 
 
-# --- 0224: the columns and their constraints ---
+# --- 0225: the columns and their constraints ---
 
 def test_migration_adds_maker_columns_and_refuses_half_a_maker(tmp_path, monkeypatch):
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     database = tmp_path / "erp.db"
     config = Config(Path(__file__).parents[2] / "alembic.ini")
     config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{database.as_posix()}")
-    command.upgrade(config, "0223_vna_adhoc_assembly")
+    command.upgrade(config, "0224_production_qc_reviews")
     insert = ("INSERT INTO coax_cables (id, name, name_key, family, span_note, fc_note, max_operating_note, notes,"
               " param_notes, sources, confidence, verified, changes, position, imported_at{extra})"
               " VALUES (?, ?, ?, '', '', '', '', '', '{{}}', '[]', '', 1, '[]', 0, '2026-12-01'{values})")
     with sqlite3.connect(database) as connection:
         connection.execute(insert.format(extra="", values=""), ("c1", "RG-58", "rg58"))
         before = connection.execute("SELECT * FROM coax_cables").fetchall()
-    command.upgrade(config, "0224_coax_cable_makers")
+    command.upgrade(config, "0225_coax_cable_makers")
     maker = insert.format(extra=", maker, article, base_type", values=", ?, ?, ?")
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT maker, article, base_type, documents FROM coax_cables").fetchall() == [("", "", "", None)]
@@ -201,6 +201,6 @@ def test_migration_adds_maker_columns_and_refuses_half_a_maker(tmp_path, monkeyp
                     ("c5", "C", "c", "Baltic Signal", "BS1889", "RG-58")):      # the same article twice
             with pytest.raises(sqlite3.IntegrityError):
                 connection.execute(maker, bad)
-    command.downgrade(config, "0223_vna_adhoc_assembly")
+    command.downgrade(config, "0224_production_qc_reviews")
     with sqlite3.connect(database) as connection:
         assert connection.execute("SELECT * FROM coax_cables").fetchall() == before
