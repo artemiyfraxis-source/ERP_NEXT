@@ -71,8 +71,18 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "application/pdf"
     text = _text(response.content)
-    assert "Паспорт качества" in text and factory in text
-    assert "не более 1,51" in text and "1,300 (наибольший, на 2,4 ГГц)" in text
+    # ГОСТ Р 2.610-2019, разд. 8: «Паспорт», обозначение «<изделие> ПС», разделы 1–7, свидетельство о приёмке.
+    designation = factory.rsplit(".", 1)[0]
+    assert "Паспорт" in text and f"{designation} ПС" in text and factory in text
+    for section in ("1. ОСНОВНЫЕ СВЕДЕНИЯ ОБ ИЗДЕЛИИ", "2. ОСНОВНЫЕ ТЕХНИЧЕСКИЕ ДАННЫЕ", "3. СВИДЕТЕЛЬСТВО О ПРИЁМКЕ",
+                    "5. СВИДЕТЕЛЬСТВО ОБ УПАКОВЫВАНИИ", "6. СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ", "7. ОСОБЫЕ ОТМЕТКИ"):
+        assert section in text, section
+    assert "признано годным для эксплуатации" in text
+    # Норма — одной строкой с полосой и основанием; полоса на листе один раз.
+    flat = " ".join(text.split())
+    assert "не более 1,51 в полосе" in flat and "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in flat
+    assert "1,300 (наибольший, на 2,4 ГГц)" in flat and "Диапазон рабочих частот" not in flat
+    assert "1 22.09.2026 Первая выдача" in flat
     assert "ООО «Ромашка»" in text and "ИНН 5040191181" in text
     # QR и подпись под ним ведут на электронный паспорт; номер задания «ПЗ-…» в паспорте не печатается.
     assert passport["public_url"] == item_passport_url(factory)
@@ -120,6 +130,8 @@ def test_a_reprint_returns_the_archived_pdf_and_a_new_measurement_adds_a_version
     archived = _archive(factory)
     assert [version for version, *_ in archived] == [1, 2] and archived[0][3] == first.content
     assert "ООО «Другой»" in _text(third.content)
+    third_text = " ".join(_text(third.content).split())
+    assert "Первая выдача" in third_text and "2 22.09.2026 Повторная выдача: новый замер КСВН" in third_text
 
 
 def test_a_rejected_item_is_not_archived(production_api):  # noqa: F811

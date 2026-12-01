@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from io import BytesIO
 import math
+import re
 from typing import Any
 
 from app.shared.clock import MOSCOW
@@ -25,24 +26,15 @@ DASH = "—"
 BLANK = "____________"
 NORM_COLOR = (200, 30, 30)
 
-TRANSPORT = ("Перевозить в закрытом транспорте, в упаковке, защищающей от влаги и механических повреждений. Хранить в "
-             "упаковке изготовителя. Особые условия по документации заказа (пункт, температура, влажность) "
-             "________________________________.")
-USAGE = (
-    "Изготовитель отвечает за качество изготовления сборки. Если конечное применение и режимы работы изготовителю "
-    "неизвестны, гарантия работы сборки в конкретной аппаратуре настоящим паспортом не предоставляется. Пригодность для "
-    "такого применения оценивает заказчик. Обязательства по договору и закону сохраняются.",
-    "При выявлении несоответствия укажите заводской номер изделия, номер заказа и пункт паспорта, опишите дефект. Порядок "
-    "рассмотрения рекламации определяется договором и применимым законодательством.",
-)
-NORMS = ("ГОСТ Р ИСО 9001-2015, п. 8.2.3.1 — анализ требований, п. 8.6 — выпуск продукции. ГОСТ Р 2.601-2019, п. 5.1.2, "
-         "табл. 1 — сведения в паспорте. IPC/WHMA-A-620E, класс 3, и СТО КОАК-008-3-2026 применяют при приёмке в объёме, "
-         "установленном документацией заказа.")
-WARRANTY = (
-    ("Гарантийный срок на качество изготовления", "По договору, п. ______   Срок __________"),
-    ("Гарантийный срок хранения", "Документ и пункт __________   Срок __________"),
-    ("Срок службы сборки", "Документ и пункт __________   Срок __________"),
-)
+# Раздел 3 — по форме ГОСТ Р 2.610-2019 (7.11, рис. 2), сжато: сроки по договору — пустые клетки для руки, ERP не
+# придумывает их; условия хранения и транспортирования и порядок рекламаций — из формы Василия Касаточкина.
+RESOURCES = ("Срок службы ______ лет, в том числе срок хранения ______ лет в упаковке изготовителя. Гарантийный срок — "
+             "по договору поставки, со дня приёмки ОТК, при соблюдении условий эксплуатации, транспортирования (закрытый "
+             "транспорт) и хранения (упаковка изготовителя, защищающая от влаги и механических повреждений). Рекламации — "
+             "с указанием заводского номера и номера заказа, в порядке, установленном договором.")
+# Раздел 6 — ГОСТ Р 2.610-2019, 7.23: меры безопасности и способ утилизации.
+DISPOSAL = ("Специальных мер безопасности не требуется. Изделие утилизируют как лом цветных металлов и полимерных "
+            "материалов в порядке, установленном у потребителя.")
 
 
 # --- значения ------------------------------------------------------------------------------------------------------
@@ -216,18 +208,16 @@ def frequency_text(mhz: Any) -> str:
 
 
 CHART_HEIGHT = 62.0
-CHART_MIN_HEIGHT = 42.0
-
-
-def _acceptance_height(passport: Mapping[str, Any]) -> float:
-    """Примерная высота «Приёмки ОТК» (мм): подпись и строка текста, по проверке — решение, СИ, условия замера."""
-    height = 14.0
-    for check in passport.get("checks") or ():
-        height += 6 + 10 + (len(str(check.get("conditions") or "")) // 95 + 1) * 4.6 * bool(check.get("conditions"))
-    return height + (6 if (passport.get("control") or {}).get("mode") == "sample" else 0)
+CHART_MIN_HEIGHT = 40.0
+LEGAL_HEIGHT = 92.0   # разделы 4–7 при одной редакции, мм
 S11_COLOR, S22_COLOR = (25, 80, 190), (17, 17, 17)
 # Линии кривых: S11 — синяя сплошная, S22 — чёрная штриховая (различимы и на чёрно-белой печати).
 TRACE_STYLES = ((S11_COLOR, 0.6, None), (S22_COLOR, 0.45, (1.4, 0.8)), ((120, 120, 120), 0.45, None))
+
+
+def _acceptance_height(passport: Mapping[str, Any]) -> float:
+    """Высота после графика на первой странице (мм): подписи приёмки."""
+    return 26.0
 
 
 def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
@@ -249,7 +239,7 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     height = max(CHART_MIN_HEIGHT, min(CHART_HEIGHT, available))
     if pdf.get_y() + height + 20 > pdf.h - pdf.b_margin:
         pdf.add_page()
-    left, top = pdf.l_margin + 11, pdf.get_y() + 5
+    left, top = pdf.l_margin + 11, pdf.get_y() + 8
     width = pdf.w - pdf.r_margin - left - 1
 
     def x_of(mhz: float) -> float:
@@ -343,30 +333,6 @@ def series_name(label: str) -> str:
     return {"S11": "сторона 1 (S11)", "S22": "сторона 2 (S22)"}.get(label, label)
 
 
-def _product(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
-    product, etk = passport.get("product") or {}, passport.get("etk") or {}
-    certificate = passport.get("certificate") or {}
-    pdf.section("Изделие")
-    pdf.fields([
-        [("Наименование изделия", product.get("name") or etk.get("product_name") or DASH)],
-        [("Заводской №", factory or "не выдан"), ("Кол-во", f"{certificate.get('quantity') or 1} шт.")],
-        [("Дата изготовления", day(certificate.get("made_on"))), ("Номер заказа",
-                                                                   certificate.get("order_number") or product.get("project") or "")],
-        [("Кому выдан", certificate.get("customer") or "")],
-        [("Конечное применение", "☐ не сообщено     ☐ см. документ __________")],
-    ])
-
-
-def _basis(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    etk = passport.get("etk") or {}
-    documentation = (f" (ЭТК {etk.get('item_index')}, ревизия {etk.get('revision') if etk.get('revision') is not None else DASH})"
-                     if etk.get("techcard_id") else "")
-    pdf.section("Назначение и основание изготовления", keep=10)
-    pdf.paragraph(f"{COMPANY} изготавливает кабельную сборку по технологической документации изготовителя{documentation}. "
-                  "Паспорт подтверждает соответствие изделия параметрам, установленным этой документацией и проверенным "
-                  "при приёмке.")
-
-
 def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
     certificate = passport.get("certificate")
     if certificate:
@@ -381,98 +347,202 @@ def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
     return [{"label": label, "value": value} for label, value in rows if value]
 
 
-def _parameters(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """«Параметры» одной таблицей в две пары столбцов: разъёмы, длина, кабель и его конструкция, механические,
-    климатические и справочные электрические параметры кабеля — лист «итогового паспорта» помещается на страницу."""
+def document_designation(factory_number: str) -> str:
+    """Обозначение паспорта по ГОСТ Р 2.601-2019, прил. Д, п. Д.4: обозначение изделия + код вида документа «ПС».
+    Изделие — заводской номер без порядкового номера: «FRX.831К.КБ2.1» → «FRX.831К.КБ2 ПС» (паспорт — документ на
+    исполнение изделия; экземпляр называет заводской номер в разделе 1)."""
+    product = re.sub(r"\.\d+$", "", factory_number.strip())
+    return f"{product} ПС" if product else "ПС"
+
+
+def product_designation(factory_number: str) -> str:
+    return re.sub(r"\.\d+$", "", factory_number.strip())
+
+
+NORM_BY_COMPONENTS = "по комплектующим, СТО ФРАК-002-2026 п. 13.2"
+
+
+def norm_line(norm: Mapping[str, Any]) -> str:
+    """Одна строка нормы: значение, полоса (единственное место полосы на листе) и откуда норма."""
+    if norm.get("status") != "ok":
+        return f"не определена — {norm.get('reason') or 'причина не указана'}"
+    band = band_text(norm.get("band_mhz"))
+    if norm.get("source") == "customer":
+        basis = str(norm.get("basis") or "")
+        document = basis.split("; ", 1)[1] if "; " in basis else basis
+        source = f"по документу заказчика{': ' + document if document else ''}"
+    else:
+        source = NORM_BY_COMPONENTS
+    return f"не более {number(norm.get('vswr_max'))}" + (f" в полосе {band}" if band else "") + f" ({source})"
+
+
+_JOINED = (("Центральный проводник (материал)", "Центральный проводник (диаметр), мм", "Центральный проводник"),
+           ("Изоляция (материал)", "Изоляция (диаметр), мм", "Изоляция"),
+           ("Экран", "Диаметр экрана, мм", "Экран"),
+           ("Внешняя оболочка (материал)", "Внешняя оболочка (диаметр), мм", "Оболочка"))
+
+
+def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """«Основные технические данные»: материал и диаметр слоя — одной строкой («ПЭ, Ø 2,95 мм»), затем механические,
+    климатические и справочные электрические данные кабеля."""
     certificate = passport.get("certificate") or {}
-    rows = [*_parameter_rows(passport), *(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
-            *(certificate.get("electrical") or ())]
-    if not rows:
-        return
-    pdf.section("Параметры", keep=min(8 + 5 * ((len(rows) + 1) // 2), 40))
-    pdf.pairs([(row["label"], row["value"]) for row in rows])
+    rows = {row["label"]: row["value"] for row in _parameter_rows(passport)}
+    order = list(rows)
+    for material, diameter, title in _JOINED:
+        if material in rows or diameter in rows:
+            value = "; ".join(part for part in (rows.get(material, ""), f"Ø {rows[diameter]} мм" if rows.get(diameter) else "")
+                              if part)
+            anchor = order.index(material if material in rows else diameter)
+            order[anchor] = title
+            rows[title] = value
+            for key in (material, diameter):
+                if key in order and key != title:
+                    order.remove(key)
+    result = [(label, rows[label]) for label in order]
+    for row in (*(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
+                *(certificate.get("electrical") or ())):
+        label = SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", ""))
+        result.append((label, row["value"].replace(" (однократный изгиб)", " однократный").replace(
+            " (многократный изгиб)", " многократный")))
+    return result
 
 
-def _electrical(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """КСВН — норма против измеренного (наибольший, три знака, на какой частоте), полоса; ниже — график."""
-    norm = passport.get("norm") or {}
-    check = vswr_check(passport)
-    measurement = (check or {}).get("measurement") or {}
-    rows = [("КСВН", norm_text(norm), measured_text(passport))]
-    band, measured_band = band_text(norm.get("band_mhz")), band_text(measurement.get("band_mhz"))
-    if band or measured_band:
-        rows.append(("Диапазон рабочих частот", band or DASH, measured_band))
-    pdf.section("Электрические характеристики", keep=10 + 6 * len(rows))
-    pdf.rows(("Характеристика", "Норма", "Измерено"), rows, (30, 34, 36))
-    if norm.get("basis"):
-        pdf.note(f"Норма КСВН: {norm['basis']}.")
-    _chart(pdf, passport)
+SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Радиус изгиба, мм",
+                "Диапазон рабочей температуры кабеля, °C": "Температура, °C",
+                "Вносимые потери кабеля, дБ/м": "Потери, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
+                "Волновое сопротивление, Ом": "Сопротивление, Ом"}
 
 
-def _acceptance(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    pdf.section("Приёмка ОТК", keep=24)
-    pdf.paragraph("ОТК подтверждает соответствие изделия требованиям, указанным в паспорте.", size=8)
-    checks = list(passport.get("checks") or ())
+def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    certificate = passport.get("certificate") or {}
+    revision = etk.get("revision") if etk.get("revision") is not None else DASH
+    pdf.section("1. Основные сведения об изделии")
+    rows = [
+        [("Наименование", product.get("name") or etk.get("product_name") or DASH)],
+        [("Обозначение", product_designation(factory) or DASH), ("Заводской номер", factory or "не выдан")],
+        [("Изготовитель", COMPANY), ("Дата изготовления", day(certificate.get("made_on")))],
+        [("Заказ", certificate.get("order_number") or product.get("project") or ""),
+         ("Получатель", certificate.get("customer") or "")],
+    ]
+    if etk.get("techcard_id"):
+        rows.append([("Изготовлено по", f"ЭТК {etk.get('item_index')}, ред. {revision} (технологическая документация изготовителя)")])
+    pdf.fields(rows)
+
+
+def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    rows = technical_rows(passport)
+    pdf.section("2. Основные технические данные", keep=min(10 + 5.4 * ((len(rows) + 1) // 2), 40))
+    if rows:
+        pdf.pairs(rows)
+    pdf.fields([[("КСВН", norm_line(passport.get("norm") or {}))]])
+
+
+def _section_3(pdf: FraxisPdf) -> None:
+    pdf.section("4. Ресурсы, сроки службы и хранения, гарантии изготовителя", keep=12)
+    pdf.paragraph(RESOURCES)
+
+
+def _section_4(pdf: FraxisPdf) -> None:
+    pdf.section("5. Свидетельство об упаковывании", keep=12)
+    pdf.paragraph(f"Изделие упаковано {COMPANY} согласно требованиям действующей технической документации.")
+    pdf.blanks(("должность", "личная подпись", "расшифровка подписи", "год, месяц, число"))
+
+
+def _acceptance_rows(passport: Mapping[str, Any]) -> list[list[tuple[str, str]]]:
     rows = []
-    for check in checks:
+    for check in passport.get("checks") or ():
         measurement = check.get("measurement") or {}
-        manual = f" (вердикт назначен вручную: {measurement.get('verdict_reason')})" if measurement.get("verdict_manual") else ""
-        attempt = f", попытка {measurement['attempt']}" if measurement.get("attempt") else ""
-        rows.append([(check.get("title") or "Проверка", f"{check.get('verdict_name') or DASH}{manual}"),
-                     ("Дата замера", f"{day(check.get('inspected_at'))}{attempt}")])
+        manual = f"; вердикт назначен вручную: {measurement.get('verdict_reason')}" if measurement.get("verdict_manual") else ""
+        worst = measurement.get("max_vswr")
+        at = measurement.get("max_vswr_mhz")
+        value = (f"{number(worst, 3)} (наибольший, на {frequency_text(at)})" if worst is not None else DASH)
+        rows.append([("КСВН измеренный", f"{value} — {check.get('verdict_name') or DASH}{manual}")])
         rows.append([("Средство измерений", instrument_text(check.get("instrument")))])
         if check.get("conditions"):
             rows.append([("Условия замера", str(check["conditions"]))])
     control = passport.get("control") or {}
-    if checks and control.get("mode") == "sample":
+    if rows and control.get("mode") == "sample":
         rows.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
-    sample = passport.get("vswr_sample")
+    return rows
+
+
+def _accepted(passport: Mapping[str, Any]) -> bool:
+    checks = list(passport.get("checks") or ())
+    if checks:
+        return all(check.get("verdict") == "pass" for check in checks)
+    units = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
+    return bool(units) and all(unit.get("verdict") == "pass" for unit in units)
+
+
+def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    name = product.get("name") or etk.get("product_name") or "Изделие"
+    pdf.section("3. Свидетельство о приёмке", keep=40)
+    identity = f"{name}, обозначение {product_designation(factory) or DASH}, заводской номер {factory or 'не выдан'},"
+    if _accepted(passport):
+        pdf.paragraph(f"{identity} изготовлено и принято в соответствии с обязательными требованиями государственных "
+                      "(национальных) стандартов, действующей технической документацией и признано годным для эксплуатации.")
+    else:
+        pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
+    rows = _acceptance_rows(passport)
     if rows:
         pdf.fields(rows)
-    if not checks and sample:
+    sample = passport.get("vswr_sample")
+    if not passport.get("checks") and sample:
         pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило. "
                       "Результаты выборки партии:")
         pdf.rows(("№ в партии", "Заводской №", "Результат", "Наибольший КСВН"), [
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
-             number(unit.get("max_vswr")) if unit.get("max_vswr") is not None else DASH)
+             number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
-    elif not checks:
-        pdf.paragraph("Протокол (запись) приёмки № __________________ от ______________.")
+    _chart(pdf, passport)
+    _signs(pdf, passport)
 
 
-def _texts(pdf: FraxisPdf) -> None:
-    pdf.section("Условия транспортирования и хранения", keep=10)
-    pdf.paragraph(TRANSPORT)
-    pdf.section("Гарантии изготовителя", keep=16)
-    pdf.fields([[(label, value)] for label, value in WARRANTY])
-    pdf.section("Применение в аппаратуре заказчика и рекламации", keep=16)
-    for text in USAGE:
-        pdf.paragraph(text)
-    pdf.section("Нормативные ссылки", keep=10)
-    pdf.paragraph(NORMS, size=7.6)
+def _section_6(pdf: FraxisPdf) -> None:
+    pdf.section("6. Сведения об утилизации", keep=8)
+    pdf.paragraph(DISPOSAL)
+
+
+def _section_7(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """«Особые отметки» (бумажный ПС — место для записей) и «Лист регистрации изменений»: строка на каждую выданную
+    редакцию паспорта этого заводского номера (архив 0226), до текущей включительно."""
+    revisions = list(passport.get("revisions") or ())
+    if not revisions:
+        # Лист не из архива: годное изделие — первая редакция на дату решения ОТК, иначе строка для руки.
+        revisions = [{"version": 1, "date": decision_date(passport), "change": "Первая выдача"} if _accepted(passport)
+                     else {"version": "", "date": "", "change": ""}]
+    pdf.section("7. Особые отметки", keep=8 + 5.4 * (len(revisions) + 1))
+    pdf.ruled(1)
+    pdf.rows(("Ред.", "Дата", "Лист регистрации изменений: что изменено", "Подпись"),
+             [(str(row.get("version")), day(row.get("date")) or str(row.get("date") or ""), str(row.get("change") or ""), "")
+              for row in revisions], (8, 14, 58, 20), align=("RIGHT", "LEFT", "LEFT", "LEFT"))
 
 
 def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    if pdf.get_y() + 32 > pdf.h - pdf.b_margin:
+    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК с
+    местом печати (М.П.)."""
+    if pdf.get_y() + 26 > pdf.h - pdf.b_margin:
         pdf.add_page()
-    pdf.ln(4)
+    pdf.ln(2)
     top = pdf.get_y()
-    stamp = 34.0
+    stamp = 30.0
     pdf.set_draw_color(*RULE)
     pdf.set_line_width(0.21)
     pdf.set_dash_pattern(dash=1, gap=1)
-    pdf.rect(pdf.l_margin, top, stamp, 24)
+    pdf.rect(pdf.l_margin, top, stamp, 20)
     pdf.set_dash_pattern()
-    pdf.set_font(FONT, size=7)
+    pdf.set_font(FONT, size=8)
     pdf.set_text_color(*MUTED)
-    pdf.text(pdf.l_margin + 2, top + 4, "Место штампа ОТК")
+    pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
     inspector = ((passport.get("inspector") or {}).get("name") or "").strip()
     pdf.set_y(top)
     pdf.signs([
         ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", decision_date(passport)))),
-        ("Начальник ОТК", (("ФИО", ""), ("Подпись", ""), ("Дата", ""))),
-    ], first=stamp + 6)
-    pdf.set_y(max(pdf.get_y(), top + 26))
+        ("Начальник ОТК", (("Подпись", ""), ("Расшифровка", ""), ("Дата", ""))),
+    ], first=stamp + 6, step=6.2)
+    pdf.set_y(max(pdf.get_y(), top + 21))
 
 
 def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
@@ -485,26 +555,31 @@ def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
     pdf.set_text_color(*INK)
 
 
-def _sheet(passport: Mapping[str, Any], factory: str, issued: str, created: datetime | None, public_url: str, *,
-           split: bool) -> FraxisPdf:
-    pdf = FraxisPdf(form=f"Паспорт качества {factory}".strip() + " · Fraxis ERP", created=created)
-    pdf.set_title(f"Паспорт качества {factory}".strip())
+def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, public_url: str) -> FraxisPdf:
+    """Паспорт (ПС) по ГОСТ Р 2.610-2019, разд. 8: первый лист — заглавный (наименование «Паспорт», обозначение
+    документа), разделы 1–7 в порядке 8.1; неприменимые к кабельной сборке («Комплектность» — изделие поставляется
+    одно, 7.10; «Консервация», «Движение изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о
+    цене») исключены по 8.1 / 7.3."""
+    designation = document_designation(factory)
+    pdf = FraxisPdf(form=f"{designation} · Паспорт · Fraxis ERP", created=created)
+    pdf.set_title(f"Паспорт {designation}")
     qr_size = 22.0 if public_url else 0.0
-    top = pdf.top("Паспорт качества", "Quality certificate", f"№ {factory}" if factory else "№ ____________",
-                  [f"Дата выдачи {issued or '______________'}"], aside_width=qr_size)
+    top = pdf.top("Паспорт", "Passport", designation, (), aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
-    _product(pdf, passport, factory)
-    _parameters(pdf, passport)
-    _electrical(pdf, passport)
-    _acceptance(pdf, passport)
-    if split:
+    # Первая страница самодостаточна (владелец 01.12): сведения, технические данные, приёмка с графиком и подписями.
+    # Сроки, упаковывание, утилизация и особые отметки — одним блоком после неё; не помещаются целиком — с новой
+    # страницы, без висячих строк.
+    _section_1(pdf, passport, factory)
+    _section_2(pdf, passport)
+    _section_5(pdf, passport, factory)
+    revisions = len(passport.get("revisions") or ()) or 1
+    if pdf.get_y() + LEGAL_HEIGHT + 5.6 * revisions > pdf.h - pdf.b_margin:
         pdf.add_page()
-    _basis(pdf, passport)
-    _texts(pdf)
-    _signs(pdf, passport)
-    if public_url:
-        pdf.note(f"Электронный паспорт: {public_url}")
+    _section_3(pdf)
+    _section_4(pdf)
+    _section_6(pdf)
+    _section_7(pdf, passport)
     return pdf
 
 
@@ -513,7 +588,6 @@ def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> b
     публичный адрес ERP или ключ не заданы: QR нет, лист тот же)."""
     product = passport.get("product") or {}
     factory = str(product.get("factory_number") or "").strip()
-    issued = decision_date(passport)
     created = None
     stamp = passport.get("inspected_at") or (passport.get("certificate") or {}).get("issued_on")
     if stamp:
@@ -524,9 +598,6 @@ def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> b
             created = None
     if created is not None and created.tzinfo is None:
         created = created.replace(tzinfo=MOSCOW)
-    # «Итоговый паспорт» (владелец 01.12): всё на одной странице, если помещается; иначе первая — изделие, параметры,
-    # КСВН с графиком и решение ОТК, вторая — основание, условия, гарантии и подписи.
-    pdf = _sheet(passport, factory, issued, created, public_url, split=False)
-    if pdf.page_no() > 1:
-        pdf = _sheet(passport, factory, issued, created, public_url, split=True)
+    # Один лист A4 (владелец 01.12): разделы сжаты, график по месту (40–62 мм); не поместилось — переносится.
+    pdf = _sheet(passport, factory, created, public_url)
     return bytes(pdf.output())

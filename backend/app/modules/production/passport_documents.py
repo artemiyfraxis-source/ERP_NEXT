@@ -82,6 +82,11 @@ class SqlAlchemyPassportDocumentRepository:
             ProductionPassportDocumentRow.serial_id == serial_id, ProductionPassportDocumentRow.basis_key == basis_key))
         return (_domain(row), row.pdf) if row is not None else None
 
+    def versions(self, serial_id: UUID) -> list[PassportDocument]:
+        """Все выданные редакции паспорта изделия, первая первой (лист регистрации изменений), без PDF."""
+        return [_domain(row) for row in self.session.scalars(select(ProductionPassportDocumentRow).where(
+            ProductionPassportDocumentRow.serial_id == serial_id).order_by(ProductionPassportDocumentRow.version))]
+
     def latest_by_serial(self, serial_ids) -> dict[UUID, PassportDocument]:
         """Последняя версия паспорта каждого изделия (для реестра «Паспорта»); без PDF."""
         ids = list(serial_ids)

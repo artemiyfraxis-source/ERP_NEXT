@@ -51,6 +51,17 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
     return "" if passport_basis(passport) is not None else "не принято ОТК"
 
 
+def revision_row(version: int, issued_at: datetime, basis_key: str) -> dict[str, Any]:
+    """Строка листа регистрации изменений: первая выдача; дальше — по новому замеру или новой выборке партии."""
+    if version == 1:
+        change = "Первая выдача"
+    elif basis_key.startswith("sample:"):
+        change = "Повторная выдача: новые результаты выборки партии"
+    else:
+        change = "Повторная выдача: новый замер КСВН"
+    return {"version": version, "date": issued_at.date().isoformat(), "change": change}
+
+
 def passport_file_name(factory_number: str) -> str:
     return f"Паспорт {factory_number}.pdf"
 
@@ -66,9 +77,13 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
     key, measurement_id = basis
     with uow_factory() as uow:
         found = uow.passport_documents.find(serial_id, key)
+        previous = uow.passport_documents.versions(serial_id) if found is None else []
     if found is not None:
         return found[1], True
-    content = coax_passport_pdf(passport, public_url=item_passport_url(factory_number))
+    # Лист регистрации изменений: выданные редакции этого заводского номера и новая (владелец 01.12).
+    revisions = [revision_row(document.version, document.issued_at, document.basis_key) for document in previous]
+    revisions.append(revision_row(len(previous) + 1, now, key))
+    content = coax_passport_pdf({**passport, "revisions": revisions}, public_url=item_passport_url(factory_number))
     try:
         with uow_factory() as uow:
             _document, stored = uow.passport_documents.issue(

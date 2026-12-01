@@ -121,24 +121,24 @@ class FraxisPdf(FPDF):
         """Подпись раздела мелкими заглавными; `keep` мм — сколько должно поместиться под ней, иначе с нового листа."""
         if self.get_y() + 6 + keep > self.h - self.b_margin:
             self.add_page()
-        self.ln(2.2)
-        self.set_font(FONT, "B", 7.6)
+        self.ln(1.8)
+        self.set_font(FONT, "B", 8.4)
         self.set_text_color(51, 51, 51)
         self.set_char_spacing(0.35)
-        self.cell(0, 4, title.upper(), new_x="LMARGIN", new_y="NEXT")
+        self.cell(0, 4.4, title.upper(), new_x="LMARGIN", new_y="NEXT")
         self.set_char_spacing(0)
-        self.ln(0.6)
+        self.ln(0.4)
 
-    def paragraph(self, text: str, *, size: float = 8.4, bold: bool = False) -> None:
+    def paragraph(self, text: str, *, size: float = 9.0, bold: bool = False) -> None:
         self.set_font(FONT, "B" if bold else "", size)
         self.set_text_color(*INK)
-        self.multi_cell(0, size * 0.47, text, align="L", new_x="LMARGIN", new_y="NEXT")
-        self.ln(0.6)
+        self.multi_cell(0, size * 0.44, text, align="L", new_x="LMARGIN", new_y="NEXT")
+        self.ln(0.4)
 
     def note(self, text: str) -> None:
-        self.set_font(FONT, size=7.4)
+        self.set_font(FONT, size=9)
         self.set_text_color(*MUTED)
-        self.multi_cell(0, 3.4, text, align="L", new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, 4, text, align="L", new_x="LMARGIN", new_y="NEXT")
         self.set_text_color(*INK)
         self.ln(0.4)
 
@@ -150,11 +150,11 @@ class FraxisPdf(FPDF):
     def fields(self, rows: Sequence[Sequence[tuple[str, str]]]) -> None:
         """Сетка «подпись — значение»: строка из двух пар или одной пары на всю ширину (как `.fields` PL / DN)."""
         self._table_style()
-        self.set_font(FONT, "B", 8.6)
-        label = FontFace(emphasis="", size_pt=7.6, color=MUTED, fill_color=LABEL_FILL)
-        value = FontFace(emphasis="BOLD", size_pt=8.6, color=INK)
-        with self.table(col_widths=(22, 28, 22, 28), first_row_as_headings=False, line_height=3.7,
-                        padding=(0.9, 1.6), text_align="LEFT", v_align="MIDDLE") as table:
+        self.set_font(FONT, "B", 9)
+        label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
+        value = FontFace(emphasis="BOLD", size_pt=9, color=INK)
+        with self.table(col_widths=(20, 30, 20, 30), first_row_as_headings=False, line_height=3.9,
+                        padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
             for pairs in rows:
                 row = table.row()
                 if len(pairs) == 1:
@@ -170,10 +170,10 @@ class FraxisPdf(FPDF):
              *, align: Sequence[str] | None = None) -> None:
         """Плотная таблица с серой шапкой (повторяется на новом листе) и полосами через строку."""
         self._table_style()
-        self.set_font(FONT, size=8.4)
-        heading = FontFace(emphasis="BOLD", size_pt=7.6, color=INK, fill_color=HEAD_FILL)
+        self.set_font(FONT, size=9)
+        heading = FontFace(emphasis="BOLD", size_pt=9, color=INK, fill_color=HEAD_FILL)
         aligns = tuple(align or ("LEFT",) * len(widths))
-        with self.table(col_widths=tuple(widths), headings_style=heading, line_height=3.6, padding=(0.8, 1.6),
+        with self.table(col_widths=tuple(widths), headings_style=heading, line_height=3.9, padding=(0.6, 1.4),
                         text_align=aligns, cell_fill_color=STRIPE_FILL, cell_fill_mode="EVEN_ROWS",
                         v_align="TOP") as table:
             table.row(list(headings))
@@ -185,19 +185,20 @@ class FraxisPdf(FPDF):
     def pairs(self, rows: Sequence[tuple[str, str]]) -> None:
         """Строки «характеристика — значение» в две пары столбцов (левый столбец сверху вниз, затем правый)."""
         self._table_style()
-        self.set_font(FONT, size=8)
-        label = FontFace(emphasis="", size_pt=7.6, color=MUTED, fill_color=LABEL_FILL)
-        value = FontFace(emphasis="", size_pt=8, color=INK)
+        self.set_font(FONT, size=9)
+        label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
+        value = FontFace(emphasis="", size_pt=9, color=INK)
         half = (len(rows) + 1) // 2
-        with self.table(col_widths=(27, 23, 27, 23), first_row_as_headings=False, line_height=3.4,
-                        padding=(0.7, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
+        with self.table(col_widths=(21, 29, 21, 29), first_row_as_headings=False, line_height=3.9,
+                        padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
             for index in range(half):
                 row = table.row()
                 for caption, text in (rows[index], rows[index + half] if index + half < len(rows) else ("", "")):
                     row.cell(caption or " ", style=label if caption else value)
                     row.cell(text or " ", style=value)
 
-    def signs(self, blocks: Sequence[tuple[str, Sequence[tuple[str, str]]]], *, first: float = 0.0) -> None:
+    def signs(self, blocks: Sequence[tuple[str, Sequence[tuple[str, str]]]], *, first: float = 0.0,
+              step: float = 7.0) -> None:
         """Подписи «кто — строки»; `first` мм слева оставлены (под штамп). Каждая строка — подпись и линия под руку."""
         top = self.get_y()
         left = self.l_margin + first
@@ -207,26 +208,51 @@ class FraxisPdf(FPDF):
         for index, (who, lines) in enumerate(blocks):
             x = left + index * (width + gap)
             self.set_xy(x, top)
-            self.set_font(FONT, "B", 7.4)
+            self.set_font(FONT, "B", 8.4)
             self.set_text_color(51, 51, 51)
             self.set_char_spacing(0.25)
             self.cell(width, 4, who.upper())
             self.set_char_spacing(0)
-            y = top + 5.5
+            y = top + 4.6
             for caption, text in lines:
                 self.set_xy(x, y)
-                self.set_font(FONT, size=7.4)
+                self.set_font(FONT, size=9)
                 self.set_text_color(*SOFT)
-                self.cell(20, 5, caption)
-                self.set_font(FONT, "B", 8.4)
+                self.cell(23, 5, caption)
+                self.set_font(FONT, "B", 9)
                 self.set_text_color(*INK)
-                self.cell(width - 20, 5, text)
+                self.cell(width - 23, 5, text)
                 self.set_draw_color(*INK)
                 self.set_line_width(0.21)
-                self.line(x + 20, y + 5, x + width, y + 5)
-                y += 7
+                self.line(x + 23, y + 5, x + width, y + 5)
+                y += step
             bottom = max(bottom, y)
         self.set_xy(self.l_margin, bottom + 1)
+
+    def blanks(self, captions: Sequence[str]) -> None:
+        """Строка подписи по форме ГОСТ: линии под руку с мелкими подписями под ними («личная подпись» и т. п.)."""
+        gap = 5.0
+        width = (self.content_width - gap * (len(captions) - 1)) / len(captions)
+        y = self.get_y() + 6
+        self.set_draw_color(*INK)
+        self.set_line_width(0.21)
+        self.set_font(FONT, size=7.4)
+        self.set_text_color(*SOFT)
+        for index, caption in enumerate(captions):
+            x = self.l_margin + index * (width + gap)
+            self.line(x, y, x + width, y)
+            self.text(x + (width - self.get_string_width(caption)) / 2, y + 3, caption)
+        self.set_text_color(*INK)
+        self.set_y(y + 4.5)
+
+    def ruled(self, count: int) -> None:
+        """Пустые строки под записи от руки (раздел «Особые отметки» бумажного паспорта)."""
+        self.set_draw_color(*RULE)
+        self.set_line_width(0.21)
+        for _ in range(count):
+            y = self.get_y() + 6
+            self.line(self.l_margin, y, self.w - self.r_margin, y)
+            self.set_y(y + 1)
 
 
 def png_qr(data: str, *, scale: int = 8) -> bytes:
