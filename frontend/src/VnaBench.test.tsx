@@ -18,7 +18,11 @@ import {
 /* Формы — как отвечает сервер `backend/app/workflows/vna_bench_api.py` (PR #973): `_state`, `_plan`, `resolve`. */
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
+beforeEach(() => {
+  vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
+  // Selecting an object puts its screen on the VNA (preview): by default it answers the state as it is.
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
+});
 
 const step = (key: VnaBenchStep["key"], status: VnaBenchStep["status"], text: string | null = null): VnaBenchStep =>
   ({ key, status, result_text: text, refusal: null, finished_at: status === "pending" ? null : "2026-11-19T14:10:00+03:00" });
@@ -107,6 +111,14 @@ it.each(["viewer", "warming"])("does not open a session by itself for %s", async
   } else {
     expect(screen.queryByRole("button", { name: "Открыть сеанс" })).not.toBeInTheDocument();
   }
+});
+
+it("puts the selected object's screen on the VNA before «Измерить» in a calibrated session", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035 })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalledWith("s1", expect.any(Number), si035));
 });
 
 it("loads the fixture chain for the last measured object without another scan", async () => {

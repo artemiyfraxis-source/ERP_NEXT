@@ -495,6 +495,10 @@ export const vnaBenchApi = {
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
+  /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
+   *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
+  preview: (sessionId: string, version: number, target: VnaBenchTarget) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/preview`, { version, target }),
   /** «Показать на ВАЦ»: сохранённый экран — на S2VNA в откалиброванном сеансе, без развёртки; калибровка остаётся. */
   showScreen: (sessionId: string, version: number, screenId: string) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/screen`, { version, screen_id: screenId }),

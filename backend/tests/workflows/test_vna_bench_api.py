@@ -1807,3 +1807,50 @@ def test_a_lost_capture_still_counts_its_matings(env):
     assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
     # 10.7: the calibration, the lost sweep (it mated the item all the same) and the repeated one.
     assert matings(env, env["ids"]["cable1"]) == 1 + 2
+
+
+def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monkeypatch):
+    """Owner 01.12.2026: the item's screen goes onto S2VNA as soon as it is selected — the КБ's norm line and
+    1,00…norm + 0,30, then a СИ's adapter screen — screen only, no sweep; nothing when uncalibrated or already shown."""
+    task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
+    plan_data["profile"]["target_step_mhz"] = 20.0
+
+    def steps():
+        with env["sessions"]() as session:
+            return session.scalar(select(VnaSessionRow.steps))
+
+    kb = dict(kind="assembly", task_id=str(task_id), position=1)
+    si = dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
+    post(env, "/sessions")
+    env["stub"].drive()
+    view = state(env)   # not calibrated yet: nothing is queued
+    before = len(steps())
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": si})
+    assert len(steps()) == before
+    view = _si_grid_session_calibrate(env)
+    before = len(steps())
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": kb})
+    env["stub"].drive()
+    added = steps()[before:]
+    assert [s["op"] for s in added] == ["apply_screen"]   # the screen only, no sweep
+    screen = added[0]["args"]["screen"]
+    assert screen["title"] == "КСВН сборки ≤ 1,5 по ЭТК"
+    assert {(t["scale"]["pdiv"], l["start_value"]) for t in screen["traces"] if t["format"] == "SWR" for l in t["limits"]} == {(0.08, 1.5)}
+    view = state(env)
+    assert view["session"]["state"] == "ready" and view["calibration"]["valid"]
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": kb})
+    assert len(steps()) == before + 1   # the same screen is already there
+    view = state(env)
+    post(env, session_path(view, "/preview"), {"version": view["session"]["version"], "target": si})
+    env["stub"].drive()
+    screen = steps()[-1]["args"]["screen"]
+    assert steps()[-1]["op"] == "apply_screen" and screen["title"].startswith("СИ.035")
+    assert all(l["start_value"] != 1.5 for t in screen["traces"] for l in t["limits"])
+
+
+def _si_grid_session_calibrate(env):
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
+        session.commit()
+    return calibrate_from_waiting(env, state(env))

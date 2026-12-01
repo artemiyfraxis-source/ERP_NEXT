@@ -846,7 +846,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     setPlan(null); setError("");
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
-      if (request === planRequest.current) setPlan(result);
+      if (request !== planRequest.current) return;
+      setPlan(result);
+      // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
+      if (!result.refusal && ready && canEdit && !busy && session && session.owned !== false)
+        void act("preview", () => vnaBenchApi.preview(session.id, session.version, next));
     } catch (reason) {
       if (request === planRequest.current) setError(failureText(reason, "Не удалось составить план замера"));
     }

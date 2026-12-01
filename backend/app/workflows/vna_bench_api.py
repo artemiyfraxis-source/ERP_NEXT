@@ -231,6 +231,10 @@ class ShowScreenInput(Version):
     screen_id: UUID
 
 
+class PreviewInput(Version):
+    target: Target
+
+
 class CheckInput(Version):
     kind: Literal["flex", "weekly", "monthly"]
     instrument_id: UUID | None = None                                # СИ.009 / the 6650F27 card; default — the only one
@@ -2105,6 +2109,35 @@ def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], flo
         card, rf = _card(uow, UUID(run["instrument_id"]))
         item = item_limits(card.inventory_number, card.name, rf, stop_hz=run["fmax_hz"])
     return item, (profile.start_hz, profile.stop_hz), None
+
+
+@router.post(PREFIX + "/sessions/{session_id}/preview")
+def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now, factory: Factory,
+            techcards_factory: Techcards, refs_factory: Refs):
+    """Owner 01.12.2026: the item's own screen goes onto S2VNA as soon as the operator selects it — a КБ its norm line
+    and 1,00…norm + 0,30, a СИ its adapter screen — so while connecting and tightening on the continuous sweep he
+    already sees the right lines. apply_screen only, no sweep; the agent holds the sweep for the write and gives the
+    operator's trigger back (2.13.6). Nothing is queued when the session is not ready or calibrated, the item is
+    refused by its plan, or that screen is already on S2VNA — the answer is the state as it is."""
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        try:
+            _gates(uow, row, now, "view")
+        except Refusal:
+            return
+        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)
+        if plan_card["refusal"] or meta is None or "screen" not in meta:
+            return
+        screen = bench.fit_screen(Screen.model_validate(meta["screen"]), _profile(row))
+        if screen_hash(screen) == bench.last_screen_hash(row.steps):
+            return
+        what = (payload.target.number or payload.target.task_number or payload.target.kind)
+        repository.append(row, [bench.screen_step(screen, dict(kind="view", preview=True,
+                                                               name=f"{plan_card['screen_name']} — {what}"))], now)
+    return _act(factory, session_id, principal, now, action)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/screen")
