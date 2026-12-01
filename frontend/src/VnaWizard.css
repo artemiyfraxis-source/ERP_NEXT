@@ -143,3 +143,4 @@
 .vna-sto h3, .vna-sto h4 { font-size: 14px; }
 .vna-sto code { font-family: var(--font-mono); font-size: 12px; }
 .vna-measure-task { margin: 0; font-size: 12px; }
+.vna-adapters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; font-size: 14px; }

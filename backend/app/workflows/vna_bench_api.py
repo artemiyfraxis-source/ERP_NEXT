@@ -520,6 +520,106 @@ def _controller_decision(uow, decided):
         .order_by(measurement.attempt).limit(1)).first()
 
 
+# ---- adapters between the stand's cables and the item (owner, 01.12.2026) ------------------------------------------------
+# The stand always works with its two test cables (SMA ends); any other item connector goes through an adapter from the
+# registry, and ERP removes the adapter by its own characterization file `.s2p` (T-matrices, СТО 12.2.2). An adapter
+# without its file blocks the measurement: «Сначала померьте переход СИ.0xx».
+
+_COAX_TYPE = re.compile(r"^\s*(.+?)[-\s]+(male|female|plug|jack)\b", re.IGNORECASE)
+
+
+def _series_key(series: str) -> str:
+    key = " ".join(str(series or "").upper().split())
+    return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
+
+
+def _coax_interface(rows, article: str) -> tuple[str, str] | None:
+    """(series, «вилка»/«розетка») of a БД.КОАКС connector from its «Тип/Серия» («SMA-male R/A», «N-female»)."""
+    key = " ".join(str(article or "").casefold().split())
+    for fields in rows:
+        if " ".join(str(fields.get("coaxArticle") or fields.get("Артикул") or "").casefold().split()) != key:
+            continue
+        found = _COAX_TYPE.match(str(fields.get("coaxType") or fields.get("Тип/Серия") or ""))
+        if found:
+            return _series_key(found.group(1)), "вилка" if found.group(2).lower() in ("male", "plug") else "розетка"
+    return None
+
+
+def _mates(a: tuple[str, str] | None, b: tuple[str, str] | None) -> bool:
+    return a is not None and b is not None and a[0] == b[0] and a[1] != b[1]
+
+
+def _face(interface) -> tuple[str, str]:
+    return _series_key(interface.series), interface.body
+
+
+def _face_text(face: tuple[str, str]) -> str:
+    return f"{face[0]} {face[1]}"
+
+
+def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows) -> tuple[list[dict], str | None, dict | None]:
+    """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
+    item connector, with its characterization file. → (chain, refusal text, the adapter to measure first)."""
+    rf = RfRepository(uow.session)
+    details = rf.list()
+    cards = {card.id: card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
+    chain = []
+    for index, (side, article) in enumerate(ends[:2]):
+        cable = row.snapshot["cables"][index]
+        ports = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
+        position = 0 if cable["end"] == "A" else 1
+        if len(ports) <= position:
+            continue   # the cable end is not described in the registry: nothing to choose by
+        cable_end = _face(ports[position])
+        item = _coax_interface(rows, article)
+        if item is None or _mates(cable_end, item):
+            continue
+        candidates = []
+        for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
+            faces = [_face(p) for p in details[instrument_id].interfaces]
+            if len(faces) != 2:
+                continue
+            # Port 1: the adapter's side 1 faces the cable; port 2: its side 2 does («сторона 1 — к порту 1»).
+            toward = faces[0] if index == 0 else faces[1]
+            away = faces[1] if index == 0 else faces[0]
+            if _mates(cable_end, toward) and _mates(away, item):
+                reversed_ = False
+            elif _mates(cable_end, away) and _mates(toward, item):
+                reversed_ = True
+            else:
+                continue
+            file = _latest_file(uow, instrument_id)
+            candidates.append(dict(side="left" if index == 0 else "right", end=side, instrument_id=str(instrument_id),
+                                   number=card.inventory_number, name=card.name, reversed=reversed_,
+                                   text=" – ".join(_face_text(f) for f in faces),
+                                   file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
+                                   sha256=hashlib.sha256(file.content).hexdigest() if file else None))
+        if not candidates:
+            return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text((item[0], 'розетка' if item[1] == 'вилка' else 'вилка'))} "
+                           f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
+        chosen = next((c for c in candidates if c["file_id"]), candidates[0])
+        chain.append(chosen)
+        if not chosen["file_id"]:
+            return chain, f"Сначала померьте переход {chosen['number']} ({chosen['text']}) — без его файла поправку не учесть", chosen
+    return chain, None, None
+
+
+def _chain_view(chain: list[dict]) -> list[dict]:
+    return [dict(end=c["end"], instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"],
+                 characterized=bool(c["file_id"])) for c in chain]
+
+
+def _remove_adapters(uow, chain: list[dict], measured: TwoPort, top: float) -> TwoPort:
+    sides = {"left": None, "right": None}
+    for adapter in chain:
+        data = _file_data(uow, adapter["file_id"], adapter["sha256"], f"перехода {adapter['number']}")
+        if adapter["reversed"]:
+            data = bench.reversed_two_port(data)
+        sides[adapter["side"]] = _on_grid(select_band(data, top), measured, f"Переход {adapter['number']}")
+    return bench.adapter_data(measured, top, sides["left"], sides["right"])
+
+
 ADHOC_CONNECTIONS = 2   # «на границе»: первое подключение и один перемер; дальше — решение контролёра
 
 
@@ -613,7 +713,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
             artifact = repository.artifact(worst.command_id)
             data = read_touchstone(bytes(artifact.content), artifact.file_name)
             data = (_instrument_data(uow, run, data)[0] if run["kind"] == "instrument"
-                    else select_band(data, run["plan"]["band_mhz"][1] * 1e6) if run["kind"] == "adhoc"
+                    else _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, run["plan"]["band_mhz"][1] * 1e6),
+                                          run["plan"]["band_mhz"][1] * 1e6) if run["kind"] == "adhoc"
                     else select_band(data, _profile(row).stop_hz))
             trace = _trace(data)
         except JUDGE_ERRORS:
@@ -1503,11 +1604,21 @@ def _plan(uow, row, target: Target, refs: Callable | None = None) -> tuple[dict,
             if top <= profile.start_hz:
                 return refused("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»")
             desc["band_mhz"] = [profile.start_hz / 1e6, top / 1e6]
+            chain, problem, first = _adapter_chain(uow, row, [("A", desc["connector_a"]), ("B", desc["connector_b"])],
+                                                   refs()[0])
+            if problem:
+                card_, _ = refused("adapter_uncharacterized" if first else "no_adapter", problem)
+                return {**card_, "adapters": _chain_view(chain), "adapter_to_measure": _chain_view([first])[0] if first else None}, None
+            for adapter in chain:
+                file = uow.session.get(ProductionInstrumentFileRow, UUID(adapter["file_id"]))
+                _check_grid(read_touchstone(file.content, file.file_name), profile, top, f"Переход {adapter['number']}")
+            desc["adapters"] = chain
             spec = _screen(uow, "assembly")
             plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"]),
                                 (profile.start_hz, top), norm["vswrMax"], ADHOC_BASIS,
                                 f"{desc['name']}: сторона А ({desc['connector_a']}) — к порту 1, "
                                 f"сторона Б ({desc['connector_b']}) — к порту 2")
+            plan["adapters"] = _chain_view(chain)
             meta = bench.run("adhoc", adhoc=desc, plan=plan, screen=screen.model_dump(mode="json"))
             return plan, meta
         if target.kind == "instrument":
@@ -1564,6 +1675,18 @@ def _plan(uow, row, target: Target, refs: Callable | None = None) -> tuple[dict,
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {_factory_numbers(uow, task.id).get(target.position) or f'№ {target.position}'}: "
                             "сторона А — к порту 1, сторона Б — к порту 2")
+        # Переходы между кабелями стенда и разъёмами КБ — показать; поправку для КБ ERP пока не вносит: файл перехода
+        # снят на сетке «ОТК — переход», а КБ меряют на полосе ЭТК (интерполяция запрещена, СТО 12.2).
+        ends = [(e.get("side") or "", e.get("article") or "") for e in (assembly["norm"].get("ends")
+                or (assembly["norm"].get("components") or {}).get("ends") or []) if e.get("article")]
+        if refs is not None and len(ends) == 2:
+            try:
+                chain, problem, _first = _adapter_chain(uow, row, ends, refs()[0])
+            except Refusal:
+                chain, problem = [], None
+            plan["adapters"] = _chain_view(chain)
+            plan["adapter_note"] = problem or ("поправка на переходы для КБ пока не вносится — сетка файла перехода "
+                                               "другая, чем полоса ЭТК" if chain else None)
         meta = bench.run("assembly", task_id=assembly["task_id"], product_position=target.position, task_number=task.number,
                          task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"))
         return plan, meta
@@ -2430,7 +2553,10 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
     в пределах ±U ВАЦ от нормы (то же правило, что у КБ задания); тогда — перемер с поворотом разъёма на 120°, и если
     перемер тоже на границе, решает контролёр («Принять» / «Брак», владелец 01.12.2026)."""
     desc, plan_card = item["adhoc"], item["plan"]
-    measured = select_band(data, plan_card["band_mhz"][1] * 1e6)
+    top = plan_card["band_mhz"][1] * 1e6
+    measured = select_band(data, top)
+    if desc.get("adapters"):
+        measured = _remove_adapters(uow, desc["adapters"], measured, top)
     worst, mhz = _peak(measured)
     limit = float(desc["norm"]["vswrMax"])
     table = uncertainty_for(row.snapshot.get("vna_model") or bench.VNA_MODEL)

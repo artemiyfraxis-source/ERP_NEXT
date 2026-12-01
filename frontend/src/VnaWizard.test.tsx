@@ -193,3 +193,34 @@ it("opens the methodology page from the choice step", async () => {
   fireEvent.click(within(back).getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
+
+it("names the adapters to the stand's SMA cables, blocks an uncharacterized one and jumps to measuring it", async () => {
+  const adapter = { end: "A", instrument_id: "si-031", number: "СИ.031", name: "Переходник SMA male–SMA male", text: "SMA вилка – SMA вилка", characterized: false };
+  const adhoc = { kind: "adhoc" as const, connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 };
+  const item: VnaBenchItem = { id: "i1", version: 7, target: { ...adhoc, name: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм" },
+    plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValueOnce({ ...plan, adapters: [adapter], adapter_to_measure: adapter,
+    refusal: { code: "adapter_uncharacterized", message: "Сначала померьте переход СИ.031 (SMA вилка – SMA вилка) — без его файла поправку не учесть" } })
+    .mockResolvedValue({ ...plan, screen_name: "ОТК — переход" });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/^Сначала померьте переход СИ\.031/)).toBeInTheDocument();
+  expect(screen.getByText("Через переходы: СИ.031 (SMA вилка – SMA вилка)")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Замерить" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Померить переход СИ.031" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { kind: "instrument", instrument_id: "si-031", number: "СИ.031",
+    name: "Переходник SMA male–SMA male", serial_number: null }));
+  expect(await screen.findByRole("heading", { name: "СИ.031" })).toBeInTheDocument();
+});
+
+it("says the adapter correction is taken into account when every adapter has its file", async () => {
+  const adapter = { end: "B", instrument_id: "si-034", number: "СИ.034", name: "Переходник SMA female–SMA female", text: "SMA розетка – SMA розетка", characterized: true };
+  const item: VnaBenchItem = { id: "i1", version: 7, target: { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG-316", length_mm: 100, name: "Сборка A – B" },
+    plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [adapter] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("Поправка на переходы — учтена")).toBeInTheDocument();
+  expect(screen.getByText("Через переходы: СИ.034 (SMA розетка – SMA розетка)")).toBeInTheDocument();
+});

@@ -32,6 +32,7 @@ import {
   type VnaBenchDevice,
   type VnaBenchFixture,
   type VnaBenchItem,
+  type VnaBenchAdapter,
   type VnaBenchPlan,
   type VnaBenchSession,
   type VnaBenchSessionInput,
@@ -1066,6 +1067,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {session && !plan && !error && <p className="empty" role="status">Составляю план замера…</p>}
+      {plan && target.kind !== "instrument" && <AdapterLine plan={plan} measureFirst={(adapter) => {
+        setChoice("si");
+        void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
+          serial_number: null });
+      }} />}
       {plan?.refusal && <div className="warning-inline" role="alert">{refusalText(plan.refusal)}{wrongCalibration && target.kind === "assembly"
         ? " Для КБ калибровка идёт на полосе его ЭТК: текущий сеанс закроется, откроется новый — и снова калибровка АКМ." : ""}</div>}
       {plan && target.kind === "instrument" && !wrongCalibration && <details className="vna-bench-settings"><summary>Оснастка и частота · {target.left || target.right ? "с оснасткой" : "напрямую"}</summary><div className="vna-bench-chain">
@@ -1111,6 +1117,20 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   </div>
   {methodOpen && <VnaMethodWindow close={() => setMethodOpen(false)} />}
   </>;
+}
+
+/** Переходы между кабелями стенда и изделием: какие, учтена ли поправка, какой переход померить первым. */
+function AdapterLine({ plan, measureFirst }: { plan: VnaBenchPlan; measureFirst: (adapter: VnaBenchAdapter) => void }) {
+  const adapters = plan.adapters ?? [];
+  const first = plan.adapter_to_measure ?? null;
+  if (!adapters.length && !first && !plan.adapter_note) return <p className="muted-text vna-adapters">Напрямую к кабелям стенда — без переходов.</p>;
+  const all = adapters.length > 0 && adapters.every((adapter) => adapter.characterized);
+  return <div className="vna-adapters">
+    {adapters.length > 0 && <span>Через переходы: {adapters.map((adapter) => `${adapter.number} (${adapter.text})`).join(", ")}</span>}
+    {first ? <button type="button" className="secondary" onClick={() => measureFirst(first)}>Померить переход {first.number}</button>
+      : plan.adapter_note ? <span className="machine-muted">{plan.adapter_note}</span>
+        : all ? <span className="tone-ok">Поправка на переходы — учтена</span> : null}
+  </div>;
 }
 
 /** Сеанс под объект: КБ — на полосе ЭТК задания, набор SMA-MF06 — «Характеристика мер», СИ — «ОТК — переход». */

@@ -125,7 +125,15 @@ export interface VnaBenchPlan {
   connection_hint: string | null;
   /** Почему замер по плану невозможен (нет полосы в ЭТК, профиль > 4001 точки, другая калибровка). */
   refusal: VnaBenchRefusal | null;
+  /** Переходы между кабелями стенда (концы SMA) и разъёмами изделия; `characterized` — у перехода есть свой файл. */
+  adapters?: VnaBenchAdapter[];
+  /** КБ: почему поправка на переходы не вносится (или какой переход нужен). */
+  adapter_note?: string | null;
+  /** «Сначала померьте переход СИ.0xx»: какой переход мерить первым. */
+  adapter_to_measure?: VnaBenchAdapter | null;
 }
+
+export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean }
 
 export interface VnaBenchConnection {
   no: number;
