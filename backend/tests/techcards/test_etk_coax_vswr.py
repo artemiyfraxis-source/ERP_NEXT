@@ -199,13 +199,13 @@ def test_831k_rg58cu_is_the_shops_baltic_signal_bs1889_rated_to_6_ghz():
     """Owner 01.12.2026: the shop's RG58C/U is Балтик Сигнал BS1889 — its own card «RG-58 C/U», found by the mark and
     by the article; rated 0–6000 МГц by the maker's passport, which beats the web page («до 3 ГГц»): КБ1 0,51 м and
     КБ2 1,01 м get 1…6000 МГц, not the SMA-C58P 12,4 ГГц and not the generic RG-58's 1 ГГц. The loss at 6 ГГц is
-    extrapolated from the passport table (to 3000 МГц)."""
+    extrapolated from the passport table (to 3000 МГц) as a·√f + b·f through its two highest points (2,7 and 3 ГГц)."""
     cards = tuple(card_from_seed(item, index) for index, item in enumerate(SEED))
-    expected = {510: (2.0, 0.99), 1010: (2.0, 1.95)}
+    expected = {510: (2.0, 1.0), 1010: (2.0, 1.99)}
     for length, (vswr, s21) in expected.items():
         norm = enrich_coax_vswr_norm(_config_831(length), C58P, cards)["coax"]["vswrNorm"]
         assert norm["bandMhz"] == [1.0, 6000.0] and norm["cable"]["name"] == "RG-58 C/U"
-        assert norm["vswrMax"] == vswr and norm["s21Db"] == s21 and norm["cable"]["lossDbM"] == 1.9339
+        assert norm["vswrMax"] == vswr and norm["s21Db"] == s21 and norm["cable"]["lossDbM"] == 1.9672
 
 
 def test_the_new_band_is_its_own_row_in_the_revision_changes():

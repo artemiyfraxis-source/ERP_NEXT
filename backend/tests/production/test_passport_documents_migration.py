@@ -11,7 +11,7 @@ import pytest
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_box_luhn_migration import _config
 
-PARENT = "0224_production_qc_reviews"
+PARENT = "0225_coax_cable_makers"
 REVISION = "0226_production_passport_documents"
 PDF = b"%PDF-1.3 passport"
 
