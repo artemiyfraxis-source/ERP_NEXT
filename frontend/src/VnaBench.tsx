@@ -814,9 +814,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     }
   }
 
-  async function pick(next: VnaBenchTarget) {
+  async function pick(next: VnaBenchTarget, autoOpen = true) {
     setTarget(next); setFmaxText(""); setFmaxError("");
-    if (!session && canEdit && !busy && !blockedStart) await open(sessionInput(next));
+    if (autoOpen && !session && canEdit && !busy && !blockedStart) await open(sessionInput(next));
     else await loadPlan(next);
   }
 
@@ -843,7 +843,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     try {
       const result = await vnaBenchApi.resolve(text);
       setCandidates(result.candidates);
-      if (result.candidates.length === 1) await pick(result.candidates[0]);
+      // Ссылка из ОТК только выбирает изделие: сеанс (F5, закладка) открывает «Открыть сеанс» оператора.
+      if (result.candidates.length === 1) await pick(result.candidates[0], !linked);
     } catch (reason) {
       setError(failureText(reason, "Объект не найден"));
     } finally {

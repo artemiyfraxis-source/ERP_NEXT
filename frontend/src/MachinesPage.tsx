@@ -230,6 +230,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const incoming = resolved?.route === route ? resolved.context : null;
   const routeError = resolved?.route === route ? resolved.error : "";
   const sourceReady = !hasSource || Boolean(incoming);
+  const otkHandled = useRef("");
   const wantsBench = useRef(urlParam("tab") === "vna" || Boolean(urlParam("otk_serial").trim()));
   const [chosen, setView] = useState<View | null>(initialView ?? (wantsBench.current ? "equipment" : null));
   useEffect(() => {
@@ -278,11 +279,15 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   }, [data,rows]);
   // Ссылка на рабочее место ВАЦ (`&tab=vna`, в т. ч. старая из ОТК): карточка Planar, которым оно управляет.
   useEffect(() => {
-    if (!wantsBench.current || !data || benchNumber === null) return;
+    if (!otkSerial) otkHandled.current = "";
+    // Новая ссылка `otk_serial` при уже открытой странице (popstate) открывает карточку ВАЦ заново, с новым изделием.
+    const freshLink = Boolean(otkSerial) && otkHandled.current !== otkSerial;
+    if (!(wantsBench.current || freshLink) || !data || benchNumber === null) return;
     wantsBench.current = false;
+    if (freshLink) otkHandled.current = otkSerial!;
     const row = rows.find((item) => drivesBench(item, benchNumber)) ?? rows.find((item) => item.vna === "s2vna");
     setOpen(row ?? (benchNumber ? "bench" : null));
-  }, [data, benchNumber, rows]);
+  }, [data, benchNumber, rows, otkSerial]);
   // Открытая карточка Planar держит `&tab=vna` в адресе — её можно сохранить закладкой.
   const opened = equipment ? (sourceReady ? rows.find((row) => row.equipment_id === equipment) ?? null : null)
     : hasSource ? null : open === "bench" ? null : open && (rows.find((row) => row.key === open.key) ?? open);
@@ -359,7 +364,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
       : opened?.marking && opened.equipment_id
         ? <MarkingMachineCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openJournal={() => setJournalOf(opened)} />
         : open === "bench" || opened?.vna
-          ? <AnalyserCard row={opened} benchNumber={benchNumber} canQuality={canQuality} close={closeMachine} otkSerial={otkSerial} />
+          ? <AnalyserCard key={otkSerial ?? ""} row={opened} benchNumber={benchNumber} canQuality={canQuality} close={closeMachine} otkSerial={otkSerial} />
           : opened?.station ? <WarehouseDeviceCard row={opened} station={opened.station} close={closeMachine} />
           : opened && hasWorkCard(opened)
             ? <MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} />

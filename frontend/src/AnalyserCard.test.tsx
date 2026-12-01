@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AnalyserCard, arinstStatus } from "./AnalyserCard";
 import type { MachineRow } from "./machinesApi";
@@ -183,6 +183,20 @@ it("the «Журнал замеров» tab lists the instrument's measurements 
   await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27"));
   fireEvent.change(screen.getByLabelText("Замеры по дату"), { target: { value: "2026-11-28" } });
   await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27&date_to=2026-11-28"));
+});
+
+it("a second otk_serial link on the open page searches the new number", async () => {
+  const calls: string[] = [];
+  serve(calls);
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  render(<MachinesPage canQuality />);
+  await screen.findByRole("dialog", { name: /СИ\.002/ });
+  expect(calls.filter((call) => call.startsWith("POST") && call.endsWith("/resolve"))).toHaveLength(0);
+  for (const number of ["FRX.831К.КБ1.3", "FRX.831К.КБ1.4"]) {
+    act(() => { window.history.pushState({}, "", `/?section=machines&tab=vna&otk_serial=${encodeURIComponent(number)}`); window.dispatchEvent(new PopStateEvent("popstate")); });
+    expect(await screen.findByText(new RegExp(`Изделие с заводским номером «${number.replace(/\./g, "\.")}» не найдено`))).toBeTruthy();
+  }
+  expect(calls.filter((call) => call === "POST /api/production/vna-bench/resolve")).toHaveLength(2);
 });
 
 it("a link with otk_serial opens the VNA card and searches that factory number on the bench", async () => {

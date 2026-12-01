@@ -1246,6 +1246,9 @@ def test_history_lists_the_bench_measurements_newest_first_and_filters_by_moscow
     assert rows[1]["factory_number"] == "FRX.831К.КБ1.2" and rows[1]["verdict"] == "fail"
     assert rows[1]["max_vswr"] == 2.4 and rows[1]["operator"] == "Петров" and rows[1]["project"] == "831К." and rows[1]["item"] == "КБ1"
     assert rows[0]["factory_number"] is None
+    assert set(rows[1]) == {"id", "measured_at", "factory_number", "serial_number", "product", "item", "project", "task_number",
+                            "position", "attempt", "verdict", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "operator"}
+    assert rows[1]["task_number"] == "ИС-1" and rows[1]["position"] == 2 and rows[1]["norm_vswr_max"] == 1.5
     one_day = env["admin"].get(URL + "/history", params={"date_from": "2026-11-27", "date_to": "2026-11-27"}).json()
     assert len(one_day["rows"]) == 2 and not one_day["truncated"]
     assert env["admin"].get(URL + "/history", params={"date_from": "2026-11-28"}).json()["rows"][0]["serial_number"] == "ИС-2-0001"
@@ -1267,3 +1270,11 @@ def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(e
         found = post(env, "/resolve", {"query": query})["candidates"]
         assert [(c["kind"], c["position"], c["serial"]) for c in found] == [("assembly", 3, "FRX.831К.КБ1.3")]
     assert post(env, "/resolve", {"query": "FRX.831К.КБ1.9"})["candidates"] == []
+
+
+@pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])
+def test_history_follows_the_bench_right(env, monkeypatch, permissions, status):
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=Actor(id=uuid4(), name="Наблюдатель", department="ОТК"), email="viewer@example.test",
+        roles=frozenset(), permissions=permissions))
+    assert env["admin"].get(URL + "/history").status_code == status

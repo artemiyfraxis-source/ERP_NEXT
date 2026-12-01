@@ -700,19 +700,22 @@ def history(_principal: Person, factory: Factory, instrument_id: UUID | None = N
         if vna is None:
             return {"rows": [], "truncated": False}
         m, s, t = ProductionVswrMeasurementRow, ProductionSerialRow, ProductionTaskRow
-        query = (select(m, s, t).join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
+        # Only the journal's columns: no curve (`trace`, `traces`) or file bodies of up to 500 measurements.
+        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.max_vswr, m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
+                        s.factory_number, s.serial_number, s.position, t.name, t.item, t.project, t.number)
+                 .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
         if date_from:
             query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
         if date_to:
             query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
         found = uow.session.execute(query).all()
-        rows = [dict(id=str(m_.id), measured_at=as_utc(m_.measured_at), factory_number=s_.factory_number,
-                     serial_number=s_.serial_number, product=t_.name, item=t_.item, project=t_.project,
-                     task_number=t_.number, position=s_.position, attempt=m_.attempt, verdict=m_.verdict,
-                     max_vswr=float(m_.max_vswr), max_vswr_mhz=float(m_.max_vswr_mhz),
-                     norm_vswr_max=float(m_.norm_vswr_max) if m_.norm_vswr_max is not None else None,
-                     operator=m_.inspector_name) for m_, s_, t_ in found[:HISTORY_LIMIT]]
+        rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
+                     serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
+                     task_number=r.number, position=r.position, attempt=r.attempt, verdict=r.verdict,
+                     max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
+                     norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
+                     operator=r.inspector_name) for r in found[:HISTORY_LIMIT]]
         return {"rows": rows, "truncated": len(found) > HISTORY_LIMIT}
 
 
