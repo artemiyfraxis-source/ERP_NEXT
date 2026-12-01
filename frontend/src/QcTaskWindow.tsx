@@ -1,0 +1,175 @@
+import { useEffect, useState } from "react";
+import { productionApi, type ProductionInstrument } from "./api";
+import { DataTable, type DataColumn } from "./DataTable";
+import { formatMoment, formatNumber } from "./format";
+import { PageWindow } from "./PageWindow";
+import { vswrProgressText, STATE_MARKS } from "./QcBoard";
+import { QcItemPanel, itemNumber } from "./QcItemWindow";
+import { QcDecisionWindow } from "./QcRejectWindow";
+import { QcVnaPanel } from "./QcVnaPanel";
+import { printCoaxPassport } from "./coaxPassportPrint";
+import { qualityApi, type QcBoardGroup, type QcDisposition, type QcTaskCard } from "./qualityApi";
+import { useCanPrint } from "./rights";
+
+type TaskItem = QcTaskCard["items"][number];
+type Measurement = QcTaskCard["measurements"][number];
+
+const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
+
+/** «831К. · КБ1» — задание на экранах ОТК называется проектом и КБ (номер ПЗ — только в подсказке). */
+export function taskTitle(task: { project: string; item: string }): string {
+  return [task.project, task.item.split(".").pop()].filter(Boolean).join(" · ");
+}
+
+/** «КСВН ≤ 1,99 в полосе 1–12 400 МГц · по комплектующим: …» — норма карточки задания. */
+export function normText(norm: QcTaskCard["norm"]): string {
+  if (!norm) return "";
+  if (norm.status !== "ok" || norm.vswr_max == null) return `КСВН: норма не установлена${norm.reason ? ` (${norm.reason})` : ""}`;
+  const band = norm.band_mhz && norm.band_mhz[0] != null && norm.band_mhz[1] != null
+    ? ` в полосе ${num(norm.band_mhz[0], 0)}–${num(norm.band_mhz[1], 0)} МГц` : "";
+  const basis = norm.source === "customer" ? "норма заказчика из КД" : norm.basis ?? "";
+  return `КСВН ≤ ${num(norm.vswr_max)}${band}${basis ? ` · ${basis}` : ""}`;
+}
+
+/** Что мерить следующим: выбранное изделие, если его ещё надо мерить, иначе первое по номеру. */
+export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | null {
+  // По изделиям — сданное и ещё не решённое без годного замера (после доработки — снова); партией — не мерянное из выборки.
+  const needs = (item: TaskItem) => item.in_sample && (card.items_mode
+    ? item.in_qc && (item.state === "waiting" || item.state === "open") && item.vswr?.verdict !== "pass"
+    : !item.vswr && item.state !== "scrapped");
+  const chosen = card.items.find((item) => item.serial_id === selected);
+  if (chosen && needs(chosen)) return chosen;
+  return [...card.items].sort((left, right) => left.position - right.position).find(needs) ?? null;
+}
+
+/** Карточка задания ОТК (владелец 01.12.2026): норма и полоса, изделия плиткой по заводскому номеру, ВАЦ под это
+ *  задание (сеанс на полосе ЭТК, калибровка АКМ, «Следующее: …»), чек-лист и решение выбранного изделия, все замеры
+ *  задания (файлы, Excel). Партия — коробки задания открываются прежним окном ОТК коробки. */
+export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide, instruments, batches = [], close, onChanged, onOpenBatch }: {
+  taskId: string;
+  initialSerial?: string;
+  canQuality: boolean;
+  canDecide: boolean;
+  instruments: ProductionInstrument[];
+  /** Коробки задания партией на доске — «Принять коробку…» открывает окно ОТК коробки. */
+  batches?: QcBoardGroup[];
+  close: () => void;
+  onChanged: () => Promise<void> | void;
+  onOpenBatch: (group: QcBoardGroup) => void;
+}) {
+  const [card, setCard] = useState<QcTaskCard | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [error, setError] = useState("");
+  const [selected, setSelected] = useState(initialSerial);
+  const [refresh, setRefresh] = useState(0);
+  const [deciding, setDeciding] = useState<TaskItem | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canPrint = useCanPrint();
+
+  async function load() {
+    try {
+      const next = await qualityApi.task(taskId);
+      setCard(next);
+      setLoadError("");
+      setSelected((current) => current || nextToMeasure(next, "")?.serial_id
+        || next.items.find((item) => item.in_qc)?.serial_id || "");
+    } catch (reason) {
+      setLoadError(reason instanceof Error ? reason.message : "Карточка задания не загрузилась");
+    }
+  }
+  useEffect(() => { void load(); }, [taskId]);
+
+  const changed = async () => { await load(); setRefresh((value) => value + 1); await onChanged(); };
+
+  async function passport(item: TaskItem) {
+    if (!card) return;
+    setError("");
+    try { printCoaxPassport(await productionApi.vswrPassport(card.task.id, item.position)); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
+  }
+  async function decide(disposition: QcDisposition, act: string) {
+    if (!deciding) return;
+    setBusy(true);
+    setError("");
+    try {
+      await qualityApi.dispose(deciding.serial_id, deciding.review_version, disposition, act);
+      setDeciding(null);
+      await changed();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Решение не записано");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const title = card ? taskTitle(card.task) : "задание";
+  const next = card ? nextToMeasure(card, selected) : null;
+  const measures = Boolean(card?.vswr && card.vswr.mode !== "none");
+  const columns: DataColumn<Measurement>[] = [
+    { key: "number", title: "Изделие", value: (row) => row.number },
+    { key: "date", title: "Дата", value: (row) => row.measured_at, render: (row) => formatMoment(row.measured_at) },
+    { key: "max", title: "Макс. КСВН", numeric: true, value: (row) => row.max_vswr, render: (row) => num(row.max_vswr) },
+    { key: "mhz", title: "Частота, МГц", numeric: true, value: (row) => row.max_vswr_mhz, render: (row) => num(row.max_vswr_mhz, 0) },
+    { key: "verdict", title: "Вердикт", value: (row) => row.verdict_name, filter: true },
+    { key: "instrument", title: "СИ", value: (row) => row.instrument },
+    { key: "inspector", title: "Контролёр", value: (row) => row.inspector },
+    { key: "file", title: "Файл", value: () => "", render: (row) => <a className="link-button" href={productionApi.vswrFileUrl(row.id)} download
+      aria-label={`Файл замера ${row.number} ${formatMoment(row.measured_at)}`}>Файл</a> },
+  ];
+
+  return <PageWindow label={`ОТК · ${title}`} width={1280} close={close}>
+    <div className="panel qc-task">
+      {!card && !loadError && <div className="empty">Загрузка карточки задания…</div>}
+      {loadError && <div className="error-banner" role="alert">{loadError}</div>}
+      {card && <>
+        <div className="manual-stock-head qc-task-head">
+          <h2 title={`Задание ${card.task.number}`}>{title}</h2>
+          <span className="qc-task-name">{card.task.name}</span>
+          <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
+        </div>
+        <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText(card.vswr) : "", card.control,
+          card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
+          .filter(Boolean).join(" · ")}</p>
+        {error && <div className="error-banner" role="alert">{error}</div>}
+        {batches.length > 0 && <div className="qc-task-batches">
+          {batches.map((group) => group.box && <button key={group.key} type="button" className="secondary small" disabled={!canQuality}
+            onClick={() => onOpenBatch(group)}>Принять коробку {group.box.code ?? group.box.number} · {group.box.available} шт</button>)}
+        </div>}
+        <div className="qc-tiles" role="list" aria-label="Изделия задания">
+          {card.items.map((item) => {
+            const mark = STATE_MARKS[item.state];
+            const number = itemNumber(item);
+            return <div key={item.serial_id} role="listitem" className={`qc-tile ${mark.tone}${item.serial_id === selected ? " selected" : ""}`}>
+              <button type="button" className="qc-tile-open" aria-pressed={item.serial_id === selected} aria-label={`${number} — ${mark.label}`}
+                onClick={() => setSelected(item.serial_id)}>
+                <b className="tabular">{number}</b>
+                <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
+                <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+              </button>
+              {item.state === "accepted" && canPrint && measures && <button type="button" className="secondary small"
+                aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
+              {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
+                aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}
+            </div>;
+          })}
+        </div>
+        {measures && canQuality && <div className="qc-task-next">
+          {next ? <span>Следующее: <button type="button" className="link-button tabular" onClick={() => setSelected(next.serial_id)}>{itemNumber(next)}</button></span>
+            : <span className="muted">Все сданные изделия задания померены.</span>}
+        </div>}
+        {measures && <QcVnaPanel taskId={card.task.id} canEdit={canQuality} onMeasured={() => void changed()}
+          target={next ? { serialId: next.serial_id, number: next.factory_number || next.serial_number, label: itemNumber(next) } : null} />}
+        {selected && card.items_mode && <QcItemPanel key={selected} serialId={selected} canQuality={canQuality} instruments={instruments}
+          embedded refreshKey={refresh} onChanged={changed} onMeasure={measures ? () => document.querySelector(".qc-vna")?.scrollIntoView?.({ block: "nearest" }) : undefined} />}
+        {card.measurements.length > 0 && <details className="qc-history" open={!card.items_mode}>
+          <summary>Замеры КСВН задания: {card.measurements.length}</summary>
+          <DataTable label="Замеры КСВН задания" storageKey="quality-task-measurements" rows={card.measurements} columns={columns}
+            rowKey={(row) => row.id} exportName={`Замеры КСВН ${title}`} emptyText="Замеров нет." />
+        </details>}
+      </>}
+    </div>
+    {deciding && card && <QcDecisionWindow group={{ key: `task:${card.task.id}`, column: "rejected", kind: "items", task: card.task, control: "",
+      handed_at: null, vswr: null, items: [deciding] }} item={deciding} busy={busy} error={error}
+      close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
+  </PageWindow>;
+}

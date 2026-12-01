@@ -8,12 +8,16 @@
 .qcb-scan { display: flex; gap: 8px; margin-left: auto; flex: 0 1 460px; min-width: 280px; }
 .qcb-scan input { flex: 1; min-width: 0; }
 .qcb-scan-error { margin: 0; }
-.qcb-columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-items: start; }
-.qcb-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; }
-.qcb-column > h2 { margin: 0 0 0 4px; font-size: 14px; font-weight: 500; }
-.qcb-rejected > h2 { color: var(--tone-danger); }
-.qcb-rework > h2 { color: var(--tone-warn); }
+.qcb-tasks, .qcb-decisions { display: flex; flex-direction: column; gap: 8px; }
+.qcb-tasks > h2, .qcb-decisions > h2 { margin: 0; font-size: 15px; font-weight: 500; }
+.qcb-decisions > h2 { color: var(--tone-danger); }
+.qcb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; align-items: start; }
 .qcb-empty { margin: 0; padding: 8px 4px; font-size: 13px; }
+.qcb-task-open { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 0; border: 0; background: none; color: var(--foreground);
+  font: inherit; text-align: left; cursor: pointer; }
+.qcb-task-open b { font-size: 15px; font-weight: 600; }
+.qcb-task-open:hover b, .qcb-task-open:focus-visible b { color: var(--primary); }
+.qcb-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .qcb-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .qcb-head { display: flex; flex-direction: column; gap: 0; min-width: 0; }
 .qcb-head b { font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
@@ -69,11 +73,7 @@
 .qc-dispositions legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--muted-foreground); }
 .qc-reject .qc-dispositions label { flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 
-@media (max-width: 1100px) {
-  .qcb-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-width: 760px) {
-  .qcb-columns { grid-template-columns: 1fr; }
   .qcb-scan { margin-left: 0; flex-basis: 100%; }
 }
 @media (pointer: coarse) {
@@ -85,3 +85,30 @@
 .pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .qcb-vswr { font-size: 12px; font-variant-numeric: tabular-nums; }
 .qcb-flow.on { border-color: var(--primary); color: var(--primary); background: var(--sheet-selected); }
+
+/* Карточка задания: изделия плиткой, ВАЦ под задание, выбранное изделие. */
+.qc-task { display: flex; flex-direction: column; gap: 12px; }
+.qc-task-head { align-items: center; gap: 12px; }
+.qc-task-head > h2 { margin: 0; }
+.qc-task-head > button { margin-left: auto; min-width: 32px; }
+.qc-task-name { color: var(--muted-foreground); font-size: 14px; }
+.qc-task-sub { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.qc-task-batches, .qc-task-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.qc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px; }
+.qc-tile { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.qc-tile.selected { border-color: var(--primary); background: var(--sheet-selected); }
+.qc-tile-open { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.qc-tile-open b { font-size: 14px; color: var(--foreground); }
+.qc-tile.tone-ok .qc-tile-open > span:first-of-type { color: var(--tone-ok); }
+.qc-tile.tone-warn .qc-tile-open > span:first-of-type { color: var(--tone-warn); }
+.qc-tile.tone-danger .qc-tile-open > span:first-of-type { color: var(--tone-danger); }
+.qc-tile.muted { color: var(--muted-foreground); }
+.qc-vna { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); }
+.qc-vna h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.qc-vna-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; font-size: 13px; }
+.qc-vna-plan, .qc-vna-command, .qc-vna-prompt { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.qc-vna-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qc-vna-result p { margin: 0 0 8px; font-size: 13px; }
+.qc-item-embedded { padding: 0; border: 0; }
+.qc-item-embedded .qc-item-head h3 { margin: 0; font-size: 15px; }

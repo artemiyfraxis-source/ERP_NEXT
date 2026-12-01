@@ -49,7 +49,8 @@ it("shows the checklist with criteria, sources and the VNA machine link for the 
   open(card());
   const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
   expect(within(dialog).getByText("Ждёт ОТК · попытка 1")).toBeInTheDocument();
-  expect(within(dialog).getByText(/831К\. · КБ1 · Кабельная сборка .* · ЭТК ред\. 3 · задание ПЗ-0412/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/831К\. · КБ1 · Кабельная сборка .* · ЭТК ред\. 3 · сдано/)).toBeInTheDocument();
+  expect(dialog.textContent).not.toMatch(/ПЗ-/);
   const table = within(dialog).getByRole("table", { name: "Чек-лист ОТК изделия" });
   expect(within(table).getByRole("row", { name: /КСВН.*≤ 1,99 в полосе 1–12 400 МГц.*по комплектующим/ })).toBeInTheDocument();
   expect(within(table).getByRole("link", { name: "Открыть станок" })).toHaveAttribute("href", "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3");
@@ -120,7 +121,7 @@ it("flow mode opens the VNA capture at once for an unmeasured item", async () =>
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
   vi.spyOn(qualityApi, "item").mockResolvedValue(card());
   render(<QcItemWindow serialId="s3" canQuality flow instruments={[]} close={() => {}} onChanged={() => {}} />);
-  expect(await screen.findByRole("dialog", { name: "Замер КСВН ПЗ-0412-0003" })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "Замер КСВН FRX.831К.КБ1.3" })).toBeInTheDocument();
   expect(productionApi.vswrTask).toHaveBeenCalledWith("t1");
 });
 

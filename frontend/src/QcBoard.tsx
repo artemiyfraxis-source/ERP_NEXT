@@ -1,17 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatMoment, formatNumber } from "./format";
-import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcColumn, type QcItemState, type QcVswrProgress } from "./qualityApi";
+import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcItemState, type QcTaskRef, type QcVswrProgress } from "./qualityApi";
 
 export type QcTypeFilter = "all" | "items" | "batch" | "vswr";
 
-const COLUMNS: Array<{ id: QcColumn; title: string }> = [
-  { id: "waiting", title: "Ждут ОТК" },
-  { id: "rework", title: "На доработке" },
-  { id: "rejected", title: "Брак — решение" },
-  { id: "accepted", title: "Принято" },
-];
-
-/** Значок состояния изделия на доске; та же легенда под доской. */
+/** Значок состояния изделия на доске и в карточке задания; та же легенда под доской. */
 export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; label: string }> = {
   waiting: { mark: "•", tone: "", label: "ждёт" },
   open: { mark: "•", tone: "tone-info", label: "проверяется" },
@@ -19,25 +12,12 @@ export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; labe
   rejected: { mark: "✗", tone: "tone-danger", label: "брак" },
   accepted: { mark: "✓", tone: "tone-ok", label: "годен" },
   scrapped: { mark: "✗", tone: "tone-danger", label: "списан" },
+  idle: { mark: "", tone: "muted", label: "не сдано" },
 };
 
 const TYPE_OPTIONS: Array<{ id: QcTypeFilter; label: string }> = [
   { id: "all", label: "все" }, { id: "items", label: "по изделиям" }, { id: "batch", label: "партией" }, { id: "vswr", label: "с КСВН" },
 ];
-
-function groupMatches(group: QcBoardGroup, project: string, type: QcTypeFilter): boolean {
-  if (project && group.task?.project !== project) return false;
-  if (type === "items") return group.kind === "items";
-  if (type === "batch") return group.kind === "batch";
-  if (type === "vswr") return group.control.startsWith("КСВН") && !group.control.startsWith("КСВН не");
-  return true;
-}
-
-/** Сколько штук в колонке: изделия по номерам, коробки партией — их количеством, брак цеха и коробок — карточкой. */
-export function columnCount(groups: QcBoardGroup[]): number {
-  return groups.reduce((total, group) => total + (group.kind === "items" ? group.items.length
-    : group.kind === "batch" ? Number(group.box?.available ?? 0) : 1), 0);
-}
 
 /** «КСВН ≤ 1,99 · 1 из 50 · померено 2 из 4 · брак 1» — ход замеров задания на карточке доски. */
 export function vswrProgressText(progress: QcVswrProgress): string {
@@ -53,91 +33,115 @@ function VswrLine({ progress }: { progress: QcVswrProgress | null }) {
   return <span className={`qcb-vswr ${tone}`}>{vswrProgressText(progress)}</span>;
 }
 
-function GroupHead({ group, count }: { group: QcBoardGroup; count: string }) {
-  const task = group.task;
-  return <div className="qcb-head">
-    <b>{[task?.project, task?.item?.split(".").pop(), count].filter(Boolean).join(" · ")}</b>
-    {task?.name && <span className="qcb-name" title={task.name}>{task.name}</span>}
-  </div>;
+/** Задание на доске: все его группы (колонки сервера и коробки партией) — одной карточкой. */
+export interface QcTaskCardView {
+  task: QcTaskRef;
+  groups: QcBoardGroup[];
+  items: QcBoardItem[];
+  batches: QcBoardGroup[];
+  control: string;
+  vswr: QcVswrProgress | null;
+  handed_at: string | null;
 }
 
-function ItemChip({ item, onOpen }: { item: QcBoardItem; onOpen: (serialId: string) => void }) {
-  const state = STATE_MARKS[item.state];
-  const number = item.factory_number || item.serial_number;
-  return <button type="button" className={`qcb-chip ${state.tone}`} aria-label={`${number} — ${state.label}`} title={`${number} · ${item.state_name}`}
-    onClick={() => onOpen(item.serial_id)}>{item.short} <span aria-hidden="true">{state.mark}</span></button>;
-}
+const PRIORITY: QcItemState[] = ["rejected", "waiting", "open", "rework", "accepted", "scrapped", "idle"];
 
-function GroupCard({ group, canDecide, onOpenItem, onOpenBatch, onDecide }: {
-  group: QcBoardGroup;
-  canDecide: boolean;
-  onOpenItem: (serialId: string) => void;
-  onOpenBatch: (group: QcBoardGroup) => void;
-  onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
-}) {
-  if (group.kind === "batch" && group.box) {
-    return <article className="qcb-card" aria-label={`${group.task?.project ?? ""} ${group.task?.item ?? ""} партией`}>
-      <GroupHead group={group} count={`партия ${group.box.available} шт`} />
-      <span className="qcb-meta">сдано {formatMoment(group.handed_at)} · коробка {group.box.code ?? group.box.number}</span>
-      <VswrLine progress={group.vswr} />
-      <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onOpenBatch(group)}>Открыть</button></div>
-    </article>;
+/** Карточки заданий из групп доски, по срочности: брак на решение, ждут ОТК, доработка, только принятые. */
+export function taskCards(groups: QcBoardGroup[]): QcTaskCardView[] {
+  const cards = new Map<string, QcTaskCardView>();
+  for (const group of groups) {
+    if ((group.kind !== "items" && group.kind !== "batch") || !group.task) continue;
+    const card = cards.get(group.task.id) ?? { task: group.task, groups: [], items: [], batches: [], control: group.control, vswr: group.vswr, handed_at: group.handed_at };
+    card.groups.push(group);
+    card.items.push(...group.items);
+    if (group.kind === "batch") card.batches.push(group);
+    if (group.handed_at && (!card.handed_at || group.handed_at > card.handed_at)) card.handed_at = group.handed_at;
+    cards.set(group.task.id, card);
   }
-  if (group.kind === "defect" && group.defect) {
+  const rank = (card: QcTaskCardView) => Math.min(...card.items.map((item) => PRIORITY.indexOf(item.state)), card.batches.length ? 1 : 99);
+  return [...cards.values()].map((card) => ({ ...card, items: [...card.items].sort((left, right) => left.position - right.position) }))
+    .sort((left, right) => rank(left) - rank(right) || (left.handed_at ?? "").localeCompare(right.handed_at ?? ""));
+}
+
+function cardMatches(card: QcTaskCardView, project: string, type: QcTypeFilter): boolean {
+  if (project && card.task.project !== project) return false;
+  if (type === "items") return card.items.length > 0;
+  if (type === "batch") return card.batches.length > 0;
+  if (type === "vswr") return Boolean(card.vswr && card.vswr.mode !== "none");
+  return true;
+}
+
+const SUMMARY: Array<{ states: QcItemState[]; label: string; tone: string }> = [
+  { states: ["waiting", "open"], label: "ждут ОТК", tone: "" },
+  { states: ["rework"], label: "на доработке", tone: "tone-warn" },
+  { states: ["rejected"], label: "брак — решение", tone: "tone-danger" },
+  { states: ["accepted"], label: "годны", tone: "tone-ok" },
+  { states: ["scrapped"], label: "списаны", tone: "tone-danger" },
+];
+
+/** «831К. · КБ1» — проект и КБ; номер задания ПЗ на экранах ОТК не нужен (владелец 01.12). */
+const title = (task: Pick<QcTaskRef, "project" | "item">) => [task.project, task.item.split(".").pop()].filter(Boolean).join(" · ");
+
+function TaskCard({ card, onOpenTask }: { card: QcTaskCardView; onOpenTask: (taskId: string, serialId?: string) => void }) {
+  const summary = SUMMARY.map((entry) => ({ ...entry, count: card.items.filter((item) => entry.states.includes(item.state)).length }))
+    .filter((entry) => entry.count > 0);
+  return <article className="qcb-card qcb-task" aria-label={title(card.task)}>
+    <button type="button" className="qcb-task-open" title={`Задание ${card.task.number}`} onClick={() => onOpenTask(card.task.id)}>
+      <b>{title(card.task)}</b>
+      <span className="qcb-name">{card.task.name}</span>
+    </button>
+    <span className="qcb-meta">{card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""}{card.control ? `${card.handed_at ? " · " : ""}${card.control}` : ""}</span>
+    <VswrLine progress={card.vswr} />
+    {summary.length > 0 && <span className="qcb-summary">{summary.map((entry) =>
+      <span key={entry.label} className={entry.tone}>{entry.label} <b className="tabular">{entry.count}</b></span>)}</span>}
+    {card.batches.map((group) => <span key={group.key} className="qcb-meta">партия {group.box?.available} шт · коробка {group.box?.code ?? group.box?.number}</span>)}
+    {card.items.length > 0 && <div className="qcb-chips">{card.items.map((item) => {
+      const state = STATE_MARKS[item.state];
+      const number = item.factory_number || item.short;
+      return <button key={item.serial_id} type="button" className={`qcb-chip ${state.tone}`} aria-label={`${number} — ${state.label}`}
+        title={`${number} · ${item.state_name}`} onClick={() => onOpenTask(card.task.id, item.serial_id)}>
+        {item.short} <span aria-hidden="true">{state.mark}</span></button>;
+    })}</div>}
+    <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onOpenTask(card.task.id)}>Открыть</button></div>
+  </article>;
+}
+
+function DecisionCard({ group, canDecide, onDecide }: { group: QcBoardGroup; canDecide: boolean; onDecide: (group: QcBoardGroup) => void }) {
+  const head = group.task ? title(group.task) : "";
+  if (group.defect) {
     const defect = group.defect;
     return <article className="qcb-card" aria-label={`Брак цеха ${defect.number}`}>
-      <GroupHead group={group} count={`брак цеха ${defect.quantity} шт`} />
+      <b>{[head, `брак цеха ${defect.quantity} шт`].filter(Boolean).join(" · ")}</b>
+      {group.task?.name && <span className="qcb-name">{group.task.name}</span>}
       <span className="qcb-line"><b className="tabular">{defect.number}</b> {defect.character} — {defect.description}</span>
       <span className="qcb-meta">{defect.operator} · {formatMoment(group.handed_at)}</span>
       {canDecide && <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onDecide(group)}>Решение…</button></div>}
     </article>;
   }
-  if (group.kind === "box_reject" && group.rejection) {
-    const rejection = group.rejection;
-    return <article className="qcb-card" aria-label={`Брак ОТК ${rejection.defect_number ?? ""}`}>
-      <GroupHead group={group} count={`брак ОТК ${rejection.rejected} шт`} />
-      <span className="qcb-line"><b className="tabular">{rejection.defect_number}</b> {rejection.character} — {rejection.description}</span>
-      <span className="qcb-meta">коробка {rejection.box} · {formatMoment(group.handed_at)}</span>
-      {canDecide && <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onDecide(group)}>Решение…</button></div>}
-    </article>;
-  }
-  const items = group.items;
-  return <article className="qcb-card" aria-label={`${group.task?.project ?? ""} ${group.task?.item ?? ""}`}>
-    <GroupHead group={group} count={`${items.length} шт`} />
-    {group.column === "waiting" && <>
-      <span className="qcb-meta">сдано {formatMoment(group.handed_at)}{group.control ? ` · ${group.control}` : ""}</span>
-      <VswrLine progress={group.vswr} />
-      <div className="qcb-chips">{items.map((item) => <ItemChip key={item.serial_id} item={item} onOpen={onOpenItem} />)}</div>
-    </>}
-    {group.column === "rework" && items.map((item) => <div key={item.serial_id} className="qcb-row">
-      <ItemChip item={item} onOpen={onOpenItem} /><span className="qcb-line">{item.reason || item.defect_description}</span>
-      <span className="qcb-meta">вернул {formatMoment(item.disposed_at ?? item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span>
-    </div>)}
-    {group.column === "rejected" && items.map((item) => <div key={item.serial_id} className="qcb-row">
-      <ItemChip item={item} onOpen={onOpenItem} />
-      <span className="qcb-line"><b className="tabular">{item.defect_number}</b> {item.defect_character} — {item.defect_description}</span>
-      <span className="qcb-meta">брак ОТК {formatMoment(item.decided_at)}</span>
-      {canDecide && <div className="qcb-actions"><button type="button" className="secondary small" aria-label={`Решение по браку ${item.factory_number || item.serial_number}`}
-        onClick={() => onDecide(group, item)}>Решение…</button></div>}
-    </div>)}
-    {group.column === "accepted" && <div className="qcb-chips">{items.map((item) => <ItemChip key={item.serial_id} item={item} onOpen={onOpenItem} />)}</div>}
+  const rejection = group.rejection!;
+  return <article className="qcb-card" aria-label={`Брак ОТК ${rejection.defect_number ?? ""}`}>
+    <b>{[head, `брак ОТК ${rejection.rejected} шт`].filter(Boolean).join(" · ")}</b>
+    {group.task?.name && <span className="qcb-name">{group.task.name}</span>}
+    <span className="qcb-line"><b className="tabular">{rejection.defect_number}</b> {rejection.character} — {rejection.description}</span>
+    <span className="qcb-meta">коробка {rejection.box} · {formatMoment(group.handed_at)}</span>
+    {canDecide && <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onDecide(group)}>Решение…</button></div>}
   </article>;
 }
 
-/** Доска ОТК (план ОТК v2 §2.1): четыре колонки, КБ — карточкой в каждой колонке, где у неё есть изделия. */
+/** Доска ОТК (владелец 01.12.2026): карточка на каждое задание — «831К. · КБ1», изделие, ход КСВН, состояния изделий;
+ *  открывается карточкой задания. Ниже — брак цеха и брак ОТК коробок на решение «Ресурсного планирования». */
 export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all", flow = false, onFlow, itemOpen = false,
-  onOpenItem, onOpenBatch, onDecide }: {
+  onOpenTask, onDecide }: {
   board: QcBoard;
   canQuality: boolean;
   canDecide: boolean;
   initialFilter?: QcTypeFilter;
-  /** «Поток» (бывший режим «Замеров КСВН»): скан → карточка изделия с замером на ВАЦ → после замера снова скан. */
+  /** «Поток»: скан → карточка задания на этом изделии с замером на ВАЦ → закрыли — снова скан. */
   flow?: boolean;
   onFlow?: (on: boolean) => void;
-  /** Открыта карточка изделия: в «Потоке» поле скана берёт фокус, когда она закрылась. */
+  /** Открыта карточка: в «Потоке» поле скана берёт фокус, когда она закрылась. */
   itemOpen?: boolean;
-  onOpenItem: (serialId: string) => void;
-  onOpenBatch: (group: QcBoardGroup) => void;
+  onOpenTask: (taskId: string, serialId?: string) => void;
   onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
 }) {
   const [project, setProject] = useState("");
@@ -147,9 +151,11 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
   const [scanning, setScanning] = useState(false);
   const scanInput = useRef<HTMLInputElement>(null);
   useEffect(() => { if (flow && !itemOpen) scanInput.current?.focus(); }, [flow, itemOpen]);
-  const projects = useMemo(() => [...new Set(board.groups.map((group) => group.task?.project).filter((value): value is string => Boolean(value)))]
-    .sort((left, right) => left.localeCompare(right, "ru")), [board]);
-  const shown = board.groups.filter((group) => groupMatches(group, project, type));
+  const cards = useMemo(() => taskCards(board.groups), [board]);
+  const decisions = board.groups.filter((group) => group.kind === "defect" || group.kind === "box_reject");
+  const projects = useMemo(() => [...new Set(cards.map((card) => card.task.project).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right, "ru")), [cards]);
+  const shown = cards.filter((card) => cardMatches(card, project, type));
 
   async function submitScan() {
     const text = scan.trim();
@@ -158,8 +164,8 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
     setScanError("");
     try {
       const found = (await qualityApi.scan(text)).items;
-      if (found.length === 1) { setScan(""); onOpenItem(found[0].serial_id); }
-      else setScanError(found.length ? `«${text}» — несколько изделий: ${found.map((item) => item.task_number).join(", ")}` : `«${text}» — изделие не найдено`);
+      if (found.length === 1) { setScan(""); onOpenTask(found[0].task_id, found[0].serial_id); }
+      else setScanError(found.length ? `«${text}» — несколько изделий: ${found.map((item) => title(item)).join(", ")}` : `«${text}» — изделие не найдено`);
     } catch (reason) {
       setScanError(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
     } finally {
@@ -182,29 +188,25 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
       {canQuality && <form className="qcb-scan" role="search" onSubmit={(event) => { event.preventDefault(); void submitScan(); }}>
         <input ref={scanInput} name="qc-scan" autoComplete="off" aria-label="Скан или номер изделия" placeholder="Скан или номер изделия: FRX.831К.КБ1.3"
           value={scan} onChange={(event) => { setScan(event.target.value); setScanError(""); }} />
-        <button type="submit" className="primary small" disabled={!scan.trim() || scanning}>Открыть</button>
+        <button type="submit" className="primary small" disabled={!scan.trim() || scanning}>Найти</button>
         {onFlow && <button type="button" className={`secondary small qcb-flow${flow ? " on" : ""}`} aria-pressed={flow}
-          title="Скан изделия открывает его замер на ВАЦ; после замера — снова скан" onClick={() => onFlow(!flow)}>Поток: скан → замер → следующий</button>}
+          title="Скан изделия открывает его задание с замером на ВАЦ; закрыли — снова скан" onClick={() => onFlow(!flow)}>Поток: скан → замер → следующий</button>}
       </form>}
     </div>
     {scanError && <p className="danger-text qcb-scan-error" role="alert">{scanError}</p>}
-    <div className="qcb-columns">
-      {COLUMNS.map((column) => {
-        const groups = shown.filter((group) => group.column === column.id);
-        const title = column.id === "accepted" ? `${column.title} · ${board.accepted_days} дней` : column.title;
-        return <section key={column.id} className={`qcb-column qcb-${column.id}`} aria-label={column.title}>
-          <h2>{title} · <span className="tabular">{columnCount(groups)}</span></h2>
-          {groups.length ? groups.map((group) => <GroupCard key={group.key} group={group} canDecide={canDecide}
-            onOpenItem={onOpenItem} onOpenBatch={onOpenBatch} onDecide={onDecide} />)
-            : <p className="empty qcb-empty">{column.id === "waiting" ? "Изделий на проверку нет — они появятся, когда монтажник сдаст коробку с последней операции."
-              : column.id === "rework" ? "Ничего не на доработке." : column.id === "rejected" ? "Брака на решение нет." : "Пока ничего не принято."}</p>}
-        </section>;
-      })}
-    </div>
+    <section className="qcb-tasks" aria-label="Задания ОТК">
+      <h2>Задания · <span className="tabular">{shown.length}</span></h2>
+      {shown.length ? <div className="qcb-grid">{shown.map((card) => <TaskCard key={card.task.id} card={card} onOpenTask={onOpenTask} />)}</div>
+        : <p className="empty qcb-empty">Изделий на проверку нет — они появятся, когда монтажник сдаст коробку с последней операции.</p>}
+    </section>
+    {decisions.length > 0 && <section className="qcb-decisions" aria-label="Брак цеха и коробок — решение">
+      <h2>Брак цеха и коробок — решение · <span className="tabular">{decisions.length}</span></h2>
+      <div className="qcb-grid">{decisions.map((group) => <DecisionCard key={group.key} group={group} canDecide={canDecide} onDecide={onDecide} />)}</div>
+    </section>}
     <p className="qcb-legend" aria-label="Обозначения">
       {(["accepted", "waiting", "rework", "rejected"] as QcItemState[]).map((state) =>
         <span key={state} className={STATE_MARKS[state].tone}><span aria-hidden="true">{STATE_MARKS[state].mark}</span> {STATE_MARKS[state].label}</span>)}
-      <span className="muted">Номер — карточка изделия; партия — окно коробки.</span>
+      <span className="muted">Карточка — задание: изделия, замер на ВАЦ, решение; номер — сразу на этом изделии.</span>
     </p>
   </div>;
 }

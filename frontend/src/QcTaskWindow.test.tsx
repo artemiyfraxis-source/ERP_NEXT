@@ -1,0 +1,127 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { productionApi } from "./api";
+import * as passportPrint from "./coaxPassportPrint";
+import { QcTaskWindow, nextToMeasure, normText } from "./QcTaskWindow";
+import { qualityApi, type QcItemCard, type QcTaskCard } from "./qualityApi";
+import { setRightsPrincipal } from "./rights";
+import { vnaBenchApi, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+
+const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
+const vswr = { id: "m1", attempt: 1, max_vswr: 1.27, max_vswr_mhz: 11820, norm_vswr_max: 1.99, verdict: "pass" as const, verdict_name: "Годно",
+  measured_at: "2026-11-27T15:44:00+03:00", inspector: "Контролёр", instrument: "СИ.002 Planar S50180" };
+const tile = (position: number, state: QcTaskCard["items"][number]["state"], extra: Partial<QcTaskCard["items"][number]> = {}): QcTaskCard["items"][number] => ({
+  serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ1.${position}`, short: `.КБ1.${position}`,
+  state, state_name: { waiting: "Ждёт ОТК", open: "Проверяется", rework: "На доработке", rejected: "Брак — решение", accepted: "Годен", scrapped: "Списан", idle: "Не сдано в ОТК" }[state],
+  attempt: 1, version: 0, review_version: 2, reason: "", defect_number: state === "rejected" ? "Б-000004-2" : null, defect_character: "4.8.16 КСВН вне нормы",
+  defect_description: "КСВН 2,31 > 1,99", decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
+  in_qc: state !== "idle", in_sample: true, vswr: null, ...extra,
+});
+const card: QcTaskCard = {
+  task, etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, control: "КСВН каждое · паспорт",
+  handed_at: "2026-11-27T14:10:00+03:00", items_mode: true,
+  norm: { vswr_max: 1.99, band_mhz: [1, 12400], status: "ok", reason: "", basis: "по комплектующим: SMA-C58P ≤ 1,398 ×2", source: "components" },
+  vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 },
+  items: [tile(1, "accepted", { vswr }), tile(2, "rejected", { vswr: { ...vswr, id: "m2", max_vswr: 2.31, verdict: "fail", verdict_name: "Не годно" } }),
+    tile(3, "waiting"), tile(4, "idle")],
+  without_numbers: 0,
+  measurements: [{ ...vswr, serial_id: "s1", number: "FRX.831К.КБ1.1" }],
+};
+const itemCard = {
+  item: { ...tile(3, "waiting"), task, etk: card.etk, handed_at: card.handed_at, status: "В работе", can_check: true, blocked: "", state_label: "Ждёт ОТК" },
+  checks: [], vswr: null, measurements: [], attempts: [], instruments: [], defects: [], sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" },
+  machine: { vna: true, analyser_id: null, link: "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3" },
+} as unknown as QcItemCard;
+const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
+  id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-11-27T14:00:00+03:00",
+  operator: "Контролёр", steps: [{ key: "calibration", status: "pending", result_text: null, refusal: null, finished_at: null }],
+  command: null, items: [], checks: [], ...extra,
+});
+const bench = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
+  device: { pc_name: "ОТК-121", agent_online: true, agent_version: "2.13.5", instrument_number: "СИ.002", instrument_id: "si-002", model: "Planar S50180",
+    serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: "2026-11-27T14:20:00+03:00" },
+  calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "калибровка не выполнена", temperatures: null },
+  due: [], session: null, ...extra,
+});
+const target: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ1.3", name: "Кабельная сборка", item: "831К..КБ1" };
+const plan = { screen_name: "ОТК — кабельная сборка", band_mhz: [1, 12400] as [number, number], points: 1601, ifbw_hz: 1000, power_dbm: 0, traces: [],
+  norm_vswr: 1.99, norm_source: null, uncertainty: 0.02, connection_hint: null, refusal: null };
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card);
+  vi.spyOn(qualityApi, "item").mockResolvedValue(itemCard);
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+});
+afterEach(() => { vi.restoreAllMocks(); setRightsPrincipal(null); });
+
+function open(props: Partial<Parameters<typeof QcTaskWindow>[0]> = {}) {
+  render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} {...props} />);
+}
+
+it("shows the task as «831К. · КБ1» with the norm, the progress and items as tiles, never the ПЗ number", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  open();
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · 831К. · КБ1" });
+  expect(within(dialog).getByText(/КСВН ≤ 1,99 в полосе 1–12 400 МГц · по комплектующим/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/померено 2 из 4 · брак 1/)).toBeInTheDocument();
+  const tiles = within(dialog).getByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getAllByRole("listitem")).toHaveLength(4);
+  expect(within(tiles).getByRole("button", { name: "FRX.831К.КБ1.1 — годен" })).toHaveTextContent("КСВН 1,27");
+  expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.1" })).toBeInTheDocument();
+  expect(within(tiles).getByRole("button", { name: "FRX.831К.КБ1.4 — не сдано" })).toHaveTextContent("Не сдано в ОТК");
+  expect(within(dialog).getByText("Следующее:").parentElement).toHaveTextContent("Следующее: FRX.831К.КБ1.3");
+  const history = within(dialog).getByRole("region", { name: "Замеры КСВН задания" });
+  expect(within(history).getByRole("link", { name: /Файл замера FRX\.831К\.КБ1\.1/ })).toHaveAttribute("href", productionApi.vswrFileUrl("m1"));
+  expect(within(history).getByRole("button", { name: /Excel/ })).toBeInTheDocument();
+  expect(dialog.textContent).not.toMatch(/ПЗ-/);
+});
+
+it("prepares the VNA for the task on opening, offers the AKM calibration, then measures the next item", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));
+  const calibrated = vi.spyOn(vnaBenchApi, "runStep").mockResolvedValue(bench({
+    session: session({ version: 3, steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+03:00" }] }),
+    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+03:00", valid_until: "2026-11-27T18:30:00+03:00", reason: null, temperatures: null },
+  }));
+  const measured = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench({ session: session({ version: 4 }) }));
+  open();
+  await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
+  fireEvent.click(await screen.findByRole("button", { name: "Калибровать АКМ" }));
+  await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
+  fireEvent.click(await screen.findByRole("button", { name: "Замерить: FRX.831К.КБ1.3" }));
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target));
+  expect(vnaBenchApi.resolve).toHaveBeenCalledWith("FRX.831К.КБ1.3");
+});
+
+it("leaves a session opened by someone else alone and lets the master decide an item reject in the card", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session({ owned: false, operator: "Иванов" }) }));
+  const started = vi.spyOn(vnaBenchApi, "startSession");
+  const disposed = vi.spyOn(qualityApi, "dispose").mockResolvedValue({ disposition: "Списание", box_id: null });
+  open();
+  expect(await screen.findByText(/Сеанс ВАЦ открыл Иванов/)).toBeInTheDocument();
+  expect(started).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Решение по браку FRX.831К.КБ1.2" }));
+  const dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000004-2" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: /Списание/ }));
+  fireEvent.change(within(dialog).getByLabelText("Акт для Б-000004-2"), { target: { value: "Акт 01" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять решение" }));
+  await waitFor(() => expect(disposed).toHaveBeenCalledWith("s2", 2, "Списание", "Акт 01"));
+});
+
+it("prints the passport of an accepted item and picks what to measure next", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const document = { serial_number: "FRX.831К.КБ1.1" } as unknown as Awaited<ReturnType<typeof productionApi.vswrPassport>>;
+  vi.spyOn(productionApi, "vswrPassport").mockResolvedValue(document);
+  const printed = vi.spyOn(passportPrint, "printCoaxPassport").mockImplementation(() => undefined);
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Паспорт FRX.831К.КБ1.1" }));
+  await waitFor(() => expect(printed).toHaveBeenCalledWith(document));
+  expect(productionApi.vswrPassport).toHaveBeenCalledWith("t1", 1);
+  expect(nextToMeasure(card, "s1")?.serial_id).toBe("s3");
+  expect(nextToMeasure({ ...card, items_mode: false }, "")?.serial_id).toBe("s3");
+  expect(normText({ ...card.norm!, status: "undefined", vswr_max: null, reason: "нет нормы" })).toBe("КСВН: норма не установлена (нет нормы)");
+});

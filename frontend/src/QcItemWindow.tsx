@@ -37,15 +37,33 @@ function ResultText({ check }: { check: QcItemCheck }) {
   </small>;
 }
 
-/** Карточка изделия ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН на ВАЦ, решение «Годен» / доработка / брак. */
-export function QcItemWindow({ serialId, canQuality, instruments, flow = false, close, onChanged }: {
+/** Подпись изделия на экранах ОТК: заводской номер, без него — «№ 3» (номер задания ПЗ на экран не выводится). */
+export const itemNumber = (item: { factory_number: string | null; position: number }) => item.factory_number || `№ ${item.position}`;
+
+/** Карточка изделия ОТК отдельным окном (ссылка `?section=quality&item=…`, скан без задания). */
+export function QcItemWindow(props: Omit<Parameters<typeof QcItemPanel>[0], "onLabel" | "embedded"> & { close: () => void }) {
+  const [label, setLabel] = useState("ОТК · изделие");
+  return <PageWindow label={label} width={1120} close={props.close}>
+    <QcItemPanel {...props} onLabel={setLabel} />
+  </PageWindow>;
+}
+
+/** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годен» / доработка / брак. `embedded` — внутри
+ *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
+export function QcItemPanel({ serialId, canQuality, instruments, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0 }: {
   serialId: string;
   canQuality: boolean;
   /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
   flow?: boolean;
   instruments: ProductionInstrument[];
-  close: () => void;
+  close?: () => void;
   onChanged: () => Promise<void> | void;
+  onLabel?: (label: string) => void;
+  embedded?: boolean;
+  /** Карточка задания: «Замерить на ВАЦ» — её панель ВАЦ на это изделие. */
+  onMeasure?: () => void;
+  /** Обновить замер (панель ВАЦ записала новый): меняется — карточка перечитывается. */
+  refreshKey?: number;
 }) {
   const [card, setCard] = useState<QcItemCard | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -68,7 +86,7 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
       setLoadError(reasonError instanceof Error ? reasonError.message : "Карточка изделия не загрузилась");
     }
   }
-  useEffect(() => { void load(); }, [serialId]);
+  useEffect(() => { void load(); }, [serialId, refreshKey]);
 
   async function write(operation: () => Promise<unknown>, after?: () => void) {
     if (busy) return;
@@ -88,7 +106,8 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
   }
 
   const item = card?.item;
-  const number = item ? (item.factory_number || item.serial_number) : "";
+  const number = item ? itemNumber(item) : "";
+  useEffect(() => { if (number) onLabel?.(`ОТК · ${number}`); }, [number]);
   const editable = Boolean(canQuality && item?.can_check);
   const instrumentOf = (check: QcItemCheck) => picked[check.position] ?? check.instrument_id ?? check.suggested_instrument_id ?? "";
   const record = (check: QcItemCheck, result: "ok" | "fail" | null, value?: string) => {
@@ -114,7 +133,7 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
   }
   // «Поток»: изделие без замера — сразу съём трассы с ВАЦ (агент выбирается в окне замера).
   useEffect(() => {
-    if (!flow || !card || flowStarted.current || !canQuality || !card.item.can_check) return;
+    if (!flow || embedded || !card || flowStarted.current || !canQuality || !card.item.can_check) return;
     flowStarted.current = true;
     if (card.checks.some((check) => check.kind === "vswr" && check.required) && !card.vswr) void openUpload(true);
   }, [flow, card]);
@@ -125,19 +144,19 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
   } : undefined;
   const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);
 
-  return <PageWindow label={`ОТК · ${number || "изделие"}`} width={1120} close={close}>
-    <div className="panel qc-item">
+  return <>
+    <div className={`panel qc-item${embedded ? " qc-item-embedded" : ""}`}>
       {!card && !loadError && <div className="empty">Загрузка карточки изделия…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
       {card && item && <>
         <div className="manual-stock-head qc-item-head">
-          <h2>ОТК · <span className="tabular">{number}</span></h2>
+          {embedded ? <h3 className="tabular">{number}</h3> : <h2>ОТК · <span className="tabular">{number}</span></h2>}
           <span className={`qc-item-state state-${item.state}`}>{item.state_name} · попытка {item.attempt}</span>
-          <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
+          {close && <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>}
         </div>
-        <p className="qc-item-sub">{[item.task.project, item.task.item.split(".").pop(), item.task.name,
-          card.item.etk.revision != null ? `ЭТК ред. ${card.item.etk.revision}` : "", `задание ${item.task.number}`,
-          item.handed_at ? `сдано ${formatMoment(item.handed_at)}` : ""].filter(Boolean).join(" · ")}</p>
+        {!embedded && <p className="qc-item-sub" title={`Задание ${item.task.number}`}>{[item.task.project, item.task.item.split(".").pop(), item.task.name,
+          card.item.etk.revision != null ? `ЭТК ред. ${card.item.etk.revision}` : "",
+          item.handed_at ? `сдано ${formatMoment(item.handed_at)}` : ""].filter(Boolean).join(" · ")}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {item.blocked && <p className="warning-inline" role="status">{item.blocked}</p>}
         <div className="table-wrap"><table className="grid qc-item-checks" aria-label="Чек-лист ОТК изделия">
@@ -159,8 +178,10 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
                 {card.vswr ? <span className={card.vswr.verdict === "pass" ? "tone-ok" : card.vswr.verdict === "fail" ? "tone-danger" : "tone-warn"}>
                   {vswrLine(card.vswr)} · {formatMoment(card.vswr.measured_at)}</span> : check.result ? <ResultText check={check} /> : <span className="muted">не померен</span>}
                 {editable && <span className="qc-result-actions">
-                  <button type="button" className="secondary small" disabled={busy} onClick={() => void openUpload(true)}>Снять с ВАЦ</button>
-                  <a className="link-button" href={card.machine.link}>Открыть станок</a>
+                  {onMeasure ? <button type="button" className="secondary small" disabled={busy} onClick={onMeasure}>Замерить на ВАЦ</button> : <>
+                    <button type="button" className="secondary small" disabled={busy} onClick={() => void openUpload(true)}>Снять с ВАЦ</button>
+                    <a className="link-button" href={card.machine.link}>Открыть станок</a>
+                  </>}
                   <button type="button" className="link-button" disabled={busy} onClick={() => void openUpload(false)}>Загрузить файл замера</button>
                 </span>}
               </> : <span className="muted">не требуется</span>)
@@ -211,7 +232,7 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
           <div className="form-actions">
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>Вернуть на доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
-            <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>
+            {close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
             {editable && <button type="button" className="primary small" disabled={busy || problems.length > 0}
               onClick={() => void write(() => qualityApi.decide(serialId, { version: card.item.version, decision: "accept" }))}>Годен</button>}
           </div>
@@ -225,7 +246,7 @@ export function QcItemWindow({ serialId, canQuality, instruments, flow = false, 
       }), () => setRejecting(false))} />}
     {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={instruments}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
-      onPassport={undefined} next={flow ? () => { setUpload(null); close(); } : undefined} nextLabel={flow ? "Сканировать следующий" : ""}
+      label={number} onPassport={undefined} next={flow && close ? () => { setUpload(null); close(); } : undefined} nextLabel={flow ? "Сканировать следующий" : ""}
       canReject={false} onReject={() => undefined} />}
-  </PageWindow>;
+  </>;
 }

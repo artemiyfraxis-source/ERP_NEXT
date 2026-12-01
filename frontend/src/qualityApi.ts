@@ -2,7 +2,7 @@ import { api, type ProductionBox } from "./api";
 
 /** ОТК по изделиям (план ОТК v2, 0223): доска, карточка изделия, чек-лист, решение и брак. */
 
-export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted" | "scrapped";
+export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted" | "scrapped" | "idle";
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
 export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
 
@@ -98,14 +98,33 @@ export interface QcItemCard {
   machine: { vna: boolean; analyser_id: string | null; link: string };
 }
 
+/** Карточка задания ОТК (владелец 01.12): норма и полоса, ход КСВН, изделия плиткой, все замеры задания. */
+export interface QcTaskCard {
+  task: QcTaskRef;
+  etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
+  control: string;
+  handed_at: string | null;
+  items_mode: boolean;
+  norm: { vswr_max: number | null; band_mhz: [number | null, number | null] | null; status: string; reason: string; basis: string | null; source: string | null } | null;
+  vswr: QcVswrProgress | null;
+  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; vswr: QcVswr | null }>;
+  without_numbers: number;
+  measurements: Array<QcVswr & { serial_id: string; number: string }>;
+}
+
+export interface QcScanItem {
+  serial_id: string; serial_number: string; factory_number: string | null; task_id: string; task_number: string;
+  project: string; item: string; short: string; status: string;
+}
+
 export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const qualityApi = {
   board: () => api<QcBoard>("/api/production/qc/board"),
-  scan: (query: string) => api<{ items: Array<{ serial_id: string; serial_number: string; factory_number: string | null; task_number: string; status: string }> }>(
-    `/api/production/qc/scan?q=${encodeURIComponent(query)}`),
+  scan: (query: string) => api<{ items: QcScanItem[] }>(`/api/production/qc/scan?q=${encodeURIComponent(query)}`),
+  task: (taskId: string) => api<QcTaskCard>(`/api/production/qc/tasks/${taskId}`),
   item: (serialId: string) => api<QcItemCard>(`/api/production/qc/items/${serialId}`),
   check: (serialId: string, position: number, body: { version: number; result: "ok" | "fail" | null; value?: string; instrument_id?: string | null }) =>
     api<{ version: number; attempt: number }>(`/api/production/qc/items/${serialId}/checks/${position}`, json(body)),

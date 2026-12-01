@@ -168,6 +168,12 @@ def test_a_handed_box_opens_its_items_and_the_board_keeps_the_rest_out(productio
     assert card["item"]["can_check"] is True and card["item"]["attempt"] == 1
     assert [check["kind"] for check in card["checks"]] == ["visual", "dimensions", "vswr"]
     assert card["machine"]["link"].startswith("?section=machines&tab=vna&otk_serial=")
+    # Карточка задания: все изделия плиткой — сданные «Ждёт ОТК», третье ещё не сдано; норма, ход замеров, номера.
+    task_card = client.get(f"/api/production/qc/tasks/{task['id']}").json()
+    assert [(item["position"], item["state"], item["in_qc"], item["in_sample"]) for item in task_card["items"]] == [
+        (1, "waiting", True, True), (2, "waiting", True, True), (3, "idle", False, True)]
+    assert task_card["items_mode"] is True and task_card["norm"]["vswr_max"] == 1.35 and task_card["without_numbers"] == 3
+    assert (task_card["vswr"]["measured"], task_card["vswr"]["total"]) == (0, 3) and task_card["measurements"] == []
     # Номера внутри задания взаимозаменяемы до решения: третий тоже можно взять, пока есть место в сданной коробке.
     third = client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"][2]
     assert _card(client, third["id"])["item"]["can_check"] is True
@@ -307,6 +313,7 @@ def test_scan_finds_the_item_by_its_factory_number_as_typed_on_a_latin_keyboard(
     found = client.get("/api/production/qc/scan", params={"q": "frx.591k.3.kb1.003"}).json()["items"]
 
     assert [item["factory_number"] for item in found] == ["FRX.591K.3.КБ1.3"]
+    assert (found[0]["task_id"], found[0]["project"], found[0]["short"]) == (task["id"], "591K.3", ".КБ1.3")
     assert client.get("/api/production/qc/scan", params={"q": "FRX.591K.3.КВ1.3"}).json()["items"] == []
     _as({"myops": "view"}, name="Монтажник")
     assert client.get("/api/production/qc/board").status_code == 403

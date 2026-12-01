@@ -159,8 +159,10 @@ export function uploadProblems(input: { instrumentId: string; file: File | null;
   return problems;
 }
 
-export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, close, onSaved, onPassport, onRepeat, next, nextLabel, canReject, onReject }: {
+export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, close, onSaved, onPassport, onRepeat, next, nextLabel, canReject, onReject, label }: {
   task: VswrTaskOverview["task"];
+  /** Подпись изделия на экранах ОТК (заводской номер, без номера задания); нет — серийный номер ERP. */
+  label?: string;
   norm: VswrNorm;
   row: VswrSerialRow;
   instruments: ProductionInstrument[];
@@ -231,8 +233,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   useEffect(() => { if (result) nextButton.current?.focus(); }, [result]);
 
   const tone = result ? VSWR_TONES[vswrTone(result)] : null;
-  return <PageWindow label={`Замер КСВН ${row.serial_number}`} width={860} close={close}><div className="panel vswr-upload">
-    <div className="manual-stock-head"><h2>Замер КСВН · {row.serial_number}</h2><span className="page-count">{task.number}</span></div>
+  return <PageWindow label={`Замер КСВН ${label ?? row.serial_number}`} width={860} close={close}><div className="panel vswr-upload">
+    <div className="manual-stock-head"><h2>Замер КСВН · {label ?? row.serial_number}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!result && <>
       <p className={`vswr-norm${undefinedNorm ? " is-undefined" : ""}`}>{normLine(norm)}</p>

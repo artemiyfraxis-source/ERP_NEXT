@@ -18,6 +18,7 @@ import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
 import { QcBoardView, type QcTypeFilter } from "./QcBoard";
 import { QcItemWindow } from "./QcItemWindow";
+import { QcTaskWindow } from "./QcTaskWindow";
 import { QcDecisionWindow } from "./QcRejectWindow";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
 import "./quality.css";
@@ -43,8 +44,17 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
   // `?section=quality&item=<изделие>` — карточка изделия сразу (возврат со стенда ВАЦ, ссылка из других экранов).
-  const [openItem, setOpenItem] = useState(() => new URLSearchParams(window.location.search).get("item") ?? "");
+  const [openItem, setOpenItem] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("task") ? "" : params.get("item") ?? "";
+  });
   const [batch, setBatch] = useState<QcBoardGroup | null>(null);
+  // Карточка задания (владелец 01.12): `?section=quality&task=<задание>&item=<изделие>` открывает её сразу.
+  const [openTask, setOpenTask] = useState<{ taskId: string; serialId: string } | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const task = params.get("task");
+    return task ? { taskId: task, serialId: params.get("item") ?? "" } : null;
+  });
   const [deciding, setDeciding] = useState<{ group: QcBoardGroup; item?: QcBoardItem } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
   const [initialFilter] = useState(urlFilter);
@@ -103,7 +113,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   }
 
   const batchBox = batch?.box;
-  const windowOpen = Boolean(openItem || batch || deciding);
+  const windowOpen = Boolean(openItem || openTask || batch || deciding);
   return <section className="page quality-page">
     <header className="page-head"><h1>ОТК</h1></header>
     {error && !windowOpen && <div className="error-banner" role="alert">{error}</div>}
@@ -111,7 +121,12 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialFilter={initialFilter}
-      flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem)} onOpenItem={setOpenItem} onOpenBatch={setBatch} onDecide={(group, item) => setDeciding({ group, item })} />}
+      flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
+      onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })} onDecide={(group, item) => setDeciding({ group, item })} />}
+    {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
+      canQuality={canQuality} canDecide={canEdit} instruments={instruments}
+      batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
+      close={() => setOpenTask(null)} onChanged={reload} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
     {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} flow={flow}
       close={() => setOpenItem("")} onChanged={reload} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
@@ -359,7 +374,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         {plan?.vswr && <div className="qc-vswr-status">
           <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
-            {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.serial_number}`}
+            {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт изделия № ${unit.position}`}
               onClick={() => void passport(unit.position)}>№ {unit.position}</button>)}
             {passed.length > 12 && <span className="muted">ещё {passed.length - 12}</span>}
           </span>}

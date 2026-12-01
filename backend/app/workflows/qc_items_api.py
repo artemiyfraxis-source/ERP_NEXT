@@ -182,7 +182,7 @@ def item_state(serial: SerialUnit, review: QcReview | None) -> str:
 
 
 STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение",
-              "accepted": "Годен", "scrapped": "Списан"}
+              "accepted": "Годен", "scrapped": "Списан", "idle": "Не сдано в ОТК"}
 COLUMN_OF = {"waiting": "waiting", "open": "waiting", "rework": "rework", "rejected": "rejected",
              "accepted": "accepted", "scrapped": "accepted"}
 
@@ -313,6 +313,55 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
             "accepted_days": ACCEPTED_DAYS}
 
 
+@router.get("/qc/tasks/{task_id}")
+def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_principal)], now: Now, factory: Factory,
+            techcards: Techcards, refs: Refs) -> dict:
+    """Карточка задания ОТК (владелец 01.12: «карточка на каждое задание», без номера ПЗ на экране): норма и полоса КСВН,
+    контроль и ход замеров, изделия плиткой по заводскому номеру (состояние, наибольший КСВН последнего замера), все
+    замеры задания (таблица, Excel, файлы) и сколько изделий ещё без заводского номера."""
+    task = _task(factory, task_id)
+    plan, context = build_plan(task, now, factory, techcards, refs)
+    with factory() as uow:
+        serials = list(uow.serials.list_for_task(task.id))
+        reviews = list(uow.qc_reviews.for_task(task.id))
+        boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
+        measurements = list(uow.vswr.list_for_task(task.id))
+        verdicts = uow.vswr.latest_verdicts([serial.id for serial in serials])
+        registry = {item.id: item for item in uow.instruments.list()}
+    queue = task_queue(boxes, serials, reviews)
+    in_queue = {serial.id for serial in (*queue.reviewed, *queue.waiting)}
+    control = context.get("control") if context["coax"] else None
+    latest_measurement: dict[UUID, VswrMeasurement] = {}
+    for measurement in measurements:
+        latest_measurement[measurement.serial_id] = measurement
+    by_serial = {serial.id: serial for serial in serials}
+    items = []
+    for serial in serials:
+        review = queue.latest.get(serial.id)
+        item = _item(serial, review, task.project)
+        if review is None and serial.id not in in_queue:
+            item.update(state="idle", state_name=STATE_TEXT["idle"])
+        measured = latest_measurement.get(serial.id)
+        items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
+                      "in_sample": control is not None and vswr_in_sample(control, serial.position)})
+    document = context["document"]
+    vswr = plan["vswr"]
+    handed = max((box.closed_at or box.created_at for box in boxes), default=None)
+    return {
+        "task": _task_result(task), "etk": plan["etk"], "control": _control_text(document), "handed_at": _iso(handed),
+        "items_mode": items_mode(document, serials, bool(reviews)),
+        "norm": ({"vswr_max": vswr["norm_vswr_max"], "band_mhz": vswr["band_mhz"], "status": vswr["norm_status"],
+                  "reason": vswr["norm_reason"], "basis": context.get("basis"), "source": context.get("source")}
+                 if vswr else None),
+        "vswr": vswr_progress(document, serials, verdicts),
+        "items": items,
+        "without_numbers": sum(1 for serial in serials if not serial.factory_number),
+        "measurements": [{**_vswr_result(entry, registry), "serial_id": str(entry.serial_id),
+                          "number": by_serial[entry.serial_id].factory_number or f"№ {by_serial[entry.serial_id].position}"}
+                         for entry in reversed(measurements) if entry.serial_id in by_serial],
+    }
+
+
 @router.get("/qc/scan")
 def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)], factory: Factory) -> dict:
     """Скан QR или ввод номера: серийный ERP или заводской FRX… (тот же ключ, что у печати и стенда ВАЦ)."""
@@ -320,7 +369,9 @@ def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)]
         serials = uow.qc_reviews.find_serials(q)
         tasks = uow.production.get_many(list({serial.task_id for serial in serials}))
     return {"items": [{"serial_id": str(serial.id), "serial_number": serial.serial_number,
-                       "factory_number": serial.factory_number, "task_number": tasks[serial.task_id].number,
+                       "factory_number": serial.factory_number, "task_id": str(serial.task_id),
+                       "task_number": tasks[serial.task_id].number, "project": tasks[serial.task_id].project,
+                       "item": tasks[serial.task_id].item, "short": short_number(serial, tasks[serial.task_id].project),
                        "status": serial.status.value} for serial in serials if serial.task_id in tasks]}
 
 

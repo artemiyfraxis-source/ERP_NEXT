@@ -146,6 +146,8 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
       throw new Error(`Unexpected request: POST ${path}`);
     }
     if (path === "/api/production/qc/board") return json(board(data));
+    if (path.startsWith("/api/production/qc/tasks/")) return json({ task: taskRef, etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 },
+      control: "", handed_at: null, items_mode: false, norm: null, vswr: null, items: [], without_numbers: 0, measurements: [] });
     if (path === "/api/production/tasks") return json({ tasks: [branched], next_cursor: null });
     if (path === "/api/production/operators") return json({ operators: [{ id: "10000000-0000-0000-0000-000000000002", name: "Оператор", site: "ЦАР" }] });
     if (path === "/api/production/boxes") return json({ boxes: data.boxes ?? [] });
@@ -165,10 +167,12 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
 beforeEach(() => { window.history.replaceState({}, "", "/?section=quality"); localStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** Окно ОТК коробки партией: «Открыть» в её карточке на доске. */
+/** Окно ОТК коробки партией: карточка задания на доске → «Принять коробку …» в карточке задания. */
 async function openBox(number: string) {
   const card = (await screen.findByText(new RegExp(`коробка ${number}`))).closest("article") as HTMLElement;
   fireEvent.click(within(card).getByRole("button", { name: "Открыть" }));
+  const task = await screen.findByRole("dialog", { name: /^ОТК · 591K\.3 · КБ1/ });
+  fireEvent.click(await within(task).findByRole("button", { name: new RegExp(`Принять коробку ${number}`) }));
   return screen.findByRole("dialog", { name: `ОТК · ${number}` });
 }
 function decide(dialog: HTMLElement, accepted: string, rejected: string) {
@@ -239,7 +243,7 @@ it("shows what to check from the ETK with the methodology, the VSWR status and p
   expect(within(dims).getByText("СТО ФРАК-001-2026, разд. 4.1")).toBeInTheDocument();
   expect(within(checks).getByRole("row", { name: /Прозвонка.*Цепи и подключение экрана/ })).toBeInTheDocument();
   expect(within(dialog).getByText("померено 12 из 20 · брак 1 · макс. КСВН 1,42 при норме ≤ 1,35")).toHaveClass("tone-danger");
-  expect(within(dialog).getByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт ПЗ-0001-0001");
+  expect(within(dialog).getByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
   expect(within(dialog).getByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toBeInTheDocument();
   expect(within(dialog).getByText(/Нет действующего СИ в реестре: тестер цепей \(прозвонка\)/)).toBeInTheDocument();
   // Годные не подставлены: контролёр вводит оба числа.
@@ -440,7 +444,7 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   });
   render(<QualityPage principal={master} />);
 
-  const column = await screen.findByRole("region", { name: "Брак — решение" });
+  const column = await screen.findByRole("region", { name: "Брак цеха и коробок — решение" });
   expect(requested).not.toContain("/api/production/instruments");
   fireEvent.click(within(within(column).getByRole("article", { name: "Брак ОТК Б-000001-7" })).getByRole("button", { name: "Решение…" }));
   let dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000001-7" });
