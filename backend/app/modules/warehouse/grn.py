@@ -27,7 +27,7 @@ class GrnCategory(StrEnum):
 
 
 MAX_SERIAL = 999999
-# Owner: the ВК hold applies to PPM/CSM/SUB only; for these routes «ВК не требуется» is the starting decision.
+# ВК проводит кладовщик при приёмке (владелец 01.12); for GOS/PAM/FRX/R&D «ВК не требуется» is the route's decision.
 NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})
 
 

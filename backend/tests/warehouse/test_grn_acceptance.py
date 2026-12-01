@@ -103,7 +103,7 @@ def test_hold_is_persisted_before_label_render_and_print_db_error_does_not_cost_
     monkeypatch.setattr(receipts_application, "add_job", fail_job)
     response = _accept(client, receipt["id"])
     assert response.status_code == 200, response.text
-    assert seen == [("IQH", "PPM")]
+    assert seen == [("RELEASED", "PPM")]  # ВК при приёмке: кладовщик (владелец 01.12)
     assert response.json()["label_error"] and response.json()["label_job_id"] is None
     with sessions() as session:
         assert session.query(GrnRegistryRow).count() == session.query(StockLotRow).count() == 1
@@ -354,10 +354,8 @@ def _journal(sessions):
 def test_disposal_is_decided_by_the_reason_with_a_fixed_destination_never_by_the_purpose_text(stand):
     client, sessions = stand
     lot = _accept(client, _receipt(client)["id"]).json()["lot"]
-    assert lot["quality_state"] == "IQH"
+    assert lot["quality_state"] == "RELEASED"  # ВК при приёмке: кладовщик (владелец 01.12)
     url = f"/api/stock/batches/{lot['id']}/writeoff"
-    # An undecided (IQH) place cannot leave at all, whatever the reason.
-    assert client.post(url, json={"version": lot["version"], "quantity": "1", "reason": "Брак"}).status_code == 422
     permit_quality()
     held = quality(client, lot, state="QTN")
     assert held.status_code == 200, held.text

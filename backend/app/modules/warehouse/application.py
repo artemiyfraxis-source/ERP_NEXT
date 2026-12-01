@@ -682,6 +682,10 @@ def place_manual_lots(
                           quality_basis=f"ВК не требуется: маршрут {identity.category.value}; "
                                         f"{identity.context.purpose or identity.context.equipment or identity.context.project or identity.context.production_order or ''}",
                           quality_decided_by=actor.id, quality_decided_at=now)
+        elif not ((lot.expiry_required and lot.expiry_date is None) or (lot.expiry_date and lot.expiry_date < now.date())):
+            # ВК проводит кладовщик при приёмке (владелец 01.12).
+            lot = replace(lot, quality_state="RELEASED", quality_basis="ВК при приёмке: кладовщик",
+                          quality_decided_by=actor.id, quality_decided_at=now)
         uow.warehouse.add(lot)
         uow.audit.add(
             AuditEvent(

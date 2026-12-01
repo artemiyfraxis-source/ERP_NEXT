@@ -483,21 +483,24 @@ NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})  # mirrors warehouse.
 def _quality(line, data, actor, now):
     if line.grn_contract_version is None:
         return line
-    # The ВК hold is for PPM/CSM/SUB only (owner); GOS/PAM/FRX/R&D start as «ВК не требуется» on the route's basis.
-    # An inspection act alone never releases a held place: release is an explicit ОТК decision (quality_state).
-    routed = (data.quality_state is None and line.grn_category in NO_QC_CATEGORIES
-              and line.status is ReceivingStatus.ACCEPTED and not line.defect_quantity
-              and not (line.expiry_required and line.expiry_date is None)
-              and not (line.expiry_date and line.expiry_date < now.date()))
-    state = data.quality_state or ("NOT_REQUIRED" if routed else "IQH")
-    basis = data.quality_basis.strip() or (f"ВК не требуется: маршрут {line.grn_category}" if routed else "")
+    # ВК проводит кладовщик при приёмке (владелец 01.12): годное место с допустимым сроком сразу RELEASED;
+    # GOS/PAM/FRX/R&D — «ВК не требуется» по маршруту. Брак, неизвестный или истёкший срок — прежнее удержание.
+    # An inspection act alone never releases a held place: ОТК decides explicitly via quality_state.
+    clean = (data.quality_state is None and line.status is ReceivingStatus.ACCEPTED and not line.defect_quantity
+             and not (line.expiry_required and line.expiry_date is None)
+             and not (line.expiry_date and line.expiry_date < now.date()))
+    routed = clean and line.grn_category in NO_QC_CATEGORIES
+    storekeeper = clean and not routed
+    state = data.quality_state or ("NOT_REQUIRED" if routed else "RELEASED" if storekeeper else "IQH")
+    basis = data.quality_basis.strip() or (f"ВК не требуется: маршрут {line.grn_category}" if routed
+                                           else "ВК при приёмке: кладовщик" if storekeeper else "")
     if state not in {"IQH", "QTN", "RELEASED", "REJECTED", "NOT_REQUIRED"}:
         raise ReceivingValidationError("Неизвестное решение ОТК")
     decided = state in {"RELEASED", "REJECTED", "NOT_REQUIRED"}
     if state == "NOT_REQUIRED":
         if line.grn_category not in NO_QC_CATEGORIES:
             raise ReceivingValidationError("Для этой категории входной контроль обязателен")
-    elif state != "IQH" and not data.quality_authorized:
+    elif state != "IQH" and not data.quality_authorized and not (storekeeper and state == "RELEASED"):
         raise ReceivingValidationError("Решение по качеству требует права на раздел «ОТК»")
     if decided and not basis:
         raise ReceivingValidationError("Укажите основание решения по качеству")

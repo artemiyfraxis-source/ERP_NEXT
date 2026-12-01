@@ -41,10 +41,31 @@ def test_new_receipt_requires_explicit_category_and_rolls_back(erp):
     assert counts(receiving) == (0, 0)
 
 
+def test_storekeeper_releases_clean_ppm_line_at_receipt_without_otk_right(erp):
+    receiving, _, _ = erp
+    line = consume_receiving_expected(expected_message(), receiving())
+    done = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis=""), receiving())
+    assert done.grn_category == "PPM" and done.quality_state == "RELEASED"
+    assert done.quality_basis == "ВК при приёмке: кладовщик"
+    assert done.quality_decided_by == RECEIVER.id and done.quality_decided_at == NOW
+    assert done.status is ReceivingStatus.ACCEPTED
+
+
+def test_defective_or_dateless_required_expiry_stays_held(erp):
+    receiving, _, _ = erp
+    for index, changes in enumerate(({"manual_nonconformities": ("Механическое повреждение / брак",), "defect_quantity": Decimal("1")},
+                    {"expiry_required": True, "expiry_date": None}), 1):
+        line = consume_receiving_expected(expected_message(index), receiving())
+        done = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis="", **changes), receiving())
+        assert done.quality_state == "IQH" and done.status is not ReceivingStatus.ACCEPTED, changes
+        assert done.quality_decided_by is None
+
+
 def test_receiver_gets_identity_but_only_qc_can_release_without_upd(erp):
     receiving, warehouse, _ = erp
     line = consume_receiving_expected(expected_message(), receiving())
-    held = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis="", shipping_document_url=None), receiving())
+    held = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis="", shipping_document_url=None,
+                                             expiry_required=True, expiry_date=None), receiving())
     assert held.grn == "PPM.26.000001" and held.grn_id
     assert held.quality_state == "IQH" and held.status is ReceivingStatus.WAITING
     assert counts(receiving) == (1, 0)
@@ -89,7 +110,7 @@ def test_mixed_delivery_has_per_line_category_and_atomic_replay(erp):
     ), document_number="", document_date=None, actor=RECEIVER, now=NOW)
     result = accept_delivery(command, receiving())
     assert [line.grn for line in result.lines] == ["PPM.26.000001", "GOS.26.000001"]
-    assert [line.quality_state for line in result.lines] == ["IQH", "NOT_REQUIRED"]
+    assert [line.quality_state for line in result.lines] == ["RELEASED", "NOT_REQUIRED"]
     assert accept_delivery(replace(command, now=NOW + timedelta(days=1)), receiving()).delivery_id == result.delivery_id
     assert counts(receiving) == (2, 0)
 
@@ -187,10 +208,11 @@ def test_http_receiver_cannot_forge_quality_capability_and_admin_can_decide(rece
     client, line = receiving_api
     principal = Principal(actor=RECEIVER, email="receiver@example.test", roles=frozenset({"receiver"}), permissions={"receiving": "edit"})
     app.dependency_overrides[authenticated_principal] = lambda: principal
-    payload = {"version": line.version, "fact_quantity": "10", "grn_category": "PPM", "quality_authorized": True}
+    payload = {"version": line.version, "fact_quantity": "10", "grn_category": "PPM", "quality_authorized": True,
+               "expiry_required": True}
     held = client.post(f"/api/receiving/{line.id}/inspect", json=payload).json()["line"]
     assert held["quality_state"] == "IQH"
-    payload.update(version=held["version"], quality_state="RELEASED", quality_basis="ОТК")
+    payload.update(version=held["version"], quality_state="RELEASED", quality_basis="ОТК", expiry_date="2027-01-01")
     assert client.post(f"/api/receiving/{line.id}/inspect", json=payload).status_code == 422
     principal = replace(principal, roles=frozenset({"admin"}), permissions={})
     released = client.post(f"/api/receiving/{line.id}/inspect", json=payload)
@@ -200,7 +222,7 @@ def test_http_receiver_cannot_forge_quality_capability_and_admin_can_decide(rece
 def test_inspection_act_alone_never_releases_a_ppm_place(erp):
     receiving, _, _ = erp
     line = consume_receiving_expected(expected_message(), receiving())
-    held = inspect_receiving(inspect_command(line, quality_state=None, quality_basis=""), receiving())
+    held = inspect_receiving(inspect_command(line, quality_state=None, quality_basis="", expiry_required=True, expiry_date=None), receiving())
     assert held.quality_state == "IQH" and held.status is ReceivingStatus.WAITING
     assert not (held.quality_basis or "").startswith("Акт ВК")
 

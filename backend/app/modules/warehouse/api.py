@@ -152,6 +152,7 @@ class EditRowPayload(BaseModel):
     storage_location: str | None = Field(default=None, max_length=STORAGE_LOCATION_MAX_LENGTH)
     unit_mass_g: str | None = Field(default=None, max_length=64)  # "" = no mass; a number as typed
     expiry_date: str | None = Field(default=None, max_length=10)  # "" = no date; ГГГГ-ММ-ДД
+    expiry_required: bool | None = None  # the shelf life is mandatory: no date → the place stays held
     manufacturer: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["manufacturer"])
     description: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["description"])
     storage_conditions: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["storage_conditions"])

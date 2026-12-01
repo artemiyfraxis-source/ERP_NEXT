@@ -231,9 +231,11 @@ def render_builtin(content: LabelContent, settings: PrintSettings) -> LabelLayou
 
 def _builtin_render(content: LabelContent, settings: PrintSettings) -> tuple[LabelLayout, LabelTemplate]:
     label_format = format_key(settings.width_mm, settings.height_mm)
-    if content.category:
-        template = grn_template(content.category, content.kind, label_format)
-        return render(template, content, settings), template
+    # Owner 01.12: every ГРН category prints with the pre-GRN built-in layout (ГРН/QR, name, place, date, series);
+    # the category designs stay in labels/defaults.py but are not the built-in fallback. A saved template wins.
+    # `render` applies the strict category rules (both codes, passport fields) only to category content, so the legacy
+    # layout draws the same values without the category; the code stays the full ГРН.
+    content = replace(content, category="")
     if settings.code_type != "qr":
         try:
             template = default_template(content.kind, label_format, settings.code_type)
@@ -286,7 +288,7 @@ def prepare_label_in(session, content: LabelContent, settings: PrintSettings):
     stored = selected_template_in(session, content, settings)
     content = with_form(content, stored.form if stored else None)
     template = stored.template if stored and stored.template else None
-    revision = f"db:{stored.version}" if template else f"builtin:{GRN_DESIGN_REVISIONS.get(content.category, 'legacy-1')}"
+    revision = f"db:{stored.version}" if template else "builtin:legacy-1"
     if template:
         layout = render(template, content, settings)
     else:
