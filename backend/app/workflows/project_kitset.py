@@ -338,6 +338,8 @@ def generator_bom(
             "unit": component_unit(component, reference_units),
             "scrap": kit_number_payload(component.scrap_pct / 100),
             **({"manual": True} if component.manual else {}),
+            # the supplier's page from the calc (owner 01.12.2026): the generator finds the maker's cable card by it
+            **({"link": component.link} if not component.manual and str(component.link or "").startswith(("http://", "https://")) else {}),
         })
     return {
         "project": kitset.project, "index": assembly.index, "name": assembly.name,
