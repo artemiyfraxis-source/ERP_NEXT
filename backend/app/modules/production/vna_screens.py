@@ -27,7 +27,7 @@ from .vna_bench_protocol import (LIMIT_SEGMENTS_MAX, MARKERS_MAX, SCREEN_TRACES_
 from .vna_checks import LOAD_LIMIT
 from .vna_sessions import StrictModel, Trace
 
-FULL_BAND_HZ = (10e6, 18e9)                     # the calibration profile of the adapter screen (СТО, прил. А)
+FULL_BAND_HZ = (1e6, 18e9)                      # the calibration profile of the adapter screen (СТО, прил. А; 1 МГц since изм. 1 к ред. 2)
 MARKERS_HZ = (1e9, 3e9, 6e9, 12e9, 18e9)
 LOSS_CHORDS = 12                                # straight pieces per a + k·√F band: ≤ 0,002 dB stricter than the norm
 TEST_POINT_HALF_WIDTH_HZ = 5e7                  # a «tested at X GHz» norm is drawn as a short line around X
@@ -233,7 +233,7 @@ def number_text(value: float, digits: int = 3) -> str:
 
 
 def _ghz(hz: float) -> str:
-    return number_text(hz / 1e9, 2)
+    return number_text(hz / 1e9, 2 if hz >= 1e7 else 3)   # 1 МГц reads «0,001», not «0»
 
 
 def loss_lines(loss: LossNorm | None, reference: str, start_hz: float, band_hz: float) -> tuple[tuple[Line, ...], str]:

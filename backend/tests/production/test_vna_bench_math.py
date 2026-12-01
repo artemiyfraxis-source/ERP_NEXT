@@ -409,11 +409,11 @@ def test_norm_lines_pester_cases(monkeypatch):
     assert round(k_point.loss[0].start_value, 4) == round(-0.06 * math.sqrt(6), 4)
     assert "потери ≤ 0,147 дБ на частоте испытания 6 ГГц" in k_point.title
     maker = limits("adp1a-35", "СИ.009", "Переход")
-    assert maker.swr[0].start_value == 1.06 and (maker.swr[0].start_hz, maker.swr[0].stop_hz) == (10e6, 18e9)
-    assert "КСВН ≤ 1,06 (0,01–18 ГГц) — Планар ADP1A" in maker.title and "26,5" not in maker.title
-    assert maker.loss[0].start_value == -0.2 and "потери ≤ 0,2 дБ (0,01–18 ГГц) — Планар ADP1A" in maker.title
+    assert maker.swr[0].start_value == 1.06 and (maker.swr[0].start_hz, maker.swr[0].stop_hz) == (1e6, 18e9)   # изм. 1: from 1 МГц
+    assert "КСВН ≤ 1,06 (0,001–18 ГГц) — Планар ADP1A" in maker.title and "26,5" not in maker.title
+    assert maker.loss[0].start_value == -0.2 and "потери ≤ 0,2 дБ (0,001–18 ГГц) — Планар ADP1A" in maker.title
     bnc = limits("iec-61169-8-bnc", "СИ.014", "Переходник BNC female–BNC female B-322", 4e9)
-    assert bnc.swr[0].start_value == 1.3 and "КСВН ≤ 1,3 (0,01–4 ГГц) — IEC 61169-8" in bnc.title
+    assert bnc.swr[0].start_value == 1.3 and "КСВН ≤ 1,3 (0,001–4 ГГц) — IEC 61169-8" in bnc.title
     assert "потери: нормы нет" in bnc.title
     esa = limits("escc-3402-003-sma", "СИ.034", "Переходник SMA female–SMA female S-322")
     assert round(esa.swr[0].stop_value, 4) == 1.244 and len(esa.loss) == 12
@@ -448,7 +448,7 @@ def test_screens_pester_cases_and_v2_contract():
     assert screen("adapter").traces[0].scale.pdiv == 0.02
     load = screen("load_check", item=item)
     assert load.split == 3 and [t.hidden for t in load.traces] == [False, True, True, False]
-    assert [(s.start_hz, s.stop_hz, s.start_value) for s in load.traces[0].limits] == [(1e7, 18e9, 1.06)]
+    assert [(s.start_hz, s.stop_hz, s.start_value) for s in load.traces[0].limits] == [(1e6, 18e9, 1.06)]
     assert load.traces[0].scale.pdiv == 0.01 and load.title == ""
     bend = screen("flex")
     assert [t.format for t in bend.traces] == ["SWR", "SWR", "MLOG", "PHAS"] and all(t.memory for t in bend.traces)
@@ -531,23 +531,50 @@ def test_adapter_points_are_taken_from_the_file_never_interpolated():
         on_frequencies(data, [2.5e8], "Переход СИ.020")
 
 
-def test_a_kb_session_through_an_adapter_is_calibrated_on_the_file_grid():
-    """СТО 12.5.3: the file is never resampled — the КБ session grid is made of the file's own points: from the file
-    point at or below the band start, a whole multiple of the file step not coarser than the А.2 plan step."""
-    from app.modules.production import vna_bench as bench
-    from app.modules.production.vna_sessions import Profile
+def _adapter_file(start_hz, step_hz, count, degrees_per_step=0.0):
+    """A short adapter: |S21| 0,999, S21 turning `degrees_per_step` per file step, S11 0,01."""
+    import cmath as c
 
-    file = _two_port([10e6 + i * 11.24375e6 for i in range(1601)], 0.01, 0.99, 0.99, 0.01)   # «ОТК — переход» grid
-    plan = Profile(start_hz=100e6, stop_hz=6000e6, points=201, if_bandwidth_hz=1000, power_dbm=0,
-                   traces=["S11", "S22", "S21", "S12"], vswr_limit=1.3)   # step 29,5 MHz → stride 2 (22,4875 MHz)
-    profile = bench.adapter_grid_profile(plan, file, 100e6, 6000e6, "Переход СИ.020")
-    assert profile.start_hz == pytest.approx(10e6 + 8 * 11.24375e6) and profile.start_hz <= 100e6
-    assert profile.stop_hz >= 6000e6 and profile.stop_hz - 2 * 11.24375e6 < 6000e6
-    grid = bench.session_grid(profile)
-    assert grid[1] - grid[0] == pytest.approx(2 * 11.24375e6) and len(grid) == profile.points
-    assert len(bench.oriented_adapter(file, False, grid, "Переход СИ.020").frequencies) == profile.points
-    with pytest.raises(ProductionValidationError, match="файл охватывает 10–18000 МГц, а полоса КБ 1–6000 МГц"):
-        bench.adapter_grid_profile(plan, file, 1e6, 6000e6, "Переход СИ.020")
-    fine = plan.model_copy(update=dict(points=2001))   # step 2,95 MHz < 11,24375 MHz of the file
-    with pytest.raises(ProductionValidationError, match="шаг файла 11,24375 МГц крупнее шага сетки КБ"):
-        bench.adapter_grid_profile(fine, file, 100e6, 6000e6, "Переход СИ.020")
+    frequencies = [start_hz + i * step_hz for i in range(count)]
+    s21 = [0.999 * c.exp(-1j * math.radians(degrees_per_step * i)) for i in range(count)]
+    return TwoPort.from_traces(frequencies, {"S11": [0.01] * count, "S21": s21, "S12": s21, "S22": [0.01] * count})
+
+
+def test_an_adapter_file_is_interpolated_when_its_phase_turns_slowly():
+    """СТО 12.5.3, изм. 1 к ред. 2: linear Re/Im interpolation is allowed when S21 turns ≤ 5° per file step."""
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=0.8)   # a short SMA adapter at the old grid
+    session = [10e6 + 11.24375e6 * 0.5, 20e6, 6000e6]
+    found = resample(file, session, "Переход СИ.020")
+    assert found.interpolated and found.held_from_hz is None and found.phase_step_deg == pytest.approx(0.8)
+    assert found.evidence == "интерполяция Re/Im, шаг фазы S21 ≤ 0,80°"
+    expected = (file.s21[0] + file.s21[1]) / 2   # halfway between the first two file points
+    assert abs(found.data.s21[0] - expected) < 1e-15 and found.data.frequencies == tuple(session)
+    exact = resample(file, file.frequencies[:3], "Переход СИ.020")
+    assert not exact.interpolated and exact.evidence == "точки файла без пересчёта"
+
+
+def test_an_adapter_file_with_a_fast_phase_is_not_interpolated():
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=6.0)   # 6° per step: above the 5° limit
+    with pytest.raises(VnaDataError, match=r"фаза S21 файла меняется на 6,0° за шаг файла \(больше 5°\)"):
+        resample(file, [15e6, 30e6], "Переход СИ.020")
+    assert not resample(file, file.frequencies[:5], "Переход СИ.020").interpolated   # its own points need no rule
+
+
+def test_below_the_file_start_the_first_point_is_held_down_to_1_mhz_only():
+    """изм. 1: below the first file point (≤ 10 МГц) the first point is held down to 1 МГц; nothing above the file."""
+    from app.modules.production.vna_dsp import resample
+
+    file = _adapter_file(10e6, 11.24375e6, 1601, degrees_per_step=0.8)
+    found = resample(file, [1e6, 5e6, 10e6], "Переход СИ.020")
+    assert found.held_from_hz == 10e6 and not found.interpolated
+    assert found.data.s21[0] == found.data.s21[1] == file.s21[0] and "удержание 10→1 МГц" in found.evidence
+    with pytest.raises(VnaDataError, match="удержание первой точки допускается только от 10 МГц до 1 МГц"):
+        resample(file, [0.5e6, 10e6], "Переход СИ.020")
+    with pytest.raises(VnaDataError, match="удержание первой точки"):
+        resample(_adapter_file(20e6, 10e6, 10), [5e6, 20e6], "Переход СИ.020")   # a file from 20 МГц is not held
+    with pytest.raises(VnaDataError, match="выше файла не продолжают"):
+        resample(file, [17000e6, 18100e6], "Переход СИ.020")

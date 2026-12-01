@@ -423,7 +423,7 @@ def test_calibration_journal_item_record_and_close(env):
         assert row.calibration_check_id == journal[0].id and row.purpose == "bench" and row.task_id is None
     assert matings(env, env["ids"]["acm"]) == 2 and matings(env, env["ids"]["cable1"]) == 1   # ECAL only, no LOAD
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))})
-    assert plan["refusal"] is None and plan["norm_vswr"] == 1.06 and plan["band_mhz"] == [10.0, 18000.0]
+    assert plan["refusal"] is None and plan["norm_vswr"] == 1.06 and plan["band_mhz"] == [1.0, 18000.0]
     assert plan["uncertainty"] and plan["screen_name"] == "ОТК — переход"
     view = measure(env, view)
     assert view["session"]["command"]["state"] == "queued"
@@ -1290,9 +1290,9 @@ def test_history_follows_the_bench_right(env, monkeypatch, permissions, status):
     assert env["admin"].get(URL + "/history").status_code == status
 
 
-def _adapter_assembly(env, monkeypatch, file_start_mhz=0.5):
+def _adapter_assembly(env, monkeypatch, file_start_mhz=10.0, file_stop_mhz=18000.0):
     """A КБ whose side А (N розетка) goes to the cable of port 1 through stand adapter СИ.020 (3,5 мм розетка – N вилка),
-    characterised on a 5 MHz grid (СТО 12.5); side Б (SMA розетка) mates the cable end directly."""
+    characterised on the old «ОТК — переход» grid (10 МГц, step 11,24375 МГц); side Б (SMA розетка) mates the cable end."""
     from dataclasses import replace
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
@@ -1311,7 +1311,8 @@ def _adapter_assembly(env, monkeypatch, file_start_mhz=0.5):
     chains = plan_connections(vna, (plan_port("N", False), plan_port("SMA", False)), [cable, acm, adapter], (0.001, 6))
     assert chains["status"] == "qualified" and [len(c["after_calibration"]) for c in chains["measurement_connections"]] == [1, 0]
     plan_data = {**plan_data, "status": "qualified", "chains": chains}
-    frequencies = [(file_start_mhz + 5 * i) * 1e6 for i in range(int((7000 - file_start_mhz) // 5) + 1)]
+    step = 11.24375
+    frequencies = [(file_start_mhz + step * i) * 1e6 for i in range(int((file_stop_mhz - file_start_mhz) / step + 1e-9) + 1)]
     content = (f"! S2VNA Planar S50180 ВАЦ №{SERIAL} {env['clock'].now:%Y-%m-%d}\n".encode()
                + touchstone(frequencies, [complex(0.01)] * len(frequencies), [complex(0.999)] * len(frequencies)))
     file_name = f"Замер ВАЦ S50180, АКМ, {env['clock'].now:%d.%m.%Y}, СИ.020.s2p"
@@ -1333,7 +1334,7 @@ def _adapter_assembly(env, monkeypatch, file_start_mhz=0.5):
     monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
     monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
     monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
-    return task_id, adapter_id, content, file_name
+    return task_id, adapter_id, content, file_name, plan_data
 
 
 def deepcopy(value):
@@ -1341,46 +1342,58 @@ def deepcopy(value):
     return copy(value)
 
 
-def test_an_assembly_through_a_stand_adapter_is_measured_without_it_and_keeps_its_file(env, monkeypatch):
-    """СТО 6.3, 12.5: the КБ session is calibrated on the adapter file's own points (no interpolation, 12.5.3), the sweep
-    loses the adapter by T-matrices and the record carries the adapter file and its SHA-256 (12.5.4)."""
-    import hashlib
-
+def _measure_adapter_assembly(env, task_id):
     from app.modules.production.infrastructure import ProductionVswrMeasurementRow
 
-    task_id, adapter_id, content, file_name = _adapter_assembly(env, monkeypatch)
-    view = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow))
         profile, adapters = row.snapshot["profile"], row.snapshot["assembly"]["adapters"]
-    # The file grid: 0,5 MHz + 5 MHz·k; the plan step 10,49 MHz (А.2) → every second file point, 0,5…6000,5 MHz.
-    assert (profile["start_hz"], profile["stop_hz"], profile["points"]) == (0.5e6, 6000.5e6, 601)
-    assert [(a["inventory_number"], a["side"], a["reversed"], a["file_name"]) for a in adapters] == [
-        ("СИ.020", "left", False, file_name)]
-    assert adapters[0]["sha256"] == hashlib.sha256(content).hexdigest()
     env["stub"].drive()
     view = calibrate_from_waiting(env, state(env))
     target = dict(kind="assembly", task_id=str(task_id), position=1)
     plan = post(env, session_path(view, "/plan"), {"target": target})
-    assert plan["refusal"] is None and "через переход СИ.020 (поправку на переход вносит ERP)" in plan["connection_hint"]
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass", item
     with env["sessions"]() as session:
         record = session.scalar(select(ProductionVswrMeasurementRow))
-        assert record.file_name.endswith("без переходов стенда.s2p")
-        settings = record.file_meta["capture_settings"]
-        assert settings["deembedding"] == "T-matrix"
-        assert [(a["inventory_number"], a["file_name"], a["sha256"]) for a in settings["adapters"]] == [
-            ("СИ.020", file_name, hashlib.sha256(content).hexdigest())]
-        assert f"sha256={hashlib.sha256(content).hexdigest()}" in bytes(record.content).decode()
+        return profile, adapters, plan, item, record.file_name, record.file_meta["capture_settings"], bytes(record.content)
+
+
+def test_an_assembly_through_a_stand_adapter_is_measured_without_it_and_keeps_its_file(env, monkeypatch):
+    """СТО 6.3, 12.5 (изм. 1 к ред. 2): the КБ session keeps its А.2 grid (1…6000 МГц); the adapter file of the old
+    10 МГц grid is interpolated phase-safe and held 10→1 МГц, the adapter removed by T-matrices, and the record carries
+    the file, its SHA-256 and that evidence (12.5.4)."""
+    import hashlib
+
+    task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
+    profile, adapters, plan, item, record_name, settings, record = _measure_adapter_assembly(env, task_id)
+    assert (profile["start_hz"], profile["stop_hz"], profile["points"]) == (1e6, 6000e6, plan_data["profile"]["points"])
+    assert [(a["inventory_number"], a["side"], a["reversed"], a["file_name"], a["correction"]) for a in adapters] == [
+        ("СИ.020", "left", False, file_name, True)]
+    assert adapters[0]["sha256"] == hashlib.sha256(content).hexdigest()
+    assert "интерполяция Re/Im" in adapters[0]["evidence"] and "удержание 10→1 МГц" in adapters[0]["evidence"]
+    assert plan["refusal"] is None and "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"]
+    assert item["verdict"]["code"] == "pass", item
+    assert record_name.endswith("без переходов стенда.s2p") and settings["deembedding"] == "T-matrix"
+    assert settings["adapter_notes"] == []
+    assert [(a["inventory_number"], a["file_name"], a["sha256"], a["correction"]) for a in settings["adapters"]] == [
+        ("СИ.020", file_name, hashlib.sha256(content).hexdigest(), True)]
+    assert f"sha256={hashlib.sha256(content).hexdigest()}" in record.decode() and "удержание 10→1 МГц" in record.decode()
     # 10.7: the КБ mated the adapter's N side; the cable–adapter joint is counted with the first connection.
     assert matings(env, adapter_id) == 2
 
 
-def test_an_assembly_through_an_adapter_file_that_misses_the_band_is_refused(env, monkeypatch):
-    task_id, *_ = _adapter_assembly(env, monkeypatch, file_start_mhz=10)
-    refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
-    assert refused["code"] == "no_fixture_file"
-    assert refused["message"].startswith("Переход стенда СИ.020: файл охватывает 10–7000 МГц, а полоса КБ 1–6000 МГц")
+def test_an_adapter_file_that_misses_the_band_never_blocks_the_assembly(env, monkeypatch):
+    """Coordinator 01.12.2026: an adapter file that cannot correct the КБ band never blocks the measurement — the КБ is
+    measured with the adapter, conservatively, and the record and the screen say why the correction is missing."""
+    task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch, file_stop_mhz=3000)
+    profile, adapters, plan, item, record_name, settings, record = _measure_adapter_assembly(env, task_id)
+    note = "поправка на переход СИ.020 не внесена: пригоден до 2,99 ГГц, а полоса КБ — до 6 ГГц"
+    assert [(a["correction"], a["file_name"]) for a in adapters] == [(False, file_name)]
+    assert note in plan["connection_hint"]
+    assert item["verdict"]["code"] in ("pass", "border", "fail") and note in item["verdict"]["reason"]
+    assert "deembedding" not in settings and settings["adapter_notes"] == [note]
+    assert not record_name.endswith("без переходов стенда.s2p")
+    assert matings(env, adapter_id) == 2

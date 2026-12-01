@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -26,7 +26,7 @@ from .traceability import InstrumentFile, InstrumentFileKind
 from .vna_bench_protocol import ArinstProfile, Screen, command_args, screen_hash
 from . import arinst_calibration as arinst_math
 from .vna_checks import KitStandard, LOAD_LIMIT
-from .vna_dsp import (TwoPort, on_frequencies, remove_fixture_chains, remove_fixtures, same_frequency, select_band,
+from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures, resample, select_band,
                        write_touchstone)
 from .vna_sessions import Profile, Standard, fingerprint
 from .vna_screens import FULL_BAND_HZ
@@ -140,7 +140,8 @@ def arinst_solve(snapshot, standards):
 
 
 def adapter_profile() -> Profile:
-    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1601 points, 1 kHz IF, 0 dBm, four traces."""
+    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1 МГц – 18 ГГц, 1601 points, 1 kHz IF, −5 dBm,
+    four traces (1 МГц, not 10, since изм. 1 к ред. 2: new adapter files cover КБ bands natively)."""
     return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=-5,
                    traces=list(ALL_TRACES), vswr_limit=LOAD_LIMIT)
 
@@ -357,53 +358,17 @@ def reversed_two_port(data: TwoPort) -> TwoPort:
     return TwoPort(data.frequencies, data.s22, data.s12, data.s21, data.s11)
 
 
-def _mhz(hz: float) -> str:
-    return format(round(hz / 1e6, 6), ".10g").replace(".", ",")
-
-
-def adapter_grid_profile(profile: Profile, adapter: TwoPort, low_hz: float, high_hz: float, what: str) -> Profile:
-    """СТО 12.5.3: the stand adapter's file is never resampled, so a КБ measured through stand adapters is calibrated
-    on a grid made of the file's own points — its start is the file point at or below the band start, its step a whole
-    multiple of the file step and not coarser than the КБ plan step (А.2), its stop the first such point at or above the
-    band end. Every point of that session is then a point of the file. Refuses when the file has no uniform step, does
-    not cover the КБ band or is coarser than the plan step."""
-    frequencies = adapter.frequencies
-    if len(frequencies) < 2:
-        raise ProductionValidationError(f"{what}: в файле меньше двух точек частоты")
-    step = (frequencies[-1] - frequencies[0]) / (len(frequencies) - 1)
-    if any(not same_frequency(f, frequencies[0] + i * step) for i, f in enumerate(frequencies)):
-        raise ProductionValidationError(f"{what}: сетка частот файла неравномерная — замер через переход не выполняют")
-    if frequencies[0] > low_hz + max(1.0, low_hz * 1e-9) or frequencies[-1] < high_hz - max(1.0, high_hz * 1e-9):
-        raise ProductionValidationError(
-            f"{what}: файл охватывает {_mhz(frequencies[0])}–{_mhz(frequencies[-1])} МГц, а полоса КБ "
-            f"{_mhz(low_hz)}–{_mhz(high_hz)} МГц — охарактеризуйте переход на сетке, покрывающей полосу КБ "
-            "(СТО п. 12.5.3; пересчёт файла на другую сетку запрещён)")
-    plan_step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
-    stride = math.floor(plan_step / step + 1e-9)
-    if stride < 1:
-        raise ProductionValidationError(
-            f"{what}: шаг файла {_mhz(step)} МГц крупнее шага сетки КБ {_mhz(plan_step)} МГц (СТО прил. А.2) — "
-            "охарактеризуйте переход с меньшим шагом (СТО п. 12.5.3)")
-    first = max(0, math.floor((low_hz - frequencies[0]) / step + 1e-9))
-    count = math.ceil((high_hz - frequencies[first]) / (stride * step) - 1e-9) + 1
-    last = first + (count - 1) * stride
-    if last >= len(frequencies):
-        raise ProductionValidationError(
-            f"{what}: на шаге {_mhz(stride * step)} МГц сетка не дотягивается до {_mhz(high_hz)} МГц внутри файла "
-            f"(файл до {_mhz(frequencies[-1])} МГц) — охарактеризуйте переход на более широкой полосе (СТО п. 12.5.3)")
-    return profile.model_copy(update=dict(start_hz=frequencies[first], stop_hz=frequencies[last], points=count))
-
-
 def session_grid(profile: Profile) -> tuple[float, ...]:
     """The frequencies S2VNA sweeps for a linear profile."""
     step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
     return tuple(profile.start_hz + step * i for i in range(profile.points))
 
 
-def oriented_adapter(data: TwoPort, reversed_: bool, frequencies, what: str) -> TwoPort:
-    """The adapter file on the session points (its own points only), turned when its side 2 faces VNA port 1."""
-    picked = on_frequencies(data, frequencies, what)
-    return reversed_two_port(picked) if reversed_ else picked
+def oriented_adapter(data: TwoPort, reversed_: bool, frequencies, what: str) -> Resampled:
+    """The adapter file on the session points (СТО 12.5.3, изм. 1: its own points, phase-safe interpolation, the first
+    point held down to 1 МГц), turned when its side 2 faces VNA port 1."""
+    found = resample(data, frequencies, what)
+    return replace(found, data=reversed_two_port(found.data)) if reversed_ else found
 
 
 def assembly_without_adapters(raw: TwoPort, left: list[TwoPort], right: list[TwoPort]) -> TwoPort:

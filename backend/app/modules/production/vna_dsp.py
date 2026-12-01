@@ -1,7 +1,9 @@
 """Two-port numerics of the VNA bench (port of tools/vna-measure/dsp.ps1): Touchstone 1.x, T-matrix fixture removal,
 band cut and the item summary. 50 Ω only; trace order S11, S21, S12, S22.
 
-Fixtures are removed only on the very same frequency grid as the measurement: no interpolation, ever.
+Fixtures are removed on the measurement's own points. A fixture file on another grid is resampled only when it is
+phase-safe (СТО ФРАК-002-2026 ред. 2 изм. 1, 12.5.3): linear real/imag interpolation where S21 turns ≤ 5° per file step,
+the first point held below the file start down to 1 МГц, never an extrapolation above the file.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import cmath
 import math
 import re
 from collections.abc import Iterable, Sequence
+from bisect import bisect_left
 from dataclasses import dataclass
 
 from .domain import ProductionValidationError
@@ -230,6 +233,86 @@ def remove_fixture_chains(data: TwoPort, left: Sequence[TwoPort] = (), right: Se
 def same_frequency(a: float, b: float) -> bool:
     """One S2VNA grid point read back from two files: within max(1 Гц, 1e-9·f)."""
     return abs(a - b) <= max(1.0, abs(a) * 1e-9)
+
+
+# СТО ФРАК-002-2026 ред. 2 изм. 1, 12.5.3 (coordinator 01.12.2026): an adapter file is interpolated only where its S21
+# turns by no more than this per file step; below its first point it is held down to HOLD_FLOOR_HZ when it starts no
+# higher than HOLD_START_MAX_HZ (a passive coaxial adapter is flat there).
+PHASE_STEP_LIMIT_DEG = 5.0
+HOLD_FLOOR_HZ = 1e6
+HOLD_START_MAX_HZ = 10e6
+
+
+@dataclass(frozen=True)
+class Resampled:
+    """A fixture file on the measurement's points and how it got there (evidence for the record)."""
+    data: TwoPort
+    interpolated: bool             # some point lay between file points
+    held_from_hz: float | None     # the file start when points below it took the first point
+    phase_step_deg: float          # the largest S21 turn per file step over the points used
+
+    @property
+    def evidence(self) -> str:
+        parts = []
+        if self.interpolated:
+            parts.append(f"интерполяция Re/Im, шаг фазы S21 ≤ {self.phase_step_deg:.2f}°".replace(".", ","))
+        if self.held_from_hz is not None:
+            parts.append(f"удержание {_mhz(self.held_from_hz)}→{_mhz(self.data.frequencies[0])} МГц")
+        return "; ".join(parts) or "точки файла без пересчёта"
+
+
+def _mhz(hz: float) -> str:
+    return format(round(hz / 1e6, 4), "g").replace(".", ",")
+
+
+def phase_step_deg(data: TwoPort, low: int = 0, high: int | None = None) -> float:
+    """The largest turn of S21 between neighbouring file points `low…high` (the unwrapped phase difference)."""
+    s21 = data.s21[low:(len(data.s21) if high is None else high + 1)]
+    steps = [abs(math.degrees(cmath.phase(b / a))) if abs(a) > _SINGULAR and abs(b) > _SINGULAR else 180.0
+             for a, b in zip(s21, s21[1:])]
+    return max(steps, default=0.0)
+
+
+def resample(data: TwoPort, frequencies: Sequence[float], what: str) -> Resampled:
+    """The file at exactly these frequencies: its own points where they coincide, linear real/imag interpolation between
+    them when S21 turns ≤ PHASE_STEP_LIMIT_DEG per file step, the first point held below the file start (≤ 10 МГц) down
+    to 1 МГц. Refuses above the file's last point, below the hold floor, or for a faster phase."""
+    own = data.frequencies
+    first, last = own[0], own[-1]
+    if not frequencies:
+        raise VnaDataError(f"{what}: нет точек частоты")
+    if frequencies[-1] > last + max(1.0, last * 1e-9):
+        raise VnaDataError(f"{what}: файл снят до {_mhz(last)} МГц, нужно до {_mhz(frequencies[-1])} МГц — "
+                           "выше файла не продолжают")
+    held = frequencies[0] < first and not same_frequency(frequencies[0], first)
+    if held and (first > HOLD_START_MAX_HZ + 1.0 or frequencies[0] < HOLD_FLOOR_HZ - 1.0):
+        raise VnaDataError(f"{what}: файл начинается с {_mhz(first)} МГц, нужно с {_mhz(frequencies[0])} МГц — "
+                           f"удержание первой точки допускается только от {_mhz(HOLD_START_MAX_HZ)} МГц "
+                           f"до {_mhz(HOLD_FLOOR_HZ)} МГц")
+    traces = {name: [] for name in TRACES}
+    interpolated, used_low, used_high = False, len(own) - 1, 0
+    for frequency in frequencies:
+        index = bisect_left(own, frequency)
+        if index < len(own) and same_frequency(own[index], frequency):
+            values, used_low, used_high = _point(data, index), min(used_low, index), max(used_high, index)
+        elif index > 0 and same_frequency(own[index - 1], frequency):
+            values, used_low, used_high = _point(data, index - 1), min(used_low, index - 1), max(used_high, index - 1)
+        elif index == 0:
+            values, used_low = _point(data, 0), 0
+        else:
+            interpolated = True
+            used_low, used_high = min(used_low, index - 1), max(used_high, index)
+            weight = (frequency - own[index - 1]) / (own[index] - own[index - 1])
+            below, above = _point(data, index - 1), _point(data, index)
+            values = tuple(a + (b - a) * weight for a, b in zip(below, above))
+        for name, value in zip(TRACES, values):
+            traces[name].append(value)
+    step = phase_step_deg(data, used_low, max(used_high, used_low)) if interpolated else 0.0
+    if interpolated and step > PHASE_STEP_LIMIT_DEG:
+        turn = f"{step:.1f}".replace(".", ",")
+        raise VnaDataError(f"{what}: фаза S21 файла меняется на {turn}° за шаг файла (больше "
+                           f"{PHASE_STEP_LIMIT_DEG:g}°) — пересчёт на сетку сеанса не допускается (СТО п. 12.5.3)")
+    return Resampled(TwoPort.from_traces(frequencies, traces), interpolated, first if held else None, step)
 
 
 def on_frequencies(data: TwoPort, frequencies: Sequence[float], what: str) -> TwoPort:
