@@ -112,6 +112,8 @@ def instrument_text(instrument: Mapping[str, Any] | None, *, inventory: bool = T
     if instrument.get("verification_number") and instrument.get("verified_at") and instrument.get("verification_due"):
         return (f"{name}; свидетельство о поверке № {instrument['verification_number']} от {day(instrument['verified_at'])}, "
                 f"действительно до {day(instrument['verification_due'])}")
+    if instrument.get("verification_due"):
+        return f"{name}; поверка действительна до {day(instrument['verification_due'])}"
     return f"{name}; поверка не подтверждена"
 
 
@@ -179,9 +181,9 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     if high <= low:
         return
     height, width = 32.0, 118.0
-    if pdf.get_y() + height + 12 > pdf.h - pdf.b_margin:
+    if pdf.get_y() + height + 16 > pdf.h - pdf.b_margin:
         pdf.add_page()
-    left, top = pdf.l_margin + 12, pdf.get_y() + 2
+    left, top = pdf.l_margin + 12, pdf.get_y() + 5
 
     def x_of(mhz: float) -> float:
         return left + (mhz - low) / (high - low) * width
@@ -206,7 +208,8 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.set_draw_color(225, 225, 225)
         pdf.line(x_of(mhz), top, x_of(mhz), top + height)
         pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.2, label)
-    pdf.text(left + width + 1.5, top + height + 3.2, "ГГц")
+    pdf.text(left + width / 2 - pdf.get_string_width("Частота, ГГц") / 2, top + height + 6.6, "Частота, ГГц")
+    pdf.text(pdf.l_margin, top - 3.2, "КСВН")
     if norm_max is not None and norm_max <= maximum:
         pdf.set_draw_color(*NORM_COLOR)
         pdf.set_line_width(0.35)
@@ -219,6 +222,16 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.set_draw_color(*color)
         pdf.set_line_width(0.3)
         pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(points)])
+    # Наибольший КСВН в полосе — точкой и подписью: на него смотрят при приёмке.
+    worst_mhz, worst = max(((mhz, value) for _label, points in series for mhz, value in points), key=lambda point: point[1])
+    pdf.set_fill_color(*NORM_COLOR)
+    pdf.ellipse(x_of(worst_mhz) - 0.9, y_of(worst) - 0.9, 1.8, 1.8, style="F")
+    pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
+    pdf.set_font(FONT, size=6.4)
+    pdf.set_text_color(*INK)
+    note = f"макс. {number(worst, 3)} на {ghz(worst_mhz)} ГГц"
+    note_x = min(x_of(worst_mhz) + 1.5, left + width - pdf.get_string_width(note) - 1)
+    pdf.text(note_x, y_of(worst) - 1.6, note)
     legend_y = top + 7
     pdf.set_font(FONT, size=6.6)
     for (label, _points), color in zip(series, END_COLORS):
@@ -229,7 +242,7 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.text(left + width + 7, legend_y + 6.8, series_name(label))
         legend_y += 3.6
     pdf.set_text_color(*INK)
-    pdf.set_y(top + height + 5)
+    pdf.set_y(top + height + 8)
 
 
 def series_name(label: str) -> str:
@@ -295,7 +308,7 @@ def _electrical(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         rows.append(("Диапазон рабочих частот, ГГц", band or DASH, measured_band))
     for row in (passport.get("certificate") or {}).get("electrical") or ():
         rows.append((row["label"], row["value"], ""))
-    pdf.section("Электрические характеристики", keep=10 + 6 * len(rows) + (48 if vswr_series(check) else 0))
+    pdf.section("Электрические характеристики", keep=10 + 6 * len(rows))
     pdf.rows(("Характеристика", "Значение (норма)", "Измерено"), rows, (34, 36, 30))
     if norm.get("basis"):
         pdf.note(f"Норма КСВН: {norm['basis']}.")
@@ -314,6 +327,8 @@ def _acceptance(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         rows.append([(check.get("title") or "Проверка", f"{check.get('verdict_name') or DASH}{manual}"),
                      ("Дата замера", f"{day(check.get('inspected_at'))}{attempt}")])
         rows.append([("Средство измерений", instrument_text(check.get("instrument")))])
+        if check.get("conditions"):
+            rows.append([("Условия замера", str(check["conditions"]))])
     control = passport.get("control") or {}
     if checks and control.get("mode") == "sample":
         rows.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
@@ -357,7 +372,7 @@ def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     pdf.set_font(FONT, size=7)
     pdf.set_text_color(*MUTED)
     pdf.text(pdf.l_margin + 2, top + 4, "Место штампа ОТК")
-    inspector = ((passport.get("inspector") or {}).get("name") or "").rstrip(".")
+    inspector = ((passport.get("inspector") or {}).get("name") or "").strip()
     pdf.set_y(top)
     pdf.signs([
         ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", decision_date(passport)))),
