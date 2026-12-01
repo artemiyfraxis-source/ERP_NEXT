@@ -15,7 +15,8 @@ export function PackDecision({ project, editable, onReload }: {
   project: string; editable: boolean; onReload?: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const canEdit = useCanAct("shipping") && editable;
+  const canManage = useCanAct("shipping"), canWarehouse = useCanAct("shipping_goods");
+  const canEdit = (canManage || canWarehouse) && editable;
   return <div className="ship-pack-decision" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
     <button type="button" className="secondary small" onClick={() => setOpen(true)}>{canEdit ? "Разрешить упаковку по КБ" : "Разрешения упаковки по КБ"}</button>
     {open && <PackingPermissionWindow project={project} editable={canEdit} close={() => setOpen(false)} saved={onReload} />}
