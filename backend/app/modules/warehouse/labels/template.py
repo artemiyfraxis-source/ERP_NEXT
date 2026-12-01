@@ -342,8 +342,7 @@ def _grn_values(data: GrnLabelData) -> dict[str, str]:
         "R&D": (("project", "Проект"), ("purpose", "Назначение")),
         "PPM": (("customer_order", "Заказ"),),
     }
-    context = " · ".join(f"{title}: {data.context[key]}" for key, title in labels.get(data.category, ())
-                         if data.context.get(key))
+    context = _context_line(data, labels.get(data.category, ()))
     return {
         "category": data.category,
         "expiry": "Годен до: " + (data.expiry_date.strftime("%d.%m.%Y") if data.expiry_date
@@ -357,6 +356,23 @@ def _grn_values(data: GrnLabelData) -> dict[str, str]:
         "purpose": data.purpose,
         "article_quantity": " · ".join(part for part in (data.sku, f"{data.quantity} {data.unit}".strip()) if part),
     }
+
+
+_UUID_TEXT = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def _context_line(data: GrnLabelData, labels: tuple[tuple[str, str], ...]) -> str:
+    """«Заказ: … · Проект: …» for people: no internal ids (a production act is referenced by its UUID — the ГРН on the
+    label already names the act), and no value printed twice or already in the article line («533К.12 КБ2»)."""
+    shown: list[str] = []
+    parts: list[str] = []
+    for key, title in labels:
+        value = str(data.context.get(key) or "").strip()
+        if not value or _UUID_TEXT.match(value) or value in shown or value in data.sku.split():
+            continue
+        shown.append(value)
+        parts.append(f"{title}: {value}")
+    return " · ".join(parts)
 
 
 def _place(data: GrnLabelData) -> str:
