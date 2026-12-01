@@ -126,10 +126,10 @@ function packingListHtml(form: PackingListForm): string {
     : "";
   return `<section class="form pl" aria-label="${escapeHtml(form.title)} место ${escapeHtml(form.place)}">` +
     top("Упаковочная ведомость", "Packing list", form.title, date, badge) +
-    `<h2>Отправка</h2><table class="fields parties">${FIELD_COLS}` +
+    `<h2>Стороны и доставка</h2><table class="fields parties">${FIELD_COLS}` +
     headRow([["Отправитель", form.shipper ?? "", "shipper"], ["Проект", form.project ?? "", "project"]]) +
-    headRow([["Заказчик", form.customer ?? "", "customer"], ["Отправка", form.shipment ?? "", "shipment"]]) +
-    headRow([["Грузополучатель", form.consignee ?? "", "consignee"], ["Отгрузочная ведомость", form.dn ?? "", "dn"]]) +
+    headRow([["Заказчик", form.customer ?? "", "customer"], ["Отгрузочная ведомость", form.dn ?? "", "dn"]]) +
+    wideRow("Грузополучатель", form.consignee ?? "", "consignee") +
     wideRow("Адрес доставки", form.shipping_address ?? "", "shipping-address") +
     headRow([["Получатель", form.contact ?? "", "contact"], ["Телефон", form.phone ?? "", "phone"]]) +
     headRow([["Доставка", joinNonEmpty([form.terms, form.carrier]), "delivery"], ["Трек / ТТН", form.track ?? "", "track"]]) +

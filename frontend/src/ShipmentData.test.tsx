@@ -142,7 +142,7 @@ describe("ShipmentDataWindow read-only mode", () => {
     const close = vi.fn();
     render(<ShipmentDataWindow shipment={historical} canCorrectHistory close={close} onSaved={vi.fn()} />);
     openCorrection();
-    expect(screen.getByText(/ОТГ-20261102-01/)).toBeInTheDocument();
+    expect(screen.getByText(/713К\.4 · КБ2 · PL713К\.4-1/)).toBeInTheDocument();
     expect(screen.getByText(/25.10.2026/)).toBeInTheDocument();
     expect(screen.getByText("Будет очищено")).toBeInTheDocument();
     expect(screen.getByText(historical.phone)).toBeInTheDocument();

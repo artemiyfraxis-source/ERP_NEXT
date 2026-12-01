@@ -37,7 +37,7 @@ def seed_equipment(seed, text, *, model=None, fields=None):
 
 def seed_world(seed):
     seed_equipment(seed, "Пресс 0436-press")
-    shipment = fill(ShipmentRow, number="ОТГ-26-0007", status="Собрана", customer="АО Заказчик", receiver="Цех 5",
+    shipment = fill(ShipmentRow, number="ОТГ-26-0007", pl_number="PL777Л.1-3", status="Собрана", customer="АО Заказчик", receiver="Цех 5",
                     created_at=NOW, version=1, track_number="TRK-991")
     good = fill(FinishedGoodRow, project="591К.3", item_index="2", customer="АО Заказчик", article="CB-77",
                 name="Жгут сигнальный", accepted=Decimal(10), shipped=Decimal(4), unit="шт", version=1, grn=None)
@@ -114,17 +114,18 @@ def test_shipments_by_number_customer_track_and_project_of_a_line(env):
     client, seed = env
     seed_world(seed)
     as_person({"shipping": "view"})
-    for query in ("ОТГ-26-0007", "заказчик цех", "TRK-991", "777Л.1"):
+    for query in ("PL777Л.1-3", "заказчик цех", "TRK-991", "777Л.1"):
         hit = results(client, query, "Отгрузки")
-        assert [item["title"] for item in hit] == ["ОТГ-26-0007 · АО Заказчик"], query
-    hit = results(client, "ОТГ-26-0007", "Отгрузки")[0]
+        assert [item["title"] for item in hit] == ["PL777Л.1-3 · АО Заказчик"], query
+    hit = results(client, "PL777Л.1-3", "Отгрузки")[0]
     assert hit["section"] == "intake" and hit["params"]["tab"] == "journal"
-    assert hit["params"]["q"] == "ОТГ-26-0007" and "shipment" in hit["params"]
+    assert hit["params"]["q"] == "PL777Л.1-3" and "shipment" in hit["params"]
     assert "Собрана" in hit["subtitle"]
     as_person({"shipping_goods": "view"})
-    assert results(client, "ОТГ-26-0007", "Отгрузки") != []
+    assert results(client, "PL777Л.1-3", "Отгрузки") != []
+    assert results(client, "ОТГ-26-0007", "Отгрузки") == []
     as_person({"warehouse": "view", "procurement": "view"})
-    assert "Отгрузки" not in groups(client.get(URL, params={"q": "ОТГ-26-0007"}))
+    assert "Отгрузки" not in groups(client.get(URL, params={"q": "PL777Л.1-3"}))
 
 
 def test_finished_goods_open_the_warehouse_list_or_the_shipping_screen(env):

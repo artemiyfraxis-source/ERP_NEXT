@@ -41,7 +41,7 @@ def test_upload_stores_file_links_shipment_notifies_storekeepers_and_opens_the_p
     assert updated["upd_url"].startswith("/api/shipping/files/")
     assert downloaded.status_code == 200 and downloaded.content == b"%PDF-1.4 upd"
     assert downloaded.headers["content-type"] == "application/pdf"
-    assert unquote(downloaded.headers["content-disposition"]) == f"inline; filename*=UTF-8''УПД № 17 591К.3 {shipment['number']}.pdf"
+    assert unquote(downloaded.headers["content-disposition"]) == f"inline; filename*=UTF-8''УПД № 17 {shipment['pl_number']}.pdf"
     assert any("УПД к отправке" in str(message) for message in messages)
     # Файл открыл гейт «Отгружена»; доставке ТК остаётся трек-номер — без него кладовщик не отправит (владелец 28.10.2026).
     assert no_track.status_code == 422 and no_track.json()["detail"].endswith("трек-номер")

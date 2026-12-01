@@ -1,3 +1,4 @@
+import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type Shipment } from "./api";
 import { CarrierSelect, isPickup, needsTrack, termsFor, termsText } from "./carriers";
@@ -81,8 +82,8 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
   const [opened, setOpened] = useState<Shipment | null>(null);
   const day = (value: string | null | undefined) => formatDay(value) || "—";
   const pickup = (row: JournalRow) => isPickup(row.shipment.carrier) || row.shipment.terms === "САМОВЫВОЗ";
-  const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Данные отправки ${row.shipment.number}`}
-    onClick={() => setOpened(row.shipment)}>{row.shipment.number}</button>;
+  const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Данные отправки ${shipmentTitle(row.shipment)}`}
+    onClick={() => setOpened(row.shipment)}>{shipmentTitle(row.shipment)}</button>;
   const field = (value: string | null | undefined) => value?.trim() ? value : <span className="tone-warn">не заполнено</span>;
   const extraGaps = (row: JournalRow) => [...new Set([...row.shipment.missing_data, ...row.shipment.missing_ship])]
     .filter((gap) => !["условия доставки", "организация", "телефон получателя", "перевозчик", "адрес доставки", "тип УПД", "файл УПД", "№ УПД", "трек-номер"].includes(gap)).join(", ");
@@ -111,7 +112,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
         .map((box) => box.seal.trim()).join(", ") },
     { key: "project", title: "Проект", value: (row) => row.project, width: 104, render: (row) => <strong>{row.project}</strong> },
     { key: "customer", title: "Заказчик", value: (row) => row.shipment.customer, filter: true, width: 160 },
-    { key: "shipment", title: "Отправка", value: (row) => row.shipment.number, width: 176, render: shipmentLink },
+    { key: "shipment", title: "Отправка", value: (row) => shipmentTitle(row.shipment), width: 176, render: shipmentLink },
     { key: "sequence", title: "Отгрузка", value: (row) => sequence.get(shipmentGroupKey(row)) ?? "", width: 88 },
     { key: "status", title: "Статус", value: (row) => row.shipment.status, filter: true, width: 104, render: (row) => <ShipStatus status={row.shipment.status} /> },
     { key: "created", title: "Создана", value: (row) => row.shipment.created_at, width: 104, render: (row) => day(row.shipment.created_at) },
@@ -159,7 +160,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     return { ...cells, kb: shown.has("sequence") ? null : `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       name: shown.has("shipment") ? null : shipmentLink(row),
       picked: [...totals].map(([unit, amount]) => `${formatNumber(amount)}${NBSP}${unit}`).join(", "),
-      action: <button type="button" className="secondary small" aria-label={`Открыть отправку ${row.shipment.number}`} onClick={() => setOpened(row.shipment)}>Данные</button>,
+      action: <button type="button" className="secondary small" aria-label={`Открыть отправку ${shipmentTitle(row.shipment)}`} onClick={() => setOpened(row.shipment)}>Данные</button>,
       sequence: `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       shippedAt: SHIPPED.includes(row.shipment.status) ? day(row.shipment.shipped_at) : null };
   };
@@ -167,7 +168,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     <section className="panel intake-journal">
       <header className="page-head"><h2>Журнал отгрузок</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {selectedShipment && !selectedShipment.lines.length && <p className="muted"><strong>{selectedShipment.number}</strong>{" · "}
+      {selectedShipment && !selectedShipment.lines.length && <p className="muted"><strong>{shipmentTitle(selectedShipment)}</strong>{" · "}
         <ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</p>}
       <DataTable label="Журнал отгрузок" storageKey="shipping-journal:positions:v3" rows={rows} columns={columns} rowKey={(row) => row.key}
         rowLabel={(row) => `${row.project} ${row.line.item_index}`}

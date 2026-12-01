@@ -431,3 +431,15 @@ def test_tk_note_saves_without_boxes_and_never_after_shipping():
     for status in (ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED):
         with pytest.raises(ShippingValidationError, match="перевозчика"):
             replace(noted, status=status).set_tk_note("другое")
+
+
+def test_shipment_label_names_projects_kbs_and_pl_without_the_internal_number():
+    def line(project, index, picked="1"):
+        return ShipmentLine(uuid4(), uuid4(), project, index, "", "Жгут", Decimal("1"), Decimal(picked), "шт")
+
+    base = shipment(good())
+    joint = replace(base, pl_number="PL828К.+533К.11-1",
+                    lines=(line("828К.", "КБ3"), line("533К.11", "КБ1"), line("828К.", "КБ5", "0")))
+    assert joint.label == "828К. + 533К.11 · КБ3, КБ1 · PL828К.+533К.11-1"
+    many = replace(base, pl_number="", lines=tuple(line("828К.", f"КБ{n}") for n in range(1, 6)))
+    assert many.label == "828К. · КБ1, КБ2, КБ3 и ещё 2" and "ОТГ" not in many.label

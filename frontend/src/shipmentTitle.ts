@@ -6,5 +6,5 @@ export function shipmentTitle(shipment: Pick<Shipment, "lines" | "pl_number">): 
   const projects = [...new Set(shipment.lines.map((line) => line.project))];
   const items = [...new Set(shipment.lines.filter((line) => Number(String(line.picked).replace(",", ".")) > 0 || !shipment.lines.some((other) => Number(String(other.picked).replace(",", ".")) > 0))
     .map((line) => line.item_index))];
-  return [projects.join(" + "), items.slice(0, 3).join(", ") + (items.length > 3 ? ` и ещё ${items.length - 3}` : ""), shipment.pl_number].filter(Boolean).join(" · ");
+  return [projects.join(" + "), items.slice(0, 3).join(", ") + (items.length > 3 ? ` и ещё ${items.length - 3}` : ""), shipment.pl_number].filter(Boolean).join(" · ") || "Отправка";
 }

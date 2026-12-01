@@ -179,9 +179,9 @@ def test_shipment_warehouse_comment_notifies_storekeepers_once_per_change(shippi
     assert len(messages) == 1
     assert messages[0]["recipient_audiences"] == "storekeeper"
     assert messages[0]["recipient_user_ids"] == ""
-    assert messages[0]["reference"] == shipment["number"]
+    assert "ОТГ" not in messages[0]["reference"] and messages[0]["reference"] == messages[0]["title"].split(": ", 1)[1]
     assert "В понедельник сами приедут" in messages[0]["body"]
-    assert shipment["number"] in messages[0]["body"] and "591К.3" in messages[0]["body"]
+    assert "ОТГ" not in messages[0]["body"] and "591К.3" in messages[0]["body"]
     assert "?section=intake" in messages[0]["body"]
     same = client.put(endpoint, json={"version": changed["version"], "note": " В понедельник сами приедут "}).json()["shipment"]
     assert same["version"] == changed["version"]

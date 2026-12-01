@@ -1,3 +1,4 @@
+import { shipmentTitle } from "./shipmentTitle";
 import { useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type Shipment, type ShipmentHistoryField, type UpdType, type WarehouseReceiptScan } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
@@ -202,10 +203,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const gaps = shipment.missing_data;
   if (correcting && grantedEdit && canCorrectHistory && historical) return <ShipmentHistoryWindow
     shipment={shipment} close={() => setCorrecting(false)} onSaved={async () => { await onSaved(); close(); }} />;
-  return <PageWindow label={`Данные отправки ${shipment.number}`} width={760} close={close}>
+  return <PageWindow label={`Данные отправки ${shipmentTitle(shipment)}`} width={760} close={close}>
     {canEdit && scan.agentDialogs()}
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); if (canEdit) void save(); }}>
-      <h2>Данные отправки {shipment.number}</h2>
+      <h2>Данные отправки {shipmentTitle(shipment)}</h2>
       {shipment.delivery_snapshot_at && <p className="ship-data-sub">Доставка закреплена за этой отправкой</p>}
       {shipment.delivery_snapshot_at && canEditHead && <p className="ship-data-sub">После изменения доставки перепечатайте этикетки и документы.</p>}
       <p className="ship-data-sub">{shipment.customer || shipment.receiver}{shipment.lines.length ? ` · ${[...new Set(shipment.lines.map((line) => line.project))].join(", ")}` : ""}
@@ -352,9 +353,9 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
     catch (failure) { setError(failureText(failure, "Исправление сохранено, но список не обновлён. Закройте окно и обновите страницу.")); }
     finally { setBusy(false); }
   };
-  return <PageWindow label={`Исправление истории ${shipment.number}`} width={860} close={() => { if (!busy) close(); }}>
+  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} width={860} close={() => { if (!busy) close(); }}>
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h2>Исправление истории {shipment.number}</h2>
+      <h2>Исправление истории {shipmentTitle(shipment)}</h2>
       <p className="ship-data-sub">{shipment.status} · дата отгрузки: {formatDate(shipment.shipped_at ?? "") || "не указана"}
         {" · "}{shipment.customer || shipment.receiver}</p>
       {reviewing ? <>

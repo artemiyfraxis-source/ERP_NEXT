@@ -25,8 +25,8 @@ it.each(["Адрес отгрузки", "Получатель", "Телефон"
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ shipment })));
   vi.stubGlobal("fetch", fetcher);
   render(<Head />);
-  expect(screen.getByLabelText("Организация ОТГ-1")).toHaveAttribute("placeholder", "как в документах");
-  const input = screen.getByLabelText(`${label} ОТГ-1`);
+  expect(screen.getByLabelText("Организация Отправка")).toHaveAttribute("placeholder", "как в документах");
+  const input = screen.getByLabelText(`${label} Отправка`);
   expect(input).toHaveAttribute("placeholder", label === "Получатель" ? "ФИО, кому передать груз" : "пусто — оставить пустым");
   fireEvent.change(input, { target: { value: "" } });
   fireEvent.blur(input);
@@ -52,13 +52,13 @@ it("shows a failed refresh and keeps shipment fields available for correction", 
   render(<Head />);
   fireEvent.click(screen.getByRole("button", { name: "Взять данные КБ" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("разные данные доставки");
-  expect(screen.getByLabelText("Адрес отгрузки ОТГ-1")).toHaveValue("Москва");
+  expect(screen.getByLabelText("Адрес отгрузки Отправка")).toHaveValue("Москва");
   await waitFor(() => expect(screen.getByRole("button", { name: "Взять данные КБ" })).toBeEnabled());
 });
 
 it("keeps the project inheritance hint for legacy shipments", () => {
   render(<Head value={{ ...shipment, delivery_snapshot_at: null }} />);
-  expect(screen.getByLabelText("Адрес отгрузки ОТГ-1")).toHaveAttribute("placeholder", "пусто — из карточки проекта");
+  expect(screen.getByLabelText("Адрес отгрузки Отправка")).toHaveAttribute("placeholder", "пусто — из карточки проекта");
   expect(screen.queryByRole("button", { name: "Взять данные КБ" })).not.toBeInTheDocument();
 });
 

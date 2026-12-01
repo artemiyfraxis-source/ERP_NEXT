@@ -610,7 +610,7 @@ def project_status_of(
         totals = journal.get(good.id, {}) if good else {}
         ok = good is None or journal_balance(dict(totals)) == (good.accepted, good.shipped, good.sent)
         mine = tuple(sorted((
-            KbShipment(shipment.id, shipment.number, shipment.status.value, line.picked)
+            KbShipment(shipment.id, shipment.label, shipment.status.value, line.picked)
             for shipment in shipments for line in shipment.lines
             if good is not None and line.finished_good_id == good.id
             and (line.picked > 0 or shipment.status is not ShipmentStatus.CANCELLED)
@@ -623,7 +623,7 @@ def project_status_of(
     kbs.sort(key=lambda item: item.item_index)
     return ProjectGoodsStatus(
         project=normalize_project_number(project) or project.strip(), kbs=tuple(kbs), moves=tuple(moves),
-        shipment_numbers={shipment.id: shipment.number for shipment in shipments},
+        shipment_numbers={shipment.id: shipment.label for shipment in shipments},
     )
 
 
