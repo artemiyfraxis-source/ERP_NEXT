@@ -16,7 +16,8 @@ from app.modules.references.cable_structure import (
 )
 from app.modules.references.coax_vswr import assembly_cable_card
 from app.modules.references.coax_vswr_bands import (
-    VSWR_BANDS_COLUMN, VSWR_BANDS_SOURCE_COLUMN, bands_label, bands_text, parse_vswr_bands, seed_changes, seed_entries,
+    VSWR_BANDS_COLUMN, VSWR_BANDS_SOURCE_COLUMN, bands_label, bands_problem, bands_text, parse_vswr_bands, seed_changes,
+    seed_entries,
 )
 from app.modules.references.domain import ReferenceValidationError
 from app.modules.references.load_cables import ARTICLES_FILE, BANDS_FILE, DEFAULT_FILE, read_seed
@@ -128,10 +129,10 @@ def test_the_norm_uses_the_picked_cards_loss_and_rated_frequency():
     config = {"mode": "coax", "coax": {"cableLength": 510, "cableArt": "RG58C/U", "cableName": "RG58C/U",
                                        "sideA": {"article": "SMA-C58P"}, "sideB": {"article": "SMA-C58P"}}}
     norm = enrich_coax_vswr_norm(config, rows, cards)["coax"]["vswrNorm"]
-    assert norm["cable"]["name"] == BS1889 and norm["bandMhz"] == [1.0, 6000.0] and norm["cable"]["lossDbM"] > 0
+    assert norm["cable"]["name"] == BS1889 and norm["bandMhz"][1] == 6000.0 and norm["cable"]["lossDbM"] > 0
     picked = enrich_coax_vswr_norm({**config, "coax": {**config["coax"], "cableCard": "RG-58"}}, rows, cards)
-    # the type card (Belden 8262): another loss, no rated frequency — the band is the connectors'
-    assert picked["coax"]["vswrNorm"]["cable"]["name"] == "RG-58" and picked["coax"]["vswrNorm"]["bandMhz"] == [1.0, 12400.0]
+    # the type card (Belden 8262): another loss, no rated frequency — the top of its range, 1 ГГц (#1084)
+    assert picked["coax"]["vswrNorm"]["cable"]["name"] == "RG-58" and picked["coax"]["vswrNorm"]["bandMhz"][1] == 1000.0
     assert picked["coax"]["vswrNorm"]["cable"]["lossDbM"] != norm["cable"]["lossDbM"]
 
 
@@ -150,9 +151,13 @@ def test_bands_are_stored_as_the_step_list_the_norm_reads():
     assert json.loads(text) == [{"to_ghz": 1, "vswr": 1.07}, {"to_ghz": 3, "vswr": 1.09}, {"to_ghz": 6, "vswr": 1.22}]
     assert parse_vswr_bands(text) == ((1.0, 1.07), (3.0, 1.09), (6.0, 1.22))
     assert bands_label(text) == "≤1,07 до 1 ГГц; ≤1,09 до 3 ГГц; ≤1,22 до 6 ГГц"
-    for unreadable in ("≤1,3", "[{\"to_ghz\": 1}]", "[{\"to_ghz\": 1, \"vswr\": 0.9}]",
-                       "[{\"to_ghz\": 1, \"vswr\": 1.1}, {\"to_ghz\": 1, \"vswr\": 1.2}]", "{}"):
+    # the one shared parser (the norm's `coax_vswr.vswr_bands`) skips a bad step; the editor's warning names it
+    for unreadable in ("≤1,3", "[{\"to_ghz\": 1}]", "[{\"to_ghz\": 1, \"vswr\": 0.9}]", "{}"):
         assert parse_vswr_bands(unreadable) == () and bands_label(unreadable) == ""
+        assert bands_problem(unreadable)
+    twice = '[{"to_ghz": 1, "vswr": 1.1}, {"to_ghz": 1, "vswr": 1.2}, {"to_ghz": 3}]'
+    assert parse_vswr_bands(twice) == ((1.0, 1.2),) and "повторяется" in bands_problem(twice)
+    assert bands_problem(text) == "" and bands_problem("") == ""
 
 
 def test_the_seed_fills_only_empty_cells_of_its_article_and_cable():

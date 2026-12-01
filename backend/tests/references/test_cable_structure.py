@@ -132,6 +132,12 @@ def test_committed_seed_file_is_valid_and_splits_every_combined_row():
             "RF 1.13", "RF 1.37"} <= names
     # 19 type cards; the maker's cards (owner 01.12.2026) each fall back to one of them
     assert len([card for card in cards if not card.is_maker_card]) == 19 and all(" / " not in card.name for card in cards)
+    # the shop's RG-58 C/U — Балтик Сигнал BS1889 (owner 01.12.2026): its own card, not RG-58's 1 GHz; rated 6 GHz by the
+    # maker's passport, which beats the web page («до 3 ГГц» is in the note)
+    shop58 = next(card for card in cards if card.name == "RG-58 C/U")
+    assert (shop58.maker, shop58.article, shop58.base_type) == ("Baltic Signal", "BS1889", "RG-58")
+    assert (shop58.max_operating_ghz, shop58.span_to_ghz, shop58.params["velocity_pct"]) == (Decimal(6), Decimal(6), Decimal(66))
+    assert len(shop58.attenuation) == 14 and any("baltic-signal.ru" in source for source in shop58.sources)
     by_name = {card.name: card for card in cards}
     # verified against datasheets: every card says so, with its sources and how sure the check is
     assert all(card.verified and card.sources and card.confidence in {"высокая", "средняя", "низкая"} for card in cards)

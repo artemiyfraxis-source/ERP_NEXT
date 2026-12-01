@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CoaxCardChoice } from "./api";
-import { coaxCardChoice, coaxCardLabel, coaxCardOptions, matchCoaxCard, vswrBandsLabel } from "./coaxCableCard";
+import { coaxCardChoice, coaxCardLabel, coaxCardOptions, matchCoaxCard, vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 
 const card = (name: string, extra: Partial<CoaxCardChoice> = {}): CoaxCardChoice => ({
   name, maker: "", article: "", type: name, full_name: "", min_operating_mhz: null, max_operating_ghz: null, aliases: [], urls: [], ...extra,
@@ -39,10 +39,16 @@ describe("Кабель по изготовителю", () => {
     expect(coaxCardLabel(CARDS[0])).toBe("RG-58 — тип, без изготовителя");
   });
 
-  it("КСВН по полосам показывается ступенями, нечитаемое — пусто", () => {
+  it("КСВН по полосам показывается ступенями, как их читает норма; ошибочная ступень — предупреждение", () => {
     expect(vswrBandsLabel('[{"to_ghz": 3, "vswr": 1.09}, {"to_ghz": 1, "vswr": 1.07}]')).toBe("≤1,07 до 1 ГГц; ≤1,09 до 3 ГГц");
+    expect(vswrBandsProblem('[{"to_ghz": 3, "vswr": 1.09}]')).toBe("");
     expect(vswrBandsLabel("≤1,3")).toBe("");
-    expect(vswrBandsLabel('[{"to_ghz": 1, "vswr": 0.9}]')).toBe("");
+    expect(vswrBandsProblem("≤1,3")).toMatch(/не JSON/);
+    // a bad step is skipped, as the norm does, and named in the warning
+    const mixed = '[{"to_ghz": 1, "vswr": 0.9}, {"to_ghz": 6, "vswr": 1.22}]';
+    expect(vswrBandsLabel(mixed)).toBe("≤1,22 до 6 ГГц");
+    expect(vswrBandsProblem(mixed)).toBe("ступень 1: частота > 0 и КСВН ≥ 1");
     expect(vswrBandsLabel("")).toBe("");
+    expect(vswrBandsProblem("")).toBe("");
   });
 });

@@ -7,12 +7,15 @@
 Изготовитель не публикует (RUICHI SMA-C58P) — аналог того же ряда, пола, исполнения и кабеля у изготовителя, который
 публикует (АМЭЛ), по правилам `coax-data-sources`; откуда — в ячейке «КСВН по полосам, источник» («аналог АМЭЛ …»).
 
-Здесь — только запись: проверка ступеней, текст ячейки, загрузка файла `coax-connector-vswr-bands.json`."""
+Здесь — только запись: проверка ступеней, текст ячейки, загрузка файла `coax-connector-vswr-bands.json`. Читает ступени
+один разборщик — `coax_vswr.vswr_bands` (его же берёт норма)."""
 
 from __future__ import annotations
 
 import json
 from typing import Any, Iterable, Mapping, Sequence
+
+from .coax_vswr import vswr_bands
 
 VSWR_BANDS_COLUMN = "КСВН по полосам"
 VSWR_BANDS_SOURCE_COLUMN = "КСВН по полосам, источник"
@@ -21,27 +24,38 @@ Bands = tuple[tuple[float, float], ...]  # ((to_ghz, vswr), …) by to_ghz ascen
 
 
 def parse_vswr_bands(value: object) -> Bands:
-    """The cell (JSON text or a list) → ((to_ghz, vswr), …). Strict: every step {to_ghz > 0, vswr ≥ 1}, each to_ghz
-    once; anything else — the whole cell is unreadable, () (never a guess from a part of it)."""
-    if isinstance(value, str):
+    """The steps as the norm reads them — the one shared parser, `coax_vswr.vswr_bands` (lenient: an unreadable step is
+    skipped). The editor and the loader read the same steps; `bands_problem` says what was skipped."""
+    return vswr_bands(value)
+
+
+def bands_problem(value: object) -> str:
+    """Why a «КСВН по полосам» cell is not a clean step list — the warning for the editor and the refusal for the seed
+    file; '' — every step reads (to_ghz > 0, vswr ≥ 1, each to_ghz once). An empty cell has no problem."""
+    raw = value
+    if isinstance(raw, str):
+        if not raw.strip():
+            return ""
         try:
-            value = json.loads(value) if value.strip() else []
+            raw = json.loads(raw)
         except ValueError:
-            return ()
-    if not isinstance(value, (list, tuple)):
-        return ()
-    steps: dict[float, float] = {}
-    for item in value:
-        if not isinstance(item, Mapping):
-            return ()
+            return "не JSON: нужен список ступеней [{\"to_ghz\": …, \"vswr\": …}]"
+    if raw in (None, []):
+        return ""
+    if not isinstance(raw, (list, tuple)):
+        return "нужен список ступеней [{\"to_ghz\": …, \"vswr\": …}]"
+    tops: list[float] = []
+    for number, item in enumerate(raw, start=1):
         try:
             to_ghz, vswr = float(item["to_ghz"]), float(item["vswr"])
         except (KeyError, TypeError, ValueError):
-            return ()
-        if to_ghz <= 0 or vswr < 1 or to_ghz in steps:
-            return ()
-        steps[to_ghz] = vswr
-    return tuple(sorted(steps.items()))
+            return f"ступень {number}: нужны to_ghz и vswr числами"
+        if to_ghz <= 0 or vswr < 1:
+            return f"ступень {number}: частота > 0 и КСВН ≥ 1"
+        if to_ghz in tops:
+            return f"ступень {number}: граница {to_ghz:g} ГГц повторяется"
+        tops.append(to_ghz)
+    return ""
 
 
 def _number(value: float) -> int | float:
@@ -80,9 +94,10 @@ def seed_entries(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         source = " ".join(str(item.get("source") or "").split())
         if not source:
             raise ValueError(f"{where}: нет источника")
+        problem = bands_problem(item.get("bands") or [])
         bands = parse_vswr_bands(item.get("bands") or [])
-        if not bands or len(bands) != len(item.get("bands") or []):
-            raise ValueError(f"{where}: полосы КСВН не читаются (КСВН ≥ 1, частота > 0, каждая граница один раз)")
+        if problem or not bands:
+            raise ValueError(f"{where}: полосы КСВН не читаются — {problem or 'нет ступеней'}")
         cables = sorted({_folded(cable) for cable in item.get("cables") or [] if _folded(cable)})
         for cable in cables or [""]:
             if (_folded(article), cable) in seen:

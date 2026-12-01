@@ -47,16 +47,44 @@ export function coaxCardOptions(cards: CoaxCardChoice[], cable: BomCable, chosen
   return [...same.filter((card) => !card.maker), ...same.filter((card) => card.maker).sort((a, b) => a.name.localeCompare(b.name, "ru"))];
 }
 
-/** «КСВН по полосам» разъёма для человека: '[{"to_ghz":1,"vswr":1.07},{"to_ghz":3,"vswr":1.09}]' → «≤1,07 до 1 ГГц;
- *  ≤1,09 до 3 ГГц»; нечитаемая ячейка — "" (как `coax_vswr_bands.bands_label`). */
-export function vswrBandsLabel(cell: string | undefined): string {
+/** Ступени «КСВН по полосам» так, как их читает норма (backend `coax_vswr.vswr_bands`, один разборщик): нечитаемая
+ *  ступень пропускается, у одной границы — больший КСВН. */
+export function vswrBandsSteps(cell: string | undefined): Array<[number, number]> {
   let steps: unknown;
-  try { steps = JSON.parse(String(cell || "").trim() || "[]"); } catch { return ""; }
-  if (!Array.isArray(steps)) return "";
-  const rows = steps.map((step) => [Number((step as { to_ghz?: unknown })?.to_ghz), Number((step as { vswr?: unknown })?.vswr)]);
-  if (rows.some(([to, vswr]) => !(to > 0) || !(vswr >= 1))) return "";
+  try { steps = JSON.parse(String(cell || "").trim() || "[]"); } catch { return []; }
+  if (!Array.isArray(steps)) return [];
+  const byTop = new Map<number, number>();
+  for (const step of steps) {
+    const to = Number(String((step as { to_ghz?: unknown })?.to_ghz ?? "").replace(",", "."));
+    const vswr = Number(String((step as { vswr?: unknown })?.vswr ?? "").replace(",", "."));
+    if (to > 0 && vswr >= 1) byTop.set(to, Math.max(vswr, byTop.get(to) ?? vswr));
+  }
+  return [...byTop.entries()].sort((a, b) => a[0] - b[0]);
+}
+
+/** «КСВН по полосам» для человека: «≤1,07 до 1 ГГц; ≤1,09 до 3 ГГц»; нечитаемая ячейка — "". */
+export function vswrBandsLabel(cell: string | undefined): string {
   const shown = (value: number) => String(Math.round(value * 1000) / 1000).replace(".", ",");
-  return rows.sort((a, b) => a[0] - b[0]).map(([to, vswr]) => `≤${shown(vswr)} до ${shown(to)} ГГц`).join("; ");
+  return vswrBandsSteps(cell).map(([to, vswr]) => `≤${shown(vswr)} до ${shown(to)} ГГц`).join("; ");
+}
+
+/** Предупреждение редактора: ступень, которую норма пропустит (как backend `coax_vswr_bands.bands_problem`); "" — всё
+ *  читается или ячейка пуста. */
+export function vswrBandsProblem(cell: string | undefined): string {
+  const text = String(cell || "").trim();
+  if (!text) return "";
+  let steps: unknown;
+  try { steps = JSON.parse(text); } catch { return "не JSON: нужен список ступеней [{\"to_ghz\": …, \"vswr\": …}]"; }
+  if (!Array.isArray(steps)) return "нужен список ступеней [{\"to_ghz\": …, \"vswr\": …}]";
+  const tops: number[] = [];
+  for (const [index, step] of steps.entries()) {
+    const to = Number((step as { to_ghz?: unknown })?.to_ghz), vswr = Number((step as { vswr?: unknown })?.vswr);
+    if (!Number.isFinite(to) || !Number.isFinite(vswr)) return `ступень ${index + 1}: нужны to_ghz и vswr числами`;
+    if (!(to > 0) || !(vswr >= 1)) return `ступень ${index + 1}: частота > 0 и КСВН ≥ 1`;
+    if (tops.includes(to)) return `ступень ${index + 1}: граница ${String(to).replace(".", ",")} ГГц повторяется`;
+    tops.push(to);
+  }
+  return "";
 }
 
 /** Подпись варианта: «RG-58 C/U — Baltic Signal BS1889, до 3 ГГц»; карточка типа — «RG-58 — тип, без изготовителя». */

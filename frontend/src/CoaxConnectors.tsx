@@ -5,7 +5,7 @@ import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { coaxShieldKind_ } from "./tcGenLogic";
 import { SortHint, compareNames, compareNumbers, firstNumber } from "./refSort";
-import { vswrBandsLabel } from "./coaxCableCard";
+import { vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 import "./coaxConnectors.css";
 
 /* «База данных → Коаксиальные разъёмы» (owner 13.10.2026): БД.КОАКС — разъёмы базы и 311 разъёмов gsm-repiteri.ru —
@@ -233,8 +233,11 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
     { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ") },
     { key: "vswrBands", title: "КСВН по полосам", hint: "КСВН ≤ по полосам частот — документ изготовителя или аналог АМЭЛ (источник — в подсказке)",
       value: (record) => vswrBandsLabel(pick(record.fields, BANDS)), wrap: true, maxWidth: 170,
-      render: (record) => vswrBandsLabel(pick(record.fields, BANDS))
-        ? <span title={pick(record.fields, BANDS_SOURCE) || undefined}>{vswrBandsLabel(pick(record.fields, BANDS))}</span> : "—" },
+      render: (record) => {
+        const cell = pick(record.fields, BANDS), problem = vswrBandsProblem(cell), label = vswrBandsLabel(cell);
+        return <>{label ? <span title={pick(record.fields, BANDS_SOURCE) || undefined}>{label}</span> : "—"}
+          {problem && <span className="tone-warn" role="note" title={problem}> · ступени с ошибкой: {problem}</span>}</>;
+      } },
     { key: "ohm", title: "Ом", hint: "Волновое сопротивление, Ом", value: text("Волновое сопротивление, Ом"), numeric: true, edit: cell("Волновое сопротивление, Ом") },
     { key: "mfr", title: "Производитель", value: (record) => coaxMaker(record.fields), render: (record) => coaxMaker(record.fields) || "—", wrap: true, maxWidth: 120, edit: cell("Производитель") },
     // Свой столбец владельца («+ Столбец») — в конец данных, перед поставкой.

@@ -41,6 +41,7 @@ from app.modules.references.cables import hookup_series_rest
 from app.modules.references.coax_vswr import (
     CustomerNormError,
     assembly_cable_card,
+    cable_family_card,
     customer_norm,
     vswr_norm,
     with_customer_norm,
@@ -780,7 +781,8 @@ def enrich_coax_vswr_norm(
     """Copy of the config whose coax assembly carries `coax.vswrNorm` — the VSWR acceptance norm from its components
     (owner 22.10.2026, `coax_vswr.vswr_norm`): «КСВ» / «Частота до, ГГц» of both connectors (БД.КОАКС), the loss of the
     cable card (`cableArt`, else `cableName`), the cable's «Частота до, ГГц» (its БД.ПРОВ row in `wire_rows`, else the
-    card's rated frequency), `cableLength`. Only an assembly with a connector
+    card's rated frequency, else the top of its range; a cable without its own card — of its family card, owner
+    01.12.2026), `cableLength`. Only an assembly with a connector
     on both ends has one; the key is dropped first and rebuilt, so a norm the references no longer give disappears.
     The generator's «Контроль КСВН» (`coax.vswrControl`) rides in the norm as `control: {mode, every}`; an assembly
     built before the setting has no `control` and its norm is as it was."""
@@ -794,9 +796,12 @@ def enrich_coax_vswr_norm(
     if len(ends) != 2 or not all(article for _side, article in ends):
         return enriched
     cable = str(coax.get("cableArt") or coax.get("cableName") or "").strip()
-    # The cable card: the one picked in the generator (`coax.cableCard`, owner 01.12.2026), else the BOM cable's.
-    coax["vswrNorm"] = vswr_norm(ends, coax_rows, assembly_cable_card(cards, coax), cable,
-                                 coax.get("cableLength"), wire_rows)
+    # The cable card: the one picked in the generator (`coax.cableCard`, owner 01.12.2026), else the BOM cable's own;
+    # with neither, its family card bounds the band (#1084), its loss does not.
+    cards = list(cards)
+    card = assembly_cable_card(cards, coax)
+    coax["vswrNorm"] = vswr_norm(ends, coax_rows, card, cable, coax.get("cableLength"), wire_rows,
+                                 family=cable_family_card(cards, cable) if card is None and cable else None)
     # «Норма заказчика (КД)» технолога (владелец 23.10) — норма приёмки, по комплектующим — справочно. Сборка её
     # проверяет на входе (422), здесь нечитаемая не встречается; встретилась (старый конфиг) — норма по комплектующим.
     try:
