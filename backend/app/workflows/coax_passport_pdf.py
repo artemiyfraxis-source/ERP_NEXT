@@ -215,7 +215,16 @@ def frequency_text(mhz: Any) -> str:
 # --- лист ----------------------------------------------------------------------------------------------------------
 
 
-CHART_HEIGHT = 56.0
+CHART_HEIGHT = 62.0
+CHART_MIN_HEIGHT = 42.0
+
+
+def _acceptance_height(passport: Mapping[str, Any]) -> float:
+    """Примерная высота «Приёмки ОТК» (мм): подпись и строка текста, по проверке — решение, СИ, условия замера."""
+    height = 14.0
+    for check in passport.get("checks") or ():
+        height += 6 + 10 + (len(str(check.get("conditions") or "")) // 95 + 1) * 4.6 * bool(check.get("conditions"))
+    return height + (6 if (passport.get("control") or {}).get("mode") == "sample" else 0)
 S11_COLOR, S22_COLOR = (25, 80, 190), (17, 17, 17)
 # Линии кривых: S11 — синяя сплошная, S22 — чёрная штриховая (различимы и на чёрно-белой печати).
 TRACE_STYLES = ((S11_COLOR, 0.6, None), (S22_COLOR, 0.45, (1.4, 0.8)), ((120, 120, 120), 0.45, None))
@@ -235,7 +244,9 @@ def _chart(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     if high <= low:
         return
     axis, scale = frequency_axis(low, high), vswr_scale(series, norm_max)
-    height = CHART_HEIGHT
+    # Высота — сколько остаётся на первой странице до решения ОТК (оно на той же странице), от 42 до 62 мм.
+    available = pdf.h - pdf.b_margin - pdf.get_y() - 25 - _acceptance_height(passport)
+    height = max(CHART_MIN_HEIGHT, min(CHART_HEIGHT, available))
     if pdf.get_y() + height + 20 > pdf.h - pdf.b_margin:
         pdf.add_page()
     left, top = pdf.l_margin + 11, pdf.get_y() + 5
