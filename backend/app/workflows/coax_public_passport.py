@@ -30,7 +30,7 @@ from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicP
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
 from app.workflows.coax_passport_archive import issued_pdf
 from app.workflows.coax_passport_pdf import (
-    decision_date, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_text, number, vswr_check,
+    decision_date, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     vswr_series,
 )
 from app.workflows.coax_vswr_api import passport_data
@@ -129,7 +129,7 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
         "instrument": instrument_text(check.get("instrument"), inventory=False) if check else "",
         "series": vswr_series(check),
-        "norm_max": float(norm["vswr_max"]) if norm.get("status") == "ok" and norm.get("vswr_max") is not None else None,
+        "norm_max": norm_max_of(norm),
     }
 
 

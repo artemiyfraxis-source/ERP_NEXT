@@ -135,10 +135,10 @@ class FraxisPdf(FPDF):
         self.multi_cell(0, size * 0.44, text, align="L", new_x="LMARGIN", new_y="NEXT")
         self.ln(0.4)
 
-    def note(self, text: str) -> None:
-        self.set_font(FONT, size=9)
+    def note(self, text: str, *, size: float = 9.0) -> None:
+        self.set_font(FONT, size=size)
         self.set_text_color(*MUTED)
-        self.multi_cell(0, 4, text, align="L", new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, size * 0.44, text, align="L", new_x="LMARGIN", new_y="NEXT")
         self.set_text_color(*INK)
         self.ln(0.4)
 
@@ -189,7 +189,7 @@ class FraxisPdf(FPDF):
         label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
         value = FontFace(emphasis="", size_pt=9, color=INK)
         half = (len(rows) + 1) // 2
-        with self.table(col_widths=(21, 29, 21, 29), first_row_as_headings=False, line_height=3.9,
+        with self.table(col_widths=(20, 31, 18, 31), first_row_as_headings=False, line_height=3.9,
                         padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
             for index in range(half):
                 row = table.row()

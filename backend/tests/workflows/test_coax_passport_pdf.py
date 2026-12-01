@@ -74,14 +74,18 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     # ГОСТ Р 2.610-2019, разд. 8: «Паспорт», обозначение «<изделие> ПС», разделы 1–7, свидетельство о приёмке.
     designation = factory.rsplit(".", 1)[0]
     assert "Паспорт" in text and f"{designation} ПС" in text and factory in text
-    for section in ("1. ОСНОВНЫЕ СВЕДЕНИЯ ОБ ИЗДЕЛИИ", "2. ОСНОВНЫЕ ТЕХНИЧЕСКИЕ ДАННЫЕ", "3. СВИДЕТЕЛЬСТВО О ПРИЁМКЕ",
-                    "5. СВИДЕТЕЛЬСТВО ОБ УПАКОВЫВАНИИ", "6. СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ", "7. ОСОБЫЕ ОТМЕТКИ"):
+    for section in ("1 ОСНОВНЫЕ СВЕДЕНИЯ ОБ ИЗДЕЛИИ", "2 ОСНОВНЫЕ ТЕХНИЧЕСКИЕ ДАННЫЕ", "3 СВИДЕТЕЛЬСТВО О ПРИЁМКЕ",
+                    "4 РЕСУРСЫ, СРОКИ СЛУЖБЫ И ХРАНЕНИЯ, ГАРАНТИИ ИЗГОТОВИТЕЛЯ", "5 СВИДЕТЕЛЬСТВО ОБ УПАКОВЫВАНИИ",
+                    "6 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ", "7 ОСОБЫЕ ОТМЕТКИ"):
         assert section in text, section
     assert "признано годным для эксплуатации" in text
-    # Норма — одной строкой с полосой и основанием; полоса на листе один раз.
+    # Норма — одной строкой с полосой и основанием, написана вверх до 0,05 (норма ЭТК 1,51 → «1,55»); полоса — один раз.
     flat = " ".join(text.split())
-    assert "не более 1,51 в полосе" in flat and "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in flat
-    assert "1,300 (наибольший, на 2,4 ГГц)" in flat and "Диапазон рабочих частот" not in flat
+    assert "не более 1,55 в полосе" in flat and "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in flat
+    assert "1,300 (наибольший, на 2,4 ГГц), норма ≤ 1,55, запас 0,250 — Годно" in flat
+    assert "Диапазон рабочих частот" not in flat
+    # Комплект поставки, гарантии с исключениями, транспортирование и хранение — как в паспортах кабельных сборок Планара.
+    assert "Комплект поставки" in flat and "Гарантия не распространяется" in flat and "Транспортирование" in flat
     assert "1 22.09.2026 Первая выдача" in flat
     assert "ООО «Ромашка»" in text and "ИНН 5040191181" in text
     # QR и подпись под ним ведут на электронный паспорт; номер задания «ПЗ-…» в паспорте не печатается.
@@ -155,7 +159,7 @@ def test_public_page_shows_only_the_allowed_fields(production_api):  # noqa: F81
     page = client.get(item_passport_path(factory, public_settings()))
     assert page.status_code == 200, page.text
     html = page.text
-    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,51", "1,30", "Годно", "22.09.2026",
+    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,55", "1,30", "Годно", "22.09.2026",
                   "Arinst VNA-DL", "ПВ-2026-17", "01.09.2027", "Скачать PDF"):
         assert shown in html, shown
     for hidden in (task["id"], task["number"], passport["product"]["serial_number"], "ВАЦ-01", "Контролёр",
@@ -235,3 +239,14 @@ def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
     assert "признано годным" not in text and "Первая выдача" not in text
     assert "1,452 (наибольший, на 3,642 ГГц) — На границе допуска (норма ± U ВАЦ, U ±0,026)" in text
     assert passport_basis(passport) is None and passport_status("FRX.831К.КБ2.3", passport) == "на границе — требуется перемер"
+
+
+def test_the_written_norm_is_rounded_up_to_005():
+    """Владелец 01.12.2026: норма КСВН в паспорте — вверх до 0,05 («≤ 1,45», не 1,44); годное изделие никогда не
+    оказывается выше написанной нормы."""
+    from app.workflows.coax_passport_pdf import norm_line, written_norm
+
+    assert [written_norm(value) for value in (1.44, 1.45, 1.3, 1.51, 1.2, 1.4001)] == [1.45, 1.45, 1.3, 1.55, 1.2, 1.45]
+    assert written_norm(None) is None
+    assert norm_line({"status": "ok", "vswr_max": 1.44, "band_mhz": [10, 6000]}).startswith(
+        "не более 1,45 в полосе 10 МГц – 6 ГГц")
