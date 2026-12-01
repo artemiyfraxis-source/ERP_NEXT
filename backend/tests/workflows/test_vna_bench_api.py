@@ -1016,23 +1016,21 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
     assert refused["refusal"]["code"] == "other_calibration"
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["band_mhz"] == [1.0, 6000.0] and plan["norm_vswr"] == 1.5
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then the 3-connection repeat (record_vswr)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then one re-measure (owner 01.12.2026, record_vswr)
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and item["recorded_to"] == "изделие № 1"
-    for _ in range(3):
-        view = state(env)
-        post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
-        env["stub"].drive()
-    item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and len(item["connections"]) == 4
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
+    view = state(env)   # no third connection: the controller decides
+    post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, expect=409)
     with env["sessions"]() as session:
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")
                                .order_by(VnaBenchItemRow.created_at)).all()
-        assert [r.connection_no for r in rows] == [1, 1, 2, 3] and all(r.vswr_measurement_id for r in rows)
+        assert [r.connection_no for r in rows] == [1, 1] and all(r.vswr_measurement_id for r in rows)
         assert len({r.group_id for r in rows}) == 2
-    assert matings(env, env["ids"]["cable1"]) == 1 + 4   # the ACM calibration (no LOAD since 26.11) + four sweeps
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration (no LOAD since 26.11) + two sweeps
     # «Измерить заново»: a new item of the same position starts a fresh series, even after an open border one.
     for _ in range(2):   # the first new item ends «на границе»; the second must not become its repeat
         view = state(env)
@@ -1113,9 +1111,11 @@ def test_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypat
     assert again.status_code == 409
 
 
-ADHOC_ROWS = (
-    {"coaxArticle": "SMA-C174P", "coaxWire": "RG-174", "Наименование": "Вилка SMA на RG-174", "КСВ": "1,35", "Частота до, ГГц": "6"},
-    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-316", "Наименование": "Розетка SMA на RG-316", "КСВ": "≤1,35", "Частота до, ГГц": "6"},
+ADHOC_ROWS = (   # «Тип/Серия» — вилки: стыкуются с розеткой 3,5 мм кабелей тестового стенда без перехода
+    {"coaxArticle": "SMA-C174P", "coaxWire": "RG-174", "Наименование": "Вилка SMA на RG-174", "КСВ": "1,35", "Частота до, ГГц": "6",
+     "Тип/Серия": "SMA-male"},
+    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-316", "Наименование": "Розетка SMA на RG-316", "КСВ": "≤1,35", "Частота до, ГГц": "6",
+     "Тип/Серия": "SMA-male"},
     {"coaxArticle": "SMA-C316F", "coaxWire": "RG-174", "Наименование": "", "КСВ": "", "Частота до, ГГц": ""},
 )
 
@@ -1129,7 +1129,7 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
     body = response.json()
     assert body["cables"] == ["RG-174", "RG-316"]
     assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
-    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "",
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA-male",
                                      "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
     norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
                                      "length_mm": 150})
@@ -1237,6 +1237,60 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
     monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
     assert "1 сочленений, контроль — каждые 1" in refusal()
+
+
+def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
+    """Владелец 01.12.2026: перемер ясно ниже нормы − U — годно сам; решение контролёра — только если перемер в ±U."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.modules.production.vswr import VswrVerdict, decide_by_rule
+
+    norm, u = Decimal("1.30"), Decimal("0.03")
+    first = SimpleNamespace(id=uuid4(), attempt=1, verdict=VswrVerdict.BORDER, repeat_of=None, repeat_set=(),
+                            max_vswr=Decimal("1.32"), max_vswr_mhz=Decimal("5000"), uncertainty=u)
+    verdict, reason, repeat_of, done = decide_by_rule(Decimal("1.20"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.PASS and repeat_of == first.id and done and "ниже нормы" in reason
+    verdict, _, _, done = decide_by_rule(Decimal("1.40"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.FAIL and done
+    verdict, _, _, done = decide_by_rule(Decimal("1.31"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.BORDER and not done   # in ±U again — the controller decides
+
+
+def test_a_kb_re_measure_clearly_within_the_norm_is_good_without_a_decision(env, monkeypatch):
+    target = assembly_session(env, monkeypatch)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "border"
+    env["stub"].dut_vswr = 1.2   # the re-measure: clearly below norm − U
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    view = state(env)
+    refused = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
+                                json={"version": view["session"]["version"], "decision": "accept"}, headers=_csrf(env["admin"]))
+    assert refused.status_code == 409
+
+
+def test_adhoc_refuses_an_unreadable_connector_type_and_an_undescribed_cable_end(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "непонятно"}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"]["code"] == "no_adapter" and "не читается «Тип/Серия»" in plan["refusal"]["message"]
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    with env["sessions"]() as session:   # the port 1 cable of the session has no RF interfaces in the registry
+        row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
+        cables = [dict(c) for c in row.snapshot["cables"]]
+        cables[0]["instrument_id"] = str(uuid4())
+        row.snapshot = {**row.snapshot, "cables": cables}
+        session.commit()
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"]["code"] == "no_adapter" and "не описан ВЧ-разъём" in plan["refusal"]["message"]
 
 
 def connect_next(env, item):

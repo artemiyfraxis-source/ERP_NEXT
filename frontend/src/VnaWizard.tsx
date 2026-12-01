@@ -60,6 +60,9 @@ const VERDICT_WORDS: Record<string, string> = { pass: "Годен", fail: "Не 
 const VERDICT_TONES: Record<string, string> = { pass: "success", fail: "danger", border: "warning" };
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
 
+/** КБ задания по его обозначению «КБn»; номер задания «ПЗ-…» КБ не называет (владелец 01.12.2026). */
+const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
+
 /** Изделие задания ОТК как объект замера рабочего места. */
 export function otkTarget(task: VswrTaskOverview["task"], serial: VswrSerialRow): VnaBenchTarget {
   return { kind: "assembly", task_id: task.id, task_number: task.number, position: serial.position,
@@ -97,9 +100,9 @@ export function OtkPicker({ onPick }: { onPick: (target: VnaBenchTarget) => void
     {project && <div className="vna-otk-tasks" role="group" aria-label="КБ проекта">
       {shown.map((task) => <button key={task.id} type="button" className={`vna-tile${task.id === taskId ? " on" : ""}`}
         aria-pressed={task.id === taskId} onClick={() => setTaskId(task.id)}>
-        <strong>{task.item || task.number}</strong>
+        <strong>{kbName(task)}</strong>
         <span>{task.name}</span>
-        <span className="num muted-text">{task.number} · измерено {task.required.measured} из {task.required.total}
+        <span className="num muted-text">измерено {task.required.measured} из {task.required.total}
           {task.norm.status === "ok" && task.norm.vswr_max !== null ? ` · норма ≤ ${vswrText(task.norm.vswr_max)}` : " · норма не задана"}</span>
       </button>)}
     </div>}
@@ -134,9 +137,9 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
   if (!overview) return <p className="empty" role="status">Загрузка изделий…</p>;
   const { task, serials, required } = overview;
   const measured = serials.filter((serial) => serial.latest).length;
-  return <section className="vna-kb" aria-label={`Изделия ${task.item || task.number}`}>
+  return <section className="vna-kb" aria-label={`Изделия ${kbName(task)}`}>
     <div className="vna-kb-head">
-      <strong>{task.item || task.number}: {measured} из {serials.length} измерено</strong>
+      <strong>{kbName(task)}: {measured} из {serials.length} измерено</strong>
       <span className="vna-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
         data-tone={serial.latest ? VERDICT_TONES[serial.latest.verdict] : undefined} />)}</span>
       {required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}

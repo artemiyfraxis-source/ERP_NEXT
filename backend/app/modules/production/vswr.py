@@ -291,6 +291,9 @@ def decide_by_rule(
         if peak > limit + allowance:
             return (VswrVerdict.FAIL, f"Повтор {connection} из {REPEAT_CONNECTIONS}: КСВН {_vswr_text(peak)} выше нормы "
                     f"{_vswr_text(limit)} с погрешностью ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+        if peak < limit - allowance:   # перемер ясно ниже нормы − U — годно сам (владелец 01.12.2026)
+            return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} с погрешностью ВАЦ "
+                    f"±{_vswr_text(allowance)} — годно", origin.id, (*done, current))
         if connection < REPEAT_CONNECTIONS:
             return (VswrVerdict.BORDER, f"Повтор {connection} из {REPEAT_CONNECTIONS} (поворот 120°) — "
                     f"нужно ещё {REPEAT_CONNECTIONS - connection}", origin.id, ())

@@ -605,10 +605,14 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         ports = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
         position = 0 if cable["end"] == "A" else 1
         if len(ports) <= position:
-            continue   # the cable end is not described in the registry: nothing to choose by
+            return chain, (f"У кабеля стенда {cable.get('inventory_number') or ''} не описан ВЧ-разъём конца {cable['end']} "
+                           "в реестре СИ — переход не определить; заполните разъёмы кабеля в его карточке"), None
         cable_end = _face(ports[position])
         item = _coax_interface(rows, article)
-        if item is None or _mates(cable_end, item):
+        if item is None:
+            return chain, (f"У разъёма {article} в БД.КОАКС не читается «Тип/Серия» (серия и пол) — переход не определить; "
+                           "исправьте запись разъёма"), None
+        if _mates(cable_end, item):
             continue
         candidates = []
         for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
@@ -644,6 +648,21 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         if chosen["problem"]:
             return chain, f"Сначала померьте переход {chosen['number']} ({chosen['text']}) заново: {chosen['problem']}", chosen
     return chain, None, None
+
+
+def _recheck_adapters(uow, row, desc: dict, now) -> None:
+    """Before a re-measure: each adapter of the item still has the same file, and it still holds (СТО 12.5.3)."""
+    today = as_utc(now).astimezone(MOSCOW).date()
+    model = row.snapshot.get("vna_model") or bench.VNA_MODEL
+    for adapter in desc.get("adapters") or []:
+        card, rf = _card(uow, UUID(adapter["instrument_id"]))
+        file = _latest_file(uow, card.id)
+        if file is None or str(file.id) != adapter["file_id"]:
+            raise Refusal("adapter_uncharacterized", f"Файл перехода {card.inventory_number} сменился — начните замер "
+                                                     "сборки заново")
+        problem = _adapter_file_problem(uow, card, rf, file, today, desc["band_mhz"][1] * 1e6, model)
+        if problem:
+            raise Refusal("adapter_uncharacterized", f"Сначала померьте переход {card.inventory_number} заново: {problem}")
 
 
 def _chain_view(chain: list[dict]) -> list[dict]:
@@ -691,7 +710,7 @@ def _unit_name(target: dict) -> str:
 def _item_view(uow, repository, row, run, all_runs, items, commands):
     run_rows = [it for it in items if str(it.run_id) == run["run_id"]]
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
-    rows = _last_group(run_rows) if run["kind"] == "instrument" else run_rows
+    rows = _last_group(run_rows) if run["kind"] in ("instrument", "adhoc") else run_rows
     busy = any(c.status in ("pending", "claimed") for c in commands
                if (row.steps[c.expected_step].get("item") or {}).get("run_id") == run["run_id"]
                if c.expected_step < len(row.steps))
@@ -711,7 +730,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                       position=run["product_position"],
                       serial=_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None,
                       name=run.get("task_name", ""), item=run.get("task_item", ""))
-        # A «на границе» attempt asks for the next connection; record_vswr decides when the repeat series is done.
+        # «На границе» — один перемер (record_vswr): ясно годен или не годен — решение по нему, снова в ±U — контролёр.
         total = max(1, len(rows) + (1 if rows and rows[-1].verdict == "border" else 0))
     connections = [dict(no=n, status="failed" if it.verdict == "fail" else "passed",
                         max_vswr=it.result.get("worst_vswr", it.result.get("max_vswr")),
@@ -1846,12 +1865,15 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
         elif run["kind"] == "adhoc":
             if last.verdict != "border" or (len(rows) >= ADHOC_CONNECTIONS and not restarted):
                 raise Refusal("stale", "Перемер не нужен: решение уже окончательное или ждёт контролёра")
+            _recheck_adapters(uow, row, run["adhoc"], now)
             group, number = (str(uuid4()), 1) if restarted else (str(last.group_id), len(rows) + 1)
             meta = {**head, "target": "dut", "group_id": group, "connection_no": number}
             what = "сборку"
         else:
             if last.verdict != "border":
-                raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
+                raise Refusal("stale", "Перемер не нужен: решение уже окончательное")
+            if last.result.get("repeat_of") is not None and not restarted:
+                raise Refusal("stale", "Перемер уже сделан и тоже на границе допуска — решает контролёр: «Принять» или «Брак»")
             origin = restarted or last.result.get("repeat_of") is None
             number = 1 if origin else last.connection_no + 1
             if number > bench.REPEATS:
@@ -1861,7 +1883,8 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
                     "fresh_series": restarted}
             what = (_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None
                     ) or f"изделие № {run['product_position']}"
-        label = bench.repeat_label(number, what)
+        label = (bench.repeat_label(number, what) if run["kind"] == "instrument"
+                 else f"Перемер: отключите {what}, поверните разъём примерно на 120° и подключите снова. Кабели не двигайте")
         if restarted:
             label = ("Калибровка сменилась — серия повтора начата заново с подключения 1 (одна калибровка на решение). "
                      + label)
@@ -2359,9 +2382,15 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
         return "measurement", [cable(0), cable(1)]
     if kind == "adhoc":
         # Переход стенда стыкуется с кабелем и с изделием на каждой развёртке — его сочленения тоже считаются (10.7, 15.3).
-        adapters = (item.get("adhoc") or {}).get("adapters") or []
-        return "measurement", [cable(0), cable(1)] + [dict(instrument_id=a["instrument_id"], end=end, delta=1, kind="measurement")
-                                                       for a in adapters for end in ("A", "B")]
+        entries = [cable(0), cable(1)]
+        for adapter in (item.get("adhoc") or {}).get("adapters") or []:
+            # Как у оснастки СИ (10.7): сторона к изделию — каждое подключение, сторона на кабеле — раз на изделие.
+            inner = "B" if (adapter["side"] == "left") != bool(adapter["reversed"]) else "A"
+            entries.append(dict(instrument_id=adapter["instrument_id"], end=inner, delta=1, kind="measurement"))
+            if item.get("connection_no") == 1:
+                entries.append(dict(instrument_id=adapter["instrument_id"], end="A" if inner == "B" else "B", delta=1,
+                                    kind="measurement"))
+        return "measurement", entries
     if kind == "control_standard":
         return "measurement", card(item["instrument_id"], "A", "B") + [cable(0), cable(1)]
     if kind == "flex":
