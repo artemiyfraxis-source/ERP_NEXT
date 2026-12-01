@@ -1016,23 +1016,21 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
     assert refused["refusal"]["code"] == "other_calibration"
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["band_mhz"] == [1.0, 6000.0] and plan["norm_vswr"] == 1.5
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then the 3-connection repeat (record_vswr)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then one re-measure (owner 01.12.2026, record_vswr)
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "border" and item["recorded_to"] == "VNA-1, изделие № 1"
-    for _ in range(3):
-        view = state(env)
-        post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
-        env["stub"].drive()
-    item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and len(item["connections"]) == 4
+    assert item["verdict"]["code"] == "border" and item["recorded_to"] == "изделие № 1"
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
+    view = state(env)   # no third connection: the controller decides
+    post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]}, expect=409)
     with env["sessions"]() as session:
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")
                                .order_by(VnaBenchItemRow.created_at)).all()
-        assert [r.connection_no for r in rows] == [1, 1, 2, 3] and all(r.vswr_measurement_id for r in rows)
+        assert [r.connection_no for r in rows] == [1, 1] and all(r.vswr_measurement_id for r in rows)
         assert len({r.group_id for r in rows}) == 2
-    assert matings(env, env["ids"]["cable1"]) == 1 + 4   # the ACM calibration (no LOAD since 26.11) + four sweeps
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration (no LOAD since 26.11) + two sweeps
     # «Измерить заново»: a new item of the same position starts a fresh series, even after an open border one.
     for _ in range(2):   # the first new item ends «на границе»; the second must not become its repeat
         view = state(env)
@@ -1044,6 +1042,255 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")).all()
         last_two = sorted(rows, key=lambda r: r.result["attempt"])[-2:]
         assert all(r.result["repeat_of"] is None for r in last_two)   # each new item is its own origin
+
+
+def assembly_session(env, monkeypatch):
+    """A КБ session «VNA-1» (2 изделия, норма 1,5 в 1–6000 МГц), calibrated."""
+    from copy import deepcopy
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_sessions import session_plan
+
+    plan_data, _ = session_plan("acm")
+    task_id, operation_id = uuid4(), uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="VNA-1", source_idempotency_key="vna", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ1", name="Кабель", quantity=2,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
+    monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    calibrate_from_waiting(env, state(env))
+    return dict(kind="assembly", task_id=str(task_id), position=1)
+
+
+@pytest.mark.parametrize(("decision", "code"), [("accept", "pass"), ("reject", "fail")])
+def test_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypatch, decision, code):
+    """Владелец 01.12.2026: «на границе» → «Перемерить»; перемер тоже на границе → контролёр: «Принять» или «Брак»."""
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    target = assembly_session(env, monkeypatch)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    view = state(env)
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["decision_needed"]
+    # No decision before the re-measure.
+    refused = env["admin"].post(URL + session_path(state(env), f"/items/{item['id']}/decision"),
+                                json={"version": state(env)["session"]["version"], "decision": decision},
+                                headers=_csrf(env["admin"]))
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and not item["verdict"]["final"]
+    # Ждёт решения контролёра: следующего подключения нет, «нужно ещё 2» не показывается.
+    assert len(item["connections"]) == 2 and item["connections_total"] == 2 and item["verdict"]["reason"] is None
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": decision})
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == code and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    assert item["verdict"]["reason"].startswith("Решение контролёра: " + ("принято" if decision == "accept" else "брак"))
+    assert len(item["connections"]) == 2
+    with env["sessions"]() as session:
+        rows = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.attempt)).all()
+        assert [(r.verdict, r.verdict_manual) for r in rows] == [("border", False), ("border", False), (code, True)]
+        assert rows[2].repeat_of == rows[0].id and rows[2].repeat_set and rows[2].max_vswr == rows[1].max_vswr
+    passport = env["admin"].get(f"/api/production/vswr/tasks/{target['task_id']}/serials/1/passport")
+    assert passport.status_code == 200, passport.text
+    assert passport.json()["verdict"] == code
+    view = state(env)
+    again = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
+                              json={"version": view["session"]["version"], "decision": decision}, headers=_csrf(env["admin"]))
+    assert again.status_code == 409
+
+
+ADHOC_ROWS = (   # «Тип/Серия» — вилки: стыкуются с розеткой 3,5 мм кабелей тестового стенда без перехода
+    {"coaxArticle": "SMA-C174P", "coaxWire": "RG-174", "Наименование": "Вилка SMA на RG-174", "КСВ": "1,35", "Частота до, ГГц": "6",
+     "Тип/Серия": "SMA-male"},
+    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-316", "Наименование": "Розетка SMA на RG-316", "КСВ": "≤1,35", "Частота до, ГГц": "6",
+     "Тип/Серия": "SMA-male"},
+    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-174", "Наименование": "", "КСВ": "", "Частота до, ГГц": ""},
+)
+
+
+def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    response = env["admin"].get(URL + "/adhoc/choices")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["cables"] == ["RG-174", "RG-316"]
+    assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA-male",
+                                     "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
+                                     "length_mm": 150})
+    assert norm["status"] == "ok" and norm["vswrMax"] == 1.85 and norm["bandMhz"] == [1.0, 6000.0]
+    unknown = post(env, "/adhoc/norm", {"connector_a": "SMA-X", "connector_b": "SMA-C316F", "cable": "RG-316",
+                                        "length_mm": 150})
+    assert unknown["status"] == "undefined" and "SMA-X" in unknown["reason"]
+    post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
+                              "length_mm": 0}, expect=422)
+
+
+def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env, monkeypatch):
+    """«Собрать сборку из базы» (владелец 01.12.2026): без задания, норма по комплектующим, перемер «на границе»,
+    решение контролёра и «Паспорт качества № <дата>-<id>» без заводского номера и номера заказа."""
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [10.0, 6000.0]
+    assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
+    unknown = post(env, session_path(view, "/plan"), {"target": {**target, "connector_a": "SMA-X"}})
+    assert unknown["refusal"]["code"] == "no_norm"
+    env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["target"]["kind"] == "adhoc" and item["target"]["name"] == "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм"
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and item["connections_total"] == 2
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "not_final"
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "reject"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and item["verdict"]["reason"].startswith("Решение контролёра: брак")
+    with env["sessions"]() as session:
+        rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).all()
+        assert len(rows) == 2 and all(r.adhoc["cable"] == "RG-316" and r.adhoc["norm"]["vswrMax"] == 1.85 for r in rows)
+        assert all(r.task_id is None and r.instrument_id is None and r.vswr_measurement_id is None for r in rows)
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration + two sweeps
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    passport = response.json()
+    assert re.fullmatch(r"\d\d\.\d\d\.\d{4}-[0-9A-F]{6}", passport["adhoc"]["number"])
+    assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
+    assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
+    assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+
+
+def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_it_first(env, monkeypatch):
+    """Владелец 01.12.2026: у стенда кабели с концами SMA, остальное — через переходы реестра; поправку ERP учитывает
+    сама по файлу перехода, без файла — «Сначала померьте переход СИ.0xx»."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-female"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-male"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    adapter = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=adapter, version=1, inventory_number="СИ.031", name="Переходник SMA male–SMA male",
+                    instrument_type="Оснастка", kind="Принадлежность", status="Действует", serial_number=""))
+        session.flush()
+        RfRepository(session).save(adapter, RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35"))
+        session.commit()
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    refused = post(env, session_path(view, "/plan"), {"target": target})
+    assert refused["refusal"]["code"] == "adapter_uncharacterized"
+    assert refused["refusal"]["message"].startswith("Сначала померьте переход СИ.031 (SMA вилка – SMA вилка)")
+    assert refused["adapter_to_measure"]["number"] == "СИ.031" and refused["adapters"][0]["characterized"] is False
+    measure(env, state(env), target, expect=409)
+    # The adapter's own file on the «ОТК — переход» grid: an ideal thru — the item reads the same after the correction.
+    def upload(day, stop_hz=18e9):
+        points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
+        points = [f for f in points if f <= stop_hz]
+        content = touchstone(points, [0j] * len(points), [1 + 0j] * len(points))
+        with env["sessions"]() as session:
+            session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter, kind="Прочее",
+                        file_name=f"Замер ВАЦ S50180, АКМ, {day:%d.%m.%Y}, СИ.031.s2p", content=content,
+                        uploaded_at=env["clock"].now + timedelta(minutes=len(uploads)),
+                        uploaded_by=session.scalar(select(VnaSessionRow.operator_id))))
+            session.commit()
+        uploads.append(day)
+    uploads = []
+
+    def refusal():
+        return post(env, session_path(view, "/plan"), {"target": target})["refusal"]["message"]
+    today = env["clock"].now.date()
+    upload(today - timedelta(days=400))                   # СТО 15.3: older than the 12-month control
+    assert "старше 12 мес." in refusal() and "Сначала померьте переход СИ.031" in refusal()
+    upload(today - timedelta(days=2), stop_hz=3e9)        # СТО 12.5.3: the item's band is above the applicability
+    assert "пригоден до 2,99 ГГц, а полоса изделия — до 6 ГГц" in refusal()
+    upload(today - timedelta(days=1))
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
+        name="Переходник SMA male–SMA male", text="SMA вилка – SMA вилка", characterized=True)]
+    env["stub"].dut_vswr = 1.2
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and abs(item["verdict"]["worst_vswr"] - 1.2) < 0.01
+    assert item["plan"]["adapters"][0]["characterized"]
+    assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
+    monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
+    assert "1 сочленений, контроль — каждые 1" in refusal()
+
+
+def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
+    """Владелец 01.12.2026: перемер ясно ниже нормы − U — годно сам; решение контролёра — только если перемер в ±U."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.modules.production.vswr import VswrVerdict, decide_by_rule
+
+    norm, u = Decimal("1.30"), Decimal("0.03")
+    first = SimpleNamespace(id=uuid4(), attempt=1, verdict=VswrVerdict.BORDER, repeat_of=None, repeat_set=(),
+                            max_vswr=Decimal("1.32"), max_vswr_mhz=Decimal("5000"), uncertainty=u)
+    verdict, reason, repeat_of, done = decide_by_rule(Decimal("1.20"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.PASS and repeat_of == first.id and done and "ниже нормы" in reason
+    verdict, _, _, done = decide_by_rule(Decimal("1.40"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.FAIL and done
+    verdict, _, _, done = decide_by_rule(Decimal("1.31"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.BORDER and not done   # in ±U again — the controller decides
+
+
+def test_a_kb_re_measure_clearly_within_the_norm_is_good_without_a_decision(env, monkeypatch):
+    target = assembly_session(env, monkeypatch)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "border"
+    env["stub"].dut_vswr = 1.2   # the re-measure: clearly below norm − U
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    view = state(env)
+    refused = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
+                                json={"version": view["session"]["version"], "decision": "accept"}, headers=_csrf(env["admin"]))
+    assert refused.status_code == 409
+
+
+def test_adhoc_refuses_an_unreadable_connector_type_and_an_undescribed_cable_end(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "непонятно"}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"]["code"] == "no_adapter" and "не читается «Тип/Серия»" in plan["refusal"]["message"]
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    with env["sessions"]() as session:   # the port 1 cable of the session has no RF interfaces in the registry
+        row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
+        cables = [dict(c) for c in row.snapshot["cables"]]
+        cables[0]["instrument_id"] = str(uuid4())
+        row.snapshot = {**row.snapshot, "cables": cables}
+        session.commit()
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"]["code"] == "no_adapter" and "не описан ВЧ-разъём" in plan["refusal"]["message"]
 
 
 def connect_next(env, item):

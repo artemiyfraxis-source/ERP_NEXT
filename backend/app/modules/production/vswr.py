@@ -291,6 +291,9 @@ def decide_by_rule(
         if peak > limit + allowance:
             return (VswrVerdict.FAIL, f"Повтор {connection} из {REPEAT_CONNECTIONS}: КСВН {_vswr_text(peak)} выше нормы "
                     f"{_vswr_text(limit)} с погрешностью ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+        if peak < limit - allowance:   # перемер ясно ниже нормы − U — годно сам (владелец 01.12.2026)
+            return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} с погрешностью ВАЦ "
+                    f"±{_vswr_text(allowance)} — годно", origin.id, (*done, current))
         if connection < REPEAT_CONNECTIONS:
             return (VswrVerdict.BORDER, f"Повтор {connection} из {REPEAT_CONNECTIONS} (поворот 120°) — "
                     f"нужно ещё {REPEAT_CONNECTIONS - connection}", origin.id, ())
@@ -623,6 +626,58 @@ def record_vswr(
         if manage_transaction:
             uow.commit()
         return measurement
+
+
+BORDER_DECISION_TEXT = {True: "принято", False: "брак"}
+
+
+def border_decision(
+    task_id: UUID, position: int, accept: bool, actor: Actor, now: datetime, uow: QualityUnitOfWork,
+    expected_id: UUID | None = None,
+) -> VswrMeasurement:
+    """Решение контролёра по сборке «на границе» после перемера (владелец 01.12.2026): если и перемер на границе, ОТК
+    решает сам — «Принять» или «Брак». Решение — новая попытка изделия с вердиктом рукой контролёра и причиной (то же,
+    что вердикт без нормы): максимум, полоса, норма и выгрузка — последнего перемера; повтор закрыт (`repeat_set`),
+    следующий замер начинает новую серию. Без перемера, не «на границе» или после приёмки — отказ."""
+    uow.vswr.lock_task(task_id)
+    serial = uow.serials.by_position(task_id, position)
+    if serial is None:
+        raise KeyError(f"Serial not found: task {task_id} #{position}")
+    if serial.status is not SerialStatus.IN_PROGRESS:
+        raise ProductionValidationError(f"Изделие {serial.serial_number} уже прошло ОТК («{serial.status.value}»)")
+    latest = uow.vswr.latest_for_serial(serial.id)
+    if latest is None or latest.verdict is not VswrVerdict.BORDER or latest.repeat_of is None:
+        raise ProductionValidationError("Решение контролёра — только когда и перемер «на границе»: сначала перемерьте изделие")
+    if expected_id is not None and latest.id != expected_id:
+        raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
+    stored = uow.vswr.file(latest.id)
+    if stored is None:
+        raise KeyError(f"VSWR measurement not found: {latest.id}")
+    repeats = [item for item in uow.vswr.list_for_serial(serial.id) if item.repeat_of == latest.repeat_of]
+    done = tuple({"attempt": item.attempt, "max_vswr": float(item.max_vswr), "max_vswr_mhz": float(item.max_vswr_mhz),
+                  "uncertainty": float(item.uncertainty) if item.uncertainty is not None else None} for item in repeats)
+    limit = _vswr_text(latest.norm_vswr_max) if latest.norm_vswr_max is not None else "—"
+    reason = (f"Решение контролёра: {BORDER_DECISION_TEXT[accept]} — перемер тоже на границе допуска "
+              f"(КСВН {_vswr_text(latest.max_vswr)} на {_mhz_text(latest.max_vswr_mhz)} МГц, норма {limit})")
+    decision = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=uow.vswr.next_attempt(serial.id), instrument_id=latest.instrument_id,
+        band_from_mhz=latest.band_from_mhz, band_to_mhz=latest.band_to_mhz, max_vswr=latest.max_vswr,
+        max_vswr_mhz=latest.max_vswr_mhz, norm=latest.norm, norm_vswr_max=latest.norm_vswr_max,
+        verdict=VswrVerdict.PASS if accept else VswrVerdict.FAIL, verdict_manual=True, verdict_reason=reason,
+        inspector_id=actor.id, inspector_name=actor.name, measured_at=now, file_name=stored[0], points=latest.points,
+        file_meta={**latest.file_meta, "decision_of": str(latest.id)}, trace=latest.trace, serial_number=serial.serial_number,
+        # Its own evidence: the decision on that re-measure, once per re-measure (uq serial + evidence).
+        evidence_key=sha256(f"border-decision:{latest.id}".encode()).hexdigest(),
+        port_mapping=latest.port_mapping, required_ends=latest.required_ends, end_results=latest.end_results,
+        complete=latest.complete, uncertainty=latest.uncertainty, repeat_of=latest.repeat_of, repeat_set=done,
+    )
+    uow.vswr.add(decision, stored[1])
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=serial.id, event_type="production.vswr_border_decided", actor=actor, occurred_at=now,
+        details={"serial_number": serial.serial_number, "attempt": decision.attempt, "decision_of": str(latest.id),
+                 "verdict": decision.verdict.value, "max_vswr": str(latest.max_vswr), "reason": reason},
+    ))
+    return decision
 
 
 def list_vswr_for_task(task_id: UUID, uow: QualityUnitOfWork) -> Sequence[VswrMeasurement]:
