@@ -22,7 +22,7 @@ from .label_jobs import COPIES_MAX, QUEUED
 from .label_templates import (
     FormMetadata, StoredTemplate, reset_template, save_template, stored_template, stored_template_in, stored_templates,
 )
-from .labels.defaults import GRN_DESIGN_REVISIONS, default_template, grn_template
+from .labels.defaults import GRN_DESIGN_REVISIONS, default_template
 from .labels.layout import GrnLabelData, LabelLayout, label_png
 from .labels.render import render
 from .labels.settings import CODE_TYPE_LABELS, DEFAULT_PRINT_SETTINGS, PrintSettings
@@ -248,6 +248,17 @@ def _builtin_render(content: LabelContent, settings: PrintSettings) -> tuple[Lab
     return render(template, content, settings), template
 
 
+def render_saved(template: LabelTemplate, content: LabelContent, settings: PrintSettings) -> LabelLayout:
+    """A saved or designed template. The built-in (legacy) layout is the designer's default for a category too, so a
+    template that is exactly that layout renders as the built-in one does — without the category's strict rules
+    (both codes, passport fields). Saving the default unchanged therefore never changes what prints."""
+    if content.category:
+        label_format = format_key(settings.width_mm, settings.height_mm)
+        if any(template == default_template(content.kind, label_format, code_type) for code_type in ("qr", "code128", "both")):
+            content = replace(content, category="")
+    return render(template, content, settings)
+
+
 def render_label(uow, content: LabelContent, settings: PrintSettings) -> LabelLayout:
     """The label as it prints: the saved template of its kind in the settings' format, else the built-in one.
     ValueError — a code does not fit its element."""
@@ -265,7 +276,7 @@ def layout_in(session, content: LabelContent, settings: PrintSettings) -> LabelL
     stored = selected_template_in(session, content, settings)
     content = with_form(content, stored.form if stored else None)
     if stored is not None and stored.template is not None:
-        return render(stored.template, content, settings)
+        return render_saved(stored.template, content, settings)
     return render_builtin(content, settings)
 
 
@@ -290,7 +301,7 @@ def prepare_label_in(session, content: LabelContent, settings: PrintSettings):
     template = stored.template if stored and stored.template else None
     revision = f"db:{stored.version}" if template else "builtin:legacy-1"
     if template:
-        layout = render(template, content, settings)
+        layout = render_saved(template, content, settings)
     else:
         layout, template = _builtin_render(content, settings)
     source = dict(content.source)
@@ -343,7 +354,7 @@ def _template_view(template: LabelTemplate, stored: StoredTemplate | None, label
         "updated_at": stored.updated_at.isoformat() if saved else None,
         "updated_by": stored.updated_by if saved else None,
         "category": category,
-        "design_revision": f"db:{stored.version}" if saved else f"builtin:{GRN_DESIGN_REVISIONS.get(category, 'legacy-1')}",
+        "design_revision": f"db:{stored.version}" if saved else "builtin:legacy-1",
         "form": stored.form.model_dump(mode="json") if stored and stored.form else None,
     }
 
@@ -356,7 +367,7 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
     for label_format in FORMATS:
         saved = stored.get(label_format)
         template = saved.template if saved is not None and saved.template is not None else \
-            (grn_template(category, kind, label_format) if category else default_template(kind, label_format, settings.code_type))
+            default_template(kind, label_format, settings.code_type)
         formats[label_format] = _template_view(template, saved, label_format, category)
     return {
         "kind": kind,
@@ -372,7 +383,7 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
 def check_renders(template: LabelTemplate, kind: str, label_format: str, settings: PrintSettings,
                   content: LabelContent | None = None, category: str = "", form: FormMetadata | None = None) -> LabelLayout:
     """Draw the template on the sample (or the given content) at the format's size. ValueError — a code does not fit."""
-    return render(template, with_form(content or sample_content(kind, category), form), _sized(settings, label_format))
+    return render_saved(template, with_form(content or sample_content(kind, category), form), _sized(settings, label_format))
 
 
 def save_label_template(uow, kind: str, label_format: str, raw, expected_version: int | None, settings: PrintSettings,
@@ -391,7 +402,7 @@ def reset_label_template(uow, kind: str, label_format: str, settings: PrintSetti
                    expected_version=expected_version)
     stored = stored_template(uow, kind, label_format, category, settings.printer_name if category else "")
     template = stored.template if stored and stored.template else (
-        grn_template(category, kind, label_format) if category else default_template(kind, label_format, settings.code_type))
+        default_template(kind, label_format, settings.code_type))
     return _template_view(template, stored, label_format, category)
 
 

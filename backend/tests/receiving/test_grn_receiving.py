@@ -61,6 +61,26 @@ def test_defective_or_dateless_required_expiry_stays_held(erp):
         assert done.quality_decided_by is None
 
 
+def test_storekeeper_reinspect_never_overrides_an_otk_hold(erp):
+    receiving, _, _ = erp
+    line = consume_receiving_expected(expected_message(), receiving())
+    waiting = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis="",
+                                                expiry_required=True, expiry_date=None), receiving())
+    assert waiting.quality_state == "IQH"
+    held = inspect_receiving(inspect_command(waiting, quality_authorized=True, quality_state="QTN", quality_basis="ОТК: карантин"), receiving())
+    assert held.quality_state == "QTN"
+    again = inspect_receiving(inspect_command(held, quality_authorized=False, quality_state=None, quality_basis=""), receiving())
+    assert again.quality_state != "RELEASED" and again.status is not ReceivingStatus.ACCEPTED  # stays held (IQH as before)
+
+
+def test_expired_expiry_is_never_auto_released_on_the_receiving_path(erp):
+    receiving, _, _ = erp
+    line = consume_receiving_expected(expected_message(), receiving())
+    done = inspect_receiving(inspect_command(line, quality_authorized=False, quality_state=None, quality_basis="",
+                                             expiry_date=date(2020, 1, 1)), receiving())
+    assert done.quality_state == "IQH" and done.status is not ReceivingStatus.ACCEPTED
+
+
 def test_receiver_gets_identity_but_only_qc_can_release_without_upd(erp):
     receiving, warehouse, _ = erp
     line = consume_receiving_expected(expected_message(), receiving())

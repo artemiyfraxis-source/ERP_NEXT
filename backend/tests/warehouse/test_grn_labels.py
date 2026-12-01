@@ -247,3 +247,18 @@ def test_ppm_lot_on_58x30_shows_grn_name_and_place_only():
     text = " ".join(layout.texts)
     assert "PPM.26.000042" in layout.texts and "N-male RG-402" in text and "19F7C" in text and "ЦАР" in text
     assert not any(word in text for word in ("шт", "КАРАНТИН", "Годен до"))
+
+
+def test_designer_default_of_a_category_is_the_printing_layout_and_saving_it_changes_nothing(stand):
+    client, sessions = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    original = client.get("/api/stock/labels/templates/lot", params=scope()).json()["formats"]["58x30"]
+    assert original["is_default"] and original["design_revision"] == "builtin:legacy-1"
+    assert original["template"] == default_template("lot", "58x30", "qr").model_dump(mode="json")
+    saved = client.put(url, params=scope(), json={"template": original["template"], "version": None})
+    assert saved.status_code == 200, saved.text
+    settings = PrintSettings(width_mm=58, height_mm=30)
+    content = sample_content("lot", "PPM")
+    with sessions() as session:
+        from app.modules.warehouse.labels_application import layout_in
+        assert layout_in(session, content, settings.model_copy(update={"printer_name": "TSC"})).image.tobytes() ==             _builtin_render(content, settings)[0].image.tobytes()

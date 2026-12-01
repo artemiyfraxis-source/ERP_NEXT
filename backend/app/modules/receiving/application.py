@@ -480,13 +480,14 @@ def _record_command(command, uow, kind, lines, delivery_id=None):
 NO_QC_CATEGORIES = frozenset({"GOS", "PAM", "FRX", "R&D"})  # mirrors warehouse.grn.NO_QC_CATEGORIES
 
 
-def _quality(line, data, actor, now):
+def _quality(line, data, actor, now, previous_state=None):
     if line.grn_contract_version is None:
         return line
+    # `previous_state`: an earlier ОТК hold (QTN/REJECTED) is never overridden by a storekeeper's re-inspection.
     # ВК проводит кладовщик при приёмке (владелец 01.12): годное место с допустимым сроком сразу RELEASED;
     # GOS/PAM/FRX/R&D — «ВК не требуется» по маршруту. Брак, неизвестный или истёкший срок — прежнее удержание.
     # An inspection act alone never releases a held place: ОТК decides explicitly via quality_state.
-    clean = (data.quality_state is None and line.status is ReceivingStatus.ACCEPTED and not line.defect_quantity
+    clean = (data.quality_state is None and previous_state in (None, "IQH") and line.status is ReceivingStatus.ACCEPTED and not line.defect_quantity
              and not (line.expiry_required and line.expiry_date is None)
              and not (line.expiry_date and line.expiry_date < now.date()))
     routed = clean and line.grn_category in NO_QC_CATEGORIES
@@ -577,7 +578,7 @@ def _inspect_line(
         existing_act_numbers=existing_act_numbers,
         manual_grn_prefix=manual_grn_prefix,
     )
-    inspected = _quality(inspected, inspection, actor, now)
+    inspected = _quality(inspected, inspection, actor, now, current.quality_state)
     uow.receiving.add(inspected)
     uow.audit.add(
         AuditEvent(
@@ -752,7 +753,7 @@ def inspect_receiving_batches(command: InspectBatchesCommand, uow: UnitOfWork) -
                 manual_grn_prefix=command.manual_grn_prefix,
                 existing_act_numbers=acts,
             )
-            line = _quality(line, inspection, command.actor, command.now)
+            line = _quality(line, inspection, command.actor, command.now, part.quality_state)
             grns.append(line.grn)
             acts.extend(line.act(kind)[0] for kind in ACT_KINDS)
             uow.receiving.add(line)
