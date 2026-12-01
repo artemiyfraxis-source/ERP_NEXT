@@ -882,6 +882,13 @@ def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, An
 
 
 OTK_DEPARTMENTS = ("отк", "отдел технического контроля", "отдел отк")
+
+
+def is_otk_department(name: object) -> bool:
+    """Отдел ОТК по названию: «ОТК», «Отдел ОТК», «Отдел технического контроля», в том числе с пояснением в скобках —
+    на проде отдел называется «Отдел технического контроля (ОТК)»."""
+    folded = _folded(name)
+    return folded in OTK_DEPARTMENTS or folded.split(" (")[0] in OTK_DEPARTMENTS or "(отк)" in folded
 OTK_HEAD_TITLE = "начальник отк"
 
 
@@ -895,7 +902,7 @@ def otk_head(uow) -> str:
     heads = uow.session.execute(select(IdentityDepartmentRow.name, IdentityUserRow.name).join(
         IdentityUserRow, IdentityUserRow.id == IdentityDepartmentRow.head_user_id,
     ).where(IdentityUserRow.active.is_(True)).order_by(IdentityDepartmentRow.position)).all()
-    head = next((" ".join(name.split()) for department, name in heads if _folded(department) in OTK_DEPARTMENTS), "")
+    head = next((" ".join(name.split()) for department, name in heads if is_otk_department(department)), "")
     if head:
         return head
     rows = uow.session.scalars(select(IdentityUserRow).where(IdentityUserRow.active.is_(True),
