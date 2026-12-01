@@ -72,31 +72,40 @@ const SHIPMENTS = () => [
 ];
 
 describe("доска по стадиям", () => {
-  it("каждая колонка рисует свои карточки: проект · заказчик, КБ с именем, доставка и срок", async () => {
+  it("каждая колонка рисует свои карточки: проект · заказчик, номера КБ без имён, горящий срок; доставка — только в окне", async () => {
     shipments = SHIPMENTS();
     await load();
     const production = cardsIn("Производство");
     expect(production).toHaveLength(1);
     expect(production[0].textContent).toContain("591К.3");
-    expect(production[0].textContent).toContain("КБ1 Жгут");
+    expect(production[0].querySelector(".board-card-kb > span")!.textContent).toBe("КБ1");
+    expect(production[0].querySelector(".board-card-kb span")).toHaveAttribute("title", "КБ1 Жгут");
     expect(production[0].textContent).toContain("срок 12.11");
     expect(production[0].textContent).toContain("сдано цехом 20");
     // «В ожидании» свёрнута по умолчанию: только счётчик, карточки открываются шапкой группы.
     expect(within(column("Производство")).getByRole("button", { name: /В ожидании · 1 проект/ })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("КБ7 Шлейф")).toBeNull();
+    expect(screen.queryByText("КБ7")).toBeNull();
     fireEvent.click(within(column("Производство")).getByRole("button", { name: /В ожидании/ }));
-    expect(screen.getByText("КБ7 Шлейф")).toBeInTheDocument();
+    expect(screen.getByText("КБ7")).toBeInTheDocument();
+    expect(column("Производство").textContent).not.toMatch(/ждёт запуска|ничего не сдал/);
     expect(cardsIn("Принято").map((card) => card.textContent)).toEqual([expect.stringContaining("591К.3"), expect.stringContaining("710К.2"), expect.stringContaining("690К.1")]);
     const packed = cardsIn("Упаковано");
     expect(packed).toHaveLength(1);
     expect(packed[0].textContent).toContain("828К.");
     expect(packed[0].textContent).toContain("ООО «НТЦ Альбатрос»");
-    expect(packed[0].textContent).toContain("КБ3 Жгут для ТМЛР");
-    expect(packed[0].textContent).toContain("доставка не выбрана · срок 02.12");
+    expect(packed[0].querySelector(".board-card-kb > span")!.textContent).toBe("КБ3");
+    expect(packed[0].querySelector(".board-card-kb .board-card-pl")!.textContent).toBe("PL828К.-1");
+    // Срок 02.12 ещё не горит, доставка — в окне: на карточке ни «доставка не выбрана», ни «срок».
+    expect(packed[0].textContent).not.toMatch(/доставка|срок/);
     expect(packed[0].textContent).toContain("PL828К.-1");
-    expect(cardsIn("На отгрузку")[0].textContent).toContain("ПЭК · трек 10482377165");
-    expect(cardsIn("Отгружено")[0].textContent).toContain("СДЭК · отгружено 05.11");
-    expect(cardsIn("Отгружено")[0].textContent).toContain("✓ закрыта");
+    expect(cardsIn("На отгрузку")[0].textContent).not.toMatch(/ПЭК|всё заполнено/);
+    expect(cardsIn("На отгрузку")[0].querySelector(".board-card-status")).toBeNull();
+    // Закрытая отгруженная — одна строка: шапка с «✓», без строки КБ и статуса.
+    const closed = cardsIn("Отгружено")[0];
+    expect(closed).toHaveClass("is-closed");
+    expect(within(closed).getByLabelText("Закрыта")).toBeInTheDocument();
+    expect(closed.querySelector(".board-card-kb, .board-card-foot")).toBeNull();
+    expect(closed.textContent).not.toMatch(/СДЭК|отгружено/);
   });
 
   it("нет общего количества и «ОТГ» ни на доске, ни в окне карточки", async () => {
@@ -111,19 +120,20 @@ describe("доска по стадиям", () => {
     expect(document.querySelector("[aria-label*='ОТГ']")).toBeNull();
   });
 
-  it("блокер называет, чего нет и кто вносит; кнопка — по первому пробелу", async () => {
+  it("статус коротко называет, чего нет, кто вносит — в подсказке; кнопка — по первому пробелу", async () => {
     shipments = SHIPMENTS();
     await load(warehouse);
     const packed = cardsIn("Упаковано")[0];
-    expect(packed.querySelector(".board-card-blocker")!.textContent).toBe("⚠ нет: способ доставки, адрес, тип УПД — вносит склад или менеджер");
+    expect(packed.querySelector(".board-card-status")!.textContent).toBe("нет способа доставки, адреса, УПД");
+    expect(packed.querySelector(".board-card-status .tone-warn")).toHaveAttribute("title", "нет: способ доставки, адрес, тип УПД — вносит склад или менеджер");
     expect(within(packed).getByRole("button", { name: "Внести УПД…" })).toBeInTheDocument();
     // Принято: нет разрешения упаковки — склад может упаковать лишь разрешённое, а разрешает менеджер.
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(noPermit.querySelector(".board-card-blocker")!.textContent).toBe("⚠ КБ2: нет разрешения упаковки — даёт менеджер или склад");
+    expect(noPermit.querySelector(".board-card-status")!.textContent).toBe("нет разрешения упаковки: КБ2");
     // Разрешение упаковки даёт и склад (владелец 27.11).
     expect(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
     const assembled = cardsIn("Принято").find((card) => card.textContent!.includes("690К.1"))!;
-    expect(assembled.querySelector(".board-card-blocker")!.textContent).toContain("нет: PL — не сформирован");
+    expect(assembled.querySelector(".board-card-status")!.textContent).toBe("нет PL");
   });
 
   it("кнопки следующей стадии по ролям: склад принимает и упаковывает, менеджер разрешает упаковку", async () => {
@@ -137,11 +147,15 @@ describe("доска по стадиям", () => {
     expect(within(cardsIn("Производство")[0]).queryByRole("button", { name: "Принять на склад…" })).toBeNull();
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
     expect(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
-    expect(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: "Отгрузить" })).toBeDisabled();
-    expect(cardsIn("На отгрузку")[0].textContent).toContain("отгружает склад");
+    // Отгружает склад: у менеджера на карточке кнопки нет, в окне — выключенная с пояснением.
+    expect(within(cardsIn("На отгрузку")[0]).queryByRole("button", { name: "Отгрузить" })).toBeNull();
+    fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: /^Открыть 711К\.3/ }));
+    const shipWindow = await screen.findByRole("dialog", { name: /Карточка 711К\.3/ });
+    expect(within(shipWindow).getByRole("button", { name: "Отгрузить" })).toBeDisabled();
+    expect(shipWindow.textContent).toContain("отгружает склад");
     cleanup();
     await load(viewer);
-    expect(document.querySelectorAll(".board-card-actions button.primary")).toHaveLength(0);
+    expect(document.querySelectorAll(".board-card-act")).toHaveLength(0);
   });
 
   it("«Принять на склад…» открывает окно приёмки с КБ карточки", async () => {
@@ -284,7 +298,7 @@ describe("доска по стадиям", () => {
   it("«Сформировать DN» показывается, когда у отправки есть PL без DN (слова сервера)", async () => {
     shipments = [shipment({ dn_number: "", missing_ship: ["DN не сформирован", "тип УПД"], missing_data: [] })];
     await load(warehouse);
-    expect(cardsIn("Упаковано")[0].querySelector(".board-card-blocker")!.textContent).toContain("нет: DN, тип УПД");
+    expect(cardsIn("Упаковано")[0].querySelector(".board-card-status")!.textContent).toBe("нет DN, УПД");
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Сформировать DN" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/issue-document", body: expect.objectContaining({ document: "dn" }) })]));
   });
@@ -295,7 +309,7 @@ describe("доска по стадиям", () => {
     intakeRows = [];
     await load(warehouse);
     const empty = cardsIn("Принято")[0];
-    expect(empty.querySelector(".board-card-blocker")!.textContent).toContain("ничего не набрано");
+    expect(empty.querySelector(".board-card-status")!.textContent).toBe("ничего не набрано");
     expect(within(empty).queryByRole("button", { name: "Сформировать PL" })).toBeNull();
     expect(within(empty).getByRole("button", { name: "Открыть упаковку…" })).toBeInTheDocument();
     expect(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: "Отгрузить" })).toBeEnabled();
@@ -306,7 +320,8 @@ describe("доска по стадиям", () => {
     intakeRows = [];
     await load(warehouse);
     const sent = cardsIn("Отгружено")[0];
-    expect(sent.querySelector(".board-card-blocker")!.textContent).toBe("⚠ не закрыта — нет: № УПД, файл УПД — закроется сама: вносит склад или менеджер");
+    expect(sent.querySelector(".board-card-status")!.textContent).toBe("нет № УПД, файла УПД");
+    expect(sent).not.toHaveClass("is-closed");
     fireEvent.click(within(sent).getByRole("button", { name: "Внести УПД…" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("combobox", { name: "УПД" })).toBeInTheDocument();
@@ -353,20 +368,21 @@ describe("доска по стадиям", () => {
     expect(button).toHaveFocus();
   });
 
-  it("«Производство»: строка прогноза готовности по плану цеха, красная, если позже срока", async () => {
+  it("«Производство»: прогноз на карточке — только позже срока (красным), успевающий — в окне карточки", async () => {
     forecast = { "591К.3": { ready: "2026-11-10", status: "успевает", slack_days: 2 }, "600К.1": { ready: "2026-12-30", status: "не успевает", slack_days: -5 } };
     await load();
     const production = cardsIn("Производство");
     const early = production.find((card) => card.textContent!.includes("591К.3"))!;
-    expect(early.querySelector(".board-card-forecast")!.textContent).toBe("прогноз готовности 10.11");
-    expect(early.querySelector(".board-card-forecast")).not.toHaveClass("tone-danger");
-    expect(cardsIn("Принято").some((card) => card.querySelector(".board-card-forecast"))).toBe(false);
+    expect(early.textContent).not.toContain("прогноз");
+    expect(cardsIn("Принято").some((card) => card.textContent!.includes("прогноз"))).toBe(false);
+    fireEvent.click(within(early).getByRole("button", { name: /^Открыть 591К\.3/ }));
+    expect((await screen.findByRole("dialog", { name: /Карточка 591К\.3/ })).textContent).toContain("прогноз готовности 10.11");
     // Позже срока проекта (12.11) — красным и словами.
     cleanup();
     forecast = { "591К.3": { ready: "2026-11-20", status: "не успевает", slack_days: -8 } };
     await load();
-    const late = cardsIn("Производство").find((card) => card.textContent!.includes("591К.3"))!.querySelector(".board-card-forecast")!;
-    expect(late.textContent).toBe("прогноз готовности 20.11 — позже срока");
+    const late = cardsIn("Производство").find((card) => card.textContent!.includes("591К.3"))!.querySelector(".board-card-status .tone-danger")!;
+    expect(late.textContent).toBe("прогноз 20.11 — позже срока");
     expect(late).toHaveClass("tone-danger");
   });
 
