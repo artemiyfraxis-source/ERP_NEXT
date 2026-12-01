@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { api, failureText, warehouseApi } from './api';
 import { useCanAct } from "./rights";
 import { StatusChip } from './StatusChip';
@@ -30,13 +30,18 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
   const [addError, setAddError] = useState('');
   const category = value.grn_category ?? '';
   useEffect(() => {
-    if (category !== 'CSM') return;
+    if (category !== 'CSM') { setAdding(false); setNewName(''); setNewIdentity(''); setAddError(''); return; }
     let live = true; setOwnersLoading(true); setOwnerError('');
-    api<{owners: MaterialOwner[]}>('/api/stock/material-owners').then(result => { if(live) setOwners(result.owners); }, reason => { if(live) setOwnerError(failureText(reason, 'Владельцы не загрузились')); }).finally(() => { if(live) setOwnersLoading(false); });
+    api<{owners: MaterialOwner[]}>('/api/stock/material-owners').then(result => { if(live) setOwners(current => [...result.owners, ...current.filter(item => !result.owners.some(known => known.id === item.id))]); }, reason => { if(live) setOwnerError(failureText(reason, 'Владельцы не загрузились')); }).finally(() => { if(live) setOwnersLoading(false); });
     return () => { live = false; };
   }, [category]);
   const context = value.grn_context ?? {};
   const set = (key: keyof GrnContext, text: string) => onChange({ ...value, grn_context: {...context, [key]: text} });
+  const enterAdds = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!addBusy && newName.trim() && newIdentity.trim()) void addOwner();
+  };
   async function addOwner() {
     setAddBusy(true); setAddError('');
     try {
@@ -57,8 +62,8 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
     {category === 'CSM' && <><label>Владелец материала *<select required disabled={disabled || locked || ownersLoading} value={context.owner_id ?? ''} onChange={event => event.target.value === NEW_OWNER ? setAdding(true) : set('owner_id',event.target.value)}>
       <option value="">{ownersLoading ? 'Загрузка владельцев…' : 'Выберите владельца'}</option>{owners.map(owner => <option key={owner.id} value={owner.id}>{owner.display_name} · {owner.legal_identity}</option>)}<option value={NEW_OWNER}>+ Новый владелец…</option>
     </select></label>{adding && <div className="grn-owner-new" role="group" aria-label="Новый владелец материала">
-      <label>Наименование *<input maxLength={512} disabled={addBusy} value={newName} onChange={event => setNewName(event.target.value)}/></label>
-      <label>ИНН / реквизиты *<input maxLength={512} placeholder="ИНН:7707083893" disabled={addBusy} value={newIdentity} onChange={event => setNewIdentity(event.target.value)}/></label>
+      <label>Наименование *<input maxLength={512} disabled={addBusy} value={newName} onKeyDown={enterAdds} onChange={event => setNewName(event.target.value)}/></label>
+      <label>ИНН / реквизиты *<input maxLength={512} placeholder="ИНН:7707083893" disabled={addBusy} value={newIdentity} onKeyDown={enterAdds} onChange={event => setNewIdentity(event.target.value)}/></label>
       <button type="button" className="primary small" disabled={addBusy || !newName.trim() || !newIdentity.trim()} onClick={() => void addOwner()}>Добавить владельца</button>
       <button type="button" className="secondary small" disabled={addBusy} onClick={() => {setAdding(false); setAddError('');}}>Отмена</button>
       {addError && <p className="error-banner" role="alert">{addError}</p>}
