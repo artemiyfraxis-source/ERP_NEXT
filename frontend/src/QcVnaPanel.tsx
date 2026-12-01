@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { formatMoment, formatNumber } from "./format";
-import { VERDICTS, connectionPrompt } from "./VnaBench";
+import { connectionPrompt } from "./VnaBench";
+import { CalibrationProgress, StepBar, VerdictBoard, wizardStep, type WizardStep } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
 import { REFUSAL_FALLBACK, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { benchItem, benchMainAction } from "./vnaBenchWorkflow";
-import { VswrChart } from "./VswrChart";
 
 const POLL_MS = 2000;
 const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей" };
@@ -174,7 +174,30 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   };
   const actionLabel = action.kind === "measure" && target ? `${action.label === "Измерить заново" ? "Измерить заново" : "Замерить"}: ${target.label}`
     : action.label;
+  const verdict = item?.verdict ?? null;
+  const running = Boolean(item?.connections.some((connection) => connection.status === "running"));
+  const decisionNeeded = Boolean(verdict?.decision_needed) && !running;
+  const calibrationStep = session?.steps.find((entry) => entry.key === "calibration") ?? null;
+  const calibrated = Boolean(ours && calibration.valid && calibrationStep?.status !== "running");
+  // Шаги и поле вердикта — те же компоненты, что у рабочего места ВАЦ по шагам (#1076); сеансом управляет только эта панель.
+  const step = wizardStep({ session: ours, calibrated, chosen: Boolean(target), final: Boolean(verdict?.final) });
+  const notes: Partial<Record<WizardStep, string>> = {
+    1: ours && session ? `открыт в ${formatMoment(session.started_at)}` : undefined,
+    2: calibrated ? `в ${formatMoment(calibration.calibrated_at)}` : calibrationStep?.status === "running" ? "идёт…" : undefined,
+    3: target?.label,
+    4: running ? "идёт замер…" : verdict?.worst_vswr != null ? `КСВН ${vswr(verdict.worst_vswr)}` : undefined,
+    5: verdict?.final ? "записано в замеры изделия" : undefined,
+  };
   const prompt = item ? connectionPrompt(item) : null;
+  const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
+    : decisionNeeded ? "Перемер тоже на границе допуска — решите: принять или брак."
+      : prompt ?? (!item && plan && !plan.refusal ? plan.connection_hint : null);
+  const decide = (decision: "accept" | "reject") => {
+    if (!session || !item) return;
+    const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
+    if (!window.confirm(`${word}? Перемер тоже на границе допуска — решение запишется в замеры изделия от вашего имени.`)) return;
+    void act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
+  };
 
   return <section className="qc-vna" aria-label="ВАЦ">
     <div className="qc-vna-head">
@@ -185,11 +208,13 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         {calibration.valid ? `калибровка АКМ ${formatMoment(calibration.calibrated_at)}${calibration.valid_until ? `, до ${formatMoment(calibration.valid_until)}` : ""}`
           : `калибровка: ${calibration.reason ?? "не выполнена"}`}</span>}
     </div>
+    {ours && <StepBar step={step} notes={notes} />}
     {loadError && <p className="warning-inline" role="status">{loadError} Показано последнее известное состояние.</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {foreign && <p className="warning-inline" role="status">Сеанс ВАЦ открыл {session?.operator ?? "другой сотрудник"} — управлять им может только он.</p>}
     {session && !ours && !foreign && <p className="warning-inline" role="status">Ваш сеанс ВАЦ открыт не под это задание — настройте прибор на полосу его ЭТК.</p>}
-    {session?.command && <p className="qc-vna-command" role="status">Выполняется: {session.command.label}{session.command.state === "queued" ? " — ждёт агента" : ""}</p>}
+    {ours && calibrationStep?.status === "running" && session?.command ? <CalibrationProgress since={session.command.since} />
+      : session?.command && <p className="qc-vna-command" role="status">Выполняется: {session.command.label}{session.command.state === "queued" ? " — ждёт агента" : ""}</p>}
     {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
@@ -202,16 +227,12 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}
       {ours && !target && <span className="muted">Все сданные изделия задания померены.</span>}
+      {ours && decisionNeeded && <>
+        <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => decide("accept")}>Принять как годное</button>
+        <button type="button" className="secondary small danger-text" disabled={Boolean(busy)} onClick={() => decide("reject")}>Брак</button>
+      </>}
     </div>}
-    {item && <div className="qc-vna-result">
-      {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
-      {item.verdict && <p><span className="status-chip" data-tone={VERDICTS[item.verdict.code].tone || undefined}>{VERDICTS[item.verdict.code].label}</span>
-        {" "}<span className="num">наибольший КСВН {vswr(item.verdict.worst_vswr)}{item.verdict.worst_mhz != null ? ` на ${formatNumber(item.verdict.worst_mhz, { digits: 0 })} МГц` : ""}
-          {item.verdict.norm_vswr != null ? ` · норма ≤ ${vswr(item.verdict.norm_vswr)}` : ""}</span>
-        {item.verdict.reason && <span className="muted"> · {item.verdict.reason}</span>}</p>}
-      {prompt && <p className="qc-vna-prompt" role="status"><b>{prompt}</b></p>}
-      {item.trace.length > 0 && <VswrChart trace={item.trace} normMax={item.plan?.norm_vswr ?? null} fineScale
-        maxVswr={item.verdict?.worst_vswr ?? null} maxMhz={item.verdict?.worst_mhz ?? null} uncertainty={item.plan?.uncertainty ?? null} />}
-    </div>}
+    {item?.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
+    {ours && target && (item || plan) && <VerdictBoard item={item} plan={plan} running={running} hint={hint} />}
   </section>;
 }
