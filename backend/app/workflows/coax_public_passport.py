@@ -30,7 +30,7 @@ from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicP
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
 from app.workflows.coax_passport_archive import issued_pdf
 from app.workflows.coax_passport_pdf import (
-    decision_date, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
+    decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     vswr_series,
 )
 from app.workflows.coax_vswr_api import passport_data
@@ -201,7 +201,7 @@ def _rows(rows) -> str:
 
 
 def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
-    title = f"Паспорт изделия {view['factory_number']}"
+    title = f"Паспорт {document_designation(view['factory_number'])}"
     requisites = "<br>".join(escape(line) for line in REQUISITES)
     made = view["made_on"]
     made_text = f"{made[8:10]}.{made[5:7]}.{made[:4]}" if len(made) >= 10 else ""
@@ -211,7 +211,7 @@ def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
         f'<title>{escape(title)}</title><style>{PUBLIC_STYLE}</style></head><body><main>',
         f'<header class="top"><div class="brand"><img src="{logo_data_uri()}" alt="Fraxis"><div class="requisites">{requisites}</div></div>',
         '<div class="doc"><div class="kind">Электронный паспорт изделия<small>Quality certificate</small></div>',
-        f'<h1 class="number">{escape(view["factory_number"])}</h1>',
+        f'<h1 class="number">{escape(document_designation(view["factory_number"]))}</h1>',
         f'<div class="meta">{"Дата выдачи <b>" + escape(view["date"]) + "</b>" if view["date"] else ""}</div></div></header>',
         '<h2>Изделие</h2><table class="fields"><tbody>',
         _rows((("Наименование изделия", view["name"]), ("Заводской №", view["factory_number"]),

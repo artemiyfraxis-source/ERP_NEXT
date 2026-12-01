@@ -19,7 +19,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from app.shared.public_url import item_passport_url
-from app.workflows.coax_passport_pdf import coax_passport_pdf
+from app.workflows.coax_passport_pdf import coax_passport_pdf, document_designation
 
 
 def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | None:
@@ -56,7 +56,9 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
 
 
 def passport_file_name(factory_number: str) -> str:
-    return f"Паспорт {factory_number}.pdf"
+    """«Паспорт ПС.831К.КБ2.1.pdf» — по номеру паспорта; изделие без заводского номера — по тому, что есть."""
+    number = factory_number.strip()
+    return f"Паспорт {document_designation(number) if number.upper().startswith('FRX.') else number}.pdf"
 
 
 def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, issued_by: str,

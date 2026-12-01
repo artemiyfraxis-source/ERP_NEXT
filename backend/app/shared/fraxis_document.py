@@ -72,6 +72,7 @@ class FraxisPdf(FPDF):
         self.set_y(-11)
         self.set_font(FONT, size=7)
         self.set_text_color(*FAINT)
+        # Пустая строка формы — внизу только «Стр. N из M» (паспорт, владелец 01.12.2026).
         self.cell(self.content_width / 2, 4, self.form, align="L")
         self.set_text_color(*SOFT)
         self.cell(self.content_width / 2, 4, f"Стр. {self.page_no()} из {{nb}}", align="R")

@@ -72,8 +72,12 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     assert response.headers["content-type"] == "application/pdf"
     text = _text(response.content)
     # ГОСТ Р 2.610-2019, разд. 8: «Паспорт», обозначение «<изделие> ПС», разделы 1–7, свидетельство о приёмке.
-    designation = factory.rsplit(".", 1)[0]
-    assert "Паспорт" in text and f"{designation} ПС" in text and factory in text
+    # Номер паспорта — свой у изделия (владелец 01.12.2026): «ПС.» + заводской номер без «FRX.».
+    designation = "ПС." + factory.removeprefix("FRX.")
+    assert "Паспорт" in text and designation in text and factory in text
+    assert f"паспорт {designation} — 1 экз." in " ".join(text.split())
+    # Внизу листа — только «Стр. N из M» (владелец 01.12.2026).
+    assert "Fraxis ERP" not in text and "Стр. 1 из 2" in text
     # Владелец 01.12.2026: «5 и 7 пункт убрать» — без упаковывания и «Особых отметок», нумерация подряд.
     for section in ("1 ОСНОВНЫЕ СВЕДЕНИЯ ОБ ИЗДЕЛИИ", "2 ОСНОВНЫЕ ТЕХНИЧЕСКИЕ ДАННЫЕ", "3 СВИДЕТЕЛЬСТВО О ПРИЁМКЕ",
                     "4 РЕСУРСЫ, СРОКИ СЛУЖБЫ И ХРАНЕНИЯ, ГАРАНТИИ ИЗГОТОВИТЕЛЯ", "5 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ"):
@@ -314,9 +318,10 @@ def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
     assert "ОТК ПРИНЯТО ООО «ЗЭП «ФРАКСИС» 01.12.2026" in text and "Касаточкин В." in text
     assert text.count("ФИО") == 2 and text.count("Подпись") >= 2
     pages = [" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(coax_passport_pdf(passport))).pages]
-    # Владелец 01.12.2026: графики — на первой странице после раздела 3; разделы 4, 5 и подписи с штампом — на второй;
-    # листа регистрации изменений нет.
-    assert len(pages) == 2 and "Затухание S21, дБ" in pages[0] and "КСВН, порт 1 (S11)" in pages[0]
+    # Владелец 01.12.2026: графики на всю ширину подряд — на первой странице КСВН обоих портов, на второй затухание,
+    # разделы 4, 5 и подписи; ровно два листа.
+    assert len(pages) == 2 and "КСВН, порт 1 (S11)" in pages[0] and "КСВН, порт 2 (S22)" in pages[0]
+    assert "Затухание S21, дБ" in pages[1] and "Затухание S12, дБ" in pages[1]
     assert "НАЧАЛЬНИК ОТК" not in pages[0] and "4 РЕСУРСЫ" not in pages[0]
     assert pages[1].index("5 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ") < pages[1].index("КОНТРОЛЁР ОТК")
     assert "Лист регистрации изменений" not in " ".join(pages)
@@ -472,3 +477,26 @@ def test_the_head_of_otk_is_the_staff_member_with_that_job_title(production_api)
     assert again["approval"] == {"head": "Касаточкин Василий", "date": "2026-09-22"}
     text = " ".join(_text(coax_passport_pdf(again)).split())
     assert "ОТК ПРИНЯТО" in text and "Касаточкин В." in text and text.count("22.09.2026") >= 2
+
+
+
+def test_the_passport_number_is_the_factory_number_with_the_ps_prefix():
+    """Владелец 01.12.2026: «ПС.831К.КБ2.1» — «ПС.» + заводской номер без «FRX.»; файл архива — по нему."""
+    from app.workflows.coax_passport_archive import passport_file_name
+    from app.workflows.coax_passport_pdf import document_designation
+
+    assert document_designation("FRX.831К.КБ2.1") == "ПС.831К.КБ2.1"
+    assert document_designation(" frx.591К.3.КБ1.12 ") == "ПС.591К.3.КБ1.12"
+    assert document_designation("") == "ПС"
+    assert passport_file_name("FRX.831К.КБ2.1") == "Паспорт ПС.831К.КБ2.1.pdf"
+    assert passport_file_name("ПЗ-0083-0001") == "Паспорт ПЗ-0083-0001.pdf"
+
+
+def test_charts_go_one_per_row_two_on_the_first_page():
+    """Все графики одной высоты; на первой странице — сколько помещается без потери высоты больше 10 %."""
+    from app.workflows.coax_passport_pdf import PANEL_EXTRA, chart_split
+
+    first, height = chart_split(4, 109.3, 168.4)
+    assert first == 2 and height == pytest.approx(109.3 / 2 - PANEL_EXTRA)
+    assert chart_split(4, 300, 300) == (3, 80.0)   # высота не больше 80 мм — на первой больше графиков
+    assert chart_split(2, 10, 200)[0] == 0

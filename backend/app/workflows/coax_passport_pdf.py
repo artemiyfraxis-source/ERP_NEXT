@@ -257,11 +257,9 @@ def frequency_text(mhz: Any) -> str:
 
 
 CURVE_COLOR = (25, 80, 190)
-CHART_GAP = 8.0       # между колонками графиков, мм (там подписи шкалы правого графика)
 AXIS_ROOM = 9.0       # слева от поля графика — подписи шкалы
 PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
-PANEL_MAX = 110.0     # высота поля графика, мм — не выше
-CHARTS_MIN = 90.0     # меньше места на листе — графики с новой страницы
+PANEL_MAX = 80.0      # высота поля графика, мм — не выше
 SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
 STAMP_COLOR = (20, 50, 140)
 MINOR_GRID = (238, 238, 238)
@@ -361,32 +359,40 @@ def chart_panels(passport: Mapping[str, Any]) -> list[Panel]:
     return panels
 
 
-def _charts(pdf: FraxisPdf, passport: Mapping[str, Any], bottom: float) -> None:
-    """Графики сеткой 2×2 (одна кривая — на всю ширину) от текущей строки до `bottom` (владелец 01.12.2026: «графики
-    крупно, чтобы заполнить 2 страницу»): ось частоты по полосе замера круглыми ГГц, шкала круглыми делениями, мелкая
-    сетка — полделения; норма — красной штриховой с подписью, пик — точкой и в заголовке графика."""
-    panels = chart_panels(passport)
+def chart_axis(passport: Mapping[str, Any], panels: Sequence[Panel]) -> FrequencyAxis | None:
+    """Ось частоты графиков — по полосе замера круглыми ГГц; полосы нет — по точкам."""
     check = vswr_check(passport)
-    if not panels:
-        return
     frequencies = [mhz for panel in panels for mhz, _value in panel.points]
+    if not frequencies:
+        return None
     band = ((check or {}).get("measurement") or {}).get("band_mhz") or ()
     low = float(band[0]) if len(band) > 1 and band[0] is not None else min(frequencies)
     high = float(band[1]) if len(band) > 1 and band[1] is not None else max(frequencies)
-    if high <= low:
-        return
-    axis = frequency_axis(low, high)
-    columns = 1 if len(panels) == 1 else 2
-    rows = math.ceil(len(panels) / columns)
+    return frequency_axis(low, high) if high > low else None
+
+
+def _charts(pdf: FraxisPdf, panels: Sequence[Panel], axis: FrequencyAxis, height: float) -> None:
+    """Графики на всю ширину листа один под другим (владелец 01.12.2026: «расположить подряд и растянуть в ширину»),
+    все одной высоты поля `height`: круглые деления, мелкая сетка — полделения; норма — красной штриховой с подписью,
+    пик — точкой и в заголовке графика."""
     top = pdf.get_y() + 1.0
-    height = min(PANEL_MAX, (bottom - top) / rows - PANEL_EXTRA)
-    width = (pdf.content_width - columns * AXIS_ROOM - (columns - 1) * CHART_GAP) / columns
+    width = pdf.content_width - AXIS_ROOM - 1.0
     for index, panel in enumerate(panels):
-        column, row = index % columns, index // columns
-        left = pdf.l_margin + AXIS_ROOM + column * (width + AXIS_ROOM + CHART_GAP)
-        _panel(pdf, panel, axis, left, top + row * (height + PANEL_EXTRA) + 5.4, width, height)
+        _panel(pdf, panel, axis, pdf.l_margin + AXIS_ROOM, top + index * (height + PANEL_EXTRA) + 5.4, width, height)
     pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
-    pdf.set_y(top + rows * (height + PANEL_EXTRA))
+    pdf.set_y(top + len(panels) * (height + PANEL_EXTRA))
+
+
+def chart_split(count: int, first_room: float, second_room: float) -> tuple[int, float]:
+    """(графиков на первой странице, высота поля): все графики одной высоты, паспорт — ровно два листа. Из раскладок с
+    высотой не ниже 90 % наибольшей берётся та, где на первой странице графиков больше (владелец 01.12.2026: на первой
+    — КСВН обоих портов)."""
+    options = []
+    for first in range(count, -1, -1):
+        rooms = ([first_room / first] if first else []) + ([second_room / (count - first)] if count - first else [])
+        options.append((first, min(PANEL_MAX, min(rooms) - PANEL_EXTRA)))
+    best = max(height for _first, height in options)
+    return next((first, height) for first, height in options if height >= 0.9 * best)
 
 
 def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: float, width: float,
@@ -423,12 +429,15 @@ def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: 
         pdf.line(left, y_of(value), left + width, y_of(value))
         label = number(value, digits)
         pdf.text(left - 1.4 - pdf.get_string_width(label), y_of(value) + 1.1, label)
-    for mhz in axis.ticks:
+    for index, mhz in enumerate(axis.ticks):
         pdf.line(x_of(mhz), top, x_of(mhz), top + height)
         label = axis.label(mhz)
-        pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
-    pdf.text(x_of(axis.ticks[-1]) + pdf.get_string_width(axis.label(axis.ticks[-1])) / 2 + 1.0, top + height + 3.8,
-             axis.unit)
+        if index == len(axis.ticks) - 1:
+            # Последнее деление — с единицей, выровнено по правому краю поля (не выходит за поле листа).
+            label = f"{label} {axis.unit}"
+            pdf.text(x_of(mhz) - pdf.get_string_width(label), top + height + 3.8, label)
+        else:
+            pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
     pdf.set_draw_color(*RULE)
     pdf.set_line_width(0.2)
     pdf.rect(left, top, width, height)
@@ -478,11 +487,11 @@ def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
 
 
 def document_designation(factory_number: str) -> str:
-    """Обозначение паспорта по ГОСТ Р 2.601-2019, прил. Д, п. Д.4: обозначение изделия + код вида документа «ПС».
-    Изделие — заводской номер без порядкового номера: «FRX.831К.КБ2.1» → «FRX.831К.КБ2 ПС» (паспорт — документ на
-    исполнение изделия; экземпляр называет заводской номер в разделе 1)."""
-    product = re.sub(r"\.\d+$", "", factory_number.strip())
-    return f"{product} ПС" if product else "ПС"
+    """Номер паспорта — свой у каждого изделия (владелец 01.12.2026): «ПС.» + заводской номер без «FRX.»:
+    «FRX.831К.КБ2.1» → «ПС.831К.КБ2.1». Заводского номера нет — «ПС»."""
+    number = factory_number.strip()
+    number = number[4:] if number.upper().startswith("FRX.") else number
+    return f"ПС.{number}" if number else "ПС"
 
 
 def product_designation(factory_number: str) -> str:
@@ -907,8 +916,8 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     одно, 7.10; «Консервация», «Свидетельство об упаковывании», «Особые отметки» — владелец 01.12.2026; «Движение
     изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о цене») исключены по 8.1 / 7.3."""
     designation = document_designation(factory)
-    pdf = FraxisPdf(form=f"{designation} · Паспорт{' · ЧЕРНОВИК' if is_draft(passport) else ''} · Fraxis ERP",
-                    created=created)
+    # Внизу листа — только «Стр. N из M» (владелец 01.12.2026); номер паспорта — в шапке, «ЧЕРНОВИК» — под ним.
+    pdf = FraxisPdf(form="", created=created)
     pdf.set_title(f"Паспорт {designation}")
     pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
     qr_size = 22.0 if public_url else 0.0
@@ -916,20 +925,34 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
-    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка и четыре графика замера на всё
-    # оставшееся место; вторая — разделы 4 и 5, затем штамп ОТК и подписи. Листа регистрации изменений нет.
+    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка и сколько поместится графиков на всю
+    # ширину; вторая — остальные графики, разделы 4 и 5, штамп ОТК и подписи. Графики одной высоты — по месту: паспорт
+    # ровно на два листа.
     _section_1(pdf, passport, factory)
     _section_2(pdf, passport)
     _section_5(pdf, passport, factory)
     limit = pdf.h - pdf.b_margin
-    if chart_panels(passport):
-        if pdf.get_y() + CHARTS_MIN > limit:
-            pdf.add_page()
-        _charts(pdf, passport, limit)
+    legal = _legal_blocks(pdf)
+    panels = chart_panels(passport)
+    axis = chart_axis(passport, panels) if panels else None
+    if panels and axis is not None:
+        legal_height = sum(height for _title, _texts, height in legal)
+        second_room = limit - pdf.t_margin - legal_height - SIGNS_HEIGHT - 6.0
+        first, height = chart_split(len(panels), limit - pdf.get_y() - 2.0, second_room)
+        if first:
+            _charts(pdf, panels[:first], axis, height)
         pdf.add_page()
-    for title, texts, height in _legal_blocks(pdf):
+        if first < len(panels):
+            _charts(pdf, panels[first:], axis, height)
+        # Остаток второй страницы — поровну между графиками, разделами и подписями: без пустого низа листа.
+        spare = max(0.0, limit - pdf.get_y() - legal_height - SIGNS_HEIGHT - 6.0)
+        gap = min(spare / (len(legal) + 1), 20.0)
+    else:
+        gap = 0.0
+    for title, texts, height in legal:
+        pdf.ln(gap)
         _legal(pdf, title, texts, height)
-    pdf.ln(3)
+    pdf.ln(3 + gap)
     _signs(pdf, passport)
     return pdf
 
