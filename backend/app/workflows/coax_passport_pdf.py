@@ -262,6 +262,7 @@ CHART_GAP = 8.0       # между колонками графиков, мм (т
 AXIS_ROOM = 9.0       # слева от поля графика — подписи шкалы
 PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
 PANEL_MAX = 110.0     # высота поля графика, мм — не выше
+CHARTS_MIN = 90.0     # меньше места на листе — графики с новой страницы
 SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
 STAMP_COLOR = (20, 50, 140)
 MINOR_GRID = (238, 238, 238)
@@ -508,29 +509,63 @@ def norm_line(norm: Mapping[str, Any]) -> str:
 
 _JOINED = (("Центральный проводник (материал)", "Центральный проводник (диаметр), мм", "Центральный проводник"),
            ("Изоляция (материал)", "Изоляция (диаметр), мм", "Изоляция"),
-           ("Экран", "Диаметр экрана, мм", "Экран"),
            ("Внешняя оболочка (материал)", "Внешняя оболочка (диаметр), мм", "Оболочка"))
+SHIELD, SHIELD_DIAMETER = "Экран", "Диаметр экрана, мм"
 
-
-# Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку).
-_SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."),
-                ("луженый", "луж."), ("омеднённый", "омедн."), ("омедненный", "омедн."), ("алюминий", "Al"))
+# Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку; материалы — русскими словами).
+_SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."), ("луженый", "луж."))
 _BEND = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*\(однократный изгиб\);\s*(\d+(?:[.,]\d+)?)\s*\(многократный изгиб\)\s*$")
+BEND_ONCE, BEND_MANY = "Радиус однокр., мм", "Радиус многокр., мм"
+# Вид экрана — первые слова его материала в карточке кабеля («оплётка, лужёный омеднённый алюминий»).
+SHIELD_KINDS = ("двойная оплётка", "двойная оплетка", "оплётка", "оплетка", "фольга", "обмотка", "спираль")
 
 
 def _short(value: str) -> str:
-    """«медь лужёная, 19×0,18» → «медь луж. 19×0,18»; «оплётка, лужёный омеднённый алюминий» → «оплётка луж. омедн. Al»."""
+    """«медь лужёная, 19×0,18» → «медь луж. 19×0,18»."""
     for word, short in _SHORT_WORDS:
         value = value.replace(word, short)
-    return value.replace("., ", ". ").replace(", луж.", " луж.")
+    return value.replace("., ", ". ")
 
 
-def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """«Основные технические данные» кабеля и сборки: материал и диаметр слоя — одной строкой («ПЭ; Ø 2,95 мм»),
-    механические, климатические и справочные электрические данные; подписи и значения — коротко."""
+def shield_texts(text: str, diameter: str = "") -> list[str]:
+    """Варианты строки «Экран» от полного к короткому (печатается первый, что помещается в клетку): вид и материал
+    русскими словами (владелец 01.12.2026: не «CCA» / «Al»), с диаметром, если влезает. «оплётка, лужёный омеднённый
+    алюминий» и «оплётка алюминий омеднённый лужёный» → «оплётка, лужёный омеднённый алюминий; Ø 3,50 мм», …,
+    «оплётка, луж. омедн. алюминий»."""
+    text = " ".join(str(text or "").split())
+    kind = next((kind for kind in SHIELD_KINDS if text.casefold().startswith(kind)), "")
+    material = text[len(kind):].strip(" ,;") if kind else text
+    words = material.casefold()
+    short = _short(material)
+    if "омедн" in words and "алюмини" in words:
+        tinned = "лужён" in words or "лужен" in words
+        material = ("лужёный " if tinned else "") + "омеднённый алюминий"
+        short = ("луж. " if tinned else "") + "омедн. алюминий"
+    full = ", ".join(part for part in (kind, material) if part)
+    brief = ", ".join(part for part in (kind, short) if part)
+    size = f"; Ø{NBSP}{diameter}{NBSP}мм" if diameter else ""
+    return list(dict.fromkeys(item for item in (full + size, brief + size, full, brief) if item))
+
+
+def technical_rows(passport: Mapping[str, Any], fits=None) -> list[tuple[str, str]]:
+    """«Основные технические данные» кабеля и сборки из карточки кабеля: материал и диаметр слоя — одной строкой
+    («ПЭ; Ø 2,95 мм»), цвет — в оболочке («ПВХ, чёрный; Ø 5,00 мм»), экран — вид и материал словами; радиус изгиба —
+    однократный и многократный отдельными строками; климатические и справочные электрические данные. `fits(text)` —
+    помещается ли значение в клетку (нет — экран без диаметра, затем короче)."""
     certificate = passport.get("certificate") or {}
     rows = {row["label"]: row["value"] for row in _parameter_rows(passport)}
+    colour = rows.pop("Цвет", "")
+    jacket = rows.get("Внешняя оболочка (материал)", "")
+    if colour and jacket and colour.casefold() not in jacket.casefold():
+        rows["Внешняя оболочка (материал)"] = f"{jacket}, {colour}"
     order = list(rows)
+    if SHIELD in rows or SHIELD_DIAMETER in rows:
+        texts = shield_texts(rows.get(SHIELD, ""), rows.get(SHIELD_DIAMETER, ""))
+        anchor = order.index(SHIELD if SHIELD in rows else SHIELD_DIAMETER)
+        order[anchor] = SHIELD
+        rows[SHIELD] = next((text for text in texts if fits is None or fits(text)), texts[-1])
+        if SHIELD_DIAMETER in order:
+            order.remove(SHIELD_DIAMETER)
     for material, diameter, title in _JOINED:
         if material in rows or diameter in rows:
             value = "; ".join(part for part in (rows.get(material, ""), f"Ø{NBSP}{rows[diameter]}{NBSP}мм" if rows.get(diameter) else "")
@@ -541,13 +576,14 @@ def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
             for key in (material, diameter):
                 if key in order and key != title:
                     order.remove(key)
-    result = [(SHORT_LABELS.get(label, label), _short(rows[label])) for label in order]
+    result = [(SHORT_LABELS.get(label, label), rows[label] if label == SHIELD else _short(rows[label])) for label in order]
     for row in (*(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
                 *(certificate.get("electrical") or ())):
-        label = SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", ""))
         bend = _BEND.match(row["value"])
-        value = f"{bend[1]} / {bend[2]} (одно- / многократно)" if bend else row["value"]
-        result.append((label, _short(value)))
+        if bend:
+            result += [(BEND_ONCE, bend[1]), (BEND_MANY, bend[2])]
+            continue
+        result.append((SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", "")), _short(row["value"])))
     return result
 
 
@@ -557,21 +593,37 @@ SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Рад�
                 "Затухание кабеля, дБ/м": "Затухание кабеля, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
                 "Волновое сопротивление, Ом": "Импеданс, Ом", "Центральный проводник": "Центр. проводник",
                 "Экранное затухание, дБ": "Экранное затухание, дБ"}
-# Порядок раздела 2 (владелец 01.12.2026: «отсортировать правильно»): электрические, конструкция, эксплуатация —
-# парами по строкам. Подписи вне списка — в конце конструкции.
-TECHNICAL_ORDER = (
-    ("КСВН, не более", "Затухание, не более", "Диапазон частот", "Импеданс, Ом", "Затухание кабеля, дБ/м",
-     "Ёмкость, пФ/м", "Экранное затухание, дБ"),
-    ("Разъём (сторона 1)", "Разъём (сторона 2)", "Длина, м", "Марка кабеля", "Центр. проводник", "Изоляция", "Экран",
-     "Оболочка", "Цвет"),
-    ("Радиус изгиба, мм", "Температура, °C"),
-)
+# Порядок раздела 2 (владелец 01.12.2026: «отсортировать правильно», «разъёмы самые первые»): разъёмы, электрические,
+# конструкция, эксплуатация — подряд, по две пары в строке. Подписи вне списка — перед эксплуатацией. Затухание кабеля
+# по таблице изготовителя не печатается (владелец 01.12.2026: «у нас есть уже измеренное затухание») — норма затухания
+# считается по нему внутри.
+TECHNICAL_ORDER = ("Разъём (сторона 1)", "Разъём (сторона 2)",
+                   "КСВН, не более", "Затухание, не более", "Диапазон частот", "Импеданс, Ом", "Ёмкость, пФ/м",
+                   "Экранное затухание, дБ",
+                   "Длина, м", "Марка кабеля", "Центр. проводник", "Изоляция", "Экран", "Оболочка")
+OPERATION_ORDER = ("Температура, °C", BEND_ONCE, BEND_MANY, "Радиус изгиба, мм")
+HIDDEN_LABELS = ("Затухание кабеля, дБ/м",)
+WIDE = ("Марка кабеля", "Диапазон частот")
 NORM_LABELS = ("КСВН, не более", "Затухание, не более", "Диапазон частот")
 
 
-def technical_grid(passport: Mapping[str, Any]) -> list[list[tuple[str, str, bool]]]:
-    """Раздел 2 сеткой: нормы (жирным) и данные кабеля в порядке `TECHNICAL_ORDER`, по две пары в строке; нечётная
-    последняя — одна на всю ширину (без пустой половины). Норма КСВН не определена — её строка первой на всю ширину."""
+def _pair_rows(cells: list[tuple[str, str, bool]]) -> list[list[tuple[str, str, bool]]]:
+    """Пары по строкам; нечётное число — одна клетка (первая найденная из `WIDE`, иначе последняя) на всю ширину на
+    своём месте."""
+    if len(cells) % 2 == 0:
+        return [cells[index:index + 2] for index in range(0, len(cells), 2)]
+    wide = next((cell for label in WIDE for cell in cells if cell[0] == label), cells[-1])
+    position = cells.index(wide)
+    rest = [cell for cell in cells if cell is not wide]
+    rows = [rest[index:index + 2] for index in range(0, len(rest), 2)]
+    rows.insert(min((position + 1) // 2, len(rows)), [wide])
+    return rows
+
+
+def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, str, bool]]]:
+    """Раздел 2 сеткой: разъёмы, нормы (жирным), данные кабеля и эксплуатация в порядке `TECHNICAL_ORDER` /
+    `OPERATION_ORDER`, по две пары в строке, без пустых половин. Норма КСВН не определена — её строка первой на всю
+    ширину."""
     norm = passport.get("norm") or {}
     cells: dict[str, str] = {}
     lead: list[list[tuple[str, str, bool]]] = []
@@ -583,13 +635,12 @@ def technical_grid(passport: Mapping[str, Any]) -> list[list[tuple[str, str, boo
     loss = loss_max_of(norm)
     if loss is not None:
         cells["Затухание, не более"] = f"{norm_number(loss, 'дБ')}{NBSP}дБ"
-    for label, value in technical_rows(passport):
-        cells.setdefault(label, value)
-    known = {label for group in TECHNICAL_ORDER for label in group}
-    groups = [list(TECHNICAL_ORDER[0]), list(TECHNICAL_ORDER[1]) + [label for label in cells if label not in known],
-              list(TECHNICAL_ORDER[2])]
-    ordered = [(label, cells[label], label in NORM_LABELS) for group in groups for label in group if cells.get(label)]
-    return lead + [ordered[index:index + 2] for index in range(0, len(ordered), 2)]
+    for label, value in technical_rows(passport, fits):
+        if label not in HIDDEN_LABELS:
+            cells.setdefault(label, value)
+    known = set(TECHNICAL_ORDER) | set(OPERATION_ORDER)
+    order = [*TECHNICAL_ORDER, *(label for label in cells if label not in known), *OPERATION_ORDER]
+    return lead + _pair_rows([(label, cells[label], label in NORM_LABELS) for label in order if cells.get(label)])
 
 
 def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
@@ -616,7 +667,7 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     """Как в паспортах Планара: сначала то, что проверяется при выпуске (нормы КСВН и затухания, полоса), затем данные
     кабеля и сборки — ровной сеткой, каждая строка в одну строчку (владелец 01.12.2026). Основание нормы — только в
     свойствах PDF (`norm_line`)."""
-    rows = technical_grid(passport)
+    rows = technical_grid(passport, fits=pdf.grid_fits)
     pdf.section("2 Основные технические данные", keep=min(10 + 5.1 * len(rows), 40))
     pdf.grid(rows)
 
@@ -757,28 +808,6 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
-    _signs(pdf, passport)
-
-
-def revision_rows(passport: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Строки «Листа регистрации изменений»: каждая выданная редакция паспорта этого заводского номера (архив 0226), до
-    текущей включительно; лист не из архива — годное изделие: первая редакция на дату решения ОТК, иначе строка для руки."""
-    revisions = list(passport.get("revisions") or ())
-    if revisions:
-        return revisions
-    return [{"version": 1, "date": decision_date(passport), "change": "Первая выдача"} if _accepted(passport)
-            else {"version": "", "date": "", "change": ""}]
-
-
-def revisions_height(passport: Mapping[str, Any]) -> float:
-    return 5.2 * (len(revision_rows(passport)) + 1) + 2.0
-
-
-def _revisions(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """«Лист регистрации изменений» — внизу последнего листа."""
-    pdf.rows(("Ред.", "Дата", "Лист регистрации изменений: что изменено", "Подпись"),
-             [(str(row.get("version")), day(row.get("date")) or str(row.get("date") or ""), str(row.get("change") or ""), "")
-              for row in revision_rows(passport)], (8, 14, 58, 20), align=("RIGHT", "LEFT", "LEFT", "LEFT"))
 
 
 def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
@@ -859,31 +888,21 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)
-    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка с подписями и штампом ОТК; вторая —
-    # крупные графики замера во всю страницу и лист регистрации изменений внизу. Разделы 4 и 5 — на первой странице,
-    # если помещаются целиком, иначе компактно на второй над листом регистрации.
+    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка и четыре графика замера на всё
+    # оставшееся место; вторая — разделы 4 и 5, затем штамп ОТК и подписи. Листа регистрации изменений нет.
     _section_1(pdf, passport, factory)
     _section_2(pdf, passport)
     _section_5(pdf, passport, factory)
     limit = pdf.h - pdf.b_margin
-    later = []
-    for title, texts, height in _legal_blocks(pdf):
-        if not later and pdf.get_y() + height <= limit:
-            _legal(pdf, title, texts, height)
-        else:
-            later.append((title, texts, height))
     if chart_panels(passport):
+        if pdf.get_y() + CHARTS_MIN > limit:
+            pdf.add_page()
+        _charts(pdf, passport, limit)
         pdf.add_page()
-        pdf.section("Графики КСВН и затухания (к разделу 3)", keep=60)
-        reserved = sum(height for _title, _texts, height in later) + revisions_height(passport) + 2.0
-        _charts(pdf, passport, limit - reserved)
-    for title, texts, height in later:
+    for title, texts, height in _legal_blocks(pdf):
         _legal(pdf, title, texts, height)
-    # Лист регистрации — внизу листа (на новом, если не помещается).
-    if pdf.get_y() + revisions_height(passport) > limit:
-        pdf.add_page()
-    pdf.set_y(max(pdf.get_y() + 2.0, limit - revisions_height(passport) + 2.0))
-    _revisions(pdf, passport)
+    pdf.ln(3)
+    _signs(pdf, passport)
     return pdf
 
 

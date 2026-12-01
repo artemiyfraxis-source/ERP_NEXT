@@ -40,7 +40,7 @@ HEAD_FILL = (230, 230, 230)
 STRIPE_FILL = (250, 250, 250)
 
 PAGE_MARGIN = 11.0
-GRID = (22, 28, 22, 28)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
+GRID = (20, 30, 20, 30)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
 BOTTOM_MARGIN = 16.0
 LOGO_WIDTH = 46.0
 
@@ -167,6 +167,11 @@ class FraxisPdf(FPDF):
                 for caption, text in pairs:
                     row.cell(caption, style=label)
                     row.cell(text or " ", style=value)
+
+    def grid_fits(self, text: str, *, size: float = 8.5) -> bool:
+        """Помещается ли значение в одну строку клетки значения `grid` обычным шрифтом."""
+        self.set_font(FONT, size=size)
+        return self.get_string_width(text) <= self.content_width * GRID[1] / sum(GRID) - 2 * self.c_margin - 0.2
 
     def grid(self, rows: Sequence[Sequence[tuple[str, str, bool]]], *, size: float = 8.5,
              smallest: float = 7.0) -> None:

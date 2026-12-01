@@ -94,7 +94,7 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     assert "Диапазон рабочих частот" not in flat
     # Комплект поставки, гарантии с исключениями, транспортирование и хранение — как в паспортах кабельных сборок Планара.
     assert "Комплект поставки" in flat and "Гарантия не распространяется" in flat and "Транспортирование" in flat
-    assert "1 22.09.2026 Первая выдача" in flat
+    assert "Лист регистрации изменений" not in flat and "Первая выдача" not in flat
     assert "ООО «Ромашка»" in text and "ИНН 5040191181" in text
     # QR и подпись под ним ведут на электронный паспорт; номер задания «ПЗ-…» в паспорте не печатается.
     assert passport["public_url"] == item_passport_url(factory)
@@ -142,8 +142,6 @@ def test_a_reprint_returns_the_archived_pdf_and_a_new_measurement_adds_a_version
     archived = _archive(factory)
     assert [version for version, *_ in archived] == [1, 2] and archived[0][3] == first.content
     assert "ООО «Другой»" in _text(third.content)
-    third_text = " ".join(_text(third.content).split())
-    assert "Первая выдача" in third_text and "2 22.09.2026 Повторная выдача: новый замер КСВН" in third_text
 
 
 def test_a_rejected_item_is_not_archived(production_api):  # noqa: F811
@@ -316,9 +314,12 @@ def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
     assert "ОТК ПРИНЯТО ООО «ЗЭП «ФРАКСИС» 01.12.2026" in text and "Касаточкин В." in text
     assert text.count("ФИО") == 2 and text.count("Подпись") >= 2
     pages = [" ".join(page.extract_text().split()) for page in PdfReader(BytesIO(coax_passport_pdf(passport))).pages]
-    assert len(pages) == 2 and "НАЧАЛЬНИК ОТК" in pages[0] and "Затухание S21, дБ" not in pages[0]
-    assert "Затухание S21, дБ" in pages[1] and "КСВН, порт 1 (S11)" in pages[1]
-    assert "Лист регистрации изменений" in pages[1]
+    # Владелец 01.12.2026: графики — на первой странице после раздела 3; разделы 4, 5 и подписи с штампом — на второй;
+    # листа регистрации изменений нет.
+    assert len(pages) == 2 and "Затухание S21, дБ" in pages[0] and "КСВН, порт 1 (S11)" in pages[0]
+    assert "НАЧАЛЬНИК ОТК" not in pages[0] and "4 РЕСУРСЫ" not in pages[0]
+    assert pages[1].index("5 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ") < pages[1].index("КОНТРОЛЁР ОТК")
+    assert "Лист регистрации изменений" not in " ".join(pages)
     panels = chart_panels(passport)
     assert [panel.title for panel in panels] == ["КСВН, порт 1 (S11)", "КСВН, порт 2 (S22)", "Затухание S21, дБ",
                                                  "Затухание S12, дБ"]
@@ -368,19 +369,28 @@ def test_section_2_is_an_even_grid_in_the_owners_order():
         climatic=rows(("Диапазон рабочей температуры кабеля, °C", "−60 … +70")),
         electrical=rows(("Волновое сопротивление, Ом", "50"), ("Затухание кабеля, дБ/м", "0,81 (2 ГГц); 1,14 (3 ГГц)"),
                         ("Погонная ёмкость, пФ/м", "101")))
-    grid = technical_grid(passport)
+    from app.shared.fraxis_document import FraxisPdf
+
+    fits = FraxisPdf(form="test").grid_fits
+    grid = technical_grid(passport, fits=fits)
     assert all(len(row) == 2 for row in grid)
+    # Владелец 01.12.2026: разъёмы первыми, затем электрические, конструкция, эксплуатация; затухание кабеля по таблице
+    # изготовителя не печатается; цвет — в оболочке; радиус изгиба — двумя строками.
     assert [[label for label, _value, _bold in row] for row in grid] == [
-        ["КСВН, не более", "Затухание, не более"], ["Диапазон частот", "Импеданс, Ом"],
-        ["Затухание кабеля, дБ/м", "Ёмкость, пФ/м"], ["Разъём (сторона 1)", "Разъём (сторона 2)"],
-        ["Длина, м", "Марка кабеля"], ["Центр. проводник", "Изоляция"], ["Экран", "Оболочка"],
-        ["Радиус изгиба, мм", "Температура, °C"]]
+        ["Разъём (сторона 1)", "Разъём (сторона 2)"], ["КСВН, не более", "Затухание, не более"],
+        ["Диапазон частот", "Импеданс, Ом"], ["Ёмкость, пФ/м", "Длина, м"], ["Марка кабеля", "Центр. проводник"],
+        ["Изоляция", "Экран"], ["Оболочка", "Температура, °C"], ["Радиус однокр., мм", "Радиус многокр., мм"]]
     values = {label: value for row in grid for label, value, _bold in row}
     assert values["Центр. проводник"] == "медь луж. 19×0,18; Ø 0,92 мм"
-    assert values["Экран"] == "оплётка луж. омедн. Al; Ø 3,50 мм"
-    assert values["Радиус изгиба, мм"] == "20 / 50 (одно- / многократно)"
+    assert values["Экран"] == "оплётка, луж. омедн. алюминий" and fits(values["Экран"])
+    assert values["Оболочка"] == "ПВХ, чёрный; Ø 5,00 мм"
+    assert (values["Радиус однокр., мм"], values["Радиус многокр., мм"]) == ("20", "50")
+    assert all(fits(value) for value in values.values())
     assert [label for row in grid for label, _value, bold in row if bold] == [
         "КСВН, не более", "Затухание, не более", "Диапазон частот"]
-    # Нечётное число пар — последняя на всю ширину, без пустой половины.
+    # Экран — от полного текста к короткому, первый помещающийся; без проверки места — полный.
+    assert technical_grid(passport)[5][1][1] == "оплётка, лужёный омеднённый алюминий; Ø 3,50 мм"
+    # Нечётное число клеток — «Марка кабеля» на всю ширину, без пустой половины.
     passport["certificate"]["climatic"] = []
-    assert len(technical_grid(passport)[-1]) == 1
+    odd = technical_grid(passport, fits=fits)
+    assert [row[0][0] for row in odd if len(row) == 1] == ["Марка кабеля"] and all(len(row) in (1, 2) for row in odd)
