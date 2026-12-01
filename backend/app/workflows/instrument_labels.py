@@ -127,7 +127,8 @@ def _application(item, rf: RfDetails, measured, repeats=()):
     model, _ = resolve_vna((*measured.comments, measured.file_name))
     return application(measured, tuple(port.series for port in rf.interfaces),
                        norm_for(item.name, item.doc_designation or "", rf),
-                       uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model), repeats=repeats)
+                       uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model),
+                       repeats=repeats)
 
 
 def _content(item, session=None, today=None):

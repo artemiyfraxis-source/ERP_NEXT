@@ -6,6 +6,7 @@ Every number lives in backend/data/rf-norms.json with its source; this module on
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 import json
@@ -330,29 +331,35 @@ def _series_spec(name: str, model: str, rf: RfDetails) -> ItemSpec | None:
 
 @dataclass(frozen=True)
 class Uncertainty:
+    """VSWR accuracy of the VNA as the maker states it: a relative error of ±p·КСВН % per band (РЭ S50180 ч. 1 вер. 26.1,
+    табл. 24: p = 1,5 до 10 ГГц, 2,0 на 10–18 ГГц), so the absolute U = p/100·КСВН² (СТО ФРАК-002-2026 ред. 2, 4.1)."""
     title: str
-    at_vswr: float
-    steps: tuple[tuple[float, float], ...]   # (to_ghz, ±VSWR)
+    steps: tuple[tuple[float, float], ...]   # (to_ghz, p — the relative error in % per unit of VSWR)
     source: str
+    # The rule a measurement made before 02.12.2026 was judged by (ред. 1 изм. 1): U(at_vswr) per band, proportional to
+    # the value; `steps` then hold that U. None — the ред. 2 rule p/100·КСВН².
+    at_vswr: float | None = None
 
-    def at(self, ghz: float) -> float:
-        """U stated at `at_vswr` for the band holding `ghz`; a band edge belongs to the lower band."""
+    def percent(self, ghz: float) -> float:
+        """p of the band holding `ghz`; a band edge belongs to the lower band («до 10 ГГц»)."""
         return next((value for top, value in self.steps if ghz <= top + 1e-9), self.steps[-1][1])
 
     def for_value(self, ghz: float, vswr: float) -> float:
-        """U of the VSWR value `vswr` at `ghz`: the stated U scaled to the value, U(КСВН) = U(at_vswr)·КСВН/at_vswr
-        (СТО ФРАК-002-2026, 4.1 изм. 1 и 13.3 — U computed for the norm value), rounded half up to 0,0001 as the ОТК
-        record stores it. The one rule for passports, the ОТК assembly verdict and the bench checks, so they agree."""
-        exact = self.at(ghz) * vswr / self.at_vswr
+        """U of the VSWR value `vswr` at `ghz`: U = p/100·КСВН² with p of the band the frequency falls in (СТО 4.1, 13.3 —
+        U computed for the norm value at the frequency of the result), rounded half up to 0,0001 as the ОТК record
+        stores it. The one rule for passports, the ОТК assembly verdict and the bench checks, so they agree."""
+        exact = (self.percent(ghz) * vswr / self.at_vswr if self.at_vswr
+                 else self.percent(ghz) / 100 * vswr * vswr)
         return float(Decimal(f"{exact:.12g}").quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
 
     @property
     def line(self) -> str:
         parts, low = [], None
         for top, value in self.steps:
-            parts.append(f"±{_num(value)} " + (f"до {ghz_text(top)} ГГц" if low is None else f"выше {ghz_text(low)} ГГц"))
+            rule = f"±{_num(value)} при КСВН {_num(self.at_vswr)}" if self.at_vswr else f"±{_num(value / 100, 4)}·КСВН²"
+            parts.append(f"{rule} " + (f"до {ghz_text(top)} ГГц" if low is None else f"выше {ghz_text(low)} ГГц"))
             low = top
-        return f"{', '.join(parts)} (при КСВН {_num(self.at_vswr)}; {self.source})"
+        return f"{', '.join(parts)} ({self.source})"
 
 
 def vna_model(instrument_text: str, registry=()) -> str:
@@ -386,12 +393,25 @@ def resolve_vna(texts, registry=()):
     return model, item
 
 
-def uncertainty_for(model: str) -> Uncertainty | None:
+# Review #1082: a СИ measurement keeps the U it was judged by — passports and labels never shift retroactively. A file
+# the bench writes from now on says so (`U_RED2_MARK`); an older file (measured up to 01.12.2026) keeps ред. 1 изм. 1.
+U_RED2_MARK = "Uncertainty=СТО ФРАК-002-2026 ред. 2 (0,015·КСВН² / 0,020·КСВН²)"
+U_RED2_FROM = date(2026, 12, 2)
+
+
+def uncertainty_for(model: str, measured=None) -> Uncertainty | None:
+    """The VSWR U of the VNA model; for a stored measurement (`measured`: a Characterization) the rule it was judged by —
+    ред. 2 (p/100·КСВН²) for a file marked by the bench or measured from 02.12.2026, else the ред. 1 изм. 1 table."""
     entry = next((entry for entry in norms_data()["vna"] if entry["model"] == model), None) if model else None
     if entry is None:
         return None
-    return Uncertainty(entry["title"], float(entry["at_vswr"]),
-                       tuple((float(s["to_ghz"]), float(s["value"])) for s in entry["uncertainty"]), entry["source"])
+    legacy = entry.get("uncertainty_until_2026_12_01")
+    if (measured is not None and legacy and not any(U_RED2_MARK in c for c in getattr(measured, "comments", ()))
+            and getattr(measured, "measured_on", U_RED2_FROM) < U_RED2_FROM):
+        return Uncertainty(entry["title"], tuple((float(s["to_ghz"]), float(s["value"])) for s in legacy["steps"]),
+                           legacy["source"], float(legacy["at_vswr"]))
+    return Uncertainty(entry["title"], tuple((float(s["to_ghz"]), float(s["percent_per_vswr"]))
+                                             for s in entry["uncertainty"]), entry["source"])
 
 
 REPEAT_CONNECTIONS = 3  # «3 подключения с поворотом 120°» (owner decision 18.11)

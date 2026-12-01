@@ -27,7 +27,7 @@ from .vna_bench_protocol import (LIMIT_SEGMENTS_MAX, MARKERS_MAX, SCREEN_TRACES_
 from .vna_checks import LOAD_LIMIT
 from .vna_sessions import StrictModel, Trace
 
-FULL_BAND_HZ = (10e6, 18e9)                     # the calibration profile of the adapter screen (СТО, прил. А)
+FULL_BAND_HZ = (1e6, 18e9)                      # the calibration profile of the adapter screen (СТО, прил. А; 1 МГц since изм. 1 к ред. 2)
 MARKERS_HZ = (1e9, 3e9, 6e9, 12e9, 18e9)
 LOSS_CHORDS = 12                                # straight pieces per a + k·√F band: ≤ 0,002 dB stricter than the norm
 TEST_POINT_HALF_WIDTH_HZ = 5e7                  # a «tested at X GHz» norm is drawn as a short line around X
@@ -233,7 +233,7 @@ def number_text(value: float, digits: int = 3) -> str:
 
 
 def _ghz(hz: float) -> str:
-    return number_text(hz / 1e9, 2)
+    return number_text(hz / 1e9, 2 if hz >= 1e7 else 3)   # 1 МГц reads «0,001», not «0»
 
 
 def loss_lines(loss: LossNorm | None, reference: str, start_hz: float, band_hz: float) -> tuple[tuple[Line, ...], str]:
@@ -317,9 +317,18 @@ def norm_top_pdiv(swr: tuple[Line, ...] | list[Line]) -> float:
     return round((top - 1.0) / 10, 4)
 
 
-def _scale(trace: TraceDef, swr: tuple[Line, ...]) -> Scale | str:
+def assembly_top_pdiv(vswr: float) -> float:
+    """SWR scale of an assembly graph (owner 01.12.2026): 1,00…norm + 0,30 rounded up to 0,05 — the КБ norm line sits
+    well inside the graph, never at its top edge as on the fixed 1,00–1,50."""
+    top = math.ceil(round((vswr + 0.3) * 20, 6)) / 20
+    return round((top - 1.0) / 10, 4)
+
+
+def _scale(trace: TraceDef, swr: tuple[Line, ...], assembly_vswr: float | None = None) -> Scale | str:
     if trace.scale == "norm":
         return Scale(pdiv=norm_top_pdiv(swr), rlev=1.0, rpos=0)
+    if trace.limit == "etk" and trace.format == "SWR" and assembly_vswr is not None:
+        return Scale(pdiv=assembly_top_pdiv(assembly_vswr), rlev=1.0, rpos=0)
     return trace.scale
 
 
@@ -368,7 +377,8 @@ def screen(spec: ScreenDef | str, *, item: ItemLimits | None = None, band_hz: tu
         lines = _lines(trace, item, etk, start, stop)
         if len(lines) > LIMIT_SEGMENTS_MAX:
             raise ProductionValidationError(f"График {index}: линий допуска {len(lines)}, S2VNA принимает до {LIMIT_SEGMENTS_MAX}.")
-        traces.append(ScreenTrace(param=trace.param, format=trace.format, scale=_scale(trace, item.swr), hidden=trace.hidden,
+        traces.append(ScreenTrace(param=trace.param, format=trace.format,
+                                  scale=_scale(trace, item.swr, assembly_vswr if etk else None), hidden=trace.hidden,
                                   memory=trace.memory, limits=[line.segment() for line in lines]))
     markers = [hz for hz in spec.markers_hz if start <= hz <= stop]
     return Screen(split=spec.split, traces=traces, markers_hz=markers, title=title[:256])

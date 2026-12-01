@@ -14,12 +14,12 @@ ITEM = ItemLimits(swr=(Line("upper", 5e8, 18e9, 1.0525, 1.14), Line("upper", 1e7
 GOLDEN = {
     "adapter": ("6ba4ed289fbe158761f57859be7ec0c96222919c6fbec89a064289522b420ea5",
                 "78df508edd35b2ca33fd94b43190417321dbc08de17d2bf9ff1c8a1efc46976c"),
-    "assembly": ("315a718fdd748d288b97514101e42b8298937c55dc83da4da70aaec56a7eb915",
+    "assembly": ("d2e4c8c32b75bd074c2ff70725dd318bcb23451a389fdb07a97a7f1f02a28614",
                  "7b1e8a44db0b31f3c6756592abd90be78f744e4fda6947c678db779a8daca436"),
-    "one_port": ("6a41756303ade223b385e4a09b95e93bc4e8399384768e92ff8fdaea34244113",
+    "one_port": ("b3f5e661fd2b24cb51ba78e5428c519a8bf8459438623c782dd53c406da2011d",
                  "5659b2588ef04e16868357d622bd1bf5a0fafc86b890399e22f38ddf512c073a"),
-    "load_check": ("f12f70837197878840d2caa3ce1bb9083a78d1cc33107d75f81456247f6e2a3e",
-                   "f12f70837197878840d2caa3ce1bb9083a78d1cc33107d75f81456247f6e2a3e"),
+    "load_check": ("2f60a446c0d9a4b35cc5b85060e33a555bed3fc84b115617f01e2982422153c3",
+                   "2f60a446c0d9a4b35cc5b85060e33a555bed3fc84b115617f01e2982422153c3"),
     "flex": ("1e1cafe66354ed6c6b92f6e82c924dd31421c9958f826de19dab694e23e22359",
              "1e1cafe66354ed6c6b92f6e82c924dd31421c9958f826de19dab694e23e22359"),
     "engineer": ("5aa7d0ccc5cf1dfac55aeb3a186ad1184e1d5ea8ba991082ab3adeb67e34e813",
@@ -91,7 +91,7 @@ def test_own_number_line_title_and_the_norm_scale():
     data["traces"][0] = {**data["traces"][0], "scale": {"pdiv": 0.02, "rlev": 1.0, "rpos": 0}}
     spec = ScreenDef.model_validate(data)
     built = screen(spec, item=ITEM)
-    assert [(s.kind, s.start_hz, s.stop_hz, s.start_value) for s in built.traces[9].limits] == [("lower", 1e7, 18e9, -20)]
+    assert [(s.kind, s.start_hz, s.stop_hz, s.start_value) for s in built.traces[9].limits] == [("lower", 1e6, 18e9, -20)]
     assert built.traces[0].scale.pdiv == 0.02 and built.title == ITEM.title
     # No norm source on any graph — no item title; own lines only.
     for trace in data["traces"]:

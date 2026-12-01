@@ -8,7 +8,11 @@ import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession
 /* Рабочее место ВАЦ по шагам (владелец 01.12.2026): 1 Сеанс → 2 Калибровка АКМ → 3 Что меряем → 4 Замер → 5 Паспорт. */
 
 afterEach(() => { vi.restoreAllMocks(); });
-beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
+beforeEach(() => {
+  vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
+  // Selecting an object puts its screen on the VNA (preview): by default it answers the state as it is.
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
+});
 
 const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+03:00" }];
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({

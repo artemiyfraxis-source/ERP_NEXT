@@ -20,6 +20,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
+from decimal import ROUND_CEILING, Decimal
 from heapq import nlargest
 import hashlib
 import json
@@ -44,7 +45,7 @@ from app.modules.production.infrastructure import (ProductionInstrumentFileRow, 
                                                    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
-from app.modules.production.instrument_norms import loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
+from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
@@ -60,13 +61,15 @@ from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaChe
 from app.modules.production.vna_characterization import is_characterization_file
 from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT, KitTolerance, confidence_from_receipt,
                                                control_standard, expected_verdict, flex, journal_number,
-                                               kit_standard as judge_kit_standard, load_vswr, same_grid)
-from app.modules.production.vna_dsp import TRACES, TwoPort, VnaDataError, read_touchstone, select_band, summary, vswr, write_touchstone
+                                               kit_standard as judge_kit_standard, load_vswr)
+from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, read_touchstone, resample, select_band, summary, vswr,
+                                            write_touchstone)
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, definition_of
 from app.modules.production.vna_screens import ItemLimits, ScreenDef, item_limits, number_text, screen as bench_screen
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
-from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, border_decision, record_vswr
+from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
+                                         border_decision, record_vswr)
 from app.modules.references.coax_vswr import cable_card, connector_cells, vswr_norm
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
@@ -226,6 +229,10 @@ class ResolveInput(StrictModel):
 
 class ShowScreenInput(Version):
     screen_id: UUID
+
+
+class PreviewInput(Version):
+    target: Target
 
 
 class CheckInput(Version):
@@ -431,7 +438,8 @@ def _steps_view(uow, row, commands, items):
     device reading that makes it valid); an old session that still holds the confidence test and LOAD shows all four."""
     calibration = _latest_run(row, ("calibration",))
     if calibration is None:
-        return []
+        # Not started yet: it starts only on the «Калибровать АКМ» click (`run_step`) — shown pending, as before.
+        return [_step_view(row, "calibration", "pending", None, None)] if row.snapshot.get("acm") else []
     indexes = {s["op"]: i for i, s in _run_steps(row, calibration["run_id"])}
     if "acm_confidence" not in indexes:
         return [_calibration_step(uow, row, commands, calibration, indexes)]
@@ -476,6 +484,8 @@ def _calibration_step(uow, row, commands, calibration, indexes) -> dict:
     else:
         accepted = VnaCheckRepository(uow.session).by_source(f"erp-vna-bench:{last.id}") is not None
         status = "passed" if accepted else "failed"
+        if accepted and row.calibration_check_id is None:
+            status = "pending"   # dropped since (another characterization pass): the next one waits for the click
     return _step_view(row, "calibration", status, None, last if status != "pending" else None)
 
 
@@ -581,7 +591,7 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
                 f"{ADAPTER_CONTROL_MATINGS} (СТО 15.3)")
     if top_hz is not None:
         judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
-                             uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model))
+                             uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
         fit = judged.fit_ghz
         if not fit:
             return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
@@ -676,7 +686,8 @@ def _remove_adapters(uow, chain: list[dict], measured: TwoPort, top: float) -> T
         data = _file_data(uow, adapter["file_id"], adapter["sha256"], f"перехода {adapter['number']}")
         if adapter["reversed"]:
             data = bench.reversed_two_port(data)
-        sides[adapter["side"]] = _on_grid(select_band(data, top), measured, f"Переход {adapter['number']}")
+        # СТО 12.5.3, изм. 1: the file's own points, phase-safe interpolation, the first point held down to 1 МГц.
+        sides[adapter["side"]] = resample(data, measured.frequencies, f"Переход {adapter['number']}").data
     return bench.adapter_data(measured, top, sides["left"], sides["right"])
 
 
@@ -775,7 +786,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
             data = (_instrument_data(uow, run, data)[0] if run["kind"] == "instrument"
                     else _remove_adapters(uow, run["adhoc"].get("adapters") or [], select_band(data, run["plan"]["band_mhz"][1] * 1e6),
                                           run["plan"]["band_mhz"][1] * 1e6) if run["kind"] == "adhoc"
-                    else select_band(data, _profile(row).stop_hz))
+                    else select_band(_assembly_data(uow, _run_assembly(row, run).get("adapters"), data),
+                                     _profile(row).stop_hz))
             trace = _trace(data)
         except JUDGE_ERRORS:
             trace = []
@@ -883,6 +895,8 @@ def _state(uow, principal, now, vna=None, row=None):
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
                        can_release_unrestored=_admin(principal) and row.state == "recovery_required",
+                       # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
+                       can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
                        command=_command_view(row, commands),
@@ -1351,14 +1365,24 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             chains = plan["chains"]
             if plan["profile"]["status"] != "ready":
                 raise Refusal("no_band", "План замера КБ не готов: " + "; ".join(plan["profile"]["problems"]))
-            if plan["status"] != "ready" or chains.get("status") != "ready" or not chains.get("automatic_acceptance"):
+            # 6.3, 12.5: a КБ connector that does not mate the cable end goes through a stand adapter after the ACM
+            # calibration; ERP removes it by its file — the plan is «qualified» only for that reason.
+            through_adapters = (plan["status"] == "qualified" and chains.get("status") == "qualified"
+                                and not chains.get("problems") and chains.get("mode") == "two_port"
+                                and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
+            if not through_adapters and (plan["status"] != "ready" or chains.get("status") != "ready"
+                                         or not chains.get("automatic_acceptance")):
                 raise Refusal("other_calibration", "План замера КБ требует согласования метода — используйте сессию ОТК")
             calibration = chains["calibration_connections"]
             if (chains.get("mode") == "one_port_reversal" or isinstance(calibration, list)
                     or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
                 raise Refusal("other_calibration", "На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
             profile = resolved_profile(plan, [])
-            assembly = dict(task_id=str(payload.assembly.task_id), operation_id=str(operation_id),
+            adapters = []
+            if through_adapters:
+                with factory() as uow:
+                    adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now)
+            assembly = dict(task_id=str(payload.assembly.task_id), operation_id=str(operation_id), adapters=adapters,
                             task_number=task.number, norm=plan["profile"]["norm"], band_mhz=plan["profile"]["band_mhz"],
                             vswr_max=plan["profile"]["limit_line"]["vswr_max"],
                             norm_source=(plan["profile"]["norm"].get("source") or plan["profile"]["norm"].get("label")
@@ -1410,7 +1434,8 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                 if repository.active(vna_id, instrument["serial"]):
                     raise Refusal("device_busy", "Прибор занят активной сессией ВАЦ") from None
                 raise
-            # The operator opened the session to work: prepare, profile and calibration set-up run at once.
+            # The operator opened the session to work: prepare and the profile run at once. The ACM calibration starts
+            # only on the explicit «Калибровать АКМ» click (`run_step`) — never by itself: the ACM may not be on USB yet.
             repository.act(row, "plan", row.version, row.step, now)
             repository.act(row, "start", row.version, row.step, now)
             state = _state(uow, principal, now, row=row)
@@ -1418,11 +1443,197 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             return state
 
 
+def _adapter_note(adapter: dict) -> str:
+    return f"поправка на переход {adapter['inventory_number']} не внесена: {adapter['reason']}"
+
+
+def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime) -> list[dict]:
+    """СТО 6.3, 12.5 (изм. 1 к ред. 2): the stand adapters the КБ plan puts after the ACM calibration, each identified
+    by its registry card. A КБ is never refused because of an adapter file (coordinator 01.12.2026): an adapter whose
+    newest «Замер ВАЦ …» file is valid (15.3: 12 months / 100 matings), applicable to the top of the КБ band (13.1) and
+    fits the session points (12.5.3: own points, phase-safe interpolation, the first point held down to 1 МГц) is
+    removed; otherwise the КБ is measured with it and the record says «поправка на переход … не внесена: <причина>» —
+    conservative, its mismatch counts against the КБ. Only an adapter that cannot be identified is refused. A chain is
+    corrected from the VNA port outward up to its first adapter that cannot be (the ones behind it stay in the КБ).
+    → adapters in order from each VNA port toward the КБ, with file, SHA-256, `correction` and the reason or evidence."""
+    high_hz = float(band_mhz[1]) * 1e6
+    grid = bench.session_grid(profile)
+    today = as_utc(now).astimezone(MOSCOW).date()
+    adapters = []
+    for connection in chains["measurement_connections"]:
+        side = "left" if connection["port"] == 1 else "right"
+        before = connection["steps"][:len(connection["steps"]) - len(connection["after_calibration"])]
+        if any(s.get("role") != "test_cable" for s in before):
+            raise Refusal("other_calibration", "Плоскость калибровки — концы кабелей стенда: до неё только кабели "
+                                               "(СТО п. 10.5)")
+        blocked = None
+        for order, step in enumerate(connection["after_calibration"]):
+            instrument_id = UUID(step["instrument_id"])
+            card, rf = _card(uow, instrument_id)   # an adapter that cannot be identified is refused
+            what = f"Переход стенда {card.inventory_number}"
+            if step.get("role") != "adapter" or rf.role != "adapter":
+                raise Refusal("other_calibration", f"{what}: после калибровки ставят только переходы стенда (СТО п. 12.5)")
+            # The plan's entry is the adapter side toward the VNA port; as measured, the file's side 1 faced VNA port 1.
+            adapter = dict(side=side, order=order, instrument_id=str(instrument_id),
+                           inventory_number=card.inventory_number, reversed=step["entry"] == (2 if side == "left" else 1),
+                           file_id=None, file_name=None, sha256=None, measured_on=None, correction=False, reason="",
+                           evidence="")
+            adapters.append(adapter)
+            _judge_adapter(uow, adapter, card, rf, today, (float(band_mhz[0]) * 1e6, high_hz), grid, blocked)
+            if not adapter["correction"]:
+                blocked = card.inventory_number
+                if adapter["gamma_bound"] is None:
+                    raise Refusal("adapter_uncharacterized", f"{what}: нет ни файла, ни нормы — вклад перехода в КСВН "
+                                                             "не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
+    return adapters
+
+
+def _gamma(vswr_value: float) -> float:
+    return (vswr_value - 1) / (vswr_value + 1)
+
+
+def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked) -> None:
+    """One stand adapter of a КБ (СТО 12.5): its newest file, the validity of #1076 (`_adapter_file_problem`: 12
+    months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1); a pooled registry card
+    (quantity > 1) is never corrected — its file belongs to no single piece. Fills `correction` with the reason or the
+    evidence, and the bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that
+    widens U when it stays in the КБ."""
+    low_hz, high_hz = band_hz
+    what = f"Переход стенда {card.inventory_number}"
+    file = _latest_file(uow, card.id)
+    adapter.update(correction=False, reason="", evidence="", gamma_bound=None, gamma_source="",
+                   file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
+                   sha256=hashlib.sha256(file.content).hexdigest() if file else None)
+    data = None
+    if file is not None:
+        try:
+            data = read_touchstone(file.content, file.file_name)
+        except VnaDataError:
+            data = None
+    if (getattr(card, "quantity", 1) or 1) > 1:
+        adapter["reason"] = (f"карточка {card.inventory_number} общая на {card.quantity} шт. — файл не относится к "
+                             "экземпляру (как в плане замера)")
+    elif blocked is not None:
+        adapter["reason"] = f"ближе к порту стоит {blocked}, поправка на который не внесена"
+    elif file is None:
+        adapter["reason"] = "нет файла .s2p «Замер ВАЦ …» в карточке (СТО п. 12.5.2)"
+    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, bench.VNA_MODEL):
+        adapter["reason"] = problem
+    else:
+        try:
+            found = bench.oriented_adapter(data, False, grid, what)
+            adapter.update(correction=True, evidence=found.evidence)
+        except (ProductionValidationError, VnaDataError) as error:
+            adapter["reason"] = str(error).removeprefix(f"{what}: ")
+    if adapter["correction"]:
+        return
+    # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative).
+    bounds = []
+    if data is not None:
+        inside = [max(abs(a), abs(b)) for f, a, b in zip(data.frequencies, data.s11, data.s22) if low_hz - 1 <= f <= high_hz + 1]
+        if inside:
+            bounds.append(("файл", max(inside)))
+    norm = norm_for(card.name, card.doc_designation or "", rf)
+    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > max(low_hz, 10e6) + 1):
+        limits = [norm.limit(f / 1e9) for f in grid if low_hz - 1 <= f <= high_hz + 1]
+        limits = [value for value in limits if value is not None]
+        if limits:
+            bounds.append(("норма", _gamma(max(limits))))
+    if bounds:
+        source, gamma = max(bounds, key=lambda pair: pair[1])
+        adapter.update(gamma_bound=round(gamma, 6), gamma_source=source)
+
+
+def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
+    """Before every КБ capture and re-measure (as the ad-hoc `_recheck_adapters`): each stand adapter is judged again —
+    a file that expired (12 months / 100 matings) or was replaced meanwhile is no longer corrected, a still valid one
+    keeps its file. → the КБ data with the adapters as they stand now."""
+    adapters = assembly.get("adapters") or []
+    if not adapters:
+        return assembly
+    today = as_utc(now).astimezone(MOSCOW).date()
+    band = assembly["band_mhz"]
+    grid = bench.session_grid(_profile(row))
+    fresh = []
+    for side in ("left", "right"):
+        blocked = None
+        for adapter in sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"]):
+            card, rf = _card(uow, UUID(adapter["instrument_id"]))
+            entry = {key: adapter[key] for key in ("side", "order", "instrument_id", "inventory_number", "reversed")}
+            _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, blocked)
+            if adapter.get("correction", True) and entry["correction"] and entry["sha256"] != adapter.get("sha256"):
+                entry.update(correction=False, reason=f"файл перехода {card.inventory_number} сменился во время "
+                                                     "сеанса — начните замер КБ в новом сеансе")
+            if not entry["correction"]:
+                blocked = card.inventory_number
+            fresh.append(entry)
+    unbounded = [a["inventory_number"] for a in fresh if not a["correction"] and a.get("gamma_bound") is None]
+    if unbounded:
+        raise Refusal("adapter_uncharacterized", f"Переход {', '.join(unbounded)}: нет ни файла, ни нормы — вклад перехода "
+                                                 "в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
+    return {**assembly, "adapters": fresh}
+
+
+def _adapter_widening(adapters, limit: float) -> tuple[Decimal, str]:
+    """12.5.3 (изм. 1): the uncorrected adapters' |Γ| bounds add to the norm's Γ; the VSWR they reach above the norm is
+    the widening of U (rounded up to 0,0001) and its reason for the record."""
+    left = [a for a in adapters or () if not a.get("correction", True)]
+    if not left:
+        return Decimal("0"), ""
+    gamma = _gamma(limit) + sum(float(a["gamma_bound"]) for a in left)
+    if gamma >= 1:
+        widened = Decimal("1000")
+    else:
+        widened = (Decimal(str((1 + gamma) / (1 - gamma) - limit))).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
+    parts = [f"{a['inventory_number']} |Γ| ≤ {number_text(float(a['gamma_bound']), 4)} ({a['gamma_source']})" for a in left]
+    return widened, f"U расширена на ±{number_text(float(widened), 4)} за переходы без поправки: {'; '.join(parts)}"
+
+
+def _refuse_awaiting_controller(uow, task_id: UUID, position: int) -> None:
+    """12.4.1: while the position's re-measure is again «на границе», only the controller's decision closes the series."""
+    serial = uow.serials.by_position(task_id, position)
+    if serial is not None and awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
+        raise Refusal("stale", AWAITING_CONTROLLER)
+
+
+def _lost_capture_matings(uow, row, now) -> None:
+    """10.7: a sweep whose answer was lost still mated its connectors — counted when the operator repeats or recovers."""
+    current = row.steps[row.step] if row.step < len(row.steps) else {}
+    if row.state != "recovery_required" or current.get("op") != "capture":
+        return
+    kind, entries = _capture_entries(row, current.get("item") or {})
+    with uow.session.begin_nested():
+        _matings(uow, f"vna-{kind}-lost-{row.id}-{row.step}-{row.version}", entries, row, now)
+
+
+def _adapter_chains(uow, adapters, frequencies) -> tuple[list[TwoPort], list[TwoPort]]:
+    """The corrected stand adapters of a КБ session on these points, each from the very file fixed at session opening
+    (12.5.4); the uncorrected ones stay in the КБ."""
+    chains = {"left": [], "right": []}
+    for adapter in sorted(adapters or (), key=lambda a: (a["side"], a["order"])):
+        if not adapter.get("correction", True):
+            continue
+        data = _file_data(uow, adapter["file_id"], adapter["sha256"], f"перехода {adapter['inventory_number']}")
+        chains[adapter["side"]].append(bench.oriented_adapter(data, adapter["reversed"], frequencies,
+                                                              f"Переход стенда {adapter['inventory_number']}").data)
+    return chains["left"], chains["right"]
+
+
+def _assembly_data(uow, adapters, raw: TwoPort) -> TwoPort:
+    """The КБ without the corrected stand adapters (СТО 12.5.4); without them — as swept."""
+    left, right = _adapter_chains(uow, adapters, raw.frequencies)
+    return bench.assembly_without_adapters(raw, left, right) if left or right else raw
+
+
+
 @router.post(PREFIX + "/sessions/{session_id}/steps/{key}")
 def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, principal: Person, now: Now,
              factory: Factory):
-    """«Калибровать АКМ»: the operator connected the ACM — confirm the waiting calibration or redo it (11.5). An old
-    session still waiting for its LOAD (dropped 26.11.2026) drops that step and calibrates anew."""
+    """«Калибровать АКМ» — the only trigger of an ACM calibration (11.2): the operator connected the ACM to the cables
+    and to the VNA PC by USB, so the calibration steps are appended now (also to redo it, 11.5). A session opened before
+    this rule may still wait at its own calibration step: the click confirms it. An old session still waiting for its
+    LOAD (dropped 26.11.2026) drops that step and calibrates anew. An ACM missing from USB is reported by the agent at
+    the calibration step itself (2.13.6: «АКМ не подключён к USB ПК ВАЦ …»); the server does not refuse ahead of it."""
     def action(uow, repository, row):
         _planar_only(row)
         _version(row, payload.version)
@@ -1458,9 +1669,26 @@ def abort(session_id: UUID, payload: Version, principal: Person, now: Now, facto
         if row.operator_id != principal.actor.id:
             _session_journal(uow, principal, row, now, "production.vna_bench_session_stopped_by_admin")
         if row.state in ("recovery_required",):
+            _lost_capture_matings(uow, row, now)
             repository.act(row, "recover", row.version, row.step, now)
         else:
             repository.act(row, "abort", row.version, row.step, now)
+    return _act(factory, session_id, principal, now, action, recovery=True)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/retry")
+def retry(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """«Повторить» (owner 01.12.2026): the answer of a harmless step (screen, sweep, device reading, memory) was lost —
+    re-read the device and, with the calibration intact, run the step again in the same session, keeping the
+    calibration. A calibration step or a settings write keeps the strict «Восстановить». The opener or an admin."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if row.operator_id != principal.actor.id and not _admin(principal):
+            raise Refusal("forbidden", "Повторить шаг может оператор сеанса или администратор", 403)
+        if not bench.retryable(row):
+            raise Refusal("stale", "Повторить нельзя: потерян ответ шага калибровки или настройки — нажмите «Восстановить»")
+        _lost_capture_matings(uow, row, now)
+        repository.act(row, "retry", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
 
 
@@ -1598,10 +1826,13 @@ def _grid(profile: Profile, top_hz: float) -> tuple[float, ...]:
     return tuple(f for f in (profile.start_hz + step * i for i in range(profile.points)) if f <= top_hz)
 
 
-def _check_grid(data: TwoPort, profile: Profile, top_hz: float, what: str):
+def _check_grid(data: TwoPort, profile: Profile, top_hz: float, what: str, *, hold: bool = True):
+    """The file fits the session points up to `top_hz` (СТО 12.5.3, изм. 1 к ред. 2): its own points, phase-safe
+    interpolation, the first point held down to 1 МГц (`hold`; a reference curve is compared only where measured)."""
     expected = _grid(profile, top_hz)
-    probe = TwoPort.from_traces(expected, {name: [0j] * len(expected) for name in TRACES})
-    same_grid(select_band(data, top_hz), probe, what)
+    if not hold:
+        expected = tuple(f for f in expected if f >= data.frequencies[0] - max(1.0, f * 1e-9))
+    resample(data, expected, what)
 
 
 def _latest_file(uow, instrument_id):
@@ -1632,7 +1863,8 @@ def _scale_text(trace) -> str:
 TRACE_NAMES = {"SWR": "КСВН", "MLOG": "Модуль", "PHAS": "Фаза", "GDEL": "ГВЗ", "SMIT": "Вольперт-Смит"}
 
 
-def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime | None = None) -> tuple[dict, dict | None]:
+def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime | None = None,
+          kb_plan: dict | None = None) -> tuple[dict, dict | None]:
     _planar_only(row)
     """The plan card and the run metadata; a refusal is reported in the plan, not raised."""
     profile, model = _profile(row), row.snapshot.get("vna_model") or bench.VNA_MODEL
@@ -1722,6 +1954,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                              chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"))
             return plan, meta
         assembly = row.snapshot.get("assembly")
+        if not assembly and kb_plan is not None:
+            # Изм. 1 к ред. 2: a КБ in a session already calibrated on the СИ grid, when that grid serves it.
+            assembly = _grid_assembly(uow, row, target, kb_plan, now)
         if not assembly:
             return refused("other_calibration", "Сеанс откалиброван на сетке перехода — для КБ откройте сеанс с заданием")
         if target.task_id is None or str(target.task_id) != assembly["task_id"] or target.position is None:
@@ -1734,30 +1969,112 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"]),
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {_factory_numbers(uow, task.id).get(target.position) or f'№ {target.position}'}: "
-                            "сторона А — к порту 1, сторона Б — к порту 2")
-        # Переходы между кабелями стенда и разъёмами КБ — показать; поправку для КБ ERP пока не вносит: файл перехода
-        # снят на сетке «ОТК — переход», а КБ меряют на полосе ЭТК (интерполяция запрещена, СТО 12.2).
-        ends = [(e.get("side") or "", e.get("article") or "") for e in (assembly["norm"].get("ends")
-                or (assembly["norm"].get("components") or {}).get("ends") or []) if e.get("article")]
-        if refs is not None and len(ends) == 2:
-            try:
-                chain, problem, _first = _adapter_chain(uow, row, ends, refs()[0])
-            except Refusal:
-                chain, problem = [], None
-            plan["adapters"] = _chain_view(chain)
-            plan["adapter_note"] = problem or ("поправка на переходы для КБ пока не вносится — сетка файла перехода "
-                                               "другая, чем полоса ЭТК" if chain else None)
+                            f"сторона А — к {_through(assembly, 'left', 1)}, сторона Б — к {_through(assembly, 'right', 2)}")
+        if assembly.get("band_note"):
+            plan["connection_hint"] += ". " + assembly["band_note"]
+        # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1).
+        adapters = assembly.get("adapters") or []
+        plan["adapters"] = [dict(end="A" if a["side"] == "left" else "B", instrument_id=a["instrument_id"],
+                                 number=a["inventory_number"], name="", text=a.get("file_name") or "",
+                                 characterized=bool(a.get("correction", True))) for a in adapters]
+        notes = [_adapter_note(a) for a in adapters if not a.get("correction", True)]
+        plan["adapter_note"] = "; ".join(notes) or None
         meta = bench.run("assembly", task_id=assembly["task_id"], product_position=target.position, task_number=task.number,
-                         task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"))
+                         task_name=task.name, task_item=task.item, plan=plan, screen=screen.model_dump(mode="json"),
+                         **({"assembly": assembly} if not row.snapshot.get("assembly") else {}))
         return plan, meta
     except (ProductionValidationError, VnaDataError, ValueError) as error:
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
 
+GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
+
+
+def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
+    """The КБ plan (ETK norm, А.2 step, adapters) for a КБ target in a session calibrated on the СИ grid; None
+    otherwise. Read before the session's own unit of work: the planner opens its own."""
+    if target.kind != "assembly" or target.task_id is None:
+        return None
+    with factory() as uow:
+        row = uow.session.get(VnaSessionRow, session_id)
+        if row is None or row.snapshot.get("profile_kind") != "adapter" or row.snapshot.get("assembly"):
+            return None
+        task = uow.production.get(target.task_id)
+        if task is None:
+            raise KeyError("Задание не найдено")
+        operation_id = target.operation_id or _vswr_operation(task)
+        vna_id = row.instrument_id
+    if operation_id is None:
+        raise Refusal("no_band", "В задании нет операции «Контроль КСВН»")
+    return dict(vna_plan(target.task_id, operation_id, vna_id, principal, now, factory, techcards_factory, refs_factory),
+                operation_id=str(operation_id))
+
+
+def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
+    """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
+    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
+    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
+    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
+    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    profile = _profile(row)
+    source = kb_plan["profile"]
+    chains = kb_plan["chains"]
+    band = source.get("band_mhz") or [None, None]
+    if band[0] is None or band[1] is None or source.get("limit_line", {}).get("vswr_max") is None:
+        raise ValueError("План замера КБ не готов: " + "; ".join(source.get("problems") or ["нет нормы КСВН"]))
+    low, high = float(band[0]) * 1e6, float(band[1]) * 1e6
+    if source.get("target_step_mhz") is None:
+        raise ValueError("Шаг сетки по прил. А.2 не вычислить: в ЭТК нет длины или коэффициента укорочения кабеля — "
+                         "откройте сеанс для КБ")
+    step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
+    tolerance = 1.0
+    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+        raise ValueError(f"Сетка калибровки сеанса {number_text(profile.start_hz / 1e6, 3)}–"
+                         f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
+                         f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                         "откройте сеанс для КБ")
+    if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
+        raise ValueError(f"Шаг сетки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
+                         f"{number_text(float(source['target_step_mhz']), 4)} МГц — откройте сеанс для КБ")
+    through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
+               and chains.get("mode") == "two_port"
+               and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
+    if not through and (kb_plan["status"] != "ready" or chains.get("status") != "ready"
+                        or not chains.get("automatic_acceptance")):
+        raise ValueError("План замера КБ требует согласования метода — используйте сессию ОТК")
+    calibration = chains.get("calibration_connections")
+    if (isinstance(calibration, list) or not calibration
+            or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
+        raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
+    judged_low = max(low, profile.start_hz)
+    note = ""
+    if judged_low > low + tolerance:
+        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
+                "калибровки; для коаксиальной сборки не нормируется")
+    norm = dict(kb_plan["profile"]["norm"])
+    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
+    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
+    adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
+    task = uow.production.get(target.task_id)
+    return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
+                adapters=adapters, grid="СИ")
+
+
+def _run_assembly(row, item: dict) -> dict:
+    """The КБ data of a run: its own (a КБ in a СИ-grid session) or the session's (a session opened for the КБ)."""
+    return item.get("assembly") or row.snapshot.get("assembly") or {}
+
+
 @router.post(PREFIX + "/sessions/{session_id}/plan")
-def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, factory: Factory, refs_factory: Refs):
-    with _refusals(), factory() as uow:
-        return _plan(uow, _owned(uow, session_id, principal), payload.target, lambda: _coax_refs(refs_factory), now)[0]
+def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, factory: Factory,
+         techcards_factory: Techcards, refs_factory: Refs):
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+        with factory() as uow:
+            return _plan(uow, _owned(uow, session_id, principal), payload.target, lambda: _coax_refs(refs_factory), now,
+                         kb_plan)[0]
 
 
 def _gates(uow, row, now, kind):
@@ -1794,6 +2111,35 @@ def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], flo
     return item, (profile.start_hz, profile.stop_hz), None
 
 
+@router.post(PREFIX + "/sessions/{session_id}/preview")
+def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now, factory: Factory,
+            techcards_factory: Techcards, refs_factory: Refs):
+    """Owner 01.12.2026: the item's own screen goes onto S2VNA as soon as the operator selects it — a КБ its norm line
+    and 1,00…norm + 0,30, a СИ its adapter screen — so while connecting and tightening on the continuous sweep he
+    already sees the right lines. apply_screen only, no sweep; the agent holds the sweep for the write and gives the
+    operator's trigger back (2.13.6). Nothing is queued when the session is not ready or calibrated, the item is
+    refused by its plan, or that screen is already on S2VNA — the answer is the state as it is."""
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        try:
+            _gates(uow, row, now, "view")
+        except Refusal:
+            return
+        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)
+        if plan_card["refusal"] or meta is None or "screen" not in meta:
+            return
+        screen = bench.fit_screen(Screen.model_validate(meta["screen"]), _profile(row))
+        if screen_hash(screen) == bench.last_screen_hash(row.steps):
+            return
+        what = (payload.target.number or payload.target.task_number or payload.target.kind)
+        repository.append(row, [bench.screen_step(screen, dict(kind="view", preview=True,
+                                                               name=f"{plan_card['screen_name']} — {what}"))], now)
+    return _act(factory, session_id, principal, now, action)
+
+
 @router.post(PREFIX + "/sessions/{session_id}/screen")
 def show_screen(session_id: UUID, payload: ShowScreenInput, principal: Person, now: Now, factory: Factory):
     """«Показать на ВАЦ»: a saved screen goes onto S2VNA in the operator's calibrated session — apply_screen only, no
@@ -1821,18 +2167,25 @@ def show_screen(session_id: UUID, payload: ShowScreenInput, principal: Person, n
 def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, factory: Factory,
             techcards_factory: Techcards, refs_factory: Refs):
     """«Измерить»: the item is connected — read the device, put its screen and sweep (connection 1)."""
+    with _refusals():
+        kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
+
     def action(uow, repository, row):
         _version(row, payload.version)
         _gates(uow, row, now, payload.target.kind)
-        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now)
+        plan_card, meta = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)
         if plan_card["refusal"]:
             raise Refusal(plan_card["refusal"]["code"], plan_card["refusal"]["message"])
-        if meta["kind"] == "assembly":
+        if meta["kind"] == "assembly" and row.snapshot.get("assembly"):
             assembly = row.snapshot["assembly"]
             task = uow.production.get(UUID(assembly["task_id"]))
             document, etk, current = _task_etk(techcards_factory, task)
             if task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), row.created_at) != assembly["norm"]:
                 raise Refusal("other_calibration", "Норма КСВН изменилась после начала сеанса — откройте новый сеанс")
+        if meta["kind"] == "assembly":
+            _refuse_awaiting_controller(uow, UUID(meta["task_id"]), meta["product_position"])
+            # 12.5: the stand adapters are judged again before every КБ sweep, not only at session opening.
+            meta["assembly"] = _revalidate_adapters(uow, row, _run_assembly(row, meta), now)
         screen = Screen.model_validate(meta.pop("screen"))
         # A new КБ item is a new decision: its first sweep never continues an older «на границе» series.
         extra = (dict(task_id=meta["task_id"], product_position=meta["product_position"], fresh_series=True)
@@ -1871,20 +2224,19 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
             what = "сборку"
         else:
             if last.verdict != "border":
-                raise Refusal("stale", "Перемер не нужен: решение уже окончательное")
-            if last.result.get("repeat_of") is not None and not restarted:
-                raise Refusal("stale", "Перемер уже сделан и тоже на границе допуска — решает контролёр: «Принять» или «Брак»")
-            origin = restarted or last.result.get("repeat_of") is None
+                raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
+            if last.result.get("repeat_of") is not None:   # even after a recalibration: the controller decides
+                raise Refusal("stale", "Перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак» "
+                                       "(СТО п. 12.4)")
+            origin = restarted
             number = 1 if origin else last.connection_no + 1
-            if number > bench.REPEATS:
-                raise Refusal("stale", "Повтор уже выполнен в трёх подключениях")
             meta = {**head, "target": "dut", "group_id": str(uuid4()) if origin else str(last.group_id),
                     "connection_no": number, "task_id": run["task_id"], "product_position": run["product_position"],
-                    "fresh_series": restarted}
+                    "fresh_series": restarted,
+                    "assembly": _revalidate_adapters(uow, row, _run_assembly(row, head), now)}
             what = (_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None
                     ) or f"изделие № {run['product_position']}"
-        label = (bench.repeat_label(number, what) if run["kind"] == "instrument"
-                 else f"Перемер: отключите {what}, поверните разъём примерно на 120° и подключите снова. Кабели не двигайте")
+        label = bench.repeat_label(number, what) if run["kind"] == "instrument" else bench.assembly_repeat_label(what)
         if restarted:
             label = ("Калибровка сменилась — серия повтора начата заново с подключения 1 (одна калибровка на решение). "
                      + label)
@@ -1909,7 +2261,8 @@ def _instrument_data(uow, run, raw: TwoPort):
         data = _file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}")
         if fixture["reversed"]:
             data = bench.reversed_two_port(data)
-        sides[fixture["side"]] = _on_grid(select_band(data, top), measured, f"Оснастка {fixture['inventory_number']}")
+        # СТО 12.5.3, изм. 1: the file's own points, phase-safe interpolation, the first point held down to 1 МГц.
+        sides[fixture["side"]] = resample(data, measured.frequencies, f"Оснастка {fixture['inventory_number']}").data
     return bench.adapter_data(measured, top, sides["left"], sides["right"]), top
 
 
@@ -1928,7 +2281,13 @@ def _instrument_file(uow, row, run, item_row_or_none, raw, command, when, temper
                 f"calibration={calibration['calibrated_at'] or ''}; check={calibration['check_id'] or ''}; "
                 f"load_check={calibration['load_check']}",
                 f"Raw=ERP command {command['id']}; captured={as_utc(when).isoformat()}; deembedding=T-matrix; "
-                f"fmax_Hz={top:g}; connection={connection_no}"]
+                f"fmax_Hz={top:g}; connection={connection_no}",
+                U_RED2_MARK]   # review #1082: the U rule this file is judged by, for ever
+    for fixture in run["fixtures"]:   # 12.5.3, изм. 1: how each fixture file met the sweep points
+        found = resample(_file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}"),
+                         data.frequencies, f"Оснастка {fixture['inventory_number']}")
+        comments.append(f"Fixture {fixture['inventory_number']}: file={fixture['file_name']}; sha256={fixture['sha256']}; "
+                        f"{found.evidence}")
     return file_name, write_touchstone(data, comments).encode(), data
 
 
@@ -2176,7 +2535,7 @@ def start_check(session_id: UUID, payload: CheckInput, principal: Person, now: N
             if file is None:
                 raise Refusal("no_reference", "У контрольной меры нет эталонной кривой — отметьте файл в карточке СИ")
             reference = read_touchstone(file.content, file.file_name)
-            _check_grid(reference, profile, reference.frequencies[-1], "Эталонная кривая")
+            _check_grid(reference, profile, reference.frequencies[-1], "Эталонная кривая", hold=False)
             meta = bench.run("control_standard", instrument_id=str(card.id), number=card.inventory_number,
                              reference_id=str(file.id), reference=file.file_name,
                              reference_sha256=hashlib.sha256(file.content).hexdigest())
@@ -2285,6 +2644,9 @@ def complete_command(uow, row, command_id, payload, now):
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))
+    if recover := decision.pop("recover", None):
+        repository.require_recovery(row, now, recover)
+        return
     repository.proceed(row, now, **decision)
 
 
@@ -2305,9 +2667,16 @@ def _judge(uow, repository, row, command, item, now) -> dict:
         return _confidence(uow, row, command, now)   # an old session's step (before 26.11.2026)
     if op == "device_status" and item.get("kind") == "calibration":
         return _calibrated(uow, repository, row, command, now)
+    if op == "device_status" and item.get("kind") == "retry_check":
+        # «Повторить»: the calibration is still active (time, «Кор», VNA temperature) — the lost step runs again;
+        # otherwise the strict path: stop and restore (the calibration is gone anyway).
+        refusal = (bench.calibration_refusal(row.calibrated_at, now)
+                   or bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
+                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))
+        return dict(recover=f"{refusal} — повторить нельзя; нажмите «Восстановить»") if refusal else {}
     if op == "device_status":
         refusal = (bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
-                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"]))
+                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED) if refusal else {}
     if op == "read_kit":
         bench.kit_choice(result["standards"], item.get("selection") or {})   # refuse an ambiguous kit at once
@@ -2321,7 +2690,7 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if kind == "load":
         return _load(uow, repository, row, command, artifact, item, data, now)
     refusal = (bench.calibration_refusal(row.calibrated_at, now)
-               or bench.temperature_refusal(row.calibration_temps, temperatures))
+               or bench.temperature_refusal(row.calibration_temps, temperatures, require_acm=False))
     if refusal:
         _refused(uow, row, command, item, refusal, now)
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED)
@@ -2379,7 +2748,7 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
     if kind == "instrument":
         return "measurement", _instrument_matings(row, item)
     if kind == "assembly":
-        return "measurement", [cable(0), cable(1)]
+        return "measurement", _assembly_matings(row, item, cable)
     if kind == "adhoc":
         # Переход стенда стыкуется с кабелем и с изделием на каждой развёртке — его сочленения тоже считаются (10.7, 15.3).
         entries = [cable(0), cable(1)]
@@ -2406,6 +2775,43 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
             return "measurement", card(item["instrument_id"], "A", "B") + [cable(0), cable(1)]
         return "measurement", card(item["instrument_id"], "A") + [cable(0 if target == "port1" else 1)]
     return "measurement", []
+
+
+def _through(assembly: dict, side: str, port: int) -> str:
+    """«порту 1» or «порту 1 через переход СИ.020 (поправку вносит ERP)» — the connection hint of a КБ (12.5)."""
+    chain = [a for a in sorted(assembly.get("adapters") or (), key=lambda a: a["order"]) if a["side"] == side]
+    if not chain:
+        return f"порту {port}"
+    parts = [a["inventory_number"] + (" — поправку вносит ERP" if a.get("correction", True)
+                                      else f" — {_adapter_note(a)}") for a in chain]
+    return f"порту {port} через {'переход' if len(chain) == 1 else 'переходы'} {'; '.join(parts)}"
+
+
+def _assembly_matings(row, item, cable) -> list[dict]:
+    """A КБ sweep (10.7): straight on the cable ends both mate each time; through stand adapters the КБ mates the
+    adapter's outer end each time, and the cable–adapter joints are counted with the first connection of the item
+    (the adapters stay on the cables — a margin, never a shortfall)."""
+    adapters = _run_assembly(row, item).get("adapters") or []
+    entries = []
+    for index, side in enumerate(("left", "right")):
+        chain = sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"])
+        if not chain:
+            entries.append(cable(index))
+            continue
+
+        def outer(adapter):   # the end toward the КБ: side 2 for a left adapter as measured, side 1 for a right one
+            return ("B" if not adapter["reversed"] else "A") if side == "left" else ("A" if not adapter["reversed"] else "B")
+        entries.append(dict(instrument_id=chain[-1]["instrument_id"], end=outer(chain[-1]), delta=1, kind="measurement"))
+        if item.get("connection_no") == 1:
+            entries.append(cable(index))
+            for number, adapter in enumerate(chain):
+                inner = "A" if outer(adapter) == "B" else "B"
+                entries.append(dict(instrument_id=adapter["instrument_id"], end=inner, delta=1, kind="measurement"))
+                if number:
+                    previous = chain[number - 1]
+                    entries.append(dict(instrument_id=previous["instrument_id"], end=outer(previous), delta=1,
+                                        kind="measurement"))
+    return entries
 
 
 def _capture_matings(uow, row, command, item, now) -> str:
@@ -2475,7 +2881,7 @@ def _calibrated(uow, repository, row, command, now):
     «только калибровка» (no confidence test, no LOAD)."""
     result = command.result
     temperatures = result["temperatures"]
-    if refusal := bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces):
+    if refusal := bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces, at_calibration=True):
         raise ProductionValidationError(refusal)
     if bench.temperature_refusal(temperatures, temperatures):
         raise ProductionValidationError("Температура ВАЦ или АКМ не прочитана — калибровка не принята, откалибруйте заново")
@@ -2533,13 +2939,6 @@ def _file_data(uow, file_id, sha256, what) -> TwoPort:
     if file is None or hashlib.sha256(file.content).hexdigest() != sha256:
         raise ProductionValidationError(f"Файл {what} изменился после начала замера — повторите замер")
     return read_touchstone(file.content, file.file_name)
-
-
-def _on_grid(data: TwoPort, grid: TwoPort, what: str) -> TwoPort:
-    """The same S2VNA grid read back from a file: equal within max(1 Гц, 1e-9·f), then the measured grid is used —
-    never an interpolation."""
-    same_grid(data, grid, what)
-    return TwoPort(grid.frequencies, data.s11, data.s21, data.s12, data.s22)
 
 
 def _peak(data: TwoPort) -> tuple[float, float]:
@@ -2609,15 +3008,46 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
                 "correction": result["correction"], "correction_enabled": True, "correction_status": "COR",
                 "smoothing_enabled": False, "averaging_enabled": False, "qualification_reason": "",
                 "automatic_acceptance": True, "bench_command_id": str(command.id)}
-    files = (VswrFileInput(file_name=artifact.file_name, content=bytes(artifact.content), end=None, capture_settings=settings,
+    file_name, content = artifact.file_name, bytes(artifact.content)
+    assembly = _run_assembly(row, item)
+    adapters = assembly.get("adapters") or []
+    notes = [_adapter_note(a) for a in adapters if not a.get("correction", True)]
+    if adapters:
+        # 12.5.4: the adapter files and their SHA-256 go with the record; an adapter not corrected is said so (изм. 1).
+        provenance = [dict(side=a["side"], order=a["order"], inventory_number=a["inventory_number"],
+                           instrument_id=a["instrument_id"], file_name=a["file_name"], sha256=a["sha256"],
+                           reversed=a["reversed"], correction=a.get("correction", True), reason=a.get("reason", ""),
+                           evidence=a.get("evidence", "")) for a in adapters]
+        settings.update(adapters=provenance, adapter_notes=notes, raw_sha256=artifact.sha256)
+    if assembly.get("band_note"):
+        settings["band_note"] = assembly["band_note"]
+    if any(a.get("correction", True) for a in adapters):
+        clean = _assembly_data(uow, adapters, data)
+        settings["deembedding"] = "T-matrix"
+        comments = [f"Raw=ERP command {command.id}; raw_sha256={artifact.sha256}; deembedding=T-matrix (СТО ФРАК-002 12.5)"]
+        comments += [f"Adapter {'port 1' if a['side'] == 'left' else 'port 2'} #{a['order'] + 1}: {a['inventory_number']}; "
+                     f"file={a['file_name']}; sha256={a['sha256']}; reversed={a['reversed']}; "
+                     + (f"removed ({a.get('evidence') or 'own points'})" if a.get("correction", True)
+                        else f"NOT removed: {a.get('reason', '')}") for a in adapters]
+        stem = re.sub(r"\.s2p$", "", file_name, flags=re.IGNORECASE)
+        file_name = f"{stem} без переходов стенда.s2p"
+        content = write_touchstone(clean, comments).encode()
+    widening, widening_reason = _adapter_widening(adapters, float(assembly["vswr_max"]))
+    if widening:
+        settings.update(uncertainty_extra=float(widening), uncertainty_extra_reason=widening_reason)
+        notes.append(widening_reason)
+    files = (VswrFileInput(file_name=file_name, content=content, end=None, capture_settings=settings,
                            capture_verified=True, evidence_id=artifact.id),)
     measurement = record_vswr(RecordVswrCommand(
         task_id=UUID(item["task_id"]), position=item["product_position"], instrument_id=row.instrument_id, file_name="",
-        content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=row.snapshot["assembly"]["norm"],
+        content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
+        extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
+        reason=assembly.get("band_note") or "",
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
     _add(repository, row, command, artifact.id, item, measurement.verdict.value, dict(
         measurement_id=str(measurement.id), attempt=measurement.attempt, max_vswr=float(measurement.max_vswr),
-        max_vswr_mhz=float(measurement.max_vswr_mhz), reason=measurement.verdict_reason,
+        max_vswr_mhz=float(measurement.max_vswr_mhz),
+        reason="; ".join(filter(None, (measurement.verdict_reason, *notes))),
         repeat_of=str(measurement.repeat_of) if measurement.repeat_of else None,
         uncertainty=float(measurement.uncertainty) if measurement.uncertainty is not None else None,
         temperatures=result["temperatures"]), now, vswr_measurement_id=measurement.id)
@@ -2684,7 +3114,12 @@ def _control(uow, repository, row, command, artifact, item, data, now):
     """Разд. 14, weekly: the control standard against its reference curve, deviation within U."""
     reference = _file_data(uow, item["reference_id"], item["reference_sha256"], "эталонной кривой")
     measured = select_band(data, reference.frequencies[-1])
-    check = control_standard(measured, _on_grid(reference, measured, "Эталонная кривая"))
+    # Compared only where the reference was measured; on another grid it is resampled phase-safe (12.5.3, изм. 1).
+    start = reference.frequencies[0] - max(1.0, reference.frequencies[0] * 1e-9)
+    keep = [i for i, f in enumerate(measured.frequencies) if f >= start]
+    measured = TwoPort.from_traces([measured.frequencies[i] for i in keep],
+                                   {name: [measured.trace(name)[i] for i in keep] for name in TRACES})
+    check = control_standard(measured, resample(reference, measured.frequencies, "Эталонная кривая").data)
     temperatures = command.result["temperatures"]
     record_row = _journal(uow, repository, row, command, "control_standard", dict(
         standard_inventory=item["number"], reference=item["reference"][:300], vswr_dev=check.vswr_dev,
@@ -2846,7 +3281,7 @@ def _kit_audit(uow, row, action, now, details):
 
 @router.post(PREFIX + "/sessions/{session_id}/characterization/band")
 def characterization_band(session_id: UUID, payload: BandInput, principal: Person, now: Now, factory: Factory):
-    """The other pass: its profile and a full new ACM calibration (11.2)."""
+    """The other pass: its profile; its full new ACM calibration (11.2) follows the «Калибровать АКМ» click."""
     def action(uow, repository, row):
         _version(row, payload.version)
         characterization = _characterization(row)
@@ -2855,8 +3290,8 @@ def characterization_band(session_id: UUID, payload: BandInput, principal: Perso
         profile = kc.band_profile(payload.band)
         snapshot = {**row.snapshot, "profile": profile.model_dump(mode="json"),
                     "characterization": {**characterization, "band": payload.band}}
-        steps = [bench.step("apply_profile", dict(profile=profile)),
-                 *bench.calibration_steps(snapshot)]
+        # The profile only: the ACM calibration of this pass starts on the «Калибровать АКМ» click (`run_step`).
+        steps = [bench.step("apply_profile", dict(profile=profile))]
         repository.append(row, steps, now, snapshot=snapshot, error="", **bench.UNCALIBRATED)
         _kit_audit(uow, row, "vna_kit_characterization_band", now, dict(band=payload.band))
     return _act(factory, session_id, principal, now, action)

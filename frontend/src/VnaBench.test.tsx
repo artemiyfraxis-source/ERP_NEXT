@@ -18,7 +18,11 @@ import {
 /* Формы — как отвечает сервер `backend/app/workflows/vna_bench_api.py` (PR #973): `_state`, `_plan`, `resolve`. */
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-beforeEach(() => { vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] }); });
+beforeEach(() => {
+  vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [] });
+  // Selecting an object puts its screen on the VNA (preview): by default it answers the state as it is.
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(() => vnaBenchApi.state());
+});
 
 const step = (key: VnaBenchStep["key"], status: VnaBenchStep["status"], text: string | null = null): VnaBenchStep =>
   ({ key, status, result_text: text, refusal: null, finished_at: status === "pending" ? null : "2026-11-19T14:10:00+03:00" });
@@ -107,6 +111,14 @@ it.each(["viewer", "warming"])("does not open a session by itself for %s", async
   } else {
     expect(screen.queryByRole("button", { name: "Открыть сеанс" })).not.toBeInTheDocument();
   }
+});
+
+it("puts the selected object's screen on the VNA before «Измерить» in a calibrated session", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035 })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalledWith("s1", expect.any(Number), si035));
 });
 
 it("loads the fixture chain for the last measured object without another scan", async () => {
@@ -554,6 +566,19 @@ it("offers to recover a session whose device answer was lost", async () => {
   expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Восстановить" }));
   await waitFor(() => expect(abort).toHaveBeenCalledWith("s1", expect.any(Number)));
+});
+
+it("offers «Повторить» when a harmless step lost its answer — the calibration stays", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ state: "recovery_required", command: null,
+    can_retry: true, error: "ВАЦ не ответил за 45 с на «apply_screen»" }) }));
+  const retry = vi.spyOn(vnaBenchApi, "retry").mockResolvedValue(state({ session: session({}) }));
+  const abort = vi.spyOn(vnaBenchApi, "abort");
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Ответ ВАЦ потерян — повторите шаг/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Восстановить" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  await waitFor(() => expect(retry).toHaveBeenCalledWith("s1", expect.any(Number)));
+  expect(abort).not.toHaveBeenCalled();
 });
 
 it("lets an administrator close a session without restoring when the restore keeps failing", async () => {
