@@ -126,7 +126,8 @@ def test_whole_order_allows_canonical_project_alias(shipping_api, endpoint):
     }, headers={"Idempotency-Key": "whole-order-alias"})
     assert response.status_code == 200, response.text
     assert Decimal(response.json()["shipment"]["lines"][0]["picked"]) == 40
-    assert permission_events() == []
+    # Отправка редактора (project-ship) сама фиксирует решение упаковывать; project-pack обходится без записи.
+    assert (len(permission_events()) == 1) == (endpoint == "project-ship")
 
 
 def test_live_kb_without_order_quantity_prevents_auto_permission(shipping_api):
