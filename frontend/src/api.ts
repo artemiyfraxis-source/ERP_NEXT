@@ -1622,6 +1622,21 @@ export interface CableAssemblyPassport {
   verdict: string | null;
   inspector: { id: string; name: string } | null;
   inspected_at: string | null;
+  /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
+  certificate?: PassportCertificate | null;
+}
+export interface PassportRow { label: string; value: string }
+export interface PassportCertificate {
+  issued_on: string;
+  made_on: string | null;
+  made_on_source: "task" | "measurement" | null;
+  customer: string | null;
+  order_number: string;
+  quantity: number;
+  parameters: PassportRow[];
+  mechanical: PassportRow[];
+  climatic: PassportRow[];
+  electrical: PassportRow[];
 }
 
 export type InstrumentKind = "Средство измерений" | "Принадлежность";

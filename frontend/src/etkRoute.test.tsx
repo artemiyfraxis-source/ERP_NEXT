@@ -141,6 +141,23 @@ describe("etkPrintPages with the ПФ scheme", () => {
   });
 });
 
+/** ПФ «Ветвь X3 «C»»: монтаж контактов в разъём (с распиновкой), свивка с шагом, оплётка; отдельный ПФ — разъём X9. */
+function pfCard(): ProjectTechcard {
+  const route: EtkRoute = { source: "generated", final: "b3", blocks: [
+    block("b1", "Ветвь X3 «C», сторона A", [1, 2, 3], { label: "2.3" }),
+    block("b2", "Ветвь X9", [4], { label: "2.4" }),
+    block("b3", "Изделие", [5], { final: true, label: "3" }),
+  ], edges: [{ from: "b1", to: "b3", per_unit: 1 }, { from: "b2", to: "b3", per_unit: 1 }] };
+  const wire = { name: "НВ4 0,12 белый, синий", art: "", pins: [1, 2] };
+  return { id: "t", project: "P-1", item_index: "КБ1", product_name: "Жгут", revision: 1, document: { route, operations: [
+    { position: 1, code: "INS_terminal_2,54-6,3", type: "insTerminal", title: "Монтаж контактов в разъём X3 «C»", connector: "X3 «C»", side: "A", fields: { wires: [wire] } },
+    { position: 2, code: "TWIST", type: "twist", title: "Свивка X3 «C»", connector: "X3 «C»", fields: { twist: { pitch: "20" } } },
+    { position: 3, code: "INS_BRAID", type: "insBraid", title: "Надеть оплётку X3 «C»", connector: "X3 «C»" },
+    { position: 4, code: "INS_terminal_2,54-6,3", type: "insTerminal", title: "Монтаж контактов в разъём X9", connector: "X9", side: "A", fields: { wires: [{ name: "МГТФ 0,35 красный", pins: [1] }] } },
+    { position: 5, code: "HEAT_TTK_short", type: "heatTtk", title: "Усадка", connector: "X3 «C»" },
+  ] } } as unknown as ProjectTechcard;
+}
+
 const principal: Principal = { user: { id: "u", email: "t@x.ru", name: "Технолог", department: "" }, roles: [], permissions: {} };
 
 async function renderSheet(route?: EtkRoute) {
@@ -394,7 +411,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(container.querySelectorAll(".etk-dag-col")).toHaveLength(3);
   });
 
-  it("shows each operation in its box by its own generator label, the card code only under it in the open box", async () => {
+  it("shows each operation in its box by its own generator label, no card code under it, not even in the open box", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const card = techcard(branched);
@@ -408,8 +425,47 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(ops(/Изделие/)).toEqual(["05Операция 5"]);
     fireEvent.click(boxOf(/Опрессовка/).querySelector(".etk-dag-title")!);
     fireEvent.click(boxOf(/Опрессовка/).querySelector(".etk-dag-title")!);
-    expect(within(boxOf(/Опрессовка/)).getByRole("button", { name: /^03/ }).querySelector("small")).toHaveTextContent("CUT_WIRE_auto");
+    expect(within(boxOf(/Опрессовка/)).getByRole("button", { name: /^03/ }).querySelector("small")).toBeNull();
     expect(within(boxOf(/Резка провода/)).getByRole("button", { name: /^01/ }).querySelector("small")).toBeNull();
+    expect(diagramOf().textContent).not.toMatch(/CUT_|INS_|HEAT_/);
+  });
+
+  it("shows the twist pitch as a short muted note on the row, with no type code or repeated target", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const card = pfCard();
+    render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    await screen.findByRole("region", { name: "Схема полуфабрикатов" });
+    const row = within(boxOf(/Ветвь X3/)).getByRole("button", { name: /^02/ });
+    expect(row.querySelector(".etk-dag-note")).toHaveTextContent("шаг 20 мм");
+    expect(row).toHaveTextContent("02Свивка X3 «C»");
+    expect(diagramOf().textContent).not.toMatch(/INS_|HEAT_|TWIST/);
+  });
+
+  it("puts «Открыть ЭТК этого ПФ» in the block header and «Открыть задание» only for a ПФ with a task", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => new Response(JSON.stringify(String(input).includes("/api/production/tasks")
+      ? { tasks: [{ id: "task-7", project: "P-1", item: "КБ1", created_at: "2026-12-01", operations: [{ id: "o1", stage_key: "b1" }] }], next_cursor: null }
+      : { items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    render(<EtkSheet card={pfCard()} principal={{ ...principal, permissions: { production: "view" } }} onChange={() => undefined} />);
+    await screen.findByRole("region", { name: "Схема полуфабрикатов" });
+    const branch = boxOf(/Ветвь X3/);
+    expect(within(branch).getByRole("button", { name: "Открыть ЭТК этого ПФ" })).toHaveAttribute("title", "Открыть ЭТК этого ПФ");
+    await waitFor(() => expect(within(branch).getByRole("link", { name: "Открыть задание" })).toHaveAttribute("href", "?section=production&task=task-7"));
+    expect(within(boxOf(/Изделие/)).queryByRole("link", { name: "Открыть задание" })).toBeNull();
+  });
+
+  it("opens the ПФ document with the pin table for the connectors of that ПФ only", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    render(<EtkSheet card={pfCard()} principal={principal} onChange={() => undefined} />);
+    await screen.findByRole("region", { name: "Схема полуфабрикатов" });
+    fireEvent.click(within(boxOf(/Ветвь X3/)).getByRole("button", { name: "Открыть ЭТК этого ПФ" }));
+    const doc = await screen.findByRole("dialog", { name: /ЭТК ПФ/ });
+    const table = await within(doc).findByRole("table", { name: "Провод и контакт разъёма" });
+    const rows = within(table).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    expect(rows).toEqual([["НВ4 0,12 белый, синий", "белый", "0,12", "X3 «C» · A", "1"], ["НВ4 0,12 белый, синий", "синий", "0,12", "X3 «C» · A", "2"]]);
+    expect(doc.textContent).not.toContain("X9");
+    expect(doc.textContent).not.toMatch(/INS_|HEAT_/);
   });
 });
 

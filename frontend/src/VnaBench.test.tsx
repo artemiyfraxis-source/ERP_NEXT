@@ -768,3 +768,35 @@ it("names an item by its factory number and keeps the task position only after i
   expect(targetTitle({ ...kb, serial: "FRX.591К.3.КБ1.3" })).toBe("FRX.591К.3.КБ1.3 · Кабель КБ1 · ПЗ-0001, поз. 3");
   expect(targetTitle(kb)).toBe("ПЗ-0001 · 591К.3.КБ1, изделие № 3 · Кабель КБ1");
 });
+
+it("looks up the item named by the ОТК link once and preselects it without opening a session", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null }));
+  const resolve = vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [{ ...kb, serial: "FRX.831К.КБ1.3" }] });
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  expect(await screen.findByRole("heading", { name: /FRX\.831К\.КБ1\.3/ })).toBeInTheDocument();
+  expect(resolve).toHaveBeenCalledExactlyOnceWith("FRX.831К.КБ1.3");
+  expect(screen.getByLabelText("СИ или КБ — скан или номер")).toHaveValue("FRX.831К.КБ1.3");
+  expect(start).not.toHaveBeenCalled();   // F5 or a bookmark must not start a session
+  fireEvent.click(screen.getByRole("button", { name: /Открыть сеанс/ }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+});
+
+it("shows why the item from the ОТК link cannot be started yet", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, device: { ...state().device, agent_online: false } }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [{ ...kb, serial: "FRX.831К.КБ1.3" }] });
+  const start = vi.spyOn(vnaBenchApi, "startSession");
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  expect(await screen.findByText("Проверьте связь с ВАЦ и готовность прибора")).toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("says in Russian that the factory number from the ОТК link is unknown", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [] });
+  const start = vi.spyOn(vnaBenchApi, "startSession");
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.9" />);
+  expect(await screen.findByText(/Изделие с заводским номером «FRX\.831К\.КБ1\.9» не найдено/)).toBeInTheDocument();
+  expect(start).not.toHaveBeenCalled();
+});

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import date, datetime, time, timedelta
 from heapq import nlargest
 import hashlib
 import json
@@ -40,7 +41,7 @@ from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
-                                                   ProductionSerialRow, ProductionTaskRow)
+                                                   ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import loss_uncertainty_for, norm_for, uncertainty_for, vna_model
@@ -684,6 +685,39 @@ def bench_state(principal: Person, now: Now, factory: Factory, instrument_id: UU
             _expire(factory, now, session_id=session_id)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
+
+
+HISTORY_LIMIT = 500
+
+
+@router.get(PREFIX + "/history")
+def history(_principal: Person, factory: Factory, instrument_id: UUID | None = None,
+            date_from: date | None = None, date_to: date | None = None):
+    """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по Москве."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Дата «с» позже даты «по»")
+    with _refusals(), factory() as uow:
+        vna = _station(uow, instrument_id)
+        if vna is None:
+            return {"rows": [], "truncated": False}
+        m, s, t = ProductionVswrMeasurementRow, ProductionSerialRow, ProductionTaskRow
+        # Only the journal's columns: no curve (`trace`, `traces`) or file bodies of up to 500 measurements.
+        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.max_vswr, m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
+                        s.factory_number, s.serial_number, s.position, t.name, t.item, t.project, t.number)
+                 .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
+                 .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
+        if date_from:
+            query = query.where(m.measured_at >= as_utc(datetime.combine(date_from, time.min, MOSCOW)))
+        if date_to:
+            query = query.where(m.measured_at < as_utc(datetime.combine(date_to + timedelta(days=1), time.min, MOSCOW)))
+        found = uow.session.execute(query).all()
+        rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
+                     serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
+                     task_number=r.number, position=r.position, attempt=r.attempt, verdict=r.verdict,
+                     max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
+                     norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
+                     operator=r.inspector_name) for r in found[:HISTORY_LIMIT]]
+        return {"rows": rows, "truncated": len(found) > HISTORY_LIMIT}
 
 
 def _version(row, version):
