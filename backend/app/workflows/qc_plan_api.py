@@ -157,18 +157,27 @@ def qc_plan(
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
     """Проверки ОТК задания по ЭТК и СТО, нужные СИ из реестра, ход замеров КСВН и причины брака по СТО."""
-    task = _task(uow_factory, task_id)
+    return build_plan(_task(uow_factory, task_id), now, uow_factory, techcards_factory, refs_factory)[0]
+
+
+def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory) -> tuple[dict, dict[str, Any]]:
+    """(план ОТК задания, что ещё знает ЭТК для чек-листа изделия — `qc_items_api`: документ закреплённой ревизии,
+    «Контроль КСВН» с флагом паспорта и основание нормы)."""
     document, etk, current = _task_etk(techcards_factory, task)
     operations = [operation for operation in document.get("operations") or () if isinstance(operation, Mapping)]
     defects = sto_defects([str(operation.get("code") or "") for operation in operations])
     steps = _control_steps(operations)
     coax = coax_config(document) is not None
     vswr = None
+    context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None}
     if coax:
         norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
                 else undefined_norm(NO_ETK_REASON))
-        vswr = _vswr_progress(uow_factory, task, etk_control(document, norm), norm)
+        control = etk_control(document, norm)
+        vswr = _vswr_progress(uow_factory, task, control, norm)
+        shown = _norm_result(norm)
+        context.update(control=control, basis=shown["basis"], source=shown["source"])
         # КСВН и затухание вне нормы (СТО 4.8) — причины брака любой коаксиальной сборки, даже без операций раздела 4.8.
         known = {row["code"] for row in defects}
         defects += [row for row in sto_section_defects("4.8") if _VSWR_METHOD.search(row["method"]) and row["code"] not in known]
@@ -238,4 +247,4 @@ def qc_plan(
         "defects": [{"code": row["code"], "section": row["section"], "defect": row["defect"],
                      "criterion": row["criterion"], "class": row["class"]} for row in defects],
         "sto": sto_reference(),
-    }
+    }, context
