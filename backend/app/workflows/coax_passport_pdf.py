@@ -1,0 +1,977 @@
+"""«Паспорт качества» кабельной сборки — PDF на сервере в фирменном виде Fraxis (владелец 01.12.2026: «нужен как
+электронный паспорт, так и печатный документ в нашем дизайне», «дизайн как на PL / DN»).
+
+Содержание — форма Василия Касаточкина без чертежа заказчика (`coax_passport_form.py`, #1069), разложенная по листу PL / DN
+(`app/shared/fraxis_document.py`): шапка с логотипом, реквизитами, крупным заводским номером и QR-кодом электронного
+паспорта; «Изделие» сеткой; разделы параметров таблицами; нормы КСВН и затухания; итог приёмки коротко (пик, норма,
+решение), средство измерений простым текстом и четыре графика (КСВН портов, затухание S21 / S12) с линиями норм; подписи
+контролёра и начальника ОТК и штамп ОТК «Принято» на месте «М.П.».
+Рисует только то, что дал `serial_passport` (JSON паспорта): значения без данных — пустая клетка для руки.
+Один и тот же паспорт — те же байты: дата выдачи — дата решения ОТК, дата создания PDF — она же.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from io import BytesIO
+import math
+import re
+from typing import Any
+
+from app.shared.clock import MOSCOW
+from app.shared.fraxis_document import COMPANY, FONT, INK, MUTED, RULE, SOFT, FraxisPdf, png_qr
+
+DASH = "—"
+NBSP = "\u00a0"
+BLANK = "____________"
+NORM_COLOR = (200, 30, 30)
+
+# Раздел 4 — по форме ГОСТ Р 2.610-2019 (7.11) и образцам паспортов кабельных сборок (Планар C50SMNM.2, разд. 7, 11, 12;
+# форма Василия Касаточкина): что гарантирует изготовитель, с какого дня считается срок, на что гарантия не
+# распространяется, как транспортировать и хранить, как заявить рекламацию. Сроки ERP не придумывает — по договору.
+WARRANTY = ("Изготовитель гарантирует соответствие изделия требованиям настоящего паспорта при соблюдении условий "
+            "эксплуатации, транспортирования и хранения. Гарантийный срок, срок хранения и срок службы — по договору "
+            "поставки; гарантийный срок исчисляется со дня приёмки ОТК.")
+WARRANTY_EXCLUDED = ("Гарантия не распространяется на изделие с механическими повреждениями (вмятины и надломы соединителей, "
+                     "излом кабеля, изгиб с радиусом меньше допустимого), со следами вскрытия или переделки, а также при "
+                     "нарушении условий эксплуатации, транспортирования и хранения.")
+STORAGE = ("Транспортирование — в закрытом транспорте, в упаковке, защищающей от влаги и механических повреждений. "
+           "Хранение — в упаковке изготовителя.")
+CLAIMS = ("Изготовитель отвечает за качество изготовления сборки; пригодность для конкретной аппаратуры, если её "
+          "изготовителю не сообщили, оценивает заказчик. Рекламации — с указанием заводского номера, номера заказа и "
+          "описанием несоответствия, в порядке, установленном договором.")
+# Раздел 6 — ГОСТ Р 2.610-2019, 7.23: меры безопасности и способ утилизации.
+DISPOSAL = ("Специальных мер безопасности не требуется. Изделие, непригодное для эксплуатации, утилизируют как лом цветных "
+            "металлов и полимерных материалов (пункт сбора отработавшего электротехнического оборудования или вторичного "
+            "сырья) в порядке, установленном у потребителя.")
+
+
+# --- значения ------------------------------------------------------------------------------------------------------
+
+
+def number(value: Any, digits: int = 2) -> str:
+    """1.3 → «1,30» (КСВН — два знака); None — «—»."""
+    if value is None:
+        return DASH
+    text = f"{float(value):.{digits}f}".replace(".", ",")
+    return text.replace("-", "−")
+
+
+def ghz(mhz: Any) -> str:
+    if mhz is None:
+        return ""
+    text = f"{float(mhz) / 1000:.3f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",")
+
+
+def day(value: Any) -> str:
+    """ISO-дата или дата-время → «22.09.2026»; нет — пусто."""
+    if not value:
+        return ""
+    text = str(value)
+    try:
+        parsed = datetime.fromisoformat(text) if "T" in text else datetime.combine(date.fromisoformat(text[:10]), time())
+    except ValueError:
+        return ""
+    return f"{parsed:%d.%m.%Y}"
+
+
+def band_text(band: Sequence[Any] | None) -> str:
+    """[10, 1000] → «10 МГц – 1 ГГц»."""
+    if not band or len(band) < 2 or band[0] is None or band[1] is None:
+        return ""
+    return f"{frequency_text(band[0])} – {frequency_text(band[1])}"
+
+
+def written_norm(value: Any) -> float | None:
+    """Норма КСВН, как она пишется в паспорте: как её дал расчёт нормы (`coax_vswr.norm_step` — до ближайших 0,05) или
+    заказчик; паспорт сам не округляет."""
+    return float(value) if value is not None else None
+
+
+def norm_max_of(norm: Mapping[str, Any]) -> float | None:
+    """Написанная норма КСВН для графика и таблиц; норма не определена — None."""
+    return written_norm(norm.get("vswr_max")) if norm.get("status") == "ok" else None
+
+
+def loss_max_of(norm: Mapping[str, Any]) -> float | None:
+    """Норма вносимых потерь сборки, дБ (`norm.loss`, `insertion_loss_norm`); не определена — None."""
+    loss = norm.get("loss") if isinstance(norm.get("loss"), Mapping) else {}
+    return float(loss["loss_max_db"]) if loss.get("status") == "ok" and loss.get("loss_max_db") is not None else None
+
+
+def norm_number(value: float, unit: str = "") -> str:
+    """Норма как написана: КСВН — «1,45», потери — «2,3» (до 0,1 дБ)."""
+    return number(value, 1 if unit else 2)
+
+
+def plural(count: int, one: str, few: str, many: str) -> str:
+    tail = count % 100
+    if 11 <= tail <= 14:
+        return many
+    return one if count % 10 == 1 else few if 2 <= count % 10 <= 4 else many
+
+
+def vswr_check(passport: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    return next((check for check in passport.get("checks") or () if check.get("kind") == "vswr"), None)
+
+
+def norm_text(norm: Mapping[str, Any]) -> str:
+    if norm.get("status") != "ok":
+        return f"не определена — {norm.get('reason') or 'причина не указана'}"
+    customer = " (норма заказчика)" if norm.get("source") == "customer" else ""
+    return f"не более {number(written_norm(norm.get('vswr_max')))}{customer}"
+
+
+def measured_text(passport: Mapping[str, Any]) -> str:
+    check = vswr_check(passport)
+    measurement = (check or {}).get("measurement") or {}
+    if measurement.get("max_vswr") is not None:
+        at = measurement.get("max_vswr_mhz")
+        return number(measurement["max_vswr"], 3) + (f" (наибольший, на {frequency_text(at)})" if at is not None else "")
+    sample = passport.get("vswr_sample")
+    if sample:
+        return f"выборочный контроль 1 из {sample['every']}"
+    return DASH
+
+
+# Тип СИ в реестре — коротко («ВАЦ»), в паспорте — словами.
+INSTRUMENT_KINDS = {"ВАЦ": "Векторный анализатор цепей"}
+
+
+def instrument_text(instrument: Mapping[str, Any] | None) -> str:
+    """Средство измерений простым текстом (владелец 01.12.2026: «прибор такой-то»): «Векторный анализатор цепей Planar
+    S50180, зав. № 26030095, поверка до 20.08.2027». Инвентарный номер — внутренний, в паспорт не идёт."""
+    if not instrument:
+        return "СИ не указано"
+    name = str(instrument.get("name") or "").strip()
+    kind = INSTRUMENT_KINDS.get(str(instrument.get("instrument_type") or "").strip(), str(instrument.get("instrument_type") or "").strip())
+    text = " ".join(part for part in (kind if kind and not name.casefold().startswith(kind.casefold()) else "", name) if part)
+    if instrument.get("serial_number"):
+        text += f", зав. № {instrument['serial_number']}"
+    if instrument.get("verification_due"):
+        text += f", поверка до {day(instrument['verification_due'])}"
+        if instrument.get("verification_number"):
+            text += f" (свидетельство № {instrument['verification_number']})"
+    else:
+        text += ", поверка не подтверждена"
+    return text
+
+
+def decision_date(passport: Mapping[str, Any]) -> str:
+    """Дата выдачи паспорта — дата решения ОТК по изделию (последний замер); без своего замера — из `certificate`."""
+    return day(passport.get("inspected_at")) or day((passport.get("certificate") or {}).get("issued_on"))
+
+
+def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
+    """Кривые КСВН замера: по концам сборки (`traces` с величиной vswr), иначе общая `trace`. Точки — (МГц, КСВН)."""
+    measurement = (check or {}).get("measurement") or {}
+    series = []
+    for trace in measurement.get("traces") or ():
+        if trace.get("quantity") != "vswr" or not trace.get("trace"):
+            continue
+        label = str(trace.get("name") or "")
+        points = [(float(point["mhz"]), float(point["value"])) for point in trace["trace"]
+                  if point.get("mhz") is not None and point.get("value") is not None]
+        if points:
+            series.append((label, points))
+    if not series and measurement.get("trace"):
+        points = [(float(point["mhz"]), float(point["vswr"])) for point in measurement["trace"]
+                  if point.get("mhz") is not None and point.get("vswr") is not None]
+        if points:
+            series.append(("КСВН", points))
+    return series
+
+
+@dataclass(frozen=True)
+class VswrScale:
+    """Шкала КСВН по данным (владелец 01.12: «деления явно неверные, график нечитаемый»): от 1,00 (или ниже минимума)
+    до наибольшего с запасом, круглые деления; норма на шкале, только если она не дальше ~1,5 размаха шкалы."""
+    minimum: float
+    maximum: float
+    step: float
+    norm_shown: bool
+
+    @property
+    def ticks(self) -> list[float]:
+        return [self.minimum + index * self.step for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+
+def vswr_scale(series, norm_max: float | None) -> VswrScale:
+    values = [value for _label, points in series for _mhz, value in points]
+    low, high = min(values), min(max(values), 5.0)
+    span = max(high - 1.0, 0.02)
+    step = next((step for step in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5) if (span * 1.25) / step <= 5), 1.0)
+    minimum = max(1.0, math.floor(low / step + 1e-9) * step)
+    maximum = math.ceil((high + 0.25 * span) / step - 1e-9) * step
+    shown = norm_max is not None and norm_max - minimum <= 1.5 * (maximum - minimum)
+    if shown and norm_max is not None and norm_max + step / 2 > maximum:
+        maximum = math.ceil((norm_max + step / 2) / step - 1e-9) * step
+    return VswrScale(round(minimum, 4), round(maximum, 4), step, shown)
+
+
+@dataclass(frozen=True)
+class FrequencyAxis:
+    """Ось частоты по всей полосе с круглыми концами: 10–1000 МГц → 0, 100 … 1000 МГц; от 3 ГГц — в ГГц."""
+    minimum: float     # МГц
+    maximum: float
+    step: float
+    unit: str
+    divisor: float
+
+    @property
+    def ticks(self) -> list[float]:
+        return [self.minimum + index * self.step for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+    @property
+    def minor(self) -> list[float]:
+        return [self.minimum + self.step / 2 + index * self.step for index in range(round((self.maximum - self.minimum) / self.step))]
+
+    def label(self, mhz: float) -> str:
+        return f"{mhz / self.divisor:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def frequency_axis(low_mhz: float, high_mhz: float) -> FrequencyAxis:
+    unit, divisor = ("МГц", 1.0) if high_mhz < 3000 else ("ГГц", 1000.0)
+    span = (high_mhz - low_mhz) / divisor
+    nice = (0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000)
+    step = next((step for step in nice if span / step <= 10), 2000) * divisor
+    minimum = math.floor(low_mhz / step + 1e-9) * step
+    maximum = math.ceil(high_mhz / step - 1e-9) * step
+    return FrequencyAxis(minimum, maximum, step, unit, divisor)
+
+
+def frequency_text(mhz: Any) -> str:
+    """898,3 → «898 МГц»; 2400 → «2,4 ГГц»."""
+    if mhz is None:
+        return ""
+    value = float(mhz)
+    if value < 1000:
+        return f"{value:.0f} МГц" if value >= 10 else f"{value:.1f} МГц".replace(".", ",")
+    return f"{value / 1000:.3f}".rstrip("0").rstrip(".").replace(".", ",") + " ГГц"
+
+
+# --- лист ----------------------------------------------------------------------------------------------------------
+
+
+CURVE_COLOR = (25, 80, 190)
+AXIS_ROOM = 9.0       # слева от поля графика — подписи шкалы
+PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
+PANEL_MAX = 80.0      # высота поля графика, мм — не выше
+SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
+STAMP_COLOR = (20, 50, 140)
+MINOR_GRID = (238, 238, 238)
+MAJOR_GRID = (210, 210, 210)
+
+
+def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
+    """Кривые затухания замера: |S21| и |S12| (`traces` с величиной magnitude) → вносимые потери −20·lg|S|, дБ."""
+    measurement = (check or {}).get("measurement") or {}
+    series = []
+    for trace in measurement.get("traces") or ():
+        name = str(trace.get("name") or "")
+        if trace.get("quantity") != "magnitude" or not name.endswith(("S21", "S12")):
+            continue
+        points = [(float(point["mhz"]), -20 * math.log10(float(point["value"]))) for point in trace.get("trace") or ()
+                  if point.get("mhz") is not None and point.get("value") is not None and float(point["value"]) > 0]
+        if points:
+            series.append((name, points))
+    # Прямое направление первым: S21, затем S12.
+    return sorted(series, key=lambda item: not item[0].endswith("S21"))
+
+
+def peak(series: Sequence[tuple[str, Sequence[tuple[float, float]]]]) -> tuple[float, float] | None:
+    """(МГц, значение) наибольшего значения всех кривых; кривых нет — None."""
+    points = [point for _label, values in series for point in values]
+    return max(points, key=lambda point: point[1]) if points else None
+
+
+def peak_frequency(mhz: Any) -> str:
+    """Частота пика в итоге и на графиках: «3,66 ГГц», «898 МГц»."""
+    value = float(mhz)
+    if value >= 1000:
+        return f"{value / 1000:.2f}".replace(".", ",") + " ГГц"
+    return f"{value:.0f} МГц"
+
+
+@dataclass(frozen=True)
+class Scale:
+    """Шкала значений графика: от `minimum` до `maximum` круглыми делениями `step`."""
+    minimum: float
+    maximum: float
+    step: float
+
+    @property
+    def ticks(self) -> list[float]:
+        return [round(self.minimum + index * self.step, 4) for index in range(round((self.maximum - self.minimum) / self.step) + 1)]
+
+
+def _scale(low: float, high: float, steps: Sequence[float], most: int) -> Scale:
+    """От `low` до `high` и ещё больше полделения сверху (место подписи нормы над её линией), делений не больше `most`."""
+    step = next((step for step in steps if (high + 0.6 * step - low) / step <= most), steps[-1])
+    return Scale(low, round(math.ceil((high + 0.6 * step) / step - 1e-9) * step, 4), step)
+
+
+def vswr_panel_scale(values: Sequence[float], norm_max: float | None) -> Scale:
+    """КСВН от 1,0 делениями 0,1 (0,2 / 0,5 при большом КСВН) с местом над нормой и пиком (владелец 01.12: «читаемые
+    деления»)."""
+    return _scale(1.0, min(max([*values, norm_max or 1.0]), 6.0), (0.1, 0.2, 0.5, 1.0), 7)
+
+
+def loss_panel_scale(values: Sequence[float], norm_max: float | None) -> Scale:
+    """Затухание, дБ, от 0 круглыми делениями (0,1 … 5 дБ), с местом над нормой и пиком."""
+    return _scale(0.0, max([*values, norm_max or 0.0, 0.1]), (0.1, 0.2, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0), 7)
+
+
+@dataclass(frozen=True)
+class Panel:
+    title: str
+    points: Sequence[tuple[float, float]]
+    scale: Scale
+    norm: float | None
+    unit: str  # «» у КСВН, «дБ» у затухания
+
+
+def vswr_title(label: str) -> str:
+    """«S11» → «КСВН, порт 1 (S11)», «A:S11» → «КСВН, конец A (S11)»."""
+    if ":" in label:
+        end, parameter = label.split(":", 1)
+        return f"КСВН, конец {end} ({parameter})"
+    return {"S11": "КСВН, порт 1 (S11)", "S22": "КСВН, порт 2 (S22)"}.get(label, label or "КСВН")
+
+
+def chart_panels(passport: Mapping[str, Any]) -> list[Panel]:
+    """Графики паспорта (владелец 01.12: «два графика на одном плохо — лучше 4»): КСВН каждого порта и затухание S21 и
+    S12 отдельно, у пары графиков одна шкала, на каждом — линия нормы."""
+    check = vswr_check(passport)
+    norm = passport.get("norm") or {}
+    vswr, loss = vswr_series(check)[:2], loss_series(check)[:2]
+    vswr_norm, loss_norm = norm_max_of(norm), loss_max_of(norm)
+    panels = []
+    if vswr:
+        scale = vswr_panel_scale([value for _label, points in vswr for _mhz, value in points], vswr_norm)
+        panels += [Panel(vswr_title(label), points, scale, vswr_norm, "") for label, points in vswr]
+    if loss:
+        scale = loss_panel_scale([value for _label, points in loss for _mhz, value in points], loss_norm)
+        panels += [Panel(f"Затухание {label.split(':')[-1]}, дБ", points, scale, loss_norm, "дБ") for label, points in loss]
+    return panels
+
+
+def chart_axis(passport: Mapping[str, Any], panels: Sequence[Panel]) -> FrequencyAxis | None:
+    """Ось частоты графиков — по полосе замера круглыми ГГц; полосы нет — по точкам."""
+    check = vswr_check(passport)
+    frequencies = [mhz for panel in panels for mhz, _value in panel.points]
+    if not frequencies:
+        return None
+    band = ((check or {}).get("measurement") or {}).get("band_mhz") or ()
+    low = float(band[0]) if len(band) > 1 and band[0] is not None else min(frequencies)
+    high = float(band[1]) if len(band) > 1 and band[1] is not None else max(frequencies)
+    return frequency_axis(low, high) if high > low else None
+
+
+def _charts(pdf: FraxisPdf, panels: Sequence[Panel], axis: FrequencyAxis, height: float) -> None:
+    """Графики на всю ширину листа один под другим (владелец 01.12.2026: «расположить подряд и растянуть в ширину»),
+    все одной высоты поля `height`: круглые деления, мелкая сетка — полделения; норма — красной штриховой с подписью,
+    пик — точкой и в заголовке графика."""
+    top = pdf.get_y() + 1.0
+    width = pdf.content_width - AXIS_ROOM - 1.0
+    for index, panel in enumerate(panels):
+        _panel(pdf, panel, axis, pdf.l_margin + AXIS_ROOM, top + index * (height + PANEL_EXTRA) + 5.4, width, height)
+    pdf.set_fill_color(255, 255, 255)   # таблицы ниже берут текущую заливку
+    pdf.set_y(top + len(panels) * (height + PANEL_EXTRA))
+
+
+def chart_split(count: int, first_room: float, second_room: float) -> tuple[int, float]:
+    """(графиков на первой странице, высота поля): все графики одной высоты, паспорт — ровно два листа. Из раскладок с
+    высотой не ниже 90 % наибольшей берётся та, где на первой странице графиков больше (владелец 01.12.2026: на первой
+    — КСВН обоих портов)."""
+    options = []
+    for first in range(count, -1, -1):
+        rooms = ([first_room / first] if first else []) + ([second_room / (count - first)] if count - first else [])
+        options.append((first, min(PANEL_MAX, min(rooms) - PANEL_EXTRA)))
+    best = max(height for _first, height in options)
+    return next((first, height) for first, height in options if height >= 0.9 * best)
+
+
+def _panel(pdf: FraxisPdf, panel: Panel, axis: FrequencyAxis, left: float, top: float, width: float,
+           height: float) -> None:
+    scale = panel.scale
+
+    def x_of(mhz: float) -> float:
+        return left + (mhz - axis.minimum) / (axis.maximum - axis.minimum) * width
+
+    def y_of(value: float) -> float:
+        return top + (scale.maximum - min(scale.maximum, max(scale.minimum, value))) / (scale.maximum - scale.minimum) * height
+
+    unit = f" {panel.unit}" if panel.unit else ""
+    digits = 1 if scale.step >= 0.1 and abs(scale.step * 10 - round(scale.step * 10)) < 1e-9 else 2
+    # Заголовок: что на графике — слева, пик — справа.
+    worst = max(panel.points, key=lambda point: point[1])
+    pdf.set_font(FONT, "B", 8.8)
+    pdf.set_text_color(*INK)
+    pdf.text(left, top - 2.0, panel.title)
+    pdf.set_font(FONT, size=8.2)
+    note = f"пик {number(worst[1])}{unit} на {peak_frequency(worst[0])}"
+    pdf.text(left + width - pdf.get_string_width(note), top - 2.0, note)
+    # Сетка: мелкая — полделения (0,5 ГГц; 0,05 КСВН), основная — на делениях с подписями.
+    pdf.set_line_width(0.1)
+    pdf.set_draw_color(*MINOR_GRID)
+    for mhz in axis.minor:
+        pdf.line(x_of(mhz), top, x_of(mhz), top + height)
+    for value in scale.ticks[:-1]:
+        pdf.line(left, y_of(value + scale.step / 2), left + width, y_of(value + scale.step / 2))
+    pdf.set_draw_color(*MAJOR_GRID)
+    pdf.set_font(FONT, size=7.6)
+    pdf.set_text_color(*SOFT)
+    for value in scale.ticks:
+        pdf.line(left, y_of(value), left + width, y_of(value))
+        label = number(value, digits)
+        pdf.text(left - 1.4 - pdf.get_string_width(label), y_of(value) + 1.1, label)
+    for index, mhz in enumerate(axis.ticks):
+        pdf.line(x_of(mhz), top, x_of(mhz), top + height)
+        label = axis.label(mhz)
+        if index == len(axis.ticks) - 1:
+            # Последнее деление — с единицей, выровнено по правому краю поля (не выходит за поле листа).
+            label = f"{label} {axis.unit}"
+            pdf.text(x_of(mhz) - pdf.get_string_width(label), top + height + 3.8, label)
+        else:
+            pdf.text(x_of(mhz) - pdf.get_string_width(label) / 2, top + height + 3.8, label)
+    pdf.set_draw_color(*RULE)
+    pdf.set_line_width(0.2)
+    pdf.rect(left, top, width, height)
+    # Норма — красная штриховая, подпись над ней у того края, где нет пика.
+    if panel.norm is not None and scale.minimum <= panel.norm <= scale.maximum:
+        pdf.set_draw_color(*NORM_COLOR)
+        pdf.set_line_width(0.4)
+        pdf.set_dash_pattern(dash=1.8, gap=1.1)
+        pdf.line(left, y_of(panel.norm), left + width, y_of(panel.norm))
+        pdf.set_dash_pattern()
+        pdf.set_font(FONT, "B", 7.8)
+        pdf.set_text_color(*NORM_COLOR)
+        label = f"норма ≤ {norm_number(panel.norm, panel.unit)}{unit}"
+        right = x_of(worst[0]) < left + width / 2
+        x = left + width - pdf.get_string_width(label) - 1.0 if right else left + 1.0
+        pdf.text(x, y_of(panel.norm) - 1.1, label)
+    pdf.set_draw_color(*CURVE_COLOR)
+    pdf.set_line_width(0.35)
+    pdf.polyline([(x_of(mhz), y_of(value)) for mhz, value in sorted(panel.points)])
+    pdf.set_fill_color(*NORM_COLOR)
+    pdf.set_draw_color(255, 255, 255)
+    pdf.set_line_width(0.25)
+    pdf.ellipse(x_of(worst[0]) - 1.3, y_of(worst[1]) - 1.3, 2.6, 2.6, style="DF")
+    pdf.set_text_color(*INK)
+
+
+def series_name(label: str) -> str:
+    """«S11» → «сторона 1 (S11)», «A:S11» → «конец A (S11)»; общая кривая — «КСВН»."""
+    if ":" in label:
+        end, parameter = label.split(":", 1)
+        return f"конец {end} ({parameter})"
+    return {"S11": "сторона 1 (S11)", "S22": "сторона 2 (S22)"}.get(label, label)
+
+
+def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
+    certificate = passport.get("certificate")
+    if certificate:
+        return list(certificate.get("parameters") or ())
+    product = passport.get("product") or {}
+    ends = {end.get("side"): end.get("article") for end in product.get("ends") or ()}
+    cable = product.get("cable") or {}
+    name = cable.get("name") or ""
+    rows = [("Разъём (сторона 1)", ends.get("A") or ""), ("Разъём (сторона 2)", ends.get("B") or ""),
+            ("Длина, м", number(product["length_m"], 3) if product.get("length_m") is not None else ""),
+            ("Марка кабеля", f"{name} ({cable['standard']})" if name and cable.get("standard") else name)]
+    return [{"label": label, "value": value} for label, value in rows if value]
+
+
+def document_designation(factory_number: str) -> str:
+    """Номер паспорта — свой у каждого изделия (владелец 01.12.2026): «ПС.» + заводской номер без «FRX.»:
+    «FRX.831К.КБ2.1» → «ПС.831К.КБ2.1». Заводского номера нет — «ПС»."""
+    number = factory_number.strip()
+    number = number[4:] if number.upper().startswith("FRX.") else number
+    return f"ПС.{number}" if number else "ПС"
+
+
+def product_designation(factory_number: str) -> str:
+    return re.sub(r"\.\d+$", "", factory_number.strip())
+
+
+NORM_BY_COMPONENTS = "по комплектующим, СТО ФРАК-002-2026 п. 13.2"
+
+
+def norm_line(norm: Mapping[str, Any]) -> str:
+    """Одна строка нормы: значение, полоса (единственное место полосы на листе) и откуда норма."""
+    if norm.get("status") != "ok":
+        return f"не определена — {norm.get('reason') or 'причина не указана'}"
+    band = band_text(norm.get("band_mhz"))
+    if norm.get("source") == "customer":
+        basis = str(norm.get("basis") or "")
+        document = basis.split("; ", 1)[1] if "; " in basis else basis
+        source = f"по документу заказчика{': ' + document if document else ''}"
+    else:
+        source = NORM_BY_COMPONENTS
+    return f"не более {number(written_norm(norm.get('vswr_max')))}" + (f" в полосе {band}" if band else "") + f" ({source})"
+
+
+_JOINED = (("Центральный проводник (материал)", "Центральный проводник (диаметр), мм", "Центральный проводник"),
+           ("Изоляция (материал)", "Изоляция (диаметр), мм", "Изоляция"),
+           ("Внешняя оболочка (материал)", "Внешняя оболочка (диаметр), мм", "Оболочка"))
+SHIELD, SHIELD_DIAMETER = "Экран", "Диаметр экрана, мм"
+
+# Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку; материалы — русскими словами).
+_SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."), ("луженый", "луж."))
+_BEND = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*\(однократный изгиб\);\s*(\d+(?:[.,]\d+)?)\s*\(многократный изгиб\)\s*$")
+BEND_ONCE, BEND_MANY = "Радиус однокр., мм", "Радиус многокр., мм"
+# Вид экрана — первые слова его материала в карточке кабеля («оплётка, лужёный омеднённый алюминий»).
+SHIELD_KINDS = ("двойная оплётка", "двойная оплетка", "оплётка", "оплетка", "фольга", "обмотка", "спираль")
+
+
+def _short(value: str) -> str:
+    """«медь лужёная, 19×0,18» → «медь луж. 19×0,18»."""
+    for word, short in _SHORT_WORDS:
+        value = value.replace(word, short)
+    return value.replace("., ", ". ")
+
+
+def shield_texts(text: str, diameter: str = "") -> list[str]:
+    """Варианты строки «Экран» от полного к короткому (печатается первый, что помещается в клетку): вид и материал
+    русскими словами (владелец 01.12.2026: не «CCA» / «Al»), с диаметром, если влезает. «оплётка, лужёный омеднённый
+    алюминий» и «оплётка алюминий омеднённый лужёный» → «оплётка, лужёный омеднённый алюминий; Ø 3,50 мм», …,
+    «оплётка, луж. омедн. алюминий»."""
+    text = " ".join(str(text or "").split())
+    kind = next((kind for kind in SHIELD_KINDS if text.casefold().startswith(kind)), "")
+    material = text[len(kind):].strip(" ,;") if kind else text
+    words = material.casefold()
+    short = _short(material)
+    if "омедн" in words and "алюмини" in words:
+        tinned = "лужён" in words or "лужен" in words
+        material = ("лужёный " if tinned else "") + "омеднённый алюминий"
+        short = ("луж. " if tinned else "") + "омедн. алюминий"
+    full = ", ".join(part for part in (kind, material) if part)
+    brief = ", ".join(part for part in (kind, short) if part)
+    size = f"; Ø{NBSP}{diameter}{NBSP}мм" if diameter else ""
+    return list(dict.fromkeys(item for item in (full + size, brief + size, full, brief) if item))
+
+
+def technical_rows(passport: Mapping[str, Any], fits=None) -> list[tuple[str, str]]:
+    """«Основные технические данные» кабеля и сборки из карточки кабеля: материал и диаметр слоя — одной строкой
+    («ПЭ; Ø 2,95 мм»), цвет — в оболочке («ПВХ, чёрный; Ø 5,00 мм»), экран — вид и материал словами; радиус изгиба —
+    однократный и многократный отдельными строками; климатические и справочные электрические данные. `fits(text)` —
+    помещается ли значение в клетку (нет — экран без диаметра, затем короче)."""
+    certificate = passport.get("certificate") or {}
+    rows = {row["label"]: row["value"] for row in _parameter_rows(passport)}
+    colour = rows.pop("Цвет", "")
+    jacket = rows.get("Внешняя оболочка (материал)", "")
+    if colour and jacket and colour.casefold() not in jacket.casefold():
+        rows["Внешняя оболочка (материал)"] = f"{jacket}, {colour}"
+    order = list(rows)
+    if SHIELD in rows or SHIELD_DIAMETER in rows:
+        texts = shield_texts(rows.get(SHIELD, ""), rows.get(SHIELD_DIAMETER, ""))
+        anchor = order.index(SHIELD if SHIELD in rows else SHIELD_DIAMETER)
+        order[anchor] = SHIELD
+        rows[SHIELD] = next((text for text in texts if fits is None or fits(text)), texts[-1])
+        if SHIELD_DIAMETER in order:
+            order.remove(SHIELD_DIAMETER)
+    for material, diameter, title in _JOINED:
+        if material in rows or diameter in rows:
+            value = "; ".join(part for part in (rows.get(material, ""), f"Ø{NBSP}{rows[diameter]}{NBSP}мм" if rows.get(diameter) else "")
+                              if part)
+            anchor = order.index(material if material in rows else diameter)
+            order[anchor] = title
+            rows[title] = value
+            for key in (material, diameter):
+                if key in order and key != title:
+                    order.remove(key)
+    result = [(SHORT_LABELS.get(label, label), rows[label] if label == SHIELD else _short(rows[label])) for label in order]
+    for row in (*(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
+                *(certificate.get("electrical") or ())):
+        bend = _BEND.match(row["value"])
+        if bend:
+            result += [(BEND_ONCE, bend[1]), (BEND_MANY, bend[2])]
+            continue
+        result.append((SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", "")), _short(row["value"])))
+    return result
+
+
+SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Радиус изгиба, мм",
+                "Диапазон рабочей температуры кабеля, °C": "Температура, °C",
+                "Вносимые потери кабеля, дБ/м": "Затухание кабеля, дБ/м",
+                "Затухание кабеля, дБ/м": "Затухание кабеля, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
+                "Волновое сопротивление, Ом": "Импеданс, Ом", "Центральный проводник": "Центр. проводник",
+                "Экранное затухание, дБ": "Экранное затухание, дБ"}
+# Порядок раздела 2 (владелец 01.12.2026: «отсортировать правильно», «разъёмы самые первые»): разъёмы, электрические,
+# конструкция, эксплуатация — подряд, по две пары в строке. Подписи вне списка — перед эксплуатацией. Затухание кабеля
+# по таблице изготовителя не печатается (владелец 01.12.2026: «у нас есть уже измеренное затухание») — норма затухания
+# считается по нему внутри.
+TECHNICAL_ORDER = ("Разъём (сторона 1)", "Разъём (сторона 2)",
+                   "КСВН, не более", "Затухание, не более", "Диапазон частот", "Импеданс, Ом", "Ёмкость, пФ/м",
+                   "Экранное затухание, дБ",
+                   "Длина, м", "Марка кабеля", "Центр. проводник", "Изоляция", "Экран", "Оболочка")
+OPERATION_ORDER = ("Температура, °C", BEND_ONCE, BEND_MANY, "Радиус изгиба, мм")
+HIDDEN_LABELS = ("Затухание кабеля, дБ/м",)
+WIDE = ("Марка кабеля", "Диапазон частот")
+NORM_LABELS = ("КСВН, не более", "Затухание, не более", "Диапазон частот")
+
+
+def _pair_rows(cells: list[tuple[str, str, bool]]) -> list[list[tuple[str, str, bool]]]:
+    """Пары по строкам; нечётное число — одна клетка (первая найденная из `WIDE`, иначе последняя) на всю ширину на
+    своём месте."""
+    if len(cells) % 2 == 0:
+        return [cells[index:index + 2] for index in range(0, len(cells), 2)]
+    wide = next((cell for label in WIDE for cell in cells if cell[0] == label), cells[-1])
+    position = cells.index(wide)
+    rest = [cell for cell in cells if cell is not wide]
+    rows = [rest[index:index + 2] for index in range(0, len(rest), 2)]
+    rows.insert(min((position + 1) // 2, len(rows)), [wide])
+    return rows
+
+
+def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, str, bool]]]:
+    """Раздел 2 сеткой: разъёмы, нормы (жирным), данные кабеля и эксплуатация в порядке `TECHNICAL_ORDER` /
+    `OPERATION_ORDER`, по две пары в строке, без пустых половин. Норма КСВН не определена — её строка первой на всю
+    ширину."""
+    norm = passport.get("norm") or {}
+    cells: dict[str, str] = {}
+    lead: list[list[tuple[str, str, bool]]] = []
+    if norm.get("status") == "ok":
+        cells["КСВН, не более"] = number(written_norm(norm.get("vswr_max")))
+        cells["Диапазон частот"] = band_text(norm.get("band_mhz")) or DASH
+    else:
+        lead.append([("КСВН, не более", norm_line(norm), True)])
+    loss = loss_max_of(norm)
+    if loss is not None:
+        cells["Затухание, не более"] = f"{norm_number(loss, 'дБ')}{NBSP}дБ"
+    for label, value in technical_rows(passport, fits):
+        if label not in HIDDEN_LABELS:
+            cells.setdefault(label, value)
+    known = set(TECHNICAL_ORDER) | set(OPERATION_ORDER)
+    order = [*TECHNICAL_ORDER, *(label for label in cells if label not in known), *OPERATION_ORDER]
+    return lead + _pair_rows([(label, cells[label], label in NORM_LABELS) for label in order if cells.get(label)])
+
+
+def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    certificate = passport.get("certificate") or {}
+    revision = etk.get("revision") if etk.get("revision") is not None else DASH
+    pdf.section("1 Основные сведения об изделии")
+    rows = [
+        [("Наименование", product.get("name") or etk.get("product_name") or DASH)],
+        [("Обозначение", product_designation(factory) or DASH), ("Заводской номер", factory or "не выдан")],
+        [("Изготовитель", COMPANY), ("Дата изготовления", day(certificate.get("made_on")))],
+        [("Заказ", certificate.get("order_number") or product.get("project") or ""),
+         ("Получатель", certificate.get("customer") or "")],
+    ]
+    if etk.get("techcard_id"):
+        rows.append([("Изготовлено по", f"ЭТК {etk.get('item_index')}, ред. {revision} (технологическая документация изготовителя)")])
+    # Комплектность (ГОСТ Р 2.610-2019, 7.10) — строкой: сборка поставляется одна, с паспортом (как «Комплект поставки»
+    # в паспортах Планара).
+    rows.append([("Комплект поставки", f"кабельная сборка — 1 шт.; паспорт {document_designation(factory)} — 1 экз.")])
+    pdf.fields(rows)
+
+
+def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """Как в паспортах Планара: сначала то, что проверяется при выпуске (нормы КСВН и затухания, полоса), затем данные
+    кабеля и сборки — ровной сеткой, каждая строка в одну строчку (владелец 01.12.2026). Основание нормы — только в
+    свойствах PDF (`norm_line`)."""
+    rows = technical_grid(passport, fits=pdf.grid_fits)
+    pdf.section("2 Основные технические данные", keep=min(10 + 5.1 * len(rows), 40))
+    pdf.grid(rows)
+
+
+RESOURCES_TITLE = "4 Ресурсы, сроки службы и хранения, гарантии изготовителя"
+DISPOSAL_TITLE = "5 Сведения об утилизации"
+SECTION_HEAD = 6.6   # отступ и подпись раздела, мм
+
+
+def _texts_height(pdf: FraxisPdf, texts: Sequence[str], size: float = 9.0) -> float:
+    """Высота абзацев `paragraph` на листе, мм (строки считает сам fpdf)."""
+    pdf.set_font(FONT, size=size)
+    lines = sum(len(pdf.multi_cell(0, size * 0.44, text, dry_run=True, output="LINES")) for text in texts)
+    return lines * size * 0.44 + 0.4 * len(texts)
+
+
+def _legal_blocks(pdf: FraxisPdf) -> list[tuple[str, tuple[str, ...], float]]:
+    """Разделы 4 и 5 (ГОСТ Р 2.610-2019, 7.11 и 7.23) с их высотой; упаковывание и «Особые отметки» владелец
+    01.12.2026 убрал («5 и 7 пункт убрать»)."""
+    blocks = ((RESOURCES_TITLE, (WARRANTY, WARRANTY_EXCLUDED, STORAGE, CLAIMS)), (DISPOSAL_TITLE, (DISPOSAL,)))
+    return [(title, texts, SECTION_HEAD + _texts_height(pdf, texts)) for title, texts in blocks]
+
+
+def _legal(pdf: FraxisPdf, title: str, texts: Sequence[str], height: float) -> None:
+    pdf.section(title, keep=height - SECTION_HEAD)
+    for text in texts:
+        pdf.paragraph(text)
+
+
+def calibration_text(check: Mapping[str, Any]) -> str:
+    """Калибровка и настройка замера простым текстом (владелец 01.12.2026: «прибор такой-то, калибровка так»):
+    «Калибровка: АКМ ACM2520, зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.» Поправки на
+    переходы (СИ.034 / СИ.035) — внутренняя запись ОТК, в паспорт не идут."""
+    measurement = check.get("measurement") or {}
+    calibration = check.get("calibration") if isinstance(check.get("calibration"), Mapping) else {}
+    sentences = []
+    if calibration.get("kit"):
+        sentences.append("Калибровка: " + ", ".join(part for part in (
+            str(calibration["kit"]), f"зав. № {calibration['serial_number']}" if calibration.get("serial_number") else "",
+            day(calibration.get("date"))) if part) + ".")
+    points = measurement.get("points") or max((len(points) for _label, points in vswr_series(check)), default=0)
+    power = check.get("power_dbm")
+    sweep = [f"Мощность {number(power, 0)}{NBSP}дБм" if power is not None else "",
+             f"{points}{NBSP}{plural(int(points), 'точка', 'точки', 'точек')}" if points and int(points) > 1 else "",
+             band_text(measurement.get("band_mhz"))]
+    sweep = [part for part in sweep if part]
+    if sweep:
+        sentences.append(", ".join(sweep) + ".")
+    return " ".join(sentences)
+
+
+VERDICT_OPTIONS = ("Годно", "Не годно")
+VSWR_STATES = {"border": "На границе допуска"}
+
+
+def loss_outcome(check: Mapping[str, Any], norm: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Затухание замера: из паспорта (`check.loss` — записанное стендом или посчитанное сервером), иначе по трассам
+    S21 / S12 и норме `norm.loss`. Трасс затухания нет — None."""
+    if "loss" in check:
+        loss = check.get("loss")
+        return dict(loss) if isinstance(loss, Mapping) and loss.get("peak_db") is not None else None
+    found = peak(loss_series(check))
+    if found is None:
+        return None
+    limit = loss_max_of(norm)
+    return {"peak_db": found[1], "peak_mhz": found[0], "norm_db": limit,
+            "verdict": None if limit is None else "pass" if found[1] <= limit + 1e-9 else "fail"}
+
+
+def _options(verdict: str | None) -> tuple[tuple[str, bool], ...]:
+    """Флажки «☑ Годно ☐ Не годно» (владелец 01.12.2026): pass — первый, fail — второй, иначе ни один (на границе,
+    норма не определена)."""
+    return ((VERDICT_OPTIONS[0], verdict == "pass"), (VERDICT_OPTIONS[1], verdict == "fail"))
+
+
+def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, tuple[tuple[str, bool], ...]]],
+                                                            list[list[tuple[str, str]]]]:
+    """Итог приёмки коротко (владелец 01.12.2026: «итог нормальный — типа пик 1,38, норма»): строка КСВН и строка
+    затухания «пик … (на … ГГц), норма ≤ …» с флажками «Годно» / «Не годно»; затем средство измерений простым текстом
+    (обычным шрифтом)."""
+    results: list[tuple[str, str, tuple[tuple[str, bool], ...]]] = []
+    plain: list[list[tuple[str, str]]] = []
+    norm = passport.get("norm") or {}
+    for check in passport.get("checks") or ():
+        measurement = check.get("measurement") or {}
+        manual = f"; вердикт назначен вручную: {measurement.get('verdict_reason')}" if measurement.get("verdict_manual") else ""
+        worst, at = measurement.get("max_vswr"), measurement.get("max_vswr_mhz")
+        # Строка КСВН — решение по одному КСВН; решение изделия (`verdict`) — худшее из КСВН и затухания.
+        vswr = check.get("vswr_verdict") or check.get("verdict")
+        border = vswr == "border"
+        value = DASH if worst is None else f"пик {number(worst, 3 if border else 2)}" + (
+            f" (на {peak_frequency(at)})" if at is not None else "")
+        norm_max = norm_max_of(norm)
+        if worst is not None and norm_max is not None:
+            value += f", норма ≤ {number(norm_max)}"
+        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
+        name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
+        state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
+        results.append(("КСВН", f"{value}{state}{manual}", _options(vswr)))
+        loss = loss_outcome(check, norm)
+        if loss is not None:
+            text = f"пик {number(loss['peak_db'])}{NBSP}дБ (на {peak_frequency(loss['peak_mhz'])})"
+            text += (f", норма ≤ {norm_number(loss['norm_db'], 'дБ')}{NBSP}дБ" if loss["norm_db"] is not None
+                     else ", норма не определена")
+            results.append(("Затухание", text, _options(loss["verdict"])))
+        plain.append([("Средство измерений", " ".join(part for part in (
+            instrument_text(check.get("instrument")) + ".", calibration_text(check)) if part))])
+    control = passport.get("control") or {}
+    if results and control.get("mode") == "sample":
+        plain.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
+    return results, plain
+
+
+DRAFT_MARK = "на границе — требуется перемер"
+DRAFT_TEXT = ("КСВН на границе допуска (в пределах ± U ВАЦ от нормы, СТО ФРАК-002-2026 п. 13.3) — требуется перемер; "
+              "паспорт не выдаётся до повторного замера или решения контролёра (п. 12.4)")
+
+
+def is_draft(passport: Mapping[str, Any]) -> bool:
+    """Изделие «на границе допуска» (три зоны, как у стенда ВАЦ): паспорт только черновиком, в архив не идёт."""
+    return any(check.get("verdict") == "border" for check in passport.get("checks") or ())
+
+
+def _accepted(passport: Mapping[str, Any]) -> bool:
+    checks = list(passport.get("checks") or ())
+    if checks:
+        # Решение изделия — худшее из КСВН и затухания (владелец 01.12.2026).
+        norm = passport.get("norm") or {}
+        return all(check.get("verdict") == "pass" and (loss_outcome(check, norm) or {}).get("verdict") != "fail"
+                   for check in checks)
+    units = [unit for unit in (passport.get("vswr_sample") or {}).get("units") or () if unit.get("verdict")]
+    return bool(units) and all(unit.get("verdict") == "pass" for unit in units)
+
+
+def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    name = product.get("name") or etk.get("product_name") or "Изделие"
+    pdf.section("3 Свидетельство о приёмке", keep=40)
+    identity = f"{name}, обозначение {product_designation(factory) or DASH}, заводской номер {factory or 'не выдан'},"
+    if _accepted(passport):
+        pdf.paragraph(f"{identity} изготовлено и принято в соответствии с обязательными требованиями государственных "
+                      "(национальных) стандартов, действующей технической документацией и признано годным для эксплуатации.")
+    elif is_draft(passport):
+        pdf.paragraph(f"{identity} решение о приёмке не принято: {DRAFT_TEXT}.", bold=True)
+    else:
+        pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
+    results, plain = _acceptance_rows(passport)
+    if results:
+        pdf.verdicts(results)
+    if plain:
+        pdf.fields(plain, bold=False)
+    sample = passport.get("vswr_sample")
+    if not passport.get("checks") and sample:
+        pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило. "
+                      "Результаты выборки партии:")
+        pdf.rows(("№ в партии", "Заводской №", "Результат", "Наибольший КСВН"), [
+            (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
+             number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
+            for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
+
+
+def short_name(name: str) -> str:
+    """«Касаточкин Василий» → «Касаточкин В.», «Иванов Иван Петрович» → «Иванов И. П.»; уже с инициалами — как есть."""
+    words = " ".join(str(name or "").split()).split(" ")
+    if len(words) < 2 or any(word.endswith(".") for word in words[1:]):
+        return " ".join(words).strip()
+    return words[0] + " " + " ".join(f"{word[0]}." for word in words[1:] if word)
+
+
+def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
+    """(ФИО начальника ОТК, дата приёмки) — вход генератора `approval` {head, date}; нет — («», «»): пустые строки."""
+    approval = passport.get("approval") if isinstance(passport.get("approval"), Mapping) else {}
+    return str(approval.get("head") or "").strip(), day(approval.get("date"))
+
+
+def _stamp(pdf: FraxisPdf, x: float, y: float, width: float, height: float, date_text: str) -> None:
+    """Штамп ОТК «Принято» на месте «М.П.» (владелец 01.12.2026: «печать просто по ГОСТу, электронную»): прямоугольник
+    одним цветом, «ОТК» / «ПРИНЯТО» / организация / дата; без фамилий и украшений."""
+    pdf.set_draw_color(*STAMP_COLOR)
+    pdf.set_text_color(*STAMP_COLOR)
+    pdf.set_line_width(0.5)
+    pdf.rect(x, y, width, height, round_corners=True, corner_radius=1.6)
+    lines = (("B", 9.5, "ОТК"), ("B", 9.5, "ПРИНЯТО"), ("", 6.4, COMPANY), ("B", 7.6, date_text))
+    baseline = y + 5.0
+    for style, size, text in lines:
+        pdf.set_font(FONT, style, size)
+        pdf.text(x + (width - pdf.get_string_width(text)) / 2, baseline, text)
+        baseline += size * 0.43 + 0.6
+    pdf.set_text_color(*INK)
+
+
+def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
+    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК —
+    одинаково «ФИО / Подпись / Дата» (владелец 01.12.2026); подпись живая — линия пустая. Слева — место печати: штамп
+    ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.»."""
+    if pdf.get_y() + SIGNS_HEIGHT > pdf.h - pdf.b_margin:
+        pdf.add_page()
+    pdf.ln(2)
+    top = pdf.get_y()
+    stamp_width = 32.0
+    head, approved = approval_of(passport)
+    accepted = decision_date(passport)
+    if head and _accepted(passport):
+        _stamp(pdf, pdf.l_margin, top + 0.5, stamp_width, 19.0, approved or accepted)
+    else:
+        pdf.set_draw_color(*RULE)
+        pdf.set_line_width(0.21)
+        pdf.set_dash_pattern(dash=1, gap=1)
+        pdf.rect(pdf.l_margin, top, stamp_width, 20)
+        pdf.set_dash_pattern()
+        pdf.set_font(FONT, size=8)
+        pdf.set_text_color(*MUTED)
+        pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
+    inspector = short_name((passport.get("inspector") or {}).get("name") or "")
+    head = short_name(head)
+    pdf.set_y(top)
+    pdf.signs([
+        ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", accepted))),
+        ("Начальник ОТК", (("ФИО", head), ("Подпись", ""), ("Дата", (approved or accepted) if head else ""))),
+    ], first=stamp_width + 6, step=6.2)
+    pdf.set_y(max(pdf.get_y(), top + 21))
+
+
+def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
+    x = pdf.w - pdf.r_margin - size
+    pdf.image(BytesIO(png_qr(url)), x=x, y=top, w=size, h=size)
+    pdf.set_font(FONT, size=5.6)
+    pdf.set_text_color(*SOFT)
+    caption = "Электронный паспорт"
+    pdf.text(x + (size - pdf.get_string_width(caption)) / 2, top + size + 2.2, caption)
+    pdf.set_text_color(*INK)
+
+
+def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, public_url: str) -> FraxisPdf:
+    """Паспорт (ПС) по ГОСТ Р 2.610-2019, разд. 8: первый лист — заглавный (наименование «Паспорт», обозначение
+    документа), разделы 1–5 в порядке 8.1; неприменимые к кабельной сборке («Комплектность» — изделие поставляется
+    одно, 7.10; «Консервация», «Свидетельство об упаковывании», «Особые отметки» — владелец 01.12.2026; «Движение
+    изделия при эксплуатации», «Ремонт», «Заметки по эксплуатации», «Сведения о цене») исключены по 8.1 / 7.3."""
+    designation = document_designation(factory)
+    # Внизу листа — только «Стр. N из M» (владелец 01.12.2026); номер паспорта — в шапке, «ЧЕРНОВИК» — под ним.
+    pdf = FraxisPdf(form="", created=created)
+    pdf.set_title(f"Паспорт {designation}")
+    pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
+    qr_size = 22.0 if public_url else 0.0
+    meta = (f"ЧЕРНОВИК: {DRAFT_MARK}",) if is_draft(passport) else ()
+    top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
+    if public_url:
+        _qr(pdf, public_url, top, qr_size)
+    # Владелец 01.12.2026: первая страница — сведения, технические данные, приёмка и сколько поместится графиков на всю
+    # ширину; вторая — остальные графики, разделы 4 и 5, штамп ОТК и подписи. Графики одной высоты — по месту: паспорт
+    # ровно на два листа.
+    _section_1(pdf, passport, factory)
+    _section_2(pdf, passport)
+    _section_5(pdf, passport, factory)
+    limit = pdf.h - pdf.b_margin
+    legal = _legal_blocks(pdf)
+    panels = chart_panels(passport)
+    axis = chart_axis(passport, panels) if panels else None
+    if panels and axis is not None:
+        legal_height = sum(height for _title, _texts, height in legal)
+        second_room = limit - pdf.t_margin - legal_height - SIGNS_HEIGHT - 6.0
+        first, height = chart_split(len(panels), limit - pdf.get_y() - 2.0, second_room)
+        if first:
+            _charts(pdf, panels[:first], axis, height)
+        pdf.add_page()
+        if first < len(panels):
+            _charts(pdf, panels[first:], axis, height)
+        # Остаток второй страницы — поровну между графиками, разделами и подписями: без пустого низа листа.
+        spare = max(0.0, limit - pdf.get_y() - legal_height - SIGNS_HEIGHT - 6.0)
+        gap = min(spare / (len(legal) + 1), 20.0)
+    else:
+        gap = 0.0
+    for title, texts, height in legal:
+        pdf.ln(gap)
+        _legal(pdf, title, texts, height)
+    pdf.ln(3 + gap)
+    _signs(pdf, passport)
+    return pdf
+
+
+def coax_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> bytes:
+    """PDF «Паспорта качества» по JSON `serial_passport`; `public_url` — адрес электронного паспорта для QR (пусто —
+    публичный адрес ERP или ключ не заданы: QR нет, лист тот же)."""
+    product = passport.get("product") or {}
+    factory = str(product.get("factory_number") or "").strip()
+    created = None
+    stamp = passport.get("inspected_at") or (passport.get("certificate") or {}).get("issued_on")
+    if stamp:
+        try:
+            created = datetime.fromisoformat(str(stamp)) if "T" in str(stamp) else datetime.combine(
+                date.fromisoformat(str(stamp)[:10]), time())
+        except ValueError:
+            created = None
+    if created is not None and created.tzinfo is None:
+        created = created.replace(tzinfo=MOSCOW)
+    # Один лист A4 (владелец 01.12): разделы сжаты, график по месту (40–62 мм); не поместилось — переносится.
+    pdf = _sheet(passport, factory, created, public_url)
+    return bytes(pdf.output())

@@ -228,6 +228,12 @@ def test_downsample_keeps_the_maximum_and_the_limit():
     assert points[3334] in kept and len(kept) <= TRACE_LIMIT
 
 
+
+def test_downsample_of_a_transmission_trace_keeps_the_worst_loss():
+    """|S21| прореживается по наименьшему значению: пик затухания паспорта не теряется."""
+    points = [(float(index), 1.0 - (0.5 if index == 777 else 0.0)) for index in range(2000)]
+    assert (777.0, 0.5) in downsample(points, lowest=True) and (777.0, 0.5) not in downsample(points)
+
 def test_real_arinst_export_is_recorded_with_sweep_parameters(setup):
     content = (Path(__file__).parent / "fixtures" / "arinst_vna_dl.s1p").read_bytes()
     measured = _record(
@@ -296,3 +302,42 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     # 1,10: border zone everywhere.
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
     assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER
+
+
+
+def test_a_loss_above_its_norm_leaves_no_accept_to_the_controller():
+    """Ревью #1081: перемер «на границе» по КСВН, но затухание выше нормы — изделие брак: «Принять» отказывается,
+    контролёра не ждут; решение «Брак» несёт затухание перемера."""
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.production.traceability import SerialStatus
+    from app.modules.production.vswr import (
+        LossVerdict, VswrMeasurement, VswrVerdict, awaiting_controller, border_decision,
+    )
+    from app.shared.identity import Actor
+
+    serial = SimpleNamespace(id=uuid4(), status=SerialStatus.IN_PROGRESS, serial_number="ПЗ-1-0001")
+    latest = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=2, instrument_id=uuid4(), band_from_mhz=Decimal(10),
+        band_to_mhz=Decimal(6000), max_vswr=Decimal("1.45"), max_vswr_mhz=Decimal(3000), norm={}, norm_vswr_max=Decimal("1.45"),
+        verdict=VswrVerdict.BORDER, verdict_manual=False, verdict_reason="", inspector_id=uuid4(), inspector_name="К",
+        measured_at=datetime(2026, 12, 1, tzinfo=timezone.utc), file_name="a.s2p", points=2, repeat_of=uuid4(),
+        uncertainty=Decimal("0.03"), loss_peak_db=Decimal("2.4"), loss_peak_mhz=Decimal(5990), loss_norm_db=Decimal("2.3"),
+        loss_verdict=LossVerdict.FAIL)
+    assert latest.outcome is VswrVerdict.FAIL and not awaiting_controller(latest)
+    assert awaiting_controller(replace(latest, loss_verdict=LossVerdict.PASS))
+    added = []
+    vswr = SimpleNamespace(lock_task=lambda _task: None, latest_for_serial=lambda _id: latest,
+                           file=lambda _id: ("a.s2p", b"x"), list_for_serial=lambda _id: [latest],
+                           next_attempt=lambda _id: 3, add=lambda item, _content: added.append(item))
+    uow = SimpleNamespace(vswr=vswr, serials=SimpleNamespace(by_position=lambda _task, _pos: serial),
+                          audit=SimpleNamespace(add=lambda _event: None))
+    actor = Actor(id=uuid4(), name="Контролёр", department="ОТК")
+    with pytest.raises(ProductionValidationError, match="Затухание выше нормы"):
+        border_decision(uuid4(), 1, True, actor, datetime(2026, 12, 1, tzinfo=timezone.utc), uow)
+    decision = border_decision(uuid4(), 1, False, actor, datetime(2026, 12, 1, tzinfo=timezone.utc), uow)
+    assert decision.verdict is VswrVerdict.FAIL and decision.loss_verdict is LossVerdict.FAIL
+    assert (decision.loss_peak_db, decision.loss_norm_db) == (Decimal("2.4"), Decimal("2.3")) and added == [decision]

@@ -20,6 +20,7 @@ from app.modules.production.vna_bench_protocol import ARINST_WIRE_OPS, V2_OPS
 from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow, protocol
 from app.modules.production.vna_sessions import TERMINAL, Override, SessionConflict, StrictModel, ordered_steps, resolved_profile
 from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, VswrVerdict, record_vswr
+from app.modules.references.coax_vswr import measured_loss_norm
 from app.modules.warehouse import devices, vna_jobs
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed, agent_machine
@@ -281,9 +282,9 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
             measurement = record_vswr(RecordVswrCommand(
                 task_id=row.task_id, position=row.product_position, instrument_id=row.instrument_id,
                 file_name="", content=b"", files=files, port_mapping=mapping, norm=norm,
-                actor=principal.actor, now=now,
+                loss_norm_db=measured_loss_norm(norm), actor=principal.actor, now=now,
             ), uow, manage_transaction=False)
-            if measurement.verdict is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
+            if measurement.outcome is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
                 raise SessionConflict("Метод сессии не допускает автоматическую приёмку — "
                                       "выполните повторный замер по подтверждённому плану")
             repository.mark_recorded(session_id, expected_version=payload.expected_version,

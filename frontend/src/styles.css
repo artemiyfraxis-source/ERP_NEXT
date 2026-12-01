@@ -5556,3 +5556,22 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-screen-switch label { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
 .vna-screen-switch select { min-width: 260px; }
 @media (max-width: 1100px) { .vna-screen-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* «Производство» → «Паспорта» (01.12.2026): карточка проекта — КБ и изделия по заводским номерам. */
+.passport-card { display: grid; gap: 14px; }
+.passport-window-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.passport-window-head h2 { margin: 0; font-size: 16px; }
+.passport-head { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.passport-head dt { color: var(--muted-foreground); font-size: 12px; }
+.passport-head dd { margin: 0; font-weight: 600; }
+.passport-kb h3 { margin: 0 0 6px; font-size: 15px; display: flex; align-items: baseline; gap: 8px; }
+.passport-items { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.passport-items th { text-align: left; font-weight: 600; color: var(--muted-foreground); font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.passport-items td { padding: 4px 8px; border-bottom: 1px solid var(--border); height: 30px; }
+.passport-items tbody tr:nth-child(even) td { background: var(--accent); }
+.passport-items .fn { font-weight: 600; white-space: nowrap; }
+.passport-items .num { white-space: nowrap; }
+.passport-actions { display: inline-flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+.passport-actions .link-button { padding: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.passport-actions .link-button:hover { text-decoration: underline; }
+@media (pointer: coarse) { .passport-actions .link-button { display: inline-flex; align-items: center; min-height: 40px; } }

@@ -20,6 +20,7 @@ A(f) — затухание кабеля, дБ/м (карточка кабеля
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 import math
 import re
 from copy import deepcopy
@@ -71,25 +72,46 @@ def norm_step(vswr: float) -> float:
     return round(steps * NORM_STEP, 2)
 
 
-def attenuation_curve(points: Iterable[CoaxAttenuation]) -> tuple[tuple[float, float], ...]:
+def attenuation_curve(points: Iterable[CoaxAttenuation], *, worst: bool = False) -> tuple[tuple[float, float], ...]:
     """(МГц, дБ/м) by frequency; several points of one frequency (nominal / typical / max, two sources) — the smallest:
-    less loss gives the stricter norm."""
+    less loss gives the stricter VSWR norm. `worst` — the largest (the maker's maximum): the loss norm of the assembly
+    is a limit, not a typical value."""
     curve: dict[float, float] = {}
+    pick = max if worst else min
     for point in points:
         freq, loss = float(point.freq_mhz), float(point.loss_db_m)
         if freq > 0 and loss > 0:
-            curve[freq] = min(loss, curve.get(freq, loss))
+            curve[freq] = pick(loss, curve.get(freq, loss))
     return tuple(sorted(curve.items()))
 
 
+def above_table(curve: Sequence[tuple[float, float]], freq_mhz: float) -> float:
+    """Cable loss above the maker's table, dB/m: A(f) = a·√f + b·f — conductor (skin effect) and dielectric loss —
+    through the two highest points (owner 01.12.2026: BS1889's table stops at 3 GHz, the band is 6 GHz). A fit with a
+    negative term (the points rise slower than √f or faster than f) — the single physical term through the top point."""
+    (f1, a1), (f2, a2) = curve[-2], curve[-1]
+    root1, root2 = math.sqrt(f1), math.sqrt(f2)
+    det = root1 * f2 - root2 * f1
+    conductor = (a1 * f2 - a2 * f1) / det
+    dielectric = (root1 * a2 - root2 * a1) / det
+    if dielectric < 0:
+        return a2 * math.sqrt(freq_mhz / f2)
+    if conductor < 0:
+        return a2 * freq_mhz / f2
+    return conductor * math.sqrt(freq_mhz) + dielectric * freq_mhz
+
+
 def loss_db_m(curve: Sequence[tuple[float, float]], freq_mhz: float) -> float | None:
-    """Cable loss at a frequency, dB/m: log-log between the two neighbouring points; beyond the points — the slope of
-    the two outer ones, √f (skin effect) when there is one point. No points — None."""
+    """Cable loss at a frequency, dB/m: log-log between the two neighbouring points; below the first — the slope of the
+    first pair; above the last — `above_table` (a·√f + b·f through the two highest); one point — √f. No points —
+    None."""
     if not curve or freq_mhz <= 0:
         return None
     if len(curve) == 1:
         freq, loss = curve[0]
         return loss * math.sqrt(freq_mhz / freq)
+    if freq_mhz > curve[-1][0]:
+        return above_table(curve, freq_mhz)
     for (f1, a1), (f2, a2) in zip(curve, curve[1:]):
         if freq_mhz <= f2:
             break  # below the first point — the first pair, above the last — the last pair
@@ -270,7 +292,11 @@ def vswr_norm(
         "status": STATUS_UNDEFINED, "reason": "", "vswrMax": None, "bandMhz": [BAND_FROM_MHZ, band_to],
         "s21Db": s21, "lengthM": length_m,
         "cable": {"name": card.name if card is not None else cable_name,
-                  "lossDbM": round(loss_top, 4) if loss_top is not None else None},
+                  "lossDbM": round(loss_top, 4) if loss_top is not None else None,
+                  # The maker's MAXIMUM loss by frequency — the assembly's loss norm reads it at the top of the band
+                  # actually measured (`assembly_loss_norm`).
+                  **({"attenuationMax": [[freq, round(loss, 4)] for freq, loss in attenuation_curve(card.attenuation, worst=True)]}
+                     if card is not None and card.attenuation else {})},
         "ends": found,
     }
     missing = [end for end in found if end["vswr"] is None]
@@ -323,7 +349,8 @@ def _strict_number(value: object) -> float | None:
 
 
 def customer_norm(raw: object) -> dict[str, Any] | None:
-    """`build_config.coax.vswrCustomer` read and checked: {vswrMax, fromMhz, toMhz, basis}. Not set or no КСВН — None
+    """`build_config.coax.vswrCustomer` read and checked: {vswrMax, fromMhz, toMhz, basis[, lossMaxDb]} — затухание
+    заказчика, дБ, необязательно и перекрывает норму затухания по комплектующим. Not set or no КСВН — None
     (the norm by components). КСВН < 1, no band or «от» ≥ «до», no basis — CustomerNormError with the Russian reason."""
     if not isinstance(raw, Mapping):
         return None
@@ -340,7 +367,11 @@ def customer_norm(raw: object) -> dict[str, Any] | None:
     basis = " ".join(str(raw.get("basis") or "").split())
     if not basis:
         raise CustomerNormError("Норма заказчика: укажите основание — ТУ, КД или заказ")
-    return {"vswrMax": round(vswr_max, 3), "fromMhz": round(low, 3), "toMhz": round(high, 3), "basis": basis[:300]}
+    loss = _strict_number(raw.get("lossMaxDb"))
+    if loss is not None and loss <= 0:
+        raise CustomerNormError("Норма заказчика: затухание — больше 0 дБ")
+    return {"vswrMax": round(vswr_max, 3), "fromMhz": round(low, 3), "toMhz": round(high, 3), "basis": basis[:300],
+            **({"lossMaxDb": round(loss, 2)} if loss is not None else {})}
 
 
 def components_of(norm: Mapping[str, Any]) -> dict[str, Any]:
@@ -369,3 +400,74 @@ def with_customer_norm(components: Mapping[str, Any], customer: Mapping[str, Any
         source=SOURCE_CUSTOMER, basis=customer["basis"], customer=dict(customer), components=deepcopy(base),
     )
     return norm
+
+
+# --- Норма вносимых потерь (владелец 01.12.2026: «так же по затуханию») ---------------------------------------------
+
+# Разъём без своей нормы потерь в БД.КОАКС (поля потерь у разъёмов нет): предел MIL-PRF-39012 для SMA —
+# «RF insertion loss: 0,06·√f (ГГц) дБ, max» на разъём (тот же предел у переходов SMA, `rf-norms.json`, MIL-PRF-55339).
+CONNECTOR_LOSS_K = 0.06
+CONNECTOR_LOSS_SOURCE = "MIL-PRF-39012 (SMA): 0,06·√f дБ на разъём"
+LOSS_NORM_STEP = 0.1
+
+
+def insertion_loss_norm(
+    cable_db_m: float | None, length_m: float | None, top_mhz: float | None, connectors: int = 2, *,
+    connector_k: float = CONNECTOR_LOSS_K, customer_db: float | None = None,
+) -> dict[str, Any]:
+    """Insertion-loss norm of an assembly «по комплектующим», like its VSWR norm: the maker's cable attenuation at the top
+    of the band × length + each connector's loss k·√f(GHz) at that frequency, rounded UP to 0,1 dB (a good assembly is
+    never above the written norm). A customer / КД norm (`customer_db`) overrides. Returns {status, reason, lossMaxDb,
+    cableDb, connectorDb, topMhz, source}; no cable loss, length or band top — "undefined" with the reason."""
+    result: dict[str, Any] = {"status": STATUS_UNDEFINED, "reason": "", "lossMaxDb": None, "cableDb": None,
+                              "connectorDb": None, "topMhz": top_mhz, "source": "components"}
+    if customer_db is not None and customer_db > 0:
+        result.update(status=STATUS_OK, lossMaxDb=round(float(customer_db), 2), source=SOURCE_CUSTOMER)
+        return result
+    missing = [text for text, value in (("затухание кабеля", cable_db_m), ("длина сборки", length_m),
+                                        ("верхняя частота полосы", top_mhz)) if value is None or value <= 0]
+    if missing:
+        result["reason"] = "нет данных: " + ", ".join(missing)
+        return result
+    cable = float(cable_db_m) * float(length_m)
+    connector = connectors * connector_k * math.sqrt(float(top_mhz) / 1000)
+    total = math.ceil((cable + connector) / LOSS_NORM_STEP - 1e-9) * LOSS_NORM_STEP
+    result.update(status=STATUS_OK, lossMaxDb=round(total, 1), cableDb=round(cable, 3), connectorDb=round(connector, 3))
+    return result
+
+
+def _band_top(band: object) -> float | None:
+    if isinstance(band, Mapping):
+        band = [band.get("from"), band.get("to")]
+    if isinstance(band, (list, tuple)) and len(band) > 1:
+        return parse_number(band[1])
+    return None
+
+
+def assembly_loss_norm(norm: Mapping[str, Any], top_mhz: float | None = None) -> dict[str, Any]:
+    """`insertion_loss_norm` of an assembly from its КСВН norm (the ETK contract or the measurement's snapshot of it) at
+    the top of the band actually measured — `top_mhz`, else the acceptance band of the norm (the customer's when set):
+    the maker's MAXIMUM cable loss there (`cable.attenuationMax`; an older norm without it — `cable.lossDbM` at the top
+    of the components' band), `lengthM`, one connector per end; the customer's `lossMaxDb` overrides. One source for
+    the bench verdict and the passport."""
+    cable = norm.get("cable") if isinstance(norm.get("cable"), Mapping) else {}
+    ends = [end for end in norm.get("ends") or () if isinstance(end, Mapping)]
+    customer = customer_of(norm) or {}
+    top = top_mhz if top_mhz is not None else _band_top(norm.get("bandMhz"))
+    curve = tuple(sorted((float(freq), float(loss)) for freq, loss in cable.get("attenuationMax") or ()
+                         if parse_number(freq) and parse_number(loss)))
+    if curve and top:
+        cable_loss = loss_db_m(curve, top)
+    else:
+        cable_loss = parse_number(cable.get("lossDbM"))
+        top = _band_top(components_of(norm).get("bandMhz")) or top
+    return insertion_loss_norm(cable_loss, parse_number(norm.get("lengthM")), top, len(ends) or 2,
+                               customer_db=parse_number(customer.get("lossMaxDb")))
+
+
+def measured_loss_norm(norm: Mapping[str, Any], band_to_mhz: object = None) -> Decimal | None:
+    """Норма затухания для записи замера: `assembly_loss_norm` на верхней частоте полосы замера — полосы нормы, а без
+    её верха — полосы, указанной при замере (`band_to_mhz`); нормы нет — None."""
+    top = _band_top(norm.get("bandMhz")) or parse_number(band_to_mhz)
+    found = assembly_loss_norm(norm, top)
+    return Decimal(str(found["lossMaxDb"])) if found["status"] == STATUS_OK and found["lossMaxDb"] is not None else None

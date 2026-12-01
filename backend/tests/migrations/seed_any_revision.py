@@ -333,6 +333,11 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_vswr_measurements", "port_mapping"): None,
     ("production_vswr_measurements", "required_ends"): None,
     ("production_vswr_measurements", "end_results"): None,
+    # 0226: no loss recorded — the peak, its frequency and the norm empty, the verdict «undefined» (ck_production_vswr_loss).
+    ("production_vswr_measurements", "loss_peak_db"): None,
+    ("production_vswr_measurements", "loss_peak_mhz"): None,
+    ("production_vswr_measurements", "loss_norm_db"): None,
+    ("production_vswr_measurements", "loss_verdict"): "undefined",
     ("production_vswr_traces", "name"): "S11",
     ("production_vswr_traces", "quantity"): "vswr",
     ("production_vswr_traces", "points"): 2,
@@ -384,6 +389,16 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     }],
     ("purchasing_internal_projects", "number"): lambda i: f"ВП-{i + 1:03d}",
     **{("warehouse_label_settings", name): (lambda value: lambda i: value)(value) for name, value in _LABEL_SETTINGS.items()},
+    # 0226 passport archive: a «FRX.…» factory number, a batch-sample basis without a measurement, a real PDF and its
+    # SHA-256, versions from 1.
+    ("production_passport_documents", "factory_number"): lambda i: f"FRX.1.КБ1.{i + 1}",
+    ("production_passport_documents", "basis_key"): lambda i: f"sample:seed{i}",
+    ("production_passport_documents", "measurement_id"): lambda i: None,
+    ("production_passport_documents", "version"): lambda i: i + 1,
+    ("production_passport_documents", "file_name"): lambda i: "Паспорт.pdf",
+    ("production_passport_documents", "pdf"): lambda i: b"%PDF-1.3 seed",
+    ("production_passport_documents", "sha256"): lambda i: hashlib.sha256(b"%PDF-1.3 seed").hexdigest(),
+    ("production_passport_documents", "issued_by"): lambda i: "seed",
     # A VSWR band is from < to and its peak lies inside (0142_production_vswr_measurements).
     ("production_vswr_measurements", "band_from_mhz"): lambda i: Decimal(1),
     ("production_vswr_measurements", "band_to_mhz"): lambda i: Decimal(8800),

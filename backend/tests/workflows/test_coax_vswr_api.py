@@ -32,7 +32,7 @@ def _csv(points):
 
 def _both(points):
     return ("# MHz S RI R 50\n" + "\n".join(
-        f"{mhz} {(vswr-1)/(vswr+1)} 0 .8 0 .8 0 {(vswr-1)/(vswr+1)} 0" for mhz, vswr in points
+        f"{mhz} {(vswr-1)/(vswr+1)} 0 .95 0 .95 0 {(vswr-1)/(vswr+1)} 0" for mhz, vswr in points
     )).encode()
 
 
@@ -818,3 +818,50 @@ def test_a_border_unit_is_not_accepted_as_good_by_qc(production_api):  # noqa: F
         repository = SqlAlchemySerialRepository(uow.session)
         with pytest.raises(Exception, match="без брака по КСВН 0"):
             repository.assign_qc(UUID(task["id"]), uuid4(), accepted=1, rejected=0)
+
+
+
+LOSSY = ("# MHz S RI R 50\n" + "\n".join(
+    f"{mhz} {(vswr-1)/(vswr+1)} 0 .8 0 .8 0 {(vswr-1)/(vswr+1)} 0" for mhz, vswr in
+    [(900, 2.5), (1000, 1.10), (2400, 1.30), (3000, 1.20)])).encode()   # |S21| 0,8 — 1,94 дБ при норме 0,9 дБ
+
+
+def test_a_loss_above_the_norm_makes_the_item_fail_everywhere(production_api):  # noqa: F811
+    """0226 (владелец 01.12.2026): затухание выше нормы — брак, как КСВН. Решение по КСВН остаётся «годно»
+    (`vswr_verdict`, `ck_production_vswr_auto_verdict`), готовность изделия — «Не годно»: в ответе замера, в паспорте
+    (без архива), во вкладке «Паспорта» и в карточке ОТК (`acceptance_problems`)."""
+    from app.modules.production.qc_items import acceptance_problems
+    from app.workflows.coax_passport_archive import passport_basis
+
+    client, _ = production_api
+    _card_, task, instrument = _setup(client)
+    recorded = client.post("/api/production/vswr", json=_body(task, instrument, LOSSY))
+    assert recorded.status_code == 200, recorded.text
+    measurement = recorded.json()["measurement"]
+    assert measurement["vswr_verdict"] == "pass" and measurement["verdict"] == "fail"
+    assert measurement["verdict_name"] == "Не годно" and measurement["decision"]["status"] == "fail"
+    assert measurement["loss"] == {"peak_db": 1.938, "peak_mhz": 1000.0, "norm_db": 0.9, "verdict": "fail"}
+    passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
+    [check] = passport["checks"]
+    assert check["verdict"] == "fail" and check["vswr_verdict"] == "pass" and passport["verdict"] == "fail"
+    assert check["loss"]["verdict"] == "fail" and passport_basis(passport) is None
+    with app.state.production_uow_factory() as uow:
+        serial = uow.serials.by_position(UUID(task["id"]), 1)
+        [stored] = uow.vswr.list_for_serial(serial.id)
+    assert stored.verdict.value == "pass" and stored.loss_verdict.value == "fail" and stored.outcome.value == "fail"
+    # Готовность для коробки ОТК и хода замеров (`latest_verdicts`) — тоже худшее.
+    with app.state.production_uow_factory() as uow:
+        assert uow.vswr.latest_verdicts([serial.id]) == {serial.id: stored.outcome}
+    from app.modules.production.qc_items import ReviewCheck, QcReview, ReviewState
+    from datetime import datetime
+    review = QcReview(id=uuid4(), serial_id=serial.id, attempt=1, state=list(ReviewState)[0], version=1, etk_revision=1,
+                      opened_at=datetime(2026, 12, 1), checks=(ReviewCheck(1, "vswr", "КСВН", "", "", "", True),))
+    assert acceptance_problems(review, stored) == ["Затухание выше нормы"]
+    # Годное по затуханию — без помех; затухание без нормы — не мешает.
+    from dataclasses import replace
+    from app.modules.production.vswr import LossVerdict
+    assert acceptance_problems(review, replace(stored, loss_verdict=LossVerdict.PASS)) == []
+    assert acceptance_problems(review, replace(stored, loss_verdict=LossVerdict.UNDEFINED)) == []
+    _as({"quality": "view"})
+    items = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"]
+    assert items[0]["status"] == "rejected" and items[0]["pdf_url"] == ""

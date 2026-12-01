@@ -4,7 +4,7 @@ import os
 import base64
 import hashlib
 import hmac
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
@@ -76,6 +76,38 @@ def public_passport_url(instrument_id: UUID, settings: PublicSettings | None = N
     if not settings.public_base_url or not token:
         return ""
     return f"{settings.public_base_url}/p/{instrument_id.hex}.{token}"
+
+
+def item_passport_token(factory_number: str, secret: SecretStr) -> str:
+    """Подпись электронного паспорта изделия: тот же ключ, что у СИ, своя область «item-passport:» — номер FRX
+    последовательный, без подписи по нему перебирали бы заказчиков."""
+    raw = secret.get_secret_value()
+    if not raw or not factory_number:
+        return ""
+    digest = hmac.new(raw.encode("ascii"), ("item-passport:" + factory_number).encode("utf-8"), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")[:32]
+
+
+def verify_item_passport_token(factory_number: str, supplied: str, secret: SecretStr) -> bool:
+    expected = item_passport_token(factory_number, secret)
+    matches = hmac.compare_digest(supplied.encode("utf-8"), expected.encode("ascii"))
+    return bool(expected) and matches
+
+
+def item_passport_path(factory_number: str, settings: PublicSettings | None = None, *, pdf: bool = False) -> str:
+    """«/p/FRX.591%D0%9A.3.%D0%9A%D0%911.1?k=<подпись>» (кириллица и «/» в номере — %-кодом); без ключа — пусто."""
+    settings = settings or public_settings()
+    token = item_passport_token(factory_number, settings.passport_secret)
+    if not token:
+        return ""
+    return f"/p/{quote(factory_number, safe='.')}{'.pdf' if pdf else ''}?{urlencode({'k': token})}"
+
+
+def item_passport_url(factory_number: str, settings: PublicSettings | None = None) -> str:
+    """Адрес электронного паспорта изделия для QR; публичный адрес ERP или ключ не заданы — пусто (QR не печатается)."""
+    settings = settings or public_settings()
+    path = item_passport_path(factory_number, settings)
+    return settings.public_base_url + path if settings.public_base_url and path else ""
 
 
 def passport_qr_warning(settings: PublicSettings | None = None) -> str:

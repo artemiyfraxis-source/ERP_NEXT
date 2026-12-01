@@ -25,12 +25,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 
 from app.modules.production.api import production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.vswr import (
     VERDICT_NAMES,
     VSWR_FILE_LIMIT,
+    LossVerdict,
     RecordVswrCommand,
     VswrMeasurement,
     VswrFileInput,
@@ -47,18 +49,24 @@ from app.shared.project_number import normalize_project_number
 from app.modules.references.coax_vswr import (
     SOURCE_CUSTOMER,
     CustomerNormError,
+    assembly_loss_norm,
     cable_card,
+    measured_loss_norm,
     cable_standard,
     components_of,
     customer_norm,
     customer_of,
     with_customer_norm,
 )
+from app.modules.identity.infrastructure import IdentityDepartmentRow, IdentityUserRow
+from app.modules.production.instrument_serials import is_in_house_serial
+from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
-from app.shared.clock import moscow_now
-from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
+from app.shared.clock import MOSCOW, moscow_now
+from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal, require_section
+from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
 from app.shared.vna_capture import CaptureSettings
 from app.workflows.coax_passport_form import (
@@ -69,10 +77,15 @@ from app.workflows.coax_passport_form import (
     mechanical_rows,
     parameter_rows,
 )
+from app.workflows.coax_passport_archive import OTK_ACCEPTED, issued_pdf, passport_file_name
+from app.workflows.coax_passport_pdf import loss_series, peak
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
 
 router = APIRouter(prefix="/api/production/vswr", tags=["production"])
+# Печать паспорта — просмотр «Производства» или «ОТК»: права правки не нужно (владелец 01.12).
+passport_print_principal = require_section(("production", "quality"), "view",
+                                           detail="Паспорт печатают разделы «Производство» и «ОТК».")
 
 NORM_KEY = "coaxVswrNorm"
 OLD_ETK_REASON = "ЭТК выпущена до нормы КСВН"
@@ -302,10 +315,19 @@ def _num(value: Any) -> float | None:
 
 def vswr_decision(item: VswrMeasurement) -> dict[str, Any]:
     """Решение по замеру сборки — как его записал сервер по правилу СТО ФРАК-002-2026 п. 13.3 (`vswr.decide_by_rule`):
-    «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения."""
-    status = item.verdict.value
+    «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения. Затухание выше
+    нормы (0226) — «fail», как КСВН."""
+    status = item.outcome.value
     return {"status": status, "uncertainty": _num(item.uncertainty),
             "text": item.verdict_reason if status == "border" else ""}
+
+
+def _loss_result(item: VswrMeasurement) -> dict[str, Any] | None:
+    """Затухание замера (0226): пик, его частота, норма и решение; замер без S21 / S12 или до 0226 — None."""
+    if item.loss_peak_db is None:
+        return None
+    return {"peak_db": _num(item.loss_peak_db), "peak_mhz": _num(item.loss_peak_mhz), "norm_db": _num(item.loss_norm_db),
+            "verdict": None if item.loss_verdict is LossVerdict.UNDEFINED else item.loss_verdict.value}
 
 
 def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[str, Any]:
@@ -315,7 +337,9 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "band_mhz": [_num(item.band_from_mhz), _num(item.band_to_mhz)],
         "max_vswr": _num(item.max_vswr), "max_vswr_mhz": _num(item.max_vswr_mhz),
         "norm": item.norm, "norm_vswr_max": _num(item.norm_vswr_max),
-        "verdict": item.verdict.value, "verdict_name": VERDICT_NAMES[item.verdict],
+        # «verdict» — готовность изделия: худшее из КСВН и затухания (0226); «vswr_verdict» — решение по одному КСВН.
+        "verdict": item.outcome.value, "verdict_name": VERDICT_NAMES[item.outcome],
+        "vswr_verdict": item.verdict.value, "loss": _loss_result(item),
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
         "repeat_of": str(item.repeat_of) if item.repeat_of is not None else None, "repeat_set": list(item.repeat_set),
@@ -347,6 +371,9 @@ def _instrument_result(instrument) -> dict[str, Any] | None:
     return {
         "id": str(instrument.id), "name": instrument.name, "instrument_type": instrument.instrument_type,
         "inventory_number": instrument.inventory_number,
+        # Заводской номер изготовителя («зав. №» в паспорте изделия); внутренний «ФР-…» — не заводской.
+        "serial_number": (instrument.serial_number.strip() if getattr(instrument, "serial_number", "")
+                          and not is_in_house_serial(instrument.serial_number) else None),
         "verification_number": instrument.verification_number,
         "verified_at": instrument.verified_at.isoformat() if instrument.verified_at is not None else None,
         "verification_due": instrument.verification_due.isoformat() if instrument.verification_due is not None else None,
@@ -458,8 +485,8 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
             units.append({
                 "position": position, "serial_number": serial.serial_number if serial else None,
                 "factory_number": serial.factory_number if serial else None,
-                "verdict": item.verdict.value if item else None,
-                "verdict_name": VERDICT_NAMES[item.verdict] if item else None,
+                "verdict": item.outcome.value if item else None,
+                "verdict_name": VERDICT_NAMES[item.outcome] if item else None,
                 "max_vswr": _num(item.max_vswr) if item else None,
             })
     return {"every": control["every"], "units": units}
@@ -488,6 +515,7 @@ def upload_measurement(
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
         norm=norm, actor=principal.actor, now=now,
         band_from_mhz=payload.band_from_mhz, band_to_mhz=payload.band_to_mhz,
+        loss_norm_db=measured_loss_norm(norm, payload.band_to_mhz),
         verdict=payload.verdict, reason=payload.reason,
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
@@ -587,7 +615,7 @@ def _progress(uow_factory, task, required: list[int]) -> dict[str, Any]:
     peaks = [item.max_vswr for item in latest.values() if item.max_vswr is not None]
     return {
         "measured": count,
-        "failed": sum(item.verdict is VswrVerdict.FAIL for item in latest.values()),
+        "failed": sum(item.outcome is VswrVerdict.FAIL for item in latest.values()),
         "max_vswr": _num(max(peaks)) if peaks else None,
     }
 
@@ -690,6 +718,40 @@ def serial_passport(
 ) -> dict:
     """Паспорт изделия: изделие и ЭТК, кабель и концы, норма с основанием, проверки ОТК (сейчас — КСВН по ВАЦ)."""
     task = _task(uow_factory, task_id)
+    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+    factory_number = passport["product"]["factory_number"]
+    # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.
+    passport["public_url"] = item_passport_url(factory_number) if factory_number else ""
+    return passport
+
+
+@router.get("/tasks/{task_id}/serials/{position}/passport.pdf")
+def serial_passport_pdf(
+    task_id: UUID, position: int,
+    principal: Annotated[Principal, Depends(passport_print_principal)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+    download: bool = False,
+) -> Response:
+    """«Паспорт качества» PDF в фирменном виде Fraxis (ОТК → «Замеры КСВН», «Производство» → «Паспорта»): только после
+    записанного замера — своего или, вне выборки «1 из N», выборки партии. Решение «Годно» — паспорт из архива (0226):
+    первая печать кладёт его туда, перепечатка отдаёт те же байты. Печать не требует права правки."""
+    task = _task(uow_factory, task_id)
+    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+    if not passport["checks"] and not any(unit["verdict"] for unit in (passport["vswr_sample"] or {}).get("units", ())):
+        raise HTTPException(status_code=409, detail="Паспорт выдаётся после замера КСВН изделия или выборки партии")
+    with uow_factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+    factory_number = passport["product"]["factory_number"] or ""
+    content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=principal.actor.name, now=now)
+    return file_response(content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number),
+                         download=download)
+
+
+def passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
+    """JSON паспорта изделия задания по позиции — общий для экрана ОТК, PDF и электронного паспорта."""
     serial, rows = _serial_measurements(uow_factory, task, position)
     document, etk, current = _task_etk(techcards_factory, task)
     refs = CoaxRefs(refs_factory)
@@ -704,17 +766,34 @@ def serial_passport(
     loaded = refs.get() if cable.get("name") else None
     standard = cable_standard(loaded[2], str(cable.get("name"))) if loaded is not None else ""
     checks: list[dict[str, Any]] = []
+    loss_norm = loss_norm_result(norm, float(latest.band_to_mhz) if latest is not None else None)
+    approval = None
     if latest is not None:
         with uow_factory() as uow:
             instrument = _instrument_result(uow.instruments.get(latest.instrument_id))
-        checks.append({
-            "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.verdict.value,
-            "verdict_name": VERDICT_NAMES[latest.verdict],
-            "measurement": _measurement_result(latest, trace=True),
+            calibration, power, points = _calibration(uow, latest.file_meta)
+            head = otk_head(uow)
+        measurement = _measurement_result(latest, trace=True)
+        if points:
+            measurement["points"] = points
+        check = {
+            "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.outcome.value,
+            "verdict_name": VERDICT_NAMES[latest.outcome], "vswr_verdict": latest.verdict.value,
+            "measurement": measurement,
             "instrument": instrument, "attempts": len(rows),
             "inspector": {"id": str(latest.inspector_id), "name": latest.inspector_name},
             "inspected_at": latest.measured_at.isoformat(),
-        })
+            "calibration": calibration, "power_dbm": power,
+        }
+        if measurement["loss"] is not None:
+            check["loss"] = measurement["loss"]      # записано стендом (0226)
+        else:
+            _with_loss(check, loss_norm)            # замер до 0226 — по его трассам
+        checks.append(check)
+        # Начальник ОТК (руководитель отдела «ОТК», `otk_head`) подписывает годное изделие, принятое ОТК, той же датой,
+        # что контролёр (владелец 01.12.2026: «дату такую же»); его нет или изделие не принято — строки для руки.
+        if head and check["verdict"] == "pass" and serial is not None and serial.status.value in OTK_ACCEPTED:
+            approval = {"head": head, "date": latest.measured_at.astimezone(MOSCOW).date().isoformat()}
     control = etk_control(document, etk_side)
     sample = None
     if latest is None and control["mode"] == "sample" and not vswr_in_sample(control, position):
@@ -736,16 +815,93 @@ def serial_passport(
                        else "ЭТК задания не найдена")
                       + (f"; {norm['basis']}" if isinstance(norm, Mapping) and norm.get("basis") else "")),
             "from_snapshot": latest is not None,
+            "loss": loss_norm,
         },
         "checks": checks,
         "control": control,
         # Изделие вне выборки «1 из N» без своего замера: паспорт ссылается на результаты выборки партии.
         "vswr_sample": sample,
-        "verdict": latest.verdict.value if latest else None,
+        "verdict": checks[0]["verdict"] if checks else None,
+        "approval": approval,
         "inspector": checks[0]["inspector"] if checks else None,
         "inspected_at": checks[0]["inspected_at"] if checks else None,
         "certificate": certificate,
     }
+
+
+def loss_norm_result(norm: Mapping[str, Any], top_mhz: float | None = None) -> dict[str, Any]:
+    """Норма вносимых потерь паспорта (владелец 01.12.2026: «так же по затуханию») — `assembly_loss_norm` той же нормы
+    (снимка последнего замера) на верхней частоте его полосы, как её считал стенд."""
+    found = assembly_loss_norm(norm, top_mhz)
+    return {"status": found["status"], "reason": found["reason"], "loss_max_db": found["lossMaxDb"],
+            "cable_db": found["cableDb"], "connector_db": found["connectorDb"], "top_mhz": found["topMhz"],
+            "source": found["source"]}
+
+
+def _with_loss(check: dict[str, Any], loss_norm: Mapping[str, Any]) -> None:
+    """Затухание замера до 0226 (решение по затуханию тогда не записывалось): пик по трассам S21 / S12 записи и норма
+    паспорта — для строки «Затухание», без решения: такой замер затуханием не бракуется (как у стенда и вкладки
+    «Паспорта», 0226: undefined не мешает)."""
+    check.setdefault("vswr_verdict", check["verdict"])
+    found = peak(loss_series(check))
+    if found is None:
+        check["loss"] = None
+        return
+    limit = loss_norm.get("loss_max_db") if loss_norm.get("status") == "ok" else None
+    check["loss"] = {"peak_db": round(found[1], 3), "peak_mhz": found[0], "norm_db": limit, "verdict": None}
+
+
+def _calibration(uow, file_meta: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, float | None, int | None]:
+    """(калибровка, мощность, точки) замера со стенда ВАЦ: сеанс из `capture_settings.session_id` — АКМ (карточка СИ
+    и заводской №) и дата калибровки сеанса, мощность и число точек профиля. Замер из файла — (None, None, None)."""
+    settings = (file_meta or {}).get("capture_settings") or {}
+    if not isinstance(settings, Mapping):
+        return None, None, None
+    power = settings.get("power_dbm")
+    points = settings.get("points")
+    calibration = None
+    try:
+        session = uow.session.get(VnaSessionRow, UUID(str(settings.get("session_id")))) if settings.get("session_id") else None
+    except ValueError:
+        session = None
+    if session is not None:
+        acm = (session.snapshot or {}).get("acm") or {}
+        card = None
+        try:
+            card = uow.instruments.get(UUID(str(acm.get("id")))) if acm.get("id") else None
+        except ValueError:
+            card = None
+        if card is not None or acm.get("serial"):
+            calibration = {
+                "kit": (card.name if card is not None else "") or "АКМ",
+                "serial_number": acm.get("serial") or (card.serial_number if card is not None else None),
+                "date": session.calibrated_at.astimezone(MOSCOW).date().isoformat() if session.calibrated_at else None,
+            }
+    return (calibration, float(power) if isinstance(power, (int, float)) else None,
+            int(points) if isinstance(points, (int, float)) and points > 1 else None)
+
+
+OTK_DEPARTMENTS = ("отк", "отдел технического контроля", "отдел отк")
+OTK_HEAD_TITLE = "начальник отк"
+
+
+def _folded(text: object) -> str:
+    return " ".join(str(text or "").split()).casefold()
+
+
+def otk_head(uow) -> str:
+    """ФИО начальника ОТК для подписи паспорта: руководитель отдела «ОТК» («Сотрудники» → отделы и их руководители);
+    отдела или руководителя нет — действующий сотрудник с должностью «Начальник ОТК»; нет и его — ''."""
+    heads = uow.session.execute(select(IdentityDepartmentRow.name, IdentityUserRow.name).join(
+        IdentityUserRow, IdentityUserRow.id == IdentityDepartmentRow.head_user_id,
+    ).where(IdentityUserRow.active.is_(True)).order_by(IdentityDepartmentRow.position)).all()
+    head = next((" ".join(name.split()) for department, name in heads if _folded(department) in OTK_DEPARTMENTS), "")
+    if head:
+        return head
+    rows = uow.session.scalars(select(IdentityUserRow).where(IdentityUserRow.active.is_(True),
+                                                             IdentityUserRow.job_title != ""))
+    found = sorted(" ".join(row.name.split()) for row in rows if _folded(row.job_title) == OTK_HEAD_TITLE)
+    return found[0] if found else ""
 
 
 def _customer(uow_factory, project: str) -> str | None:
@@ -772,7 +928,8 @@ def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mappi
     made, made_source = made_on(task, latest.measured_at if latest is not None else None)
     ends = [end for end in etk_side.get("ends") or () if isinstance(end, Mapping)]
     return {
-        "issued_on": now.date().isoformat(),
+        # Дата выдачи — дата решения ОТК (последний замер изделия): перепечатка даёт тот же паспорт.
+        "issued_on": (latest.measured_at.date() if latest is not None else now.date()).isoformat(),
         "made_on": made.isoformat() if made is not None else None,
         "made_on_source": made_source,
         "customer": _customer(uow_factory, task.project),
@@ -782,5 +939,5 @@ def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mappi
                                      name, standard, card, wire),
         "mechanical": mechanical_rows(card),
         "climatic": climatic_rows(card, wire),
-        "electrical": electrical_rows(card, wire, cable.get("lossDbM"), band_to),
+        "electrical": electrical_rows(card, wire, band_to),
     }

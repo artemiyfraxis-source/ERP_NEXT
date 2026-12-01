@@ -24,6 +24,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
+from .passport_documents import SqlAlchemyPassportDocumentRepository
 from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
@@ -74,7 +75,7 @@ from .traceability import (
     next_box_code,
     operator_short_code,
 )
-from .vswr import VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
+from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
@@ -724,6 +725,13 @@ class ProductionQcInstrumentRow(Base):
 # ещё «на границе» (повтор не закончен). Допуск 1e-6 — только шум float в SQLite на самой границе ±U (в PG numeric точен).
 # С ред. 2 СТО (12.4.1) перемер КБ строже: годно — только ниже нормы − U, снова в ±U — «на границе» до решения
 # контролёра. Ограничение это допускает (оно шире); ужесточать его — отдельная миграция.
+# Затухание (0226): пик и частота вместе; нормы или пика нет — только undefined; иначе pass ⇔ пик ≤ нормы.
+VSWR_LOSS_CHECK = (
+    "(loss_peak_db IS NULL) = (loss_peak_mhz IS NULL) AND (loss_norm_db IS NULL OR loss_norm_db > 0) AND ("
+    "(loss_verdict = 'undefined' AND (loss_norm_db IS NULL OR loss_peak_db IS NULL))"
+    " OR (loss_verdict = 'pass' AND loss_peak_db IS NOT NULL AND loss_norm_db IS NOT NULL AND loss_peak_db <= loss_norm_db)"
+    " OR (loss_verdict = 'fail' AND loss_peak_db IS NOT NULL AND loss_norm_db IS NOT NULL AND loss_peak_db > loss_norm_db))"
+)
 VSWR_AUTO_VERDICT = (
     "verdict_manual OR (complete IS FALSE AND verdict = 'fail') OR (norm_vswr_max IS NOT NULL AND ("
     "(repeat_of IS NULL AND ((verdict = 'pass' AND max_vswr <= norm_vswr_max)"
@@ -761,6 +769,7 @@ class ProductionVswrMeasurementRow(Base):
         CheckConstraint("length(trim(file_name)) > 0", name="ck_production_vswr_file_name"),
         CheckConstraint("length(content) BETWEEN 1 AND 2097152", name="ck_production_vswr_file_size"),
         CheckConstraint("points >= 1", name="ck_production_vswr_points"),
+        CheckConstraint(VSWR_LOSS_CHECK, name="ck_production_vswr_loss"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     serial_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_serials.id", ondelete="RESTRICT"), nullable=False)
@@ -792,6 +801,11 @@ class ProductionVswrMeasurementRow(Base):
     repeat_of: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey(
         "production_vswr_measurements.id", ondelete="RESTRICT", name="fk_production_vswr_repeat_of"), nullable=True)
     repeat_set: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Затухание сборки (0226): своё решение рядом с решением по КСВН; готовность изделия — худшее из двух.
+    loss_peak_db: Mapped[Decimal | None] = mapped_column(Numeric(9, 3), nullable=True)
+    loss_peak_mhz: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    loss_norm_db: Mapped[Decimal | None] = mapped_column(Numeric(9, 3), nullable=True)
+    loss_verdict: Mapped[str] = mapped_column(String(16), nullable=False, default="undefined", server_default="undefined")
     traces: Mapped[list[ProductionVswrTraceRow]] = relationship(lazy="selectin", order_by="ProductionVswrTraceRow.name")
     files: Mapped[list[ProductionVswrFileRow]] = relationship(lazy="selectin", order_by="ProductionVswrFileRow.end")
 
@@ -2367,6 +2381,13 @@ class SqlAlchemySerialRepository:
         ).order_by(ProductionSerialRow.position))
         return [self._domain(row) for row in rows]
 
+    def by_factory_number(self, factory_number: str) -> SerialUnit | None:
+        """Изделие по выданному заводскому номеру FRX… (UNIQUE); не выдан или чужой текст — None."""
+        if not factory_number:
+            return None
+        row = self.session.scalar(select(ProductionSerialRow).where(ProductionSerialRow.factory_number == factory_number))
+        return self._domain(row) if row is not None else None
+
     def by_position(self, task_id: UUID, position: int) -> SerialUnit | None:
         row = self.session.scalar(select(ProductionSerialRow).where(
             ProductionSerialRow.task_id == task_id, ProductionSerialRow.position == position,
@@ -2459,6 +2480,8 @@ class SqlAlchemyVswrRepository:
             ) for item in row.traces),
             files=tuple(VswrFile(item.end, item.file_name, dict(item.file_meta)) for item in row.files),
             uncertainty=row.uncertainty, repeat_of=row.repeat_of, repeat_set=tuple(row.repeat_set or ()),
+            loss_peak_db=row.loss_peak_db, loss_peak_mhz=row.loss_peak_mhz, loss_norm_db=row.loss_norm_db,
+            loss_verdict=LossVerdict(row.loss_verdict or "undefined"),
         )
 
     def _select(self):
@@ -2501,6 +2524,8 @@ class SqlAlchemyVswrRepository:
             complete=measurement.complete,
             uncertainty=measurement.uncertainty, repeat_of=measurement.repeat_of,
             repeat_set=list(measurement.repeat_set) or None,
+            loss_peak_db=measurement.loss_peak_db, loss_peak_mhz=measurement.loss_peak_mhz,
+            loss_norm_db=measurement.loss_norm_db, loss_verdict=measurement.loss_verdict.value,
             traces=[ProductionVswrTraceRow(
                 name=item.name, quantity=item.quantity, points=item.points,
                 trace=[list(point) for point in item.trace], samples=[list(point) for point in item.samples],
@@ -2530,17 +2555,18 @@ class SqlAlchemyVswrRepository:
         return self._domain(found[0], found[1]) if found is not None else None
 
     def latest_verdicts(self, serial_ids: Sequence[UUID]) -> dict[UUID, VswrVerdict]:
-        """serial_id → вердикт последнего замера; не мерянных изделий в ответе нет."""
+        """serial_id → готовность по последнему замеру — худшее из КСВН и затухания (0226); не мерянных изделий в
+        ответе нет."""
         if not serial_ids:
             return {}
         rows = self.session.execute(select(
             ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
-            ProductionVswrMeasurementRow.verdict,
+            ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(list(serial_ids))))
         latest: dict[UUID, tuple[int, str]] = {}
-        for serial_id, attempt, verdict in rows:
+        for serial_id, attempt, verdict, loss in rows:
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                latest[serial_id] = (attempt, verdict)
+                latest[serial_id] = (attempt, VswrVerdict.FAIL.value if loss == LossVerdict.FAIL.value else verdict)
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:
@@ -2842,6 +2868,7 @@ class SqlAlchemyProductionUnitOfWork:
         self.qc = SqlAlchemyQcRepository(self.session)
         self.qc_reviews = SqlAlchemyQcReviewRepository(self.session)
         self.vswr = SqlAlchemyVswrRepository(self.session)
+        self.passport_documents = SqlAlchemyPassportDocumentRepository(self.session)
         self.genealogy = SqlAlchemyGenealogyRepository(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
         return self

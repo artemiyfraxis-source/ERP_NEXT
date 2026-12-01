@@ -5,8 +5,9 @@ import pytest
 
 from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
-    attenuation_curve, cable_card, cable_family_card, cable_max_ghz, cable_standard, connector_cells, loss_db_m,
-    parse_vswr, vswr_at, vswr_bands, vswr_norm,
+    CustomerNormError, above_table, assembly_loss_norm, attenuation_curve, cable_card, cable_family_card, cable_max_ghz,
+    cable_standard, connector_cells, customer_norm, insertion_loss_norm, loss_db_m, measured_loss_norm, parse_vswr, vswr_at,
+    vswr_bands, vswr_norm, with_customer_norm,
 )
 
 
@@ -213,3 +214,79 @@ def test_a_computed_norm_is_rounded_to_the_nearest_0_05_half_up(raw, shown):
     """Owner 01.12.2026: a computed norm is never «1,44»; the customer / КД norm stays as written."""
     from app.modules.references.coax_vswr import norm_step
     assert norm_step(raw) == shown
+
+
+def test_insertion_loss_norm_by_components_is_cable_plus_connectors_rounded_up_to_01():
+    """831К.КБ2: BS1889 1,934 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 (MIL-PRF-39012 SMA) = 2,228 → «≤ 2,3 дБ»."""
+    norm = insertion_loss_norm(1.934, 1.0, 6000, 2)
+    assert norm["status"] == "ok" and norm["lossMaxDb"] == 2.3 and norm["source"] == "components"
+    assert norm["cableDb"] == 1.934 and norm["connectorDb"] == pytest.approx(0.294, abs=1e-3)
+    assert insertion_loss_norm(1.0, 2.0, 1000, 2)["lossMaxDb"] == 2.2   # 2,0 + 0,12 → 2,2 (вверх)
+    assert insertion_loss_norm(1.0, 1.9, 1000, 0)["lossMaxDb"] == 1.9   # ровно 1,9 — не 2,0
+    customer = insertion_loss_norm(1.934, 1.0, 6000, 2, customer_db=3.0)
+    assert customer["lossMaxDb"] == 3.0 and customer["source"] == "customer"
+    missing = insertion_loss_norm(None, 1.0, 6000)
+    assert missing["status"] == "undefined" and missing["lossMaxDb"] is None and "затухание кабеля" in missing["reason"]
+
+
+
+def test_loss_above_the_makers_table_is_sqrt_f_plus_f_through_the_two_highest_points():
+    """BS1889: the table stops at 3 GHz (105,2 дБ/100 м на 2,7 ГГц, 114 на 3 ГГц); 6 GHz — a·√f + b·f через них."""
+    curve = ((150.0, 0.193), (2700.0, 1.052), (3000.0, 1.14))
+    a = (1.052 * 3000 - 1.14 * 2700) / (2700 ** 0.5 * 3000 - 3000 ** 0.5 * 2700)
+    b = (2700 ** 0.5 * 1.14 - 3000 ** 0.5 * 1.052) / (2700 ** 0.5 * 3000 - 3000 ** 0.5 * 2700)
+    assert a > 0 and b > 0
+    assert loss_db_m(curve, 6000) == pytest.approx(a * 6000 ** 0.5 + b * 6000) == pytest.approx(1.967, abs=1e-3)
+    assert loss_db_m(curve, 3000) == pytest.approx(1.14)   # inside the table — the table
+    # Points rising slower than √f — √f through the top one; faster than f — f through it.
+    assert above_table(((1000.0, 1.0), (4000.0, 1.5)), 9000) == pytest.approx(1.5 * 1.5)
+    assert above_table(((1000.0, 1.0), (2000.0, 2.5)), 4000) == pytest.approx(5.0)
+
+
+def test_the_assembly_loss_norm_reads_the_norm_snapshot():
+    """831К.КБ2: кабель 1,967 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 = 2,261 → «≤ 2,3 дБ»; норма заказчика главнее."""
+    norm = {"status": "ok", "vswrMax": 1.45, "bandMhz": [10.0, 6000.0], "lengthM": 1.0,
+            "cable": {"name": "RG-58 C/U", "lossDbM": 1.9672},
+            "ends": [{"side": "A", "article": "SMA-C58P"}, {"side": "B", "article": "SMA-C58P"}]}
+    found = assembly_loss_norm(norm)
+    assert found["status"] == "ok" and found["lossMaxDb"] == 2.3 and found["topMhz"] == 6000.0
+    customer = {**norm, "source": "customer", "customer": {"vswrMax": 1.3, "fromMhz": 10, "toMhz": 3000, "basis": "КД",
+                                                         "lossMaxDb": 1.5},
+                "components": {"status": "ok", "bandMhz": [10.0, 6000.0]}}
+    assert assembly_loss_norm(customer)["lossMaxDb"] == 1.5
+    assert assembly_loss_norm({"status": "ok", "bandMhz": [10, 6000]})["status"] == "undefined"
+
+
+
+def test_the_loss_norm_reads_the_makers_maximum_at_the_top_of_the_measured_band():
+    """Ревью #1081: норма затухания — по МАКСИМАЛЬНОМУ затуханию таблицы изготовителя (норма КСВН — по наименьшему) и на
+    верхней частоте полосы, которую действительно мерили (у нормы заказчика — его полосы)."""
+    seed = {"name": "RG-316", "max_operating_ghz": 6, "attenuation": [
+        {"freq_mhz": 1000, "nominal": "0,5", "max": "0,6", "unit": "dB/m"},
+        {"freq_mhz": 3000, "nominal": "0,9", "max": "1,1", "unit": "dB/m"}]}
+    card = card_from_seed(seed, 0)
+    assert attenuation_curve(card.attenuation) == ((1000.0, 0.5), (3000.0, 0.9))
+    assert attenuation_curve(card.attenuation, worst=True) == ((1000.0, 0.6), (3000.0, 1.1))
+    rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "6")]
+    norm = vswr_norm(ENDS, rows, card, "RG-316", 1000)
+    assert norm["cable"]["attenuationMax"] == [[1000.0, 0.6], [3000.0, 1.1]]
+    # 3 ГГц: 1,1 дБ/м × 1 м + 2 × 0,06·√3 = 1,308 → 1,4 дБ; полоса 1 ГГц — 0,6 + 0,12 = 0,72 → 0,8 дБ.
+    assert assembly_loss_norm({**norm, "bandMhz": [1.0, 3000.0]})["lossMaxDb"] == 1.4
+    assert assembly_loss_norm(norm, 1000)["lossMaxDb"] == 0.8
+    customer = with_customer_norm(norm, customer_norm({"vswrMax": 1.4, "fromMhz": 10, "toMhz": 1000, "basis": "КД 1"}))
+    assert float(measured_loss_norm(customer)) == 0.8          # полоса заказчика — до 1 ГГц
+    open_band = {**norm, "bandMhz": [1.0, None]}
+    assert float(measured_loss_norm(open_band, 3000)) == 1.4   # без верха нормы — полоса замера
+
+
+def test_the_customer_loss_norm_is_read_and_overrides():
+    """Ревью #1081: «Затухание, не более, дБ» нормы заказчика (КД перекрывает) — необязательно, больше 0."""
+    base = {"vswrMax": "1,4", "fromMhz": 10, "toMhz": 3000, "basis": "КД 1"}
+    assert customer_norm({**base, "lossMaxDb": "1,5"})["lossMaxDb"] == 1.5
+    assert "lossMaxDb" not in customer_norm(base)
+    with pytest.raises(CustomerNormError, match="затухание"):
+        customer_norm({**base, "lossMaxDb": "0"})
+    rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "6")]
+    norm = with_customer_norm(vswr_norm(ENDS, rows, _card(), "RG-316", 1000), customer_norm({**base, "lossMaxDb": "1,5"}))
+    found = assembly_loss_norm(norm)
+    assert found["lossMaxDb"] == 1.5 and found["source"] == "customer"

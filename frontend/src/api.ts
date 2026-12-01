@@ -1624,8 +1624,22 @@ export interface CableAssemblyPassport {
   inspected_at: string | null;
   /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
   certificate?: PassportCertificate | null;
+  /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
+  public_url?: string;
   /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
   adhoc?: { number: string } | null;
+}
+
+/** «Производство» → «Паспорта»: строка на проект. */
+export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number";
+export interface PassportItem {
+  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
+  measured_on: string | null; public_url: string; pdf_url: string;
+}
+export interface PassportProjectCard {
+  project: string; customer: string | null; items: number; passports: number;
+  kbs: Array<{ item: string; name: string; items: PassportItem[] }>;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -4523,6 +4537,11 @@ export const productionApi = {
     api<{ measurement: VswrMeasurement; position: number }>("/api/production/vswr", { method: "POST", body: JSON.stringify(payload) }),
   vswrPassport: (taskId: string, position: number) =>
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
+  /** PDF паспорта качества (архив 0226 после «Годно»). */
+  vswrPassportPdfUrl: (taskId: string, position: number) => `/api/production/vswr/tasks/${taskId}/serials/${position}/passport.pdf`,
+  passportProjects: () => api<{ projects: PassportProject[] }>("/api/production/passports"),
+  passportProject: (project: string) =>
+    api<PassportProjectCard>(`/api/production/passports/project?project=${encodeURIComponent(project)}`),
   /** «Выдать заводские номера» изделиям задания, у которых их нет; выданные не меняются. */
   issueFactoryNumbers: (taskId: string, version: number) =>
     api<{ task_id: string; issued: number; serials: Array<{ position: number; serial_number: string; factory_number: string }> }>(

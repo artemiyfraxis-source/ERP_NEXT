@@ -1883,6 +1883,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             <label className="gvswr-every">…
               <UnitInput unit="МГц" aria-label="Норма заказчика: полоса до, МГц" inputMode="decimal" placeholder="до"
                 value={custForm.to} onChange={(event) => setCust({ to: event.target.value })} /></label>
+            <label className="gvswr-every">затухание ≤
+              <UnitInput unit="дБ" aria-label="Норма заказчика: затухание не более, дБ" inputMode="decimal" placeholder="—"
+                value={custForm.loss ?? ""} onChange={(event) => setCust({ loss: event.target.value })} /></label>
             <label className="gvswr-every gvswr-basis">Основание
               <input aria-label="Норма заказчика: основание" placeholder="ТУ …, п. … / КД … / заказ …"
                 value={custForm.basis} onChange={(event) => setCust({ basis: event.target.value })} /></label>

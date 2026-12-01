@@ -19,6 +19,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from enum import Enum
 from hashlib import sha256
 import json
+import math
 from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
@@ -93,6 +94,38 @@ class VswrFile:
     content: bytes = field(default=b"", repr=False, compare=False)
 
 
+class LossVerdict(str, Enum):
+    PASS = "pass"
+    FAIL = "fail"
+    UNDEFINED = "undefined"
+
+
+@dataclass(frozen=True)
+class LossResult:
+    peak_db: Decimal | None = None
+    peak_mhz: Decimal | None = None
+    norm_db: Decimal | None = None
+    verdict: LossVerdict = LossVerdict.UNDEFINED
+
+
+def loss_result(traces: Sequence[VnaTrace], limit: Decimal | None, low: Decimal, high: Decimal) -> LossResult:
+    """Затухание сборки в полосе замера: наибольшие вносимые потери −20·lg|S| по S21 и S12 (худшее) на полном
+    разрешении файла против нормы `limit` (её считает слой workflows по комплектующим — `coax_vswr.measured_loss_norm`).
+    Нет S21 / S12 — пусто; нормы нет — undefined."""
+    points = [(frequency, -20 * math.log10(value)) for trace in traces if trace.name.endswith(("S21", "S12"))
+              for frequency, value in trace.points
+              if value > 0 and float(low) * 1e6 - 0.5 <= frequency <= float(high) * 1e6 + 0.5]
+    if not points:
+        return LossResult()
+    frequency, value = max(points, key=lambda point: point[1])
+    peak = Decimal(str(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    mhz = min(max(Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP), low), high)
+    if limit is None or limit <= 0:
+        return LossResult(peak, mhz)
+    limit = Decimal(str(limit)).quantize(Decimal("0.001"))
+    return LossResult(peak, mhz, limit, LossVerdict.PASS if peak <= limit else LossVerdict.FAIL)
+
+
 @dataclass(frozen=True)
 class VswrMeasurement:
     id: UUID
@@ -126,6 +159,18 @@ class VswrMeasurement:
     uncertainty: Decimal | None = None   # U ВАЦ на частоте максимума; None — погрешность ВАЦ неизвестна
     repeat_of: UUID | None = None        # замер «на границе», который этот замер повторяет
     repeat_set: tuple[dict, ...] = ()    # у замера, решившего повтор: все подключения повтора и их максимумы
+    # Затухание сборки (0226, владелец 01.12.2026: «так же по затуханию»): наибольшие вносимые потери по S21 / S12 в
+    # полосе нормы, норма по комплектующим и своё решение; `verdict` остаётся решением по КСВН.
+    loss_peak_db: Decimal | None = None
+    loss_peak_mhz: Decimal | None = None
+    loss_norm_db: Decimal | None = None
+    loss_verdict: LossVerdict = field(default_factory=lambda: LossVerdict.UNDEFINED)
+
+    @property
+    def outcome(self) -> VswrVerdict:
+        """Готовность изделия по замеру — худшее из КСВН и затухания: затухание выше нормы — брак; затухание без
+        нормы не мешает."""
+        return VswrVerdict.FAIL if self.loss_verdict is LossVerdict.FAIL else self.verdict
 
 
 class VswrRepository(Protocol):
@@ -228,8 +273,10 @@ def peak_index(points: Sequence[VswrPoint], low_mhz: Decimal, high_mhz: Decimal)
     return best
 
 
-def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = ()) -> list[VswrPoint]:
-    """Не больше `limit` точек: из каждого отрезка — точка с наибольшим КСВН (огибающая пиков) и точки `keep`."""
+def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequence[int] = (),
+               *, lowest: bool = False) -> list[VswrPoint]:
+    """Не больше `limit` точек: из каждого отрезка — точка с наибольшим КСВН (огибающая пиков) и точки `keep`;
+    `lowest` — с наименьшим значением (|S21|: огибающая наибольших потерь, паспорт берёт из неё пик затухания)."""
     if len(points) <= limit:
         return list(points)
     chosen = {index for index in keep if 0 <= index < len(points)}
@@ -238,7 +285,8 @@ def downsample(points: Sequence[VswrPoint], limit: int = TRACE_LIMIT, keep: Sequ
     for bucket in range(buckets):
         start, end = bucket * total // buckets, (bucket + 1) * total // buckets
         if start < end:
-            chosen.add(max(range(start, end), key=lambda index: points[index][1]))
+            pick = min if lowest else max
+            chosen.add(pick(range(start, end), key=lambda index: points[index][1]))
     return [points[index] for index in sorted(chosen)]
 
 
@@ -280,8 +328,10 @@ AWAITING_CONTROLLER = "Перемер изделия тоже на границ�
 
 def awaiting_controller(latest: VswrMeasurement | None) -> bool:
     """12.4.1: a re-measure again «на границе» waits for the controller (`border_decision`); no new measurement of the
-    position closes the series meanwhile."""
-    return latest is not None and latest.verdict is VswrVerdict.BORDER and latest.repeat_of is not None
+    position closes the series meanwhile. A loss above its norm (0226) already makes the item «брак» — nothing to
+    decide, «Принять» is never offered."""
+    return (latest is not None and latest.verdict is VswrVerdict.BORDER and latest.repeat_of is not None
+            and latest.loss_verdict is not LossVerdict.FAIL)
 
 
 def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: Decimal,
@@ -389,6 +439,9 @@ class RecordVswrCommand:
     # a reflection that cancels the КБ's own cannot turn a fail into a pass. Added to the VNA U of every point.
     extra_uncertainty: Decimal = Decimal("0")
     extra_uncertainty_reason: str = ""
+    # Норма затухания сборки, дБ, на верхней частоте полосы замера (0226) — по комплектующим или заказчика; считает
+    # слой workflows (`coax_vswr.measured_loss_norm`); None — нормы нет, решение по затуханию undefined.
+    loss_norm_db: Decimal | None = None
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -480,6 +533,7 @@ def _evaluate(
         points=len(item.points),
         trace=tuple((round(f / 1e6, 6), round(v, 4)) for f, v in downsample(
             item.points, keep=((peaks[item.name],) if item.name in peaks else ()),
+            lowest=not item.name.endswith(("S11", "S22")),
         )), samples=item.points, complex_samples=item.complex_points,
     ) for item in sorted(parsed, key=lambda item: item.name))
     return tuple(results), complete, verdict, manual, reason, maximum, mhz, traces
@@ -629,6 +683,8 @@ def record_vswr(
                 uow.vswr.list_for_serial(serial.id) if command.continue_series else (),
                 allowance - command.extra_uncertainty if allowance is not None else None)
             reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
+        # Затухание — своё решение рядом с КСВН (0226); готовность изделия — худшее из двух (`outcome`).
+        loss = loss_result(parsed, command.loss_norm_db, low, high)
         primary_name = next((item["trace_name"] for item in results if item["max_vswr"] == float(max_vswr)), None)
         primary = next(item for item in traces if item.name == primary_name) if primary_name else next(
             item for item in traces if item.name.endswith(("S11", "S22")))
@@ -658,6 +714,7 @@ def record_vswr(
             end_results=results, complete=complete, traces=traces, files=files,
             uncertainty=allowance, repeat_of=repeat_of,
             repeat_set=tuple({**entry, "attempt": entry["attempt"] or attempt} for entry in repeat_set),
+            loss_peak_db=loss.peak_db, loss_peak_mhz=loss.peak_mhz, loss_norm_db=loss.norm_db, loss_verdict=loss.verdict,
         )
         uow.vswr.add(measurement, content)
         uow.audit.add(AuditEvent(
@@ -670,6 +727,9 @@ def record_vswr(
                 "verdict": verdict.value, "manual": manual, "file_name": file_name,
                 "uncertainty": str(allowance) if allowance is not None else None,
                 "repeat_of": str(repeat_of) if repeat_of is not None else None,
+                "loss_peak_db": str(loss.peak_db) if loss.peak_db is not None else None,
+                "loss_norm_db": str(loss.norm_db) if loss.norm_db is not None else None,
+                "loss_verdict": loss.verdict.value,
             },
         ))
         if manage_transaction:
@@ -699,6 +759,8 @@ def border_decision(
         raise ProductionValidationError("Решение контролёра — только когда и перемер «на границе»: сначала перемерьте изделие")
     if expected_id is not None and latest.id != expected_id:
         raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
+    if accept and latest.loss_verdict is LossVerdict.FAIL:
+        raise ProductionValidationError("Затухание выше нормы — изделие не годно, «Принять» нельзя")
     stored = uow.vswr.file(latest.id)
     if stored is None:
         raise KeyError(f"VSWR measurement not found: {latest.id}")
@@ -719,6 +781,9 @@ def border_decision(
         evidence_key=sha256(f"border-decision:{latest.id}".encode()).hexdigest(),
         port_mapping=latest.port_mapping, required_ends=latest.required_ends, end_results=latest.end_results,
         complete=latest.complete, uncertainty=latest.uncertainty, repeat_of=latest.repeat_of, repeat_set=done,
+        # Затухание перемера идёт в решение: готовность изделия — худшее из КСВН и затухания (0226).
+        loss_peak_db=latest.loss_peak_db, loss_peak_mhz=latest.loss_peak_mhz, loss_norm_db=latest.loss_norm_db,
+        loss_verdict=latest.loss_verdict,
     )
     uow.vswr.add(decision, stored[1])
     uow.audit.add(AuditEvent(
