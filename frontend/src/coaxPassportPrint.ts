@@ -117,9 +117,9 @@ function acceptance(passport: CableAssemblyPassport): string {
   let table = "";
   if (!passport.checks.length && sample) {
     lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило. Результаты выборки партии:`);
-    const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.serial_number ?? DASH)}</td>` +
+    const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.factory_number || "не выдан")}</td>` +
       `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
-    table = `<table><thead><tr><th>№ в партии</th><th>Серийный номер</th><th>Результат</th><th>Наибольший КСВН</th></tr></thead><tbody>${rows}</tbody></table>`;
+    table = `<table><thead><tr><th>№ в партии</th><th>Заводской №</th><th>Результат</th><th>Наибольший КСВН</th></tr></thead><tbody>${rows}</tbody></table>`;
   } else if (!passport.checks.length) {
     lines.push("Протокол (запись) приёмки № __________________ от ______________.");
   }
@@ -150,18 +150,17 @@ const WARRANTY: [string, string][] = [
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const { product, etk, certificate } = passport;
   const factory = product.factory_number?.trim() || "";
-  const number = factory || product.serial_number || "";
-  const title = `Паспорт качества ${number}`.trim();
+  // Владелец 01.12: «вместо ПЗ — понятные номера» — изделие называет только заводской №, номера задания «ПЗ-…» в паспорте нет.
+  const title = `Паспорт качества ${factory}`.trim();
   const blank = (value: string | null | undefined, suffix = "") => value ? `${escapeHtml(value)}${suffix}` : `<span class="blank">${BLANK}</span>`;
   const factoryCell = factory ? escapeHtml(factory)
-    : `${escapeHtml(product.serial_number ?? DASH)} <span class="blank">(заводской номер не выдан)</span>`;
+    : `<span class="blank">заводской номер не выдан</span>`;
   const head: [string, string][] = [
     ["Дата выдачи", blank(certificate ? formatDay(certificate.issued_on) : "", " г.")],
     ["Наименование изделия", escapeHtml(product.name || etk.product_name || DASH)],
     ["Кол-во", `${certificate?.quantity ?? 1} шт.`],
     ["Дата изготовления", blank(certificate?.made_on ? formatDay(certificate.made_on) : "")],
     ["Заводской №", factoryCell],
-    ["Номер партии", escapeHtml(certificate?.batch || product.task_number)],
     ["Кому выдан", blank(certificate?.customer)],
     ["Номер заказа", escapeHtml(certificate?.order_number || product.project)],
     ["Конечное применение", `<span class="blank">☐ не сообщено&nbsp;&nbsp;&nbsp;☐ см. документ __________</span>`],
@@ -171,7 +170,7 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
     "Паспорт подтверждает соответствие изделия параметрам, установленным этой документацией и проверенным при приёмке.";
   const warranty = `<table class="head"><tbody>${WARRANTY.map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td class="blank">${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
-    `<h1>Паспорт качества № ${escapeHtml(number || "_______")}</h1><p class="sub">Quality certificate</p>` +
+    `<h1>Паспорт качества № ${escapeHtml(factory || "_______")}</h1><p class="sub">Quality certificate</p>` +
     headTable(head) +
     `<h2>Назначение и основание изготовления</h2><p>${escapeHtml(purpose)}</p>` +
     section("Параметры", parameterRows(passport)) +

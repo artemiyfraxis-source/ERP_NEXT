@@ -759,7 +759,7 @@ def _customer(uow_factory, project: str) -> str | None:
 
 def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mapping[str, Any], cable: Mapping[str, Any],
                  standard: str, loaded, latest: VswrMeasurement | None, now: datetime) -> dict[str, Any]:
-    """Сведения «Паспорта качества» (форма без чертежа, владелец 01.12): шапка (заказчик, заказ, партия, даты) и
+    """Сведения «Паспорта качества» (форма без чертежа, владелец 01.12): шапка (заказчик, заказ, даты; номера задания «ПЗ-…» в паспорте нет — владелец 01.12: «вместо ПЗ — понятные номера») и
     строки разделов «Параметры», «Механические», «Климатические», «Электрические» (справочные — по кабелю) — только
     то, что есть в ЭТК и справочниках; КСВН и диапазон частот клиент печатает из нормы и замера."""
     name = str(cable.get("name") or "")
@@ -777,7 +777,6 @@ def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mappi
         "made_on_source": made_source,
         "customer": _customer(uow_factory, task.project),
         "order_number": task.project,
-        "batch": task.number,
         "quantity": 1,
         "parameters": parameter_rows(coax if isinstance(coax, Mapping) else None, ends, etk_side.get("lengthM"),
                                      name, standard, card, wire),

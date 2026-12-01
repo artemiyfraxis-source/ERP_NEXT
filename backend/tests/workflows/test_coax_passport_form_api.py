@@ -65,7 +65,7 @@ def test_certificate_header_and_sections_come_from_etk_cable_card_and_plan(produ
     task, body = _passport(client)
     certificate = body["certificate"]
     assert certificate["customer"] == "ООО «Ромашка»"
-    assert certificate["order_number"] == "591K.3" and certificate["batch"] == task["number"]
+    assert certificate["order_number"] == "591K.3" and "batch" not in certificate
     assert certificate["quantity"] == 1 and certificate["issued_on"] == "2026-09-22"
     assert certificate["made_on"] == "2026-09-22" and certificate["made_on_source"] == "measurement"
     rows = {row["label"]: row["value"] for row in certificate["parameters"]}
