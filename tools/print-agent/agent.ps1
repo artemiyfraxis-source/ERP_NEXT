@@ -2160,8 +2160,8 @@ function Start-AgentLoop {
         # Even under backoff, service the worker watchdog every 500 ms.
         for ($elapsed = 0; $elapsed -lt $pause; $elapsed += 500) {
             Start-Sleep -Milliseconds 500
-            if ($script:VnaWorker -and ([DateTime]::UtcNow - $script:VnaWorker.started).TotalSeconds -gt 120) {
-                Stop-VnaWorker $script:VnaWorker 'ВАЦ: превышено время выполнения; результат неизвестен'
+            if ($script:VnaWorker -and ([DateTime]::UtcNow - $script:VnaWorker.started).TotalSeconds -gt (Get-VnaWorkerLimitSec $script:VnaWorker.command)) {
+                Stop-VnaWorker $script:VnaWorker (Get-VnaTimeoutMessage $script:VnaWorker.command)
             }
         }
     }
@@ -2895,6 +2895,8 @@ function New-VnaDeviceMutex {
 }
 function Invoke-S2Io {
     param($Scpi, [string]$Path, [ValidateSet('get','set','call')][string]$Mode = 'get', $Value)
+    # 2.13.6: the worker notes the COM call in progress, so a timeout names the call S2VNA did not answer.
+    if ($script:S2ComTracePath) { try { [IO.File]::WriteAllText($script:S2ComTracePath, "$Mode $Path") } catch {} }
     # Paths are fixed driver literals; no command envelope can supply a COM path.
     $parts = $Path.Split('.'); $node = $Scpi
     for ($i = 0; $i -lt $parts.Count; $i++) {
@@ -3017,7 +3019,7 @@ function Test-S2Slope {
     return $null -ne $node -and @($node | Get-Member -Name 'STATe' -ErrorAction SilentlyContinue).Count -gt 0
 }
 function Assert-S2Profile {
-    param($Scpi, $Profile, [switch]$Apply)
+    param($Scpi, $Profile, [switch]$Apply, [switch]$CheckOnly)
     if ($Profile.sweep -cne 'LIN' -or $Profile.impedance_ohm -ne 50 -or $Profile.averaging -ne $false -or
         $Profile.smoothing -ne $false -or $Profile.processing -cne 'off' -or $Profile.start_hz -le 0 -or
         $Profile.stop_hz -le $Profile.start_hz -or $Profile.points -lt 2 -or $Profile.points -gt 200001 -or
@@ -3028,10 +3030,11 @@ function Assert-S2Profile {
     foreach ($number in @($Profile.start_hz,$Profile.stop_hz,$Profile.points,$Profile.if_bandwidth_hz,$Profile.power_dbm,$Profile.vswr_limit)) {
         if ([double]::IsNaN([double]$number) -or [double]::IsInfinity([double]$number)) { throw 'ВАЦ: недопустимое число профиля' }
     }
-    if ($Apply) {
+    if ($Apply -or $CheckOnly) {
         if ($Profile.points -gt (Invoke-S2Io $Scpi 'SERVice.SWEep.POINts') -or
             $Profile.start_hz -lt (Invoke-S2Io $Scpi 'SERVice.SWEep.FREQuency.MINimum') -or
             $Profile.stop_hz -gt (Invoke-S2Io $Scpi 'SERVice.SWEep.FREQuency.MAXimum')) { throw 'ВАЦ: профиль превышает возможности прибора' }
+        if ($CheckOnly) { return }
         Invoke-S2Io $Scpi 'ABORt' call
         Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $false
     }
@@ -3510,10 +3513,9 @@ function Get-S2AcmInfoOptional {
 }
 function Assert-S2AcmUnchanged {
     param($Scpi, $Owner)
-    if (-not $Owner.calibration -or $Owner.calibration.method -cne 'acm') { return }
-    $expected = [string]$Owner.calibration.definition.serial
-    $info = Get-S2AcmInfoOptional $Scpi
-    if ($info -and $expected -and $info.serial -cne $expected) { throw 'ВАЦ: подключён другой АКМ, чем при калибровке' }
+    # 2.13.6 (owner 01.12): after the calibration is saved the ACM is unplugged (USB and RF) or another one appears —
+    # neither touches the saved calibration; the ACM identity is checked only when calibrating (Assert-S2Acm).
+    return
 }
 function ConvertTo-S2Temperature {
     param($Value)
@@ -3620,11 +3622,42 @@ function ConvertTo-S2Pairs {
     }
     return ,$pairs.ToArray()
 }
+function Set-S2Hold {
+    param($Scpi, [ValidateSet('INT','BUS')][string]$Source = 'INT')
+    # Stop the sweep and hold («Удержание») with the trigger source the step needs.
+    Invoke-S2Io $Scpi 'ABORt' call
+    Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $false
+    Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' $Source
+}
+function Enter-S2Hold {
+    param($Scpi, $Owner, [string]$OwnerPath, [ValidateSet('INT','BUS')][string]$Source = 'INT')
+    # 2.13.6 (СИ.002, 01.12): the owner keeps S2VNA sweeping continuously while connecting and tightening, to watch
+    # the live trace. A screen, a sweep and every calibration step hold the sweep for that operation only; the
+    # operator's trigger mode is kept in owner.json first, so an interrupted operation (timeout, killed worker) is
+    # restored by the next one. → the operator's mode, for Exit-S2Hold.
+    $before = if ($Owner -and $Owner.trigger_before) { $Owner.trigger_before } else {
+        [pscustomobject]@{ continuous = [bool](Invoke-S2Io $Scpi 'INITiate(1).CONTinuous')
+                           source = [string](Invoke-S2Io $Scpi 'TRIGger.SEQuence.SOURce') } }
+    if ($Owner -and $OwnerPath) { Set-VnaOwnerField $Owner 'trigger_before' $before; Write-VnaJson $OwnerPath $Owner }
+    Set-S2Hold $Scpi $Source
+    return $before
+}
+function Exit-S2Hold {
+    param($Scpi, $Owner, [string]$OwnerPath, $Before, [switch]$Quiet)
+    # Back to the operator's mode on every path; -Quiet keeps the operation's own error when restoring fails too
+    # (owner.trigger_before then stays for the next operation to restore).
+    try {
+        Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' ([string]$Before.source)
+        Set-S2Checked $Scpi 'INITiate(1).CONTinuous' ([bool]$Before.continuous)
+        if ($Owner -and $OwnerPath) { Set-VnaOwnerField $Owner 'trigger_before' $null; Write-VnaJson $OwnerPath $Owner }
+    } catch { if (-not $Quiet) { throw } }
+}
 function Invoke-S2SweepOnce {
     param($Scpi)
-    # Proven fresh-sweep sequence (16.11): continuous, BUS trigger, single, then *OPC? as the completion barrier.
+    # Proven fresh-sweep sequence (16.11): BUS trigger, continuous (armed, waits for the bus), single, then *OPC? as
+    # the completion barrier. 2.13.6: hold first and the BUS source before continuous — never a free-running sweep.
+    Set-S2Hold $Scpi 'BUS'
     Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $true
-    Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' 'BUS'
     Invoke-S2Io $Scpi 'TRIGger.SEQuence.SINGle' call
     if ((Invoke-S2Io $Scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: развёртка не завершена' }
 }
@@ -3728,12 +3761,18 @@ function Invoke-S2BenchOp {
         'apply_screen' {
             $screenHash = Assert-VnaScreenHash $argsValue.screen_hash
             $spec = ConvertTo-VnaScreen $argsValue.screen
-            Assert-S2BenchReady $Scpi $Owner $null '' -SkipScreen
-            Save-VnaScreenSpec $screenHash $spec $Serial $Command.session_id
-            $selected = [int](Invoke-S2Io $Scpi 'SERVice.CHANnel(1).TRACe(1).ACTive')
-            try { Set-S2Screen $Scpi $spec }
-            finally { Restore-S2Selection $Scpi $selected @($spec.traces).Count }
-            $read = Read-S2Screen $Scpi $spec
+            # 2.13.6: the screen is written on a held sweep (a continuous one blocked it, 01.12), then the operator's
+            # trigger mode comes back.
+            Assert-S2BenchReady $Scpi $Owner $null '' -SkipScreen   # reads only: a refusal changes nothing
+            $before = Enter-S2Hold $Scpi $Owner $OwnerPath 'INT'; $done = $false
+            try {
+                Save-VnaScreenSpec $screenHash $spec $Serial $Command.session_id
+                $selected = [int](Invoke-S2Io $Scpi 'SERVice.CHANnel(1).TRACe(1).ACTive')
+                try { Set-S2Screen $Scpi $spec }
+                finally { Restore-S2Selection $Scpi $selected @($spec.traces).Count }
+                $read = Read-S2Screen $Scpi $spec
+                $done = $true
+            } finally { Exit-S2Hold $Scpi $Owner $OwnerPath $before -Quiet:(-not $done) }
             if (@($read.issues).Count) { throw ('ВАЦ: ' + $read.issues[0]) }
             if (-not (Test-VnaScreenMatch $read $spec)) { throw 'ВАЦ: прочитанный экран S2VNA не совпадает с заданным в ERP' }
             Set-VnaOwnerField $Owner 'screen_hash' $screenHash; Write-VnaJson $OwnerPath $Owner
@@ -3752,18 +3791,20 @@ function Invoke-S2BenchOp {
             foreach ($param in @($profile.traces)) { $indices[[string]$param] = Get-S2TraceIndex $Scpi ([string]$param) }
             # Hold sweeps and use the internal trigger, as during the ECAL itself: a BUS trigger left by a capture
             # must not block the module's own acquisition, and free-running sweeps must not overwrite its data.
-            Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $false
-            Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' 'INT'
-            Invoke-S2Io $Scpi 'SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire' call
-            if ((Invoke-S2Io $Scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: доверительный тест не завершён' }
-            $frequencies = [double[]]@(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
-            Assert-S2Grid $frequencies $profile
-            $data = [ordered]@{}; $memory = [ordered]@{}
-            foreach ($param in @($indices.Keys)) {
-                $index = $indices[$param]
-                $data[$param] = ConvertTo-S2Pairs (Invoke-S2Io $Scpi "CALCulate(1).TRACe($index).DATA.SDATa") $frequencies.Count $param
-                $memory[$param] = ConvertTo-S2Pairs (Invoke-S2Io $Scpi "CALCulate(1).TRACe($index).DATA.SMEMory") $frequencies.Count ($param + ' (память АКМ)')
-            }
+            $before = Enter-S2Hold $Scpi $Owner $OwnerPath 'INT'; $done = $false
+            try {
+                Invoke-S2Io $Scpi 'SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire' call
+                if ((Invoke-S2Io $Scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: доверительный тест не завершён' }
+                $frequencies = [double[]]@(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
+                Assert-S2Grid $frequencies $profile
+                $data = [ordered]@{}; $memory = [ordered]@{}
+                foreach ($param in @($indices.Keys)) {
+                    $index = $indices[$param]
+                    $data[$param] = ConvertTo-S2Pairs (Invoke-S2Io $Scpi "CALCulate(1).TRACe($index).DATA.SDATa") $frequencies.Count $param
+                    $memory[$param] = ConvertTo-S2Pairs (Invoke-S2Io $Scpi "CALCulate(1).TRACe($index).DATA.SMEMory") $frequencies.Count ($param + ' (память АКМ)')
+                }
+                $done = $true
+            } finally { Exit-S2Hold $Scpi $Owner $OwnerPath $before -Quiet:(-not $done) }
             if ($screenHash) { Update-S2AutoScale $Scpi (Get-VnaScreenSpec $screenHash) }
             $after = Assert-S2Acm $Scpi ([string]$argsValue.module_serial) ([double]$profile.start_hz) ([double]$profile.stop_hz) $Owner.calibration.definition
             if ($after.serial -cne $info.serial -or (Get-VnaSerial $Application) -cne $Serial) { throw 'ВАЦ: прибор или АКМ заменены во время доверительного теста' }
@@ -3814,13 +3855,18 @@ function Invoke-S2CaptureV2 {
     Assert-S2BenchReady $Scpi $Owner $profile $screenHash -RequireAllTraces
     $indices = [ordered]@{}
     foreach ($param in @($profile.traces)) { $indices[[string]$param] = Get-S2TraceIndex $Scpi ([string]$param) }
-    Invoke-S2SweepOnce $Scpi
-    $frequencies = @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
-    $data = @{}
-    foreach ($param in @($indices.Keys)) { $data[$param] = @(Invoke-S2Io $Scpi "CALCulate(1).TRACe($($indices[$param])).DATA.SDATa") }
-    Update-S2AutoScale $Scpi (Get-VnaScreenSpec $screenHash)
-    Assert-S2BenchReady $Scpi $Owner $profile $screenHash -RequireAllTraces
-    Assert-VnaEqual @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA') $frequencies 'частоты после чтения'
+    # 2.13.6: the sweep and its reads run held; then the operator's trigger mode (continuous) comes back.
+    $before = Enter-S2Hold $Scpi $Owner (Join-Path (Get-VnaControlRoot) 'owner.json') 'BUS'; $done = $false
+    try {
+        Invoke-S2SweepOnce $Scpi
+        $frequencies = @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
+        $data = @{}
+        foreach ($param in @($indices.Keys)) { $data[$param] = @(Invoke-S2Io $Scpi "CALCulate(1).TRACe($($indices[$param])).DATA.SDATa") }
+        Update-S2AutoScale $Scpi (Get-VnaScreenSpec $screenHash)
+        Assert-S2BenchReady $Scpi $Owner $profile $screenHash -RequireAllTraces
+        Assert-VnaEqual @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA') $frequencies 'частоты после чтения'
+        $done = $true
+    } finally { Exit-S2Hold $Scpi $Owner (Join-Path (Get-VnaControlRoot) 'owner.json') $before -Quiet:(-not $done) }
     if ((Get-VnaSerial $Application) -cne $Serial) { throw 'ВАЦ: прибор заменён во время развёртки' }
     $correction = @{}; foreach ($param in @($indices.Keys)) { $correction[$param] = 'COR' }
     $Result.correction = $correction; $Result.profile = $profile
@@ -3891,7 +3937,7 @@ function Get-VnaJournal {
         if ($entry.command_hash -cne $hash) { throw 'ВАЦ: содержимое повторной команды изменилось' }
         if ($entry.state -in @('received','executing')) {
             # The parent only consults an active worker after fencing it. On restart no COM is repeated.
-            if ($entry.state -ceq 'executing') {
+            if ($entry.state -ceq 'executing' -and -not (Test-VnaHarmless $Command)) {
                 Write-VnaJson (Get-VnaQuarantinePath $Command) @{
                     session_id = $Command.session_id; serial = $Command.instrument_serial; created_at = [DateTime]::UtcNow.ToString('o') }
             }
@@ -3982,7 +4028,11 @@ function Invoke-S2Command {
             $result.ready = $true; $result.backup_id = $backupId; $result.state_saved = $true; $result.kit_assignments_saved = $true
         }
         'apply_profile' {
-            Assert-S2Profile $scpi $argsValue.profile -Apply
+            # 2.13.6: the grid is written held; the operator's trigger mode (continuous) comes back after it.
+            Assert-S2Profile $scpi $argsValue.profile -CheckOnly   # an impossible profile is refused before ABORt
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
+            try { Assert-S2Profile $scpi $argsValue.profile -Apply; $done = $true }
+            finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $owner.profile = $argsValue.profile; Write-VnaJson $OwnerPath $owner
             $result.profile = $argsValue.profile
         }
@@ -3993,6 +4043,8 @@ function Invoke-S2Command {
             if ($kits.Count -ne 1 -or $kits[0].registry_fingerprint -cne $argsValue.kit_fingerprint) { throw 'ВАЦ: определение набора в ERP не соответствует манифесту станции' }
             $kit = $kits[0]
             if (-not $owner.profile) { throw 'ВАЦ: профиль ещё не применён' }
+            # 2.13.6: every calibration step runs held on the internal trigger, the operator's mode restored after.
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'
             Assert-S2Profile $scpi $owner.profile
             foreach ($standard in $argsValue.standards) {
                 $matches = @($kit.standards | Where-Object { (ConvertTo-VnaCanonical $_) -ceq (ConvertTo-VnaCanonical $standard) })
@@ -4029,6 +4081,8 @@ function Invoke-S2Command {
             $owner.definition_hash = Get-VnaDigest (ConvertTo-VnaCanonical $actualDefinition)
             $owner.calibration = @{ method = $argsValue.method; kit_id = $argsValue.kit_id; standards = @($argsValue.standards); definition = $kit.definition; kit = $kit }
             Write-VnaJson $OwnerPath $owner
+            # SOLT keeps the internal free trigger it set for its standards; the ACM path returns to the operator's mode.
+            if ($argsValue.method -ceq 'acm') { Exit-S2Hold $scpi $owner $OwnerPath $before }
             $result.kit_fingerprint = $argsValue.kit_fingerprint; $result.definition_hash = $owner.definition_hash
         }
         'acm_calibrate' {
@@ -4039,11 +4093,16 @@ function Invoke-S2Command {
             Assert-VnaEqual @($argsValue.kit_ports) @($standard[0].kit_ports) 'порты АКМ'
             Assert-VnaEqual $argsValue.start_hz $owner.profile.start_hz 'полоса АКМ'
             Assert-VnaEqual $argsValue.stop_hz $owner.profile.stop_hz 'полоса АКМ'
-            Assert-S2Profile $scpi $owner.profile
-            $info = Assert-S2Acm $scpi $argsValue.module_serial $argsValue.start_hz $argsValue.stop_hz $owner.calibration.definition
-            Set-S2Checked $scpi "$collect.ECAL.ORIentation.STATe" $true
-            # Auto orientation detects the physically connected permutation, which was checked against the plan.
-            Set-S2Ports $scpi "$collect.ECAL.SOLT2" @(1,2)
+            # 2.13.6: the ECAL acquires held on the internal trigger, never during a free sweep; then the operator's mode.
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
+            try {
+                Assert-S2Profile $scpi $owner.profile
+                $info = Assert-S2Acm $scpi $argsValue.module_serial $argsValue.start_hz $argsValue.stop_hz $owner.calibration.definition
+                Set-S2Checked $scpi "$collect.ECAL.ORIentation.STATe" $true
+                # Auto orientation detects the physically connected permutation, which was checked against the plan.
+                Set-S2Ports $scpi "$collect.ECAL.SOLT2" @(1,2)
+                $done = $true
+            } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $result.acquired = $true; $result.module_serial = $info.serial; $result.module_min_hz = $info.min_hz; $result.module_max_hz = $info.max_hz
         }
         'measure_standard' {
@@ -4065,25 +4124,30 @@ function Invoke-S2Command {
         }
         'save_calibration' {
             if (-not $owner.calibration -or $argsValue.method -cne $owner.calibration.method) { throw 'ВАЦ: способ калибровки не соответствует сессии' }
-            Assert-S2Profile $scpi $owner.profile
-            Assert-VnaEqual @($argsValue.traces) @($owner.profile.traces) 'трассы калибровки'
-            if ($argsValue.method -cne 'acm') { Invoke-S2Io $scpi "$collect.SAVE" call }
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
+            try {
+                Assert-S2Profile $scpi $owner.profile
+                Assert-VnaEqual @($argsValue.traces) @($owner.profile.traces) 'трассы калибровки'
+                if ($argsValue.method -cne 'acm') { Invoke-S2Io $scpi "$collect.SAVE" call }
+                $done = $true
+            } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $result.method = $argsValue.method; $result.correction = Get-S2Correction $scpi $argsValue.traces
         }
         'capture' {
             Assert-VnaEqual $argsValue.profile $owner.profile 'сохранённый профиль'
             Assert-S2Profile $scpi $argsValue.profile
             [void](Get-S2Correction $scpi $argsValue.profile.traces)
-            Set-S2Checked $scpi 'INITiate(1).CONTinuous' $true
-            Set-S2Checked $scpi 'TRIGger.SEQuence.SOURce' 'BUS'
-            Invoke-S2Io $scpi 'TRIGger.SEQuence.SINGle' call
-            if ((Invoke-S2Io $scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: развёртка не завершена' }
-            $frequencies = @(Invoke-S2Io $scpi 'SENSe(1).FREQuency.DATA')
-            $data = @{}
-            for ($traceIndex = 1; $traceIndex -le @($argsValue.profile.traces).Count; $traceIndex++) {
-                $parameter = [string](Invoke-S2Io $scpi "CALCulate(1).PARameter($traceIndex).DEFine")
-                $data[$parameter] = @(Invoke-S2Io $scpi "CALCulate(1).TRACe($traceIndex).DATA.SDATa")
-            }
+            $before = Enter-S2Hold $scpi $owner $OwnerPath 'BUS'; $done = $false
+            try {
+                Invoke-S2SweepOnce $scpi
+                $frequencies = @(Invoke-S2Io $scpi 'SENSe(1).FREQuency.DATA')
+                $data = @{}
+                for ($traceIndex = 1; $traceIndex -le @($argsValue.profile.traces).Count; $traceIndex++) {
+                    $parameter = [string](Invoke-S2Io $scpi "CALCulate(1).PARameter($traceIndex).DEFine")
+                    $data[$parameter] = @(Invoke-S2Io $scpi "CALCulate(1).TRACe($traceIndex).DATA.SDATa")
+                }
+                $done = $true
+            } finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             Assert-S2Profile $scpi $argsValue.profile
             Assert-VnaEqual @(Invoke-S2Io $scpi 'SENSe(1).FREQuency.DATA') $frequencies 'частоты после чтения'
             $result.correction = Get-S2Correction $scpi $argsValue.profile.traces
@@ -4129,6 +4193,7 @@ function Format-VnaError {
 }
 function Invoke-VnaWorker {
     param([string]$RequestPath)
+    $script:S2ComTracePath = Join-Path (Get-VnaControlRoot) 'com-last.txt'
     $request = Read-VnaJson $RequestPath
     $application = $null; $mutex = $null; $locked = $false; $entry = $null; $preparation = $null
     try {
@@ -4224,7 +4289,7 @@ function Stop-VnaWorker {
         if (-not $entry) { $entry = Get-VnaJournal $Worker.command }
         # Cancellation can race completion. Preserve the exact finished receipt for reconciliation.
         if ($entry.state -ne 'completed') {
-            if ($entry.state -in @('executing','uncertain')) {
+            if ($entry.state -in @('executing','uncertain') -and -not (Test-VnaHarmless $Worker.command)) {
                 Write-VnaJson (Get-VnaQuarantinePath $Worker.command) @{
                     session_id = $Worker.command.session_id; serial = $Worker.command.instrument_serial; created_at = [DateTime]::UtcNow.ToString('o') }
             }
@@ -4320,14 +4385,44 @@ function Sync-VnaReceipts {
         }
     }
 }
+# 2.13.6 (СИ.002, 01.12): a COM call cannot be interrupted inside the worker, so the worker itself is bounded: an op
+# that only reads or writes settings gets 45 s, a sweep or calibration 120 s, the presence probe 8 s. On expiry the
+# worker is stopped and the receipt names the likely cause instead of waiting for the lease to expire.
+$script:VnaQuickOps = @('apply_screen','device_status','store_memory','release','apply_profile','begin_calibration','save_calibration')
+# 2.13.6 (owner 01.12): a lost answer on these does not touch the calibration or the channel: no COM fence, and ERP
+# offers «Повторить» (it re-reads the device and keeps the calibration when it is intact).
+$script:VnaHarmlessOps = @('apply_screen','capture','device_status','store_memory')
+function Test-VnaHarmless {
+    param($Command)
+    return $Command -and [string]$Command.source -cne 'arinst' -and [string]$Command.op -cin $script:VnaHarmlessOps
+}
+function Get-VnaWorkerLimitSec {
+    param($Command)
+    if (-not $Command) { return 8 }
+    if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
+    return 120
+}
+function Get-VnaTimeoutMessage {
+    param($Command)
+    $op = if ($Command) { [string]$Command.op } else { 'проверка прибора' }
+    $last = ''
+    try {
+        $trace = Join-Path (Get-VnaControlRoot) 'com-last.txt'
+        if ([IO.File]::Exists($trace)) { $last = " (последний вызов COM: $([IO.File]::ReadAllText($trace).Trim()))" }
+    } catch {}
+    $next = if (Test-VnaHarmless $Command) { 'нажмите «Повторить»: ERP перечитает прибор и, если калибровка цела, повторит шаг' }
+            else { 'требуется «Восстановить»' }
+    return ("ВАЦ не ответил за $(Get-VnaWorkerLimitSec $Command) с на «$op»$last; результат неизвестен — $next. " +
+            'Проверьте S2VNA (окна и сообщения на экране прибора); режим запуска оператора агент вернёт при следующей операции')
+}
 function Update-VnaWorker {
     param([string]$Base, [string]$AuthToken)
     if (-not $script:VnaControlInitialized) { Initialize-VnaControl }
     $worker = $script:VnaWorker
     if ($worker) {
         if ($worker.process.HasExited) { $worker.process.Dispose(); $script:VnaWorker = $null }
-        elseif (([DateTime]::UtcNow - $worker.started).TotalSeconds -gt $(if ($worker.command) { 120 } else { 8 })) {
-            Stop-VnaWorker $worker 'ВАЦ: превышено время выполнения; результат неизвестен, требуется восстановление'
+        elseif (([DateTime]::UtcNow - $worker.started).TotalSeconds -gt (Get-VnaWorkerLimitSec $worker.command)) {
+            Stop-VnaWorker $worker (Get-VnaTimeoutMessage $worker.command)
         } elseif ($worker.command -and [DateTime]::UtcNow -ge $script:VnaNextFence) {
             $script:VnaNextFence = [DateTime]::UtcNow.AddSeconds(2)
             # Network failure uses the caller's backoff, which also services the 120 s watchdog.

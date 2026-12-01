@@ -298,25 +298,30 @@ def calibration_refusal(calibrated_at: datetime | None, now: datetime) -> str:
     return ""
 
 
-def temperature_refusal(calibration: dict | None, temperatures: dict | None) -> str:
-    """Every VNA sensor within ±1 °C of the calibration; an unknown reading (null) refuses, never passes."""
+def temperature_refusal(calibration: dict | None, temperatures: dict | None, *, require_acm: bool = True) -> str:
+    """Every VNA sensor within ±1 °C of the calibration; an unknown reading (null) refuses, never passes.
+    `require_acm=False` after the calibration was accepted (owner 01.12.2026): the ACM is unplugged then — its
+    temperature mattered at calibration time only."""
     if not calibration or not temperatures:
         return "Температура не прочитана — откалибруйте заново"
     before, now = calibration.get("vna_c") or [], temperatures.get("vna_c") or []
     if (not before or len(before) != len(now) or any(v is None for v in (*before, *now))
-            or calibration.get("acm_c") is None or temperatures.get("acm_c") is None):
+            or (require_acm and (calibration.get("acm_c") is None or temperatures.get("acm_c") is None))):
         return "Температура ВАЦ или АКМ не прочитана — замер не принимается, откалибруйте заново"
     if any(abs(a - b) > TEMPERATURE_DRIFT_C + 1e-9 for a, b in zip(before, now)):
         return "Температура ВАЦ ушла от калибровочной больше чем на 1 °C — откалибруйте заново (СТО п. 11.5)"
     return ""
 
 
-def device_refusal(status: dict, acm_serial: str, traces) -> str:
-    """The pre-item reading of the device (protocol v2 `device_status`)."""
+def device_refusal(status: dict, acm_serial: str, traces, *, at_calibration: bool = False) -> str:
+    """A reading of the device (protocol v2 `device_status`). The ACM identity is checked only when the calibration is
+    accepted (`at_calibration`): after that the operator unplugs it (USB and RF) and connects adapters and the item —
+    the calibration stays valid by time (4 h), VNA temperature and the profile (СТО 11.5; owner 01.12.2026). Another
+    ACM appearing later matters only for the next calibration."""
     if not status.get("ready"):
         return "ВАЦ не готов (строка состояния S2VNA не «Готов»)"
     acm = status.get("acm") or {}
-    if acm.get("serial") != acm_serial:
+    if at_calibration and acm.get("serial") != acm_serial:
         return "АКМ заменён или не подключён по USB — откалибруйте заново"
     correction = status.get("correction") or {}
     bad = [name for name in traces if correction.get(name) != "COR"]

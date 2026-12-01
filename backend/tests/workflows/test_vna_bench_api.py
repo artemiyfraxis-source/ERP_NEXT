@@ -139,7 +139,7 @@ class Agent:
                           temperatures=self.temps)
         elif op == "device_status":
             result.update(name=NAME, ready=True, warmup_min=55.0, temperatures=self.temps,
-                          acm=dict(model="ACM2520", serial=self.acm_serial, min_hz=1e5, max_hz=20e9),
+                          acm=dict(model="ACM2520", serial=self.acm_serial, min_hz=1e5, max_hz=20e9) if self.acm_serial else None,
                           correction={t: "OFF" if t in self.lost_correction else "COR" for t in ("S11", "S21", "S12", "S22")},
                           screen_hash=None)
         elif op == "apply_screen":
@@ -550,16 +550,18 @@ def test_refused_calibration_reading_and_acm_change_and_failed_control_stop_work
     post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
     env["stub"].drive()
     view = assert_calibrated(env, state(env))
-    # The ACM swapped on USB: the item's device reading refuses and the calibration is gone.
-    env["stub"].acm_serial = "OTHER"
-    measure(env, view)
-    env["stub"].drive()
-    view = state(env)
-    assert view["session"]["error"].startswith("АКМ заменён") and not view["calibration"]["valid"]
-    env["stub"].acm_serial = ACM_SERIAL
-    post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
-    env["stub"].drive()
-    view = assert_calibrated(env, state(env))
+    # Owner 01.12.2026: after the calibration the ACM is unplugged (USB and RF) and the item connected — the calibration
+    # stays valid (4 h, VNA temperature, profile) and the item is measured; another ACM later changes nothing either.
+    for serial in (None, "OTHER"):
+        env["stub"].acm_serial = serial
+        env["stub"].temps = {**TEMPS, "acm_c": None if serial is None else TEMPS["acm_c"]}
+        view = state(env)
+        measure(env, view)
+        env["stub"].drive()
+        view = state(env)
+        assert view["calibration"]["valid"] and not view["session"]["error"], view["session"]
+        assert view["session"]["items"][-1]["verdict"]["code"] == "pass"
+    env["stub"].acm_serial, env["stub"].temps = ACM_SERIAL, dict(TEMPS)
     with env["sessions"]() as session:
         session.add(VnaCheckRow(id=uuid4(), instrument_id=UUID(S2_INSTRUMENT), kind="control_standard", passed=False,
                                 performed_at=env["clock"].now, recorded_at=env["clock"].now, source="weekly-failed",

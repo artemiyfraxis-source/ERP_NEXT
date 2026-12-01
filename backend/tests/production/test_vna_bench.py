@@ -68,10 +68,19 @@ def test_temperature_stays_within_one_degree_and_unknown_never_passes(now, code)
     assert (bench.refusal_code(refusal) if refusal else None) == code
 
 
+def test_after_the_calibration_an_unplugged_acm_temperature_is_not_required():
+    assert bench.temperature_refusal(TEMPS, {"vna_c": [30.0, 30.5], "acm_c": None}, require_acm=False) == ""
+    assert bench.temperature_refusal(TEMPS, {"vna_c": [31.2, 30.5], "acm_c": None}, require_acm=False)   # VNA drift still counts
+
+
 def test_device_reading_refuses_missing_acm_and_interpolated_correction():
     good = dict(ready=True, acm=dict(serial="26140008"), correction={t: "COR" for t in bench.ALL_TRACES})
     assert bench.device_refusal(good, "26140008", bench.ALL_TRACES) == ""
-    assert bench.refusal_code(bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES)) == "acm_missing"
+    # The ACM identity counts only when the calibration is accepted; after it the ACM is unplugged (owner 01.12.2026).
+    assert bench.refusal_code(bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES,
+                                                   at_calibration=True)) == "acm_missing"
+    assert bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES) == ""
+    assert bench.device_refusal({**good, "acm": dict(serial="OTHER")}, "26140008", bench.ALL_TRACES) == ""
     assert bench.refusal_code(bench.device_refusal({**good, "correction": {**good["correction"], "S22": "C?"}},
                                                    "26140008", bench.ALL_TRACES)) == "correction_lost"
     assert bench.refusal_code(bench.device_refusal({**good, "ready": False}, "26140008", bench.ALL_TRACES)) == "not_ready"

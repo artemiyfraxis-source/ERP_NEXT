@@ -2067,7 +2067,7 @@ def _judge(uow, repository, row, command, item, now) -> dict:
         return _calibrated(uow, repository, row, command, now)
     if op == "device_status":
         refusal = (bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces)
-                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"]))
+                   or bench.temperature_refusal(row.calibration_temps, result["temperatures"], require_acm=False))
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED) if refusal else {}
     if op == "read_kit":
         bench.kit_choice(result["standards"], item.get("selection") or {})   # refuse an ambiguous kit at once
@@ -2081,7 +2081,7 @@ def _judge(uow, repository, row, command, item, now) -> dict:
     if kind == "load":
         return _load(uow, repository, row, command, artifact, item, data, now)
     refusal = (bench.calibration_refusal(row.calibrated_at, now)
-               or bench.temperature_refusal(row.calibration_temps, temperatures))
+               or bench.temperature_refusal(row.calibration_temps, temperatures, require_acm=False))
     if refusal:
         _refused(uow, row, command, item, refusal, now)
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED)
@@ -2261,7 +2261,7 @@ def _calibrated(uow, repository, row, command, now):
     «только калибровка» (no confidence test, no LOAD)."""
     result = command.result
     temperatures = result["temperatures"]
-    if refusal := bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces):
+    if refusal := bench.device_refusal(result, row.snapshot["acm"]["serial"], _profile(row).traces, at_calibration=True):
         raise ProductionValidationError(refusal)
     if bench.temperature_refusal(temperatures, temperatures):
         raise ProductionValidationError("Температура ВАЦ или АКМ не прочитана — калибровка не принята, откалибруйте заново")
