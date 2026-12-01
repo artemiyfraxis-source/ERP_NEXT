@@ -6,8 +6,10 @@
 по ним перебирали бы заказчиков), те же лимиты, заголовки, CSP без скриптов и маскировка `/p/` в журналах. Неизвестный
 номер, номер без подписи или с чужой — русская страница 404, одинаковая во всех случаях.
 Показывает только разрешённое (`public_item_passport`): изделие, проект/заказ, заказчика, заводской номер, норму и
-измеренный КСВН с графиком, дату и решение ОТК, СИ с поверкой и «Скачать PDF». Внутренних id, номера задания «ПЗ-…»,
-инвентарных номеров, фамилий, других изделий и цен на странице нет. Вид — как у PL / DN (`fraxis_document`).
+измеренный КСВН с графиком, дату и решение ОТК, СИ с поверкой и «Скачать PDF» — только у изделия, принятого ОТК.
+Внутренних id, номера задания «ПЗ-…», инвентарных номеров, фамилий, других изделий и цен на странице нет; в PDF — ФИО
+контролёра и начальника ОТК (подписи приёмки, решение владельца 01.12.2026). Запрос без входа архив не пишет: PDF —
+из архива, иначе собранный заново. Вид — как у PL / DN (`fraxis_document`).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from app.shared.clock import moscow_now
 from app.shared.fraxis_document import LOGO, REQUISITES
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
-from app.workflows.coax_passport_archive import issued_pdf
+from app.workflows.coax_passport_archive import accepted_by_otk, issued_pdf
 from app.workflows.coax_passport_pdf import (
     decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     vswr_series,
@@ -130,6 +132,8 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         "instrument": instrument_text(check.get("instrument")) if check else "",
         "series": vswr_series(check),
         "norm_max": norm_max_of(norm),
+        # PDF — только у изделия, принятого ОТК (и годного).
+        "downloadable": bool(check and check.get("verdict") == "pass" and accepted_by_otk(passport)),
     }
 
 
@@ -231,7 +235,7 @@ def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
     if view["band"] or view["measured_band"]:
         parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(view["measured_band"])}</td></tr>')
     parts += ['</tbody></table>', _svg(view["series"], view["norm_max"])]
-    if view["decision"]:
+    if view.get("downloadable"):
         parts.append(f'<div class="actions"><a class="download" href="{escape(pdf_path, quote=True)}">Скачать PDF</a></div>')
     parts.append('<footer>ООО «ЗЭП «ФРАКСИС» · Паспорт качества — документ ОТК изготовителя. '
                  'Электронный паспорт повторяет бумажный и не заменяет договорные документы.</footer></main></body></html>')
@@ -295,9 +299,10 @@ def _view(locator: str, request: Request) -> Response:
                                      task, serial.position, now)
             view = public_item_passport(passport)
             if pdf:
-                if not view["decision"]:
+                if not view["downloadable"]:
                     return _missing()
-                content, _archived = issued_pdf(factory, serial.id, passport, issued_by="Электронный паспорт", now=now)
+                content, _archived = issued_pdf(factory, serial.id, passport, issued_by="Электронный паспорт", now=now,
+                                                archive=False)
                 return Response(content, media_type="application/pdf", headers={
                     **PUBLIC_HEADERS, "Content-Disposition": 'attachment; filename="passport.pdf"'})
             return Response(public_item_passport_html(view, pdf_path=item_passport_path(factory_number, settings, pdf=True)),

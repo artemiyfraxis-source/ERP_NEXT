@@ -70,7 +70,7 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
-from app.modules.references.coax_vswr import cable_card, connector_cells, vswr_norm
+from app.modules.references.coax_vswr import cable_card, connector_cells, measured_loss_norm, vswr_norm
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -3042,6 +3042,7 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     measurement = record_vswr(RecordVswrCommand(
         task_id=UUID(item["task_id"]), position=item["product_position"], instrument_id=row.instrument_id, file_name="",
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
+        loss_norm_db=measured_loss_norm(assembly["norm"]),
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "",
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)

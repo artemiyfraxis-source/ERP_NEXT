@@ -51,6 +51,7 @@ from app.modules.references.coax_vswr import (
     CustomerNormError,
     assembly_loss_norm,
     cable_card,
+    measured_loss_norm,
     cable_standard,
     components_of,
     customer_norm,
@@ -76,7 +77,7 @@ from app.workflows.coax_passport_form import (
     mechanical_rows,
     parameter_rows,
 )
-from app.workflows.coax_passport_archive import issued_pdf, passport_file_name
+from app.workflows.coax_passport_archive import OTK_ACCEPTED, issued_pdf, passport_file_name
 from app.workflows.coax_passport_pdf import loss_series, peak
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
@@ -514,6 +515,7 @@ def upload_measurement(
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
         norm=norm, actor=principal.actor, now=now,
         band_from_mhz=payload.band_from_mhz, band_to_mhz=payload.band_to_mhz,
+        loss_norm_db=measured_loss_norm(norm, payload.band_to_mhz),
         verdict=payload.verdict, reason=payload.reason,
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
@@ -764,7 +766,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
     loaded = refs.get() if cable.get("name") else None
     standard = cable_standard(loaded[2], str(cable.get("name"))) if loaded is not None else ""
     checks: list[dict[str, Any]] = []
-    loss_norm = loss_norm_result(norm)
+    loss_norm = loss_norm_result(norm, float(latest.band_to_mhz) if latest is not None else None)
     approval = None
     if latest is not None:
         with uow_factory() as uow:
@@ -788,9 +790,9 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         else:
             _with_loss(check, loss_norm)            # замер до 0226 — по его трассам
         checks.append(check)
-        # Начальник ОТК (должность «Начальник ОТК» в «Сотрудниках») подписывает принятое изделие той же датой, что
-        # контролёр (владелец 01.12.2026: «дату такую же»); его нет — строки для руки.
-        if head and check["verdict"] == "pass":
+        # Начальник ОТК (руководитель отдела «ОТК», `otk_head`) подписывает годное изделие, принятое ОТК, той же датой,
+        # что контролёр (владелец 01.12.2026: «дату такую же»); его нет или изделие не принято — строки для руки.
+        if head and check["verdict"] == "pass" and serial is not None and serial.status.value in OTK_ACCEPTED:
             approval = {"head": head, "date": latest.measured_at.astimezone(MOSCOW).date().isoformat()}
     control = etk_control(document, etk_side)
     sample = None
@@ -827,10 +829,10 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
     }
 
 
-def loss_norm_result(norm: Mapping[str, Any]) -> dict[str, Any]:
+def loss_norm_result(norm: Mapping[str, Any], top_mhz: float | None = None) -> dict[str, Any]:
     """Норма вносимых потерь паспорта (владелец 01.12.2026: «так же по затуханию») — `assembly_loss_norm` той же нормы
-    (снимка последнего замера), по которой стенд судил затухание."""
-    found = assembly_loss_norm(norm)
+    (снимка последнего замера) на верхней частоте его полосы, как её считал стенд."""
+    found = assembly_loss_norm(norm, top_mhz)
     return {"status": found["status"], "reason": found["reason"], "loss_max_db": found["lossMaxDb"],
             "cable_db": found["cableDb"], "connector_db": found["connectorDb"], "top_mhz": found["topMhz"],
             "source": found["source"]}

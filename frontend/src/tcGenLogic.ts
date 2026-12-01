@@ -522,9 +522,10 @@ export function coaxVswrControl_(coax: Pick<GenState["coax"], "vswrMode" | "vswr
 }
 
 /** Поля «Нормы заказчика (КД)» в форме — как их набрал технолог (запятая или точка). */
-export type CoaxVswrCustForm = { max: string; from: string; to: string; basis: string };
-/** build_config.coax.vswrCustomer: КСВН ≤ vswrMax в полосе fromMhz…toMhz, основание — ТУ / КД / заказ. */
-export type CoaxVswrCustomer = { vswrMax: number; fromMhz: number; toMhz: number; basis: string };
+export type CoaxVswrCustForm = { max: string; from: string; to: string; basis: string; loss?: string };
+/** build_config.coax.vswrCustomer: КСВН ≤ vswrMax в полосе fromMhz…toMhz, основание — ТУ / КД / заказ; затухание
+ *  ≤ lossMaxDb, дБ (необязательно) — перекрывает норму затухания по комплектующим. */
+export type CoaxVswrCustomer = { vswrMax: number; fromMhz: number; toMhz: number; basis: string; lossMaxDb?: number };
 
 const custNumber = (text: string | undefined) => {
   const trimmed = String(text ?? "").trim().replace(",", ".");
@@ -544,13 +545,17 @@ export function coaxVswrCustProblem(form: CoaxVswrCustForm | undefined): string 
   if (!Number.isFinite(from) || !Number.isFinite(to)) return "Норма заказчика: полоса — числа в МГц";
   if (from <= 0 || from >= to) return "Норма заказчика: начало полосы должно быть больше 0 и меньше конца";
   if (!basis) return "Норма заказчика: укажите основание — ТУ, КД или заказ";
+  const loss = custNumber(form.loss);
+  if (loss !== null && (!Number.isFinite(loss) || loss <= 0)) return "Норма заказчика: затухание — больше 0 дБ";
   return "";
 }
 
 /** Норма заказчика для build_config; поля пусты или с ошибкой — null (ошибку показывает форма и не даёт собрать). */
 export function coaxVswrCustomer_(form: CoaxVswrCustForm | undefined): CoaxVswrCustomer | null {
   if (!form || custNumber(form.max) === null || coaxVswrCustProblem(form)) return null;
-  return { vswrMax: custNumber(form.max)!, fromMhz: custNumber(form.from)!, toMhz: custNumber(form.to)!, basis: form.basis.trim().replace(/\s+/g, " ") };
+  const loss = custNumber(form.loss);
+  return { vswrMax: custNumber(form.max)!, fromMhz: custNumber(form.from)!, toMhz: custNumber(form.to)!, basis: form.basis.trim().replace(/\s+/g, " "),
+    ...(loss !== null ? { lossMaxDb: loss } : {}) };
 }
 
 /** Норма по комплектующим из документа ЭТК (`coaxVswrNorm`; при норме заказчика — её `components`): КСВН или null. */
@@ -579,7 +584,8 @@ export function withCoaxVswrFromConfig(S: GenState, config: unknown): GenState {
   const cust = (coax as { vswrCustomer?: Partial<Record<keyof CoaxVswrCustomer, unknown>> }).vswrCustomer;
   const text = (value: unknown) => (value === null || value === undefined ? "" : String(value).replace(".", ","));
   const vswrCust = cust && typeof cust === "object"
-    ? { max: text(cust.vswrMax), from: text(cust.fromMhz), to: text(cust.toMhz), basis: String(cust.basis ?? "") } : S.coax.vswrCust;
+    ? { max: text(cust.vswrMax), from: text(cust.fromMhz), to: text(cust.toMhz), basis: String(cust.basis ?? ""),
+        ...(cust.lossMaxDb !== undefined && cust.lossMaxDb !== null ? { loss: text(cust.lossMaxDb) } : {}) } : S.coax.vswrCust;
   const vswrPassport = raw?.passport === true && mode === "all";
   // «Кабель по изготовителю» собранной карты возвращается в форму.
   const cableCard = typeof (coax as { cableCard?: unknown }).cableCard === "string" ? (coax as { cableCard: string }).cableCard : S.coax.cableCard;

@@ -1,10 +1,14 @@
 """Выдача паспорта качества из архива (0226, решение 27.11.2026 «PDF-архив + бумага»).
 
-Паспорт изделия с решением ОТК «Годно» выдаётся один раз на основание: первая печать, «PDF» или электронный паспорт
-кладут PDF в `production_passport_documents`, дальше все получают те же байты. Основание — последний замер изделия, а
-изделие вне выборки «1 из N» без своего замера — выборка партии (отпечаток её последних результатов). Новый замер —
-новое основание, новая версия; прежняя остаётся в архиве. Изделие без решения «Годно» (брак, на границе, не измерено)
-в архив не попадает: его лист строится заново и паспортом не считается.
+Паспорт изделия выдаётся один раз на основание — после решения ОТК по изделию («Принято ОТК» / «Сдано на ГП») и
+только годного (худшее из КСВН и затухания): первая печать или «PDF» после приёмки кладут PDF в
+`production_passport_documents`, дальше все получают те же байты. Электронный паспорт без входа архив только читает,
+никогда не пишет. Основание — последний замер изделия, а изделие вне выборки «1 из N» без своего замера — выборка
+партии (отпечаток её последних результатов). Новый замер — новое основание, новая версия; прежняя остаётся в архиве.
+До приёмки ОТК и у негодного изделия лист строится заново и паспортом не считается.
+
+Напечатанный и электронный PDF несут ФИО контролёра и начальника ОТК (подписи приёмки по ГОСТ Р 2.610-2019) — решение
+владельца 01.12.2026; на странице электронного паспорта фамилий нет.
 """
 
 from __future__ import annotations
@@ -61,32 +65,45 @@ def passport_file_name(factory_number: str) -> str:
     return f"Паспорт {document_designation(number) if number.upper().startswith('FRX.') else number}.pdf"
 
 
+# Изделие, принятое ОТК (решение ОТК по изделию, 0224) — только его паспорт выдаётся в архив.
+OTK_ACCEPTED = ("Принято ОТК", "Сдано на ГП")
+
+
+def accepted_by_otk(passport: Mapping[str, Any]) -> bool:
+    return str((passport.get("product") or {}).get("status") or "") in OTK_ACCEPTED
+
+
 def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, issued_by: str,
-               now: datetime) -> tuple[bytes, bool]:
-    """(PDF, из архива ли). Решение «Годно» и выданный номер — паспорт из архива (первый раз кладётся туда);
-    иначе — лист, построенный заново, без записи в архив."""
+               now: datetime, archive: bool = True) -> tuple[bytes, bool]:
+    """(PDF, из архива ли). Уже выданный паспорт — из архива, те же байты. Выдаётся в архив (первая печать после
+    решения ОТК) только паспорт годного изделия с заводским номером, принятого ОТК; иначе — лист, построенный заново,
+    без записи. `archive=False` (электронный паспорт без входа) — только читает архив, не пишет."""
     factory_number = str((passport.get("product") or {}).get("factory_number") or "")
     basis = passport_basis(passport)
+    url = item_passport_url(factory_number) if factory_number else ""
     if basis is None or not factory_number:
-        return coax_passport_pdf(passport, public_url=item_passport_url(factory_number) if factory_number else ""), False
+        return coax_passport_pdf(passport, public_url=url), False
     key, measurement_id = basis
     with uow_factory() as uow:
         found = uow.passport_documents.find(serial_id, key)
     if found is not None:
         return found[1], True
-    content = coax_passport_pdf(passport, public_url=item_passport_url(factory_number))
-    try:
-        with uow_factory() as uow:
-            _document, stored = uow.passport_documents.issue(
-                serial_id=serial_id, measurement_id=measurement_id, basis_key=key, factory_number=factory_number,
-                file_name=passport_file_name(factory_number), pdf=content, issued_at=now,
-                issued_by=issued_by.strip() or "ERP")
-            uow.commit()
-        return stored, True
-    except IntegrityError:
-        # Тот же паспорт выдали параллельно — отдаём выданный.
-        with uow_factory() as uow:
-            found = uow.passport_documents.find(serial_id, key)
-        if found is None:
-            raise
-        return found[1], True
+    content = coax_passport_pdf(passport, public_url=url)
+    if not archive or not accepted_by_otk(passport):
+        return content, False
+    for _attempt in range(2):
+        try:
+            with uow_factory() as uow:
+                _document, stored = uow.passport_documents.issue(
+                    serial_id=serial_id, measurement_id=measurement_id, basis_key=key, factory_number=factory_number,
+                    file_name=passport_file_name(factory_number), pdf=content, issued_at=now,
+                    issued_by=issued_by.strip() or "ERP")
+                uow.commit()
+            return stored, True
+        except IntegrityError:
+            # Параллельная выдача: то же основание — отдаём выданный; другое заняло версию — ещё раз со следующей.
+            with uow_factory() as uow:
+                found = uow.passport_documents.find(serial_id, key)
+            if found is not None:
+                return found[1], True
+    raise RuntimeError("Паспорт не удалось положить в архив: параллельные выдачи — повторите печать")

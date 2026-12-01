@@ -849,6 +849,9 @@ def test_a_loss_above_the_norm_makes_the_item_fail_everywhere(production_api):  
         serial = uow.serials.by_position(UUID(task["id"]), 1)
         [stored] = uow.vswr.list_for_serial(serial.id)
     assert stored.verdict.value == "pass" and stored.loss_verdict.value == "fail" and stored.outcome.value == "fail"
+    # Готовность для коробки ОТК и хода замеров (`latest_verdicts`) — тоже худшее.
+    with app.state.production_uow_factory() as uow:
+        assert uow.vswr.latest_verdicts([serial.id]) == {serial.id: stored.outcome}
     from app.modules.production.qc_items import ReviewCheck, QcReview, ReviewState
     from datetime import datetime
     review = QcReview(id=uuid4(), serial_id=serial.id, attempt=1, state=list(ReviewState)[0], version=1, etk_revision=1,

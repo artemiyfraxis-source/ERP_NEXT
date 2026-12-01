@@ -5,8 +5,9 @@ import pytest
 
 from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
-    attenuation_curve, cable_card, cable_family_card, cable_max_ghz, cable_standard, connector_cells,
-    above_table, assembly_loss_norm, insertion_loss_norm, loss_db_m, parse_vswr, vswr_at, vswr_bands, vswr_norm,
+    CustomerNormError, above_table, assembly_loss_norm, attenuation_curve, cable_card, cable_family_card, cable_max_ghz,
+    cable_standard, connector_cells, customer_norm, insertion_loss_norm, loss_db_m, measured_loss_norm, parse_vswr, vswr_at,
+    vswr_bands, vswr_norm, with_customer_norm,
 )
 
 
@@ -254,3 +255,38 @@ def test_the_assembly_loss_norm_reads_the_norm_snapshot():
                 "components": {"status": "ok", "bandMhz": [10.0, 6000.0]}}
     assert assembly_loss_norm(customer)["lossMaxDb"] == 1.5
     assert assembly_loss_norm({"status": "ok", "bandMhz": [10, 6000]})["status"] == "undefined"
+
+
+
+def test_the_loss_norm_reads_the_makers_maximum_at_the_top_of_the_measured_band():
+    """Ревью #1081: норма затухания — по МАКСИМАЛЬНОМУ затуханию таблицы изготовителя (норма КСВН — по наименьшему) и на
+    верхней частоте полосы, которую действительно мерили (у нормы заказчика — его полосы)."""
+    seed = {"name": "RG-316", "max_operating_ghz": 6, "attenuation": [
+        {"freq_mhz": 1000, "nominal": "0,5", "max": "0,6", "unit": "dB/m"},
+        {"freq_mhz": 3000, "nominal": "0,9", "max": "1,1", "unit": "dB/m"}]}
+    card = card_from_seed(seed, 0)
+    assert attenuation_curve(card.attenuation) == ((1000.0, 0.5), (3000.0, 0.9))
+    assert attenuation_curve(card.attenuation, worst=True) == ((1000.0, 0.6), (3000.0, 1.1))
+    rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "6")]
+    norm = vswr_norm(ENDS, rows, card, "RG-316", 1000)
+    assert norm["cable"]["attenuationMax"] == [[1000.0, 0.6], [3000.0, 1.1]]
+    # 3 ГГц: 1,1 дБ/м × 1 м + 2 × 0,06·√3 = 1,308 → 1,4 дБ; полоса 1 ГГц — 0,6 + 0,12 = 0,72 → 0,8 дБ.
+    assert assembly_loss_norm({**norm, "bandMhz": [1.0, 3000.0]})["lossMaxDb"] == 1.4
+    assert assembly_loss_norm(norm, 1000)["lossMaxDb"] == 0.8
+    customer = with_customer_norm(norm, customer_norm({"vswrMax": 1.4, "fromMhz": 10, "toMhz": 1000, "basis": "КД 1"}))
+    assert float(measured_loss_norm(customer)) == 0.8          # полоса заказчика — до 1 ГГц
+    open_band = {**norm, "bandMhz": [1.0, None]}
+    assert float(measured_loss_norm(open_band, 3000)) == 1.4   # без верха нормы — полоса замера
+
+
+def test_the_customer_loss_norm_is_read_and_overrides():
+    """Ревью #1081: «Затухание, не более, дБ» нормы заказчика (КД перекрывает) — необязательно, больше 0."""
+    base = {"vswrMax": "1,4", "fromMhz": 10, "toMhz": 3000, "basis": "КД 1"}
+    assert customer_norm({**base, "lossMaxDb": "1,5"})["lossMaxDb"] == 1.5
+    assert "lossMaxDb" not in customer_norm(base)
+    with pytest.raises(CustomerNormError, match="затухание"):
+        customer_norm({**base, "lossMaxDb": "0"})
+    rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "6")]
+    norm = with_customer_norm(vswr_norm(ENDS, rows, _card(), "RG-316", 1000), customer_norm({**base, "lossMaxDb": "1,5"}))
+    found = assembly_loss_norm(norm)
+    assert found["lossMaxDb"] == 1.5 and found["source"] == "customer"

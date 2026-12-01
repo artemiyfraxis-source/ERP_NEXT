@@ -2555,17 +2555,18 @@ class SqlAlchemyVswrRepository:
         return self._domain(found[0], found[1]) if found is not None else None
 
     def latest_verdicts(self, serial_ids: Sequence[UUID]) -> dict[UUID, VswrVerdict]:
-        """serial_id → вердикт последнего замера; не мерянных изделий в ответе нет."""
+        """serial_id → готовность по последнему замеру — худшее из КСВН и затухания (0226); не мерянных изделий в
+        ответе нет."""
         if not serial_ids:
             return {}
         rows = self.session.execute(select(
             ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
-            ProductionVswrMeasurementRow.verdict,
+            ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(list(serial_ids))))
         latest: dict[UUID, tuple[int, str]] = {}
-        for serial_id, attempt, verdict in rows:
+        for serial_id, attempt, verdict, loss in rows:
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                latest[serial_id] = (attempt, verdict)
+                latest[serial_id] = (attempt, VswrVerdict.FAIL.value if loss == LossVerdict.FAIL.value else verdict)
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:

@@ -2,6 +2,7 @@
 и электронный паспорт изделия по QR `/p/<заводской №>?k=<подпись>`."""
 
 from io import BytesIO
+from uuid import UUID
 from urllib.parse import quote
 
 import pytest
@@ -32,8 +33,20 @@ def _text(content: bytes) -> str:
     return "\n".join(page.extract_text() for page in PdfReader(BytesIO(content)).pages)
 
 
-def _measured(client, *, measure=True, content=None):
-    """Задание сборки RG-316 с нормой КСВН 1,3 из ЭТК; первое изделие измерено (годно), заказчик — из плана."""
+def _accept(task, position=1, status="Принято ОТК"):
+    """Решение ОТК по изделию: статус серийного номера (как после приёмки ОТК, 0224)."""
+    from sqlalchemy import update
+
+    from app.modules.production.infrastructure import ProductionSerialRow
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionSerialRow).where(
+            ProductionSerialRow.task_id == UUID(task["id"]), ProductionSerialRow.position == position).values(status=status))
+        uow.commit()
+
+
+def _measured(client, *, measure=True, content=None, accept=True):
+    """Задание сборки RG-316 с нормой КСВН 1,3 из ЭТК; первое изделие измерено (годно) и принято ОТК, заказчик — из
+    плана."""
     from datetime import datetime
 
     from app.modules.production.plan import PlanProjectSnapshot
@@ -51,6 +64,8 @@ def _measured(client, *, measure=True, content=None):
             recorded = client.post("/api/production/vswr", json=_body(task, instrument, content or PASS,
                                                                        band_from_mhz=1000, band_to_mhz=3000))
             assert recorded.status_code == 200, recorded.text
+            if accept and content is None:
+                _accept(task)
         passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport")
         assert passport.status_code == 200, passport.text
         pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
@@ -133,12 +148,14 @@ def test_a_reprint_returns_the_archived_pdf_and_a_new_measurement_adds_a_version
     again = client.get(url)
     assert again.status_code == 200 and again.content == first.content and len(_archive(factory)) == 1
     assert "ООО «Ромашка»" in _text(again.content)
-    # Новый замер — новая версия паспорта; первая остаётся в архиве.
+    # Новый замер (изделие вернули в работу) и новое решение ОТК — новая версия паспорта; первая остаётся в архиве.
+    _accept(task, status="В работе")
     app.state.references_uow_factory = lambda: _CardRefs()
     try:
         recorded = client.post("/api/production/vswr", json=_body(task, instrument, PASS_AGAIN, name="sn1-again.csv",
                                                                    band_from_mhz=1000, band_to_mhz=3000))
         assert recorded.status_code == 200, recorded.text
+        _accept(task)
         third = client.get(url)
     finally:
         _drop_refs()
@@ -500,3 +517,60 @@ def test_charts_go_one_per_row_two_on_the_first_page():
     assert first == 2 and height == pytest.approx(109.3 / 2 - PANEL_EXTRA)
     assert chart_split(4, 300, 300) == (3, 80.0)   # высота не больше 80 мм — на первой больше графиков
     assert chart_split(2, 10, 200)[0] == 0
+
+
+
+def test_the_archive_takes_a_passport_only_after_the_otk_decision_and_never_from_an_anonymous_request(production_api):  # noqa: F811
+    """Ревью #1081: в архив — только после решения ОТК по изделию; электронный паспорт без входа архив не пишет и PDF
+    отдаёт только принятому изделию; штамп ОТК — тоже только после приёмки."""
+    client, _ = production_api
+    task, passport, first, _instrument_ = _measured(client, accept=False)
+    factory = passport["product"]["factory_number"]
+    assert first.status_code == 200 and _archive(app.state.production_uow_factory) == []
+    assert passport["approval"] is None
+    _anonymous()
+    page = client.get(item_passport_path(factory, public_settings()))
+    assert page.status_code == 200 and "Скачать PDF" not in page.text
+    assert client.get(item_passport_path(factory, public_settings(), pdf=True)).status_code == 404
+    _accept(task)
+    page = client.get(item_passport_path(factory, public_settings()))
+    assert "Скачать PDF" in page.text
+    public = client.get(item_passport_path(factory, public_settings(), pdf=True))
+    assert public.status_code == 200 and _archive(app.state.production_uow_factory) == []
+    _as({"quality": "view"})
+    printed = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
+    assert printed.status_code == 200 and len(_archive(app.state.production_uow_factory)) == 1
+
+
+def test_a_concurrent_issue_of_another_basis_takes_the_next_version(production_api):  # noqa: F811
+    """Ревью #1081: выдача упёрлась в UNIQUE версии (параллельно выдали другое основание) — повтор, а не ошибка 500."""
+    from app.modules.production import passport_documents as module
+    from app.workflows.coax_passport_archive import issued_pdf
+    from datetime import datetime, timezone
+
+    client, _ = production_api
+    task, passport, _pdf, _instrument_ = _measured(client)
+    with app.state.production_uow_factory() as uow:
+        serial = uow.serials.by_position(UUID(task["id"]), 1)
+    real_issue = module.SqlAlchemyPassportDocumentRepository.issue
+    calls = []
+
+    def racing(self, **kwargs):
+        calls.append(kwargs["basis_key"])
+        if len(calls) == 1:   # другой запрос успел выдать своё основание той же версией
+            real_issue(self, **{**kwargs, "basis_key": "sample:other"})
+            self.session.flush()
+            from sqlalchemy.exc import IntegrityError
+            raise IntegrityError("insert", {}, Exception("uq_production_passport_version"))
+        return real_issue(self, **kwargs)
+
+    module.SqlAlchemyPassportDocumentRepository.issue = racing
+    try:
+        # Новое основание — выборка партии (без замера изделия).
+        passport = {**passport, "checks": [], "vswr_sample": {"every": 3, "units": [
+            {"position": 2, "verdict": "pass", "max_vswr": 1.2}]}}
+        content, archived = issued_pdf(app.state.production_uow_factory, serial.id, passport, issued_by="test",
+                                       now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    finally:
+        module.SqlAlchemyPassportDocumentRepository.issue = real_issue
+    assert archived and content.startswith(b"%PDF") and len(calls) == 2
