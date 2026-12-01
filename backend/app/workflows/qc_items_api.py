@@ -43,6 +43,9 @@ from app.modules.production.qc_items import (
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement, VswrVerdict
 from app.modules.techcards.etk_builder import vswr_in_sample
+from app.modules.production.vna_session_infrastructure import VnaSessionRow
+from app.modules.production.vna_sessions import TERMINAL
+from sqlalchemy import select
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (
     Principal,
@@ -336,6 +339,9 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     for measurement in measurements:
         latest_measurement[measurement.serial_id] = measurement
     by_serial = {serial.id: serial for serial in serials}
+    attempts: dict[UUID, list[QcReview]] = defaultdict(list)
+    for review in reviews:
+        attempts[review.serial_id].append(review)
     items = []
     for serial in serials:
         review = queue.latest.get(serial.id)
@@ -343,6 +349,9 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         if review is None and serial.id not in in_queue:
             item.update(state="idle", state_name=STATE_TEXT["idle"])
         measured = latest_measurement.get(serial.id)
+        if item["state"] in ("waiting", "open"):
+            # Попытка после доработки: замер прошлой попытки не в счёт — плитка без КСВН, изделие снова к замеру.
+            measured = current_vswr(measured, vswr_since(attempts[serial.id], item["attempt"]))
         items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
                       "in_sample": control is not None and vswr_in_sample(control, serial.position)})
     document = context["document"]
@@ -361,6 +370,23 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
                           "number": by_serial[entry.serial_id].factory_number or f"№ {by_serial[entry.serial_id].position}"}
                          for entry in reversed(measurements) if entry.serial_id in by_serial],
     }
+
+
+@router.get("/qc/tasks/{task_id}/vna-session")
+def qc_task_vna_session(task_id: UUID, principal: Annotated[Principal, Depends(qc_view_principal)], factory: Factory) -> dict:
+    """Открытые сеансы рабочего места ВАЦ глазами карточки задания: чей сеанс (сервер, не браузер) и под какое задание
+    он открыт (`snapshot.assembly.task_id`), характеристика ли это мер. Сеансом управляет `vnaBenchApi`."""
+    with factory() as uow:
+        rows = list(uow.session.scalars(select(VnaSessionRow).where(
+            VnaSessionRow.purpose == "bench", VnaSessionRow.state.not_in(TERMINAL))))
+    result = []
+    for row in rows:
+        snapshot = row.snapshot if isinstance(row.snapshot, Mapping) else {}
+        assembly = snapshot.get("assembly") if isinstance(snapshot.get("assembly"), Mapping) else {}
+        result.append({"id": str(row.id), "mine": row.operator_id == principal.actor.id,
+                       "task_id": assembly.get("task_id"), "for_task": assembly.get("task_id") == str(task_id),
+                       "characterization": bool(snapshot.get("characterization"))})
+    return {"sessions": result}
 
 
 @router.get("/qc/scan")

@@ -1,4 +1,4 @@
-"""0223: попытки ОТК изделий и их чек-лист — ограничения в базе, данные не меняются, откат не теряет решений ОТК."""
+"""0224: попытки ОТК изделий и их чек-лист — ограничения в базе, данные не меняются, откат не теряет решений ОТК."""
 
 import sqlite3
 from pathlib import Path
@@ -11,8 +11,8 @@ from sqlalchemy import create_engine
 
 from tests.migrations.seed_any_revision import seed
 
-PARENT = "0222_production_serial_factory_number"
-REVISION = "0223_production_qc_reviews"
+PARENT = "0223_vna_adhoc_assembly"
+REVISION = "0224_production_qc_reviews"
 REVIEW = ("INSERT INTO production_qc_reviews (id, serial_id, attempt, state, version, opened_at, inspector_id, "
           "inspector_name, decided_at, reason, defect_number, defect_character, defect_description, disposition, "
           "disposed_by, disposed_at, act_reference) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")

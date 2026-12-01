@@ -19,8 +19,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0223_production_qc_reviews"
-down_revision = "0222_production_serial_factory_number"
+revision = "0224_production_qc_reviews"
+down_revision = "0223_vna_adhoc_assembly"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
@@ -133,8 +133,8 @@ def downgrade() -> None:
     reviews = bind.execute(sa.text("SELECT count(*) FROM production_qc_reviews")).scalar_one()
     rework = bind.execute(sa.text(f"SELECT count(*) FROM {SERIALS} WHERE status = 'На доработке'")).scalar_one()
     if reviews or rework:
-        raise RuntimeError(f"ОТК по изделиям (0223): попыток {reviews}, изделий на доработке {rework} — откат потерял бы "
-                           "решения ОТК по номерам; восстановите копию базы до 0223")
+        raise RuntimeError(f"ОТК по изделиям (0224): попыток {reviews}, изделий на доработке {rework} — откат потерял бы "
+                           "решения ОТК по номерам; восстановите копию базы до 0224")
     op.drop_table("production_qc_review_checks")
     op.drop_index("ux_production_qc_review_open", table_name="production_qc_reviews")
     op.drop_index("ix_production_qc_reviews_state", table_name="production_qc_reviews")

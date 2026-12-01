@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QcBoardView, taskCards, vswrProgressText } from "./QcBoard";
+import { productionApi, type VswrTaskListItem } from "./api";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem } from "./qualityApi";
 
 const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
@@ -107,4 +108,21 @@ it("flow mode keeps the scan field focused between items", () => {
   expect(onFlow).toHaveBeenCalledWith(true);
   rerender(<QcBoardView board={board} canQuality canDecide={false} flow onFlow={onFlow} itemOpen={false} onOpenTask={() => {}} onDecide={() => {}} />);
   expect(screen.getByLabelText("Скан или номер изделия")).toHaveFocus();
+});
+
+it("«все задания КСВН» adds coax tasks not yet handed to ОТК", async () => {
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [
+    { id: "t1", number: "ПЗ-0412", name: task.name, item: "КБ1", project: "831К.", quantity: 4, status: "Запущено",
+      norm: { status: "ok", vswr_max: 1.99, source: null }, control: { mode: "all", every: null }, required: { total: 4, measured: 2, failed: 1 } },
+    { id: "t9", number: "ПЗ-0420", name: "Кабельная сборка N-N 2 м", item: "КБ4", project: "840К.", quantity: 100, status: "Запущено",
+      norm: { status: "ok", vswr_max: 1.5, source: null }, control: { mode: "sample", every: 50 }, required: { total: 2, measured: 0, failed: 0 } },
+  ] as VswrTaskListItem[] });
+  const handlers = show();
+  fireEvent.change(screen.getByLabelText("Тип"), { target: { value: "vswr_all" } });
+  const extra = await screen.findByRole("article", { name: "840К. · КБ4" });
+  expect(within(extra).getByText("в ОТК ещё не сдано")).toBeInTheDocument();
+  expect(within(extra).getByText("КСВН ≤ 1,5 · 1 из 50 · померено 0 из 2")).toBeInTheDocument();
+  expect(screen.getAllByRole("article", { name: "831К. · КБ1" })).toHaveLength(1);
+  fireEvent.click(within(extra).getByRole("button", { name: "Открыть" }));
+  expect(handlers.onOpenTask).toHaveBeenCalledWith("t9");
 });

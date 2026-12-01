@@ -1,6 +1,6 @@
 import { api, type ProductionBox } from "./api";
 
-/** ОТК по изделиям (план ОТК v2, 0223): доска, карточка изделия, чек-лист, решение и брак. */
+/** ОТК по изделиям (план ОТК v2, 0224): доска, карточка изделия, чек-лист, решение и брак. */
 
 export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted" | "scrapped" | "idle";
 export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
@@ -117,6 +117,8 @@ export interface QcScanItem {
   project: string; item: string; short: string; status: string;
 }
 
+export interface QcVnaSessionInfo { id: string; mine: boolean; task_id: string | null; for_task: boolean; characterization: boolean }
+
 export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
@@ -125,6 +127,8 @@ export const qualityApi = {
   board: () => api<QcBoard>("/api/production/qc/board"),
   scan: (query: string) => api<{ items: QcScanItem[] }>(`/api/production/qc/scan?q=${encodeURIComponent(query)}`),
   task: (taskId: string) => api<QcTaskCard>(`/api/production/qc/tasks/${taskId}`),
+  /** Чьи открытые сеансы ВАЦ и под какое задание — по данным сервера (не браузера). */
+  taskVnaSessions: (taskId: string) => api<{ sessions: QcVnaSessionInfo[] }>(`/api/production/qc/tasks/${taskId}/vna-session`),
   item: (serialId: string) => api<QcItemCard>(`/api/production/qc/items/${serialId}`),
   check: (serialId: string, position: number, body: { version: number; result: "ok" | "fail" | null; value?: string; instrument_id?: string | null }) =>
     api<{ version: number; attempt: number }>(`/api/production/qc/items/${serialId}/checks/${position}`, json(body)),

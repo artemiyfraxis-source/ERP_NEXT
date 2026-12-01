@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { productionApi, type ProductionInstrument } from "./api";
+import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -10,6 +10,7 @@ import { QcVnaPanel } from "./QcVnaPanel";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { qualityApi, type QcBoardGroup, type QcDisposition, type QcTaskCard } from "./qualityApi";
 import { useCanPrint } from "./rights";
+import { VswrUploadWindow } from "./VswrSection";
 
 type TaskItem = QcTaskCard["items"][number];
 type Measurement = QcTaskCard["measurements"][number];
@@ -63,6 +64,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const [selected, setSelected] = useState(initialSerial);
   const [refresh, setRefresh] = useState(0);
   const [deciding, setDeciding] = useState<TaskItem | null>(null);
+  const [upload, setUpload] = useState<{ overview: VswrTaskOverview; serialId: string; capture: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [issued, setIssued] = useState("");
@@ -122,6 +124,18 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const title = card ? taskTitle(card.task) : "задание";
   const next = card ? nextToMeasure(card, selected) : null;
   const measures = Boolean(card?.vswr && card.vswr.mode !== "none");
+  // Выборка «1 из N»: паспорт изделия вне выборки — по записанному замеру выборки партии (как в прежних «Замерах КСВН»).
+  const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
+  const passportReady = (item: TaskItem) => card?.items_mode ? item.state === "accepted"
+    : Boolean(item.vswr?.verdict === "pass" || (card?.vswr?.mode === "sample" && !item.in_sample && sampleMeasured));
+  async function openUpload(item: TaskItem, capture: boolean) {
+    if (!card) return;
+    setError("");
+    try { setUpload({ overview: await productionApi.vswrTask(card.task.id), serialId: item.serial_id, capture }); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Задание на замер не загрузилось"); }
+  }
+  const uploadRow = upload?.overview.serials.find((row) => row.serial_id === upload.serialId);
+  const uploadItem = card?.items.find((item) => item.serial_id === upload?.serialId);
   const columns: DataColumn<Measurement>[] = [
     { key: "number", title: "Изделие", value: (row) => row.number },
     { key: "date", title: "Дата", value: (row) => row.measured_at, render: (row) => formatMoment(row.measured_at) },
@@ -167,7 +181,12 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
                 <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
               </button>
-              {item.state === "accepted" && canPrint && measures && <button type="button" className="secondary small"
+              {/* Партия: замер изделия из выборки — с ВАЦ или из файла, прямо из плитки (решения по изделию нет). */}
+              {!card.items_mode && measures && canQuality && item.in_sample && <span className="qc-tile-actions">
+                <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
+                <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
+              </span>}
+              {passportReady(item) && canPrint && measures && <button type="button" className="secondary small"
                 aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
               {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
                 aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}
@@ -192,5 +211,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
     {deciding && card && <QcDecisionWindow group={{ key: `task:${card.task.id}`, column: "rejected", kind: "items", task: card.task, control: "",
       handed_at: null, vswr: null, items: [deciding] }} item={deciding} busy={busy} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
+    {upload && uploadRow && uploadItem && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow}
+      label={itemNumber(uploadItem)} instruments={instruments} capture={upload.capture} flow={false} close={() => setUpload(null)}
+      onSaved={changed} onPassport={canPrint ? () => passport(uploadItem) : undefined} nextLabel="" canReject={false} onReject={() => undefined} />}
   </PageWindow>;
 }

@@ -133,7 +133,7 @@ class InspectBoxCommand:
     instrument_ids: tuple[UUID, ...]
     actor: Actor
     now: datetime
-    # ОТК по изделиям (0223, `qc_items.finalize_task_boxes`): номера изделий решены поштучно — в коробку идут именно они.
+    # ОТК по изделиям (0224, `qc_items.finalize_task_boxes`): номера изделий решены поштучно — в коробку идут именно они.
     accepted_serial_ids: tuple[UUID, ...] = ()
     rejected_serial_ids: tuple[UUID, ...] = ()
     # Номер брака коробки, решённой по изделиям, — номер «Б-N» списанного изделия, а не новый.
@@ -417,12 +417,17 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     box = uow.boxes.get(command.box_id)
     if box is None:
         raise KeyError(f"Production box not found: {command.box_id}")
+    # Места коробки делят приёмка партией и решения по изделиям: строка задания под замок до конца транзакции — до
+    # проверок версии и «уже принята», чтобы гонка двух приёмок давала понятный отказ, а не нарушение UNIQUE.
+    uow.production.lock(box.task_id)
+    fresh = getattr(uow.boxes, "fresh", None)
+    box = fresh(command.box_id) if fresh is not None else box
+    if box is None:
+        raise KeyError(f"Production box not found: {command.box_id}")
     if box.version != command.expected_version:
         raise ProductionValidationError("Коробка изменилась после загрузки формы")
     if uow.qc.by_box(box.id) is not None:
         raise ProductionValidationError("Коробка уже принята ОТК")
-    # Места коробки делят приёмка партией и решения по изделиям: строка задания под замок до конца транзакции.
-    uow.production.lock(box.task_id)
     task = uow.production.get(box.task_id)
     if task is None:
         raise KeyError(f"Production task not found: {box.task_id}")

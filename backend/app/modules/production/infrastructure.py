@@ -614,7 +614,7 @@ class ProductionSerialRow(Base):
         Index("ux_production_serial_factory_number", "factory_number", unique=True),
         Index("ux_production_serial_task_item_serial", "task_id", "item_serial", unique=True),
         CheckConstraint(FACTORY_NUMBER_CHECK, name="ck_production_serial_factory_number"),
-        # 0223: пять статусов изделия, «На доработке» — после «На доработку» ОТК или решения «Доработка» по браку.
+        # 0224: пять статусов изделия, «На доработке» — после «На доработку» ОТК или решения «Доработка» по браку.
         CheckConstraint(SERIAL_STATUS_CHECK, name="ck_production_serial_status"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -845,7 +845,7 @@ def _sql_values(values) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
 
-# 0223: ОТК по изделиям — попытка изделия и её чек-лист (qc_items.py). Те же правила, что в миграции.
+# 0224: ОТК по изделиям — попытка изделия и её чек-лист (qc_items.py). Те же правила, что в миграции.
 QC_REVIEW_CHECKS = {
     "ck_production_qc_review_state": "state IN ('open', 'accepted', 'rework', 'rejected')",
     "ck_production_qc_review_attempt": "attempt >= 1",
@@ -1669,6 +1669,12 @@ class SqlAlchemyBoxRepository:
         row = self.session.get(ProductionBoxRow, box_id)
         return self._domain(row) if row is not None else None
 
+    def fresh(self, box_id: UUID) -> ProductionBox | None:
+        """Коробка, перечитанная из базы (после замка задания): то, что успела записать другая транзакция."""
+        row = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.id == box_id)
+                                  .execution_options(populate_existing=True))
+        return self._domain(row) if row is not None else None
+
     def by_number(self, number: str) -> ProductionBox | None:
         row = self.session.scalar(select(ProductionBoxRow).where(ProductionBoxRow.number == number).limit(1))
         return self._domain(row) if row is not None else None
@@ -2402,7 +2408,7 @@ class SqlAlchemySerialRepository:
         return [self._domain(row) for row in chosen]
 
     def assign_qc_items(self, box_id: UUID, accepted: Sequence[UUID], rejected: Sequence[UUID]) -> list[SerialUnit]:
-        """ОТК по изделиям (0223): решённые поштучно изделия — в коробку ОТК, годные «Принято ОТК», списанные «Брак».
+        """ОТК по изделиям (0224): решённые поштучно изделия — в коробку ОТК, годные «Принято ОТК», списанные «Брак».
         Изделие уже в коробке или сданное на ГП — отказ, а не перенос."""
         wanted = {**{item: SerialStatus.QC_ACCEPTED for item in accepted}, **{item: SerialStatus.DEFECT for item in rejected}}
         if len(wanted) != len(accepted) + len(rejected):
@@ -2618,7 +2624,7 @@ class SqlAlchemyQcRepository:
 
 
 class SqlAlchemyQcReviewRepository:
-    """Попытки ОТК изделий (0223) и коробки, сданные в ОТК и ещё не принятые."""
+    """Попытки ОТК изделий (0224) и коробки, сданные в ОТК и ещё не принятые."""
 
     def __init__(self, session: Session):
         self.session = session

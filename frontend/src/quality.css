@@ -112,3 +112,5 @@
 .qc-vna-result p { margin: 0 0 8px; font-size: 13px; }
 .qc-item-embedded { padding: 0; border: 0; }
 .qc-item-embedded .qc-item-head h3 { margin: 0; font-size: 15px; }
+.qc-tile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.qc-vna-prepare { min-height: 44px; padding: 8px 24px; font-size: 15px; }

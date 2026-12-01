@@ -70,7 +70,7 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
   const [disposition, setDisposition] = useState<QcDisposition | "">("");
   const [act, setAct] = useState("");
   const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
-  const subject = item ? (item.factory_number || item.serial_number) : [group.task?.project, group.task?.item?.split(".").pop()].filter(Boolean).join(" · ");
+  const subject = item ? (item.factory_number || `№ ${item.position}`) : [group.task?.project, group.task?.item?.split(".").pop()].filter(Boolean).join(" · ");
   const what = item ? `${item.defect_character} — ${item.defect_description}`
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;

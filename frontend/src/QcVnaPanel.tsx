@@ -2,30 +2,42 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { formatMoment, formatNumber } from "./format";
 import { VERDICTS, connectionPrompt } from "./VnaBench";
-import { REFUSAL_FALLBACK, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
+import { REFUSAL_FALLBACK, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { benchItem, benchMainAction } from "./vnaBenchWorkflow";
 import { VswrChart } from "./VswrChart";
 
 const POLL_MS = 2000;
-const SESSION_KEY = "erp-qc-vna-task";
-
-/** Под какое задание ОТК открыт сеанс ВАЦ: {sessionId, taskId} в браузере контролёра. Нет хранилища — неизвестно. */
-function sessionTask(): { sessionId: string; taskId: string } | null {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
-    return value && typeof value === "object" && "sessionId" in value && "taskId" in value ? value as { sessionId: string; taskId: string } : null;
-  } catch { return null; }
-}
-function rememberSession(sessionId: string, taskId: string) {
-  try { localStorage.setItem(SESSION_KEY, JSON.stringify({ sessionId, taskId })); } catch { /* Без хранилища сеанс просто не узнаётся. */ }
-}
+const CHECK_NAMES: Record<string, string> = { weekly: "еженедельная проверка ВАЦ", monthly: "ежемесячная проверка ВАЦ", flex: "проверка шевелением кабелей" };
 
 const vswr = (value: number | null | undefined) => (value == null ? "—" : formatNumber(value, { digits: 2 }));
 
+/** Что пропадёт, если закрыть сеанс: калибровка АКМ, проверка ВАЦ, характеристика мер, незаконченный замер. Пусто —
+ *  закрыть можно без вопроса. */
+export function sessionLosses(state: VnaBenchState, session: VnaBenchSession, info?: QcVnaSessionInfo | null): string[] {
+  const losses: string[] = [];
+  const calibrated = session.steps.some((step) => step.key === "calibration" && step.status === "passed");
+  if (calibrated || (state.calibration.valid && state.session?.id === session.id)) {
+    losses.push(`калибровка АКМ${state.calibration.calibrated_at ? ` от ${formatMoment(state.calibration.calibrated_at)}` : ""}`);
+  }
+  for (const kind of new Set(session.checks.map((check) => check.kind))) losses.push(CHECK_NAMES[kind] ?? "проверка ВАЦ");
+  if (session.characterization || info?.characterization) losses.push("характеристика мер SMA-MF06");
+  if (session.items.some((item) => !item.verdict?.final && item.connections.some((connection) => connection.status !== "pending"))) {
+    losses.push("незаконченный замер");
+  }
+  return losses;
+}
+
+/** Сеанс можно закрыть без следа: не откалиброван, без замеров и проверок. */
+const untouched = (state: VnaBenchState, session: VnaBenchSession) => !session.items.length && !session.checks.length
+  && !session.steps.some((step) => step.status === "passed" || step.status === "running") && !session.command && sessionLosses(state, session).length === 0;
+
 /** ВАЦ в карточке задания ОТК (владелец 01.12: «заходишь в карточку — векторник настраивается под это задание, и по
- *  очереди выбираешь, что меряешь»). Сеанс рабочего места открывается на полосе ЭТК задания сам, когда прибор свободен
- *  и готов; калибровка АКМ — кнопкой; замер изделия — его заводской номер через тот же `resolve`/`measure` стенда,
- *  результат пишется в замеры изделия сервером. Протокол — `vnaBenchApi`, здесь только компактный вид. */
+ *  очереди выбираешь, что меряешь»). Прибор один на цех, поэтому сеанс сам не открывается (из офиса его не перехватить):
+ *  «Настроить ВАЦ под задание» — сеанс на полосе ЭТК задания; калибровка АКМ; «Замерить: FRX…». Чей сеанс и под какое
+ *  задание — говорит сервер. Сеанс, открытый здесь и так и не использованный, закрывается вместе с карточкой; закрыть
+ *  откалиброванный, с проверкой или характеристикой мер — только после вопроса, где названо, что пропадёт. Протокол —
+ *  `vnaBenchApi`, здесь только компактный вид. */
 export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   taskId: string;
   /** Что мерить: выбранное или следующее изделие задания (заводской номер для `resolve`, подпись на кнопке). */
@@ -34,16 +46,22 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   onMeasured: () => void;
 }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
+  const [infos, setInfos] = useState<QcVnaSessionInfo[]>([]);
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [benchTarget, setBenchTarget] = useState<VnaBenchTarget | null>(null);
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   const [tick, setTick] = useState(0);
-  const autoOpened = useRef(false);
   const reported = useRef("");
+  const openedHere = useRef("");
+  const latest = useRef<VnaBenchState | null>(null);
+  latest.current = state;
 
   const session = state?.session?.status === "open" ? state.session : null;
+  const info = session ? infos.find((entry) => entry.id === session.id) ?? null : null;
+  const ours = Boolean(session && info?.mine && info.for_task);
+  const foreign = Boolean(session && (session.owned === false || (info && !info.mine)));
   const commandBusy = Boolean(session && (session.command || session.steps.some((step) => step.status === "running")
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))));
 
@@ -54,11 +72,23 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     const timer = window.setTimeout(() => setTick((value) => value + 1), commandBusy ? POLL_MS : 10_000);
     return () => { live = false; window.clearTimeout(timer); };
   }, [tick, commandBusy]);
+  useEffect(() => {
+    if (!session) { setInfos([]); return; }
+    let live = true;
+    qualityApi.taskVnaSessions(taskId).then((result) => { if (live) setInfos(result.sessions); }).catch(() => { if (live) setInfos([]); });
+    return () => { live = false; };
+  }, [session?.id, taskId]);
+  // Карточка закрылась: сеанс, открытый здесь и не тронутый (без калибровки, замеров, проверок), закрывается.
+  useEffect(() => () => {
+    const last = latest.current;
+    const open = last?.session?.status === "open" ? last.session : null;
+    if (last && open && open.id === openedHere.current && open.owned !== false && untouched(last, open)) {
+      void vnaBenchApi.close(open.id, open.version).catch(() => undefined);
+    }
+  }, []);
 
   const device = state?.device;
   const notReady = !device || !device.agent_online || device.vna_online === false || device.s2vna_ready !== true || Boolean(device.refusal);
-  const ours = Boolean(session && sessionTask()?.sessionId === session.id && sessionTask()?.taskId === taskId);
-  const foreign = Boolean(session && session.owned === false);
 
   async function act(key: string, operation: () => Promise<VnaBenchState>) {
     if (busy) return;
@@ -77,19 +107,25 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     }
   }
 
-  const prepare = () => act("open", async () => {
-    if (session && session.owned !== false) await vnaBenchApi.close(session.id, session.version);
-    const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId } });
-    if (next.session) rememberSession(next.session.id, taskId);
-    return next;
-  });
-
-  // Карточка открыта — прибор свободен и готов: сеанс на полосе ЭТК задания открывается сам (без лишнего щелчка).
-  useEffect(() => {
-    if (!state || autoOpened.current || !canEdit || notReady || state.session?.status === "open") return;
-    autoOpened.current = true;
-    void prepare();
-  }, [state, canEdit, notReady]);
+  /** Закрыть открытый сеанс: что пропадёт — названо в вопросе; отказ — ничего не делать. */
+  function confirmClose(open: VnaBenchSession, why: string): boolean {
+    if (!state) return false;
+    const losses = sessionLosses(state, open, info);
+    return !losses.length || window.confirm(`${why} Будет потеряно: ${losses.join(", ")}.`);
+  }
+  const prepare = () => {
+    if (session && session.owned !== false && !confirmClose(session, "Закрыть открытый сеанс ВАЦ и настроить прибор под это задание?")) return;
+    void act("open", async () => {
+      if (session && session.owned !== false) await vnaBenchApi.close(session.id, session.version);
+      const next = await vnaBenchApi.startSession({ assembly: { task_id: taskId } });
+      if (next.session) openedHere.current = next.session.id;
+      return next;
+    });
+  };
+  const close = () => {
+    if (!session || !confirmClose(session, "Закрыть сеанс ВАЦ?")) return;
+    void act("close", () => vnaBenchApi.close(session.id, session.version));
+  };
 
   // Объект замера — изделие по заводскому номеру, как его находит стенд (скан); план — полоса, точки, норма.
   useEffect(() => {
@@ -111,7 +147,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     return () => { live = false; };
   }, [session?.id, benchTarget, ours, state?.calibration.valid]);
 
-  const item = benchItem(session, benchTarget);
+  const item = ours ? benchItem(session, benchTarget) : null;
   useEffect(() => {
     if (item?.verdict?.final && reported.current !== `${item.id}:${item.version}`) {
       reported.current = `${item.id}:${item.version}`;
@@ -126,17 +162,18 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     </section>;
   }
   const action = benchMainAction(state, benchTarget, plan);
-  const deviceText = [device?.instrument_number, device?.model, device?.pc_name ? `ПК ${device.pc_name}` : ""].filter(Boolean).join(" · ");
+  const deviceText = [device?.instrument_number, device?.model, device?.bound_pc ?? device?.pc_name ? `ПК ${device?.bound_pc ?? device?.pc_name}` : ""]
+    .filter(Boolean).join(" · ");
   const calibration = state.calibration;
   const run = () => {
     if (!session) return;
-    if (action.kind === "open") void prepare();
+    if (action.kind === "open") prepare();
     else if (action.kind === "step") void act("calibration", () => vnaBenchApi.runStep(session.id, session.version, "calibration"));
     else if (action.kind === "measure" && benchTarget) void act("measure", () => vnaBenchApi.measure(session.id, session.version, benchTarget));
     else if (action.kind === "connection" && item) void act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
   };
   const actionLabel = action.kind === "measure" && target ? `${action.label === "Измерить заново" ? "Измерить заново" : "Замерить"}: ${target.label}`
-    : action.kind === "step" ? (action.label === "Калибровать АКМ" ? "Калибровать АКМ" : action.label) : action.label;
+    : action.label;
   const prompt = item ? connectionPrompt(item) : null;
 
   return <section className="qc-vna" aria-label="ВАЦ">
@@ -144,25 +181,27 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       <h3>ВАЦ</h3>
       <span className="muted">{deviceText || "прибор не найден"}</span>
       <span className={notReady ? "tone-warn" : "tone-ok"}>{notReady ? (device?.refusal ? refusalText(device.refusal) : "прибор не готов") : "готов"}</span>
-      <span className={calibration.valid ? "tone-ok" : "tone-warn"}>
+      {ours && <span className={calibration.valid ? "tone-ok" : "tone-warn"}>
         {calibration.valid ? `калибровка АКМ ${formatMoment(calibration.calibrated_at)}${calibration.valid_until ? `, до ${formatMoment(calibration.valid_until)}` : ""}`
-          : `калибровка: ${calibration.reason ?? "не выполнена"}`}</span>
+          : `калибровка: ${calibration.reason ?? "не выполнена"}`}</span>}
     </div>
     {loadError && <p className="warning-inline" role="status">{loadError} Показано последнее известное состояние.</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {foreign && <p className="warning-inline" role="status">Сеанс ВАЦ открыл {session?.operator ?? "другой сотрудник"} — управлять им может только он.</p>}
-    {session && !ours && !foreign && <p className="warning-inline" role="status">Сеанс ВАЦ открыт не под это задание — настройте прибор на полосу его ЭТК.</p>}
+    {session && !ours && !foreign && <p className="warning-inline" role="status">Ваш сеанс ВАЦ открыт не под это задание — настройте прибор на полосу его ЭТК.</p>}
     {session?.command && <p className="qc-vna-command" role="status">Выполняется: {session.command.label}{session.command.state === "queued" ? " — ждёт агента" : ""}</p>}
     {plan && ours && <p className="qc-vna-plan">{plan.screen_name} · {formatNumber(plan.band_mhz[0], { digits: 0 })}–{formatNumber(plan.band_mhz[1], { digits: 0 })} МГц
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
-    {plan?.refusal && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
+    {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
-      {(!session || !ours) && <button type="button" className="primary small" disabled={Boolean(busy) || notReady} onClick={() => void prepare()}>
+      {(!session || !ours) && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
         {busy === "open" ? "Настраиваем…" : "Настроить ВАЦ под задание"}</button>}
       {session && ours && action.kind !== "open" && <button type="button" className="primary small"
-        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || Boolean(action.reason && action.kind === "measure" && !benchTarget) || notReady}
-        title={action.reason} onClick={run}>{busy ? "Выполняется…" : actionLabel}</button>}
-      {!target && <span className="muted">Все сданные изделия задания померены.</span>}
+        disabled={Boolean(busy) || commandBusy || action.kind === "wait" || (action.kind === "measure" && !benchTarget) || notReady}
+        title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
+      {session && session.owned !== false && <button type="button" className="secondary small" disabled={Boolean(busy) || commandBusy}
+        onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}
+      {ours && !target && <span className="muted">Все сданные изделия задания померены.</span>}
     </div>}
     {item && <div className="qc-vna-result">
       {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}

@@ -286,11 +286,17 @@ def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_
     assert (waiting["state"], waiting["attempt"]) == ("open", 2)
     card = _card(client, serial_id)
     assert card["vswr"] is None and all(check["result"] is None for check in card["checks"])
+    # Карточка задания: замер прошлой попытки не показан — изделие снова к замеру.
+    [tile] = client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"]
+    assert (tile["state"], tile["attempt"], tile["vswr"]) == ("open", 2, None)
+    assert client.get(f"/api/production/qc/tasks/{task['id']}/vna-session").json() == {"sessions": []}
     version = _pass_manual_checks(client, serial_id, caliper)
     assert "КСВН не померен" in _decide(client, serial_id, version, "accept").json()["detail"]
     _at(3)
     fresh = _both([(1000, 1.12), (2400, 1.28), (3000, 1.18)])
     assert client.post("/api/production/vswr", json=_body(task, analyser, fresh, position=1, name="sn1c.s2p")).status_code == 200
+    [tile] = client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"]
+    assert tile["vswr"]["max_vswr"] == 1.28
     assert _decide(client, serial_id, version, "accept").json()["state"] == "accepted"
 
 

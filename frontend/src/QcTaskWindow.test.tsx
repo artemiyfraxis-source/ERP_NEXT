@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(itemCard);
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(qualityApi, "taskVnaSessions").mockResolvedValue({ sessions: [{ id: "bench-1", mine: true, task_id: "t1", for_task: true, characterization: false }] });
 });
 afterEach(() => { vi.restoreAllMocks(); setRightsPrincipal(null); });
 
@@ -79,7 +80,7 @@ it("shows the task as «831К. · КБ1» with the norm, the progress and items 
   expect(dialog.textContent).not.toMatch(/ПЗ-/);
 });
 
-it("prepares the VNA for the task on opening, offers the AKM calibration, then measures the next item", async () => {
+it("never takes the VNA by itself: one button prepares it for the task, then AKM calibration and the next item", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
   const started = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session() }));
   const calibrated = vi.spyOn(vnaBenchApi, "runStep").mockResolvedValue(bench({
@@ -88,6 +89,9 @@ it("prepares the VNA for the task on opening, offers the AKM calibration, then m
   }));
   const measured = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench({ session: session({ version: 4 }) }));
   open();
+  const prepare = await screen.findByRole("button", { name: "Настроить ВАЦ под задание" });
+  expect(started).not.toHaveBeenCalled();
+  fireEvent.click(prepare);
   await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
   fireEvent.click(await screen.findByRole("button", { name: "Калибровать АКМ" }));
   await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
@@ -98,6 +102,7 @@ it("prepares the VNA for the task on opening, offers the AKM calibration, then m
 
 it("leaves a session opened by someone else alone and lets the master decide an item reject in the card", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session({ owned: false, operator: "Иванов" }) }));
+  vi.mocked(qualityApi.taskVnaSessions).mockResolvedValue({ sessions: [{ id: "bench-1", mine: false, task_id: "t1", for_task: true, characterization: false }] });
   const started = vi.spyOn(vnaBenchApi, "startSession");
   const disposed = vi.spyOn(qualityApi, "dispose").mockResolvedValue({ disposition: "Списание", box_id: null });
   open();
@@ -141,4 +146,45 @@ it("issues the factory numbers of a task without them and then shows them on the
   expect(await screen.findByText("Заводские номера выданы: FRX.831К.КБ1.1 … FRX.831К.КБ1.4")).toBeInTheDocument();
   expect(await within(tiles).findByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" })).toHaveTextContent("позиция 3");
   expect(screen.queryByRole("button", { name: "Выдать заводские номера" })).not.toBeInTheDocument();
+});
+
+it("closes a calibrated session only after naming what is lost, and drops an untouched one it opened when the card closes", async () => {
+  const calibrated = bench({ session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+03:00" }] }),
+    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+03:00", valid_until: "2026-11-27T18:30:00+03:00", reason: null, temperatures: null } });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(calibrated);
+  const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть сеанс" }));
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Будет потеряно: калибровка АКМ от 27\.11 14:30/));
+  expect(closed).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сеанс" }));
+  await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
+});
+
+it("an untouched session opened from the card is closed with the card", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(bench({ session: session({ id: "bench-1" }) }));
+  const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
+  const { unmount } = render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Настроить ВАЦ под задание" }));
+  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  unmount();
+  await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
+});
+
+it("a sampled batch task measures its sample from the tiles and prints passports of units outside it", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: null }));
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const batch: QcTaskCard = { ...card, items_mode: false, vswr: { mode: "sample", every: 2, total: 2, measured: 1, failed: 0, norm_vswr_max: 1.99 },
+    items: [tile(1, "idle", { vswr }), tile(2, "idle", { in_sample: false }), tile(3, "idle"), tile(4, "idle", { in_sample: false })] };
+  vi.mocked(qualityApi.task).mockResolvedValue(batch);
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getByRole("button", { name: "Снять с ВАЦ FRX.831К.КБ1.3" })).toBeInTheDocument();
+  expect(within(tiles).getByRole("button", { name: "Замер из файла FRX.831К.КБ1.3" })).toBeInTheDocument();
+  expect(within(tiles).queryByRole("button", { name: "Снять с ВАЦ FRX.831К.КБ1.2" })).not.toBeInTheDocument();
+  expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).toBeInTheDocument();
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();
+  expect(nextToMeasure(batch, "")?.serial_id).toBe("s3");
 });

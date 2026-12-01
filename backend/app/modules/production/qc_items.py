@@ -1,4 +1,4 @@
-"""ОТК по изделиям (владелец 27.11.2026, план ОТК v2 §1; таблицы 0223).
+"""ОТК по изделиям (владелец 27.11.2026, план ОТК v2 §1; таблицы 0224).
 
 Единица ОТК — изделие (`production_serials`, с 0222 — с заводским номером FRX.<проект>.<изделие>.<k>). Сданная с
 финальной операции коробка на N шт открывает N изделий задания «Ждут ОТК»: номера внутри задания взаимозаменяемы до
@@ -503,7 +503,7 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) 
         scrapped = [item for item in items if not item.accepted_outcome]
         scrapped.sort(key=lambda item: item.defect_number or "")
         character = "; ".join(dict.fromkeys(item.defect_character for item in scrapped))[:255]
-        description = "; ".join(f"{serials[item.serial_id].factory_number or serials[item.serial_id].serial_number} "
+        description = "; ".join(f"{serials[item.serial_id].factory_number or f'№ {serials[item.serial_id].position}'} "
                                 f"({item.defect_number}): {item.defect_description}" for item in scrapped)
         _box, inspection, _serials = inspect_box_in_transaction(InspectBoxCommand(
             box_id=box.id, expected_version=box.version, accepted=len(accepted), rejected=len(scrapped),

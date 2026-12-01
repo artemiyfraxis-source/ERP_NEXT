@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { productionApi, type VswrTaskListItem } from "./api";
 import { formatMoment, formatNumber } from "./format";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcItemState, type QcTaskRef, type QcVswrProgress } from "./qualityApi";
 
-export type QcTypeFilter = "all" | "items" | "batch" | "vswr";
+export type QcTypeFilter = "all" | "items" | "batch" | "vswr" | "vswr_all";
 
 /** Значок состояния изделия на доске и в карточке задания; та же легенда под доской. */
 export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; label: string }> = {
@@ -17,6 +18,8 @@ export const STATE_MARKS: Record<QcItemState, { mark: string; tone: string; labe
 
 const TYPE_OPTIONS: Array<{ id: QcTypeFilter; label: string }> = [
   { id: "all", label: "все" }, { id: "items", label: "по изделиям" }, { id: "batch", label: "партией" }, { id: "vswr", label: "с КСВН" },
+  // Все коаксиальные задания, и ещё не сданные в ОТК (бывшая вкладка «Замеры КСВН»): мерить выборку можно раньше.
+  { id: "vswr_all", label: "все задания КСВН" },
 ];
 
 /** «КСВН ≤ 1,99 · 1 из 50 · померено 2 из 4 · брак 1» — ход замеров задания на карточке доски. */
@@ -67,7 +70,7 @@ function cardMatches(card: QcTaskCardView, project: string, type: QcTypeFilter):
   if (project && card.task.project !== project) return false;
   if (type === "items") return card.items.length > 0;
   if (type === "batch") return card.batches.length > 0;
-  if (type === "vswr") return Boolean(card.vswr && card.vswr.mode !== "none");
+  if (type === "vswr" || type === "vswr_all") return Boolean(card.vswr && card.vswr.mode !== "none");
   return true;
 }
 
@@ -90,7 +93,7 @@ function TaskCard({ card, onOpenTask }: { card: QcTaskCardView; onOpenTask: (tas
       <b>{title(card.task)}</b>
       <span className="qcb-name">{card.task.name}</span>
     </button>
-    <span className="qcb-meta">{card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""}{card.control ? `${card.handed_at ? " · " : ""}${card.control}` : ""}</span>
+    <span className="qcb-meta">{card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : card.groups.length ? "" : "в ОТК ещё не сдано"}{card.control ? `${card.handed_at ? " · " : ""}${card.control}` : ""}</span>
     <VswrLine progress={card.vswr} />
     {summary.length > 0 && <span className="qcb-summary">{summary.map((entry) =>
       <span key={entry.label} className={entry.tone}>{entry.label} <b className="tabular">{entry.count}</b></span>)}</span>}
@@ -104,6 +107,15 @@ function TaskCard({ card, onOpenTask }: { card: QcTaskCardView; onOpenTask: (tas
     })}</div>}
     <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onOpenTask(card.task.id)}>Открыть</button></div>
   </article>;
+}
+
+/** Карточка коаксиального задания из списка замеров КСВН, которого нет на доске (ещё не сдано в ОТК). */
+export function coaxCard(task: VswrTaskListItem): QcTaskCardView {
+  const vswr: QcVswrProgress = { mode: task.control.mode as QcVswrProgress["mode"], every: task.control.every ?? null,
+    total: task.required.total, measured: task.required.measured, failed: task.required.failed ?? 0,
+    norm_vswr_max: task.norm.status === "ok" ? task.norm.vswr_max : null };
+  return { task: { id: task.id, number: task.number, project: task.project ?? "", item: task.item, name: task.name, quantity: task.quantity },
+    groups: [], items: [], batches: [], control: "", vswr, handed_at: null };
 }
 
 function DecisionCard({ group, canDecide, onDecide }: { group: QcBoardGroup; canDecide: boolean; onDecide: (group: QcBoardGroup) => void }) {
@@ -155,7 +167,16 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
   const decisions = board.groups.filter((group) => group.kind === "defect" || group.kind === "box_reject");
   const projects = useMemo(() => [...new Set(cards.map((card) => card.task.project).filter(Boolean))]
     .sort((left, right) => left.localeCompare(right, "ru")), [cards]);
-  const shown = cards.filter((card) => cardMatches(card, project, type));
+  const [coax, setCoax] = useState<VswrTaskListItem[] | null>(null);
+  const [coaxError, setCoaxError] = useState("");
+  useEffect(() => {
+    if (type !== "vswr_all" || coax) return;
+    productionApi.vswrTasks().then((result) => setCoax(result.tasks))
+      .catch((reason) => setCoaxError(reason instanceof Error ? reason.message : "Задания КСВН не загрузились"));
+  }, [type]);
+  const onBoard = new Set(cards.map((card) => card.task.id));
+  const extra = type === "vswr_all" ? (coax ?? []).filter((task) => !onBoard.has(task.id) && task.control.mode !== "none").map(coaxCard) : [];
+  const shown = [...cards, ...extra].filter((card) => cardMatches(card, project, type));
 
   async function submitScan() {
     const text = scan.trim();
@@ -194,6 +215,7 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
       </form>}
     </div>
     {scanError && <p className="danger-text qcb-scan-error" role="alert">{scanError}</p>}
+    {coaxError && type === "vswr_all" && <p className="warning-inline" role="status">{coaxError}</p>}
     <section className="qcb-tasks" aria-label="Задания ОТК">
       <h2>Задания · <span className="tabular">{shown.length}</span></h2>
       {shown.length ? <div className="qcb-grid">{shown.map((card) => <TaskCard key={card.task.id} card={card} onOpenTask={onOpenTask} />)}</div>
