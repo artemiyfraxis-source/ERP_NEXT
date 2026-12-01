@@ -2107,6 +2107,11 @@ VSWR_TORQUE = "N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м"
 VSWR_WARMUP = "не менее 40 мин"
 
 
+def _norm_text(value: object) -> str:
+    """A computed КСВН norm as the shop writes it — two decimals, «2,00», «1,45» (it is a 0,05 step, owner 01.12.2026)."""
+    return format(_decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f").replace(".", ",")
+
+
 def _band_step(end: Mapping[str, Any]) -> str:
     """« до 3 ГГц» — a connector КСВН taken from its «КСВН по полосам» step (owner 01.12.2026); the single «КСВ» — ''."""
     step = end.get("vswrBand")
@@ -2136,7 +2141,7 @@ def vswr_step(norm: Mapping[str, Any], control: Mapping[str, Any] | None = None)
         basis = str(norm.get("basis") or "").strip()
         components = norm.get("components") if isinstance(norm.get("components"), Mapping) else {}
         if components.get("status") == "ok" and components.get("vswrMax") is not None:
-            reference = f"по комплектующим ≤ {_format(components['vswrMax'], 2)} — справочно"
+            reference = f"по комплектующим ≤ {_norm_text(components['vswrMax'])} — справочно"
         else:
             reference = ("по комплектующим норма не определена"
                          + (f" ({components['reason']})" if components.get("reason") else "") + " — справочно")
@@ -2146,7 +2151,7 @@ def vswr_step(norm: Mapping[str, Any], control: Mapping[str, Any] | None = None)
     if norm.get("status") != "ok" or norm.get("vswrMax") is None:
         reason = str(norm.get("reason") or "нет данных разъёмов")
         return f"{head}; норма не определена — {reason}, решение принимает ОТК.", "решение ОТК"
-    maximum = _format(norm["vswrMax"], 2)
+    maximum = _norm_text(norm["vswrMax"])
     parts = "; ".join(f"{end.get('article')} ≤{_format(end.get('vswr'), 2)}" + _band_step(end)
                       for end in _list(norm.get("ends")) if isinstance(end, Mapping))
     text = f"{head}. Норма ≤ {maximum}" + (f" (по комплектующим: {parts})" if parts else "") + "."

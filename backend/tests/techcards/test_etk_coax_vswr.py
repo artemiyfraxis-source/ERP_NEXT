@@ -44,11 +44,11 @@ def test_the_control_step_gives_the_band_and_the_norm_by_components():
     document = build_etk(config, list(CARDS.values()))
     step = _control(document)
     assert step["text"] == ("Измерить КСВН с двух концов (S11 — сторона А, S22 — сторона Б) в полосе 1…3000 МГц, метод — по СТО ФРАК-002-2026. "
-                            "Норма ≤ 2,06 (по комплектующим: SMA-C174P ≤1,43; SMA-C316F ≤1,41). "
+                            "Норма ≤ 2,05 (по комплектующим: SMA-C174P ≤1,43; SMA-C316F ≤1,41). "
                             "Справочно: затухание S21 на 3000 МГц ≈ 0,31 дБ.")
-    assert step["tolerance"] == "≤ 2,06"
+    assert step["tolerance"] == "≤ 2,05"
     norm = document["coaxVswrNorm"]
-    assert norm == config["coax"]["vswrNorm"] and norm["status"] == "ok" and norm["vswrMax"] == 2.06
+    assert norm == config["coax"]["vswrNorm"] and norm["status"] == "ok" and norm["vswrMax"] == 2.05
     assert norm["cable"]["name"] == "RG-316" and norm["lengthM"] == 0.285 and norm["bandMhz"] == [1.0, 3000.0]
     operation = document["operations"][-1]
     assert operation["title"].startswith("CTRL_VSWR_coax") and operation["fields"]["coaxVswrNorm"] == norm
@@ -85,7 +85,7 @@ def test_with_technology_adds_the_norm_and_the_stamp_follows_the_cable_loss():
     refs = Refs(MappingProxyType({"schema_version": 1}), coax_rows=tuple(MappingProxyType(row) for row in ROWS),
                 coax_cards=(CABLE,))
     enriched, _source = with_technology(_config(), refs=refs)
-    assert enriched["coax"]["vswrNorm"]["vswrMax"] == 2.06
+    assert enriched["coax"]["vswrNorm"]["vswrMax"] == 2.05
     lossier = replace(CABLE, attenuation=tuple(replace(point, loss_db_m=point.loss_db_m * 2) for point in CABLE.attenuation))
     assert Refs(refs.snapshot, coax_rows=refs.coax_rows, coax_cards=(lossier,)).stamp != refs.stamp
     assert Refs(refs.snapshot, coax_rows=refs.coax_rows, coax_cards=(CABLE,)).stamp == refs.stamp
@@ -127,10 +127,10 @@ def test_the_step_says_which_units_of_the_batch_are_measured():
                                 list(CARDS.values())))
     method = "метод — по СТО ФРАК-002-2026"
     assert every["text"].startswith(f"Измерить КСВН с двух концов (S11 — сторона А, S22 — сторона Б) в полосе 1…3000 МГц, {method}; "
-                                    "контроль сплошной — каждое изделие партии. Норма ≤ 2,06")
+                                    "контроль сплошной — каждое изделие партии. Норма ≤ 2,05")
     assert sample["text"].startswith(f"Измерить КСВН с двух концов (S11 — сторона А, S22 — сторона Б) в полосе 1…3000 МГц, {method}; контроль выборочный: "
-                                     "первое изделие партии и далее каждое 50-е (1 из 50). Норма ≤ 2,06")
-    assert every["tolerance"] == sample["tolerance"] == "≤ 2,06"
+                                     "первое изделие партии и далее каждое 50-е (1 из 50). Норма ≤ 2,05")
+    assert every["tolerance"] == sample["tolerance"] == "≤ 2,05"
     # Без справочников норма не рассчитана, но выборка всё равно в шаге.
     bare = _control(build_etk(_with_control({"mode": "sample", "every": 20}), list(CARDS.values())))
     assert "каждое 20-е (1 из 20); норма не рассчитана" in bare["text"]
@@ -149,7 +149,7 @@ def test_an_old_config_without_the_setting_reads_as_before():
     assert "control" not in config["coax"]["vswrNorm"]
     step = _control(document)
     assert step["text"].startswith("Измерить КСВН с двух концов (S11 — сторона А, S22 — сторона Б) в полосе 1…3000 МГц, метод — по СТО ФРАК-002-2026. "
-                                   "Норма ≤ 2,06") and "контроль" not in step["text"]
+                                   "Норма ≤ 2,05") and "контроль" not in step["text"]
     assert _vswr_minutes(document) == "10"  # 1 мин × партия 10
 
 
@@ -189,10 +189,10 @@ def test_a_cable_without_its_own_card_is_bounded_by_its_family_card_range():
     for length, in ((510,), (1010,)):
         config = enrich_coax_vswr_norm(_config_831(length), C58P, (RG58,))
         norm = config["coax"]["vswrNorm"]
-        assert norm["status"] == "ok" and norm["vswrMax"] == 1.99 and norm["bandMhz"] == [1.0, 1000.0]
+        assert norm["status"] == "ok" and norm["vswrMax"] == 2.0 and norm["bandMhz"] == [1.0, 1000.0]
         assert norm["cable"] == {"name": "RG58C/U", "lossDbM": None} and norm["s21Db"] is None
         step = _control(build_etk(config, list(CARDS.values())))
-        assert "в полосе 1…1000 МГц" in step["text"] and step["tolerance"] == "≤ 1,99"
+        assert "в полосе 1…1000 МГц" in step["text"] and step["tolerance"] == "≤ 2,00"
 
 
 def test_831k_rg58cu_is_the_shops_baltic_signal_bs1889_rated_to_3_ghz():
@@ -200,7 +200,7 @@ def test_831k_rg58cu_is_the_shops_baltic_signal_bs1889_rated_to_3_ghz():
     3000 МГц, «до 3 ГГц»), found by the mark and by the article: КБ1 0,51 м and КБ2 1,01 м get 1…3000 МГц, not the
     SMA-C58P 12,4 ГГц and not the generic RG-58's 1 ГГц."""
     cards = tuple(card_from_seed(item, index) for index, item in enumerate(SEED))
-    expected = {510: (1.99, 0.58), 1010: (1.99, 1.15)}
+    expected = {510: (2.0, 0.58), 1010: (2.0, 1.15)}
     for length, (vswr, s21) in expected.items():
         norm = enrich_coax_vswr_norm(_config_831(length), C58P, cards)["coax"]["vswrNorm"]
         assert norm["bandMhz"] == [1.0, 3000.0] and norm["cable"]["name"] == "RG-58 C/U"
@@ -212,7 +212,7 @@ def test_the_new_band_is_its_own_row_in_the_revision_changes():
     old = build_etk(enrich_coax_vswr_norm(_config_831(510), C58P, ()), list(CARDS.values()))
     new = build_etk(enrich_coax_vswr_norm(_config_831(510), C58P, (RG58,)), list(CARDS.values()))
     rows = [item for item in document_diff(old, new) if item["field"] == "Норма КСВН"]
-    assert [(item["old"], item["new"]) for item in rows] == [("≤ 1,99 в 1…12400 МГц", "≤ 1,99 в 1…1000 МГц")]
+    assert [(item["old"], item["new"]) for item in rows] == [("≤ 2,00 в 1…12400 МГц", "≤ 2,00 в 1…1000 МГц")]
     assert [item for item in document_diff(new, deepcopy(new)) if item["field"] == "Норма КСВН"] == []
 
 
@@ -240,7 +240,7 @@ def test_831k_with_sma_c58p_steps_takes_the_connector_vswr_at_3_ghz():
     for length in (510, 1010):
         config = enrich_coax_vswr_norm(_config_831(length), rows, cards)
         norm = config["coax"]["vswrNorm"]
-        assert norm["bandMhz"] == [1.0, 3000.0] and norm["vswrMax"] == 1.44
+        assert norm["bandMhz"] == [1.0, 3000.0] and norm["vswrMax"] == 1.45
         assert [end["vswrBand"] for end in norm["ends"]] == [{"toGhz": 3.0, "vswr": 1.2}] * 2
         step = _control(build_etk(config, list(CARDS.values())))
-        assert "Норма ≤ 1,44 (по комплектующим: SMA-C58P ≤1,2 до 3 ГГц; SMA-C58P ≤1,2 до 3 ГГц)" in step["text"]
+        assert "Норма ≤ 1,45 (по комплектующим: SMA-C58P ≤1,2 до 3 ГГц; SMA-C58P ≤1,2 до 3 ГГц)" in step["text"]

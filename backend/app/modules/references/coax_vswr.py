@@ -6,7 +6,7 @@
 
     Γ = (КСВ − 1) / (КСВ + 1)                                  по каждому разъёму, КСВ — поле «КСВ» БД.КОАКС
     Γmax = Γ_A + Γ_B · 10^(−2 · A(f) · L / 20)                 отражение Б доходит до порта через кабель дважды
-    КСВmax = (1 + Γmax) / (1 − Γmax)
+    КСВmax = (1 + Γmax) / (1 − Γmax), до ближайших 0,05, половина вверх (владелец 01.12.2026: 1,44 → 1,45)
 
 A(f) — затухание кабеля, дБ/м (карточка кабеля «Коаксиальные кабели», точки затухания, лог-лог интерполяция), L — длина,
 м. Полоса — от 1 МГц до меньшей из «Частота до, ГГц» разъёмов и кабеля (у кабеля — его ячейка «Частота до, ГГц» в
@@ -59,6 +59,16 @@ def reflection(vswr: float) -> float:
 
 def vswr_of(gamma: float) -> float:
     return (1 + gamma) / (1 - gamma)
+
+
+NORM_STEP = 0.05
+
+
+def norm_step(vswr: float) -> float:
+    """A computed КСВН norm rounded to the NEAREST 0,05, a half step up (owner 01.12.2026: never «1,44» — 1,45; 1,42 →
+    1,40; 1,96 → 1,95; 1,425 → 1,45). A customer / КД norm is never rounded."""
+    steps = math.floor(round(vswr / NORM_STEP, 6) + 0.5)
+    return round(steps * NORM_STEP, 2)
 
 
 def attenuation_curve(points: Iterable[CoaxAttenuation]) -> tuple[tuple[float, float], ...]:
@@ -265,7 +275,7 @@ def vswr_norm(
     if gamma >= 1:
         norm["reason"] = "отражения разъёмов в сумме ≥ 1 — норма по комплектующим не определена"
         return norm
-    norm.update(status=STATUS_OK, vswrMax=round(vswr_of(gamma), 2))
+    norm.update(status=STATUS_OK, vswrMax=norm_step(vswr_of(gamma)))
     if band_to is None:
         norm["reason"] = "верхняя граница полосы не определена — нет «Частота до» у разъёмов и кабеля"
     return norm

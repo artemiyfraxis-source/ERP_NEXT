@@ -289,7 +289,8 @@ def _vswr_norm(op: Mapping[str, Any]) -> str:
     low = etk_builder._format(band[0], 2) if band[0] is not None else "?"
     high = etk_builder._format(band[1], 2) if band[1] is not None else "?"
     if norm.get("status") == "ok" and norm.get("vswrMax") is not None:
-        head = ("норма заказчика " if norm.get("source") == "customer" else "") + f"≤ {etk_builder._format(norm['vswrMax'], 3)}"
+        head = (f"норма заказчика ≤ {etk_builder._format(norm['vswrMax'], 3)}" if norm.get("source") == "customer"
+                else f"≤ {etk_builder._norm_text(norm['vswrMax'])}")
     else:
         head = "не определена"
     return f"{head} в {low}…{high} МГц"

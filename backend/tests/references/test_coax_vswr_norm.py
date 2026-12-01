@@ -41,7 +41,7 @@ def test_two_connectors_1_35_on_a_short_cable_give_about_1_85():
 def test_1_43_and_1_41_give_about_2_06_and_the_contract_keys():
     rows = [_row("SMA-C174P", "≤1,43", "6"), _row("SMA-C316F", "≤1,41", "18")]
     norm = vswr_norm(ENDS, rows, _card(), "RG316", "285")
-    assert norm["status"] == "ok" and norm["vswrMax"] == 2.06 and norm["reason"] == ""
+    assert norm["status"] == "ok" and norm["vswrMax"] == 2.05 and norm["reason"] == ""
     assert set(norm) == {"status", "reason", "vswrMax", "bandMhz", "s21Db", "lengthM", "cable", "ends"}
     assert norm["ends"] == [
         {"side": "A", "article": "SMA-C174P", "vswrText": "≤1,43", "vswr": 1.43, "maxGhz": 6.0},
@@ -138,7 +138,7 @@ def test_rg58_with_sma_band_is_capped_at_the_cable_range_of_1_ghz():
     own = vswr_norm(SMA_ENDS, SMA_124, rg58, "RG-58", 510)
     assert own["bandMhz"] == [1.0, 1000.0] and own["status"] == "ok"
     family = vswr_norm(SMA_ENDS, SMA_124, None, "RG58C/U", 510, family=rg58)
-    assert family["bandMhz"] == [1.0, 1000.0] and family["vswrMax"] == 1.99
+    assert family["bandMhz"] == [1.0, 1000.0] and family["vswrMax"] == 2.0
     assert family["cable"]["lossDbM"] is None  # the family card bounds the band, its loss never loosens the norm
     assert cable_family_card([rg58], "RG58C/U") is rg58 and cable_family_card([rg58], "RG-58") is None
     # the own row's cell still decides first
@@ -184,7 +184,7 @@ def test_the_connector_vswr_is_taken_at_the_band_top_from_its_steps():
     assert norm["bandMhz"] == [1.0, 3000.0]
     assert [(end["vswr"], end["vswrBand"]) for end in norm["ends"]] == [(1.2, {"toGhz": 3.0, "vswr": 1.2})] * 2
     gamma = (0.2 / 2.2) * (1 + 10 ** (-2 * 0.013 * 0.51 / 20))
-    assert norm["vswrMax"] == round((1 + gamma) / (1 - gamma), 2) == 1.44
+    assert round((1 + gamma) / (1 - gamma), 2) == 1.44 and norm["vswrMax"] == 1.45
     # the same connector on the generic RG-58 (band to 1 GHz) takes the same first step; without a cable — 12,4 GHz → 1,4
     assert [end["vswr"] for end in vswr_norm(SMA_ENDS, rows, None, "XYZ", 510)["ends"]] == [1.4, 1.4]
 
@@ -203,4 +203,13 @@ def test_a_customer_norm_overrides_the_component_norm():
     components = vswr_norm(SMA_ENDS, rows, _span_card("RG-58 C/U", 3, 3.0), "RG58C/U", 510)
     norm = with_customer_norm(components, customer_norm({"vswrMax": "1,3", "fromMhz": 10, "toMhz": 2500, "basis": "КД 831К."}))
     assert (norm["source"], norm["vswrMax"], norm["bandMhz"]) == ("customer", 1.3, [10.0, 2500.0])
-    assert norm["components"]["vswrMax"] == 1.44
+    assert norm["components"]["vswrMax"] == 1.45
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    (1.44, 1.45), (1.42, 1.4), (1.96, 1.95), (1.425, 1.45), (1.45, 1.45), (1.99375, 2.0), (2.06, 2.05), (1.0, 1.0),
+])
+def test_a_computed_norm_is_rounded_to_the_nearest_0_05_half_up(raw, shown):
+    """Owner 01.12.2026: a computed norm is never «1,44»; the customer / КД norm stays as written."""
+    from app.modules.references.coax_vswr import norm_step
+    assert norm_step(raw) == shown
