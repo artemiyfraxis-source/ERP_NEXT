@@ -1,4 +1,4 @@
-import { api, type VnaTransfer, type VswrTracePoint } from "./api";
+import { api, type CableAssemblyPassport, type VnaTransfer, type VswrTracePoint } from "./api";
 
 /* Клиент «ВАЦ — рабочее место» (план «ВАЦ только через ERP», слайс S5). Все формы экрана — в этом одном файле, по
    контракту сервера `backend/app/workflows/vna_bench_api.py` (S3/S4): входы — его модели SessionInput/Target/CheckInput,
@@ -96,7 +96,9 @@ export type VnaBenchTarget =
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;
     item: string; operation_id?: string | null;
-  };
+  }
+  /** «Собрать сборку из базы»: разъёмы сторон А и Б, кабель и длина; без задания (владелец 01.12.2026). */
+  | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string };
 
 export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrument" }> & {
   interfaces_text: string;
@@ -460,6 +462,9 @@ export const vnaBenchApi = {
   /** «Принять» / «Брак»: КБ «на границе» и после перемера — решение контролёра. */
   decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
+  /** «Паспорт качества» сборки из базы (без задания): номер «дата-короткий номер», без заводского № и заказа. */
+  adhocPassport: (sessionId: string, itemId: string) =>
+    api<CableAssemblyPassport>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
   /** «Собрать сборку из базы»: разъёмы БД.КОАКС и коаксиальные кабели справочников. */
   adhocChoices: () => api<AdhocChoices>(`${BASE}/adhoc/choices`),
   /** Норма КСВН сборки по комплектующим — то же правило, что у генератора ЭТК (Γ1 + Γ2 через затухание кабеля). */

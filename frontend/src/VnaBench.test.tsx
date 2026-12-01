@@ -435,7 +435,7 @@ it("opens a КБ session on its ETK band for the item from the ОТК link", asy
   render(<VnaBench canEdit otkSerial="ПЗ-0001/3" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс для КБ" }));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ assembly: { task_id: "t1", operation_id: "op-vswr" } }));
-  expect(await screen.findByText(/После калибровки — замер: ПЗ-0001/)).toBeInTheDocument();
+  expect(await screen.findByText("После калибровки — замер: 591К.3.КБ1 № 3 · Кабель КБ1.")).toBeInTheDocument();
 });
 
 it("closes the adapter session and opens one for the КБ when the plan says the calibration is other", async () => {
@@ -772,7 +772,7 @@ it("looks up the item named by the ОТК link once and preselects it without op
   const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
-  expect(await screen.findByText(/ПЗ-0001 · 591К\.3\.КБ1, изделие № 3 \(FRX\.831К\.КБ1\.3\)/)).toBeInTheDocument();
+  expect(await screen.findByText("FRX.831К.КБ1.3 · Кабель КБ1")).toBeInTheDocument();
   expect(resolve).toHaveBeenCalledExactlyOnceWith("FRX.831К.КБ1.3");
   expect(start).not.toHaveBeenCalled();   // F5 or a bookmark must not start a session
   fireEvent.click(screen.getByRole("button", { name: /Открыть сеанс/ }));

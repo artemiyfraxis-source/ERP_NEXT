@@ -132,9 +132,15 @@ it("builds an assembly from the references and shows its norm by the generator r
   fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "150" } });
   expect(await screen.findByText("КСВН ≤ 1,85 в 1–6 000 МГц")).toBeInTheDocument();
   expect(norm).toHaveBeenCalledWith({ connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 });
-  // Запись замера без задания ждёт обновления базы — кнопка честно закрыта и говорит почему.
-  expect(screen.getByRole("button", { name: "Замерить" })).toBeDisabled();
-  expect(screen.getByText(/Замер сборки без задания пока не сохраняется/)).toBeInTheDocument();
+  // «К замеру» — шаг 4 со сборкой: план по её норме на сетке «ОТК — переход».
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [10, 6000], norm_vswr: 1.85,
+    connection_hint: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P) — к порту 1, сторона Б (SMA-C316F) — к порту 2" });
+  fireEvent.click(screen.getByRole("button", { name: "К замеру" }));
+  const adhoc = { kind: "adhoc", connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 };
+  await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", adhoc));
+  expect(await screen.findByRole("heading", { name: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм" })).toBeInTheDocument();
+  expect(screen.getByText("без задания · норма по комплектующим")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Замерить" })).toBeEnabled();
 });
 
 it("on «на границе» asks to re-measure first; a second «на границе» is decided by the controller", async () => {
@@ -173,11 +179,17 @@ it("opens the methodology page from the choice step", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Методика проверки" }));
   const page = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });
   expect(within(page).getByRole("heading", { name: "Методика проверки КСВН кабельных сборок" })).toBeInTheDocument();
-  for (const section of ["1. Назначение и область", "2. Оборудование", "3. Условия и прогрев", "4. Калибровка по АКМ",
-    "5. Подключение и затяжка", "6. Замер", "7. Критерии приёмки", "8. Запись и паспорт"]) {
-    expect(within(page).getByRole("heading", { name: section })).toBeInTheDocument();
-  }
-  expect(within(page).getAllByText(/^уточнить/).length).toBeGreaterThan(5);
-  fireEvent.click(within(page).getByRole("button", { name: "Закрыть" }));
+  // Короткая инструкция: каждый шаг со ссылкой на пункт СТО, без меток «уточнить».
+  expect(within(page).getAllByText(/^СТО (разд\.|п\.)/).length).toBeGreaterThanOrEqual(9);
+  expect(within(page).queryByText(/уточнить/)).not.toBeInTheDocument();
+  expect(within(page).getByText(/N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м/)).toBeInTheDocument();
+  fireEvent.click(within(page).getByRole("button", { name: "Полный текст СТО ФРАК-002-2026" }));
+  const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
+  expect(within(sto).getByRole("heading", { name: "11. Калибровка" })).toBeInTheDocument();
+  expect(within(sto).getByRole("heading", { name: /Приложение Б/ })).toBeInTheDocument();
+  expect(within(sto).getAllByRole("table").length).toBeGreaterThan(2);
+  fireEvent.click(within(sto).getByRole("button", { name: "К методике проверки" }));
+  const back = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });
+  fireEvent.click(within(back).getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

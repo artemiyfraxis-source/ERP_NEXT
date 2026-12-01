@@ -1020,7 +1020,7 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "border" and item["recorded_to"] == "VNA-1, изделие № 1"
+    assert item["verdict"]["code"] == "border" and item["recorded_to"] == "изделие № 1"
     for _ in range(3):
         view = state(env)
         post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
@@ -1139,6 +1139,47 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
     assert unknown["status"] == "undefined" and "SMA-X" in unknown["reason"]
     post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
                               "length_mm": 0}, expect=422)
+
+
+def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env, monkeypatch):
+    """«Собрать сборку из базы» (владелец 01.12.2026): без задания, норма по комплектующим, перемер «на границе»,
+    решение контролёра и «Паспорт качества № <дата>-<id>» без заводского номера и номера заказа."""
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [10.0, 6000.0]
+    assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
+    unknown = post(env, session_path(view, "/plan"), {"target": {**target, "connector_a": "SMA-X"}})
+    assert unknown["refusal"]["code"] == "no_norm"
+    env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["target"]["kind"] == "adhoc" and item["target"]["name"] == "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм"
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and item["connections_total"] == 2
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "not_final"
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "reject"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and item["verdict"]["reason"].startswith("Решение контролёра: брак")
+    with env["sessions"]() as session:
+        rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).all()
+        assert len(rows) == 2 and all(r.adhoc["cable"] == "RG-316" and r.adhoc["norm"]["vswrMax"] == 1.85 for r in rows)
+        assert all(r.task_id is None and r.instrument_id is None and r.vswr_measurement_id is None for r in rows)
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration + two sweeps
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    passport = response.json()
+    assert re.fullmatch(r"\d\d\.\d\d\.\d{4}-[0-9A-F]{6}", passport["adhoc"]["number"])
+    assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
+    assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
+    assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
 
 
 def connect_next(env, item):

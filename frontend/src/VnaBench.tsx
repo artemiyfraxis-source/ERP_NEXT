@@ -9,7 +9,7 @@ import { AdhocBuilder, CalibrationProgress, ChoiceTiles, OtkPicker, StepBar, Tas
 import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ScreenSwitcher, VnaScreensEditor, lossTitle } from "./VnaScreensEditor";
-import { benchItem, benchMainAction, benchSteps, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
+import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
   arinstBenchApi,
@@ -130,11 +130,16 @@ function sessionBusy(state: VnaBenchState | null): boolean {
     || session.checks.some((check) => check.phases.some((phase) => phase.status === "running"));
 }
 
-const targetKey = (target: VnaBenchTarget) => target.kind === "instrument"
-  ? `si:${target.instrument_id}` : `kb:${target.task_id}:${target.position}`;
+const targetKey = benchTargetKey;
+/** Изделие — по заводскому номеру; без него «КБ1 № 3». Номер задания «ПЗ-…» изделие не называет (владелец 01.12.2026). */
+export const unitName = (target: Extract<VnaBenchTarget, { kind: "assembly" }>) =>
+  target.serial !== null && target.serial !== undefined && String(target.serial) ? String(target.serial)
+    : `${target.item ? `${target.item} ` : ""}№ ${target.position}`;
+const adhocName = (target: Extract<VnaBenchTarget, { kind: "adhoc" }>) =>
+  target.name || `Сборка ${target.connector_a} – ${target.connector_b}, ${target.cable}, ${formatNumber(target.length_mm)} мм`;
 export const targetTitle = (target: VnaBenchTarget) => target.kind === "instrument"
   ? `${target.number} · ${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`
-  : `${target.task_number} · ${target.item}, изделие № ${target.position}${target.serial !== null && target.serial !== undefined ? ` (${target.serial})` : ""} · ${target.name}`;
+  : target.kind === "adhoc" ? adhocName(target) : `${unitName(target)} · ${target.name}`;
 
 type Act = (key: string, operation: () => Promise<VnaBenchState>) => Promise<void>;
 type Tab = "measure" | "checks" | "screens";
@@ -804,7 +809,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [kitFixtures, setKitFixtures] = useState<KitFixtures>([null, null]);
   const [kitReversed, setKitReversed] = useState<KitReversed>([false, false]);
   const [choice, setChoice] = useState<Choice | null>(() => linkedNumber ? "otk"
-    : session?.items.at(-1)?.target.kind === "assembly" ? "otk" : session?.items.length ? "si" : null);
+    : session?.items.at(-1)?.target.kind === "assembly" ? "otk" : session?.items.at(-1)?.target.kind === "adhoc" ? "adhoc" : session?.items.length ? "si" : null);
   const [methodOpen, setMethodOpen] = useState(false);
   const [passportError, setPassportError] = useState("");
   const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
@@ -954,12 +959,11 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     {actionReason && <span className="machine-muted" id="vna-action-reason">{actionReason}</span>}
   </div>;
   const methodButton = <button type="button" className="secondary" onClick={() => setMethodOpen(true)}>Методика проверки</button>;
-  const objectName = !target ? "" : target.kind === "assembly"
-    ? (target.serial !== null && target.serial !== undefined && String(target.serial) ? String(target.serial) : `${target.task_number} № ${target.position}`)
+  const objectName = !target ? "" : target.kind === "assembly" ? unitName(target) : target.kind === "adhoc" ? adhocName(target)
     : target.number;
-  const objectText = !target ? "" : target.kind === "assembly"
-    ? `${target.item ? `${target.item} · ` : ""}${target.name} · задание ${target.task_number}, изделие № ${target.position}`
-    : `${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`;
+  const objectText = !target ? "" : target.kind === "assembly" ? `${target.item ? `${target.item} · ` : ""}${target.name}`
+    : target.kind === "adhoc" ? "без задания · норма по комплектующим"
+      : `${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`;
   const notes: Partial<Record<WizardStep, ReactNode>> = {
     1: session ? `открыт в ${clock(session.started_at)}` : undefined,
     2: ready ? `в ${clock(state.calibration.calibrated_at)}` : calibrating ? "идёт…" : undefined,
@@ -974,9 +978,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     await act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
   }
   async function passport() {
-    if (!target || target.kind !== "assembly") return;
+    if (!target || target.kind === "instrument") return;
     setPassportError("");
-    try { printCoaxPassport(await productionApi.vswrPassport(target.task_id, target.position)); }
+    try {
+      printCoaxPassport(target.kind === "adhoc" && session && item ? await vnaBenchApi.adhocPassport(session.id, item.id)
+        : await productionApi.vswrPassport((target as Extract<VnaBenchTarget, { kind: "assembly" }>).task_id,
+          (target as Extract<VnaBenchTarget, { kind: "assembly" }>).position));
+    }
     catch (reason) { setPassportError(failureText(reason, "Паспорт не открыт")); }
   }
   function chooseOther() {
@@ -996,7 +1004,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <h2>Откройте сеанс</h2>
       <p className="vna-step-lead">Сеанс закрепит ВАЦ за вами. Дальше — калибровка АКМ, потом выбор, что меряем.</p>
       {target && <p className="vna-step-lead">Выбрано: <b>{targetTitle(target)}</b>{target.kind === "assembly"
-        ? ` — сеанс откроется на полосе ЭТК задания ${target.task_number}` : ""}.</p>}
+        ? " — сеанс откроется на полосе ЭТК этого КБ" : ""}.</p>}
       {missing && candidates?.length === 0 && <p className="warning-inline" role="alert">Изделие с заводским номером «{missing}» не найдено —
         после калибровки выберите его в «Изделие по заданию (ОТК)».</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -1037,7 +1045,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </ul>}
       <ChoiceTiles choice={choice} onChoose={setChoice} />
       {choice === "otk" && <OtkPicker onPick={(next) => void pick(next)} />}
-      {choice === "adhoc" && <AdhocBuilder />}
+      {choice === "adhoc" && <AdhocBuilder onPick={(next) => void pick(next)} />}
       <VnaTargetList sessionId={sessionId} query={query} visible={choice === "si" && !looking} onPick={(next) => void pick(next)} />
     </section>}
     {step >= 4 && kitMode && <section className="vna-step" aria-label="Шаг 4. Характеристика мер">
@@ -1059,7 +1067,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {error && <div className="error-banner" role="alert">{error}</div>}
       {session && !plan && !error && <p className="empty" role="status">Составляю план замера…</p>}
       {plan?.refusal && <div className="warning-inline" role="alert">{refusalText(plan.refusal)}{wrongCalibration && target.kind === "assembly"
-        ? ` Для КБ калибровка идёт на полосе ЭТК задания ${target.task_number}: текущий сеанс закроется, откроется новый — и снова калибровка АКМ.` : ""}</div>}
+        ? " Для КБ калибровка идёт на полосе его ЭТК: текущий сеанс закроется, откроется новый — и снова калибровка АКМ." : ""}</div>}
       {plan && target.kind === "instrument" && !wrongCalibration && <details className="vna-bench-settings"><summary>Оснастка и частота · {target.left || target.right ? "с оснасткой" : "напрямую"}</summary><div className="vna-bench-chain">
         {fixtureError && <p className="error-banner" role="alert">{fixtureError} <button type="button" className="secondary" onClick={() => setFixtureAttempt((value) => value + 1)}>Повторить загрузку оснастки</button></p>}
         <FixturePicker side="left" fixtures={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && f.id !== target.right?.instrument_id)}
@@ -1082,11 +1090,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           {decisionNeeded && canEdit ? <div className="vna-decision">
             <button type="button" className="primary" disabled={busy} onClick={() => void decide("accept")}>Принять</button>
             <button type="button" className="secondary" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
-          </div> : mainButton(false, verdict?.final && target.kind === "assembly" ? "secondary" : "primary")}
+          </div> : mainButton(false, verdict?.final && target.kind !== "instrument" ? "secondary" : "primary")}
           {action.kind === "record" && canEdit && session && plan && !plan.refusal && <button type="button" className="secondary"
             disabled={busy || blockedStart} onClick={() => void act("measure", () => vnaBenchApi.measure(session.id, session.version, target))}>Измерить заново</button>}
           {blocked && <p className="tone-warn vna-command-note">{blocked}</p>}
-          {verdict?.final && target.kind === "assembly" && <button type="button" className={next ? "secondary" : "primary"} onClick={() => void passport()}>Паспорт</button>}
+          {verdict?.final && target.kind !== "instrument" && (target.kind === "assembly" || verdict.code !== "border")
+            && <button type="button" className={next ? "secondary" : "primary"} onClick={() => void passport()}>Паспорт</button>}
           {verdict?.final && next && overview && <button type="button" className="primary" disabled={busy}
             onClick={() => void pick(otkTarget(overview.task, next), false)}>Следующее изделие: {next.factory_number || `№ ${next.position}`}</button>}
           {passportError && <div className="error-banner" role="alert">{passportError}</div>}
@@ -1097,6 +1106,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
         onPick={(next) => void pick(next, false)} onOverview={setOverview} />}
       {plan && !wrongCalibration && <PlanCard plan={plan} />}
+      {target.kind === "assembly" && <p className="muted-text vna-measure-task">Задание {target.task_number}, позиция {target.position}</p>}
     </section>}
   </div>
   {methodOpen && <VnaMethodWindow close={() => setMethodOpen(false)} />}
@@ -1107,7 +1117,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 function sessionInput(target: VnaBenchTarget | null): VnaBenchSessionInput | undefined {
   if (!target) return undefined;
   if (target.kind === "assembly") return { assembly: { task_id: target.task_id, operation_id: target.operation_id ?? null } };
-  return target.kit ? { characterization: { kit_id: target.instrument_id } } : undefined;
+  return target.kind === "instrument" && target.kit ? { characterization: { kit_id: target.instrument_id } } : undefined;
 }
 
 /** Замер объекта закончен: решение окончательное или отказ без идущей команды — можно мерить заново. */
@@ -1115,7 +1125,7 @@ const itemDone = (item: VnaBenchItem) => Boolean(item.verdict?.final)
   || (Boolean(item.refusal) && !item.connections.some((connection) => connection.status === "running"));
 
 /** Подпись подключения: у СИ — «2 из 3», у КБ — первое и три повтора «на границе». */
-const connectionName = (item: VnaBenchItem, no: number) => item.target.kind === "assembly"
+const connectionName = (item: VnaBenchItem, no: number) => item.target.kind !== "instrument"
   ? (no === 1 ? "первое" : no === 2 ? "перемер" : `повтор ${no - 1}`) : `${no} из ${item.connections_total}`;
 
 export function connectionPrompt(item: VnaBenchItem): string | null {
@@ -1123,7 +1133,7 @@ export function connectionPrompt(item: VnaBenchItem): string | null {
   // Первое подключение описывает план («сторона 1 — к порту 1»); здесь — только повторы «на границе».
   const next = item.connections.find((connection) => connection.status === "pending");
   if (!next || next.no === 1) return null;
-  if (item.target.kind === "assembly") return "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.";
+  if (item.target.kind !== "instrument") return "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.";
   return `Подключение ${next.no} из ${item.connections_total} — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.`;
 }
 

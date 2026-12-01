@@ -34,7 +34,7 @@ SESSION_CHECKS = {
 ITEM_CHECKS = {
     "ck_vna_bench_items_kind": "kind IN (" + ",".join(repr(k) for k in bench.ITEM_KINDS) + ")",
     "ck_vna_bench_items_target": "target IN (" + ",".join(repr(t) for t in bench.TARGETS) + ")",
-    "ck_vna_bench_items_kind_target": "(kind IN ('instrument','assembly','control_standard') AND target = 'dut') OR "
+    "ck_vna_bench_items_kind_target": "(kind IN ('instrument','assembly','control_standard','adhoc') AND target = 'dut') OR "
                                       "(kind = 'load' AND target IN ('port1','port2')) OR "
                                       "(kind = 'flex' AND target IN ('port1','port2','thru','thru_bent')) OR "
                                       "(kind = 'kit_standards' AND target IN ('port1','port2','thru'))",
@@ -46,7 +46,9 @@ ITEM_CHECKS = {
                                  "(kind NOT IN ('instrument','control_standard','kit_standards') AND instrument_id IS NULL)",
     "ck_vna_bench_items_assembly": "(kind = 'assembly' AND task_id IS NOT NULL AND product_position >= 1) OR "
                                    "(kind <> 'assembly' AND task_id IS NULL AND product_position IS NULL)",
-    "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards')",
+    "ck_vna_bench_items_repeat": "connection_no = 1 OR kind IN ('instrument','assembly','kit_standards','adhoc')",
+    # Сборка из базы (0225): что мерили — разъёмы, кабель, длина, норма и полоса — есть ровно у этого вида.
+    "ck_vna_bench_items_adhoc": "(kind = 'adhoc') = (adhoc IS NOT NULL)",
     "ck_vna_bench_items_recorded_file": "recorded_file_id IS NULL OR kind = 'instrument'",
     "ck_vna_bench_items_vswr": "vswr_measurement_id IS NULL OR kind = 'assembly'",
     "ck_vna_bench_items_recorded": "(recorded_at IS NULL) = (recorded_file_id IS NULL AND vswr_measurement_id IS NULL)",
@@ -167,6 +169,7 @@ class VnaBenchItemRow(Base):
         Uuid, ForeignKey("production_instrument_files.id", ondelete="RESTRICT"))
     vswr_measurement_id: Mapped[UUID | None] = mapped_column(
         Uuid, ForeignKey("production_vswr_measurements.id", ondelete="RESTRICT"))
+    adhoc: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
@@ -488,6 +491,7 @@ class VnaSessionRepository:
             standard=item.get("standard"), instrument_id=UUID(item["instrument_id"]) if item.get("instrument_id") else None,
             task_id=UUID(item["task_id"]) if item.get("task_id") else None, product_position=item.get("product_position"),
             verdict=verdict, result=result, created_at=now, vswr_measurement_id=vswr_measurement_id,
+            adhoc=item.get("adhoc") if item["kind"] == "adhoc" else None,
             recorded_at=now if vswr_measurement_id is not None else None)
         self.session.add(record)
         self.session.flush()

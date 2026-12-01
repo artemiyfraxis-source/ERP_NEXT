@@ -117,7 +117,6 @@
 .vna-method-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .vna-method-table th, .vna-method-table td { padding: 4px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
 .vna-method-table th { background: var(--table-head); color: var(--table-head-fg); font-weight: 500; }
-.vna-method-check { margin-left: 4px; padding: 0 4px; border-radius: 4px; background: var(--warn-soft); color: var(--tone-warn); font-weight: 600; }
 .vna-method-window { padding: 16px 24px 24px; }
 .vna-method-close { position: sticky; top: -16px; z-index: 1; display: flex; justify-content: flex-end; margin: -16px -24px 0; padding: 12px 24px 4px; background: var(--card); }
 .vna-method-table { table-layout: fixed; }
@@ -135,3 +134,12 @@
   .vna-choices { grid-template-columns: 1fr; }
   .vna-measure-grid { grid-template-columns: 1fr; }
 }
+.vna-method-steps { margin: 12px 0 0; padding-left: 0; list-style: none; display: grid; gap: 12px; }
+.vna-method-steps h2 { margin: 0 0 4px; font-size: 15px; }
+.vna-method-steps p { margin: 0; }
+.vna-method-clause { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.vna-sto h1 { font-size: 20px; }
+.vna-sto h2 { font-size: 16px; margin-top: 20px; }
+.vna-sto h3, .vna-sto h4 { font-size: 14px; }
+.vna-sto code { font-family: var(--font-mono); font-size: 12px; }
+.vna-measure-task { margin: 0; font-size: 12px; }

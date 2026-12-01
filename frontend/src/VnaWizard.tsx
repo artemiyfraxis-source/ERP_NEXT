@@ -171,7 +171,7 @@ const normText = (norm: AdhocNorm) => norm.status === "ok" && norm.vswrMax !== n
   : `не определена — ${norm.reason || "нет данных разъёмов"}`;
 
 /** «Собрать сборку из базы»: разъёмы А и Б, кабель и длина из справочников; норма — правило генератора ЭТК. */
-export function AdhocBuilder() {
+export function AdhocBuilder({ onPick }: { onPick: (target: VnaBenchTarget) => void }) {
   const [choices, setChoices] = useState<AdhocChoices | null>(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState({ a: "", b: "", cable: "", length: "" });
@@ -231,7 +231,7 @@ export function AdhocBuilder() {
           onChange={(event) => setDraft({ ...draft, length: event.target.value })} />
       </label>
     </div>
-    {missing ? <p className="muted-text">{missing}</p>
+    {missing ? <p className="muted-text" id="vna-adhoc-missing">{missing}</p>
       : normError ? <div className="error-banner" role="alert">{normError}</div>
       : norm ? <dl className="vna-adhoc-norm">
         <div><dt>Норма по комплектующим</dt><dd className={norm.status === "ok" ? "num" : "tone-warn"}>{normText(norm)}</dd></div>
@@ -240,9 +240,12 @@ export function AdhocBuilder() {
           {norm.s21Db !== null ? ` · S21 ≈ ${formatNumber(norm.s21Db, { digits: 2 })} дБ (справочно)` : ""}</dd></div>
       </dl> : <p className="empty" role="status">Считаю норму…</p>}
     <div className="vna-adhoc-action">
-      <button type="button" className="primary vna-big" disabled aria-describedby="vna-adhoc-reason">Замерить</button>
-      <span id="vna-adhoc-reason" className="machine-muted">Замер сборки без задания пока не сохраняется: нужна запись в базе
-        данных — включим после её обновления. Норму и полосу можно проверить уже сейчас.</span>
+      <button type="button" className="primary vna-big" disabled={Boolean(missing) || norm?.status !== "ok"}
+        aria-describedby={missing ? "vna-adhoc-missing" : norm?.status !== "ok" ? "vna-adhoc-reason" : undefined}
+        onClick={() => a && b && length !== null && onPick({ kind: "adhoc", connector_a: a.article, connector_b: b.article,
+          cable: draft.cable.trim(), length_mm: length })}>К замеру</button>
+      {!missing && norm?.status !== "ok" && <span id="vna-adhoc-reason" className="machine-muted">{norm
+        ? "Норма не определена — замер без нормы не оценивается" : "Считаю норму…"}</span>}
     </div>
   </div>;
 }

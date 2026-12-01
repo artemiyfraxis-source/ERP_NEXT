@@ -17,8 +17,9 @@ export type BenchAction = {
   band?: KitBand;
 };
 
-export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instrument"
-  ? `si:${target.instrument_id}` : `kb:${target.task_id}:${target.position}`;
+export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instrument" ? `si:${target.instrument_id}`
+  : target.kind === "adhoc" ? `adhoc:${target.connector_a}|${target.connector_b}|${target.cable}|${target.length_mm}`
+    : `kb:${target.task_id}:${target.position}`;
 
 export const benchItem = (session: VnaBenchSession | null, target: VnaBenchTarget | null): VnaBenchItem | null =>
   session && target ? [...session.items].reverse().find((item) => benchTargetKey(item.target) === benchTargetKey(target)) ?? null : null;
@@ -58,7 +59,7 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
   }
   const next = item?.connections.find((connection) => connection.status === "pending");
   // КБ «на границе» — «Перемерить» (владелец 01.12.2026); СИ — подключения по СТО 12.4.
-  if (next && !item?.refusal) return { kind: "connection", label: item?.target.kind === "assembly"
+  if (next && !item?.refusal) return { kind: "connection", label: item?.target.kind !== "instrument"
     ? (next.no === 1 ? "Замерить" : "Перемерить") : `Измерить: ${next.no} из ${item?.connections_total}` };
   if (item && !item.refusal) return { kind: "wait", label: "Ожидается результат…", reason: "Дождитесь результата прибора" };
   return { kind: "measure", label: "Замерить" };
