@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, failureText, shippingApi, type ProjectAddressee } from "./api";
+import { AddresseeSuggestion } from "./AddresseeSuggestion";
 import { CarrierSelect, PICKUP_CARRIER, termsFor } from "./carriers";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchData } from "./productionIntakeApi";
@@ -154,6 +155,18 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     } finally { setBusy(false); }
   }
 
+  // Карточка пуста — предлагаем прошлые данные заказчика (01.12.2026); без клика ничего не меняется и не сохраняется.
+  const cardEmpty = loaded && !loadFailed && canEdit && !(["receiver", "contact", "shipping_point", "phone", "carrier"] as const)
+    .some((key) => draft[key].trim());
+  const useSuggestion = (card: ProjectAddressee) => {
+    const next = dispatchDraft(card);
+    setDraft((current) => ({
+      ...current, receiver: next.receiver, contact: next.contact, shipping_point: next.shipping_point, phone: next.phone,
+      carrier: next.carrier, ...(early ? {} : { upd_type: next.upd_type }),
+    }));
+    setSaved("");
+  };
+
   // Файл УПД сохранён сразу: новая версия карточки, набранное в полях остаётся.
   const fileSaved = (card: ProjectAddressee, message: string) => {
     setData(card as DispatchData); setDraft((current) => ({ ...current, upd_type: card.upd_type ?? current.upd_type })); setSaved(message);
@@ -168,6 +181,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       {error && <div className="error-banner" role="alert">{error}</div>}
       {saved && <div className="success-banner" role="status">{saved}</div>}
       {!loaded ? <div className="empty">Загрузка…</div> : loadFailed ? <div className="empty">Закройте окно и откройте заново, чтобы загрузить данные.</div> : <>
+        <AddresseeSuggestion project={project} customer={customer} active={cardEmpty} apply={useSuggestion} />
         <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(""); }} editable={canEdit}
           card={data} onCardSaved={fileSaved} hideUpd={early} />
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}

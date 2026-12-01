@@ -2097,6 +2097,16 @@ export interface ProjectAddressee {
   upd_date?: string | null;
 }
 
+/** Подсказка «как у этого заказчика раньше» (01.12.2026): сводка справочника заказчиков или карточка другого проекта. */
+export interface AddresseeSuggestion {
+  source: "directory" | "project"; project: string; customer: string; updated_at: string | null; addressee: ProjectAddressee;
+}
+export interface CustomerUsage { value: string; extra: string; uses: number; last_project: string; last_used_at: string | null }
+export interface ShippingCustomer {
+  id: string; name: string; inn: string | null; last_project: string; upd_type: string | null; updated_at: string | null;
+  projects: string[]; addresses: CustomerUsage[]; contacts: CustomerUsage[]; carriers: CustomerUsage[];
+}
+
 export const DELIVERY_FIELDS = ["receiver", "contact", "phone", "shipping_point", "terms", "carrier", "upd_type"] as const;
 export type DeliveryField = typeof DELIVERY_FIELDS[number];
 export type DeliveryValues = Pick<ProjectAddressee, DeliveryField>;
@@ -4577,6 +4587,11 @@ export const productionPlanApi = {
 export interface ProjectForecast { ready: string; status: string; slack_days: number | null }
 
 export const shippingApi = {
+  /** Прошлые данные доставки заказчика проекта; `customer` — название, которое знает экран (проект может быть без ГП). */
+  addresseeSuggestions: async (project: string, customer?: string) => (await api<{ suggestions?: AddresseeSuggestion[] }>(
+    `/api/shipping/projects/${encodeURIComponent(project)}/addressee-suggestions${customer ? `?customer=${encodeURIComponent(customer)}` : ""}`,
+  )).suggestions ?? [],
+  customers: async () => (await api<{ customers?: ShippingCustomer[] }>("/api/shipping/customers")).customers ?? [],
   goods: () => api<{ goods: FinishedGood[] }>("/api/shipping/goods"),
   shipments: () => api<{ shipments: Shipment[] }>("/api/shipping/shipments"),
   /** Прогноз готовности проектов из «Загрузки» цеха (открыт по праву на отправки): проект → дата, статус, запас дней. */

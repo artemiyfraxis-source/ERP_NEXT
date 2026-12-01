@@ -1,0 +1,76 @@
+"""Справочник заказчиков отгрузки: ключи сравнения. Заказчик — по ИНН, а пока ИНН неизвестен — по названию без регистра,
+кавычек и лишних пробелов (форма собственности ООО/АО остаётся: «ООО МЕГАТРОН» и «АО МЕГАТРОН» — разные)."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from .normalize_rules import _ANY_QUOTE, fix_quotes, normalize_address
+
+_INN = re.compile(r"(?i)\bинн[\s:№#.=]*(\d{10}(?:\d{2})?)(?!\d)")
+_INN_FRAGMENT = re.compile(r"(?i)[,;(]?\s*\bинн[\s:№#.=]*\d{10}(?:\d{2})?(?!\d)\)?")
+
+
+def valid_inn(value: object) -> str | None:
+    digits = str(value or "").strip()
+    return digits if re.fullmatch(r"\d{10}|\d{12}", digits) else None
+
+
+def extract_inn(*texts: object) -> str | None:
+    """ИНН, который кто-то вписал в текст («ООО Рога, ИНН 7701234567»); иначе None."""
+    for text in texts:
+        found = _INN.search(str(text or ""))
+        if found:
+            return found.group(1)
+    return None
+
+
+def clean_name(text: object) -> str:
+    """Отображаемое название: без «ИНН …», кавычки приведены к «ёлочкам»; несбалансированные остаются как были."""
+    value = re.sub(r"\s+", " ", _INN_FRAGMENT.sub("", str(text or ""))).strip(" ,;")
+    quoted = fix_quotes(value)
+    return value if quoted.manual else quoted.text
+
+
+def customer_key(name: object) -> str:
+    stripped = _ANY_QUOTE.sub(" ", _INN_FRAGMENT.sub("", str(name or "")))
+    return re.sub(r"\s+", " ", stripped).strip(" ,;.").casefold().replace("ё", "е")
+
+
+def phone_key(phone: object) -> str:
+    digits = re.sub(r"\D", "", str(phone or ""))
+    return "7" + digits[1:] if len(digits) == 11 and digits[0] == "8" else digits
+
+
+def address_key(address: object) -> str:
+    fixed = normalize_address(address).text
+    return re.sub(r"[^\w]+", " ", fixed.casefold().replace("ё", "е")).strip()
+
+
+def contact_key(contact: object, phone: object) -> str:
+    return re.sub(r"\s+", " ", str(contact or "").casefold().replace("ё", "е")).strip() + "|" + phone_key(phone)
+
+
+@dataclass(frozen=True)
+class Usage:
+    value: str
+    extra: str
+    uses: int
+    last_used_at: datetime | None
+    last_project: str
+
+
+@dataclass(frozen=True)
+class CustomerSummary:
+    id: str
+    name: str
+    inn: str | None
+    last_project: str
+    upd_type: str | None
+    updated_at: datetime | None
+    projects: tuple[str, ...] = ()
+    addresses: tuple[Usage, ...] = field(default_factory=tuple)
+    contacts: tuple[Usage, ...] = field(default_factory=tuple)
+    carriers: tuple[Usage, ...] = field(default_factory=tuple)

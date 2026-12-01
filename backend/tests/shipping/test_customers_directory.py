@@ -1,0 +1,257 @@
+"""Справочник заказчиков отгрузки (01.12.2026): разовое наполнение, правила нормализации, команда нормализации, миграция."""
+
+import csv
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import select
+
+from app.modules.shipping import address_normalize, customers_backfill
+from app.modules.shipping.customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow
+from app.modules.shipping.infrastructure import ProjectAddresseeRow, ShipmentRow
+from app.modules.shipping.normalize_rules import (
+    normalize_address, normalize_carrier, normalize_company, normalize_person, normalize_phone,
+)
+from app.shared.persistence import AuditEventRow
+from tests.shipping.test_project_ship import (
+    PDF, PROJECT, _body, _card, _decide, _ship, _stock, env,  # noqa: F401
+)
+
+NOW = datetime(2026, 12, 1, 10, 0)
+
+
+# ------------------------------------------------------------------ правила
+
+@pytest.mark.parametrize("raw,expected", [
+    ("Москва ,ул Ленина д5 корп 2 125009", "125009, Москва, ул. Ленина д. 5 корп. 2"),
+    ("г.Москва, Москва, улица Ленина, дом 5", "г. Москва, ул. Ленина, д. 5"),
+    ("125009 г Москва  ул.Тверская,д.1,стр1", "125009, г. Москва ул. Тверская, д. 1, стр. 1"),
+    ("Московская область, г. Мытищи,  Ленина 5", "Московская обл., г. Мытищи, Ленина 5"),
+    ("Дмитровское шоссе, д 100 стр 2, г Москва, 127247", "127247, Дмитровское ш., д. 100 стр. 2, г. Москва"),
+    ("г. Тула, ул. Мира, д. 1", "г. Тула, ул. Мира, д. 1"),  # уже нормально — без изменений
+])
+def test_address_rules_fix_form_and_never_invent(raw, expected):
+    fix = normalize_address(raw)
+    assert (fix.text, fix.manual) == (expected, False)
+    assert normalize_address(fix.text).text == fix.text  # идемпотентно
+
+
+@pytest.mark.parametrize("raw", [
+    "Московская область, г. Мытищи, Ленина 5; тел 8 903 1112233",  # посторонние сведения
+    "МО, Химки, 141400, ул. Ленина, 141407",  # два индекса — какой настоящий, неясно
+    "дом",  # слишком коротко
+])
+def test_doubtful_addresses_go_to_manual_review(raw):
+    assert normalize_address(raw).manual
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('ООО "НТЦ "Альбатрос""', "ООО «НТЦ „Альбатрос“»"),
+    ('ООО"МЕГАТРОН"', "ООО «МЕГАТРОН»"),
+    ("ООО  “НПК РТС”", "ООО «НПК РТС»"),
+    ("ООО «Мегатрон »", "ООО «Мегатрон»"),
+    ("ООО «НПК РТС»", "ООО «НПК РТС»"),
+])
+def test_company_quotes_and_spacing(raw, expected):
+    assert normalize_company(raw).text == expected
+
+
+def test_unbalanced_quotes_are_manual():
+    assert normalize_company('АО "РТС').manual
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("8 (903) 111-22-33", "+7 903 111-22-33"), ("89031112233", "+7 903 111-22-33"),
+    ("+7(495)1234567", "+7 495 123-45-67"), ("903 111 22 33", "+7 903 111-22-33"), ("12-34-56", "12-34-56"),
+])
+def test_phone_only_clearly_russian_numbers(raw, expected):
+    assert normalize_phone(raw).text == expected
+
+
+def test_phone_with_text_is_left_alone_and_flagged():
+    fix = normalize_phone("+7 903 111-22-33 доб 5")
+    assert fix.text == "+7 903 111-22-33 доб 5" and fix.manual
+
+
+def test_carrier_canonical_list_unknown_stays():
+    assert [normalize_carrier(x).text for x in ("сдек", "CDEK", "ДЛ", "pecom", "Яндекс.Доставка", "самовывоз")] == [
+        "СДЭК", "СДЭК", "Деловые линии", "ПЭК", "Яндекс Доставка", "Самовывоз"]
+    assert normalize_carrier("Байкал-сервис").text == "Байкал-сервис"
+    assert normalize_person("иванов иван").text == "Иванов Иван"
+
+
+# ------------------------------------------------------------------ данные
+
+def _dirty_world(client, sessions):
+    """Закрытая отправка проекта с «грязными» полями и карточка с ними же."""
+    good = _stock(client)
+    card = _card(client, shipping_point="Москва", terms="САМОВЫВОЗ", upd_type="БУМАГА")
+    _decide(client)
+    response = _ship(client, _body([(good, "6")], addressee_version=card["version"],
+        addressee={"contact": "иванов иван", "phone": "8 903 111-22-33"},
+        documents={"upd_number": "77", "upd_date": "2026-09-22", "deadline": "2026-09-30"},
+        upd_file={"file_name": "upd.pdf", "content_type": "application/pdf", "content_base64": PDF}, ship=True))
+    assert response.status_code == 200, response.text
+    assert response.json()["shipment"]["status"] == "Закрыта"
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        shipment.receiver, shipment.shipping_point, shipment.carrier = 'ООО"Мега"', "г Москва ,ул Ленина д5", "сдек"
+        shipment.inherited_fields = ""
+        row = session.get(ProjectAddresseeRow, PROJECT)
+        row.shipping_point, row.carrier, row.receiver = "г Москва ,ул Ленина д5", "сдек", 'ООО"Мега"'
+        session.commit()
+
+
+def _snapshot(sessions):
+    with sessions() as session:
+        return (
+            [(r.number, r.version, r.status, r.receiver, r.shipping_point, r.carrier, r.phone) for r in session.scalars(select(ShipmentRow))],
+            [(r.project, r.version, r.shipping_point, r.carrier, r.receiver) for r in session.scalars(select(ProjectAddresseeRow))],
+            session.query(AuditEventRow).count(),
+        )
+
+
+def test_normalizer_dry_run_writes_nothing_and_reports_counts(env, tmp_path):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    before = _snapshot(sessions)
+    with sessions() as session:
+        changes, scanned = address_normalize.scan(session)
+    assert _snapshot(sessions) == before
+    summary = {(row["таблица"], row["поле"]): row for row in address_normalize.summarize(changes, scanned)}
+    assert summary[("shipments", "shipping_point")]["применить"] == 1
+    assert summary[("shipments", "carrier")]["применить"] == 1
+    assert summary[("shipments", "receiver")]["применить"] == 1
+    assert summary[("shipments", "contact")]["применить"] == 1  # «иванов иван»
+    assert summary[("shipments", "phone")]["применить"] == 1
+    assert summary[("shipping_project_addressees", "shipping_point")]["применить"] == 1
+    report = tmp_path / "report.csv"
+    summary_path = address_normalize.write_reports(changes, scanned, report)
+    rows = list(csv.reader(report.open(encoding="utf-8-sig"), delimiter=";"))
+    assert rows[0] == ["таблица", "строка", "поле", "было", "стало", "правило", "статус"]
+    assert any(row[0] == "shipments" and row[2:] == ["carrier", "сдек", "СДЭК", "ТК по списку", "применить"] for row in rows)
+    totals = [row for row in csv.reader(summary_path.open(encoding="utf-8-sig"), delimiter=";") if row[1:2] == ["ИТОГО"]]
+    assert {row[0] for row in totals} == {"shipments", "shipping_project_addressees"}
+    assert _snapshot(sessions) == before
+
+
+def test_normalizer_apply_keeps_closed_shipment_closed_and_audits(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:
+        changes, _ = address_normalize.scan(session)
+        before_version = session.scalar(select(ShipmentRow)).version
+    done = address_normalize.apply(sessions, changes, NOW)
+    assert done[("shipments", "carrier")] == 1
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        assert shipment.status == "Закрыта" and shipment.version == before_version + 1
+        assert (shipment.receiver, shipment.shipping_point, shipment.carrier, shipment.contact, shipment.phone) == (
+            "ООО «Мега»", "г. Москва, ул. Ленина д. 5", "СДЭК", "Иванов Иван", "+7 903 111-22-33")
+        card = session.get(ProjectAddresseeRow, PROJECT)
+        assert (card.shipping_point, card.carrier, card.receiver) == ("г. Москва, ул. Ленина д. 5", "СДЭК", "ООО «Мега»")
+        events = list(session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "shipping.history_normalized")))
+        assert len(events) == 1 and events[0].details["before_carrier"] == "сдек" and events[0].details["after_carrier"] == "СДЭК"
+    # второй проход ничего не находит
+    with sessions() as session:
+        again, _ = address_normalize.scan(session)
+    assert [c for c in again if c.status == address_normalize.APPLY] == []
+
+
+def test_normalizer_edits_active_shipment_head_but_not_inherited_fields(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        shipment.status, shipment.inherited_fields = "Новая", "shipping_point"
+        session.commit()
+        changes, _ = address_normalize.scan(session)
+    inherited = [c for c in changes if c.table == "shipments" and c.field == "shipping_point"]
+    assert inherited and inherited[0].status.startswith("пропущено")
+    address_normalize.apply(sessions, changes, NOW)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        assert shipment.status == "Новая" and shipment.carrier == "СДЭК" and shipment.receiver == "ООО «Мега»"
+
+
+def test_backfill_is_idempotent_and_dry_run_writes_nothing(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:  # справочник строится заново из карточек и отправок
+        for model in (CustomerUseRow, CustomerProjectRow, CustomerRow):
+            for row in session.scalars(select(model)):
+                session.delete(row)
+        session.commit()
+
+    def state():
+        with sessions() as session:
+            return (
+                sorted((r.name, r.inn, r.last_project) for r in session.scalars(select(CustomerRow))),
+                sorted((r.kind, r.key, r.uses) for r in session.scalars(select(CustomerUseRow))),
+                sorted(r.project_key for r in session.scalars(select(CustomerProjectRow))),
+            )
+
+    with sessions() as session:
+        dry = customers_backfill.backfill(session, NOW)
+        session.rollback()
+    assert state() == ([], [], []) and dry.customers_total == 1
+    for _ in range(2):
+        with sessions() as session:
+            customers_backfill.backfill(session, NOW)
+            session.commit()
+    names, uses, links = state()
+    assert [n[0] for n in names] == ["Заказчик"] and links == [PROJECT]
+    assert ("carrier", "сдек", 2) in uses  # карточка + отправка, а не 4 после двух запусков
+
+
+# ------------------------------------------------------------------ миграция
+
+def _config(path: Path) -> Config:
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", f"sqlite+pysqlite:///{path.as_posix()}")
+    return config
+
+
+def _tables(path: Path) -> set[str]:
+    with sqlite3.connect(path) as connection:
+        return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def test_migration_up_down_up_and_constraints(tmp_path, monkeypatch):
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    path = tmp_path / "erp.db"
+    config = _config(path)
+    command.upgrade(config, "0222_production_serial_factory_number")
+    assert "shipping_customers" not in _tables(path)
+    command.upgrade(config, "0224_shipping_customers")
+    mine = {"shipping_customers", "shipping_customer_uses", "shipping_customer_projects"}
+    assert mine <= _tables(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        insert = ("INSERT INTO shipping_customers (id, inn, name_key, name, last_project, created_at, updated_at)"
+                  " VALUES (?, ?, ?, ?, '', '2026-12-01', '2026-12-01')")
+        connection.execute(insert, ("a1", None, "ооо мегатрон", "ООО Мегатрон"))
+        for args in (("a2", None, "ооо мегатрон", "дубль без ИНН"), ("a3", "12", "x", "x"), ("a4", "", "", "")):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(insert, args)
+        connection.execute(insert, ("a5", "7701234567", "ооо мегатрон", "тот же ключ, но с ИНН"))
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(insert, ("a6", "7701234567", "y", "y"))
+        use = ("INSERT INTO shipping_customer_uses (id, customer_id, kind, key, value, extra, uses, last_used_at, last_project)"
+               " VALUES (?, ?, ?, ?, 'v', '', ?, '2026-12-01', '')")
+        connection.execute(use, ("u1", "a1", "address", "k", 1))
+        for args in (("u2", "a1", "address", "k", 1), ("u3", "a1", "bad", "k2", 1), ("u4", "a1", "carrier", "k3", 0),
+                     ("u5", "nope", "carrier", "k4", 1)):
+            with pytest.raises(sqlite3.IntegrityError):
+                connection.execute(use, args)
+        connection.commit()
+    command.downgrade(config, "0222_production_serial_factory_number")
+    assert mine.isdisjoint(_tables(path))
+    command.upgrade(config, "0224_shipping_customers")
+    assert mine <= _tables(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM shipping_customers").fetchone()[0] == 0

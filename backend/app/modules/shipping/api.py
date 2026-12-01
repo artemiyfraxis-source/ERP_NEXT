@@ -34,6 +34,7 @@ from .application import (
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
+from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
@@ -524,6 +525,45 @@ def project_addressee(
         raise HTTPException(status_code=422, detail="Проект обязателен")
     with uow_factory() as uow: addressee = _run(lambda: uow.addressees.get(name))
     return {"addressee": _addressee_results([addressee or ProjectAddressee(project=name)], uow_factory)[0]}
+
+
+@router.get("/projects/{project}/addressee-suggestions")
+def project_addressee_suggestions(
+    project: str,
+    _principal: Annotated[Principal, Depends(shipping_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
+    customer: Annotated[str, Query(max_length=512)] = "",
+) -> dict:
+    """Прошлые карточки доставки того же заказчика — подсказка для пустой карточки; ничего не сохраняет."""
+    name = project.strip()
+    if not name or len(name) > 255:
+        raise HTTPException(status_code=422, detail="Проект обязателен, не более 255 символов")
+    with uow_factory() as uow: found = _run(lambda: addressee_suggestions(name, customer, uow))
+    results = _addressee_results([item.card for item in found], uow_factory)
+    return {"project": name, "suggestions": [
+        {"source": item.source, "project": item.project, "customer": item.customer, "updated_at": result["updated_at"], "addressee": result}
+        for item, result in zip(found, results)]}
+
+
+def _usage_result(usage) -> dict:
+    return {"value": usage.value, "extra": usage.extra, "uses": usage.uses, "last_project": usage.last_project,
+            "last_used_at": usage.last_used_at.isoformat() if usage.last_used_at else None}
+
+
+@router.get("/customers")
+def customers_directory(
+    _principal: Annotated[Principal, Depends(shipping_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
+) -> dict:
+    """Справочник заказчиков отгрузки: адреса, получатели и ТК с числом применений — для чтения."""
+    with uow_factory() as uow: rows = _run(lambda: uow.customers.summaries())
+    return {"customers": [{
+        "id": row.id, "name": row.name, "inn": row.inn, "last_project": row.last_project, "upd_type": row.upd_type,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None, "projects": list(row.projects),
+        "addresses": [_usage_result(item) for item in row.addresses],
+        "contacts": [_usage_result(item) for item in row.contacts],
+        "carriers": [_usage_result(item) for item in row.carriers],
+    } for row in rows]}
 
 
 @router.get("/project-addressees")
