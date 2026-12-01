@@ -147,9 +147,9 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));
     expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Монтаж");
     expect(within(mount).getByRole("button", { name: /^05/ })).toHaveAttribute("aria-current", "step");
-    // ПФ открытой операции раскрыт: у операций — код карты.
+    // ПФ открытой операции раскрыт; кода карты в блоке нет (Василий 01.12).
     expect(mount).toHaveAttribute("aria-current", "step");
-    expect(within(mount).getByRole("button", { name: /^05/ })).toHaveTextContent("MNT");
+    expect(within(mount).getByRole("button", { name: /^05/ })).not.toHaveTextContent("MNT");
     expect(within(boxes[0]).getByRole("button", { name: /^01/ })).not.toHaveTextContent("CUT");
   });
 
