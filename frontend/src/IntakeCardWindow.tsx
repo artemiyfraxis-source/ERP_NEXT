@@ -4,7 +4,7 @@ import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
-import { formatDay, formatNumber, NBSP } from "./format";
+import { formatDay, formatDayMonth, formatNumber, NBSP } from "./format";
 import { firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
 import { handedOf, leftOf } from "./IntakeWindow";
 import { num, packable, permittedPack } from "./intakeStages";
@@ -71,11 +71,13 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const guardedClose = () => { if (leaveUnsaved(shipment?.id)) close(); };
 
   const head = <header className="page-head board-window-head">
-    <div><h2>{title}</h2><p className="muted board-window-sub">{card.deliveryLine}{card.sequence ? ` · ${card.sequence}` : ""}</p></div>
+    <div><h2>{title}</h2><p className="muted board-window-sub">{[card.deliveryLine, card.sequence, card.note].filter(Boolean).join(" · ")}
+      {card.forecast && <> · <span className={card.forecast.late ? "tone-danger" : undefined}>прогноз готовности {formatDayMonth(card.forecast.ready)}{card.forecast.late ? " — позже срока" : ""}</span></>}</p></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
       {card.action && <button type="button" className={card.action.disabled ? "secondary small" : "primary small"} disabled={card.action.disabled || busy}
         title={card.action.note} onClick={() => { const field = focusOf(card.action!, shipment); if (field && shipment) focusField(field); else onAction(card, card.action!); }}>{card.action.label}</button>}
+      {card.action?.note && <small className="muted">{card.action.note}</small>}
       <button type="button" className="secondary small" onClick={guardedClose}>Закрыть</button>
     </div>
   </header>;

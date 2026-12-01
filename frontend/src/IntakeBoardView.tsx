@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { COLUMNS, GROUPS, matchesFilter, NO_FILTER, PAGE_SIZE, type BoardCard, type BoardFilter, type CardAction, type ColumnId, type ProductionGroup } from "./intakeBoard";
-import { formatDayMonth, plural } from "./format";
+import { plural } from "./format";
 
 /* Доска «Приёмка с производства»: пять колонок по стадиям, поиск и чипы над ними. Карточка — проект или отправка;
-   клик открывает окно, главная кнопка двигает дальше, «⋯» — остальное. Первые 20 карточек колонки, дальше «ещё N». */
+   клик открывает окно, главная кнопка двигает дальше, «⋯» — остальное. Первые 20 карточек колонки, дальше «ещё N».
+   Карточка читается за пару секунд (владелец 01.12, «чистить от мусора»): строка 1 — проект, заказчик, чип срока, только
+   если горит; строка 2 — номера КБ и PL; строка 3 — только когда чего-то нет, и кнопка следующего шага роли. Закрытая
+   отгруженная — одна строка. Доставка, имена КБ, «кто вносит» — в подсказках и в окне карточки. */
 
 export interface MenuItem { label: string; run: () => void; disabled?: boolean }
 const FOLD_KEY = "production-intake:groups:v1";
@@ -48,25 +51,26 @@ function Card({ card, busy, onOpen, onAction, menu }: {
   card: BoardCard; busy: boolean; onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void; menu: MenuItem[];
 }) {
   const title = `${card.project}${card.customer ? ` · ${card.customer}` : ""}`;
+  // На карточке — только следующий шаг этой роли: выключенная кнопка («отгружает склад») живёт в окне карточки.
+  const action = card.action && !card.action.disabled ? card.action : null;
+  const pl = card.code ? <span className="board-card-pl" title="Упаковочный лист">{card.code}</span> : null;
+  const head = <div className="board-card-head">
+    {card.closed && <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span>}
+    <button type="button" className="board-card-title" aria-label={`Открыть ${title}`} title={title} onClick={(event) => { event.stopPropagation(); onOpen(card); }}>
+      <strong>{card.project}</strong>{card.customer && <span className="board-card-customer"> · {card.customer}</span>}</button>
+    {card.closed && pl}
+    {card.due && <span className={`board-due tone-${card.due.tone}`} title={card.due.title}>{card.due.text}</span>}
+    {card.closed && <CardMenu items={menu} label={title} />}
+  </div>;
+  if (card.closed) return <article className="board-card is-closed" data-column={card.column} data-card={card.id} title={card.kbLine} onClick={() => onOpen(card)}>{head}</article>;
   return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => onOpen(card)}>
-    <div className="board-card-head">
-      <button type="button" className="board-card-title" aria-label={`Открыть ${title}`} onClick={(event) => { event.stopPropagation(); onOpen(card); }}>
-        <strong>{card.project}</strong>{card.customer && <span className="board-card-customer"> · {card.customer}</span>}</button>
-    </div>
-    <div className="board-card-kb" title={card.kbLine}>{card.kbLine}</div>
-    <div className="board-card-delivery muted">{card.deliveryLine}</div>
-    {(card.code || card.sequence) && <div className="board-card-code">{card.sequence && <span>{card.sequence}</span>}{card.code && <span className="board-card-pl">{card.code}</span>}</div>}
-    {card.note && <div className="board-card-note muted">{card.note}</div>}
-    {card.forecast && <div className={`board-card-forecast${card.forecast.late ? " tone-danger" : " muted"}`}
-      title={card.forecast.late ? "По плану цеха проект будет готов позже срока" : "Прогноз цеха по «Загрузке»"}>прогноз готовности {formatDayMonth(card.forecast.ready)}{card.forecast.late ? " — позже срока" : ""}</div>}
-    {card.blocker
-      ? <div className="board-card-blocker" role="note"><span className="tone-warn">⚠ {card.blocker.text}</span><small className="muted"> — {card.blocker.who}</small></div>
-      : card.okText ? <div className="board-card-ok tone-ok">✓ {card.okText}</div> : null}
-    {(card.action || menu.length > 0) && <div className="board-card-actions" onClick={(event) => event.stopPropagation()}>
-      {card.action && <button type="button" className={card.action.disabled ? "secondary small" : "primary small"} disabled={card.action.disabled || busy}
-        title={card.action.note} onClick={() => onAction(card, card.action!)}>{card.action.label}</button>}
-      {card.action?.note && <small className="muted board-card-actionnote">{card.action.note}</small>}
-      <CardMenu items={menu} label={title} />
+    {head}
+    <div className="board-card-kb"><span title={card.kbLine}>{card.kbShort}</span>{pl}{card.sequence && <span className="board-card-seq">{card.sequence}</span>}
+      <CardMenu items={menu} label={title} /></div>
+    {(card.status.length > 0 || action) && <div className="board-card-foot">
+      {card.status.length > 0 && <span className="board-card-status" role="note">{card.status.map((part, index) => <Fragment key={index}>{index > 0 && " · "}<span className={part.tone ? `tone-${part.tone}` : undefined}
+        title={part.title}>{part.text}</span></Fragment>)}</span>}
+      {action && <button type="button" className="board-card-act" disabled={busy} onClick={(event) => { event.stopPropagation(); onAction(card, action); }}>{action.label}</button>}
     </div>}
   </article>;
 }

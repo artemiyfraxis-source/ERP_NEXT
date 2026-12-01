@@ -60,6 +60,6 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
     return dict(status="blocked" if problems else "ready", problems=problems, band_mhz=band,
                 sweep="LIN", points=points, required_points=required, ripple_mhz=ripple,
                 target_step_mhz=step, actual_step_mhz=(upper - lower) / (points - 1) if valid_band and points else None,
-                if_bandwidth_hz=1000, power_dbm=0, impedance_ohm=50, format="SWR",
+                if_bandwidth_hz=1000, power_dbm=-5, impedance_ohm=50, format="SWR",
                 smoothing=False, averaging=False, traces=["S11", "S22"],
                 limit_line={"band_mhz": band, "vswr_max": limit}, norm=dict(norm))
