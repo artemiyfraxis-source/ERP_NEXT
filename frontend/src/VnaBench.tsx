@@ -1087,6 +1087,7 @@ function ItemResult({ item, remeasure, busy }: { item: VnaBenchItem; remeasure?:
       <span className="num">{verdictNumbers(verdict, item)}</span>
       {verdict.reason && <span className="muted-text">{verdict.reason}</span>}
     </div>}
+    {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {prompt && <div className="vna-bench-prompt" role="status">
       <strong>{prompt}</strong>
     </div>}

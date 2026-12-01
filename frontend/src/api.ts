@@ -1828,6 +1828,32 @@ export interface VnaChecksSnapshot {
 export const vnaChecksApi = {
   get: (id: string) => api<VnaChecksSnapshot>(`/api/production/instruments/${encodeURIComponent(id)}/vna-checks`),
 };
+/** «Допущен с отклонением» (0227): the measured range, the owner's concession and the worst points inside fmax. */
+export type InstrumentConcessionState = {
+  can_grant: boolean;
+  margin: number;
+  orientation: string;
+  orientation_mark: boolean;
+  ports: string;
+  measured: { file_id: string; measured_on: string; connections: number; range_line: string; applicable_ghz: number | null;
+    top_ghz: number; norm: string } | null;
+  active: { id: string; fmax_ghz: number; line: string; label_line: string; granted_at: string; granted_by: string;
+    current: boolean } | null;
+  preview: { fmax_ghz: number; allowed: boolean; refusal: string; worst_vswr?: number; worst_vswr_ghz?: number;
+    norm_at_worst?: number | null; excess?: number; excess_ghz?: number; excess_value?: number; excess_norm?: number;
+    max_loss_db?: number; max_loss_ghz?: number; line?: string } | null;
+  unrecorded: { measured_on: string; range_line: string } | null;
+};
+export const instrumentConcessionApi = {
+  get: (id: string, fmaxGhz?: number) => api<InstrumentConcessionState>(
+    `/api/production/instruments/${encodeURIComponent(id)}/concession${fmaxGhz ? `?fmax_ghz=${fmaxGhz}` : ""}`),
+  grant: (id: string, fmaxGhz: number) => api<InstrumentConcessionState>(`/api/production/instruments/${encodeURIComponent(id)}/concession`, {
+    method: "POST", body: JSON.stringify({ fmax_ghz: fmaxGhz }),
+  }),
+  withdraw: (id: string) => api<InstrumentConcessionState>(`/api/production/instruments/${encodeURIComponent(id)}/concession/withdraw`, {
+    method: "POST", body: "{}",
+  }),
+};
 export const rfInterfacesApi = {
   get: (id: string) => api<{ rf: InstrumentRfDetails }>(`/api/production/instruments/${encodeURIComponent(id)}/rf-interfaces`),
   save: (id: string, rf: InstrumentRfDetails) => api<{ rf: InstrumentRfDetails; suggested_serial_number?: string | null }>(`/api/production/instruments/${encodeURIComponent(id)}/rf-interfaces`, {

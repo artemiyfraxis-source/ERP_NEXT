@@ -48,6 +48,8 @@ async function setup(rows: ProductionInstrument[] = [instrument], handle?: (requ
     if (request.path === `${base}/next-number`) return json({ inventory_number: "СИ.006" });
     if (request.path.endsWith("/matings")) return json({ instrument_id: "x", resource: null, status: "unknown", has_connectors: false, ends: [{ end: "A", total: 0, version: 0, percent_used: null, status: "unknown", initial_recorded: false, can_initialize: true }], events: [] });
     if (request.path.endsWith("/vna-checks")) return json({ instrument_id: "x", applicable: false, due: [], records: [] });
+    if (request.path.endsWith("/concession")) return json({ can_grant: false, margin: 0.1, orientation: "", orientation_mark: false,
+      ports: "", measured: null, active: null, preview: null, unrecorded: null });
     if (request.path.endsWith("/rf-interfaces")) return json({ rf: { version: 0, interfaces: [], role: "unknown", confirmed: false, source: "", f_min_ghz: null, max_points: null, kit_definition: "" } });
     if (request.path === refBase && request.method === "GET") {
       if (++lists > 1) void onChanged();
