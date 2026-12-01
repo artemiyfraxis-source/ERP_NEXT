@@ -1,5 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -43,6 +44,8 @@ class ProductionRepo:
     def for_project(self, project): return [item for item in self.items.values() if item.project == project]
     def worked(self, task_ids): return set()
     def marks_issued(self, task_ids): return set()
+    def mark_events(self, task_ids): return []
+    def lock(self, task_id): pass
 
 
 class Operators:
@@ -63,11 +66,25 @@ class Audit:
 
 
 class Serials:
-    def __init__(self): self.tasks = {}
+    """Изделия заданий и заводские номера, выданные при запуске (01.12.2026), — без БД."""
+    def __init__(self): self.tasks, self.numbers = {}, {}
     def ensure_task(self, task_id, task_number, quantity):
         changed = task_id not in self.tasks
         self.tasks[task_id] = (task_number, quantity)
         return changed
+    def stored_ranges(self, task_ids):
+        return {task_id: (min(k for k, _n in rows.values()), max(k for k, _n in rows.values()), designation)
+                for task_id, (designation, rows) in self.numbers.items() if task_id in set(task_ids)}
+    def assign_factory_numbers(self, task_id, designation, numbers):
+        if task_id in self.numbers:
+            return []
+        self.numbers[task_id] = (designation, dict(numbers))
+        return [SimpleNamespace(position=p, item_serial=k, factory_number=n) for p, (k, n) in sorted(numbers.items())]
+    def list_for_task(self, task_id):
+        number, quantity = self.tasks[task_id]
+        rows = self.numbers.get(task_id, (None, {}))[1]
+        return [SimpleNamespace(position=p, serial_number=f"{number}-{p:04d}", item_serial=rows.get(p, (None, None))[0],
+                                factory_number=rows.get(p, (None, None))[1]) for p in range(1, quantity + 1)]
 
 
 class Skills:
@@ -112,7 +129,7 @@ def test_launch_is_idempotent_and_route_snapshot_is_not_rebuilt():
     assert retry == created
     assert created.number == "ПЗ-0001"
     assert uow.commits == 1
-    assert [event.event_type for event in uow.audit.items] == ["production.launched"]
+    assert [event.event_type for event in uow.audit.items] == ["production.launched", "production.factory_numbers_issued"]
     with pytest.raises(ProductionValidationError, match="другого задания"):
         launch_production(
             LaunchProductionCommand(

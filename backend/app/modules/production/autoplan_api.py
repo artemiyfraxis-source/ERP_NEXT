@@ -18,7 +18,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_edit_principal
 
-from .api import MachineBindingPayload, closed_kbs, production_uow_factory, techcards_uow_factory
+from .api import MachineBindingPayload, closed_kbs, factory_number_warnings, production_uow_factory, techcards_uow_factory
 from .resource_assignments import MachineBinding
 from .resource_claims import ResourceConflict
 from .application import ConcurrentProductionUpdate, UnitOfWork
@@ -184,6 +184,7 @@ def apply(
             "applied": applied.operations,
             "tasks": [{"id": str(task.id), "number": task.number, "version": task.version} for task in applied.tasks],
             "created": [{"id": str(task.id), "number": task.number} for task in applied.created],
+            "warnings": factory_number_warnings(uow_factory, applied.created),
         }
 
     return _handle(execute)
