@@ -40,7 +40,7 @@ from app.modules.references.cable_structure import (
 from app.modules.references.cables import hookup_series_rest
 from app.modules.references.coax_vswr import (
     CustomerNormError,
-    cable_card,
+    assembly_cable_card,
     cable_family_card,
     customer_norm,
     vswr_norm,
@@ -796,10 +796,12 @@ def enrich_coax_vswr_norm(
     if len(ends) != 2 or not all(article for _side, article in ends):
         return enriched
     cable = str(coax.get("cableArt") or coax.get("cableName") or "").strip()
+    # The cable card: the one picked in the generator (`coax.cableCard`, owner 01.12.2026), else the BOM cable's own;
+    # with neither, its family card bounds the band (#1084), its loss does not.
     cards = list(cards)
-    coax["vswrNorm"] = vswr_norm(ends, coax_rows, cable_card(cards, cable) if cable else None, cable,
-                                 coax.get("cableLength"), wire_rows,
-                                 family=cable_family_card(cards, cable) if cable else None)
+    card = assembly_cable_card(cards, coax)
+    coax["vswrNorm"] = vswr_norm(ends, coax_rows, card, cable, coax.get("cableLength"), wire_rows,
+                                 family=cable_family_card(cards, cable) if card is None and cable else None)
     # «Норма заказчика (КД)» технолога (владелец 23.10) — норма приёмки, по комплектующим — справочно. Сборка её
     # проверяет на входе (422), здесь нечитаемая не встречается; встретилась (старый конфиг) — норма по комплектующим.
     try:

@@ -1644,3 +1644,35 @@ def set_coax_diameters(command: SetCoaxDiametersCommand, uow: UnitOfWork) -> Tec
         record = set_coax_diameters_in(command, uow)
         uow.commit()
     return record
+
+
+def fill_connector_vswr_bands(document, actor: Actor, now: datetime, uow: UnitOfWork, *, dry_run: bool = False) -> dict[str, object]:
+    """«КСВН по полосам» of the БД.КОАКС connectors from `coax-connector-vswr-bands.json` (owner 01.12.2026: the norm by
+    the components takes each connector's VSWR in the actual band). Idempotent, run by `load_cables` on every update:
+    an empty cell gets the file's bands and source, the same text is left alone, another text stays (the owner's or a
+    later document's) and is reported. The row is marked edited in ERP — a mirror reload keeps it."""
+    from .coax_vswr_bands import seed_changes, seed_entries
+
+    entries = seed_entries(document)
+    written: list[str] = []
+    kept: list[str] = []
+    found: set[str] = set()
+    with uow:
+        for record in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=40_000):
+            changes, problem = seed_changes(record.fields, entries)
+            article = " ".join(str(record.fields.get("Артикул") or "").casefold().split())
+            if problem or changes or any(" ".join(item["article"].casefold().split()) == article for item in entries):
+                found.add(article)
+            if problem:
+                kept.append(problem)
+            if not changes:
+                continue
+            updated = replace(record, fields={**record.fields, **changes}, edited_in_erp=True)
+            uow.tech_operations.save(replace(updated, normalized_search=_search_text(updated)))
+            written.append(f"{record.fields.get('Артикул')} ({record.fields.get('Провод') or '—'})")
+        missing = sorted(item["article"] for item in entries if " ".join(item["article"].casefold().split()) not in found)
+        _audit("references.coax_vswr_bands_filled", actor, now, {
+            "rows": len(written), "kept": len(kept), "missing": len(missing), "dry_run": dry_run}, uow)
+        if not dry_run:
+            uow.commit()
+    return {"connectors": len(entries), "written": written, "kept": kept, "missing": missing}

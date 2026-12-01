@@ -6,6 +6,8 @@ import { COAX_COLORS, COAX_COVER_EXTRA_MM, COAX_SERIAL_TUBE_MM, coaxCoverLengths
 import { parseDecimal_ } from "./tcGenLogic";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatNumber } from "./format";
+import type { CoaxCardChoice } from "./api";
+import { coaxCardChoice, coaxCardLabel, coaxCardOptions, type BomCable } from "./coaxCableCard";
 
 type Coax = GenState["coax"];
 type Props = { coax: Coax; onChange: (patch: Partial<Coax>) => void };
@@ -204,4 +206,23 @@ export function CoaxReseed({ coax, onChange, propose }: Props & { propose: () =>
       </div>
     </>}
   </div>;
+}
+
+/** «Кабель по изготовителю» (владелец 01.12.2026: «надо учесть, чтобы выбирать какой провод»): карточка кабеля сборки —
+ *  изготовитель с артикулом или тип без изготовителя. Предвыбор — по строке состава (ссылка поставщика, артикул). Нет
+ *  карточки для кабеля состава — строка говорит об этом: норма КСВН тогда без затухания кабеля. */
+export function CoaxCableCardField({ cards, cable, chosen, onChange }: {
+  cards: CoaxCardChoice[]; cable: BomCable; chosen?: string; onChange: (cableCard: string) => void;
+}) {
+  const options = coaxCardOptions(cards, cable, chosen);
+  const value = coaxCardChoice(cards, chosen, cable);
+  const auto = !chosen && !!value;
+  return <Field label="Кабель по изготовителю" className="span2">
+    {options.length
+      ? <select name="coax-cable-card" autoComplete="off" value={value} title={auto ? "выбрано по составу" : undefined}
+        onChange={(event) => onChange(event.target.value)}>
+        {options.map((card) => <option key={card.name} value={card.name}>{coaxCardLabel(card)}{!chosen && card.name === value ? " · по составу" : ""}</option>)}
+      </select>
+      : <span className="muted">нет карточки кабеля «{cable?.art || cable?.name || "—"}» в базе</span>}
+  </Field>;
 }

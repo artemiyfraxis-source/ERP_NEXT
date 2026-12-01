@@ -435,6 +435,8 @@ def test_a_token_passes_only_routes_whose_own_gate_names_its_scope(tokens_api):
         ("GET", "/api/references/bases"),
         ("GET", "/api/references/cables"),
         ("GET", "/api/references/column-views"),
+        # «Кабель по изготовителю» of the generator (01.12.2026): the coax cable cards, short — a read like «coax-dia».
+        ("GET", "/api/references/coax-cards"),
         ("GET", "/api/references/coax-dia"),
         ("GET", "/api/references/coverings"),
         ("GET", "/api/references/equipment-links/report"),
