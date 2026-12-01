@@ -253,6 +253,8 @@ def calibrate(env):
     # 26.11.2026: one step — the ACM calibration; no confidence test, no LOAD (owner's decision).
     assert [s["key"] for s in view["session"]["steps"]] == ["calibration"]
     assert view["session"]["steps"][0]["status"] == "pending" and not view["calibration"]["valid"]
+    with env["sessions"]() as session:   # 01.12.2026: opening never calibrates — only the click does
+        assert "acm_calibrate" not in [s["op"] for s in session.scalar(select(VnaSessionRow.steps))]
     post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
     env["stub"].drive()
     return assert_calibrated(env, state(env))
@@ -776,9 +778,11 @@ def open_old_session(env):
     env["stub"].drive()
     with env["sessions"]() as session:
         row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
-        assert row.steps[row.step]["op"] == "acm_calibrate"
-        row.steps = row.steps[:2] + old_calibration_steps(row.snapshot)
+        # 01.12.2026: a new session holds no calibration until the click; the old one queued it at opening.
+        assert [s["op"] for s in row.steps] == ["prepare", "apply_profile"] and row.state == "ready"
+        VnaSessionRepository(session).append(row, old_calibration_steps(row.snapshot), env["clock"].now)
         session.commit()
+    env["stub"].drive()
     view = state(env)
     post(env, session_path(view, "/steps/calibration"), {"version": view["session"]["version"]})
     env["stub"].drive()
@@ -1016,23 +1020,29 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
     assert refused["refusal"]["code"] == "other_calibration"
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["band_mhz"] == [1.0, 6000.0] and plan["norm_vswr"] == 1.5
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then the 3-connection repeat (record_vswr)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then one re-measure (СТО 12.4.1, record_vswr)
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and item["recorded_to"] == "VNA-1, изделие № 1"
-    for _ in range(3):
-        view = state(env)
-        post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
-        env["stub"].drive()
+    assert item["connections_total"] == 2 and item["connections"][1]["status"] == "pending"
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    # The re-measure is again «на границе»: no third connection — the controller decides («Принять» / «Брак»).
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and len(item["connections"]) == 4
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and len(item["connections"]) == 2
+    assert "решает контролёр ОТК" in item["verdict"]["reason"]
+    view = state(env)
+    refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
+                   expect=409)["detail"]
+    assert refused["code"] == "stale" and "решает контролёр ОТК" in refused["message"]
     with env["sessions"]() as session:
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")
                                .order_by(VnaBenchItemRow.created_at)).all()
-        assert [r.connection_no for r in rows] == [1, 1, 2, 3] and all(r.vswr_measurement_id for r in rows)
-        assert len({r.group_id for r in rows}) == 2
-    assert matings(env, env["ids"]["cable1"]) == 1 + 4   # the ACM calibration (no LOAD since 26.11) + four sweeps
+        assert [r.connection_no for r in rows] == [1, 2] and all(r.vswr_measurement_id for r in rows)
+        assert len({r.group_id for r in rows}) == 1 and rows[1].result["repeat_of"] is not None
+    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration (no LOAD since 26.11) + two sweeps
     # «Измерить заново»: a new item of the same position starts a fresh series, even after an open border one.
     for _ in range(2):   # the first new item ends «на границе»; the second must not become its repeat
         view = state(env)
@@ -1278,3 +1288,99 @@ def test_history_follows_the_bench_right(env, monkeypatch, permissions, status):
         actor=Actor(id=uuid4(), name="Наблюдатель", department="ОТК"), email="viewer@example.test",
         roles=frozenset(), permissions=permissions))
     assert env["admin"].get(URL + "/history").status_code == status
+
+
+def _adapter_assembly(env, monkeypatch, file_start_mhz=0.5):
+    """A КБ whose side А (N розетка) goes to the cable of port 1 through stand adapter СИ.020 (3,5 мм розетка – N вилка),
+    characterised on a 5 MHz grid (СТО 12.5); side Б (SMA розетка) mates the cable end directly."""
+    from dataclasses import replace
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.modules.production.vna_planner import RfAsset, plan_connections
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_planner import asset, fixture, port as plan_port
+    from tests.production.test_vna_sessions import session_plan
+
+    plan_data, _ = session_plan("acm")
+    adapter_id, task_id, operation_id = uuid4(), uuid4(), uuid4()
+    vna, cable, _ = fixture()
+    cable = replace(cable, rf=replace(cable.rf, interfaces=(plan_port("N", True), plan_port("3.5mm", True))))
+    acm = asset("auto_calibration", plan_port("3.5mm", False), plan_port("3.5mm", False))
+    adapter = RfAsset(adapter_id, "СИ.020", RfDetails((plan_port("3.5mm", False), plan_port("N", True)), "adapter", True,
+                                                      "Паспорт", 0), 1, characterization_file_id=uuid4())
+    chains = plan_connections(vna, (plan_port("N", False), plan_port("SMA", False)), [cable, acm, adapter], (0.001, 6))
+    assert chains["status"] == "qualified" and [len(c["after_calibration"]) for c in chains["measurement_connections"]] == [1, 0]
+    plan_data = {**plan_data, "status": "qualified", "chains": chains}
+    frequencies = [(file_start_mhz + 5 * i) * 1e6 for i in range(int((7000 - file_start_mhz) // 5) + 1)]
+    content = (f"! S2VNA Planar S50180 ВАЦ №{SERIAL} {env['clock'].now:%Y-%m-%d}\n".encode()
+               + touchstone(frequencies, [complex(0.01)] * len(frequencies), [complex(0.999)] * len(frequencies)))
+    file_name = f"Замер ВАЦ S50180, АКМ, {env['clock'].now:%d.%m.%Y}, СИ.020.s2p"
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=adapter_id, version=1, inventory_number="СИ.020",
+                    name="Переход коаксиальный 3,5 мм розетка – N вилка", instrument_type="Оснастка", kind="Принадлежность",
+                    status="Действует", parent_id=None, serial_number="A20"))
+        session.add(ProductionTaskRow(id=task_id, number="VNA-2", source_idempotency_key="vna-2", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ2", name="Кабель", quantity=1,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        RfRepository(session).save(adapter_id, RfDetails((port(male=False), port("N")), "adapter", True, "Паспорт",
+                                                         norm_id="adp1a-n-35"))
+        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter_id, kind="Прочее", file_name=file_name,
+                    content=content, uploaded_at=env["clock"].now, uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
+    monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
+    return task_id, adapter_id, content, file_name
+
+
+def deepcopy(value):
+    from copy import deepcopy as copy
+    return copy(value)
+
+
+def test_an_assembly_through_a_stand_adapter_is_measured_without_it_and_keeps_its_file(env, monkeypatch):
+    """СТО 6.3, 12.5: the КБ session is calibrated on the adapter file's own points (no interpolation, 12.5.3), the sweep
+    loses the adapter by T-matrices and the record carries the adapter file and its SHA-256 (12.5.4)."""
+    import hashlib
+
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    task_id, adapter_id, content, file_name = _adapter_assembly(env, monkeypatch)
+    view = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        profile, adapters = row.snapshot["profile"], row.snapshot["assembly"]["adapters"]
+    # The file grid: 0,5 MHz + 5 MHz·k; the plan step 10,49 MHz (А.2) → every second file point, 0,5…6000,5 MHz.
+    assert (profile["start_hz"], profile["stop_hz"], profile["points"]) == (0.5e6, 6000.5e6, 601)
+    assert [(a["inventory_number"], a["side"], a["reversed"], a["file_name"]) for a in adapters] == [
+        ("СИ.020", "left", False, file_name)]
+    assert adapters[0]["sha256"] == hashlib.sha256(content).hexdigest()
+    env["stub"].drive()
+    view = calibrate_from_waiting(env, state(env))
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and "через переход СИ.020 (поправку на переход вносит ERP)" in plan["connection_hint"]
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass", item
+    with env["sessions"]() as session:
+        record = session.scalar(select(ProductionVswrMeasurementRow))
+        assert record.file_name.endswith("без переходов стенда.s2p")
+        settings = record.file_meta["capture_settings"]
+        assert settings["deembedding"] == "T-matrix"
+        assert [(a["inventory_number"], a["file_name"], a["sha256"]) for a in settings["adapters"]] == [
+            ("СИ.020", file_name, hashlib.sha256(content).hexdigest())]
+        assert f"sha256={hashlib.sha256(content).hexdigest()}" in bytes(record.content).decode()
+    # 10.7: the КБ mated the adapter's N side; the cable–adapter joint is counted with the first connection.
+    assert matings(env, adapter_id) == 2
+
+
+def test_an_assembly_through_an_adapter_file_that_misses_the_band_is_refused(env, monkeypatch):
+    task_id, *_ = _adapter_assembly(env, monkeypatch, file_start_mhz=10)
+    refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
+    assert refused["code"] == "no_fixture_file"
+    assert refused["message"].startswith("Переход стенда СИ.020: файл охватывает 10–7000 МГц, а полоса КБ 1–6000 МГц")

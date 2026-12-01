@@ -201,25 +201,51 @@ def remove_fixtures(data: TwoPort, left: TwoPort | None = None, right: TwoPort |
 
     Orientation: the left fixture has port 1 toward VNA port 1 and port 2 toward the DUT; the right fixture has port 1
     toward the DUT and port 2 toward VNA port 2 — its file must be measured (or reversed) in that orientation."""
-    for fixture in (left, right):
-        if fixture is None:
-            continue
+    return remove_fixture_chains(data, () if left is None else (left,), () if right is None else (right,))
+
+
+def remove_fixture_chains(data: TwoPort, left: Sequence[TwoPort] = (), right: Sequence[TwoPort] = ()) -> TwoPort:
+    """The DUT behind chains of fixtures: T_measured = T_l1·T_l2·…·T_dut·…·T_r2·T_r1, so T_dut = …·T_l2⁻¹·T_l1⁻¹ ·
+    T_measured · T_r1⁻¹·T_r2⁻¹·… on the very same grid. `left` runs from VNA port 1 toward the DUT, `right` from VNA
+    port 2 toward the DUT; every fixture is oriented as in `remove_fixtures` (port 1 toward VNA port 1)."""
+    for fixture in (*left, *right):
         if len(fixture.frequencies) != len(data.frequencies):
             raise VnaDataError("Сетка частот оснастки не совпадает с замером.")
         if fixture.frequencies != data.frequencies:
             raise VnaDataError("Сетка частот оснастки не совпадает с замером; интерполяция запрещена.")
-    if left is None and right is None:
+    if not left and not right:
         return data
     traces = {name: [] for name in TRACES}
     for index in range(len(data.frequencies)):
         matrix = to_t(*_point(data, index))
-        if left is not None:
-            matrix = multiply(invert(to_t(*_point(left, index))), matrix)
-        if right is not None:
-            matrix = multiply(matrix, invert(to_t(*_point(right, index))))
+        for fixture in left:
+            matrix = multiply(invert(to_t(*_point(fixture, index))), matrix)
+        for fixture in right:
+            matrix = multiply(matrix, invert(to_t(*_point(fixture, index))))
         for name, value in zip(TRACES, from_t(matrix)):
             traces[name].append(value)
     return TwoPort.from_traces(data.frequencies, traces)
+
+
+def same_frequency(a: float, b: float) -> bool:
+    """One S2VNA grid point read back from two files: within max(1 Гц, 1e-9·f)."""
+    return abs(a - b) <= max(1.0, abs(a) * 1e-9)
+
+
+def on_frequencies(data: TwoPort, frequencies: Sequence[float], what: str) -> TwoPort:
+    """The measured points of `data` at exactly these frequencies (a subset of its own grid), relabelled with them —
+    never an interpolation: a frequency the file does not hold refuses."""
+    chosen, index = [], 0
+    for frequency in frequencies:
+        while index < len(data.frequencies) and data.frequencies[index] < frequency and not same_frequency(
+                data.frequencies[index], frequency):
+            index += 1
+        if index >= len(data.frequencies) or not same_frequency(data.frequencies[index], frequency):
+            raise VnaDataError(f"{what}: в файле нет точки {frequency / 1e6:g} МГц сетки сеанса — интерполяция "
+                               "запрещена (СТО п. 12.5.3)")
+        chosen.append(index)
+        index += 1
+    return TwoPort.from_traces(frequencies, {name: [data.trace(name)[i] for i in chosen] for name in TRACES})
 
 
 # ---- band and summary --------------------------------------------------------------------------------------------

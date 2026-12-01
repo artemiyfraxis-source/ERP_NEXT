@@ -510,6 +510,21 @@ Describe 'ВАЦ v2: рабочее место' {
         $script:acmInfo = 'absent'
         ($null -eq (Invoke-BenchOp device_status).acm) | Should Be $true
     }
+    It 'АКМ не на USB: пустой ответ или не одна строка — понятная ошибка без двойного «ВАЦ:» (2.13.6, СИ.002, 01.12)' {
+        $text = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»'
+        foreach ($reply in @('', '   ', "ACM2520.2,26140008,x,y,z,100 kHz,20 GHz`nACM2520.2,26140009,x,y,z,100 kHz,20 GHz")) {
+            $message = $null
+            try { ConvertFrom-S2AcmInfo $reply } catch { $message = $_.Exception.Message }
+            $message | Should BeExactly $text
+        }
+        $script:acmInfo = ''
+        ($null -eq (Invoke-BenchOp device_status).acm) | Should Be $true
+        $message = $null
+        try { Assert-S2Acm $script:benchApp.SCPI '26140008' 1e6 2e6 $null } catch { $message = $_.Exception.Message }
+        $message | Should BeExactly $text
+        Format-VnaError $message | Should BeExactly ('ВАЦ: ' + $text)
+        Format-VnaError 'ВАЦ: неверный манифест АКМ' | Should BeExactly 'ВАЦ: неверный манифест АКМ'
+    }
     It 'apply_screen задаёт графики, шкалы, линии, маркеры, заголовок свойством и читает обратно' {
         Initialize-BenchCalibrated; $script:ioLog.Clear()
         $screen = New-BenchScreen

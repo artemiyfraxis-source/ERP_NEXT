@@ -204,6 +204,9 @@ def characterize_all(env):
     view = measure_pass(env, view, "low")
     view = act(env, view, "/characterization/band", {"band": "high"})
     assert view["session"]["characterization"]["band"] == "high" and not view["calibration"]["valid"]
+    env["stub"].drive()
+    view = state(env)   # 01.12.2026: the new pass sets its profile only; the ACM calibration waits for the click
+    assert not view["calibration"]["valid"] and view["session"]["steps"][0]["status"] == "pending"
     view = calibrate(env, view)
     view = measure_pass(env, view, "high")
     for standard_id in env["pieces"].values():

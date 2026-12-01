@@ -40,7 +40,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.5'
+$script:AgentVersion = '2.13.6'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3079,10 +3079,14 @@ function Get-S2Correction {
     if ($found.Count -ne @($Traces).Count) { throw 'ВАЦ: требуемые трассы отсутствуют' }
     return $found
 }
+$script:AcmNotOnUsb = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»'
 function ConvertFrom-S2AcmInfo {
     param([string]$Info)
+    # 2.13.6 (СИ.002, 01.12): S2VNA answers ECAL.INFormation with nothing (or no single module row) when no ACM is on
+    # USB — say so plainly; the receipt wrapper adds the «ВАЦ: » prefix itself.
+    if ([string]::IsNullOrWhiteSpace($Info)) { throw $script:AcmNotOnUsb }
     $fields = @($Info | ConvertFrom-Csv -Header (0..30 | ForEach-Object { "f$_" }))
-    if ($fields.Count -ne 1) { throw 'ВАЦ: неверный ответ АКМ' }
+    if ($fields.Count -ne 1) { throw $script:AcmNotOnUsb }
     $row = $fields[0]
     $numbers = @()
     foreach ($field in @($row.f5, $row.f6)) {
@@ -4117,6 +4121,12 @@ function Invoke-S2Command {
     return $result
 }
 
+function Format-VnaError {
+    # 2.13.6: one «ВАЦ: » prefix — a message that already carries it is not prefixed again («ВАЦ: ВАЦ: …»).
+    param([string]$Message)
+    if ($Message.StartsWith('ВАЦ: ')) { return $Message }
+    return 'ВАЦ: ' + $Message
+}
 function Invoke-VnaWorker {
     param([string]$RequestPath)
     $request = Read-VnaJson $RequestPath
@@ -4177,7 +4187,7 @@ function Invoke-VnaWorker {
         Write-VnaJson (Get-VnaCommandPath $command) $entry
     } catch {
         if ($entry) {
-            $entry.payload = New-VnaReceipt $request.command $null ('ВАЦ: ' + $_.Exception.Message) -BackupSaved $preparation.backup_saved
+            $entry.payload = New-VnaReceipt $request.command $null (Format-VnaError $_.Exception.Message) -BackupSaved $preparation.backup_saved
             $entry.state = 'completed'; $entry.completed_at = [DateTime]::UtcNow.ToString('o')
             Add-ArinstCheckpointReference $entry $request.command
             Write-VnaJson (Get-VnaCommandPath $request.command) $entry

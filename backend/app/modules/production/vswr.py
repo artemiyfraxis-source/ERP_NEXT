@@ -26,7 +26,7 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
 from .domain import ProductionValidationError
-from .instrument_norms import REPEAT_CONNECTIONS, REPEAT_TEXT, uncertainty_for, vna_model, vswr_resolvable
+from .instrument_norms import uncertainty_for, vna_model, vswr_resolvable
 from .traceability import SerialStatus
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 
@@ -43,7 +43,7 @@ _VSWR = Decimal("0.0001")
 class VswrVerdict(str, Enum):
     PASS = "pass"
     FAIL = "fail"
-    BORDER = "border"  # в пределах ±U ВАЦ от нормы — решение после повтора в 3 подключениях (СТО ФРАК-002-2026 п. 13.3)
+    BORDER = "border"  # в пределах ±U ВАЦ от нормы — перемер, затем решение контролёра (СТО ФРАК-002-2026 п. 12.4, 13.3)
 
 
 VERDICT_NAMES = {VswrVerdict.PASS: "Годно", VswrVerdict.FAIL: "Не годно", VswrVerdict.BORDER: "На границе допуска"}
@@ -271,39 +271,40 @@ def vna_uncertainty(instrument, mhz: Decimal, limit: Decimal) -> Decimal | None:
     return Decimal(str(found.for_value(float(mhz) / 1000, float(limit)))).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
+ASSEMBLY_REPEAT_TEXT = "нужен перемер: отключите сборку, поверните разъём примерно на 120° и подключите снова"
+CONTROLLER_DECISION_TEXT = "перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак»"
+
+
 def decide_by_rule(
     peak: Decimal, mhz: Decimal, limit: Decimal, allowance: Decimal | None, previous: Sequence[VswrMeasurement],
 ) -> tuple[VswrVerdict, str, UUID | None, tuple[dict, ...]]:
-    """Правило решения СТО ФРАК-002-2026 п. 13.3 (то же, что у паспорта СИ, `instrument_norms._decide`) для замера сборки:
-    наибольший КСВН в пределах ±U ВАЦ от нормы — «на границе допуска», нужен повтор в 3 подключениях с поворотом 120°.
-    Повторы: КСВН выше нормы + U — брак сразу; после третьего — худший ≤ норма + U → годно (ILAC-G8 с зоной U).
-    U — у каждого подключения своя, на частоте его максимума; ВАЦ без известной U — простая приёмка по норме.
+    """Правило решения СТО ФРАК-002-2026 ред. 2 п. 13.3 и 12.4.1 для замера сборки: наибольший КСВН в пределах ±U ВАЦ
+    от нормы — «на границе допуска», нужен один перемер (поворот разъёма ~120°). Перемер решает сам: ниже нормы − U —
+    годно, выше нормы + U — брак; снова в пределах ±U — «на границе», решение контролёра «Принять» / «Брак»
+    (`border_decision`). У СИ — свои три подключения (`instrument_norms`). U — у каждого замера своя, на частоте его
+    максимума; ВАЦ без известной U — простая приёмка по норме.
     → (вердикт, причина, какой замер повторяем, набор повтора у решившего замера)."""
     origin = next((item for item in reversed(previous) if item.verdict is VswrVerdict.BORDER and item.repeat_of is None), None)
     repeats = [item for item in previous if origin is not None and item.repeat_of == origin.id]
-    if origin is not None and (repeats and (repeats[-1].repeat_set or repeats[-1].verdict is VswrVerdict.FAIL)):
-        origin = None  # повтор уже решён — этот замер новый
+    if origin is not None and repeats:
+        origin = None  # перемер уже был (и, если он «на границе», решает контролёр) — этот замер новый
     if origin is not None and allowance is not None:
-        done = [{"attempt": item.attempt, "max_vswr": float(item.max_vswr), "max_vswr_mhz": float(item.max_vswr_mhz),
-                 "uncertainty": float(item.uncertainty)} for item in repeats if item.uncertainty is not None]
-        connection = len(repeats) + 1
+        done = ({"attempt": origin.attempt, "max_vswr": float(origin.max_vswr), "max_vswr_mhz": float(origin.max_vswr_mhz),
+                 "uncertainty": float(origin.uncertainty)},) if origin.uncertainty is not None else ()
         current = {"attempt": None, "max_vswr": float(peak), "max_vswr_mhz": float(mhz), "uncertainty": float(allowance)}
         if peak > limit + allowance:
-            return (VswrVerdict.FAIL, f"Повтор {connection} из {REPEAT_CONNECTIONS}: КСВН {_vswr_text(peak)} выше нормы "
-                    f"{_vswr_text(limit)} с погрешностью ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
-        if connection < REPEAT_CONNECTIONS:
-            return (VswrVerdict.BORDER, f"Повтор {connection} из {REPEAT_CONNECTIONS} (поворот 120°) — "
-                    f"нужно ещё {REPEAT_CONNECTIONS - connection}", origin.id, ())
-        worst = max((*done, current), key=lambda entry: entry["max_vswr"])
-        return (VswrVerdict.PASS, f"По повтору в {REPEAT_CONNECTIONS} подключениях: худший КСВН "
-                f"{_vswr_text(Decimal(str(worst['max_vswr'])))} ≤ нормы {_vswr_text(limit)} с погрешностью ВАЦ",
-                origin.id, (*done, current))
+            return (VswrVerdict.FAIL, f"Перемер: КСВН {_vswr_text(peak)} выше нормы {_vswr_text(limit)} "
+                    f"с погрешностью ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+        if peak < limit - allowance:
+            return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} "
+                    f"за вычетом погрешности ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+        return (VswrVerdict.BORDER, f"На границе допуска — {CONTROLLER_DECISION_TEXT}", origin.id, ())
     if allowance is not None and not vswr_resolvable(limit, allowance):
         return ((VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL),
                 f"Норма {_vswr_text(limit)} ниже точности ВАЦ (норма − 1 < 2U, U ±{_vswr_text(allowance)}) — "
                 "решено по норме без зоны «на границе»", None, ())
     if allowance is not None and abs(peak - limit) <= allowance:
-        return VswrVerdict.BORDER, f"На границе допуска — {REPEAT_TEXT}", None, ()
+        return VswrVerdict.BORDER, f"На границе допуска — {ASSEMBLY_REPEAT_TEXT}", None, ()
     return (VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL), "", None, ()
 
 

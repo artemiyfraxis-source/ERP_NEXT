@@ -330,29 +330,31 @@ def _series_spec(name: str, model: str, rf: RfDetails) -> ItemSpec | None:
 
 @dataclass(frozen=True)
 class Uncertainty:
+    """VSWR accuracy of the VNA as the maker states it: a relative error of ±p·КСВН % per band (РЭ S50180 ч. 1 вер. 26.1,
+    табл. 24: p = 1,5 до 10 ГГц, 2,0 на 10–18 ГГц), so the absolute U = p/100·КСВН² (СТО ФРАК-002-2026 ред. 2, 4.1)."""
     title: str
-    at_vswr: float
-    steps: tuple[tuple[float, float], ...]   # (to_ghz, ±VSWR)
+    steps: tuple[tuple[float, float], ...]   # (to_ghz, p — the relative error in % per unit of VSWR)
     source: str
 
-    def at(self, ghz: float) -> float:
-        """U stated at `at_vswr` for the band holding `ghz`; a band edge belongs to the lower band."""
+    def percent(self, ghz: float) -> float:
+        """p of the band holding `ghz`; a band edge belongs to the lower band («до 10 ГГц»)."""
         return next((value for top, value in self.steps if ghz <= top + 1e-9), self.steps[-1][1])
 
     def for_value(self, ghz: float, vswr: float) -> float:
-        """U of the VSWR value `vswr` at `ghz`: the stated U scaled to the value, U(КСВН) = U(at_vswr)·КСВН/at_vswr
-        (СТО ФРАК-002-2026, 4.1 изм. 1 и 13.3 — U computed for the norm value), rounded half up to 0,0001 as the ОТК
-        record stores it. The one rule for passports, the ОТК assembly verdict and the bench checks, so they agree."""
-        exact = self.at(ghz) * vswr / self.at_vswr
+        """U of the VSWR value `vswr` at `ghz`: U = p/100·КСВН² with p of the band the frequency falls in (СТО 4.1, 13.3 —
+        U computed for the norm value at the frequency of the result), rounded half up to 0,0001 as the ОТК record
+        stores it. The one rule for passports, the ОТК assembly verdict and the bench checks, so they agree."""
+        exact = self.percent(ghz) / 100 * vswr * vswr
         return float(Decimal(f"{exact:.12g}").quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
 
     @property
     def line(self) -> str:
         parts, low = [], None
         for top, value in self.steps:
-            parts.append(f"±{_num(value)} " + (f"до {ghz_text(top)} ГГц" if low is None else f"выше {ghz_text(low)} ГГц"))
+            parts.append(f"±{_num(value / 100, 4)}·КСВН² " + (f"до {ghz_text(top)} ГГц" if low is None
+                                                              else f"выше {ghz_text(low)} ГГц"))
             low = top
-        return f"{', '.join(parts)} (при КСВН {_num(self.at_vswr)}; {self.source})"
+        return f"{', '.join(parts)} ({self.source})"
 
 
 def vna_model(instrument_text: str, registry=()) -> str:
@@ -390,8 +392,8 @@ def uncertainty_for(model: str) -> Uncertainty | None:
     entry = next((entry for entry in norms_data()["vna"] if entry["model"] == model), None) if model else None
     if entry is None:
         return None
-    return Uncertainty(entry["title"], float(entry["at_vswr"]),
-                       tuple((float(s["to_ghz"]), float(s["value"])) for s in entry["uncertainty"]), entry["source"])
+    return Uncertainty(entry["title"], tuple((float(s["to_ghz"]), float(s["percent_per_vswr"]))
+                                             for s in entry["uncertainty"]), entry["source"])
 
 
 REPEAT_CONNECTIONS = 3  # «3 подключения с поворотом 120°» (owner decision 18.11)

@@ -17,14 +17,16 @@ SNAPSHOT = dict(profile=bench.adapter_profile().model_dump(mode="json"),
 
 
 def test_session_steps_follow_the_agent_order():
-    """26.11.2026: the ACM calibration, «Кор», then one device reading — no confidence test, no LOAD (owner)."""
-    steps = bench.session_steps(SNAPSHOT)
-    assert [s["op"] for s in steps] == ["prepare", "apply_profile", "begin_calibration", "acm_calibrate", "save_calibration",
-                                        "device_status"]
-    assert [s["human"] for s in steps] == [False, False, False, True, False, False]
-    assert {s["item"]["kind"] for s in steps[2:]} == {"calibration"} and len({s["item"]["run_id"] for s in steps[2:]}) == 1
+    """Opening a session: prepare and the profile only — the ACM calibration starts on the «Калибровать АКМ» click
+    (01.12.2026: a session that calibrated by itself ran with the ACM off USB). The calibration: the ACM sweep, «Кор»,
+    then one device reading — no confidence test, no LOAD (owner 26.11.2026)."""
+    assert [s["op"] for s in bench.session_steps(SNAPSHOT)] == ["prepare", "apply_profile"]
+    steps = bench.calibration_steps(SNAPSHOT, acm_connected=True)
+    assert [s["op"] for s in steps] == ["begin_calibration", "acm_calibrate", "save_calibration", "device_status"]
+    assert not any(s["human"] for s in steps)
+    assert {s["item"]["kind"] for s in steps} == {"calibration"} and len({s["item"]["run_id"] for s in steps}) == 1
     assert "acm_confidence" not in bench.SESSION_OPS
-    assert not bench.calibration_steps(SNAPSHOT, acm_connected=True)[1]["human"]
+    assert "0,56 Н·м" in steps[1]["label"]   # SMA cable plug on the 3,5 mm ACM port: the SMA torque (11.2)
 
 
 def test_item_screens_carry_every_traced_parameter():
