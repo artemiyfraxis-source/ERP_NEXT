@@ -29,6 +29,10 @@ export type ActionId = "accept" | "pack" | "permit" | "make-pl" | "make-dn" | "f
   | "enter-track" | "ship";
 export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string }
 export interface Blocker { text: string; who: string }
+/** Короткая строка карточки («нет файла УПД», «сдано цехом 12»); `title` — полная фраза и кто вносит. */
+export interface CardStatus { text: string; tone: "warn" | "danger" | ""; title?: string }
+/** Чип срока: красный — срок прошёл, жёлтый — осталось ≤ 3 дней; в остальных случаях чипа нет. */
+export interface DueChip { text: string; tone: "danger" | "warn"; title: string }
 export interface BoardRights { canManage: boolean; canWarehouse: boolean; canDispatch: boolean }
 
 export interface BoardCard {
@@ -40,8 +44,16 @@ export interface BoardCard {
   /** КБ карточки: для проекта — строки приёмки; для отправки — пусто (строки в `shipment.lines`). */
   kbs: IntakeRow[];
   shipment?: DispatchShipment;
-  /** «КБ3 Жгут для …» / «КБ1 …, КБ2 …, КБ5 … и ещё 2». */
+  /** «КБ3 Жгут для …» / «КБ1 …, КБ2 …, КБ5 … и ещё 2» — подсказка строки КБ. */
   kbLine: string;
+  /** Строка КБ на карточке — только номера: «КБ1–КБ41», «КБ1, КБ3, КБ5 · 3 КБ». */
+  kbShort: string;
+  /** Строка под КБ — только когда чего-то нет или есть что важное; пусто — ничего не печатаем. */
+  status: CardStatus[];
+  /** Чип срока в шапке карточки — только горящий или прошедший срок. */
+  due: DueChip | null;
+  /** Отгруженная и закрытая: карточка в одну строку. */
+  closed: boolean;
   /** «СДЭК · срок 02.12», «самовывоз · срок —», «СДЭК · отгружено 27.11». */
   deliveryLine: string;
   /** Код PL — с «Упаковано». */
@@ -74,6 +86,49 @@ export function kbSummary(items: Array<{ item_index: string; name: string }>): s
   const unique = [...new Map(items.map((item) => [item.item_index, item])).values()];
   const shown = unique.slice(0, 3).map((item) => `${item.item_index} ${short(item.name, unique.length === 1 ? 44 : 20)}`.trim());
   return shown.join(", ") + (unique.length > 3 ? ` и ещё ${unique.length - 3}` : "");
+}
+
+/** КБ карточки без имён: подряд идущие номера — диапазоном «КБ1–КБ41», иначе до трёх через запятую; число КБ — когда
+ *  список не говорит его сам («КБ1, КБ3, КБ5 · 3 КБ», «КБ1–КБ4, КБ7, КБ9… · 12 КБ»). */
+export function kbCompact(items: Array<{ item_index: string }>): string {
+  const unique = [...new Set(items.map((item) => item.item_index.trim()).filter(Boolean))];
+  if (unique.length <= 1) return unique[0] ?? "";
+  const parsed = unique.map((raw) => { const match = raw.match(/^(.*?)(\d+)$/); return { raw, prefix: match ? match[1] : raw, n: match ? Number(match[2]) : Number.NaN }; })
+    .sort((a, b) => a.prefix.localeCompare(b.prefix, "ru") || (Number.isNaN(a.n) || Number.isNaN(b.n) ? a.raw.localeCompare(b.raw, "ru") : a.n - b.n));
+  const parts: string[] = [];
+  for (let start = 0; start < parsed.length;) {
+    let end = start;
+    while (end + 1 < parsed.length && !Number.isNaN(parsed[end].n) && parsed[end + 1].prefix === parsed[start].prefix && parsed[end + 1].n === parsed[end].n + 1) end += 1;
+    if (end - start >= 2) parts.push(`${parsed[start].raw}–${parsed[end].raw}`);
+    else for (let at = start; at <= end; at += 1) parts.push(parsed[at].raw);
+    start = end + 1;
+  }
+  const shown = parts.length > 3 ? `${parts.slice(0, 3).join(", ")}…` : parts.join(", ");
+  return parts.length === 1 || unique.length < 3 ? shown : `${shown} · ${unique.length} КБ`;
+}
+
+/** Слово пробела → короткое «нет …» на карточке (полные слова — в подсказке и в окне). */
+const GAP_SHORT: Record<string, string> = {
+  "тип УПД": "УПД", "№ УПД": "№ УПД", "файл УПД": "файла УПД", "трек-номер": "трека", "дата отгрузки": "даты отгрузки",
+  "адрес доставки": "адреса", "адрес": "адреса", "условия доставки": "способа доставки", "способ доставки": "способа доставки",
+  "организация": "организации", "телефон получателя": "телефона", "телефон": "телефона", "перевозчик": "ТК",
+  "разрешение на отгрузку без УПД": "разрешения без УПД",
+};
+export function missingText(gaps: string[]): string {
+  const words = [...new Set(gaps.map((gap) => GAP_SHORT[gap] ?? gap))];
+  // Нет самого УПД — «№» и «файл» к нему не добавляем.
+  const shown = words.includes("УПД") ? words.filter((word) => word !== "№ УПД" && word !== "файла УПД") : words;
+  return `нет ${shown.join(", ")}`;
+}
+
+/** Срок, который стоит показать на карточке: прошёл — красным, через ≤ 3 дня — жёлтым; иначе ничего. */
+export function dueChip(deadline: string | null | undefined, now = new Date()): DueChip | null {
+  if (!deadline) return null;
+  const day = deadline.slice(0, 10);
+  const limit = new Date(now); limit.setDate(limit.getDate() + HOT_DAYS);
+  if (day < isoDay(now)) return { text: `срок ${formatDayMonth(day)}`, tone: "danger", title: "Срок прошёл" };
+  if (day <= isoDay(limit)) return { text: `срок ${formatDayMonth(day)}`, tone: "warn", title: `До срока ${HOT_DAYS} дня или меньше` };
+  return null;
 }
 
 function deliveryText(source: { terms?: string | null; carrier?: string | null } | undefined): string {
@@ -126,11 +181,15 @@ export function closingGaps(shipment: DispatchShipment): string[] {
 }
 
 /** Отправка до отгрузки: PL → DN → УПД → трек; блокер называет, чего нет и кто вносит. */
-export function shipmentBlocker(shipment: DispatchShipment): Blocker | null {
+function shipmentMissing(shipment: DispatchShipment): { docs: string[]; gaps: string[] } {
   const gaps = shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap));
   const docs: string[] = [];
   if (!shipment.pl_number) docs.push("PL");
   else if (!shipment.dn_number) docs.push("DN");
+  return { docs, gaps };
+}
+export function shipmentBlocker(shipment: DispatchShipment): Blocker | null {
+  const { docs, gaps } = shipmentMissing(shipment);
   const list = [...docs, ...gaps];
   if (!list.length) return null;
   return { text: `нет: ${list.join(", ")}`, who: docs.length ? "формирует склад или менеджер" + (gaps.length ? "; данные вносит склад или менеджер" : "") : whoFills(gaps) };
@@ -171,26 +230,34 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
     const customer = kbs[0].customer;
     const piecesOf = (kb: IntakeRow) => board.pieces.get(kbKey(kb))!;
     const delivery = deliveryText(cardOf.get(norm(project)));
-    const base = { project, customer, code: "", sequence: "", gaps: false, sortDay: "", forecast: null };
+    const base = { project, customer, code: "", sequence: "", gaps: false, sortDay: "", forecast: null, closed: false };
     for (const [group] of [["production"], ["waiting"]] as const) {
       const here = kbs.filter((kb) => group === "production" ? piecesOf(kb).production > 0 || piecesOf(kb).ready > 0 : piecesOf(kb).waiting > 0);
       if (!here.length) continue;
       const handed = round2(here.reduce((sum, kb) => sum + Math.max(num(kb.delivered) - num(kb.accepted), 0), 0));
       const acceptable = here.filter((kb) => piecesOf(kb).ready > 0 || (group === "production" && num(kb.remaining) > 0));
-      cards.push({ ...base, id: `p:${project}:${group}`, column: "production", group, kbs: here, kbLine: kbSummary(here),
+      const forecast = readiness([project], forecasts, nextDeadline(here));
+      const status: CardStatus[] = [];
+      if (group === "production" && handed > 0) status.push({ text: `сдано цехом ${handed}`, tone: "" });
+      if (forecast?.late) status.push({ text: `прогноз ${formatDayMonth(forecast.ready)} — позже срока`, tone: "danger", title: "По плану цеха проект будет готов позже срока" });
+      // Принять сданное — следующий шаг склада; досрочная приёмка (цех ещё ничего не сдал) — в «⋯» и в окне.
+      const accept: CardAction = { id: "accept", label: "Принять на склад…" };
+      const canAccept = group === "production" && rights.canWarehouse && acceptable.length > 0;
+      const handedNow = acceptable.some((kb) => piecesOf(kb).ready > 0);
+      cards.push({ ...base, id: `p:${project}:${group}`, column: "production", group, kbs: here, kbLine: kbSummary(here), kbShort: kbCompact(here),
         deliveryLine: `${delivery} · ${dueText(nextDeadline(here))}`, note: group === "waiting" ? "ждёт запуска в цех" : handed > 0 ? `сдано цехом ${handed}` : "цех пока ничего не сдал",
-        blocker: null, okText: "", deadline: nextDeadline(here), search: projectSearch(here),
-        forecast: readiness([project], forecasts, nextDeadline(here)),
-        action: group === "production" && rights.canWarehouse && acceptable.length ? { id: "accept", label: "Принять на склад…" } : null, extra: [] });
+        blocker: null, okText: "", deadline: nextDeadline(here), due: dueChip(nextDeadline(here), now), status, search: projectSearch(here), forecast,
+        action: canAccept && handedNow ? accept : null, extra: canAccept && !handedNow ? [{ id: "accept", label: "Принять досрочно…" }] : [] });
     }
     const stock = kbs.filter((kb) => packable(kb) > 0);
     if (stock.length) {
       const packNow = stock.filter((kb) => permittedPack(kb) > 0 && kb.good_id);
       const blocked = stock.filter((kb) => !(permittedPack(kb) > 0 && kb.good_id) && !(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
       const permit: CardAction = { id: "permit", label: "Разрешить упаковку…" };
-      cards.push({ ...base, id: `p:${project}:accepted`, column: "accepted", kbs: stock, kbLine: kbSummary(stock), deliveryLine: `${delivery} · ${dueText(nextDeadline(stock))}`,
-        note: "", okText: "", deadline: nextDeadline(stock), search: projectSearch(stock),
-        blocker: blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер или склад" } : null,
+      const blocker: Blocker | null = blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер или склад" } : null;
+      cards.push({ ...base, id: `p:${project}:accepted`, column: "accepted", kbs: stock, kbLine: kbSummary(stock), kbShort: kbCompact(stock), deliveryLine: `${delivery} · ${dueText(nextDeadline(stock))}`,
+        note: "", okText: "", deadline: nextDeadline(stock), due: dueChip(nextDeadline(stock), now), search: projectSearch(stock), blocker,
+        status: blocker ? [{ text: `нет разрешения упаковки: ${kbCompact(blocked)}`, tone: "warn", title: `${blocker.text} — ${blocker.who}` }] : [],
         action: rights.canDispatch && packNow.length ? { id: "pack", label: `Упаковать ${packNow.map((kb) => kb.item_index).slice(0, 3).join(", ")}${packNow.length > 3 ? " и др." : ""}…` }
           : rights.canDispatch && blocked.length ? permit : null,
         extra: rights.canDispatch && blocked.length && packNow.length ? [permit] : [] });
@@ -210,18 +277,23 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
     const trackWord = shipment.track_number.trim() ? ` · трек ${shipment.track_number.trim()}` : "";
     const delivery = deliveryText(shipment);
     let blocker: Blocker | null = null; let action: CardAction | null = null; const extra: CardAction[] = []; let okText = "";
+    let statusText = "";
     if (column === "accepted") {
       const picked = shipment.lines.some((line) => num(line.picked) > 0);
       if (!picked) {
         // «Новая» заявка, в которую ничего не набрано: PL сервер не выдаст — сначала набрать (окно упаковки).
         blocker = { text: "ничего не набрано", who: "набирает склад или менеджер в окне упаковки" };
+        statusText = "ничего не набрано";
         if (rights.canDispatch) action = { id: "pack", label: "Открыть упаковку…" };
       } else {
         blocker = { text: "нет: PL — не сформирован", who: "формирует склад или менеджер" };
+        statusText = "нет PL";
         if (rights.canDispatch) action = { id: "make-pl", label: "Сформировать PL" };
       }
     } else if (column === "packed") {
       blocker = shipmentBlocker(shipment);
+      const { docs, gaps } = shipmentMissing(shipment);
+      if (blocker) statusText = missingText([...docs, ...gaps]);
       const upd = updGapAction(shipment);
       if (rights.canDispatch) {
         if (!shipment.pl_number) action = { id: "make-pl", label: "Сформировать PL" };
@@ -240,6 +312,7 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
         blocker = closingBlocker(shipment);
         if (!blocker) okText = "закроется сама";
         const missing = closingGaps(shipment);
+        if (missing.length) statusText = missingText(missing);
         if (rights.canDispatch) {
           if (missing.includes("№ УПД")) action = !shipment.upd_type || shipment.upd_type === "БЕЗ УПД" ? { id: "enter-upd", label: "Внести УПД…" } : { id: "enter-upd-number", label: "Вписать № УПД…" };
           else if (missing.includes("файл УПД")) action = { id: "enter-upd-file", label: "Загрузить УПД…" };
@@ -252,7 +325,9 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
     const [position, total] = sequence.split(" из ");
     cards.push({
       id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], shipment,
-      kbLine: kbSummary(kbs), deliveryLine: stage === "shipped" ? `${delivery} · отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`
+      kbLine: kbSummary(kbs), kbShort: kbCompact(kbs), closed, due: stage === "shipped" ? null : dueChip(shipment.deadline, now),
+      status: statusText && blocker ? [{ text: statusText, tone: "warn", title: `${blocker.text} — ${blocker.who}` }] : [],
+      deliveryLine: stage === "shipped" ? `${delivery} · отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`
         : `${delivery}${trackWord} · ${dueText(shipment.deadline)}`,
       code: column === "accepted" ? "" : shipment.pl_number, sequence: live && Number(total) > 1 ? `отгрузка ${position} из ${total}` : "",
       note: "", forecast: null, blocker, okText, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
