@@ -210,6 +210,7 @@ function kdPullSummary(result: KdPullResult): string {
   if (result.assemblies_without_files.length) parts.push(`без файлов: ${result.assemblies_without_files.join(", ")}`);
   if (result.files_unmatched.length) parts.push(`не к чему привязать: ${result.files_unmatched.join(", ")}`);
   if (result.failed.length) parts.push(`не загружены: ${result.failed.join(", ")}`);
+  if (result.changed?.length) parts.push(`изменены на Диске (не заменены): ${result.changed.join(", ")}`);
   return parts.join("; ");
 }
 

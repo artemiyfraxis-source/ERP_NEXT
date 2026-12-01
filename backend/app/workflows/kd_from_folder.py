@@ -21,7 +21,8 @@ DECIMAL_DESIGNATION_RE = re.compile(
     r"(?P<designation>[А-ЯA-Z]{2,6}\.\d{3}\.\d{2}\.\d{5}\.\d{3}\.\d{2})",
     re.IGNORECASE,
 )
-SKIPPED_SUBFOLDER_PARTS = ("стар", "неакт", "архив", "old")
+# A word starting with one of these (not a substring: «Folder», «Holder» stay in).
+SKIPPED_SUBFOLDER = re.compile(r"(?<![а-яёa-z])(стар|неакт|архив|old(?![a-z]))")
 
 
 class DriveFolderReader(Protocol):
@@ -39,6 +40,7 @@ class KdPullResult:
     assemblies_without_files: list[str]
     files_unmatched: list[str]
     failed: list[str]
+    changed: list[str]
     folder_url: str
     folder_found_now: bool
 
@@ -48,19 +50,26 @@ def _is_pdf(entry: DriveEntry) -> bool:
 
 
 def _skip_subfolder(name: str) -> bool:
-    lowered = name.casefold()
-    return any(part in lowered for part in SKIPPED_SUBFOLDER_PARTS)
+    return SKIPPED_SUBFOLDER.search(name.casefold()) is not None
 
 
-def _files_in_folder(reader: DriveFolderReader, folder_id: str) -> list[DriveEntry]:
-    """PDFs from the root and two child levels, omitting obsolete branches."""
+def _files_in_folder(reader: DriveFolderReader, folder_id: str, failed: list[str]) -> list[DriveEntry]:
+    """PDFs from the root and two child levels, omitting obsolete branches. An unreadable subfolder is reported in
+    `failed` and skipped; an unreadable root raises."""
     found: dict[str, DriveEntry] = {}
 
-    def walk(current_id: str, depth: int) -> None:
-        for entry in reader.list_folder(current_id):
+    def walk(current_id: str, depth: int, name: str = "") -> None:
+        try:
+            entries = reader.list_folder(current_id)
+        except DriveError:
+            if depth == 0:
+                raise
+            failed.append(f"папка «{name}»")
+            return
+        for entry in entries:
             if entry.mime_type == FOLDER_MIME_TYPE:
                 if depth < 2 and not _skip_subfolder(entry.name):
-                    walk(entry.id, depth + 1)
+                    walk(entry.id, depth + 1, entry.name)
                 continue
             if not _is_pdf(entry):
                 continue
@@ -119,7 +128,9 @@ def pull_kd(
         folder_id = drive_folder_id(folder_url)
         folder_found_now = True
 
-    files = _files_in_folder(reader, folder_id)
+    failed: list[str] = []
+    changed: list[str] = []
+    files = _files_in_folder(reader, folder_id, failed)
     assembly_designations = {
         assembly.index: _designation(assembly.name)
         for assembly in kitset.assemblies
@@ -143,13 +154,17 @@ def pull_kd(
     for document in documents:
         by_index.setdefault(document.item_index, []).append(document)
     attached: list[tuple[str, str]] = []
-    failed: list[str] = []
+    stored_size = {document.file_name: document.size for document in documents}
     already_present = 0
     for index, entries in matched.items():
         for entry in entries:
             stored_name = f"{item_id(kitset.project, index)} — {entry.name.strip() or 'КД'}"
             if stored_name in existing:
-                already_present += 1
+                # Same name, other size: the drawing was re-saved on Drive. Report it, never replace silently.
+                if entry.size is not None and stored_name in stored_size and stored_size[stored_name] != entry.size:
+                    changed.append(f"{index}: {entry.name}")
+                else:
+                    already_present += 1
                 continue
             try:
                 download = reader.download(entry.id)
@@ -177,6 +192,7 @@ def pull_kd(
         assemblies_without_files=[index for index in assembly_designations if not matched[index]],
         files_unmatched=files_unmatched,
         failed=failed,
+        changed=changed,
         folder_url=folder_url,
         folder_found_now=folder_found_now,
     )

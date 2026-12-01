@@ -35,7 +35,7 @@ class DriveError(RuntimeError):
 
 
 _PATH_ID = re.compile(r"/d/([A-Za-z0-9_-]{10,})")
-_FOLDER_PATH_ID = re.compile(r"/drive/folders/([A-Za-z0-9_-]{10,})")
+_FOLDER_PATH_ID = re.compile(r"/folders/([A-Za-z0-9_-]{10,})")  # also /drive/u/0/folders/<id>
 _BARE_ID = re.compile(r"^[A-Za-z0-9_-]{10,}$")
 
 
@@ -72,6 +72,7 @@ class DriveEntry:
     name: str
     mime_type: str
     modified_time: str
+    size: int | None = None
 
 
 class GoogleDriveReader:
@@ -146,12 +147,14 @@ class GoogleDriveReader:
 
     def list_folder(self, folder_id: str) -> list[DriveEntry]:
         """All direct children of a Drive folder, including items in shared drives."""
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", str(folder_id or "")):  # goes into the `q` query — no quotes
+            raise DriveError(f"Не похоже на id папки Google Диска: {folder_id!r}", "missing")
         page_token = ""
         entries: list[DriveEntry] = []
         while True:
             params = [
                 ("q", f"'{folder_id}' in parents and trashed=false"),
-                ("fields", "nextPageToken,files(id,name,mimeType,modifiedTime)"),
+                ("fields", "nextPageToken,files(id,name,mimeType,modifiedTime,size)"),
                 ("supportsAllDrives", "true"),
                 ("includeItemsFromAllDrives", "true"),
             ]
@@ -179,6 +182,7 @@ class GoogleDriveReader:
                 name=str(item.get("name") or ""),
                 mime_type=str(item.get("mimeType") or ""),
                 modified_time=str(item.get("modifiedTime") or ""),
+                size=int(item["size"]) if str(item.get("size") or "").isdigit() else None,
             ) for item in body.get("files") or [])
             page_token = str(body.get("nextPageToken") or "")
             if not page_token:

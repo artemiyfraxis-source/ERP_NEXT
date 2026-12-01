@@ -5494,6 +5494,8 @@ export interface KdPullResult {
   assemblies_without_files: string[];
   files_unmatched: string[];
   failed: string[];
+  /** Same name already attached, but the file on Drive differs in size — not replaced. */
+  changed?: string[];
   folder_url: string;
   folder_found_now: boolean;
 }

@@ -138,3 +138,48 @@ def test_pull_reports_a_folder_the_service_account_cannot_read(kitset_api):  # n
         assert response.json()["detail"] == "Нет доступа к папке проекта на Диске у сервисного аккаунта ERP"
     finally:
         del app.state.drive_reader
+
+
+def test_subfolder_filter_works_on_words_not_substrings():
+    assert workflow._skip_subfolder("КД Старое") and workflow._skip_subfolder("Неактуально")
+    assert workflow._skip_subfolder("Архив 2025") and workflow._skip_subfolder("old drawings")
+    assert not workflow._skip_subfolder("Folder 1") and not workflow._skip_subfolder("Holder")
+    assert not workflow._skip_subfolder("КД 2")
+
+
+def test_folder_link_with_account_segment_is_understood():
+    from app.modules.requests.google_drive import drive_folder_id
+    assert drive_folder_id("https://drive.google.com/drive/u/0/folders/1Y0QWlTPIQp8fHUeyJ1F") == "1Y0QWlTPIQp8fHUeyJ1F"
+
+
+def test_same_name_with_other_size_is_reported_not_replaced_and_bad_subfolder_is_skipped(kitset_api):  # noqa: F811
+    client, _lot = kitset_api
+    _load(client)
+    _named_assemblies()
+    app.state.drive_reader = FakeDrive()
+    try:
+        assert client.post(URL).status_code == 200
+    finally:
+        del app.state.drive_reader
+
+    class Resaved(FakeDrive):
+        def __init__(self):
+            super().__init__()
+            self.entries["new"][0] = replace(self.entries["new"][0], size=999_999)
+            self.entries["root-folder-id"].append(DriveEntry("locked", "Чужая", "application/vnd.google-apps.folder", ""))
+
+        def list_folder(self, folder_id):
+            if folder_id == "locked":
+                raise DriveError("403", "missing")
+            return super().list_folder(folder_id)
+
+    drive = Resaved()
+    app.state.drive_reader = drive
+    try:
+        result = client.post(URL).json()["res"]
+        assert result["changed"] == [f"КБ1: {FIRST} - Жгут.pdf"]
+        assert result["attached"] == [] and result["already_present"] == 1
+        assert result["failed"] == ["папка «Чужая»"]
+        assert drive.downloaded == []
+    finally:
+        del app.state.drive_reader
