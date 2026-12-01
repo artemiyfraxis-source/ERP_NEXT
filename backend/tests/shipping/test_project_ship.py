@@ -117,6 +117,12 @@ def test_incomplete_order_accepts_canonical_project_alias_only_with_explicit_cap
         return client.post(f"/api/shipping/{endpoint}", json=body, headers={"Idempotency-Key": "alias-pack"})
 
     _as(STOREKEEPER)
+    if endpoint == "project-ship":
+        # Отправка редактора — само решение упаковывать (владелец 27.11): лимит поднимается на её количество.
+        result = pack()
+        assert result.status_code == 200, result.text
+        assert result.json()["shipment"]["lines"][0]["project"] == stored_project
+        return
     before = _snapshot(sessions)
     assert pack().status_code == 422  # Canonical equality alone cannot complete an order.
     assert _snapshot(sessions) == before
@@ -377,7 +383,7 @@ def test_role_matrix(env):
     # № УПД в карточке проекта (0162): отправка склада берёт его сама.
     _card(client, shipping_point="Москва", upd_type="ЭДО", upd_number="5")
     _as(STOREKEEPER)
-    undecided = _ship(client, _body([(good, "1")], addressee_version=1, ship=True), key="r0")
+    undecided = client.post("/api/shipping/project-pack", json={"project": PROJECT, "lines": [{"good_id": good["id"], "quantity": "1"}]})
     _as(ADMIN)
     _decide(client)
     before = _snapshot(sessions)
