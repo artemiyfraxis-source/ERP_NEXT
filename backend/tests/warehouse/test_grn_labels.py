@@ -16,7 +16,7 @@ from app.modules.warehouse.labels.layout import GrnLabelData, js_round
 from app.modules.warehouse.labels.render import render
 from app.modules.warehouse.labels.settings import PrintSettings
 from app.modules.warehouse.labels.template import FORMATS, check_template, lot_content
-from app.modules.warehouse.labels_application import SAMPLE, print_label, sample_content, with_form
+from app.modules.warehouse.labels_application import SAMPLE, _builtin_render, print_label, sample_content, tspl_job, with_form
 from tests.warehouse.grn_raster_decoder import decode_code128, decode_qr
 from tests.warehouse.test_receipts import NOW, _accept, _receipt, stand  # noqa: F401
 
@@ -130,7 +130,7 @@ def test_category_test_job_is_pinned_and_snapshotted(stand):
     with sessions() as session:
         job = session.get(LabelJobRow, UUID(result.json()["job_id"]))
         assert job.grn_category == "R&D" and job.target_printer == "TSC"
-        assert job.template_version == "builtin:grn-r&d-1"
+        assert job.template_version == "builtin:legacy-1"
         assert job.grn_provenance["code"] == "R&D.26.000002"
     factory = app.state.warehouse_uow_factory
     assert claim(factory(), printer="OTHER", host="pc", now=NOW) is None
@@ -147,13 +147,13 @@ def test_receipt_auto_print_and_reprint_snapshot_current_quality(stand):
     with sessions() as session:
         job = session.get(LabelJobRow, UUID(body["label_job_id"]))
         assert job.grn_id and job.grn_category == "PPM"
-        assert job.grn_provenance["quality_state"] == "IQH"
+        assert job.grn_provenance["quality_state"] == "RELEASED"
         assert job.grn_provenance["expiry_date"] == "2027-11-22"
         assert job.grn_provenance["source_kind"] == "warehouse_receipt"
         assert job.grn_provenance["values"]["received"] == "поступило 23.10.2026"
         original_bytes = bytes(job.tspl)
     with sessions.begin() as session:
-        # Simulate a subsequent recorded QC decision; old bytes must remain an IQH snapshot.
+        # Simulate a subsequent recorded QC decision; old bytes must remain a RELEASED snapshot.
         session.execute(update(StockLotRow).where(StockLotRow.id == UUID(body["lot"]["id"]))
                         .values(quality_state="QTN", quality_basis="Повторный контроль"))
     printed = client.post(f"/api/stock/batches/{body['lot']['id']}/label")
@@ -221,3 +221,44 @@ def test_legacy_custom_templates_are_isolated_from_categories(stand):
         row = session.scalar(select(LabelTemplateRow).where(LabelTemplateRow.category == ""))
         assert row.template == legacy
     assert not lot_content(GrnLabelData("OLD.26.0000001", "", "", "1", "шт", "", None)).category
+
+
+@pytest.mark.parametrize("category", GRN_DESIGN_REVISIONS)
+@pytest.mark.parametrize("kind", ("lot", "intake"))
+def test_builtin_label_of_every_category_is_the_old_layout_with_the_full_grn_code(category, kind):
+    settings = PrintSettings(width_mm=58, height_mm=30)
+    content = sample_content(kind, category)
+    layout, _ = _builtin_render(content, settings)
+    text = " ".join(layout.texts)
+    assert content.code in layout.texts and content.value("name") in text
+    assert "Годен до" not in text and "КАРАНТИН" not in text and not layout.skipped and not layout.overflow
+    assert layout.bar_module_dots is None and layout.qr_modules  # QR only: no Code128 bar
+    header = tspl_job(layout, settings, 1)[:60].decode("ascii", "ignore")
+    assert header.startswith("SIZE 58 mm,30 mm") and "GAP 2 mm,0 mm" in header
+    assert (layout.width, layout.height) == (685, 354)  # 58 x 30 mm at 300 dpi
+    if kind == "lot":
+        assert "шт" not in text and content.value("place_warehouse").split(" · ")[0] in text
+
+
+def test_ppm_lot_on_58x30_shows_grn_name_and_place_only():
+    content = lot_content(replace(SAMPLE, category="PPM", grn="PPM.26.000042", grn_number="PPM.26.000042",
+                                  item_name="N-male RG-402", place="19F7C", warehouse="ЦАР", quality_state="IQH"))
+    layout, _ = _builtin_render(content, PrintSettings(width_mm=58, height_mm=30))
+    text = " ".join(layout.texts)
+    assert "PPM.26.000042" in layout.texts and "N-male RG-402" in text and "19F7C" in text and "ЦАР" in text
+    assert not any(word in text for word in ("шт", "КАРАНТИН", "Годен до"))
+
+
+def test_designer_default_of_a_category_is_the_printing_layout_and_saving_it_changes_nothing(stand):
+    client, sessions = stand
+    url = "/api/stock/labels/templates/lot/58x30"
+    original = client.get("/api/stock/labels/templates/lot", params=scope()).json()["formats"]["58x30"]
+    assert original["is_default"] and original["design_revision"] == "builtin:legacy-1"
+    assert original["template"] == default_template("lot", "58x30", "qr").model_dump(mode="json")
+    saved = client.put(url, params=scope(), json={"template": original["template"], "version": None})
+    assert saved.status_code == 200, saved.text
+    settings = PrintSettings(width_mm=58, height_mm=30)
+    content = sample_content("lot", "PPM")
+    with sessions() as session:
+        from app.modules.warehouse.labels_application import layout_in
+        assert layout_in(session, content, settings.model_copy(update={"printer_name": "TSC"})).image.tobytes() ==             _builtin_render(content, settings)[0].image.tobytes()

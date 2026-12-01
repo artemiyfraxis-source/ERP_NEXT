@@ -630,6 +630,32 @@ it("edits row details and sends only changed text fields without stock quantitie
   }));
 });
 
+it("sends «Срок годности обязателен» from the lot card only when it changed", async () => {
+  let payload: Record<string, unknown> | undefined;
+  const required = { ...lot, grn_contract_version: 1, expiry_required: true, expiry_date: null };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [required], total: 1, truncated: 0, next_cursor: null });
+    if (path.endsWith("/row") && init?.method === "PUT") {
+      payload = JSON.parse(String(init.body));
+      return json({ lot: { ...required, expiry_required: false, version: 5 }, changes: [], message: "ok" });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<WarehousePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
+  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
+  const form = within(screen.getByRole("form", { name: "Правка строки" }));
+  const box = form.getByLabelText("Срок годности обязателен");
+  expect(box).toBeChecked();
+  fireEvent.click(box);
+  fireEvent.click(form.getByRole("button", { name: "Сохранить строку" }));
+
+  await waitFor(() => expect(payload).toEqual({ version: 4, expiry_required: false }));
+});
+
 it("does not send a row edit when nothing changed", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
 

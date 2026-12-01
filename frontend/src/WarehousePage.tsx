@@ -1155,11 +1155,13 @@ function LotRowEditForm({ lot, disabled, mutate, onClose, onSaved }: {
   onSaved: () => void;
 }) {
   const [values, setValues] = useState(() => rowValues(lot));
+  const [expiryRequired, setExpiryRequired] = useState(Boolean(lot.expiry_required));
   const [notice, setNotice] = useState("");
 
   function submit(event: FormEvent) {
     event.preventDefault();
     const changes = rowChanges(lot, values);
+    if (expiryRequired !== Boolean(lot.expiry_required)) changes.expiry_required = expiryRequired;
     if (!Object.keys(changes).length) {
       setNotice("Изменений нет.");
       return;
@@ -1171,14 +1173,16 @@ function LotRowEditForm({ lot, disabled, mutate, onClose, onSaved }: {
 
   return <form className="dialog-form" aria-label="Правка строки" onSubmit={submit}>
     <div className="move-grid">
-    {ROW_EDIT_TEXT.map(([field, label]) => <label key={field}>{label}<input
+    {ROW_EDIT_TEXT.map(([field, label]) => <Fragment key={field}><label>{label}<input
       type={field === "expiry_date" ? "date" : "text"}
       list={field === "item_type" ? "warehouse-item-types" : undefined}
       inputMode={field === "unit_mass_g" ? "decimal" : undefined}
       required={field === "article" || field === "unit" || field === "purpose"}
       value={values[field]}
       onChange={(event) => { setNotice(""); setValues((current) => ({ ...current, [field]: event.target.value })); }}
-    /></label>)}
+    /></label>
+    {field === "expiry_date" && <label className="row-edit-check"><input type="checkbox" checked={expiryRequired}
+      onChange={(event) => { setNotice(""); setExpiryRequired(event.target.checked); }} />Срок годности обязателен</label>}</Fragment>)}
     </div>
     {notice && <p className="page-sub" role="status">{notice}</p>}
     <div className="move-actions">
