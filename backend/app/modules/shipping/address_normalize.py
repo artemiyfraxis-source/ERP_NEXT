@@ -77,7 +77,8 @@ def scan(session: Session) -> tuple[list[Change], Counter]:
             changes.append(Change(table, row_id, field, old, fix.text, "; ".join(fix.rules), f"{MANUAL}: {fix.reason}", version, kind))
         elif fix.text != old:
             status = skip or APPLY
-            changes.append(Change(table, row_id, field, old, fix.text, "; ".join(fix.rules), status, version, kind))
+            rule = "; ".join(fix.rules) or "пробелы"  # правка без названного правила в отчёт не попадает
+            changes.append(Change(table, row_id, field, old, fix.text, rule, status, version, kind))
 
     for card in session.scalars(select(ProjectAddresseeRow).order_by(ProjectAddresseeRow.project)):
         for field in CARD_FIELDS:

@@ -60,6 +60,14 @@ for _rule, _forms, _short, _digit in _ABBREVIATIONS:
         _pattern = re.compile(_B + r"(?i:" + _forms + r")(?:\.\s*|\s+|(?=,)|$)")
     _COMPILED.append((_rule, _pattern, _short))
 
+# Обозначения улицы (длинные и короткие формы): два в одном адресе («ул Аминьевское шоссе») — что из них название, неясно.
+_STREET_TYPES = re.compile(r"(?<![\w.\-])(?i:улица|ул|проспект|просп|пр-кт|пр-т|переулок|пер|шоссе|ш|набережная|наб|площадь|пл|бульвар|б-р|проезд|тупик|аллея)(?![\w\-])")
+# Слова, с которых адрес может начинаться со строчной буквы; иное слово со строчной — адрес обрезан посреди слова.
+_LEADING_WORDS = frozenset((
+    "г", "город", "гор", "ул", "улица", "д", "дом", "обл", "область", "пр-кт", "просп", "проспект", "пр-т", "пер", "переулок",
+    "ш", "шоссе", "наб", "набережная", "пл", "площадь", "мкр", "микрорайон", "р-н", "район", "пос", "поселок", "посёлок",
+    "п", "с", "кв", "оф", "стр", "корп", "респ", "республика", "край", "б-р", "бульвар", "проезд", "тупик", "аллея", "рп", "дер", "ст",
+))
 _INDEX = re.compile(r"(?<![\d\w])\d{6}(?![\d\w])")
 _MARKERS = re.compile(r"(?i)(?:\bтел\b|\btel\b|@|\+7|\b8\s?\(?\d{3}|\bинн\b|\bдоб\b)")
 _PREFIX = re.compile(r"(?i)^(?:г|обл|город|область|респ|республика|край|р-н|пос)\.?\s+")
@@ -89,7 +97,7 @@ def normalize_address(text: object) -> Fix:
     """Адрес доставки: пробелы и запятые, стандартные сокращения (г., ул., д., корп., стр., обл. …), индекс вперёд,
     повторы города/региона убраны. Состав слов не меняется — иначе правка не «уверенная» и уходит на ручную проверку."""
     original = str(text or "")
-    rules: list[str] = []
+    rules: list[str] = ["пробелы"] if original.strip() != _squash(original) and not re.search(r"[;\r\n]", original) else []
     value = _squash(re.sub(r"[;\r\n]+", ", ", original))
     value, used = _abbreviate(value)
     rules += used
@@ -128,6 +136,11 @@ def normalize_address(text: object) -> Fix:
     value = ", ".join(kept)
     if _MARKERS.search(original):
         reason = reason or "в адресе есть телефон, ИНН или иные посторонние сведения"
+    if len(_STREET_TYPES.findall(original)) >= 2:
+        reason = reason or "в адресе два обозначения улицы (ул, шоссе, проспект…): что из них название, неясно"
+    first = re.search(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*", re.sub(r"(?<!\d)\d{6}(?!\d)", " ", original))
+    if first and first.group(0)[0].islower() and first.group(0).casefold().strip("-") not in _LEADING_WORDS:
+        reason = reason or "адрес начинается с середины слова — похоже, обрезан"
     if value and not re.search(r"[A-Za-zА-Яа-яЁё]", value):
         reason = reason or "в адресе нет букв"
     if value and len(value) < 6:
@@ -177,6 +190,9 @@ def fix_quotes(text: object) -> Fix:
     return Fix(result, ("кавычки",) if result != original else ())
 
 
+_ORG_ANYWHERE = re.compile(r"(?i)(?<![\wа-яё])(?:ооо|оао|зао|пао|ао|ип|нпк|нтц|фгуп|ано|нпо|нпп)(?![\wа-яё])")
+
+
 def normalize_company(text: object) -> Fix:
     """Организация: пробелы, кавычки, «ООО»/«АО» отдельным словом перед названием."""
     original = str(text or "")
@@ -188,6 +204,10 @@ def normalize_company(text: object) -> Fix:
     if quoted.manual:
         return Fix(squashed, tuple(rules), True, quoted.reason)
     value = quoted.text
+    after = re.split(r"[»“]", value)[-1].strip() if re.search(r"[»“]", value) else ""
+    before = _ORG_ANYWHERE.search(value)
+    if after or (before and before.start() > 0):
+        return Fix(value, tuple(rules), True, "в поле организации вместе с названием ещё чьё-то имя или текст")
     if value != squashed:
         rules.append("кавычки")
     spaced = _ORG_FORMS.sub(lambda m: m.group(1) + " ", value)
@@ -203,21 +223,29 @@ def normalize_company(text: object) -> Fix:
 # ---------------------------------------------------------------- получатель, телефон, ТК
 
 def normalize_person(text: object) -> Fix:
+    """Получатель: пробелы; регистр — только у значения из 2–3 кириллических слов имени (Фамилия Имя Отчество, с инициалами).
+    Одно слово («самовывоз»), название организации и всё в кавычках не перерегистрируются; организация в поле — на ручную проверку."""
     original = str(text or "")
     value = _squash(original)
     rules = ["пробелы"] if value != original else []
+    if _ANY_QUOTE.search(value) or _ORG_ANYWHERE.search(value):
+        # Одно лишь название организации в поле получателя просто не трогаем; организация вперемешку с именем — на ручную проверку.
+        rest = _ORG_ANYWHERE.sub("", re.sub(r"[\"“„‟«].*[\"”»“]", "", value))
+        if re.search(r"[A-Za-zА-Яа-яЁё]", rest):
+            return Fix(value, tuple(rules), True, "в поле получателя вместе с названием организации ещё чьё-то имя или текст")
+        return Fix(value, tuple(rules))
     words = value.split(" ") if value else []
-
-    def title(word: str) -> str:
-        if re.fullmatch(r"[A-Za-zА-Яа-яЁё]\.?(?:[A-Za-zА-Яа-яЁё]\.)?", word):
-            return word.upper() if word.islower() else word
-        return "-".join(part[:1].upper() + part[1:].lower() for part in word.split("-"))
-
-    letters = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", value)
-    # Названия организаций («ООО …», «ИП …», с кавычками) попали в поле получателя — регистр у них свой, не трогаем.
-    organisation = bool(_ANY_QUOTE.search(value)) or bool(re.search(r"(?i)(?<![\wа-яё])(?:ооо|оао|зао|пао|ао|ип|нко|тсж|гуп|муп)(?![\wа-яё])", value))
-    if not organisation and letters and (letters.islower() or (letters.isupper() and len(words) > 1)) and len(words) <= 4:
-        retitled = " ".join(title(word) for word in words)
+    word = r"[А-ЯЁа-яё]+(?:-[А-ЯЁа-яё]+)*"
+    initial = r"[А-ЯЁа-яё]\.?(?:[А-ЯЁа-яё]\.)?"
+    looks_like_name = 2 <= len(words) <= 3 and all(re.fullmatch(word, w) or re.fullmatch(initial, w) for w in words) \
+        and any(re.fullmatch(word, w) and len(w) > 1 for w in words)
+    letters = re.sub(r"[^А-Яа-яЁё]", "", value)
+    if looks_like_name and letters and (letters.islower() or letters.isupper()):
+        def title(w: str) -> str:
+            if re.fullmatch(initial, w):
+                return w.upper()
+            return "-".join(part[:1].upper() + part[1:].lower() for part in w.split("-"))
+        retitled = " ".join(title(w) for w in words)
         if retitled != value:
             value = retitled
             rules.append("регистр ФИО")

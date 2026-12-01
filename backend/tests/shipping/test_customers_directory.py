@@ -304,3 +304,45 @@ def test_normalizer_audit_has_before_after_and_leaves_directory_counters(env):  
         assert (head["before_shipping_point"], head["after_shipping_point"]) == ("г Москва ,ул Ленина д5", "г. Москва, ул. Ленина д. 5")
         assert (head["before_carrier"], head["after_carrier"]) == ("сдек", "СДЭК")
         assert sorted((r.kind, r.key, r.uses) for r in session.scalars(select(CustomerUseRow))) == counters  # +1 не добавлено
+
+
+# ------------------------------------------------------------------ дефекты репетиции на копии прода
+
+def test_person_rule_leaves_organisation_and_single_words_alone():
+    for raw in ('АО "ДИАКОН-ДС"', "самовывоз", "Самовывоз", "курьер", 'ООО "МЕГАТРОН"'):
+        fix = normalize_person(raw)
+        assert (fix.text, fix.rules, fix.manual) == (raw, (), False), raw
+    assert normalize_person("иванов иван иванович").text == "Иванов Иван Иванович"
+    assert normalize_person("иванов иван иванович петрович мл").text == "иванов иван иванович петрович мл"  # не 2–3 слова
+
+
+@pytest.mark.parametrize("raw", ['ООО "МЕГАТРОН" Николай', 'Николай ООО "МЕГАТРОН"'])
+def test_organisation_mixed_with_a_name_goes_to_manual_review(raw):
+    for fix in (normalize_person(raw), normalize_company(raw)):
+        assert fix.manual and fix.text.replace("«", '"').replace("»", '"') == raw.replace("«", '"')
+
+
+def test_person_field_with_ip_and_a_name_is_manual_but_a_company_field_ip_is_fine():
+    assert normalize_person("ИП иванов иван").manual and normalize_person("ИП иванов иван").text == "ИП иванов иван"
+    assert not normalize_company("ИП Иванов Иван").manual
+
+
+def test_two_street_words_or_truncated_address_go_to_manual_review():
+    two = normalize_address("ул Аминьевское шоссе")
+    assert two.manual and "два обозначения улицы" in two.reason
+    cut = normalize_address("амьевское шоссе, д 5")
+    assert cut.manual and "обрезан" in cut.reason
+    assert not normalize_address("г Москва, Аминьевское шоссе, д 5").manual  # одно обозначение — обычная правка
+    assert not normalize_address("ул Ленина д 5").manual
+
+
+def test_whitespace_only_fixes_name_their_rule(env):  # noqa: F811
+    assert normalize_address("г.  Москва,  ул. Ленина 5 ").rules == ("пробелы",)
+    assert normalize_company("ООО  «Мега»").rules == ("пробелы",)
+    client, sessions = env
+    with sessions() as session:
+        session.add(ProjectAddresseeRow(project="900К.1", version=1, receiver="ООО «Мега»", shipping_point="г. Москва,  ул. Ленина 5",
+                                        contact="", phone="", carrier="", updated_by="", terms=None, upd_type=None))
+        session.commit()
+        changes, _ = address_normalize.scan(session)
+    assert changes and all(change.rule for change in changes)
