@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcBoardView, columnCount } from "./QcBoard";
+import { QcBoardView, columnCount, vswrProgressText } from "./QcBoard";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem } from "./qualityApi";
 
 const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
@@ -10,13 +10,15 @@ const item = (position: number, state: QcBoardItem["state"], extra: Partial<QcBo
   decided_at: "2026-11-27T15:02:00+03:00", inspector: "Контролёр", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, ...extra,
 });
 const group = (column: QcBoardGroup["column"], items: QcBoardItem[], extra: Partial<QcBoardGroup> = {}): QcBoardGroup => ({
-  key: `t1:${column}`, column, kind: "items", task, control: "КСВН каждое · паспорт", handed_at: "2026-11-27T14:10:00+03:00", items, ...extra,
+  key: `t1:${column}`, column, kind: "items", task, control: "КСВН каждое · паспорт", handed_at: "2026-11-27T14:10:00+03:00", items,
+  vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 }, ...extra,
 });
 const harness = { id: "t2", number: "ПЗ-0413", project: "812К.", item: "812К..КБ3", name: "Жгут питания ЖП-12", quantity: 20 };
 const board: QcBoard = {
   groups: [
     group("waiting", [item(3, "open"), item(4, "waiting")]),
     { key: "box:b1", column: "waiting", kind: "batch", task: harness, control: "", handed_at: "2026-11-27T11:40:00+03:00", items: [],
+      vswr: { mode: "sample", every: 50, total: 1, measured: 0, failed: 0, norm_vswr_max: null },
       box: { id: "b1", number: "000011-7", code: null, available: "20" } as unknown as QcBoardGroup["box"] },
     group("rework", [item(2, "rework", { reason: "усадка ТУТ с пузырём" })]),
     group("rejected", [item(5, "rejected", { defect_number: "Б-000004-2", defect_character: "4.8.16 КСВН вне нормы", defect_description: "КСВН 2,31 > 1,99" })]),
@@ -86,4 +88,24 @@ it("a scan opens the only item found and says so when there is none", async () =
   fireEvent.change(input, { target: { value: "FRX.999" } });
   fireEvent.submit(input.closest("form")!);
   expect(await screen.findByRole("alert")).toHaveTextContent("«FRX.999» — изделие не найдено");
+});
+
+it("shows the VSWR progress of each coax task, sampled control included", () => {
+  show();
+  expect(screen.getAllByText("КСВН ≤ 1,99 · померено 2 из 4 · брак 1")[0]).toHaveClass("tone-danger");
+  expect(screen.getByText("КСВН · 1 из 50 · померено 0 из 1")).toHaveClass("tone-warn");
+  expect(vswrProgressText({ mode: "none", every: null, total: 0, measured: 0, failed: 0, norm_vswr_max: null })).toBe("КСВН не проверять");
+});
+
+it("flow mode keeps the scan field focused between items", () => {
+  const onFlow = vi.fn();
+  const { rerender } = render(<QcBoardView board={board} canQuality canDecide={false} flow={false} onFlow={onFlow}
+    onOpenItem={() => {}} onOpenBatch={() => {}} onDecide={() => {}} />);
+  const toggle = screen.getByRole("button", { name: "Поток: скан → замер → следующий" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(toggle);
+  expect(onFlow).toHaveBeenCalledWith(true);
+  rerender(<QcBoardView board={board} canQuality canDecide={false} flow onFlow={onFlow} itemOpen={false}
+    onOpenItem={() => {}} onOpenBatch={() => {}} onDecide={() => {}} />);
+  expect(screen.getByLabelText("Скан или номер изделия")).toHaveFocus();
 });

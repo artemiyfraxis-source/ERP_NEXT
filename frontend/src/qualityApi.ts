@@ -34,6 +34,9 @@ export interface QcBoardItem {
   disposed_at: string | null;
 }
 
+/** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
+export interface QcVswrProgress { mode: "all" | "sample" | "none"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
+
 export interface QcBoardGroup {
   key: string;
   column: QcColumn;
@@ -42,6 +45,7 @@ export interface QcBoardGroup {
   /** «КСВН каждое · паспорт» — что требует ЭТК. */
   control: string;
   handed_at: string | null;
+  vswr: QcVswrProgress | null;
   items: QcBoardItem[];
   box?: ProductionBox;
   defect?: { id: string; number: string; version: number; quantity: number; character: string; description: string; operator: string };
@@ -112,5 +116,5 @@ export const qualityApi = {
       json({ version, disposition, act_reference: actReference })),
   rework: (taskId: string, operationId: string) =>
     api<{ items: QcReworkItem[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
-  reworkDone: (serialId: string) => api<{ serial_id: string; status: string }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
+  reworkDone: (serialId: string) => api<{ serial_id: string; status: string; attempt: number }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
 };

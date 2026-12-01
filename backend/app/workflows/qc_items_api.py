@@ -35,19 +35,23 @@ from app.modules.production.qc_items import (
     final_boxes,
     latest_reviews,
     record_check,
+    NotTaskMember,
     rework_done,
     task_queue,
     vswr_since,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
-from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement
+from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement, VswrVerdict
+from app.modules.techcards.etk_builder import vswr_in_sample
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (
     Principal,
     production_edit_principal,
+    production_overview_principal,
     production_quality_principal,
+    production_view_principal,
     production_view_work_principal,
-    require_section,
+    section_allowed,
 )
 
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control
@@ -55,8 +59,10 @@ from .qc_plan_api import _usable, build_plan
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 
-qc_view_principal = require_section(("quality", "production"), "view", detail="Раздел «ОТК» вам не открыт.")
-rework_view_principal = require_section(("myops", "production", "quality"), "view", detail="Раздел «Задания» вам не открыт.")
+# Только ворота из контракта уровней (level_migration.GATES): доску читают, как прежнюю очередь ОТК, с просмотром
+# «Ресурсного планирования»; строку доработки — с «Заданиями».
+qc_view_principal = production_overview_principal
+rework_view_principal = production_view_principal
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
@@ -111,6 +117,21 @@ def _control_text(document: Mapping[str, Any]) -> str:
     control = etk_control(document, document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {})
     text = {"all": "КСВН каждое", "none": "КСВН не проверять"}.get(control["mode"], f"КСВН 1 из {control.get('every')}")
     return text + (" · паспорт" if control.get("passport") else "")
+
+
+def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdicts: Mapping[UUID, VswrVerdict]) -> dict | None:
+    """Ход замеров КСВН задания для доски («обзор коаксиальных заданий», бывшая вкладка «Замеры КСВН»): контроль ЭТК,
+    норма, «померено N из M» по выборке (1 из N — первое и каждое N-е изделие), брак по последнему замеру."""
+    if coax_config(document) is None:
+        return None
+    norm = document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {}
+    control = etk_control(document, norm)
+    required = [serial for serial in serials if vswr_in_sample(control, serial.position)]
+    status = str(norm.get("status") or "ok").strip().lower()
+    return {"mode": control["mode"], "every": control.get("every"), "total": len(required),
+            "measured": sum(1 for serial in required if serial.id in verdicts),
+            "failed": sum(1 for verdict in verdicts.values() if verdict is VswrVerdict.FAIL),
+            "norm_vswr_max": norm.get("vswrMax") if status == "ok" else None}
 
 
 def _checklist(plan: dict, context: dict, serial: SerialUnit):
@@ -220,8 +241,10 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         shipped = shipped_task_ids(uow, list(tasks.values()))
         per_task = {}
         for task_id, task in tasks.items():
-            per_task[task_id] = (final_boxes([box for box in boxes if box.task_id == task_id], task),
-                                 list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)))
+            serials = list(uow.serials.list_for_task(task_id))
+            per_task[task_id] = (final_boxes([box for box in boxes if box.task_id == task_id], task), serials,
+                                 list(uow.qc_reviews.for_task(task_id)),
+                                 uow.vswr.latest_verdicts([serial.id for serial in serials]))
         defects = [item for item in uow.defects.list() if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
         rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
         rejection_boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
@@ -233,12 +256,13 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                   and item not in _usable([item], now))
 
     groups: list[dict[str, Any]] = []
-    for task_id, (task_boxes, serials, reviews) in per_task.items():
+    for task_id, (task_boxes, serials, reviews, verdicts) in per_task.items():
         task = tasks[task_id]
         reviewed = bool(reviews)
         document = _task_etk(techcards, task)[0] if techcards is not None else {}
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
-        base = {"task": _task_result(task), "control": _control_text(document), "handed_at": _iso(handed)}
+        base = {"task": _task_result(task), "control": _control_text(document), "handed_at": _iso(handed),
+                "vswr": vswr_progress(document, serials, verdicts)}
         if not items_mode(document, serials, reviewed):
             if task_id in shipped:
                 continue
@@ -269,7 +293,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     for defect in defects:
         task = defect_tasks.get(defect.task_id)
         groups.append({"key": f"defect:{defect.id}", "column": "rejected", "kind": "defect", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "handed_at": _iso(defect.created_at),
+                       "task": _task_result(task) if task else None, "control": "", "vswr": None, "handed_at": _iso(defect.created_at),
                        "defect": {"id": str(defect.id), "number": defect.number, "version": defect.version,
                                   "quantity": float(defect.quantity), "character": defect.character,
                                   "description": defect.description, "operator": operators.get(defect.operator_id, "")}})
@@ -277,7 +301,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         box = rejection_boxes.get(rejection.box_id)
         task = defect_tasks.get(box.task_id) if box else None
         groups.append({"key": f"inspection:{rejection.id}", "column": "rejected", "kind": "box_reject", "items": [],
-                       "task": _task_result(task) if task else None, "control": "",
+                       "task": _task_result(task) if task else None, "control": "", "vswr": None,
                        "handed_at": _iso(rejection.inspected_at),
                        "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
                                      "rejected": rejection.rejected, "character": rejection.defect_character,
@@ -454,6 +478,14 @@ def qc_rework(task_id: UUID, operation_id: UUID, _principal: Annotated[Principal
 
 @router.post("/my/serials/{serial_id}/rework-done")
 def qc_rework_done(serial_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Now,
-                   factory: Factory) -> dict:
-    serial = _execution(lambda: rework_done(serial_id, principal.actor, now, factory()))
-    return {"serial_id": str(serial.id), "status": serial.status.value}
+                   factory: Factory, techcards: Techcards, refs: Refs) -> dict:
+    """Монтажник сдал изделие после доработки: новая попытка ОТК открыта сейчас. Участник задания; мастер
+    («Ресурсное планирование» на правку) и администратор — за любого."""
+    serial, _task_, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    privileged = principal.full_access or section_allowed(principal, ("production",), "edit")
+    try:
+        review = _execution(lambda: rework_done(serial.id, principal.actor, now, factory(), checklist=checklist,
+                                                etk_revision=plan["etk"]["revision"], privileged=privileged))
+    except NotTaskMember as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    return {"serial_id": str(serial.id), "status": SerialStatus.IN_PROGRESS.value, "attempt": review.attempt}

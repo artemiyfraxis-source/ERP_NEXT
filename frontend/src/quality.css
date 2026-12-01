@@ -83,3 +83,5 @@
 /* «Мои задания»: доработка от ОТК в карточке финальной операции. */
 .pf-rework { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; }
 .pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.qcb-vswr { font-size: 12px; font-variant-numeric: tabular-nums; }
+.qcb-flow.on { border-color: var(--primary); color: var(--primary); background: var(--sheet-selected); }

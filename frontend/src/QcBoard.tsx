@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
-import { formatMoment } from "./format";
-import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcColumn, type QcItemState } from "./qualityApi";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatMoment, formatNumber } from "./format";
+import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcColumn, type QcItemState, type QcVswrProgress } from "./qualityApi";
 
 export type QcTypeFilter = "all" | "items" | "batch" | "vswr";
 
@@ -39,6 +39,20 @@ export function columnCount(groups: QcBoardGroup[]): number {
     : group.kind === "batch" ? Number(group.box?.available ?? 0) : 1), 0);
 }
 
+/** «КСВН ≤ 1,99 · 1 из 50 · померено 2 из 4 · брак 1» — ход замеров задания на карточке доски. */
+export function vswrProgressText(progress: QcVswrProgress): string {
+  if (progress.mode === "none") return "КСВН не проверять";
+  const norm = progress.norm_vswr_max != null ? ` ≤ ${formatNumber(progress.norm_vswr_max, { digits: 2 })}` : "";
+  const sample = progress.mode === "sample" ? ` · 1 из ${progress.every}` : "";
+  return `КСВН${norm}${sample} · померено ${progress.measured} из ${progress.total}${progress.failed ? ` · брак ${progress.failed}` : ""}`;
+}
+
+function VswrLine({ progress }: { progress: QcVswrProgress | null }) {
+  if (!progress) return null;
+  const tone = progress.mode === "none" ? "muted" : progress.failed ? "tone-danger" : progress.measured >= progress.total ? "tone-ok" : "tone-warn";
+  return <span className={`qcb-vswr ${tone}`}>{vswrProgressText(progress)}</span>;
+}
+
 function GroupHead({ group, count }: { group: QcBoardGroup; count: string }) {
   const task = group.task;
   return <div className="qcb-head">
@@ -65,6 +79,7 @@ function GroupCard({ group, canDecide, onOpenItem, onOpenBatch, onDecide }: {
     return <article className="qcb-card" aria-label={`${group.task?.project ?? ""} ${group.task?.item ?? ""} партией`}>
       <GroupHead group={group} count={`партия ${group.box.available} шт`} />
       <span className="qcb-meta">сдано {formatMoment(group.handed_at)} · коробка {group.box.code ?? group.box.number}</span>
+      <VswrLine progress={group.vswr} />
       <div className="qcb-actions"><button type="button" className="secondary small" onClick={() => onOpenBatch(group)}>Открыть</button></div>
     </article>;
   }
@@ -91,6 +106,7 @@ function GroupCard({ group, canDecide, onOpenItem, onOpenBatch, onDecide }: {
     <GroupHead group={group} count={`${items.length} шт`} />
     {group.column === "waiting" && <>
       <span className="qcb-meta">сдано {formatMoment(group.handed_at)}{group.control ? ` · ${group.control}` : ""}</span>
+      <VswrLine progress={group.vswr} />
       <div className="qcb-chips">{items.map((item) => <ItemChip key={item.serial_id} item={item} onOpen={onOpenItem} />)}</div>
     </>}
     {group.column === "rework" && items.map((item) => <div key={item.serial_id} className="qcb-row">
@@ -109,11 +125,17 @@ function GroupCard({ group, canDecide, onOpenItem, onOpenBatch, onDecide }: {
 }
 
 /** Доска ОТК (план ОТК v2 §2.1): четыре колонки, КБ — карточкой в каждой колонке, где у неё есть изделия. */
-export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all", onOpenItem, onOpenBatch, onDecide }: {
+export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all", flow = false, onFlow, itemOpen = false,
+  onOpenItem, onOpenBatch, onDecide }: {
   board: QcBoard;
   canQuality: boolean;
   canDecide: boolean;
   initialFilter?: QcTypeFilter;
+  /** «Поток» (бывший режим «Замеров КСВН»): скан → карточка изделия с замером на ВАЦ → после замера снова скан. */
+  flow?: boolean;
+  onFlow?: (on: boolean) => void;
+  /** Открыта карточка изделия: в «Потоке» поле скана берёт фокус, когда она закрылась. */
+  itemOpen?: boolean;
   onOpenItem: (serialId: string) => void;
   onOpenBatch: (group: QcBoardGroup) => void;
   onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
@@ -123,6 +145,8 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
   const [scan, setScan] = useState("");
   const [scanError, setScanError] = useState("");
   const [scanning, setScanning] = useState(false);
+  const scanInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (flow && !itemOpen) scanInput.current?.focus(); }, [flow, itemOpen]);
   const projects = useMemo(() => [...new Set(board.groups.map((group) => group.task?.project).filter((value): value is string => Boolean(value)))]
     .sort((left, right) => left.localeCompare(right, "ru")), [board]);
   const shown = board.groups.filter((group) => groupMatches(group, project, type));
@@ -156,9 +180,11 @@ export function QcBoardView({ board, canQuality, canDecide, initialFilter = "all
         <span className={board.expired_instruments ? "tone-warn" : undefined}>СИ не действуют: <b className="tabular">{board.expired_instruments}</b></span>
       </span>
       {canQuality && <form className="qcb-scan" role="search" onSubmit={(event) => { event.preventDefault(); void submitScan(); }}>
-        <input name="qc-scan" autoComplete="off" aria-label="Скан или номер изделия" placeholder="Скан или номер изделия: FRX.831К.КБ1.3"
+        <input ref={scanInput} name="qc-scan" autoComplete="off" aria-label="Скан или номер изделия" placeholder="Скан или номер изделия: FRX.831К.КБ1.3"
           value={scan} onChange={(event) => { setScan(event.target.value); setScanError(""); }} />
         <button type="submit" className="primary small" disabled={!scan.trim() || scanning}>Открыть</button>
+        {onFlow && <button type="button" className={`secondary small qcb-flow${flow ? " on" : ""}`} aria-pressed={flow}
+          title="Скан изделия открывает его замер на ВАЦ; после замера — снова скан" onClick={() => onFlow(!flow)}>Поток: скан → замер → следующий</button>}
       </form>}
     </div>
     {scanError && <p className="danger-text qcb-scan-error" role="alert">{scanError}</p>}

@@ -48,6 +48,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [deciding, setDeciding] = useState<{ group: QcBoardGroup; item?: QcBoardItem } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
   const [initialFilter] = useState(urlFilter);
+  const [flow, setFlow] = useState(false);
 
   async function reload() {
     setError("");
@@ -110,8 +111,8 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialFilter={initialFilter}
-      onOpenItem={setOpenItem} onOpenBatch={setBatch} onDecide={(group, item) => setDeciding({ group, item })} />}
-    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments}
+      flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem)} onOpenItem={setOpenItem} onOpenBatch={setBatch} onDecide={(group, item) => setDeciding({ group, item })} />}
+    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} flow={flow}
       close={() => setOpenItem("")} onChanged={reload} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
       draft={drafts[batchBox.id] ?? emptyDraft()}

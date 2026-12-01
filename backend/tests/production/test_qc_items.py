@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
+from app.shared.clock import moscow_now
 from app.modules.production.infrastructure import (
     ProductionQcDecisionRow,
     ProductionQcInspectionRow,
@@ -19,7 +20,7 @@ from app.modules.production.infrastructure import (
 from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_checklist, number_text
 from app.modules.production.traceability import BoxStatus, ProductionBox
 from tests.production.test_api import production_api  # noqa: F401
-from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _instrument, _launch
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _both, _instrument, _launch
 from tests.workflows.test_qc_plan_api import OPERATIONS, _coax_card
 
 QUALITY = {"quality": "edit", "production": "edit"}
@@ -186,6 +187,30 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
     analyser = _instrument(client)
     first, second = (item["serial_id"] for item in _items(_board(client), "waiting"))
 
+    # Брак второго изделия: номер брака, колонка «Брак — решение»; партией коробку уже не принять.
+    version = _pass_manual_checks(client, second, caliper)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2)).status_code == 200
+    rejected = _decide(client, second, version, "reject", defect_character="4.8.16 КСВН вне нормы",
+                       defect_description="КСВН 1,42 > 1,35")
+    assert rejected.status_code == 200 and rejected.json()["defect_number"].startswith("Б-")
+    item_number = rejected.json()["defect_number"]
+    board = _board(client)
+    assert [item["serial_id"] for item in _items(board, "rejected")] == [second]
+    progress = next(group["vswr"] for group in board["groups"] if group["kind"] == "items")
+    assert (progress["mode"], progress["measured"], progress["total"], progress["failed"]) == ("all", 1, 2, 1)
+    numeric = client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 2, "rejected": 0, "defect_character": "", "defect_description": "", "instrument_ids": []})
+    assert numeric.status_code == 422 and "по номерам" in numeric.json()["detail"]
+
+    # Списание — решение «Ресурсного планирования»; коробка ждёт первое изделие.
+    _as({"production": "edit"}, name="Мастер")
+    disposed = client.post(f"/api/production/qc/items/{second}/disposition", json={
+        "version": _items(board, "rejected")[0]["review_version"], "disposition": "Списание", "act_reference": "Акт 22.09-01"})
+    assert disposed.status_code == 200, disposed.text
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id)) is None
+
+    _as(QUALITY)
     card = _card(client, first)
     dimensions = next(check for check in card["checks"] if check["kind"] == "dimensions")
     refused = client.post(f"/api/production/qc/items/{first}/checks/{dimensions['position']}", json={"version": 0, "result": "ok"})
@@ -198,36 +223,23 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
     assert stale.status_code == 409
     assert _decide(client, first, version, "accept").json()["state"] == "accepted"
 
-    # Брак второго изделия: номер брака, колонка «Брак — решение»; партией коробку уже не принять.
-    version = _pass_manual_checks(client, second, caliper)
-    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2)).status_code == 200
-    rejected = _decide(client, second, version, "reject", defect_character="4.8.16 КСВН вне нормы",
-                       defect_description="КСВН 1,42 > 1,35")
-    assert rejected.status_code == 200 and rejected.json()["defect_number"].startswith("Б-")
-    board = _board(client)
-    assert [item["serial_id"] for item in _items(board, "rejected")] == [second]
-    assert [item["serial_id"] for item in _items(board, "accepted")] == [first]
-    numeric = client.post(f"/api/production/boxes/{box.id}/qc", json={
-        "version": 1, "accepted": 2, "rejected": 0, "defect_character": "", "defect_description": "", "instrument_ids": []})
-    assert numeric.status_code == 422 and "по номерам" in numeric.json()["detail"]
-
-    # Списание — решение «Ресурсного планирования»: все изделия коробки решены, коробка принята по номерам.
-    item = _items(board, "rejected")[0]
-    _as({"production": "edit"}, name="Мастер")
-    disposed = client.post(f"/api/production/qc/items/{second}/disposition", json={
-        "version": item["review_version"], "disposition": "Списание", "act_reference": "Акт 22.09-01"})
-    assert disposed.status_code == 200, disposed.text
+    # Все изделия решены — коробка принята по номерам: брак с номером изделия, «Списание» того, кто списал.
     with app.state.production_uow_factory() as uow:
         inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
         assert (inspection.accepted, inspection.rejected) == (1, 1)
-        assert "4.8.16" in inspection.defect_character
+        assert inspection.defect_number == item_number and "4.8.16" in inspection.defect_character
         decision = uow.session.scalar(select(ProductionQcDecisionRow).where(ProductionQcDecisionRow.inspection_id == inspection.id))
-        assert decision.disposition == "Списание" and decision.act_reference == "Акт 22.09-01"
+        assert (decision.disposition, decision.decided_by, decision.act_reference) == ("Списание", "Мастер", "Акт 22.09-01")
         statuses = {str(row.id): (row.status, row.current_box_id) for row in uow.session.scalars(select(ProductionSerialRow))}
         assert statuses[first] == ("Принято ОТК", box.id) and statuses[second] == ("Брак", box.id)
         assert uow.boxes.get(box.id).status is BoxStatus.CONFIRMED
+    assert [item["serial_id"] for item in _items(_board(client), "accepted")] == [first, second]
     rejections = client.get("/api/production/qc/rejections").json()["rejections"]
     assert [row["status"] for row in rejections] == ["Решение принято"]
+
+
+def _at(hours):
+    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(hours=hours)
 
 
 def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_measurement(production_api):  # noqa: F811
@@ -244,22 +256,44 @@ def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_
     assert [item["state"] for item in _items(_board(client), "rework")] == ["rework"]
     check = client.post(f"/api/production/qc/items/{serial_id}/checks/1", json={"version": 0, "result": "ok"})
     assert check.status_code == 422 and "доработке" in check.json()["detail"]
+    # Изделие у монтажника: мерить его нельзя, пока он не сдал его после доработки.
+    _at(1)
+    between = _both([(1000, 1.11), (2400, 1.29), (3000, 1.19)])
+    assert client.post("/api/production/vswr", json=_body(task, analyser, between, position=1, name="sn1b.s2p")).status_code == 422
 
     final = next(op for op in client.get(f"/api/production/tasks?task={task['id']}").json()["tasks"][0]["operations"] if op["final"])
     _as({"myops": "edit"}, name="Оператор")
     rework = client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={final['id']}").json()["items"]
     assert [item["reason"] for item in rework] == ["усадка ТУТ с пузырём"]
     assert client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={uuid4()}").json() == {"items": []}
-    assert client.post(f"/api/production/my/serials/{serial_id}/rework-done").status_code == 200
+    # Не участник задания нажать не может; мастер — может.
+    refused = client.post(f"/api/production/my/serials/{serial_id}/rework-done")
+    assert refused.status_code == 403 and "участник задания" in refused.json()["detail"]
+    _at(2)
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    done = client.post(f"/api/production/my/serials/{serial_id}/rework-done")
+    assert done.status_code == 200 and done.json()["attempt"] == 2
     assert client.post(f"/api/production/my/serials/{serial_id}/rework-done").status_code == 422
 
     _as(QUALITY)
     [waiting] = _items(_board(client), "waiting")
-    assert (waiting["state"], waiting["attempt"]) == ("waiting", 2)
+    assert (waiting["state"], waiting["attempt"]) == ("open", 2)
     card = _card(client, serial_id)
     assert card["vswr"] is None and all(check["result"] is None for check in card["checks"])
     version = _pass_manual_checks(client, serial_id, caliper)
     assert "КСВН не померен" in _decide(client, serial_id, version, "accept").json()["detail"]
+    _at(3)
+    fresh = _both([(1000, 1.12), (2400, 1.28), (3000, 1.18)])
+    assert client.post("/api/production/vswr", json=_body(task, analyser, fresh, position=1, name="sn1c.s2p")).status_code == 200
+    assert _decide(client, serial_id, version, "accept").json()["state"] == "accepted"
+
+
+def test_a_task_member_may_hand_back_a_reworked_item():
+    from app.modules.production.qc_items import task_members
+    from types import SimpleNamespace
+    one, two, three = uuid4(), uuid4(), uuid4()
+    task = SimpleNamespace(team=(one,), operations=(SimpleNamespace(operator_ids=(two,)), SimpleNamespace(operator_ids=())))
+    assert task_members(task) == {one, two} and three not in task_members(task)
 
 
 def test_scan_finds_the_item_by_its_factory_number_as_typed_on_a_latin_keyboard(production_api):  # noqa: F811

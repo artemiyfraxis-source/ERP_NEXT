@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { formatDay, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { QcRejectWindow } from "./QcRejectWindow";
 import { qualityApi, type QcItemCard, type QcItemCheck, type QcVswr } from "./qualityApi";
 import { VswrUploadWindow } from "./VswrSection";
+import { printCoaxPassport } from "./coaxPassportPrint";
+import { useCanPrint } from "./rights";
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
 const NEEDS_INSTRUMENT = new Set(["dimensions", "continuity", "insulation"]);
@@ -36,9 +38,11 @@ function ResultText({ check }: { check: QcItemCheck }) {
 }
 
 /** Карточка изделия ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН на ВАЦ, решение «Годен» / доработка / брак. */
-export function QcItemWindow({ serialId, canQuality, instruments, close, onChanged }: {
+export function QcItemWindow({ serialId, canQuality, instruments, flow = false, close, onChanged }: {
   serialId: string;
   canQuality: boolean;
+  /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
+  flow?: boolean;
   instruments: ProductionInstrument[];
   close: () => void;
   onChanged: () => Promise<void> | void;
@@ -52,7 +56,9 @@ export function QcItemWindow({ serialId, canQuality, instruments, close, onChang
   const [returning, setReturning] = useState(false);
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
-  const [upload, setUpload] = useState<VswrTaskOverview | null>(null);
+  const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
+  const canPrint = useCanPrint();
+  const flowStarted = useRef(false);
 
   async function load() {
     try {
@@ -94,18 +100,30 @@ export function QcItemWindow({ serialId, canQuality, instruments, close, onChang
   };
   const problems = card ? acceptProblems(card) : [];
 
-  async function openUpload() {
+  async function openUpload(capture: boolean) {
     if (!card) return;
     setError("");
-    try { setUpload(await productionApi.vswrTask(card.item.task.id)); }
+    try { setUpload({ overview: await productionApi.vswrTask(card.item.task.id), capture }); }
     catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : "Задание на замер не загрузилось"); }
   }
+  async function passport() {
+    if (!card) return;
+    setError("");
+    try { printCoaxPassport(await productionApi.vswrPassport(card.item.task.id, card.item.position)); }
+    catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : "Паспорт не получен"); }
+  }
+  // «Поток»: изделие без замера — сразу съём трассы с ВАЦ (агент выбирается в окне замера).
+  useEffect(() => {
+    if (!flow || !card || flowStarted.current || !canQuality || !card.item.can_check) return;
+    flowStarted.current = true;
+    if (card.checks.some((check) => check.kind === "vswr" && check.required) && !card.vswr) void openUpload(true);
+  }, [flow, card]);
 
   const vswrPrefill = card?.vswr && card.vswr.verdict === "fail" ? {
     code: "4.8.16",
     description: `КСВН ${num(card.vswr.max_vswr)} при ${num(card.vswr.max_vswr_mhz, 0)} МГц > ${num(card.vswr.norm_vswr_max) || "нормы"}`,
   } : undefined;
-  const uploadRow = upload?.serials.find((row) => row.serial_id === serialId);
+  const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);
 
   return <PageWindow label={`ОТК · ${number || "изделие"}`} width={1120} close={close}>
     <div className="panel qc-item">
@@ -141,11 +159,14 @@ export function QcItemWindow({ serialId, canQuality, instruments, close, onChang
                 {card.vswr ? <span className={card.vswr.verdict === "pass" ? "tone-ok" : card.vswr.verdict === "fail" ? "tone-danger" : "tone-warn"}>
                   {vswrLine(card.vswr)} · {formatMoment(card.vswr.measured_at)}</span> : check.result ? <ResultText check={check} /> : <span className="muted">не померен</span>}
                 {editable && <span className="qc-result-actions">
-                  <a className="secondary small button-link" href={card.machine.link}>Замерить на ВАЦ</a>
-                  <button type="button" className="link-button" disabled={busy} onClick={() => void openUpload()}>Загрузить файл замера</button>
+                  <button type="button" className="secondary small" disabled={busy} onClick={() => void openUpload(true)}>Снять с ВАЦ</button>
+                  <a className="link-button" href={card.machine.link}>Открыть станок</a>
+                  <button type="button" className="link-button" disabled={busy} onClick={() => void openUpload(false)}>Загрузить файл замера</button>
                 </span>}
               </> : <span className="muted">не требуется</span>)
-                : check.kind === "passport" ? <span className="muted">выпустится при «Годен»</span>
+                : check.kind === "passport" ? (item.state === "accepted" && canPrint
+                  ? <button type="button" className="secondary small" onClick={() => void passport()}>Паспорт</button>
+                  : <span className="muted">{item.state === "accepted" ? "печать — с правом печати" : "после «Годен»"}</span>)
                   : <>
                     {editable && <span className="qc-result-actions">
                       {check.kind === "marking" && <input aria-label={`Скан этикетки ${number}`} placeholder="Скан этикетки" autoComplete="off" disabled={busy}
@@ -167,9 +188,10 @@ export function QcItemWindow({ serialId, canQuality, instruments, close, onChang
         {card.measurements.length > 0 && <details className="qc-history">
           <summary>Замеры изделия: {card.measurements.length}</summary>
           <table className="grid" aria-label="Замеры КСВН изделия"><thead><tr><th scope="col">Дата</th><th scope="col">СИ</th>
-            <th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">Частота, МГц</th><th scope="col">Вердикт</th><th scope="col">Контролёр</th></tr></thead>
+            <th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">Частота, МГц</th><th scope="col">Вердикт</th><th scope="col">Контролёр</th><th scope="col">Файл</th></tr></thead>
           <tbody>{card.measurements.map((entry) => <tr key={entry.id}><td>{formatMoment(entry.measured_at)}</td><td>{entry.instrument || "—"}</td>
-            <td className="num">{num(entry.max_vswr)}</td><td className="num">{num(entry.max_vswr_mhz, 0)}</td><td>{entry.verdict_name}</td><td>{entry.inspector}</td></tr>)}</tbody></table>
+            <td className="num">{num(entry.max_vswr)}</td><td className="num">{num(entry.max_vswr_mhz, 0)}</td><td>{entry.verdict_name}</td><td>{entry.inspector}</td>
+            <td><a className="link-button" href={productionApi.vswrFileUrl(entry.id)} download aria-label={`Файл замера ${formatMoment(entry.measured_at)}`}>Файл</a></td></tr>)}</tbody></table>
         </details>}
         {card.attempts.length > 1 && <details className="qc-history">
           <summary>Попытки ОТК: {card.attempts.length}</summary>
@@ -201,7 +223,9 @@ export function QcItemWindow({ serialId, canQuality, instruments, close, onChang
       submit={(character, description) => void write(() => qualityApi.decide(serialId, {
         version: card.item.version, decision: "reject", defect_character: character, defect_description: description,
       }), () => setRejecting(false))} />}
-    {upload && uploadRow && <VswrUploadWindow task={upload.task} norm={upload.norm} row={uploadRow} instruments={instruments} capture={false} flow={false}
-      close={() => setUpload(null)} onSaved={load} next={undefined} nextLabel="" canReject={false} onReject={() => undefined} />}
+    {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={instruments}
+      capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
+      onPassport={undefined} next={flow ? () => { setUpload(null); close(); } : undefined} nextLabel={flow ? "Сканировать следующий" : ""}
+      canReject={false} onReject={() => undefined} />}
   </PageWindow>;
 }

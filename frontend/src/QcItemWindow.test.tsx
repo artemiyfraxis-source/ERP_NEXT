@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QcItemWindow, acceptProblems, vswrLine } from "./QcItemWindow";
+import { productionApi, type VswrTaskOverview } from "./api";
+import * as passportPrint from "./coaxPassportPrint";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
+import { setRightsPrincipal } from "./rights";
 
 const check = (position: number, kind: QcItemCheck["kind"], title: string, extra: Partial<QcItemCheck> = {}): QcItemCheck => ({
   position, kind, title, criterion: `критерий ${title}`, source: "ЭТК оп. 1", tools: "визуально", required: true, result: null, value: "",
@@ -49,8 +52,9 @@ it("shows the checklist with criteria, sources and the VNA machine link for the 
   expect(within(dialog).getByText(/831К\. · КБ1 · Кабельная сборка .* · ЭТК ред\. 3 · задание ПЗ-0412/)).toBeInTheDocument();
   const table = within(dialog).getByRole("table", { name: "Чек-лист ОТК изделия" });
   expect(within(table).getByRole("row", { name: /КСВН.*≤ 1,99 в полосе 1–12 400 МГц.*по комплектующим/ })).toBeInTheDocument();
-  expect(within(table).getByRole("link", { name: "Замерить на ВАЦ" })).toHaveAttribute("href", "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3");
-  expect(within(table).getByText("выпустится при «Годен»")).toBeInTheDocument();
+  expect(within(table).getByRole("link", { name: "Открыть станок" })).toHaveAttribute("href", "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3");
+  expect(within(table).getByRole("button", { name: "Снять с ВАЦ" })).toBeInTheDocument();
+  expect(within(table).getByText("после «Годен»")).toBeInTheDocument();
   expect(within(table).getByLabelText("СИ для «Размеры»")).toHaveValue("si10");
   expect(within(dialog).getByRole("button", { name: "Годен" })).toBeDisabled();
 });
@@ -103,5 +107,33 @@ it("shows why an item cannot be checked yet and offers no actions to a viewer", 
   open(card({}, { can_check: false, blocked: "Изделие ещё не сдано в ОТК: сданных изделий задания нет или все уже на проверке" }));
   expect(await screen.findByText(/Изделие ещё не сдано в ОТК/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Годен" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Замерить на ВАЦ" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Открыть станок" })).not.toBeInTheDocument();
+});
+
+const overview = {
+  task: { id: "t1", number: "ПЗ-0412", name: "Сборка", quantity: 4 }, norm: { status: "ok", reason: "", vswr_max: 1.99, band_mhz: [1, 12400] },
+  control: { mode: "all", every: null }, required: { total: 4, measured: 0 },
+  serials: [{ position: 3, serial_id: "s3", serial_number: "ПЗ-0412-0003", status: "В работе", attempts: 0, in_sample: true, latest: null }],
+} as unknown as VswrTaskOverview;
+
+it("flow mode opens the VNA capture at once for an unmeasured item", async () => {
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card());
+  render(<QcItemWindow serialId="s3" canQuality flow instruments={[]} close={() => {}} onChanged={() => {}} />);
+  expect(await screen.findByRole("dialog", { name: "Замер КСВН ПЗ-0412-0003" })).toBeInTheDocument();
+  expect(productionApi.vswrTask).toHaveBeenCalledWith("t1");
+});
+
+it("offers the measurement files and prints the passport of an accepted item", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const document = { serial_number: "FRX.831К.КБ1.3" } as unknown as Awaited<ReturnType<typeof productionApi.vswrPassport>>;
+  vi.spyOn(productionApi, "vswrPassport").mockResolvedValue(document);
+  const printed = vi.spyOn(passportPrint, "printCoaxPassport").mockImplementation(() => undefined);
+  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false }));
+  const history = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
+  expect(within(history).getByRole("link", { name: /Файл замера/ })).toHaveAttribute("href", productionApi.vswrFileUrl("m1"));
+  fireEvent.click(screen.getByRole("button", { name: "Паспорт" }));
+  await waitFor(() => expect(productionApi.vswrPassport).toHaveBeenCalledWith("t1", 3));
+  await waitFor(() => expect(printed).toHaveBeenCalledWith(document));
+  setRightsPrincipal(null);
 });

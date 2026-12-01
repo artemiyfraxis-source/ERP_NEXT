@@ -136,6 +136,8 @@ class InspectBoxCommand:
     # ОТК по изделиям (0223, `qc_items.finalize_task_boxes`): номера изделий решены поштучно — в коробку идут именно они.
     accepted_serial_ids: tuple[UUID, ...] = ()
     rejected_serial_ids: tuple[UUID, ...] = ()
+    # Номер брака коробки, решённой по изделиям, — номер «Б-N» списанного изделия, а не новый.
+    defect_number: str | None = None
 
 
 @dataclass(frozen=True)
@@ -419,6 +421,8 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
         raise ProductionValidationError("Коробка изменилась после загрузки формы")
     if uow.qc.by_box(box.id) is not None:
         raise ProductionValidationError("Коробка уже принята ОТК")
+    # Места коробки делят приёмка партией и решения по изделиям: строка задания под замок до конца транзакции.
+    uow.production.lock(box.task_id)
     task = uow.production.get(box.task_id)
     if task is None:
         raise KeyError(f"Production task not found: {box.task_id}")
@@ -450,7 +454,9 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     if not by_items and reviews is not None and reviews.items_in_progress(task.id):
         raise ProductionValidationError(
             "Изделия этого задания проверяются по номерам — решение коробки запишется само, когда решены все её изделия")
-    defect_number = f"Б-{uow.defects.reserve_number()}" if command.rejected else None
+    if command.defect_number is not None and not (by_items and command.rejected):
+        raise ProductionValidationError("Номер брака изделия переносится только в брак коробки, решённой по изделиям")
+    defect_number = (command.defect_number or f"Б-{uow.defects.reserve_number()}") if command.rejected else None
     # Приёмка ОТК и есть подтверждение коробки (владелец, 13.10): мастер её больше не подтверждает.
     updated_box = box.qc_accept(Decimal(command.rejected), command.actor.name, command.now)
     uow.serials.ensure_task(task.id, task.number, task.quantity)

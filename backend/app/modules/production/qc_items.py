@@ -318,8 +318,15 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
 
 
 def vswr_since(reviews: Sequence[QcReview], attempt: int) -> datetime | None:
-    """Попытка после доработки требует нового замера: старше решения прошлой попытки замер не годится."""
-    previous = [item.decided_at for item in reviews if item.attempt < attempt and item.decided_at is not None]
+    """Попытка после доработки требует нового замера: годится только замер после «Сдать после доработки» — тогда
+    открывается новая попытка (`rework_done`). Первая попытка берёт любой замер изделия. Попытки ещё нет (старые
+    данные) — после последнего решения ОТК по изделию."""
+    if attempt <= 1:
+        return None
+    current = next((item for item in reviews if item.attempt == attempt), None)
+    if current is not None:
+        return current.opened_at
+    previous = [item.disposed_at or item.decided_at for item in reviews if item.attempt < attempt and item.decided_at]
     return max(previous, default=None)
 
 
@@ -430,16 +437,36 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
         return updated
 
 
-def rework_done(serial_id: UUID, actor: Actor, now: datetime, uow) -> SerialUnit:
-    """«Сдать после доработки» (монтажник): изделие снова «В работе» и ждёт ОТК — новая попытка, все проверки заново."""
+class NotTaskMember(PermissionError):
+    """«Сдать после доработки» нажимает только участник задания, мастер или администратор."""
+
+
+def task_members(task: ProductionTask) -> frozenset[UUID]:
+    """Бригада задания и исполнители, назначенные на его операции."""
+    return frozenset(task.team) | frozenset(person for operation in task.operations for person in operation.operator_ids)
+
+
+def rework_done(serial_id: UUID, actor: Actor, now: datetime, uow, *, checklist: Sequence[ReviewCheck],
+                etk_revision: int | None, privileged: bool = False) -> QcReview:
+    """«Сдать после доработки»: изделие снова «В работе», новая попытка ОТК открыта сейчас — все проверки и замер КСВН
+    заново (замер до этой минуты не годится, `vswr_since`). Нажимает участник задания; мастер и администратор —
+    `privileged`."""
     with uow:
-        serial, _task = _locked_serial(uow, serial_id)
+        serial, task = _locked_serial(uow, serial_id)
+        if not privileged and actor.id not in task_members(task):
+            raise NotTaskMember("Сдать после доработки может участник задания, мастер или администратор")
         if serial.status is not SerialStatus.REWORK:
             raise ProductionValidationError(f"Изделие не на доработке, а «{serial.status.value}»")
+        reviews = list(uow.qc_reviews.for_serial(serial.id))
+        latest = max(reviews, key=lambda item: item.attempt, default=None)
         uow.qc_reviews.set_serial_status(serial.id, SerialStatus.IN_PROGRESS, SerialStatus.REWORK)
-        _audit(uow, serial.id, "production.qc_item_rework_done", actor, now, {})
+        review = QcReview(id=uuid4(), serial_id=serial.id, attempt=(latest.attempt + 1) if latest else 1,
+                          state=ReviewState.OPEN, version=1, etk_revision=etk_revision, opened_at=now,
+                          checks=_validated_checklist(checklist))
+        uow.qc_reviews.add(review)
+        _audit(uow, serial.id, "production.qc_item_rework_done", actor, now, {"attempt": review.attempt})
         uow.commit()
-        return replace(serial, status=SerialStatus.IN_PROGRESS)
+        return review
 
 
 def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) -> list[UUID]:
@@ -474,6 +501,7 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) 
             continue
         accepted = tuple(item.serial_id for item in items if item.accepted_outcome)
         scrapped = [item for item in items if not item.accepted_outcome]
+        scrapped.sort(key=lambda item: item.defect_number or "")
         character = "; ".join(dict.fromkeys(item.defect_character for item in scrapped))[:255]
         description = "; ".join(f"{serials[item.serial_id].factory_number or serials[item.serial_id].serial_number} "
                                 f"({item.defect_number}): {item.defect_description}" for item in scrapped)
@@ -481,10 +509,16 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) 
             box_id=box.id, expected_version=box.version, accepted=len(accepted), rejected=len(scrapped),
             defect_character=character, defect_description=description, instrument_ids=(), actor=actor, now=now,
             accepted_serial_ids=accepted, rejected_serial_ids=tuple(item.serial_id for item in scrapped),
+            defect_number=scrapped[0].defect_number if scrapped else None,
         ), uow)
         if scrapped:
+            # «Списание» коробки — решение тех, кто списал изделия, и время последнего из них, а не того, кто закрыл
+            # коробку своим решением по другому изделию.
+            last = max(scrapped, key=lambda item: item.disposed_at)
             uow.qc.add_decision(QcDecision(
-                id=uuid4(), inspection_id=inspection.id, disposition=DefectDisposition.SCRAP, decided_by=actor.name,
-                decided_at=now, act_reference="; ".join(dict.fromkeys(item.act_reference for item in scrapped))))
+                id=uuid4(), inspection_id=inspection.id, disposition=DefectDisposition.SCRAP,
+                decided_by="; ".join(dict.fromkeys(item.disposed_by for item in scrapped))[:255],
+                decided_at=last.disposed_at,
+                act_reference="; ".join(dict.fromkeys(item.act_reference for item in scrapped))))
         inspected.append(box.id)
     return inspected

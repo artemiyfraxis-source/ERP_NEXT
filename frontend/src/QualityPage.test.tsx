@@ -123,13 +123,13 @@ function board(data: Data) {
   const groups: QcBoardGroup[] = [
     ...((data.boxes ?? []) as Array<ReturnType<typeof box> & { kb_shipped?: boolean }>)
       .filter((item) => item.operation_id === assembly && queued.has(item.status) && !item.kb_shipped)
-      .map((item) => ({ key: `box:${item.id}`, column: "waiting" as const, kind: "batch" as const, task: taskRef, control: "",
+      .map((item) => ({ key: `box:${item.id}`, column: "waiting" as const, kind: "batch" as const, task: taskRef, control: "", vswr: null,
         handed_at: item.closed_at ?? item.created_at, items: [], box: { ...item, code: null } as unknown as QcBoardGroup["box"] })),
     ...((data.defects ?? []) as Array<typeof defect>).map((item) => ({ key: `defect:${item.id}`, column: "rejected" as const, kind: "defect" as const,
-      task: taskRef, control: "", handed_at: item.created_at, items: [],
+      task: taskRef, control: "", vswr: null, handed_at: item.created_at, items: [],
       defect: { id: item.id, number: item.number, version: item.version, quantity: Number(item.quantity), character: item.character, description: item.description, operator: "Оператор" } })),
     ...((data.rejections ?? []) as Array<typeof rejection>).map((item) => ({ key: `inspection:${item.id}`, column: "rejected" as const, kind: "box_reject" as const,
-      task: taskRef, control: "", handed_at: item.inspected_at, items: [],
+      task: taskRef, control: "", vswr: null, handed_at: item.inspected_at, items: [],
       rejection: { id: item.id, defect_number: item.defect_number, rejected: item.rejected, character: item.defect_character, description: item.defect_description, box: item.box_number } })),
   ];
   return { groups, workshop_defects: (data.defects ?? []).length, expired_instruments: 0, accepted_days: 30 };
