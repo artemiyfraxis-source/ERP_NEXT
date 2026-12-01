@@ -317,9 +317,18 @@ def norm_top_pdiv(swr: tuple[Line, ...] | list[Line]) -> float:
     return round((top - 1.0) / 10, 4)
 
 
-def _scale(trace: TraceDef, swr: tuple[Line, ...]) -> Scale | str:
+def assembly_top_pdiv(vswr: float) -> float:
+    """SWR scale of an assembly graph (owner 01.12.2026): 1,00…norm + 0,30 rounded up to 0,05 — the КБ norm line sits
+    well inside the graph, never at its top edge as on the fixed 1,00–1,50."""
+    top = math.ceil(round((vswr + 0.3) * 20, 6)) / 20
+    return round((top - 1.0) / 10, 4)
+
+
+def _scale(trace: TraceDef, swr: tuple[Line, ...], assembly_vswr: float | None = None) -> Scale | str:
     if trace.scale == "norm":
         return Scale(pdiv=norm_top_pdiv(swr), rlev=1.0, rpos=0)
+    if trace.limit == "etk" and trace.format == "SWR" and assembly_vswr is not None:
+        return Scale(pdiv=assembly_top_pdiv(assembly_vswr), rlev=1.0, rpos=0)
     return trace.scale
 
 
@@ -368,7 +377,8 @@ def screen(spec: ScreenDef | str, *, item: ItemLimits | None = None, band_hz: tu
         lines = _lines(trace, item, etk, start, stop)
         if len(lines) > LIMIT_SEGMENTS_MAX:
             raise ProductionValidationError(f"График {index}: линий допуска {len(lines)}, S2VNA принимает до {LIMIT_SEGMENTS_MAX}.")
-        traces.append(ScreenTrace(param=trace.param, format=trace.format, scale=_scale(trace, item.swr), hidden=trace.hidden,
+        traces.append(ScreenTrace(param=trace.param, format=trace.format,
+                                  scale=_scale(trace, item.swr, assembly_vswr if etk else None), hidden=trace.hidden,
                                   memory=trace.memory, limits=[line.segment() for line in lines]))
     markers = [hz for hz in spec.markers_hz if start <= hz <= stop]
     return Screen(split=spec.split, traces=traces, markers_hz=markers, title=title[:256])

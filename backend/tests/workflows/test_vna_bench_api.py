@@ -1676,6 +1676,22 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "pass" and note in item["verdict"]["reason"], item
+    # The КБ's own screen went onto S2VNA before its sweep (owner 01.12.2026: not the adapter screen): the КБ norm line
+    # from 10 МГц to the band top, scaled 1,00…norm + 0,30.
+    def applied():
+        with env["sessions"]() as session:
+            return [s["args"]["screen"] for s in session.scalar(select(VnaSessionRow.steps)) if s["op"] == "apply_screen"][-1]
+    screen = applied()
+    swr = [t for t in screen["traces"] if t["format"] == "SWR"]
+    assert screen["title"] == "КСВН сборки ≤ 1,5 по ЭТК"
+    assert {(l["start_hz"], l["stop_hz"], l["start_value"]) for t in swr for l in t["limits"]} == {(10e6, 6000e6, 1.5)}
+    assert {(t["scale"]["rlev"], t["scale"]["pdiv"]) for t in swr} == {(1.0, 0.08)}   # 1,00…1,80
+    # Back to a СИ item: its own adapter screen is applied again (its norm, not the КБ's).
+    measure(env, state(env))
+    env["stub"].drive()
+    screen = applied()
+    assert screen["title"].startswith("СИ.035") and "ЭТК" not in screen["title"]
+    assert all(l["start_value"] != 1.5 for t in screen["traces"] for l in t["limits"])
     with env["sessions"]() as session:
         record = session.scalar(select(ProductionVswrMeasurementRow))
         assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (10.0, 6000.0)

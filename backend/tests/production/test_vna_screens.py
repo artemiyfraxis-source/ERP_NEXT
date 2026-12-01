@@ -14,9 +14,9 @@ ITEM = ItemLimits(swr=(Line("upper", 5e8, 18e9, 1.0525, 1.14), Line("upper", 1e7
 GOLDEN = {
     "adapter": ("6ba4ed289fbe158761f57859be7ec0c96222919c6fbec89a064289522b420ea5",
                 "78df508edd35b2ca33fd94b43190417321dbc08de17d2bf9ff1c8a1efc46976c"),
-    "assembly": ("315a718fdd748d288b97514101e42b8298937c55dc83da4da70aaec56a7eb915",
+    "assembly": ("d2e4c8c32b75bd074c2ff70725dd318bcb23451a389fdb07a97a7f1f02a28614",
                  "7b1e8a44db0b31f3c6756592abd90be78f744e4fda6947c678db779a8daca436"),
-    "one_port": ("6a41756303ade223b385e4a09b95e93bc4e8399384768e92ff8fdaea34244113",
+    "one_port": ("b3f5e661fd2b24cb51ba78e5428c519a8bf8459438623c782dd53c406da2011d",
                  "5659b2588ef04e16868357d622bd1bf5a0fafc86b890399e22f38ddf512c073a"),
     "load_check": ("2f60a446c0d9a4b35cc5b85060e33a555bed3fc84b115617f01e2982422153c3",
                    "2f60a446c0d9a4b35cc5b85060e33a555bed3fc84b115617f01e2982422153c3"),
