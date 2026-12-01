@@ -1,11 +1,11 @@
-// «Паспорт кабельной сборки» (ОТК): изделие, серийный номер, ЭТК, кабель и разъёмы, норма с основанием и результаты
-// проверок ОТК. Данные — ответ сервера `.../serials/{n}/passport`. Проверки идут списком `checks`: КСВН по ВАЦ — первая,
-// другие разделы ОТК добавляются сюда же (`CHECK_RENDERERS`), а проверка неизвестного вида печатается общей строкой.
+// «Паспорт качества» кабельной сборки (ОТК → «Замеры КСВН»): форма Василия Касаточкина без чертежа заказчика
+// (владелец 01.12.2026) — сборку делают по ЭТК изготовителя, поэтому нет «Чертёж заказчика №», «ТХ / спецификация №» и
+// столбца «Пункт чертежа / ТХ». Все значения — из ответа сервера `.../serials/{n}/passport`: шапка и строки разделов —
+// `certificate` (строк без данных сервер не даёт), КСВН и диапазон частот — из нормы и замера (`norm`, `checks`).
 // Печать — тот же скрытый iframe, что и у остальных бланков (print.ts → openPrintHtml): бланк чёрно-белый, на A4.
-import type { CableAssemblyPassport, PassportCheck, PassportEnd } from "./api";
-import { formatDate, formatDay, formatNumber } from "./format";
+import type { CableAssemblyPassport, PassportCheck, PassportRow } from "./api";
+import { formatDay, formatNumber } from "./format";
 import { openPrintHtml } from "./print";
-import { vswrChartSvg } from "./VswrChart";
 
 function escapeHtml(value: string | number | null | undefined): string {
   return String(value ?? "")
@@ -17,135 +17,172 @@ function escapeHtml(value: string | number | null | undefined): string {
 }
 
 const DASH = "—";
+const BLANK = "____________________";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? DASH : formatNumber(value, { digits }));
+const ghz = (mhz: number | null | undefined) => (mhz === null || mhz === undefined ? "" : formatNumber(mhz / 1000, { digits: 3 }));
 
 export const PASSPORT_CSS = `
-  @page { size: A4 portrait; margin: 14mm; }
-  body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  h1 { font-size: 17pt; margin: 0 0 2mm; }
-  h2 { font-size: 11.5pt; margin: 5mm 0 1.5mm; padding-bottom: 0.6mm; border-bottom: 1.5px solid #000; }
-  .lead { margin: 0 0 3mm; font-size: 11pt; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { border: 1px solid #000; padding: 1.2mm 2mm; text-align: left; vertical-align: top; font-weight: normal; }
-  th { background: #e6e6e6; font-weight: bold; }
-  .facts th { width: 38%; background: #f2f2f2; font-weight: normal; }
-  .facts td { font-weight: bold; }
-  .check { page-break-inside: avoid; }
-  .verdict { font-size: 13pt; font-weight: bold; }
-  .verdict.fail { text-decoration: underline; }
-  .chart { margin: 2mm 0; page-break-inside: avoid; }
-  .chart svg { width: 100%; height: auto; }
-  .sign { margin-top: 12mm; page-break-inside: avoid; }
-  .sign table td { height: 11mm; vertical-align: bottom; }
-  .sign .line { border: 0; border-bottom: 1px solid #000; width: 45mm; }
-  .sign .plain { border: 0; }
+  @page { size: A4 portrait; margin: 12mm 12mm 12mm 16mm; }
+  body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 9pt; line-height: 1.25; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  h1 { font-size: 15pt; margin: 0; text-align: center; }
+  .sub { margin: 0 0 3mm; text-align: center; font-size: 10pt; }
+  h2 { font-size: 9.5pt; margin: 3mm 0 1mm; }
+  p { margin: 0 0 1mm; }
+  table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
+  th, td { border: 1px solid #000; padding: 0.6mm 1.8mm; text-align: left; vertical-align: top; font-weight: normal; }
+  thead th { background: #e6e6e6; font-weight: bold; }
+  .head th { width: 34%; background: #f2f2f2; }
+  .head td { font-weight: bold; }
+  .rows td:first-child { width: 46%; }
+  .rows.measured td:first-child { width: 38%; }
+  .rows.measured td:last-child { width: 32%; }
+  .note { font-size: 8.5pt; margin-top: 0.8mm; }
+  .blank, .head td.blank { font-weight: normal; }
+  .sign { margin-top: 5mm; }
+  .sign td { height: 14mm; vertical-align: top; }
+  .sign .stamp { width: 40%; }
 `;
 
-function factsTable(rows: [string, string][]): string {
-  return `<table class="facts"><tbody>${rows.map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td>${escapeHtml(value || DASH)}</td></tr>`).join("")}</tbody></table>`;
+function headTable(rows: [string, string][]): string {
+  return `<table class="head"><tbody>${rows.map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td>${value}</td></tr>`).join("")}</tbody></table>`;
 }
 
-function endsTable(ends: PassportEnd[]): string {
-  if (!ends.length) return "";
-  const rows = ends.map((end) => `<tr><td>${escapeHtml(end.side ?? DASH)}</td><td>${escapeHtml(end.article ?? DASH)}</td>` +
-    `<td>${escapeHtml(end.vswr_text || (end.vswr !== null ? `≤ ${num(end.vswr)}` : DASH))}</td>` +
-    `<td>${escapeHtml(end.max_ghz !== null ? `до ${num(end.max_ghz, 3)} ГГц` : DASH)}</td></tr>`).join("");
-  return `<table><thead><tr><th>Конец</th><th>Разъём</th><th>КСВ разъёма</th><th>Рабочая частота</th></tr></thead><tbody>${rows}</tbody></table>`;
+function rowsTable(rows: PassportRow[]): string {
+  const body = rows.map((row) => `<tr><td>${escapeHtml(row.label)}</td><td>${escapeHtml(row.value)}</td></tr>`).join("");
+  return `<table class="rows"><thead><tr><th>Характеристика</th><th>Значение</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
-function instrumentRows(check: PassportCheck): string {
+function section(title: string, rows: PassportRow[]): string {
+  return rows.length ? `<h2>${escapeHtml(title)}</h2>${rowsTable(rows)}` : "";
+}
+
+/** «Параметры» сервера; ответ без `certificate` (старый сервер) — то, что есть в `product`. */
+function parameterRows(passport: CableAssemblyPassport): PassportRow[] {
+  if (passport.certificate) return passport.certificate.parameters;
+  const { product } = passport;
+  const end = (side: string) => product.ends.find((item) => item.side === side)?.article ?? "";
+  const cable = product.cable.name ? `${product.cable.name}${product.cable.standard ? ` (${product.cable.standard})` : ""}` : "";
+  return ([
+    ["Разъём (сторона 1)", end("A")], ["Разъём (сторона 2)", end("B")],
+    ["Длина, м", product.length_m !== null ? num(product.length_m, 3) : ""], ["Марка кабеля", cable],
+  ] as [string, string][]).filter(([, value]) => value).map(([label, value]) => ({ label, value }));
+}
+
+function vswrCheckOf(passport: CableAssemblyPassport): PassportCheck | undefined {
+  return passport.checks.find((check) => check.kind === "vswr");
+}
+
+function electricalTable(passport: CableAssemblyPassport): string {
+  const { norm } = passport;
+  const check = vswrCheckOf(passport);
+  const measurement = check?.measurement;
+  const customer = norm.status === "ok" && norm.source === "customer";
+  const normText = norm.status === "ok" ? `не более ${num(norm.vswr_max)}${customer ? " (норма заказчика)" : ""}` : `не определена — ${norm.reason || "причина не указана"}`;
+  let measured = DASH;
+  if (measurement && measurement.max_vswr !== null) {
+    measured = `${num(measurement.max_vswr)}${measurement.max_vswr_mhz !== null ? ` (наибольший, на ${ghz(measurement.max_vswr_mhz)} ГГц)` : ""}`;
+  } else if (passport.vswr_sample) {
+    measured = `выборочный контроль 1 из ${passport.vswr_sample.every}`;
+  }
+  const band = norm.band_mhz && norm.band_mhz[0] !== null && norm.band_mhz[1] !== null ? `${ghz(norm.band_mhz[0])} – ${ghz(norm.band_mhz[1])}` : "";
+  const measuredBand = measurement?.band_mhz && measurement.band_mhz[0] !== null && measurement.band_mhz[1] !== null
+    ? `${ghz(measurement.band_mhz[0])} – ${ghz(measurement.band_mhz[1])}` : "";
+  const rows: [string, string, string][] = [["КСВН", normText, measured]];
+  if (band || measuredBand) rows.push(["Диапазон рабочих частот, ГГц", band || DASH, measuredBand]);
+  for (const row of passport.certificate?.electrical ?? []) rows.push([row.label, row.value, ""]);
+  const body = rows.map(([label, value, fact]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td><td>${escapeHtml(fact)}</td></tr>`).join("");
+  const basis = norm.basis ? `<p class="note">Норма КСВН: ${escapeHtml(norm.basis)}.</p>` : "";
+  return `<h2>Электрические характеристики</h2><table class="rows measured"><thead><tr><th>Характеристика</th><th>Значение</th><th>Измерено</th></tr></thead><tbody>${body}</tbody></table>${basis}`;
+}
+
+function instrumentText(check: PassportCheck): string {
   const item = check.instrument;
-  if (!item) return `<tr><th>Средство измерения</th><td>${DASH}</td></tr>`;
+  if (!item) return "СИ не указано";
   const verification = item.verification_number && item.verified_at && item.verification_due
-    ? `свидетельство № ${item.verification_number} от ${formatDay(item.verified_at)}, действительно до ${formatDay(item.verification_due)}`
+    ? `свидетельство о поверке № ${item.verification_number} от ${formatDay(item.verified_at)}, действительно до ${formatDay(item.verification_due)}`
     : "Поверка не подтверждена";
-  return `<tr><th>Средство измерения</th><td>${escapeHtml(`${item.name}, ${item.instrument_type}, инв. № ${item.inventory_number}`)}</td></tr>` +
-    `<tr><th>Поверка</th><td>${escapeHtml(verification)}</td></tr>`;
+  return `СИ — ${item.name}, ${item.instrument_type}, инв. № ${item.inventory_number}; ${verification}`;
 }
 
-function verdictHtml(check: PassportCheck): string {
-  return `<span class="verdict${check.verdict === "fail" ? " fail" : ""}">${escapeHtml(check.verdict_name)}</span>`;
+function acceptance(passport: CableAssemblyPassport): string {
+  const lead = "ОТК подтверждает соответствие изделия требованиям, указанным в паспорте.";
+  const lines: string[] = [];
+  for (const check of passport.checks) {
+    const measurement = check.measurement;
+    const manual = measurement?.verdict_manual ? ` (вердикт назначен вручную: ${measurement.verdict_reason})` : "";
+    lines.push(`${check.title}: запись замера от ${formatDay(check.inspected_at)}${measurement ? `, попытка ${measurement.attempt}` : ""}` +
+      `, результат — ${check.verdict_name}${manual}; ${instrumentText(check)}; контролёр ${check.inspector.name.replace(/\.+$/, "")}.`);
+  }
+  const sample = passport.vswr_sample;
+  let table = "";
+  if (!passport.checks.length && sample) {
+    lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило. Результаты выборки партии:`);
+    const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.factory_number || "не выдан")}</td>` +
+      `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
+    table = `<table><thead><tr><th>№ в партии</th><th>Заводской №</th><th>Результат</th><th>Наибольший КСВН</th></tr></thead><tbody>${rows}</tbody></table>`;
+  } else if (!passport.checks.length) {
+    lines.push("Протокол (запись) приёмки № __________________ от ______________.");
+  }
+  if (passport.control?.mode === "sample" && passport.checks.length) {
+    lines.push(`Контроль КСВН партии — выборочный, 1 из ${passport.control.every}.`);
+  }
+  return `<h2>Приёмка</h2><p>${escapeHtml(lead)}</p>${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("")}${table}`;
 }
 
-function inspectorRows(check: PassportCheck): string {
-  return `<tr><th>Контролёр ОТК</th><td>${escapeHtml(check.inspector.name)}</td></tr>` +
-    `<tr><th>Дата и время проверки</th><td>${escapeHtml(formatDate(check.inspected_at))}</td></tr>`;
-}
-
-function vswrCheck(check: PassportCheck, passport: CableAssemblyPassport): string {
-  const measurement = check.measurement;
-  const band = measurement?.band_mhz ?? [null, null];
-  const normMax = passport.norm.status === "ok" ? passport.norm.vswr_max : measurement?.norm_vswr_max ?? null;
-  const rows = measurement
-    ? `<tr><th>Максимальный КСВН</th><td>${num(measurement.max_vswr)} на частоте ${num(measurement.max_vswr_mhz, 1)} МГц</td></tr>` +
-      `<tr><th>Полоса замера</th><td>${num(band[0], 1)} … ${num(band[1], 1)} МГц, точек ${measurement.points}</td></tr>` +
-      `<tr><th>Попытка</th><td>${measurement.attempt} (всего ${check.attempts})</td></tr>` +
-      `<tr><th>Файл замера</th><td>${escapeHtml(measurement.file_name)}</td></tr>` +
-      (measurement.verdict_manual ? `<tr><th>Вердикт назначен вручную</th><td>${escapeHtml(measurement.verdict_reason)}</td></tr>` : "")
-    : "";
-  const chart = measurement?.trace?.length
-    ? `<div class="chart">${vswrChartSvg({ trace: measurement.trace, normMax, band: [band[0], band[1]], maxVswr: measurement.max_vswr, maxMhz: measurement.max_vswr_mhz })}</div>`
-    : "";
-  return `<table class="facts"><tbody>${rows}<tr><th>Результат</th><td>${verdictHtml(check)}</td></tr>${instrumentRows(check)}${inspectorRows(check)}</tbody></table>${chart}`;
-}
-
-function genericCheck(check: PassportCheck): string {
-  return `<table class="facts"><tbody><tr><th>Результат</th><td>${verdictHtml(check)}</td></tr>${instrumentRows(check)}${inspectorRows(check)}</tbody></table>`;
-}
-
-/** Изделие вне выборки «1 из N» без своего замера: КСВН подтверждает выборка партии — её изделия и последние вердикты. */
-function vswrSampleSection(sample: NonNullable<CableAssemblyPassport["vswr_sample"]>): string {
-  const lead = `КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило.`;
-  const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.serial_number ?? DASH)}</td>` +
-    `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
-  return `<section class="check"><h2>КСВН по ВАЦ</h2><p>${escapeHtml(lead)} Выборка партии:</p>` +
-    `<table><thead><tr><th>№ в партии</th><th>Серийный номер</th><th>Результат</th><th>Макс. КСВН</th></tr></thead><tbody>${rows}</tbody></table></section>`;
-}
-
-/** Раздел паспорта по виду проверки; новый вид проверки ОТК — новая запись здесь. */
-const CHECK_RENDERERS: Record<string, (check: PassportCheck, passport: CableAssemblyPassport) => string> = { vswr: vswrCheck };
+const TRANSPORT = "Перевозить в закрытом транспорте, в упаковке, защищающей от влаги и механических повреждений. Хранить в упаковке " +
+  "изготовителя. Особые условия по документации заказа (пункт, температура, влажность) ________________________________.";
+const USAGE = [
+  "Изготовитель отвечает за качество изготовления сборки. Если конечное применение и режимы работы изготовителю неизвестны, " +
+  "гарантия работы сборки в конкретной аппаратуре настоящим паспортом не предоставляется. Пригодность для такого применения " +
+  "оценивает заказчик. Обязательства по договору и закону сохраняются.",
+  "При выявлении несоответствия укажите заводской номер изделия, номер заказа и пункт паспорта, опишите дефект. Порядок " +
+  "рассмотрения рекламации определяется договором и применимым законодательством.",
+];
+const NORMS = "ГОСТ Р ИСО 9001-2015, п. 8.2.3.1 — анализ требований, п. 8.6 — выпуск продукции. ГОСТ Р 2.601-2019, п. 5.1.2, " +
+  "табл. 1 — сведения в паспорте. IPC/WHMA-A-620E, класс 3, и СТО КОАК-008-3-2026 применяют при приёмке в объёме, " +
+  "установленном документацией заказа.";
+const WARRANTY: [string, string][] = [
+  ["Гарантийный срок на качество изготовления", "По договору, п. ______   Срок __________"],
+  ["Гарантийный срок хранения", "Документ и пункт __________   Срок __________"],
+  ["Срок службы сборки", "Документ и пункт __________   Срок __________"],
+];
 
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
-  const { product, etk, norm } = passport;
-  const title = `Паспорт кабельной сборки ${product.serial_number ?? ""}`.trim();
-  const customer = norm.status === "ok" && norm.source === "customer";
-  const normText = norm.status === "ok" ? `КСВН не более ${num(norm.vswr_max)}${customer ? " (норма заказчика)" : ""}` : `не определена — ${norm.reason || "причина не указана"}`;
-  const etkText = etk.techcard_id ? `${etk.item_index}, ревизия ${etk.revision ?? DASH}` : "ЭТК не найдена";
-  const productRows: [string, string][] = [
-    ["Изделие", product.name],
-    ["Серийный номер", product.serial_number ?? ""],
-    ["Задание", product.task_number],
-    ["Проект", `${product.project}${product.item ? ` / ${product.item}` : ""}`],
-    ["ЭТК и ревизия", etkText],
-    // «RG-316 (MIL-DTL-17/113)» — стандарт кабеля из «Коаксиальных кабелей» (владелец 25.10); не заполнен — «—», не догадка.
-    ["Кабель", product.cable.name ? `${product.cable.name} (${product.cable.standard?.trim() || DASH})${product.cable.loss_db_m !== null ? `, затухание ${num(product.cable.loss_db_m)} дБ/м` : ""}` : ""],
-    ["Длина, м", product.length_m !== null ? num(product.length_m, 3) : ""],
+  const { product, etk, certificate } = passport;
+  const factory = product.factory_number?.trim() || "";
+  // Владелец 01.12: «вместо ПЗ — понятные номера» — изделие называет только заводской №, номера задания «ПЗ-…» в паспорте нет.
+  const title = `Паспорт качества ${factory}`.trim();
+  const blank = (value: string | null | undefined, suffix = "") => value ? `${escapeHtml(value)}${suffix}` : `<span class="blank">${BLANK}</span>`;
+  const factoryCell = factory ? escapeHtml(factory)
+    : `<span class="blank">заводской номер не выдан</span>`;
+  const head: [string, string][] = [
+    ["Дата выдачи", blank(certificate ? formatDay(certificate.issued_on) : "", " г.")],
+    ["Наименование изделия", escapeHtml(product.name || etk.product_name || DASH)],
+    ["Кол-во", `${certificate?.quantity ?? 1} шт.`],
+    ["Дата изготовления", blank(certificate?.made_on ? formatDay(certificate.made_on) : "")],
+    ["Заводской №", factoryCell],
+    ["Кому выдан", blank(certificate?.customer)],
+    ["Номер заказа", escapeHtml(certificate?.order_number || product.project)],
+    ["Конечное применение", `<span class="blank">☐ не сообщено&nbsp;&nbsp;&nbsp;☐ см. документ __________</span>`],
   ];
-  const normRows: [string, string][] = [
-    ["Норма", normText],
-    ["Основание нормы", norm.basis],
-  ];
-  if (norm.band_mhz && norm.band_mhz[0] !== null) normRows.push(["Полоса нормы, МГц", `${num(norm.band_mhz[0], 1)} … ${num(norm.band_mhz[1], 1)}`]);
-  if (customer && norm.components) {
-    const components = norm.components;
-    normRows.push(["Норма по комплектующим (справочно)", components.status === "ok" && components.vswr_max !== null
-      ? `КСВН не более ${num(components.vswr_max)}` : `не определена${components.reason ? ` — ${components.reason}` : ""}`]);
-  }
-  if (passport.control?.mode === "sample") normRows.push(["Контроль КСВН", `выборочный, 1 из ${passport.control.every} (первое изделие партии и каждое ${passport.control.every}-е)`]);
-  const checks = passport.checks.length
-    ? passport.checks.map((check) => `<section class="check"><h2>${escapeHtml(check.title)}</h2>${(CHECK_RENDERERS[check.kind] ?? genericCheck)(check, passport)}</section>`).join("")
-    : passport.vswr_sample ? vswrSampleSection(passport.vswr_sample) : `<p>Проверки ОТК по изделию ещё не проводились.</p>`;
-  const overall = passport.verdict === null ? DASH : passport.verdict === "pass" ? "Годно"
-    : passport.verdict === "border" ? "На границе допуска — нужен повторный замер" : "Не годно";
-  const inspector = passport.inspector?.name ?? "";
+  const documentation = etk.techcard_id ? ` (ЭТК ${etk.item_index}, ревизия ${etk.revision ?? DASH})` : "";
+  const purpose = `ООО «ЗЭП «ФРАКСИС» изготавливает кабельную сборку по технологической документации изготовителя${documentation}. ` +
+    "Паспорт подтверждает соответствие изделия параметрам, установленным этой документацией и проверенным при приёмке.";
+  const warranty = `<table class="head"><tbody>${WARRANTY.map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td class="blank">${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
-    `<h1>Паспорт кабельной сборки</h1>` +
-    `<p class="lead">${escapeHtml(product.name)}, серийный номер <b>${escapeHtml(product.serial_number ?? DASH)}</b></p>` +
-    `<h2>Изделие</h2>${factsTable(productRows)}${endsTable(product.ends)}` +
-    `<h2>Норма</h2>${factsTable(normRows)}` +
-    checks +
-    `<h2>Заключение ОТК</h2>${factsTable([["Заключение", overall], ["Контролёр ОТК", inspector], ["Дата", passport.inspected_at ? formatDate(passport.inspected_at) : ""]])}` +
-    `<div class="sign"><table><tbody><tr><td class="plain">Контролёр ОТК</td><td class="line"></td><td class="plain">/ ${escapeHtml(inspector || "______________")} /</td><td class="plain">Дата: ____________</td></tr></tbody></table></div>` +
+    `<h1>Паспорт качества № ${escapeHtml(factory || "_______")}</h1><p class="sub">Quality certificate</p>` +
+    headTable(head) +
+    `<h2>Назначение и основание изготовления</h2><p>${escapeHtml(purpose)}</p>` +
+    section("Параметры", parameterRows(passport)) +
+    section("Механические характеристики", certificate?.mechanical ?? []) +
+    section("Климатические характеристики", certificate?.climatic ?? []) +
+    electricalTable(passport) +
+    `<h2>Условия транспортирования и хранения</h2><p>${escapeHtml(TRANSPORT)}</p>` +
+    `<h2>Гарантии изготовителя</h2>${warranty}` +
+    `<h2>Применение в аппаратуре заказчика и рекламации</h2>${USAGE.map((text) => `<p>${escapeHtml(text)}</p>`).join("")}` +
+    acceptance(passport) +
+    `<h2>Нормативные ссылки</h2><p>${escapeHtml(NORMS)}</p>` +
+    `<table class="sign"><tbody><tr><td class="stamp">Штамп ОТК</td><td>Контролёр ОТК: ______________________</td><td>Дата: ______________</td></tr></tbody></table>` +
     `</body></html>`;
 }
 
