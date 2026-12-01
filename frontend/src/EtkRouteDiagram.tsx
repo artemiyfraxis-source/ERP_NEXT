@@ -92,7 +92,7 @@ export function etkDiagramWidths(open: boolean[], room: number, gap = GAP, pad =
   return open.map((on) => (on ? Math.floor(wide) : narrow));
 }
 
-export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, sub, art, actions, heading = true }: {
+export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true }: {
   route: EtkRoute;
   list: T[];
   batch: number;
@@ -105,7 +105,12 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   /** Название операции в блоке — своё, из генератора («Надеть ТТК X4 «A6» — ТТК 12/4»), и вторая строка раскрытого
    *  блока (код карты, разъём, «правлена»). */
   title: (operation: T) => string;
-  sub: (operation: T) => string;
+  /** Короткая пометка операции справа и приглушённо («шаг 20 мм»); кода карты и разъёма во второй строке больше нет. */
+  opNote?: (operation: T) => string;
+  /** Кнопка шапки ПФ «Открыть ЭТК этого ПФ»; нет — кнопки нет (задание: ПФ и так открыт). */
+  onOpenPf?: (key: string) => void;
+  /** Ссылка на задание этого ПФ; нет задания — кнопки нет. */
+  taskHref?: (key: string) => string | null;
   /** Эскиз ПФ (etkPfArt). */
   art: (group: EtkPfGroup, inputs: string[]) => PfArt | null;
   /** Кнопки в шапке схемы («Править ПФ»). */
@@ -293,6 +298,7 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
                 onPointerMove={(event) => { if (event.pointerType === "mouse") touch.current = false; }}
                 onMouseEnter={() => !touch.current && setHot(box.key)} onMouseLeave={() => setHot(null)}
                 onFocus={() => !touch.current && setHot(box.key)} onBlur={() => setHot(null)}>
+                <div className="etk-dag-head">
                 <button type="button" className="etk-dag-title" disabled={!group?.ops.length}
                   title={[`${label} · ${box.name}`, ...box.inputs.map((input) => `← ПФ ${input.label}: ${input.text}${input.times ? ` ${input.times}` : ""}`)].join("\n")}
                   onClick={(event) => { event.stopPropagation(); enter(() => group?.ops.length && onPick?.(group.ops[0])); }}>
@@ -302,6 +308,18 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
                   <span className="etk-dag-name">{box.name}</span>
                   {brief && group && group.ops.length > 0 && <small className="etk-dag-brief">оп. {etkOpRuns(group.ops.map((position) => list[position - 1]?.position || position), opNumber)}</small>}
                 </button>
+                {(() => {
+                  const href = taskHref?.(box.key);
+                  const pf = onOpenPf && group && group.ops.length > 0;
+                  return (pf || href) ? <span className="etk-dag-tools">
+                    {pf && <button type="button" className="etk-dag-tool" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ"
+                      onClick={(event) => { event.stopPropagation(); onOpenPf(box.key); }}>
+                      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 1.75h5.5L12.5 4.75v9.5H4z" /><path d="M9.5 1.75v3h3M6 8h4.5M6 10.5h4.5" /></svg></button>}
+                    {href && <a className="etk-dag-tool" href={href} title="Открыть задание" aria-label="Открыть задание" onClick={(event) => event.stopPropagation()}>
+                      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2.5 8.25l2 2 3.5-4M9.5 5h4M9.5 8h4M6 11.5h7.5" /></svg></a>}
+                  </span> : null;
+                })()}
+                </div>
                 {inputs.length + shownParts.length > 0 && <span className="etk-dag-ins" aria-label="Вход">
                   {shownParts.map((part) => <span key={`part:${part.title}`} className="etk-dag-in part" title={part.title}>
                     {part.text}{part.qty && <> — <i className="num">{part.qty}</i></>}</span>)}
@@ -318,10 +336,11 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
                 {group && group.ops.length > 0 && !brief && <ol className="etk-dag-ops" aria-label={`Операции ${label}`}>{group.ops.map((position) => {
                   const operation = list[position - 1];
                   if (!operation) return null;
-                  const second = open ? sub(operation) : "";
+                  const hint = opNote?.(operation) ?? "";
                   const line = <>
                     <span className="etk-no">{numberOf(position)}</span>
-                    <span className="etk-dag-op">{title(operation)}{second && <small>{second}</small>}</span>
+                    <span className="etk-dag-op">{title(operation)}</span>
+                    {hint && <small className="etk-dag-note">{hint}</small>}
                   </>;
                   const on = mine.has(position);
                   if (!onPick) return <li key={position}><span className={`etk-dag-opline${on ? " on" : ""}`}
