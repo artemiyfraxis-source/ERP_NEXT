@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,7 +37,28 @@ def clean_name(text: object) -> str:
 
 def customer_key(name: object) -> str:
     stripped = _ANY_QUOTE.sub(" ", _INN_FRAGMENT.sub("", str(name or "")))
-    return re.sub(r"\s+", " ", stripped).strip(" ,;.").casefold().replace("ё", "е")
+    return bounded_key(re.sub(r"\s+", " ", stripped).strip(" ,;.").casefold().replace("ё", "е"))
+
+
+KEY_LIMIT = 400  # колонки ключей — String(512): длинное значение (адрес из 2000 знаков) ключуется хэшем, а не обрезкой
+
+
+def bounded_key(key: str) -> str:
+    """Ключ не длиннее колонки: короткие как есть, длинные — префикс и sha256 всего значения (разные адреса не сливаются)."""
+    if len(key) <= KEY_LIMIT:
+        return key
+    return key[:200] + "#" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+_GENERIC = re.compile(r"(?i)^(?:ип\b.*|частное лицо|физ(?:ическое)?\.? ?лицо|физлицо|частник|самовывоз|без названия|не указан\w*)$")
+
+
+def is_generic_name(name: object) -> bool:
+    """«ИП …», «Частное лицо», одно короткое слово без формы собственности: по такому названию разные заказчики
+    сливались бы в одного, поэтому без ИНН подсказок между проектами нет."""
+    key = customer_key(name)
+    words = key.split()
+    return not key or bool(_GENERIC.match(key)) or (len(words) == 1 and len(key) <= 12)
 
 
 def phone_key(phone: object) -> str:
@@ -46,11 +68,11 @@ def phone_key(phone: object) -> str:
 
 def address_key(address: object) -> str:
     fixed = normalize_address(address).text
-    return re.sub(r"[^\w]+", " ", fixed.casefold().replace("ё", "е")).strip()
+    return bounded_key(re.sub(r"[^\w]+", " ", fixed.casefold().replace("ё", "е")).strip())
 
 
 def contact_key(contact: object, phone: object) -> str:
-    return re.sub(r"\s+", " ", str(contact or "").casefold().replace("ё", "е")).strip() + "|" + phone_key(phone)
+    return bounded_key(re.sub(r"\s+", " ", str(contact or "").casefold().replace("ё", "е")).strip() + "|" + phone_key(phone))
 
 
 @dataclass(frozen=True)

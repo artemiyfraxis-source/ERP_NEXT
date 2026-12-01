@@ -143,11 +143,13 @@ def apply(sessions: sessionmaker, changes: list[Change], now: datetime) -> Count
         try:
             if table == "shipping_project_addressees":
                 set_project_addressee(SetProjectAddresseeCommand(
-                    project=row_id, fields=fields, expected_version=group[0].version, actor=ACTOR, now=now), uow())
+                    project=row_id, fields=fields, expected_version=group[0].version, actor=ACTOR, now=now,
+                    track_directory=False), uow())
             else:
                 with sessions() as session:
                     row = session.scalar(select(ShipmentRow).where(ShipmentRow.number == row_id))
-                    shipment_id, version, status, inherited = row.id, row.version, row.status, _inherited(row)
+                    shipment_id, status, inherited = row.id, row.status, _inherited(row)
+                version = group[0].version  # версия при просмотре: чужая правка за это время отменяет строку
                 if status == ShipmentStatus.CANCELLED.value:
                     raise ConcurrentShippingUpdate("отправка отменена")
                 if status in FINISHED:
@@ -158,7 +160,8 @@ def apply(sessions: sessionmaker, changes: list[Change], now: datetime) -> Count
                     own = {key: value for key, value in fields.items() if key not in inherited}
                     if own:
                         edit_shipment_head(EditHeadCommand(
-                            shipment_id=shipment_id, expected_version=version, actor=ACTOR, now=now, fields=own), uow())
+                            shipment_id=shipment_id, expected_version=version, actor=ACTOR, now=now, fields=own,
+                            track_directory=False), uow())
             for change in group:
                 change.status = "применено"
                 done[(table, change.field)] += 1

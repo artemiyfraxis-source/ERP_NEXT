@@ -9,14 +9,14 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    CustomerSummary, Usage, address_key, clean_name, contact_key, customer_key, extract_inn, valid_inn,
+    CustomerSummary, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, extract_inn, is_generic_name, valid_inn,
 )
 from .normalize_rules import normalize_address
 
@@ -89,9 +89,20 @@ class SqlAlchemyCustomerDirectory:
         if not key:
             return None
         rows = list(self.session.scalars(select(CustomerRow).where(CustomerRow.name_key == key).order_by(CustomerRow.updated_at.desc())))
-        if number:  # у новой записи свой ИНН: подходит только заказчик, ИНН которого ещё не известен
-            return next((row for row in rows if row.inn is None), None)
-        return next((row for row in rows if row.inn is None), rows[0] if rows else None)
+        without = next((row for row in rows if row.inn is None), None)
+        if number and is_generic_name(name):
+            return None  # «ИП Иванов» без ИНН — не конкретный заказчик: чужой ИНН к нему не приписываем
+        if number or without is not None:  # свой ИНН у записи — подходит лишь заказчик без известного ИНН; иначе он единственный без ИНН
+            return without
+        # Без ИНН среди нескольких одноимённых заказчиков с разными ИНН выбирать нельзя: не угадываем.
+        return rows[0] if len(rows) == 1 else None
+
+    def ambiguous(self, name: object, inn: object = None) -> bool:
+        """Название без ИНН подходит нескольким заказчикам с разными ИНН."""
+        if valid_inn(inn) or extract_inn(name):
+            return False
+        key = customer_key(name)
+        return bool(key) and self.session.query(CustomerRow).filter(CustomerRow.name_key == key).count() > 1             and self.find(name, inn) is None
 
     def for_project(self, project: str) -> CustomerRow | None:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
@@ -102,12 +113,14 @@ class SqlAlchemyCustomerDirectory:
 
     # ----- запись
     def ensure(self, name: object, now: datetime, inn: object = None) -> CustomerRow | None:
-        display = clean_name(name)
+        display = clean_name(name)[:512]
         key = customer_key(name)
         if not display or not key:
             return None
         number = valid_inn(inn) or extract_inn(name)
         row = self.find(name, number)
+        if row is None and self.ambiguous(name, number):
+            return None  # не выбираем «первого попавшегося» и не заводим нового: ни связи, ни применений
         if row is None:
             row = CustomerRow(id=uuid4(), inn=number, name_key=key, name=display, created_at=now, updated_at=now, last_project="")
             self.session.add(row)
@@ -148,14 +161,14 @@ class SqlAlchemyCustomerDirectory:
         phone: str = "", carrier: str = "", upd_type: str | None = None, uses: int = 1,
     ) -> CustomerRow | None:
         """Одна запись данных доставки проекта/отправки заказчика: ссылка на проект и применения адреса, получателя, ТК.
-        Справочник вторичен: гонка за уникальный ключ не должна ронять сохранение данных доставки."""
+        Справочник вторичен: любая ошибка записи справочника откатывает только его savepoint и не ронят сохранение."""
         try:
             with self.session.begin_nested():
                 return self._remember(
                     project=project, customer=customer, now=now, inn=inn, address=address, contact=contact, phone=phone,
                     carrier=carrier, upd_type=upd_type, uses=uses)
-        except IntegrityError:
-            return None
+        except SQLAlchemyError:
+            return None  # справочник вторичен: его сбой (длина, гонка, база) не блокирует сохранение данных доставки
 
     def _remember(
         self, *, project: str, customer: str, now: datetime, inn: object, address: str, contact: str,
@@ -169,9 +182,9 @@ class SqlAlchemyCustomerDirectory:
         address = normalize_address(address).text if address.strip() else ""
         self._use(row, "address", address_key(address), address, "", project, now, uses)
         if contact.strip():
-            self._use(row, "contact", contact_key(contact, phone), contact.strip(), phone.strip(), project, now, uses)
+            self._use(row, "contact", contact_key(contact, phone), contact.strip()[:255], phone.strip()[:128], project, now, uses)
         carrier = " ".join(carrier.split())
-        self._use(row, "carrier", carrier.casefold(), carrier, "", project, now, uses)
+        self._use(row, "carrier", bounded_key(carrier.casefold()), carrier[:255], "", project, now, uses)
         if not (address or contact.strip() or carrier or upd_type):
             return row  # только привязка проекта: «последним проектом» становится тот, где что-то указано
         if project and (not row.last_project or _naive(now) >= _naive(row.updated_at)):

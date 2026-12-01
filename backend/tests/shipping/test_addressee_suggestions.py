@@ -42,12 +42,14 @@ def test_same_customer_by_name_ignoring_case_and_quotes(env):  # noqa: F811
     good(client, "540К.1", "ооо «мегатрон»")
     card(client, "533К.12", 3, receiver="Мегатрон", shipping_point="Москва, Тверская 1", carrier="СДЭК", terms="ДОСТАВКА ТК")
     found = suggest(client, "540К.1")
-    assert projects(found) == [("directory", "533К.12")]  # единственная карточка совпала со сводкой — не дублируется
+    # целая карточка прошлого проекта первой, сводка справочника отдельным вариантом после неё
+    assert projects(found) == [("project", "533К.12"), ("directory", "533К.12")]
     assert found[0]["customer"] == "ООО «МЕГАТРОН»" and found[0]["updated_at"].startswith("2026-11-03")
-    assert found[0]["addressee"]["receiver"] == "Мегатрон"
-    assert found[0]["addressee"]["shipping_point"] == "Москва, Тверская 1" and found[0]["addressee"]["carrier"] == "СДЭК"
-    assert found[0]["addressee"]["terms"] == "ДОСТАВКА ТК"
-
+    card_view = found[0]["addressee"]
+    assert (card_view["receiver"], card_view["shipping_point"], card_view["carrier"], card_view["terms"]) == (
+        "Мегатрон", "Москва, Тверская 1", "СДЭК", "ДОСТАВКА ТК")
+    summary = found[1]["addressee"]  # из справочника целиком: организация — название заказчика, а не поле карточки
+    assert (summary["receiver"], summary["shipping_point"], summary["carrier"]) == ("ООО «МЕГАТРОН»", "Москва, Тверская 1", "СДЭК")
 
 def test_directory_summary_takes_most_used_address_and_carrier(env):  # noqa: F811
     client, _ = env
@@ -56,11 +58,10 @@ def test_directory_summary_takes_most_used_address_and_carrier(env):  # noqa: F8
         good(client, f"600К.{number}", "ООО Альбатрос")
         card(client, f"600К.{number}", day, receiver="Альбатрос", shipping_point=point, carrier=carrier, contact=f"П{number}")
     good(client, "600К.9", "ООО Альбатрос")
-    top = suggest(client, "600К.9")[0]
+    top = suggest(client, "600К.9")[-1]
     assert top["source"] == "directory"
     assert top["addressee"]["shipping_point"] == "Тула, Мира 1" and top["addressee"]["carrier"] == "СДЭК"
     assert top["addressee"]["contact"] == "П3"  # получатели не повторялись — берётся последний
-
 
 def test_customer_from_query_when_project_has_no_goods_yet(env):  # noqa: F811
     client, _ = env
@@ -70,15 +71,18 @@ def test_customer_from_query_when_project_has_no_goods_yet(env):  # noqa: F811
     assert projects(suggest(client, "700К.1", customer="ООО МЕГАТРОН")) == [("project", "533К.12")]
 
 
-def test_latest_first_and_at_most_three_cards_after_the_summary(env):  # noqa: F811
+def test_latest_first_and_at_most_three_whole_cards_then_the_summary(env):  # noqa: F811
     client, _ = env
     for number, day in ((1, 2), (2, 9), (3, 5), (4, 7), (5, 4)):
         good(client, f"600К.{number}", "ООО Альбатрос")
         card(client, f"600К.{number}", day, receiver=f"П{number}", shipping_point=f"Адрес {number}")
     good(client, "600К.9", "ООО Альбатрос")
     found = suggest(client, "600К.9")
-    assert [item["project"] for item in found if item["source"] == "project"] == ["600К.4", "600К.3", "600К.5"]  # 600К.2 совпал со сводкой справочника
-
+    assert [item["project"] for item in found if item["source"] == "project"] == ["600К.2", "600К.4", "600К.3"]
+    assert found[-1]["source"] == "directory"
+    for item in found[:-1]:  # каждая карточка целиком из одного проекта: организация и адрес не перемешаны
+        number = item["project"][-1]
+        assert (item["addressee"]["receiver"], item["addressee"]["shipping_point"]) == (f"П{number}", f"Адрес {number}")
 
 def test_no_match_no_leakage_and_empty_cards_skipped(env):  # noqa: F811
     client, _ = env
@@ -131,3 +135,62 @@ def test_directory_counts_each_save_and_listing_is_readable(env):  # noqa: F811
     listing = client.get("/api/shipping/customers").json()["customers"]
     assert listing[0]["name"] == "ООО МЕГАТРОН" and listing[0]["addresses"][0]["uses"] == 2
     assert listing[0]["projects"] == ["533К.12"] and listing[0]["last_project"] == "533К.12"
+
+
+def test_same_name_customers_with_different_inn_are_never_guessed(env):  # noqa: F811
+    client, sessions = env
+    good(client, "533К.12", "ООО Мегатрон ИНН 7701234567")
+    good(client, "534К.1", "ООО Мегатрон ИНН 5001234567")
+    card(client, "533К.12", 3, receiver="А", shipping_point="Москва")
+    card(client, "534К.1", 4, receiver="Б", shipping_point="Тула")
+    good(client, "540К.1", "ООО Мегатрон")  # без ИНН: чей это Мегатрон — неизвестно
+    assert suggest(client, "540К.1") == []
+    with sessions() as session:
+        assert session.query(CustomerRow).count() == 2  # новый заказчик не заведён
+        assert session.get(CustomerProjectRow, "540К.1") is None  # связи нет
+    assert [p for _, p in projects(suggest(client, "540К.1", customer="ООО Мегатрон ИНН 5001234567"))] == ["534К.1", "534К.1"]
+
+
+def test_generic_names_give_no_cross_project_suggestions_without_inn(env):  # noqa: F811
+    client, _ = env
+    for number, name in ((1, "ИП Иванов"), (2, "Частное лицо"), (3, "Мега")):
+        good(client, f"700К.{number}", name)
+        card(client, f"700К.{number}", 3, receiver="Кто-то", shipping_point=f"Адрес {number}")
+        good(client, f"710К.{number}", name)
+        assert suggest(client, f"710К.{number}") == []
+    good(client, "720К.1", "ИП Иванов ИНН 7701234567")
+    card(client, "720К.1", 3, receiver="Иванов", shipping_point="Тула")
+    good(client, "720К.2", "ИП Иванов ИНН 7701234567")
+    assert [p for _, p in projects(suggest(client, "720К.2"))] == ["720К.1", "720К.1"]  # с ИНН — можно
+
+
+def test_long_values_do_not_break_the_delivery_save_or_the_directory_keys(env):  # noqa: F811
+    client, sessions = env
+    good(client, "533К.12", "ООО МЕГАТРОН")
+    long_address = "г. Москва, " + ", ".join(f"ул. Очень длинная {i}" for i in range(120))
+    assert len(long_address) > 1500
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, 3, 9, 0)
+    response = client.put("/api/shipping/project-addressee", json={
+        "project": "533К.12", "version": 0, "shipping_point": long_address, "contact": "И" * 255, "phone": "9" * 128, "carrier": "К" * 255})
+    assert response.status_code == 200, response.text
+    with sessions() as session:
+        rows = list(session.scalars(select(CustomerUseRow)))
+        assert rows and all(len(row.key) <= 512 for row in rows)  # Postgres: String(512) — иначе DataError
+        assert all(len(row.extra) <= 128 for row in rows)
+        assert any(row.kind == "address" and row.value.startswith("г. Москва") for row in rows)
+    from app.modules.shipping.customers import KEY_LIMIT, bounded_key
+    assert bounded_key("а" * 5000) != bounded_key("а" * 4999 + "б") and len(bounded_key("а" * 5000)) <= KEY_LIMIT
+
+
+def test_directory_failure_never_blocks_the_save(env, monkeypatch):  # noqa: F811
+    from sqlalchemy.exc import DataError
+    from app.modules.shipping import customers_infrastructure
+    client, sessions = env
+    good(client, "533К.12", "ООО МЕГАТРОН")
+
+    def broken(self, *args, **kwargs):
+        raise DataError("INSERT", {}, Exception("value too long for type character varying(512)"))
+    monkeypatch.setattr(customers_infrastructure.SqlAlchemyCustomerDirectory, "_remember", broken)
+    card(client, "533К.12", 3, receiver="Мегатрон", shipping_point="Москва")
+    stored = client.get("/api/shipping/project-addressee", params={"project": "533К.12"}).json()["addressee"]
+    assert stored["shipping_point"] == "Москва"

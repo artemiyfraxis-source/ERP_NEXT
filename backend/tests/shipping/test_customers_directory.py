@@ -255,3 +255,52 @@ def test_migration_up_down_up_and_constraints(tmp_path, monkeypatch):
     assert mine <= _tables(path)
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM shipping_customers").fetchone()[0] == 0
+
+
+# ------------------------------------------------------------------ замечания ревью #1079
+
+def test_person_rule_does_not_recase_organisations_or_quoted_text():
+    for raw in ('ооо «ромашка»', "ИП иванов иван", "ООО РОМАШКА Иванов", 'иванов "бизнес"', "ао мега"):
+        assert normalize_person(raw).text == raw
+    assert normalize_person("иванов иван").text == "Иванов Иван"
+
+
+def test_normalizer_refuses_rows_changed_after_the_scan(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        shipment.status, shipment.inherited_fields = "Новая", ""
+        session.commit()
+        changes, _ = address_normalize.scan(session)
+    with sessions() as session:  # чужая правка уже после просмотра
+        session.scalar(select(ShipmentRow)).version += 1
+        session.commit()
+    address_normalize.apply(sessions, changes, NOW)
+    shipments = [c for c in changes if c.table == "shipments" and c.status != "пропущено"]
+    assert shipments and all(c.status.startswith("ошибка") for c in shipments)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        assert (shipment.carrier, shipment.receiver) == ("сдек", 'ООО"Мега"')  # не тронуто
+        assert session.get(ProjectAddresseeRow, PROJECT).carrier == "СДЭК"  # а карточка, не менявшаяся, исправлена
+
+
+def test_normalizer_audit_has_before_after_and_leaves_directory_counters(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        shipment.status, shipment.inherited_fields = "Новая", ""
+        session.commit()
+        counters = sorted((r.kind, r.key, r.uses) for r in session.scalars(select(CustomerUseRow)))
+        changes, _ = address_normalize.scan(session)
+    address_normalize.apply(sessions, changes, NOW)
+    with sessions() as session:
+        events = {e.event_type: e.details for e in session.scalars(select(AuditEventRow)) if e.actor_name == address_normalize.ACTOR.name}
+        card = events["shipping.addressee_set"]
+        assert (card["before_carrier"], card["after_carrier"]) == ("сдек", "СДЭК")
+        assert (card["before_receiver"], card["after_receiver"]) == ('ООО"Мега"', "ООО «Мега»")
+        head = events["shipping.head_edited"]
+        assert (head["before_shipping_point"], head["after_shipping_point"]) == ("г Москва ,ул Ленина д5", "г. Москва, ул. Ленина д. 5")
+        assert (head["before_carrier"], head["after_carrier"]) == ("сдек", "СДЭК")
+        assert sorted((r.kind, r.key, r.uses) for r in session.scalars(select(CustomerUseRow))) == counters  # +1 не добавлено

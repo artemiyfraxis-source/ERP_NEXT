@@ -214,7 +214,9 @@ def normalize_person(text: object) -> Fix:
         return "-".join(part[:1].upper() + part[1:].lower() for part in word.split("-"))
 
     letters = re.sub(r"[^A-Za-zА-Яа-яЁё]", "", value)
-    if letters and (letters.islower() or (letters.isupper() and len(words) > 1)) and len(words) <= 4:
+    # Названия организаций («ООО …», «ИП …», с кавычками) попали в поле получателя — регистр у них свой, не трогаем.
+    organisation = bool(_ANY_QUOTE.search(value)) or bool(re.search(r"(?i)(?<![\wа-яё])(?:ооо|оао|зао|пао|ао|ип|нко|тсж|гуп|муп)(?![\wа-яё])", value))
+    if not organisation and letters and (letters.islower() or (letters.isupper() and len(words) > 1)) and len(words) <= 4:
         retitled = " ".join(title(word) for word in words)
         if retitled != value:
             value = retitled

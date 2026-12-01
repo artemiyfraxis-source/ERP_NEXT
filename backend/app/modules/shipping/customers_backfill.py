@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.shared.project_number import normalize_project_number
 
-from .customers import address_key, contact_key
+from .customers import address_key, bounded_key, contact_key
 from .customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory
 from .infrastructure import FinishedGoodRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow
 from .normalize_rules import normalize_address
@@ -86,7 +86,7 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
             uses.append(("contact", contact_key(contact, phone), contact.strip(), phone.strip()))
         carrier = " ".join(carrier.split())
         if carrier:
-            uses.append(("carrier", carrier.casefold(), carrier, ""))
+            uses.append(("carrier", bounded_key(carrier.casefold()), carrier[:255], ""))
         for kind, key, value, extra in uses:
             if not key:
                 continue

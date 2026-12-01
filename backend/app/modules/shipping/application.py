@@ -247,6 +247,8 @@ class SetProjectAddresseeCommand:
     expected_version: int | None
     actor: Actor
     now: datetime
+    # Справочник заказчиков пополняют правки людей; массовая нормализация вида счётчики применений не увеличивает.
+    track_directory: bool = True
 
 
 @dataclass(frozen=True)
@@ -305,6 +307,7 @@ class EditHeadCommand(ShipmentCommand):
     """Patch shipment fields; only legacy shipments interpret blanks as inheritance."""
     fields: dict
     refresh_delivery: bool = False
+    track_directory: bool = True
 
 
 @dataclass(frozen=True)
@@ -992,6 +995,17 @@ def issue_document(command: IssueDocumentCommand, uow: UnitOfWork) -> Shipment:
         return updated
 
 
+def _before_after(before, after, fields) -> dict:
+    """Прежние и новые значения изменённых полей — в событие аудита (`before_<поле>` / `after_<поле>`)."""
+    def text(value) -> str:
+        return "" if value is None else str(getattr(value, "value", value))
+    details = {}
+    for key in sorted(fields):
+        if hasattr(before, key) and text(getattr(before, key)) != text(getattr(after, key)):
+            details[f"before_{key}"], details[f"after_{key}"] = text(getattr(before, key)), text(getattr(after, key))
+    return details
+
+
 def _remember_delivery(uow: UnitOfWork, project: str, now: datetime, *, customer: str = "", **values) -> None:
     """Справочник заказчиков (01.12.2026): каждая запись данных доставки пополняет адреса, получателей и ТК заказчика.
     Заказчик проекта — из его ГП, а пока ГП нет — тот, к кому проект уже привязан."""
@@ -1034,11 +1048,13 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     uow.addressees.add(updated)
     _audit(_addressee_id(project), "shipping.addressee_set", command.actor, command.now, {
         "project": project, "fields": sorted(command.fields),
+        **_before_after(current, updated, command.fields),
     }, uow)
-    _remember_delivery(
-        uow, project, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
-        carrier=updated.carrier, upd_type=updated.upd_type.value if updated.upd_type else None,
-    )
+    if command.track_directory:
+        _remember_delivery(
+            uow, project, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
+            carrier=updated.carrier, upd_type=updated.upd_type.value if updated.upd_type else None,
+        )
     if updated.note != current.note:
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:warehouse-comment:{project}:v{updated.version}", now=command.now,
@@ -1079,14 +1095,15 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
         if updated is shipment:
             return shipment
         uow.shipments.add(updated)
-        if updated.lines:
+        if updated.lines and command.track_directory:
             _remember_delivery(
                 uow, updated.lines[0].project, command.now, customer=updated.customer, address=updated.shipping_point,
                 contact=updated.contact, phone=updated.phone, carrier=updated.carrier,
                 upd_type=updated.upd_type.value if updated.upd_type else None,
             )
         _audit(shipment.id, "shipping.head_edited", command.actor, command.now,
-               {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery}, uow)
+               {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery,
+                **_before_after(shipment, updated, fields)}, uow)
         if updated.note != shipment.note:
             projects = ", ".join(dict.fromkeys(line.project for line in updated.lines))
             publish_notification(uow.outbox, notification_requested(
