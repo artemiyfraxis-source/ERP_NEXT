@@ -43,8 +43,14 @@ describe("PackDecision", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Нет связи");
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
-  it("warehouse cannot edit manager permission", async () => {
+  it("warehouse with «Отгрузка — склад» edit can edit the permission (owner 27.11)", async () => {
     setRightsPrincipal({ user: { id: "u", name: "Склад", email: "s@example.test", department: "Склад" }, roles: ["receiver"], permissions: { shipping: "view", shipping_goods: "edit" } });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] })));
+    render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" }));
+    expect(await screen.findByLabelText("Изменить КБ1")).toBeEnabled();
+  });
+  it("a user with view only on both shipping sections sees permissions read-only", async () => {
+    setRightsPrincipal({ user: { id: "u", name: "Склад", email: "s@example.test", department: "Склад" }, roles: ["receiver"], permissions: { shipping: "view", shipping_goods: "view" } });
     vi.stubGlobal("fetch", vi.fn(async () => json({ permissions: [permission] })));
     render(<PackDecision project="П" editable />); fireEvent.click(screen.getByRole("button", { name: "Разрешения упаковки по КБ" }));
     expect(await screen.findByLabelText("Изменить КБ1")).toBeDisabled();
