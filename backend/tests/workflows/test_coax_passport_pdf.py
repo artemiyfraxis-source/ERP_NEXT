@@ -574,3 +574,13 @@ def test_a_concurrent_issue_of_another_basis_takes_the_next_version(production_a
     finally:
         module.SqlAlchemyPassportDocumentRepository.issue = real_issue
     assert archived and content.startswith(b"%PDF") and len(calls) == 2
+
+
+def test_the_otk_department_is_found_by_its_name_with_or_without_the_explanation():
+    """На проде отдел называется «Отдел технического контроля (ОТК)» — это тоже отдел ОТК."""
+    from app.workflows.coax_vswr_api import is_otk_department
+
+    for name in ("ОТК", " отдел  ОТК ", "Отдел технического контроля", "Отдел технического контроля (ОТК)"):
+        assert is_otk_department(name), name
+    for name in ("Производственный отдел", "Отдел снабжения", "Склад", ""):
+        assert not is_otk_department(name), name
