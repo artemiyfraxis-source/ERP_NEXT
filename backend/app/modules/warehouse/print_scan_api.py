@@ -93,17 +93,18 @@ def label_printer(_principal: Annotated[Principal, Depends(warehouse_view_princi
             .where(LabelJobRow.format == "tspl").order_by(LabelJobRow.created_at.desc(), LabelJobRow.id).limit(LABEL_JOBS)).all()
         lots = {lot.id: lot for lot in uow.session.scalars(select(StockLotRow).where(
             StockLotRow.id.in_([row.lot_id for row in rows if row.lot_id])))} if any(row.lot_id for row in rows) else {}
-    jobs = []
-    for row in rows:
-        lot = lots.get(row.lot_id) if row.lot_id else None
-        # A «lot» job without a warehouse lot is the label of a production intake act (finished_goods_label.py: lot_id =
-        # the act id, no FK) — it is reprinted from «Приёмка с производства», not here.
-        what = KIND_TEXT.get(row.kind) or (f"ГРН {lot.grn}{'/' + lot.package if lot.package else ''}" if lot else "Этикетка ГП")
-        jobs.append({"id": str(row.id), "kind": row.kind, "what": what, "article": lot.article if lot else "",
-                     "name": lot.name if lot else "", "warehouse": lot.warehouse if lot else "",
-                     "lot_id": str(row.lot_id) if lot else None, "copies": row.copies, "by": row.created_by,
-                     "at": _moment(row.created_at), "status": row.status, "finished_at": _moment(row.finished_at),
-                     "error": row.error or ""})
+        # Lots are read while the session is open: after it closes their attributes are detached (01.12 500).
+        jobs = []
+        for row in rows:
+            lot = lots.get(row.lot_id) if row.lot_id else None
+            # A «lot» job without a warehouse lot is the label of a production intake act (finished_goods_label.py: lot_id =
+            # the act id, no FK) — it is reprinted from «Приёмка с производства», not here.
+            what = KIND_TEXT.get(row.kind) or (f"ГРН {lot.grn}{'/' + lot.package if lot.package else ''}" if lot else "Этикетка ГП")
+            jobs.append({"id": str(row.id), "kind": row.kind, "what": what, "article": lot.article if lot else "",
+                         "name": lot.name if lot else "", "warehouse": lot.warehouse if lot else "",
+                         "lot_id": str(row.lot_id) if lot else None, "copies": row.copies, "by": row.created_by,
+                         "at": _moment(row.created_at), "status": row.status, "finished_at": _moment(row.finished_at),
+                         "error": row.error or ""})
     # `online` — the TSC's agent asked for jobs lately (it polls every 3 s); the card says «Нет связи с ПК» otherwise.
     # Templates are stored and looked up by the PRINT SETTINGS printer name (labels_application.selected_template_in),
     # not by the queue name the agent reports: the card shows and edits exactly that key.

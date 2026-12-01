@@ -132,3 +132,33 @@ def test_mixed_production_batch_preserves_response_order_and_replays_both_catego
     assert again.replayed and [good.accepted for good in again.goods] == [2, 3]
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(GrnRegistryRow)) == 2
+
+
+@pytest.mark.parametrize("size", [(58, 30), (58, 40)])
+def test_new_act_label_fits_the_small_label_without_the_act_id(shop, size):
+    # 01.12 owner: «не могу напечатать этикетки» on 533К.12 — the context line carried the act's UUID and the project
+    # twice («Заказ: 533К.12 · Проект: 533К.12 · Акт: 422bc64d-…»), did not fit 58×30 and refused every FRX act label.
+    from app.modules.warehouse.labels.settings import PrintSettings
+    from app.modules.warehouse.labels_application import render_builtin
+    from app.workflows.finished_goods_label import act_label_data
+    _, sessions, factory = shop
+    good = _register(factory)
+    accepted = _accept(factory, good.id, 2)
+    content = act_label_data(sessions, accepted.grn).content
+    assert content.category == "FRX"
+    line = content.value("context")
+    assert "Акт" not in line and str(accepted.grn_id) not in line
+    assert line.count(good.project) <= 1
+    layout = render_builtin(content, PrintSettings(width_mm=size[0], height_mm=size[1]))
+    assert layout is not None
+
+
+def test_context_line_drops_ids_and_repeats():
+    from app.modules.warehouse.labels.layout import GrnLabelData
+    from app.modules.warehouse.labels.template import _context_line
+    labels = (("production_order", "Заказ"), ("project", "Проект"), ("acceptance_document", "Акт"))
+    data = GrnLabelData("FRX.26.000002", "533К.12 КБ2", "Кабель", "250", "шт", "", None, category="FRX", context={
+        "production_order": "533К.12", "project": "533К.12", "acceptance_document": "422bc64d-0ae9-5edb-b2b0-8d9f2051e85b"})
+    assert _context_line(data, labels) == ""
+    other = replace(data, sku="", context={"production_order": "533К.12", "project": "533К.13", "acceptance_document": "А-17"})
+    assert _context_line(other, labels) == "Заказ: 533К.12 · Проект: 533К.13 · Акт: А-17"
