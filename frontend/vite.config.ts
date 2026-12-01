@@ -68,6 +68,8 @@ export default defineConfig({
   server: {
     host: "127.0.0.1",
     port: 5176,
+    // СТО из docs/quality показывается в «Методике проверки» ВАЦ (импорт `?raw`): docs — рядом с frontend.
+    fs: { allow: [".", "../docs/quality"] },
     proxy: {
       "/api": "http://127.0.0.1:8021",
     },
