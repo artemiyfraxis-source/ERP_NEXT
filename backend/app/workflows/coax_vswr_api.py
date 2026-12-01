@@ -43,9 +43,11 @@ from app.modules.production.vswr import (
 )
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionStatus
+from app.shared.project_number import normalize_project_number
 from app.modules.references.coax_vswr import (
     SOURCE_CUSTOMER,
     CustomerNormError,
+    cable_card,
     cable_standard,
     components_of,
     customer_norm,
@@ -59,6 +61,14 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 from app.shared.stored_files import file_response
 from app.shared.vna_capture import CaptureSettings
+from app.workflows.coax_passport_form import (
+    cable_row,
+    climatic_rows,
+    electrical_rows,
+    made_on,
+    mechanical_rows,
+    parameter_rows,
+)
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
 
@@ -709,6 +719,7 @@ def serial_passport(
     sample = None
     if latest is None and control["mode"] == "sample" and not vswr_in_sample(control, position):
         sample = _sample_result(uow_factory, task, control)
+    certificate = _certificate(uow_factory, task, document, etk_side, cable, standard, loaded, latest, now)
     return {
         "product": {
             "task_id": str(task.id), "task_number": task.number, "project": task.project, "item": task.item,
@@ -733,4 +744,43 @@ def serial_passport(
         "verdict": latest.verdict.value if latest else None,
         "inspector": checks[0]["inspector"] if checks else None,
         "inspected_at": checks[0]["inspected_at"] if checks else None,
+        "certificate": certificate,
+    }
+
+
+def _customer(uow_factory, project: str) -> str | None:
+    """Заказчик проекта из списка проектов плана (`production_plan_projects`); не задан — None."""
+    canon = normalize_project_number(project)
+    with uow_factory() as uow:
+        found = next((item.customer for item in uow.plan_projects.list()
+                      if normalize_project_number(item.project) == canon and str(item.customer or "").strip()), "")
+    return str(found).strip() or None
+
+
+def _certificate(uow_factory, task, document: Mapping[str, Any], etk_side: Mapping[str, Any], cable: Mapping[str, Any],
+                 standard: str, loaded, latest: VswrMeasurement | None, now: datetime) -> dict[str, Any]:
+    """Сведения «Паспорта качества» (форма без чертежа, владелец 01.12): шапка (заказчик, заказ, даты; номера задания «ПЗ-…» в паспорте нет — владелец 01.12: «вместо ПЗ — понятные номера») и
+    строки разделов «Параметры», «Механические», «Климатические», «Электрические» (справочные — по кабелю) — только
+    то, что есть в ЭТК и справочниках; КСВН и диапазон частот клиент печатает из нормы и замера."""
+    name = str(cable.get("name") or "")
+    card = cable_card(loaded[1], name) if loaded is not None and name else None
+    wire = cable_row(loaded[2], card, name) if loaded is not None and name else {}
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    coax = config.get("coax") if isinstance(config, Mapping) else None
+    band = etk_side.get("bandMhz")
+    band_to = band[1] if isinstance(band, (list, tuple)) and len(band) > 1 else None
+    made, made_source = made_on(task, latest.measured_at if latest is not None else None)
+    ends = [end for end in etk_side.get("ends") or () if isinstance(end, Mapping)]
+    return {
+        "issued_on": now.date().isoformat(),
+        "made_on": made.isoformat() if made is not None else None,
+        "made_on_source": made_source,
+        "customer": _customer(uow_factory, task.project),
+        "order_number": task.project,
+        "quantity": 1,
+        "parameters": parameter_rows(coax if isinstance(coax, Mapping) else None, ends, etk_side.get("lengthM"),
+                                     name, standard, card, wire),
+        "mechanical": mechanical_rows(card),
+        "climatic": climatic_rows(card, wire),
+        "electrical": electrical_rows(card, wire, cable.get("lossDbM"), band_to),
     }
