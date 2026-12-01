@@ -495,11 +495,8 @@ def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     pdf.fields(rows)
 
 
-REFERENCE_NOTE = "Справочно — по данным изготовителей кабеля и соединителей; при приёмке у изделия проверяется КСВН."
-
-
 def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """Как в паспортах Планара: сначала то, что проверяется при выпуске (норма КСВН), затем справочные данные."""
+    """Как в паспортах Планара: сначала то, что проверяется при выпуске (норма КСВН), затем данные кабеля."""
     rows = technical_rows(passport)
     pdf.section("2 Основные технические данные", keep=min(10 + 5.4 * ((len(rows) + 1) // 2), 40))
     # Владелец 01.12.2026: «надо показывать просто максимум без лишнего» — норма и полоса двумя строками, без основания
@@ -512,7 +509,6 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
         pdf.fields([[("КСВН, не более", norm_line(norm))]])
     if rows:
         pdf.pairs(rows)
-        pdf.note(REFERENCE_NOTE, size=8.0)
 
 
 def _section_3(pdf: FraxisPdf) -> None:
