@@ -1,0 +1,116 @@
+import { api, type ProductionBox } from "./api";
+
+/** ОТК по изделиям (план ОТК v2, 0223): доска, карточка изделия, чек-лист, решение и брак. */
+
+export type QcItemState = "waiting" | "open" | "rework" | "rejected" | "accepted" | "scrapped";
+export type QcColumn = "waiting" | "rework" | "rejected" | "accepted";
+export type QcDisposition = "Доработка" | "Списание" | "Использовать как есть";
+
+export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number }
+
+export interface QcBoardItem {
+  serial_id: string;
+  position: number;
+  serial_number: string;
+  factory_number: string | null;
+  /** «.КБ1.3» — номер без «FRX.<проект>», иначе «№ 3». */
+  short: string;
+  state: QcItemState;
+  state_name: string;
+  attempt: number;
+  /** Версия открытой попытки (0 — попытки ещё нет): её шлёт запись проверки и решения. */
+  version: number;
+  /** Версия последней попытки — для решения по браку. */
+  review_version: number;
+  reason: string;
+  defect_number: string | null;
+  defect_character: string;
+  defect_description: string;
+  decided_at: string | null;
+  inspector: string;
+  disposition: QcDisposition | null;
+  act_reference: string;
+  disposed_by: string;
+  disposed_at: string | null;
+}
+
+export interface QcBoardGroup {
+  key: string;
+  column: QcColumn;
+  kind: "items" | "batch" | "defect" | "box_reject";
+  task: QcTaskRef | null;
+  /** «КСВН каждое · паспорт» — что требует ЭТК. */
+  control: string;
+  handed_at: string | null;
+  items: QcBoardItem[];
+  box?: ProductionBox;
+  defect?: { id: string; number: string; version: number; quantity: number; character: string; description: string; operator: string };
+  rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; box: string };
+}
+
+export interface QcBoard { groups: QcBoardGroup[]; workshop_defects: number; expired_instruments: number; accepted_days: number }
+
+export type QcCheckKind = "visual" | "dimensions" | "marking" | "vswr" | "continuity" | "insulation" | "passport";
+
+export interface QcItemCheck {
+  position: number;
+  kind: QcCheckKind;
+  title: string;
+  criterion: string;
+  source: string;
+  tools: string;
+  required: boolean;
+  result: "ok" | "fail" | null;
+  value: string;
+  instrument_id: string | null;
+  suggested_instrument_id: string | null;
+  checked_by: string;
+  checked_at: string | null;
+}
+
+export interface QcVswr {
+  id: string; attempt: number; max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null;
+  verdict: "pass" | "fail" | "border"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
+}
+
+export interface QcItemCard {
+  item: QcBoardItem & {
+    task: QcTaskRef;
+    etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
+    handed_at: string | null;
+    status: string;
+    can_check: boolean;
+    blocked: string;
+    state_label: string;
+  };
+  checks: QcItemCheck[];
+  vswr: QcVswr | null;
+  measurements: QcVswr[];
+  attempts: Array<{ attempt: number; state: string; state_name: string; decided_at: string | null; inspector: string; reason: string;
+    defect_number: string | null; defect_character: string; disposition: QcDisposition | null }>;
+  instruments: Array<{ id: string; inventory_number: string; name: string; verification_due: string | null }>;
+  defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
+  sto: { designation: string; revision: string; title: string };
+  machine: { vna: boolean; analyser_id: string | null; link: string };
+}
+
+export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
+
+const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+
+export const qualityApi = {
+  board: () => api<QcBoard>("/api/production/qc/board"),
+  scan: (query: string) => api<{ items: Array<{ serial_id: string; serial_number: string; factory_number: string | null; task_number: string; status: string }> }>(
+    `/api/production/qc/scan?q=${encodeURIComponent(query)}`),
+  item: (serialId: string) => api<QcItemCard>(`/api/production/qc/items/${serialId}`),
+  check: (serialId: string, position: number, body: { version: number; result: "ok" | "fail" | null; value?: string; instrument_id?: string | null }) =>
+    api<{ version: number; attempt: number }>(`/api/production/qc/items/${serialId}/checks/${position}`, json(body)),
+  decide: (serialId: string, body: { version: number; decision: "accept" | "rework" | "reject"; reason?: string; defect_character?: string; defect_description?: string }) =>
+    api<{ state: string; state_name: string; defect_number: string | null; attempt: number }>(`/api/production/qc/items/${serialId}/decision`, json(body)),
+  dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
+    api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
+      json({ version, disposition, act_reference: actReference })),
+  rework: (taskId: string, operationId: string) =>
+    api<{ items: QcReworkItem[] }>(`/api/production/qc/rework?task_id=${encodeURIComponent(taskId)}&operation_id=${encodeURIComponent(operationId)}`),
+  reworkDone: (serialId: string) => api<{ serial_id: string; status: string }>(`/api/production/my/serials/${serialId}/rework-done`, { method: "POST" }),
+};

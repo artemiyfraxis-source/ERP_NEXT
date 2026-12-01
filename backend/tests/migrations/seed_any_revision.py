@@ -281,6 +281,8 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_machine_snapshots", "last_state_at"): None,
     # 0222: a serial gets its factory number only at label print (all three set together or none).
     **{("production_serials", name): None for name in ("item_serial", "product_designation", "factory_number")},
+    # 0223: an item's status is one of five words (CHECK); a seeded item is still in work.
+    ("production_serials", "status"): "В работе",
     ("warehouse_scan_jobs", "instrument_id"): None,
     # Before 0167 arbitrary statuses were allowed; ACTIVE now needs all evidence despite nullable-date CHECKs.
     ("production_instruments", "status"): "Действует",

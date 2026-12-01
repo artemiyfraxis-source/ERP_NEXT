@@ -243,6 +243,8 @@ class SerialStatus(str, Enum):
     QC_ACCEPTED = "Принято ОТК"
     FINISHED_GOODS = "Сдано на ГП"
     DEFECT = "Брак"
+    # ОТК по изделиям (0223): «На доработку» или решение «Доработка» по браку — изделие у монтажника до «Сдать после доработки».
+    REWORK = "На доработке"
 
 
 class InstrumentStatus(str, Enum):

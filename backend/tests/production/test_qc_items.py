@@ -1,0 +1,317 @@
+"""ОТК по изделиям (владелец 27.11.2026, план ОТК v2): доска, карточка, чек-лист из ЭТК, решение, брак, доработка,
+итог коробки по номерам изделий."""
+
+from datetime import timedelta
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.main import app
+from app.modules.production.infrastructure import (
+    ProductionQcDecisionRow,
+    ProductionQcInspectionRow,
+    ProductionQcReviewRow,
+    ProductionSerialRow,
+)
+from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_checklist, number_text
+from app.modules.production.traceability import BoxStatus, ProductionBox
+from tests.production.test_api import production_api  # noqa: F401
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _instrument, _launch
+from tests.workflows.test_qc_plan_api import OPERATIONS, _coax_card
+
+QUALITY = {"quality": "edit", "production": "edit"}
+COAX = {"coax": {"cableLength": 500, "cableArt": "RG-316", "cableName": "RG-316",
+                 "sideA": {"article": "SMA-J-1", "type": "SMA-male"}, "sideB": {"article": "SMA-P-2", "type": "SMA-female"}}}
+VISUAL = {"kind": "visual", "title": "Внешний осмотр", "method": "СТО ФРАК-001-2026, разд. 4.1", "tools": ["Лупа 4×"],
+          "items": [{"operation": "2. Пайка", "text": "Галтель ровная", "tolerance": ""}]}
+DIMENSIONS = {"kind": "dimensions", "title": "Размеры", "method": "СТО ФРАК-001-2026, разд. 4.1", "tools": ["Рулетка"],
+              "items": [{"operation": "1. Резка", "text": "Длина отрезка", "tolerance": "500 ± 5 мм"}]}
+CONTINUITY = {"kind": "continuity", "title": "Прозвонка", "method": "СТО ФРАК-001-2026, разд. 4.4.5", "tools": [],
+              "items": []}
+VSWR = {"mode": "all", "every": None, "norm_vswr_max": 1.99, "band_mhz": [1, 12400], "norm_status": "ok", "norm_reason": "",
+        "basis": "по комплектующим: SMA-C58P ≤ 1,398 ×2", "source": "components"}
+
+
+# --- Чек-лист -----------------------------------------------------------------------------------------------------
+
+
+def _kinds(rows):
+    return [(row.kind, row.required) for row in rows]
+
+
+def test_coax_with_vswr_and_passport_checks_items_without_continuity():
+    rows = build_checklist(ChecklistFacts(
+        checks=(VISUAL, DIMENSIONS, CONTINUITY), coax=True, vswr=VSWR, marks=({"operation": "2.", "text": "FRX.831К.КБ1.{№}"},),
+        factory_number="FRX.831К.КБ1.3", passport=True, length_mm=500))
+    assert _kinds(rows) == [("visual", True), ("dimensions", True), ("marking", True), ("vswr", True), ("passport", False)]
+    assert [row.position for row in rows] == [1, 2, 3, 4, 5]
+    vswr = rows[3]
+    assert vswr.criterion == "≤ 1,99 в полосе 1–12 400 МГц" and vswr.source.startswith("по комплектующим")
+    assert rows[1].criterion == "Длина отрезка 500 ± 5 мм" and rows[1].source.startswith("КД; ЭТК оп. 1")
+    assert rows[2].criterion == "заводской номер FRX.831К.КБ1.3 на этикетке, читается" and rows[2].tools == "скан QR этикетки"
+
+
+def test_customer_norm_is_named_and_a_missing_threshold_is_not_invented():
+    customer = build_checklist(ChecklistFacts(checks=(), coax=True, vswr={**VSWR, "source": "customer"}))
+    assert customer[0].source.startswith("норма заказчика из КД")
+    missing = build_checklist(ChecklistFacts(checks=(DIMENSIONS | {"items": []},), coax=True,
+                                             vswr={**VSWR, "norm_status": "undefined", "norm_vswr_max": None,
+                                                   "norm_reason": "нет паспортной нормы"}))
+    assert missing[0].criterion == NO_NORM and missing[1].criterion == f"{NO_NORM} (нет паспортной нормы)"
+
+
+def test_fakra_without_vswr_checks_continuity_and_out_of_sample_unit_is_not_measured():
+    rows = build_checklist(ChecklistFacts(checks=(VISUAL, CONTINUITY), coax=True, vswr={**VSWR, "mode": "none"}))
+    assert _kinds(rows) == [("visual", True), ("vswr", False), ("continuity", True)]
+    assert rows[2].criterion == "центр и экран без обрыва и замыкания"
+    sample = {**VSWR, "mode": "sample", "every": 50}
+    assert build_checklist(ChecklistFacts(coax=True, vswr=sample, position=1))[0].required is True
+    assert build_checklist(ChecklistFacts(coax=True, vswr=sample, position=2))[0].required is False
+
+
+def test_harness_checks_circuits_and_insulation_only_when_the_etk_asks():
+    insulation = {**CONTINUITY, "items": [
+        {"operation": "5. Контроль", "text": "Прозвонить цепи тестером", "tolerance": ""},
+        {"operation": "5. Контроль", "text": "Сопротивление изоляции", "tolerance": "≥ 20 МОм"}]}
+    rows = build_checklist(ChecklistFacts(checks=(VISUAL, insulation)))
+    assert _kinds(rows) == [("visual", True), ("continuity", True), ("insulation", True)]
+    assert rows[1].title == "Прозвонка цепей" and rows[2].criterion == "Сопротивление изоляции ≥ 20 МОм"
+    assert _kinds(build_checklist(ChecklistFacts(checks=(VISUAL, CONTINUITY)))) == [("visual", True), ("continuity", True)]
+    assert number_text(1.0) == "1" and number_text(12400, 0) == "12 400" and number_text(1.398, 3) == "1,398"
+
+
+# --- Поток по HTTP --------------------------------------------------------------------------------------------------
+
+
+def _hand(task: dict, quantity: int, minutes: int = 0) -> ProductionBox:
+    """Монтажник сдал коробку финальной операции: N изделий — в «Ждут ОТК»."""
+    with app.state.production_uow_factory() as uow:
+        loaded = uow.production.get(UUID(task["id"]))
+        final = loaded.final_operation
+        moment = NOW + timedelta(minutes=minutes)
+        box = ProductionBox(
+            id=uuid4(), number=f"{abs(hash(moment)) % 999999:06d}-1", version=1, task_id=loaded.id, operation_id=final.id,
+            item=loaded.item, operation_position=final.position, operator_id=UUID("10000000-0000-0000-0000-000000000002"),
+            quantity=Decimal(quantity), consumed=Decimal(0), reserved=Decimal(0), status=BoxStatus.OPERATOR_CLOSED,
+            created_at=moment, closed_at=moment, closed_by="Оператор")
+        uow.boxes.save(box)
+        uow.commit()
+    return box
+
+
+def _caliper(client):
+    response = client.post("/api/production/instruments", json={
+        "inventory_number": "СИ-020", "name": "Штангенциркуль ШЦ-I-150", "instrument_type": "Штангенциркуль",
+        "verification_number": "ПВ-1", "verified_at": "2026-09-01T00:00:00", "verification_due": "2027-09-01T00:00:00"})
+    assert response.status_code == 200, response.text
+    return response.json()["instrument"]
+
+
+def _coax_task(client, key, quantity=3):
+    _as(QUALITY)
+    return _launch(client, _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}}}),
+                   key=key, quantity=quantity)
+
+
+def _board(client):
+    response = client.get("/api/production/qc/board")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _items(board, column):
+    return [item for group in board["groups"] if group["column"] == column for item in group["items"]]
+
+
+def _card(client, serial_id):
+    response = client.get(f"/api/production/qc/items/{serial_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _pass_manual_checks(client, serial_id, caliper):
+    card = _card(client, serial_id)
+    version = card["item"]["version"]
+    for check in card["checks"]:
+        if check["kind"] in ("vswr", "passport"):
+            continue
+        body = {"version": version, "result": "ok"}
+        if check["kind"] == "dimensions":
+            body["instrument_id"] = caliper["id"]
+        response = client.post(f"/api/production/qc/items/{serial_id}/checks/{check['position']}", json=body)
+        assert response.status_code == 200, response.text
+        version = response.json()["version"]
+    return version
+
+
+def _decide(client, serial_id, version, decision, **extra):
+    return client.post(f"/api/production/qc/items/{serial_id}/decision",
+                       json={"version": version, "decision": decision, **extra})
+
+
+def test_a_handed_box_opens_its_items_and_the_board_keeps_the_rest_out(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "qc-items-1")
+    _hand(task, 2)
+
+    board = _board(client)
+
+    waiting = _items(board, "waiting")
+    assert [item["position"] for item in waiting] == [1, 2] and {item["state"] for item in waiting} == {"waiting"}
+    group = next(group for group in board["groups"] if group["column"] == "waiting")
+    assert group["kind"] == "items" and group["control"] == "КСВН каждое" and group["task"]["number"] == task["number"]
+    card = _card(client, waiting[0]["serial_id"])
+    assert card["item"]["can_check"] is True and card["item"]["attempt"] == 1
+    assert [check["kind"] for check in card["checks"]] == ["visual", "dimensions", "vswr"]
+    assert card["machine"]["link"].startswith("?section=machines&tab=vna&otk_serial=")
+    # Номера внутри задания взаимозаменяемы до решения: третий тоже можно взять, пока есть место в сданной коробке.
+    third = client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"][2]
+    assert _card(client, third["id"])["item"]["can_check"] is True
+    for item in waiting:
+        assert client.post(f"/api/production/qc/items/{item['serial_id']}/checks/1", json={"version": 0, "result": "ok"}).status_code == 200
+    blocked = _card(client, third["id"])["item"]
+    assert blocked["can_check"] is False and "не сдано" in blocked["blocked"]
+    refused = client.post(f"/api/production/qc/items/{third['id']}/checks/1", json={"version": 0, "result": "ok"})
+    assert refused.status_code == 422 and "не сдано" in refused.json()["detail"]
+
+
+def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_decided_by_items(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "qc-items-2", quantity=2)
+    box = _hand(task, 2)
+    caliper = _caliper(client)
+    analyser = _instrument(client)
+    first, second = (item["serial_id"] for item in _items(_board(client), "waiting"))
+
+    card = _card(client, first)
+    dimensions = next(check for check in card["checks"] if check["kind"] == "dimensions")
+    refused = client.post(f"/api/production/qc/items/{first}/checks/{dimensions['position']}", json={"version": 0, "result": "ok"})
+    assert refused.status_code == 422 and "СИ" in refused.json()["detail"]
+    version = _pass_manual_checks(client, first, caliper)
+    no_vswr = _decide(client, first, version, "accept")
+    assert no_vswr.status_code == 422 and "КСВН не померен" in no_vswr.json()["detail"]
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    stale = _decide(client, first, version - 1, "accept")
+    assert stale.status_code == 409
+    assert _decide(client, first, version, "accept").json()["state"] == "accepted"
+
+    # Брак второго изделия: номер брака, колонка «Брак — решение»; партией коробку уже не принять.
+    version = _pass_manual_checks(client, second, caliper)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2)).status_code == 200
+    rejected = _decide(client, second, version, "reject", defect_character="4.8.16 КСВН вне нормы",
+                       defect_description="КСВН 1,42 > 1,35")
+    assert rejected.status_code == 200 and rejected.json()["defect_number"].startswith("Б-")
+    board = _board(client)
+    assert [item["serial_id"] for item in _items(board, "rejected")] == [second]
+    assert [item["serial_id"] for item in _items(board, "accepted")] == [first]
+    numeric = client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 2, "rejected": 0, "defect_character": "", "defect_description": "", "instrument_ids": []})
+    assert numeric.status_code == 422 and "по номерам" in numeric.json()["detail"]
+
+    # Списание — решение «Ресурсного планирования»: все изделия коробки решены, коробка принята по номерам.
+    item = _items(board, "rejected")[0]
+    _as({"production": "edit"}, name="Мастер")
+    disposed = client.post(f"/api/production/qc/items/{second}/disposition", json={
+        "version": item["review_version"], "disposition": "Списание", "act_reference": "Акт 22.09-01"})
+    assert disposed.status_code == 200, disposed.text
+    with app.state.production_uow_factory() as uow:
+        inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
+        assert (inspection.accepted, inspection.rejected) == (1, 1)
+        assert "4.8.16" in inspection.defect_character
+        decision = uow.session.scalar(select(ProductionQcDecisionRow).where(ProductionQcDecisionRow.inspection_id == inspection.id))
+        assert decision.disposition == "Списание" and decision.act_reference == "Акт 22.09-01"
+        statuses = {str(row.id): (row.status, row.current_box_id) for row in uow.session.scalars(select(ProductionSerialRow))}
+        assert statuses[first] == ("Принято ОТК", box.id) and statuses[second] == ("Брак", box.id)
+        assert uow.boxes.get(box.id).status is BoxStatus.CONFIRMED
+    rejections = client.get("/api/production/qc/rejections").json()["rejections"]
+    assert [row["status"] for row in rejections] == ["Решение принято"]
+
+
+def test_rework_goes_to_the_fitter_and_comes_back_as_a_new_attempt_with_a_fresh_measurement(production_api):  # noqa: F811
+    client, operator_id = production_api
+    task = _coax_task(client, "qc-items-3", quantity=1)
+    _hand(task, 1)
+    caliper = _caliper(client)
+    analyser = _instrument(client)
+    [serial_id] = [item["serial_id"] for item in _items(_board(client), "waiting")]
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    version = _pass_manual_checks(client, serial_id, caliper)
+    assert _decide(client, serial_id, version, "rework").status_code == 422
+    assert _decide(client, serial_id, version, "rework", reason="усадка ТУТ с пузырём").status_code == 200
+    assert [item["state"] for item in _items(_board(client), "rework")] == ["rework"]
+    check = client.post(f"/api/production/qc/items/{serial_id}/checks/1", json={"version": 0, "result": "ok"})
+    assert check.status_code == 422 and "доработке" in check.json()["detail"]
+
+    final = next(op for op in client.get(f"/api/production/tasks?task={task['id']}").json()["tasks"][0]["operations"] if op["final"])
+    _as({"myops": "edit"}, name="Оператор")
+    rework = client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={final['id']}").json()["items"]
+    assert [item["reason"] for item in rework] == ["усадка ТУТ с пузырём"]
+    assert client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={uuid4()}").json() == {"items": []}
+    assert client.post(f"/api/production/my/serials/{serial_id}/rework-done").status_code == 200
+    assert client.post(f"/api/production/my/serials/{serial_id}/rework-done").status_code == 422
+
+    _as(QUALITY)
+    [waiting] = _items(_board(client), "waiting")
+    assert (waiting["state"], waiting["attempt"]) == ("waiting", 2)
+    card = _card(client, serial_id)
+    assert card["vswr"] is None and all(check["result"] is None for check in card["checks"])
+    version = _pass_manual_checks(client, serial_id, caliper)
+    assert "КСВН не померен" in _decide(client, serial_id, version, "accept").json()["detail"]
+
+
+def test_scan_finds_the_item_by_its_factory_number_as_typed_on_a_latin_keyboard(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "qc-items-4", quantity=1)
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionSerialRow).where(ProductionSerialRow.task_id == UUID(task["id"])).values(
+            item_serial=3, product_designation="КБ1", factory_number="FRX.591K.3.КБ1.3"))
+        uow.commit()
+
+    found = client.get("/api/production/qc/scan", params={"q": "frx.591k.3.kb1.003"}).json()["items"]
+
+    assert [item["factory_number"] for item in found] == ["FRX.591K.3.КБ1.3"]
+    assert client.get("/api/production/qc/scan", params={"q": "FRX.591K.3.КВ1.3"}).json()["items"] == []
+    _as({"myops": "view"}, name="Монтажник")
+    assert client.get("/api/production/qc/board").status_code == 403
+
+
+def test_a_harness_without_item_marks_is_checked_as_a_batch_box(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    packing = [{"position": 1, "code": "BOX", "type": "box", "title": "Упаковка", "card": {
+        "name": "Упаковка", "tooling": [], "steps": [{"kind": "Контроль", "text": "Прозвонить цепи тестером", "tolerance": ""}]}}]
+    task = _launch(client, _coax_card(operations=packing, config=None, norm=None, index="КБ8"), key="qc-items-5", quantity=20)
+    box = _hand(task, 20)
+
+    [group] = _board(client)["groups"]
+
+    assert group["kind"] == "batch" and group["box"]["id"] == str(box.id) and group["items"] == []
+
+
+def test_the_database_refuses_a_second_open_attempt_and_a_reject_without_its_number(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "qc-items-6", quantity=1)
+    with app.state.production_uow_factory() as uow:
+        serial = uow.session.scalar(select(ProductionSerialRow).where(ProductionSerialRow.task_id == UUID(task["id"])))
+        serial_id = serial.id
+
+    def insert(**values):
+        with app.state.production_uow_factory() as uow:
+            uow.session.add(ProductionQcReviewRow(**{
+                "id": uuid4(), "serial_id": serial_id, "attempt": 1, "state": "open", "version": 1, "opened_at": NOW,
+                **values}))
+            uow.session.flush()
+            uow.commit()
+
+    insert()
+    for values in ({"attempt": 2}, {"attempt": 3, "state": "rejected", "decided_at": NOW, "inspector_id": UUID(int=1)},
+                   {"attempt": 4, "state": "closed"}, {"attempt": 0, "state": "accepted"}):
+        with pytest.raises(IntegrityError):
+            insert(**values)
+    with app.state.production_uow_factory() as uow:
+        with pytest.raises(IntegrityError):
+            uow.session.execute(update(ProductionSerialRow).where(ProductionSerialRow.id == serial_id).values(status="Потерян"))
+            uow.session.flush()

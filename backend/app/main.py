@@ -95,6 +95,7 @@ from .modules.production import mating_api as production_mating_api
 from .modules.production import vna_check_api as production_vna_check_api
 from .workflows import vna_plan_api
 from .workflows import qc_plan_api
+from .workflows import qc_items_api
 from .workflows import vna_bench_api, vna_measurement_api, vna_screens_api
 from .workflows import receiving_by_upd_api
 from .workflows import shipping_upd_scan_api
@@ -212,6 +213,7 @@ app.include_router(production_mating_api.router)
 app.include_router(production_vna_check_api.router)
 app.include_router(vna_plan_api.router)
 app.include_router(qc_plan_api.router)
+app.include_router(qc_items_api.router)
 app.include_router(vna_measurement_api.router)
 app.include_router(vna_bench_api.router)
 app.include_router(vna_screens_api.router)

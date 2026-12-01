@@ -1,0 +1,85 @@
+/* ОТК по изделиям (план ОТК v2 §2): доска из четырёх колонок, карточка изделия, брак. Цвета — тоны приложения. */
+
+.qc-board { display: flex; flex-direction: column; gap: 8px; }
+.qcb-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; }
+.qcb-filter { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.qcb-filter select { min-width: 120px; }
+.qcb-counts { display: flex; gap: 16px; font-size: 13px; color: var(--muted-foreground); }
+.qcb-scan { display: flex; gap: 8px; margin-left: auto; flex: 0 1 460px; min-width: 280px; }
+.qcb-scan input { flex: 1; min-width: 0; }
+.qcb-scan-error { margin: 0; }
+.qcb-columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; align-items: start; }
+.qcb-column { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; background: var(--panel-soft); border: 1px solid var(--border); border-radius: 8px; }
+.qcb-column > h2 { margin: 0 0 0 4px; font-size: 14px; font-weight: 500; }
+.qcb-rejected > h2 { color: var(--tone-danger); }
+.qcb-rework > h2 { color: var(--tone-warn); }
+.qcb-empty { margin: 0; padding: 8px 4px; font-size: 13px; }
+.qcb-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.qcb-head { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.qcb-head b { font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.qcb-name, .qcb-line { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.qcb-meta { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.qcb-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.qcb-chip { min-height: 28px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground);
+  font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; }
+.qcb-chip:hover, .qcb-chip:focus-visible { border-color: var(--primary); background: var(--sheet-selected); }
+.qcb-chip.tone-ok { color: var(--tone-ok); }
+.qcb-chip.tone-warn { color: var(--tone-warn); }
+.qcb-chip.tone-danger { color: var(--tone-danger); }
+.qcb-chip.tone-info { border-color: var(--primary); }
+.qcb-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-top: 4px; border-top: 1px solid var(--sheet-line); }
+.qcb-row:first-of-type { border-top: 0; padding-top: 0; }
+.qcb-actions { display: flex; justify-content: flex-end; width: 100%; }
+.qcb-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; font-size: 12px; color: var(--muted-foreground); }
+.qc-board .tabular, .qc-item .tabular, .qc-reject .tabular { font-variant-numeric: tabular-nums slashed-zero; }
+
+.qc-item { display: flex; flex-direction: column; gap: 8px; }
+.qc-item-head { align-items: center; gap: 12px; }
+.qc-item-head > button { margin-left: auto; min-width: 32px; }
+.qc-item-state { font-size: 13px; color: var(--muted-foreground); }
+.qc-item-state.state-accepted { color: var(--tone-ok); }
+.qc-item-state.state-rework { color: var(--tone-warn); }
+.qc-item-state.state-rejected, .qc-item-state.state-scrapped { color: var(--tone-danger); }
+.qc-item-sub { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.qc-item-checks { font-size: 13px; }
+.qc-item-checks th[scope="row"] { font-weight: 500; white-space: nowrap; }
+.table-wrap .qc-item-checks tbody tr:nth-child(even) > th { background: var(--table-zebra); }
+.qc-item-checks td, .qc-item-checks th { vertical-align: top; }
+.qc-item-checks td.num { width: 32px; }
+.qc-item-checks select { width: 100%; min-width: 200px; }
+.qc-item-checks tr.qc-optional { color: var(--muted-foreground); }
+.qc-result { min-width: 260px; }
+.qc-result small { display: block; }
+.qc-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
+.qc-result-actions input { width: 132px; }
+.qc-result-actions input.qc-value { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.qc-result-actions button.on { border-color: var(--tone-ok); color: var(--tone-ok); }
+.qc-result-actions button.on-danger { border-color: var(--tone-danger); color: var(--tone-danger); }
+.qc-result-actions .button-link { text-decoration: none; display: inline-flex; align-items: center; }
+.qc-history summary { cursor: pointer; font-size: 13px; }
+.qc-history table { margin-top: 4px; font-size: 13px; }
+.qc-history ul { margin: 4px 0; padding-left: 16px; font-size: 13px; }
+.qc-problems { display: block; text-align: right; }
+.qc-return-form { display: flex; flex-direction: column; gap: 8px; }
+
+.qc-reject { display: flex; flex-direction: column; gap: 12px; }
+.qc-reject label { display: flex; flex-direction: column; gap: 4px; }
+.qc-reject-what { margin: 0; font-size: 14px; }
+.qc-dispositions { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 4px; }
+.qc-dispositions legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--muted-foreground); }
+.qc-reject .qc-dispositions label { flex-direction: row; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
+
+@media (max-width: 1100px) {
+  .qcb-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .qcb-columns { grid-template-columns: 1fr; }
+  .qcb-scan { margin-left: 0; flex-basis: 100%; }
+}
+@media (pointer: coarse) {
+  .qcb-chip { min-height: 40px; padding: 4px 12px; }
+}
+
+/* «Мои задания»: доработка от ОТК в карточке финальной операции. */
+.pf-rework { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; }
+.pf-rework-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

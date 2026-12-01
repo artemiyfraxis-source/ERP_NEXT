@@ -5,117 +5,68 @@ import {
   productionApi,
   type Principal,
   type ProductionBox,
-  type ProductionDefect,
   type ProductionInstrument,
-  type ProductionOperator,
-  type ProductionQcRejection,
   type ProductionTask,
   type QcCheck,
   type QcPlan,
-  type VswrTaskListItem,
-  type VswrTaskOverview,
 } from "./api";
-import { formatDay, formatMoment, formatNumber } from "./format";
+import { formatDay, formatNumber } from "./format";
 import { canAct } from "./navigation";
-import { isFinal } from "./productionGraph";
-import { BoxName, boxCodeKey } from "./BoxLabel";
-import { VswrSection, progressText, type VswrRejectRequest } from "./VswrSection";
+import { BoxName } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
-import { DataTable, type DataColumn } from "./DataTable";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
+import { QcBoardView, type QcTypeFilter } from "./QcBoard";
+import { QcItemWindow } from "./QcItemWindow";
+import { QcDecisionWindow } from "./QcRejectWindow";
+import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
+import "./quality.css";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<boolean>;
-// «ВАЦ — рабочее место» переехало в карточку прибора «Оборудования» (владелец 20.11.2026); `?tab=vna` ведёт туда (MOVED_TABS).
-type QualityTab = "queue" | "vswr" | "rejects";
 
-function urlTab(): string {
-  return new URLSearchParams(window.location.search).get("tab") ?? "";
+/** Старые вкладки ведут на доску (план ОТК v2 §3): «Замеры КСВН» — с фильтром «С КСВН», очередь и брак — на доску. */
+function urlFilter(): QcTypeFilter {
+  return new URLSearchParams(window.location.search).get("tab") === "vswr" ? "vswr" : "all";
 }
 
-/* «ОТК» (owner, 04.10.2026): очередь на проверку и брак на решение вынесены из «Ресурсного
-   планирования». Права — только по разделам: приёмку ОТК и реестр средств измерения ведёт правка «ОТК» (`quality`),
-   решение по браку принимает правка «Ресурсного планирования» (`production`); уровни с полным доступом проходят оба. */
+/* «ОТК» (владелец 27.11.2026, план ОТК v2): одна доска изделий — «Ждут ОТК», «На доработке», «Брак — решение», «Принято».
+   Изделие по номерам открывает карточку с чек-листом из ЭТК; КБ «партией» — прежнее окно коробки (годных / брак числом).
+   Права: проверку и решение по изделию ведёт правка «ОТК» (`quality`), решение по браку — правка «Ресурсного
+   планирования» (`production`); уровни с полным доступом проходят оба. */
 export function QualityPage({ principal }: { principal: Principal }) {
   const canEdit = canAct(principal, "production");
   const canQuality = canAct(principal, "quality");
-  const [tasks, setTasks] = useState<ProductionTask[]>([]);
-  const [boxes, setBoxes] = useState<ProductionBox[]>([]);
-  const [operators, setOperators] = useState<ProductionOperator[]>([]);
-  const [defects, setDefects] = useState<ProductionDefect[]>([]);
+  const [board, setBoard] = useState<QcBoard | null>(null);
   const [instruments, setInstruments] = useState<ProductionInstrument[]>([]);
-  const [qcRejections, setQcRejections] = useState<ProductionQcRejection[]>([]);
-  const [vswrTasks, setVswrTasks] = useState<VswrTaskListItem[]>([]);
-  const [vswrTaskId, setVswrTaskId] = useState("");
-  const [pickedTab, setPickedTab] = useState(urlTab);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
-  // «Не годно» по КСВН → очередь ОТК: описание брака подставляется в черновик первой коробки этого задания.
-  const [prefill, setPrefill] = useState<(VswrRejectRequest & { boxId: string; stamp: number }) | null>(null);
+  // `?section=quality&item=<изделие>` — карточка изделия сразу (возврат со стенда ВАЦ, ссылка из других экранов).
+  const [openItem, setOpenItem] = useState(() => new URLSearchParams(window.location.search).get("item") ?? "");
+  const [batch, setBatch] = useState<QcBoardGroup | null>(null);
+  const [deciding, setDeciding] = useState<{ group: QcBoardGroup; item?: QcBoardItem } | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
+  const [initialFilter] = useState(urlFilter);
 
   async function reload() {
     setError("");
     try {
-      const [taskResult, boxResult, instrumentResult, operatorResult, defectResult, qcRejectionResult, vswrResult] = await Promise.all([
-        canQuality ? productionApi.list() : Promise.resolve({ tasks: [] as ProductionTask[] }),
-        canQuality ? productionApi.boxes() : Promise.resolve({ boxes: [] as ProductionBox[] }),
-        canQuality ? productionApi.instruments() : Promise.resolve({ instruments: [] as ProductionInstrument[] }),
-        canEdit ? productionApi.operators() : Promise.resolve({ operators: [] as ProductionOperator[] }),
-        canEdit ? productionApi.defects() : Promise.resolve({ defects: [] as ProductionDefect[] }),
-        canEdit ? productionApi.qcRejections() : Promise.resolve({ rejections: [] as ProductionQcRejection[] }),
-        // Замеры КСВН — отдельно: их сбой не должен опустошать очередь ОТК и реестр СИ.
-        canQuality ? productionApi.vswrTasks().catch(() => ({ tasks: [] as VswrTaskListItem[], failed: true })) : Promise.resolve({ tasks: [] as VswrTaskListItem[] }),
+      const [boardResult, instrumentResult] = await Promise.all([
+        qualityApi.board(),
+        canQuality ? productionApi.instruments().catch(() => ({ instruments: [] as ProductionInstrument[] }))
+          : Promise.resolve({ instruments: [] as ProductionInstrument[] }),
       ]);
-      setTasks(taskResult.tasks);
-      setBoxes(boxResult.boxes);
+      setBoard(boardResult);
       setInstruments(instrumentResult.instruments);
-      setOperators(operatorResult.operators);
-      setDefects(defectResult.defects);
-      setQcRejections(qcRejectionResult.rejections);
-      setVswrTasks(vswrResult.tasks);
-      if ("failed" in vswrResult) setError("Не удалось загрузить задания на коаксиальные сборки — замеры КСВН недоступны.");
-      setVswrTaskId((current) => vswrResult.tasks.some((task) => task.id === current) ? current
-        : (vswrResult.tasks.find((task) => boxResult.boxes.some((box) => box.task_id === task.id && inQcQueue(box, taskResult.tasks)))
-          ?? vswrResult.tasks[0])?.id ?? "");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить данные ОТК");
+      setError(reason instanceof Error ? reason.message : "Не удалось загрузить доску ОТК");
     } finally {
       setLoaded(true);
     }
   }
 
-  useEffect(() => { void reload(); }, []);
-
-  const ready = boxes.filter((box) => inQcQueue(box, tasks));
-  const rejectCount = qcRejections.filter((item) => item.status === "Ожидает решения").length
-    + defects.filter((item) => item.status === "Ожидает решения" && !item.replaced_by_output_id).length;
-  const tabs: { id: QualityTab; label: string }[] = [
-    ...(canQuality ? [{ id: "queue" as const, label: `Очередь ОТК · ${ready.length}` }, { id: "vswr" as const, label: "Замеры КСВН" }] : []),
-    ...(canEdit ? [{ id: "rejects" as const, label: `Брак · ${rejectCount}` }] : []),
-  ];
-  const tab = tabs.find((item) => item.id === pickedTab)?.id ?? tabs[0]?.id;
-  useEffect(() => {
-    if (!tab) return;
-    const url = new URL(window.location.href);
-    url.searchParams.set("tab", tab);
-    window.history.replaceState(window.history.state, "", url);
-  }, [tab, pickedTab]);
-  useEffect(() => {
-    const follow = () => setPickedTab(urlTab());
-    window.addEventListener("popstate", follow);
-    return () => window.removeEventListener("popstate", follow);
-  }, []);
-
-  const queueBox = (taskId: string) => ready.find((box) => box.task_id === taskId);
-  const rejectFromVswr = (request: VswrRejectRequest) => {
-    const box = queueBox(request.taskId);
-    if (box) {
-      setPickedTab("queue");
-      setPrefill((current) => ({ ...request, boxId: box.id, stamp: (current?.stamp ?? 0) + 1 }));
-    }
-  };
+  useEffect(() => { if (canQuality || canEdit) void reload(); else setLoaded(true); }, []);
 
   async function mutate(key: string, operation: () => Promise<unknown>) {
     if (busy) return false;
@@ -130,7 +81,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
       await reload();
       return true;
     } catch (reason) {
-      // Коробку или решение успели изменить (другой контролёр, мастер) — показываем свежее, чтобы следующий клик прошёл.
+      // Изделие или коробку успели изменить (другой контролёр, мастер) — показываем свежее, чтобы следующий клик прошёл.
       if (reason instanceof ApiError && reason.status === 409) await reload();
       setError(reason instanceof Error ? reason.message : "Действие ОТК не выполнено");
       return false;
@@ -139,101 +90,37 @@ export function QualityPage({ principal }: { principal: Principal }) {
     }
   }
 
+  async function decide(disposition: QcDisposition, act: string) {
+    if (!deciding) return;
+    const { group, item } = deciding;
+    const done = await mutate(`decide:${group.key}:${item?.serial_id ?? ""}`, () => {
+      if (item) return qualityApi.dispose(item.serial_id, item.review_version, disposition, act);
+      if (group.defect) return productionApi.decideDefect(group.defect.id, group.defect.version, disposition, act);
+      return productionApi.decideQcRejection(group.rejection!.id, disposition, act);
+    });
+    if (done) setDeciding(null);
+  }
+
+  const batchBox = batch?.box;
+  const windowOpen = Boolean(openItem || batch || deciding);
   return <section className="page quality-page">
     <header className="page-head"><h1>ОТК</h1></header>
-    {tabs.length > 0 && <div className="seg-tabs quality-tabs" role="tablist" aria-label="Разделы ОТК" onKeyDown={(event) => {
-      const index = tabs.findIndex((item) => item.id === tab);
-      const next = event.key === "ArrowRight" ? (index + 1) % tabs.length : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length
-        : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
-      if (next < 0) return;
-      event.preventDefault(); setPickedTab(tabs[next].id); document.getElementById(`quality-tab-${tabs[next].id}`)?.focus();
-    }}>
-      {tabs.map((item) => <button key={item.id} type="button" role="tab" id={`quality-tab-${item.id}`} aria-controls={`quality-panel-${item.id}`}
-        aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1} className={tab === item.id ? "on" : ""} onClick={() => setPickedTab(item.id)}>{item.label}</button>)}
-    </div>}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && !windowOpen && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
-    {loaded && canQuality && <div role="tabpanel" id="quality-panel-queue" aria-labelledby="quality-tab-queue" hidden={tab !== "queue"}>
-      <QualityPanel boxes={boxes} tasks={tasks} instruments={instruments} vswrTasks={vswrTasks} busy={Boolean(busy)} error={error} mutate={mutate} prefill={prefill}
-        openVswr={(id) => { setVswrTaskId(id); setPickedTab("vswr"); }} />
-    </div>}
-    {loaded && canQuality && <div role="tabpanel" id="quality-panel-vswr" aria-labelledby="quality-tab-vswr" hidden={tab !== "vswr"}>
-      <VswrSection instruments={instruments} choices={vswrTasks} taskId={vswrTaskId} onTaskChange={setVswrTaskId}
-        onOverview={(overview) => setVswrTasks((current) => current.map((item) => item.id === overview.task.id ? { ...item, control: overview.control,
-          required: { ...item.required, ...overview.required, ...overviewTotals(overview) } } : item))}
-        canUpload={canQuality} canReject={(taskId) => Boolean(queueBox(taskId))} onReject={rejectFromVswr} />
-    </div>}
-    {loaded && canEdit && <div role="tabpanel" id="quality-panel-rejects" aria-labelledby="quality-tab-rejects" hidden={tab !== "rejects"}><div className="review-row">
-      <QcRejectionReview rejections={qcRejections} busy={Boolean(busy)} mutate={mutate} />
-      <DefectReview defects={defects} operators={operators} busy={Boolean(busy)} mutate={mutate} />
-    </div></div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
+    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialFilter={initialFilter}
+      onOpenItem={setOpenItem} onOpenBatch={setBatch} onDecide={(group, item) => setDeciding({ group, item })} />}
+    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments}
+      close={() => setOpenItem("")} onChanged={reload} />}
+    {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
+      draft={drafts[batchBox.id] ?? emptyDraft()}
+      setDraft={(patch) => setDrafts((current) => ({ ...current, [batchBox.id]: { ...(current[batchBox.id] ?? emptyDraft()), ...patch } }))}
+      close={() => { if (!busy) setBatch(null); }}
+      done={() => { setBatch(null); setDrafts((current) => { const rest = { ...current }; delete rest[batchBox.id]; return rest; }); }} />}
+    {deciding && <QcDecisionWindow group={deciding.group} item={deciding.item} busy={Boolean(busy)} error={error}
+      close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
   </section>;
-}
-
-function DefectReview({ defects, operators, busy, mutate }: {
-  defects: ProductionDefect[];
-  operators: ProductionOperator[];
-  busy: boolean;
-  mutate: Mutate;
-}) {
-  const [dispositions, setDispositions] = useState<Record<string, "Доработка" | "Списание" | "Использовать как есть">>({});
-  const [acts, setActs] = useState<Record<string, string>>({});
-  // A defect record replaced by a box correction stays on record but is decided through its replacement.
-  const pending = defects.filter((defect) => defect.status === "Ожидает решения" && !defect.replaced_by_output_id);
-  if (!pending.length) return <div className="panel box-review defect-review"><div className="manual-stock-head"><h2>Брак цеха</h2><span className="page-count">0</span></div><div className="empty">Брака цеха на решение нет — он появится, когда оператор сдаст брак.</div></div>;
-  return <div className="panel box-review defect-review"><div className="manual-stock-head"><h2>Брак цеха</h2><span className="page-count">{pending.length}</span></div>
-    <div className="box-grid">{pending.map((defect) => {
-      const disposition = dispositions[defect.id] ?? "Доработка";
-      return <div className="production-box defect-box" key={`${defect.id}:${defect.version}`}>
-        <strong>{defect.number}</strong><span>{defect.quantity} шт · {defect.character}</span><span>{defect.description}</span><small>{operators.find((operator) => operator.id === defect.operator_id)?.name ?? defect.operator_id}</small>
-        <label>Решение<select value={disposition} onChange={(event) => setDispositions((current) => ({ ...current, [defect.id]: event.target.value as typeof disposition }))}><option>Доработка</option><option>Списание</option><option>Использовать как есть</option></select></label>
-        <label>Акт / основание<input aria-label={`Акт для ${defect.number}`} value={acts[defect.id] ?? ""} onChange={(event) => setActs((current) => ({ ...current, [defect.id]: event.target.value }))} /></label>
-        <button className="primary small" disabled={busy || !(acts[defect.id] ?? "").trim()} onClick={() => void mutate(defect.id, () => productionApi.decideDefect(defect.id, defect.version, disposition, acts[defect.id]))}>Принять решение</button>
-      </div>;
-    })}</div>
-  </div>;
-}
-
-function QcRejectionReview({ rejections, busy, mutate }: {
-  rejections: ProductionQcRejection[];
-  busy: boolean;
-  mutate: Mutate;
-}) {
-  const [dispositions, setDispositions] = useState<Record<string, "Доработка" | "Списание" | "Использовать как есть">>({});
-  const [acts, setActs] = useState<Record<string, string>>({});
-  const pending = rejections.filter((item) => item.status === "Ожидает решения");
-  if (!pending.length) return <div className="panel box-review defect-review"><div className="manual-stock-head"><h2>Брак ОТК</h2><span className="page-count">0</span></div><div className="empty">Брака ОТК на решение нет — он появится, когда ОТК забракует коробку.</div></div>;
-  return <div className="panel box-review defect-review"><div className="manual-stock-head"><h2>Брак ОТК</h2><span className="page-count">{pending.length}</span></div>
-    <div className="box-grid">{pending.map((item) => {
-      const disposition = dispositions[item.id] ?? "Доработка";
-      return <div className="production-box defect-box" key={item.id}>
-        <strong>{item.defect_number}</strong><span>{item.rejected} шт · {item.defect_character}</span><span>{item.defect_description}</span><small>{item.box_code ?? item.box_number ?? item.box_id} · {item.item}</small>
-        <label>Решение<select value={disposition} onChange={(event) => setDispositions((current) => ({ ...current, [item.id]: event.target.value as typeof disposition }))}><option>Доработка</option><option>Списание</option><option>Использовать как есть</option></select></label>
-        <label>Акт / основание<input aria-label={`Акт ОТК для ${item.defect_number}`} value={acts[item.id] ?? ""} onChange={(event) => setActs((current) => ({ ...current, [item.id]: event.target.value }))} /></label>
-        <button className="primary small" disabled={busy || !(acts[item.id] ?? "").trim()} onClick={() => void mutate(`qc-decision:${item.id}`, () => productionApi.decideQcRejection(item.id, disposition, acts[item.id]))}>Принять решение</button>
-      </div>;
-    })}</div>
-  </div>;
-}
-
-/** Брак и наибольший КСВН задания по последним замерам изделий — как в списке заданий на замер. */
-function overviewTotals(overview: VswrTaskOverview): { failed: number; max_vswr: number | null } {
-  const peaks = overview.serials.map((row) => row.latest?.max_vswr).filter((value): value is number => value != null);
-  return { failed: overview.serials.filter((row) => row.latest?.verdict === "fail").length, max_vswr: peaks.length ? Math.max(...peaks) : null };
-}
-
-/** Коробка в очереди ОТК: сдана с финальной операции схемы и ещё не проверена. */
-function inQcQueue(box: ProductionBox, tasks: ProductionTask[]): boolean {
-  const task = tasks.find((item) => item.id === box.task_id);
-  const operation = task?.operations.find((item) => item.id === box.operation_id);
-  // В ОТК идёт коробка финальной операции схемы; операция не нашлась в задании — по старому: последний номер.
-  const final = task && operation ? isFinal(task, operation) : task ? box.operation_position === Math.max(...task.operations.map((item) => item.position)) : false;
-  // Подтверждает только ОТК (владелец, 13.10.2026): в очередь — сданная коробка; «Подтверждена» и не проверена — старые,
-  // подтверждённые мастером до 13.10. КБ уже уехала целиком (склад принял и отгрузил мимо ОТК) — проверять нечего
-  // (владелец 18.11).
-  return (box.status === "Закрыта оператором" || box.status === "Подтверждена") && !box.qc_inspected && !box.kb_shipped && final;
 }
 
 const lastInstrumentsKey = "erp-quality-last-instruments";
@@ -349,76 +236,17 @@ export function qcProblems(available: number, draft: { accepted: string; rejecte
 
 type QcDraft = { accepted: string; rejected: string; reason: string; character: string; description: string; instrumentIds: string[] | null };
 
-function QualityPanel({ boxes, tasks, instruments, vswrTasks, openVswr, busy, error, mutate, prefill }: {
-  boxes: ProductionBox[];
-  tasks: ProductionTask[];
-  instruments: ProductionInstrument[];
-  vswrTasks: VswrTaskListItem[];
-  openVswr: (taskId: string) => void;
-  busy: boolean;
-  error: string;
-  mutate: Mutate;
-  prefill: { boxId: string; description: string; stamp: number } | null;
-}) {
-  const [openId, setOpenId] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
-  const ready = boxes.filter((box) => inQcQueue(box, tasks));
-  const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!prefill) return;
-    const box = ready.find((item) => item.id === prefill.boxId);
-    if (!box) return;
-    // «В брак ОТК» из замеров: брак 1 шт с причиной «КСВН вне нормы»; годные контролёр вводит сам.
-    setDrafts((current) => ({ ...current, [box.id]: { ...(current[box.id] ?? emptyDraft()), accepted: "", rejected: "1", reason: "vswr",
-      character: "", description: prefill.description } }));
-    setOpenId(box.id);
-    panel.current?.scrollIntoView?.({ block: "start" });
-  }, [prefill?.stamp]);
-
-  const taskOf = (box: ProductionBox) => tasks.find((item) => item.id === box.task_id);
-  const columns: DataColumn<ProductionBox>[] = [
-    { key: "box", title: "Коробка", value: (box) => box.code ?? box.number ?? "", width: 220, render: (box) => <BoxName box={box} /> },
-    { key: "project", title: "Проект", value: (box) => taskOf(box)?.project ?? "", filter: true },
-    { key: "kb", title: "КБ", value: (box) => box.item },
-    { key: "name", title: "Изделие", value: (box) => taskOf(box)?.name ?? "", grow: true, wrap: true },
-    { key: "qty", title: "Кол-во", value: (box) => Number(box.available), numeric: true },
-    { key: "vswr", title: "КСВН", value: (box) => { const vswr = vswrTasks.find((item) => item.id === box.task_id); return vswr ? progressText(vswr.control, vswr.required) : ""; },
-      render: (box) => {
-        const vswr = vswrTasks.find((item) => item.id === box.task_id);
-        if (!vswr) return <span className="muted">не требуется</span>;
-        const tone = vswr.control.mode === "none" ? "" : vswr.required.failed ? "tone-danger" : vswr.required.measured >= vswr.required.total ? "tone-ok" : "tone-warn";
-        return <span className={tone}>{progressText(vswr.control, vswr.required)}</span>;
-      } },
-    { key: "handed", title: "Сдана", value: (box) => box.closed_at ?? box.created_at, render: (box) => formatMoment(box.closed_at ?? box.created_at) },
-    { key: "status", title: "Статус", value: (box) => (box.status === "Подтверждена" ? "подтверждена мастером" : "сдана монтажником"), filter: true },
-  ];
-  const open = ready.find((box) => box.id === openId);
-  return <div ref={panel} className="panel box-review qc-review">
-    <div className="manual-stock-head"><h2>Очередь ОТК</h2><span className="page-count">{ready.length}</span></div>
-    <DataTable label="Коробки на проверку ОТК" storageKey="quality-queue" rows={ready} columns={columns} rowKey={(box) => box.id}
-      searchPlaceholder="Код с коробки, номер, проект или КБ…" searchText={(box) => [box.code, box.number, boxCodeKey(box.code ?? "")]}
-      onRowClick={(box) => setOpenId(box.id)} rowTitle={() => "Открыть окно ОТК"}
-      emptyText="Коробок на проверку нет — они появятся, когда монтажник сдаст коробку с последней операции." />
-    {open && <QcWindow box={open} task={taskOf(open)} instruments={instruments} busy={busy} error={error} mutate={mutate}
-      draft={drafts[open.id] ?? emptyDraft()} setDraft={(patch) => setDrafts((current) => ({ ...current, [open.id]: { ...(current[open.id] ?? emptyDraft()), ...patch } }))}
-      openVswr={() => { setOpenId(""); openVswr(open.task_id); }}
-      close={() => { if (!busy) setOpenId(""); }}
-      done={() => { setOpenId(""); setDrafts((current) => { const rest = { ...current }; delete rest[open.id]; return rest; }); }} />}
-  </div>;
-}
-
 const emptyDraft = (): QcDraft => ({ accepted: "", rejected: "", reason: "", character: "", description: "", instrumentIds: null });
 
-function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, openVswr, close, done }: {
+export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done }: {
   box: ProductionBox;
-  task: ProductionTask | undefined;
+  task: Pick<ProductionTask, "project" | "name"> | null | undefined;
   instruments: ProductionInstrument[];
   busy: boolean;
   error: string;
   mutate: Mutate;
   draft: QcDraft;
   setDraft: (patch: Partial<QcDraft>) => void;
-  openVswr: () => void;
   close: () => void;
   done: () => void;
 }) {
@@ -529,11 +357,10 @@ function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft
         </table></div>}
         {plan?.vswr && <div className="qc-vswr-status">
           <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
-          <button type="button" className="link-button" onClick={openVswr}>Протокол замеров</button>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
             {passed.slice(0, 12).map((unit) => <button key={unit.position} type="button" className="link-button" title={`Паспорт ${unit.serial_number}`}
               onClick={() => void passport(unit.position)}>№ {unit.position}</button>)}
-            {passed.length > 12 && <button type="button" className="link-button" onClick={openVswr}>ещё {passed.length - 12}</button>}
+            {passed.length > 12 && <span className="muted">ещё {passed.length - 12}</span>}
           </span>}
           {printError && <small className="danger-text" role="alert">{printError}</small>}
         </div>}

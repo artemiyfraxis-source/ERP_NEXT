@@ -1,0 +1,459 @@
+"""ОТК по изделиям — доска, карточка изделия, чек-лист, решение и брак (владелец 27.11.2026, план ОТК v2 §2.1–2.4, §4).
+
+Доска: «Ждут ОТК» (сданные с финальной операции изделия; КБ «партией» — коробкой), «На доработке», «Брак — решение»
+(брак ОТК изделий, брак цеха, брак ОТК коробок), «Принято · 30 дней». Изделие по номерам, если ЭТК ставит на нём
+заводской номер, мерит КСВН каждого или выпускает паспорт по ВАЦ (`items_mode`); иначе ОТК партией, как раньше.
+Карточка изделия: чек-лист из ЭТК (`production/qc_checklist.py`), замеры КСВН изделия, «Открыть станок» — рабочее
+место ВАЦ в «Оборудовании» с номером изделия (`otk_serial`). Запись — `production/qc_items.py`.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
+from app.modules.production.autoplan_api import references_uow_factory
+from app.modules.production.qc_checklist import ChecklistFacts, build_checklist
+from app.modules.production.qc_items import (
+    STATE_NAMES,
+    DecideItemCommand,
+    DisposeItemCommand,
+    QcReview,
+    RecordCheckCommand,
+    ReviewState,
+    current_vswr,
+    decide_item,
+    dispose_item,
+    final_boxes,
+    latest_reviews,
+    record_check,
+    rework_done,
+    task_queue,
+    vswr_since,
+)
+from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
+from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement
+from app.shared.clock import moscow_now
+from app.shared.http_auth import (
+    Principal,
+    production_edit_principal,
+    production_quality_principal,
+    production_view_work_principal,
+    require_section,
+)
+
+from .coax_vswr_api import _task, _task_etk, coax_config, etk_control
+from .qc_plan_api import _usable, build_plan
+
+router = APIRouter(prefix="/api/production", tags=["production"])
+
+qc_view_principal = require_section(("quality", "production"), "view", detail="Раздел «ОТК» вам не открыт.")
+rework_view_principal = require_section(("myops", "production", "quality"), "view", detail="Раздел «Задания» вам не открыт.")
+Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
+Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
+Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
+Now = Annotated[datetime, Depends(moscow_now)]
+ACCEPTED_DAYS = 30
+_SERIAL_TEMPLATE = re.compile(r"FRX\..*\{№", re.IGNORECASE)
+
+
+# --- Режим ОТК и чек-лист ---------------------------------------------------------------------------------------
+
+
+def _operations(document: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [operation for operation in document.get("operations") or () if isinstance(operation, Mapping)]
+
+
+def _marks(document: Mapping[str, Any]) -> list[dict[str, str]]:
+    marks = []
+    for operation in _operations(document):
+        fields = operation.get("fields") if isinstance(operation.get("fields"), Mapping) else {}
+        for mark in fields.get("marks") or ():
+            if isinstance(mark, Mapping) and str(mark.get("text") or "").strip():
+                marks.append({"operation": f"{operation.get('position')}.", "text": str(mark["text"])})
+    return marks
+
+
+def _serial_on_item(document: Mapping[str, Any]) -> bool:
+    """В ЭТК — заводской номер на изделии (генератор 27.11: `fields.serial` или надпись FRX…{№})."""
+    for operation in _operations(document):
+        fields = operation.get("fields") if isinstance(operation.get("fields"), Mapping) else {}
+        if isinstance(fields.get("serial"), Mapping):
+            return True
+        if any(isinstance(mark, Mapping) and _SERIAL_TEMPLATE.search(str(mark.get("text") or ""))
+               for mark in fields.get("marks") or ()):
+            return True
+    return False
+
+
+def items_mode(document: Mapping[str, Any], serials: list[SerialUnit], reviewed: bool = False) -> bool:
+    """ОТК по изделиям, если есть хоть одно: заводской номер на изделии, КСВН «каждое изделие», «Паспорт по ВАЦ»;
+    иначе партией (решение владельца 27.11 №3). Изделия уже проверяются по номерам — так и остаётся."""
+    if reviewed or any(serial.factory_number for serial in serials) or _serial_on_item(document):
+        return True
+    if coax_config(document) is None:
+        return False
+    control = etk_control(document, document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {})
+    return bool(control.get("passport")) or control.get("mode") == "all"
+
+
+def _control_text(document: Mapping[str, Any]) -> str:
+    if coax_config(document) is None:
+        return "по номерам" if _serial_on_item(document) else ""
+    control = etk_control(document, document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {})
+    text = {"all": "КСВН каждое", "none": "КСВН не проверять"}.get(control["mode"], f"КСВН 1 из {control.get('every')}")
+    return text + (" · паспорт" if control.get("passport") else "")
+
+
+def _checklist(plan: dict, context: dict, serial: SerialUnit):
+    document = context["document"]
+    coax = coax_config(document)
+    vswr = dict(plan["vswr"] or {}, basis=context.get("basis"), source=context.get("source")) if plan["vswr"] else None
+    return build_checklist(ChecklistFacts(
+        checks=plan["checks"], coax=context["coax"], vswr=vswr, position=serial.position, marks=_marks(document),
+        factory_number=serial.factory_number, passport=bool((context.get("control") or {}).get("passport")),
+        length_mm=(coax.get("finishedLength") or coax.get("cableLength")) if coax else None,
+    ))
+
+
+# --- Ответы -----------------------------------------------------------------------------------------------------------
+
+
+def _naive(value: datetime) -> datetime:
+    """SQLite отдаёт время без пояса, PostgreSQL — с поясом: сравниваем в UTC без пояса."""
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def short_number(serial: SerialUnit, project: str) -> str:
+    """«.КБ1.3» — заводской номер без «FRX.<проект>» (проект и так в заголовке карточки), иначе «№ 3»."""
+    number = serial.factory_number
+    if number:
+        prefix = f"FRX.{str(project or '').rstrip('.')}"
+        return number[len(prefix):] if number.startswith(prefix) and len(number) > len(prefix) else number
+    return f"№ {serial.position}"
+
+
+def item_state(serial: SerialUnit, review: QcReview | None) -> str:
+    """waiting | open | rework | rejected | accepted | scrapped — колонка доски и статус карточки."""
+    if review is None:
+        return "waiting"
+    if review.state is ReviewState.OPEN:
+        return "open"
+    if review.final:
+        return "accepted" if review.accepted_outcome else "scrapped"
+    if serial.status is SerialStatus.REWORK:
+        return "rework"
+    if review.state is ReviewState.REJECTED and review.disposition is None:
+        return "rejected"
+    return "waiting"  # сдано после доработки — новая попытка
+
+
+STATE_TEXT = {"waiting": "Ждёт ОТК", "open": "Проверяется", "rework": "На доработке", "rejected": "Брак — решение",
+              "accepted": "Годен", "scrapped": "Списан"}
+COLUMN_OF = {"waiting": "waiting", "open": "waiting", "rework": "rework", "rejected": "rejected",
+             "accepted": "accepted", "scrapped": "accepted"}
+
+
+def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str, Any]:
+    state = item_state(serial, review)
+    attempt = (review.attempt + (1 if state == "waiting" else 0)) if review else 1
+    return {
+        "serial_id": str(serial.id), "position": serial.position, "serial_number": serial.serial_number,
+        "factory_number": serial.factory_number, "short": short_number(serial, project), "state": state,
+        "state_name": STATE_TEXT[state], "attempt": attempt,
+        "version": review.version if review is not None and review.state is ReviewState.OPEN else 0,
+        "review_version": review.version if review is not None else 0,
+        "reason": review.reason if review else "", "defect_number": review.defect_number if review else None,
+        "defect_character": review.defect_character if review else "",
+        "defect_description": review.defect_description if review else "",
+        "decided_at": _iso(review.decided_at) if review else None, "inspector": review.inspector_name if review else "",
+        "disposition": review.disposition.value if review and review.disposition else None,
+        "act_reference": review.act_reference if review else "",
+        "disposed_by": review.disposed_by if review else "", "disposed_at": _iso(review.disposed_at) if review else None,
+    }
+
+
+def _task_result(task) -> dict[str, Any]:
+    return {"id": str(task.id), "number": task.number, "project": task.project, "item": task.item, "name": task.name,
+            "quantity": task.quantity}
+
+
+def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> dict[str, Any] | None:
+    if item is None:
+        return None
+    instrument = instruments.get(item.instrument_id)
+    return {
+        "id": str(item.id), "attempt": item.attempt, "max_vswr": float(item.max_vswr),
+        "max_vswr_mhz": float(item.max_vswr_mhz), "norm_vswr_max": float(item.norm_vswr_max) if item.norm_vswr_max is not None else None,
+        "verdict": item.verdict.value, "verdict_name": VERDICT_NAMES[item.verdict], "measured_at": item.measured_at.isoformat(),
+        "inspector": item.inspector_name,
+        "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
+    }
+
+
+# --- Доска ------------------------------------------------------------------------------------------------------------
+
+
+@router.get("/qc/board")
+def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: Now, factory: Factory,
+             techcards: Techcards) -> dict:
+    """Доска ОТК: группы «КБ · колонка» с изделиями (или коробкой партии, или браком цеха) и счётчики шапки."""
+    since = now - timedelta(days=ACCEPTED_DAYS)
+    with factory() as uow:
+        boxes = uow.qc_reviews.queue_boxes()
+        board_reviews = uow.qc_reviews.board(since)
+        reviewed_serials = {item.id: item for item in uow.qc_reviews.serials(list({r.serial_id for r in board_reviews}))}
+        task_ids = {box.task_id for box in boxes} | {serial.task_id for serial in reviewed_serials.values()}
+        tasks = uow.production.get_many(list(task_ids))
+        shipped = shipped_task_ids(uow, list(tasks.values()))
+        per_task = {}
+        for task_id, task in tasks.items():
+            per_task[task_id] = (final_boxes([box for box in boxes if box.task_id == task_id], task),
+                                 list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)))
+        defects = [item for item in uow.defects.list() if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
+        rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
+        rejection_boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
+        defect_tasks = uow.production.get_many(list({item.task_id for item in defects}
+                                                    | {box.task_id for box in rejection_boxes.values() if box}))
+        operators = {item.id: item.name for item in uow.operators.list()}
+        registry = list(uow.instruments.list())
+    expired = sum(1 for item in registry if item.kind.value == "Средство измерений" and item.status.value != "Не используется"
+                  and item not in _usable([item], now))
+
+    groups: list[dict[str, Any]] = []
+    for task_id, (task_boxes, serials, reviews) in per_task.items():
+        task = tasks[task_id]
+        reviewed = bool(reviews)
+        document = _task_etk(techcards, task)[0] if techcards is not None else {}
+        handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
+        base = {"task": _task_result(task), "control": _control_text(document), "handed_at": _iso(handed)}
+        if not items_mode(document, serials, reviewed):
+            if task_id in shipped:
+                continue
+            for box in task_boxes:
+                groups.append({**base, "key": f"box:{box.id}", "column": "waiting", "kind": "batch",
+                               "handed_at": _iso(box.closed_at or box.created_at),
+                               "box": {**_box_result(box), "qc_inspected": False, "kb_shipped": False}, "items": []})
+            continue
+        queue = task_queue(task_boxes, serials, reviews)
+        latest = queue.latest
+        shown: list[dict[str, Any]] = []
+        if task_id not in shipped:
+            shown += [_item(serial, latest.get(serial.id), task.project) for serial in (*queue.reviewed, *queue.waiting)]
+        seen = {item["serial_id"] for item in shown}
+        for serial in serials:
+            review = latest.get(serial.id)
+            if str(serial.id) in seen or review is None or not review.final:
+                continue
+            moment = review.disposed_at or review.decided_at
+            if moment is not None and _naive(moment) >= _naive(since):
+                shown.append(_item(serial, review, task.project))
+        by_column: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in shown:
+            by_column[COLUMN_OF[item["state"]]].append(item)
+        for column, items in by_column.items():
+            groups.append({**base, "key": f"{task_id}:{column}", "column": column, "kind": "items",
+                           "items": sorted(items, key=lambda item: item["position"])})
+    for defect in defects:
+        task = defect_tasks.get(defect.task_id)
+        groups.append({"key": f"defect:{defect.id}", "column": "rejected", "kind": "defect", "items": [],
+                       "task": _task_result(task) if task else None, "control": "", "handed_at": _iso(defect.created_at),
+                       "defect": {"id": str(defect.id), "number": defect.number, "version": defect.version,
+                                  "quantity": float(defect.quantity), "character": defect.character,
+                                  "description": defect.description, "operator": operators.get(defect.operator_id, "")}})
+    for rejection in rejections:
+        box = rejection_boxes.get(rejection.box_id)
+        task = defect_tasks.get(box.task_id) if box else None
+        groups.append({"key": f"inspection:{rejection.id}", "column": "rejected", "kind": "box_reject", "items": [],
+                       "task": _task_result(task) if task else None, "control": "",
+                       "handed_at": _iso(rejection.inspected_at),
+                       "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
+                                     "rejected": rejection.rejected, "character": rejection.defect_character,
+                                     "description": rejection.defect_description,
+                                     "box": (box.code or box.number) if box else ""}})
+    order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
+    groups.sort(key=lambda group: (order[group["column"]], group["handed_at"] or "", group["key"]))
+    return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
+            "accepted_days": ACCEPTED_DAYS}
+
+
+@router.get("/qc/scan")
+def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)], factory: Factory) -> dict:
+    """Скан QR или ввод номера: серийный ERP или заводской FRX… (тот же ключ, что у печати и стенда ВАЦ)."""
+    with factory() as uow:
+        serials = uow.qc_reviews.find_serials(q)
+        tasks = uow.production.get_many(list({serial.task_id for serial in serials}))
+    return {"items": [{"serial_id": str(serial.id), "serial_number": serial.serial_number,
+                       "factory_number": serial.factory_number, "task_number": tasks[serial.task_id].number,
+                       "status": serial.status.value} for serial in serials if serial.task_id in tasks]}
+
+
+# --- Карточка изделия -------------------------------------------------------------------------------------------------
+
+
+def _serial(factory, serial_id: UUID) -> SerialUnit:
+    with factory() as uow:
+        serial = uow.qc_reviews.serial(serial_id)
+    if serial is None:
+        raise HTTPException(status_code=404, detail="Изделие не найдено")
+    return serial
+
+
+def _prepared(serial_id: UUID, now: datetime, factory, techcards, refs):
+    serial = _serial(factory, serial_id)
+    task = _task(factory, serial.task_id)
+    plan, context = build_plan(task, now, factory, techcards, refs)
+    return serial, task, plan, context, _checklist(plan, context, serial)
+
+
+@router.get("/qc/items/{serial_id}")
+def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_principal)], now: Now, factory: Factory,
+            techcards: Techcards, refs: Refs) -> dict:
+    """Карточка изделия: шапка, чек-лист (открытой попытки или будущей — из ЭТК сейчас), замеры КСВН, попытки, СИ."""
+    serial, task, plan, context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    with factory() as uow:
+        reviews = list(uow.qc_reviews.for_serial(serial.id))
+        boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
+        queue = task_queue(boxes, uow.serials.list_for_task(task.id), uow.qc_reviews.for_task(task.id))
+        measurements = list(uow.vswr.list_for_serial(serial.id))
+        registry = {item.id: item for item in uow.instruments.list()}
+    latest = latest_reviews(reviews).get(serial.id)
+    item = _item(serial, latest, task.project)
+    open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
+    checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
+    attempt = item["attempt"]
+    vswr = current_vswr(measurements[-1] if measurements else None, vswr_since(reviews, attempt)) if item["state"] in ("waiting", "open") else None
+    in_queue = any(unit.id == serial.id for unit in (*queue.reviewed, *queue.waiting))
+    can_check = item["state"] in ("waiting", "open") and (in_queue or (latest is None and queue.free_slots > 0
+                                                                       and serial.status is SerialStatus.IN_PROGRESS))
+    blocked = "" if can_check or item["state"] not in ("waiting", "open") else (
+        "Изделие ещё не сдано в ОТК: сданных изделий задания нет или все уже на проверке")
+    usable = _usable(list(registry.values()), now)
+    suggested = {entry["purpose"]: entry["id"] for entry in plan["instruments"]}
+    analyser = next((entry["id"] for entry in plan["instruments"] if entry["purpose"] == "КСВН"), None)
+    handed = max((box.closed_at or box.created_at for box in boxes), default=None)
+    return {
+        "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
+                 "status": serial.status.value, "can_check": can_check, "blocked": blocked,
+                 "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
+        "checks": [{
+            "position": check.position, "kind": check.kind, "title": check.title, "criterion": check.criterion,
+            "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
+            "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
+            "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),
+            "checked_by": check.checked_by, "checked_at": _iso(check.checked_at),
+        } for check in checks],
+        "vswr": _vswr_result(vswr, registry),
+        "measurements": [_vswr_result(entry, registry) for entry in reversed(measurements)],
+        "attempts": [{"attempt": review.attempt, "state": review.state.value, "state_name": STATE_NAMES[review.state],
+                      "decided_at": _iso(review.decided_at), "inspector": review.inspector_name, "reason": review.reason,
+                      "defect_number": review.defect_number, "defect_character": review.defect_character,
+                      "disposition": review.disposition.value if review.disposition else None}
+                     for review in reversed(reviews)],
+        "instruments": [{"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
+                         "verification_due": _iso(entry.verification_due)} for entry in usable],
+        "defects": plan["defects"], "sto": plan["sto"],
+        "machine": {"vna": bool(context["coax"]), "analyser_id": analyser,
+                    "link": f"?section=machines&tab=vna&otk_serial={serial.factory_number or serial.serial_number}"},
+    }
+
+
+class CheckInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=0)
+    result: Literal["ok", "fail"] | None = None
+    value: str = Field(default="", max_length=500)
+    instrument_id: UUID | None = None
+
+
+class DecisionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=0)
+    decision: Literal["accept", "rework", "reject"]
+    reason: str = Field(default="", max_length=2000)
+    defect_character: str = Field(default="", max_length=255)
+    defect_description: str = Field(default="", max_length=4000)
+
+
+class DispositionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    disposition: DefectDisposition
+    act_reference: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/qc/items/{serial_id}/checks/{position}")
+def qc_item_check(serial_id: UUID, position: int, payload: CheckInput,
+                  principal: Annotated[Principal, Depends(production_quality_principal)], now: Now, factory: Factory,
+                  techcards: Techcards, refs: Refs) -> dict:
+    serial, _task_, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    review = _execution(lambda: record_check(RecordCheckCommand(
+        serial_id=serial.id, position=position, result=payload.result, value=payload.value,
+        instrument_id=payload.instrument_id, expected_version=payload.version, checklist=checklist,
+        etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now), factory()))
+    return {"version": review.version, "attempt": review.attempt}
+
+
+@router.post("/qc/items/{serial_id}/decision")
+def qc_item_decision(serial_id: UUID, payload: DecisionInput,
+                     principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
+                     factory: Factory, techcards: Techcards, refs: Refs) -> dict:
+    serial, _task_, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    review = _execution(lambda: decide_item(DecideItemCommand(
+        serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
+        etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
+        defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
+    return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
+            "attempt": review.attempt}
+
+
+@router.post("/qc/items/{serial_id}/disposition")
+def qc_item_disposition(serial_id: UUID, payload: DispositionInput,
+                        principal: Annotated[Principal, Depends(production_edit_principal)], now: Now,
+                        factory: Factory) -> dict:
+    review = _execution(lambda: dispose_item(DisposeItemCommand(
+        serial_id=serial_id, disposition=payload.disposition, act_reference=payload.act_reference,
+        expected_version=payload.version, actor=principal.actor, now=now), factory()))
+    return {"disposition": review.disposition.value if review.disposition else None, "box_id": str(review.box_id) if review.box_id else None}
+
+
+# --- Доработка у монтажника («Мои задания») ---------------------------------------------------------------------------
+
+
+@router.get("/qc/rework")
+def qc_rework(task_id: UUID, operation_id: UUID, _principal: Annotated[Principal, Depends(rework_view_principal)],
+              factory: Factory) -> dict:
+    """Изделия задания на доработке — строкой в карточке финальной операции «Моих заданий»."""
+    with factory() as uow:
+        task = uow.production.get(task_id)
+        if task is None or task.final_operation.id != operation_id:
+            return {"items": []}
+        serials = [serial for serial in uow.serials.list_for_task(task_id) if serial.status is SerialStatus.REWORK]
+        reviews = latest_reviews([review for serial in serials for review in uow.qc_reviews.for_serial(serial.id)])
+    items = []
+    for serial in serials:
+        review = reviews.get(serial.id)
+        reason = (review.reason or review.defect_description) if review else ""
+        items.append({"serial_id": str(serial.id), "short": short_number(serial, task.project),
+                      "number": serial.factory_number or serial.serial_number, "reason": reason,
+                      "attempt": review.attempt if review else 1})
+    return {"items": items}
+
+
+@router.post("/my/serials/{serial_id}/rework-done")
+def qc_rework_done(serial_id: UUID, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Now,
+                   factory: Factory) -> dict:
+    serial = _execution(lambda: rework_done(serial_id, principal.actor, now, factory()))
+    return {"serial_id": str(serial.id), "status": serial.status.value}
