@@ -1612,8 +1612,8 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             upd_date=command.upd_date if command.upd_number.strip() else None,
             upd_url="", note="", lines=tuple(requested), actor=command.actor, now=command.now,
             # PL выдаётся сразу и кладовщику (владелец 27.11): отправка уходит в «Упакована», как у менеджера.
-            # Лимит упаковки поднимает только заявка менеджера — кладовщик упаковывает в пределах разрешённого.
-            no_docs=False, grant_pack=command.as_manager,
+            # Отправка редактора («Отгрузка» или «Отгрузка — склад») — решение упаковывать: поднимает лимит КБ (владелец 27.11).
+            no_docs=False, grant_pack=True,
         ), uow, shipment_id=shipment_id, details={"idempotency_key": key, "fingerprint": fingerprint, "project": project})
         if command.upd_file is not None:
             shipment = _attach_upd(

@@ -226,22 +226,21 @@ def test_limit_is_checked_against_what_is_picked_not_what_is_ordered(shipping_ap
     assert again.status_code == 422 and "разрешено ещё 0" in again.json()["detail"]
 
 
-def test_manager_project_ship_grants_and_storekeeper_project_ship_does_not(shipping_api):
+def test_manager_and_storekeeper_project_ship_both_grant_what_they_pick(shipping_api):
     from tests.shipping.test_pack_decision_no_upd import STOREKEEPER, _as
     client = shipping_api
     good = _good(client, accepted="6")
     body = {"project": PROJECT, "addressee_version": 0, "ship": False,
             "lines": [{"good_id": good["id"], "version": good["version"], "quantity": "3"}]}
     _as(STOREKEEPER)
-    refused = client.post("/api/shipping/project-ship", json=body, headers={"Idempotency-Key": "store-1"})
-    assert refused.status_code == 422 and "разрешено ещё 0" in refused.json()["detail"]
-    from tests.shipping.test_pack_decision_no_upd import ADMIN
-    _as(ADMIN)
-    made = client.post("/api/shipping/project-ship", json=body, headers={"Idempotency-Key": "manager-1"})
+    made = client.post("/api/shipping/project-ship", json=body, headers={"Idempotency-Key": "store-1"})
     assert made.status_code == 200, made.text
     assert made.json()["shipment"]["lines"][0]["picked"] == "3"
     view = permission_view(client)
     assert (view["quantity"], view["remaining"], view["version"]) == ("3", "0", 1)
+    # Карточку проекта по-прежнему правит только менеджер.
+    refused = client.post("/api/shipping/project-ship", json={**body, "addressee": {"contact": "Петров"}}, headers={"Idempotency-Key": "store-2"})
+    assert refused.status_code == 403
 
 
 def test_manager_and_storekeeper_can_grant_others_cannot_and_batch_is_all_or_nothing(shipping_api):

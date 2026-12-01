@@ -273,6 +273,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     } else setProjectData({ project: row.project, stage: row.stage ?? "production" });
   };
   const shipmentOpen = shipmentData ? shipments.find((shipment) => shipment.id === shipmentData) : undefined;
+  const shipmentCard = shipmentOpen ? cards.find((item) => item.id === `s:${shipmentOpen.id}`) : undefined;
+  const shipmentStage = shipmentCard && shipmentCard.column !== "production" ? shipmentCard.column : undefined;
   const initialFilter = { query: linked.current.get("q") ?? "", gaps: linked.current.get("filter") === "gaps" };
 
   return <section className="page intake-page shipping-page ship-positions-page">
@@ -309,7 +311,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {header === "good" && <RegisterGoodWindow reload={reload} close={() => setHeader(null)} />}
     {header === "request" && <CreateShipmentWindow reload={reload} close={() => setHeader(null)} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
-    {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
+    {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}
   </section>;

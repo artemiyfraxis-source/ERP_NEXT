@@ -91,7 +91,7 @@ function placeFromUrl(): Place {
     if (value === "labeldesigner") url.searchParams.set("printer", "labels");
     const view = value ? ALIAS_VIEW[value] : undefined;
     if (view) url.searchParams.set("view", view);
-    for (const [name, text] of Object.entries(value ? ALIAS_PARAMS[value] ?? {} : {})) url.searchParams.set(name, text);
+    for (const [name, text] of Object.entries(value ? ALIAS_PARAMS[value] ?? {} : {})) { if (!url.searchParams.has(name)) url.searchParams.set(name, text); }
     window.history.replaceState(window.history.state, "", url);
     value = moved;
   }

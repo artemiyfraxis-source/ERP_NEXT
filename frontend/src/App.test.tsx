@@ -621,6 +621,28 @@ it("lands an old «Отгрузка» link on «Приёмка с произво
   expect(screen.queryByRole("heading", { name: "Отгрузка", level: 1 })).not.toBeInTheDocument();
 });
 
+it("old «Данные отправок» link opens the intake board with the gaps filter and keeps a search already in the address", async () => {
+  window.history.replaceState({}, "", "/login?section=shipdata&q=PL828");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("foreman", { shipping_goods: "edit" }));
+    if (path === "/api/shipping/intake") return json({ rows: [] });
+    if (path === "/api/shipping/goods") return json({ goods: [] });
+    if (path === "/api/shipping/shipments") return json({ shipments: [] });
+    if (path === "/api/shipping/project-addressees") return json({ addressees: [] });
+    if (path === "/api/production/finished-goods-ready") return json({ boxes: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Приёмка с производства", level: 1 })).toBeInTheDocument();
+  expect(new URLSearchParams(window.location.search).get("section")).toBe("intake");
+  const params = new URLSearchParams(window.location.search);
+  expect([params.get("filter"), params.get("q")]).toEqual(["gaps", "PL828"]);
+  expect(await screen.findByRole("button", { name: "Только с пробелами" })).toHaveAttribute("aria-pressed", "true");
+});
+
 it("opens native references at the references route", async () => {
   window.history.replaceState({}, "", "/login?section=references");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
