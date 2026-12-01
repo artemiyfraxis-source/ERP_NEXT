@@ -1046,6 +1046,99 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
         assert all(r.result["repeat_of"] is None for r in last_two)   # each new item is its own origin
 
 
+def assembly_session(env, monkeypatch):
+    """A КБ session «VNA-1» (2 изделия, норма 1,5 в 1–6000 МГц), calibrated."""
+    from copy import deepcopy
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_sessions import session_plan
+
+    plan_data, _ = session_plan("acm")
+    task_id, operation_id = uuid4(), uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="VNA-1", source_idempotency_key="vna", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ1", name="Кабель", quantity=2,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
+    monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    calibrate_from_waiting(env, state(env))
+    return dict(kind="assembly", task_id=str(task_id), position=1)
+
+
+@pytest.mark.parametrize(("decision", "code"), [("accept", "pass"), ("reject", "fail")])
+def test_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypatch, decision, code):
+    """Владелец 01.12.2026: «на границе» → «Перемерить»; перемер тоже на границе → контролёр: «Принять» или «Брак»."""
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    target = assembly_session(env, monkeypatch)
+    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    view = state(env)
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["decision_needed"]
+    # No decision before the re-measure.
+    refused = env["admin"].post(URL + session_path(state(env), f"/items/{item['id']}/decision"),
+                                json={"version": state(env)["session"]["version"], "decision": decision},
+                                headers=_csrf(env["admin"]))
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
+    item = connect_next(env, item)
+    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and not item["verdict"]["final"]
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": decision})
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == code and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    assert item["verdict"]["reason"].startswith("Решение контролёра: " + ("принято" if decision == "accept" else "брак"))
+    assert len(item["connections"]) == 2
+    with env["sessions"]() as session:
+        rows = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.attempt)).all()
+        assert [(r.verdict, r.verdict_manual) for r in rows] == [("border", False), ("border", False), (code, True)]
+        assert rows[2].repeat_of == rows[0].id and rows[2].repeat_set and rows[2].max_vswr == rows[1].max_vswr
+    passport = env["admin"].get(f"/api/production/vswr/tasks/{target['task_id']}/serials/1/passport")
+    assert passport.status_code == 200, passport.text
+    assert passport.json()["verdict"] == code
+    view = state(env)
+    again = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
+                              json={"version": view["session"]["version"], "decision": decision}, headers=_csrf(env["admin"]))
+    assert again.status_code == 409
+
+
+ADHOC_ROWS = (
+    {"coaxArticle": "SMA-C174P", "coaxWire": "RG-174", "Наименование": "Вилка SMA на RG-174", "КСВ": "1,35", "Частота до, ГГц": "6"},
+    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-316", "Наименование": "Розетка SMA на RG-316", "КСВ": "≤1,35", "Частота до, ГГц": "6"},
+    {"coaxArticle": "SMA-C316F", "coaxWire": "RG-174", "Наименование": "", "КСВ": "", "Частота до, ГГц": ""},
+)
+
+
+def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    response = env["admin"].get(URL + "/adhoc/choices")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["cables"] == ["RG-174", "RG-316"]
+    assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "",
+                                     "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
+                                     "length_mm": 150})
+    assert norm["status"] == "ok" and norm["vswrMax"] == 1.85 and norm["bandMhz"] == [1.0, 6000.0]
+    unknown = post(env, "/adhoc/norm", {"connector_a": "SMA-X", "connector_b": "SMA-C316F", "cable": "RG-316",
+                                        "length_mm": 150})
+    assert unknown["status"] == "undefined" and "SMA-X" in unknown["reason"]
+    post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
+                              "length_mm": 0}, expect=422)
+
+
 def connect_next(env, item):
     view = state(env)
     post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})

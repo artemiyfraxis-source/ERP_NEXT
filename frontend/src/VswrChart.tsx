@@ -17,6 +17,8 @@ export interface VswrChartProps {
   uncertainty?: number | null;
   /** Мелкая шкала для приборных норм около 1,06 (ВАЦ — рабочее место): верх — по размаху над 1, с шагом 0,01. */
   fineScale?: boolean;
+  /** Закрасить выше нормы (с U — выше нормы + U) «зону брака»: стенд ВАЦ; в паспорте не рисуется. */
+  rejectZone?: boolean;
   width?: number;
   height?: number;
 }
@@ -89,6 +91,11 @@ export function vswrChartSvg(props: VswrChartProps): string {
     `<text x="14" y="${top + plotH / 2}" text-anchor="middle" font-size="12" fill="#000" transform="rotate(-90 14 ${top + plotH / 2})">КСВН</text>`);
   for (const edge of [bandFrom, bandTo]) {
     if (edge !== null) parts.push(`<line x1="${esc(px(edge))}" x2="${esc(px(edge))}" y1="${top}" y2="${top + plotH}" stroke="#555" stroke-width="1" stroke-dasharray="5 3"/>`);
+  }
+  if (norm !== null && props.rejectZone) {
+    const edge = py(norm + (u ?? 0));
+    if (edge > top + 1) parts.push(`<rect x="${left}" y="${top}" width="${plotW}" height="${esc(edge - top)}" fill="#fbeaea"/>`,
+      `<text x="${left + 6}" y="${top + 14}" font-size="11" fill="${RED}">зона брака</text>`);
   }
   if (norm !== null && u !== null) {
     const yHigh = py(norm + u);

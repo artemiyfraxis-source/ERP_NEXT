@@ -65,7 +65,8 @@ from app.modules.production.vna_screen_infrastructure import VnaScreenRepository
 from app.modules.production.vna_screens import ItemLimits, ScreenDef, item_limits, number_text, screen as bench_screen
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
-from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, record_vswr
+from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, border_decision, record_vswr
+from app.modules.references.coax_vswr import cable_card, connector_cells, vswr_norm
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -74,6 +75,7 @@ from app.shared.clock import MOSCOW, as_utc
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from .coax_vswr_api import CoaxRefs, _task_etk, task_norm
+from .techcard_build import load_coax_refs
 from .vna_capture_instrument import arinst_station, capture_instrument
 from .vna_measurement_api import Factory, Now, Person, _expire
 from .vna_plan_api import vna_plan
@@ -500,6 +502,19 @@ def _trace(data: TwoPort):
     return [dict(mhz=f / 1e6, vswr=min(max(vswr(a), vswr(b)), 1000.0)) for f, a, b in zip(data.frequencies, data.s11, data.s22)]
 
 
+def _controller_decision(uow, decided):
+    """The controller's «Принять»/«Брак» on a КБ still «на границе» after its re-measure (`border_decision`): the manual
+    attempt that closes this repeat (same `repeat_of`) after the bench item's measurement; None — not decided."""
+    origin = decided.result.get("repeat_of")
+    if decided.verdict != "border" or decided.vswr_measurement_id is None or origin is None:
+        return None
+    measurement = ProductionVswrMeasurementRow
+    after = select(measurement.attempt).where(measurement.id == decided.vswr_measurement_id).scalar_subquery()
+    return uow.session.scalars(select(measurement).where(
+        measurement.repeat_of == UUID(origin), measurement.verdict_manual.is_(True), measurement.attempt > after)
+        .order_by(measurement.attempt).limit(1)).first()
+
+
 def _item_view(uow, repository, row, run, all_runs, items, commands):
     run_rows = [it for it in items if str(it.run_id) == run["run_id"]]
     # СИ: the latest series (a recalibration starts a new one); КБ: every attempt, linked by the VSWR rule.
@@ -536,11 +551,21 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         decided = judged[-1]
         final = (len(judged) >= total) if run["kind"] == "instrument" else decided.verdict != "border"
         plan = run.get("plan") or {}
-        verdict = dict(code=VERDICT_CODES[decided.verdict], worst_vswr=worst.result.get("worst_vswr", worst.result.get("max_vswr")),
+        decision = _controller_decision(uow, decided) if run["kind"] == "assembly" else None
+        verdict = dict(code=VERDICT_CODES[decision.verdict if decision else decided.verdict],
+                       worst_vswr=worst.result.get("worst_vswr", worst.result.get("max_vswr")),
                        worst_mhz=worst.result.get("worst_mhz", worst.result.get("max_vswr_mhz")),
                        norm_vswr=plan.get("norm_vswr"),
                        uncertainty=decided.result.get("vswr_uncertainty", decided.result.get("uncertainty")),
-                       reason=decided.result.get("range_line") or decided.result.get("reason") or None, final=final)
+                       reason=(decision.verdict_reason if decision else
+                               decided.result.get("range_line") or decided.result.get("reason") or None),
+                       final=final or decision is not None,
+                       # КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026).
+                       decision_needed=(run["kind"] == "assembly" and decision is None and decided.verdict == "border"
+                                        and decided.result.get("repeat_of") is not None))
+        if decision:
+            total = len(rows)
+            connections = connections[:total]
         try:
             artifact = repository.artifact(worst.command_id)
             data = read_touchstone(bytes(artifact.content), artifact.file_name)
@@ -1686,6 +1711,94 @@ def record(session_id: UUID, item_id: str, payload: Version, principal: Person, 
                                               "size": file.size, "source": f"vna-bench:{it.command_id}"}))
             repository.record_file(it, file.id, now)
     return _act(factory, session_id, principal, now, action)
+
+
+class DecisionInput(Version):
+    decision: Literal["accept", "reject"]
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/decision")
+def decide(session_id: UUID, item_id: str, payload: DecisionInput, principal: Person, now: Now, factory: Factory):
+    """«Принять» / «Брак» (владелец 01.12.2026): КБ «на границе» и после перемера — решает контролёр; решение — попытка
+    изделия в «Замерах КСВН» с вердиктом рукой контролёра и причиной (`border_decision`)."""
+    def action(uow, repository, row):
+        _planar_only(row)
+        _version(row, payload.version)
+        run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "assembly"), None)
+        if run is None:
+            raise KeyError("Изделие сеанса не найдено")
+        rows = repository.items(row.id, item_id)
+        last = rows[-1] if rows else None
+        if last is None or last.verdict != "border" or last.result.get("repeat_of") is None:
+            raise Refusal("not_final", "Решение контролёра — когда и перемер «на границе»: сначала перемерьте изделие")
+        if _controller_decision(uow, last) is not None:
+            raise Refusal("stale", "Решение по этому изделию уже принято")
+        border_decision(UUID(run["task_id"]), run["product_position"], payload.decision == "accept",
+                        Actor(id=principal.actor.id, name=principal.actor.name, department=principal.actor.department),
+                        now, uow, expected_id=last.vswr_measurement_id)
+    return _act(factory, session_id, principal, now, action)
+
+
+# ---- ad-hoc assembly: a cable assembly put together from the references, without a task (owner 01.12.2026) ----------
+# The norm is the generator's: Γ1 + Γ2 of the connectors through the cable loss (`vswr_norm`), the band — from 1 MHz to
+# the lowest «Частота до» of the connectors and the cable. Recording such a measurement needs its own bench item kind.
+
+class AdhocInput(StrictModel):
+    connector_a: str = Field(min_length=1, max_length=120)
+    connector_b: str = Field(min_length=1, max_length=120)
+    cable: str = Field(min_length=1, max_length=120)
+    length_mm: float = Field(gt=0, le=1_000_000)
+
+
+def _coax_refs(refs_factory):
+    if refs_factory is None:
+        raise Refusal("no_refs", "Справочники разъёмов и кабелей недоступны")
+    return load_coax_refs(refs_factory)
+
+
+def _field(fields, *names) -> str:
+    return next((str(fields.get(name) or "").strip() for name in names if str(fields.get(name) or "").strip()), "")
+
+
+@router.get(PREFIX + "/adhoc/choices")
+def adhoc_choices(_principal: Person, refs_factory: Refs):
+    """БД.КОАКС connectors (article, name, КСВ, «Частота до», the cables they are made for) and the coax cables of the
+    references — what «Собрать сборку из базы» picks from."""
+    with _refusals():
+        rows, cards, _wires = _coax_refs(refs_factory)
+        connectors: dict[str, dict] = {}
+        cables: set[str] = {card.name for card in cards if card.name}
+        for fields in rows:
+            article = _field(fields, "coaxArticle", "Артикул")
+            if not article:
+                continue
+            wire = _field(fields, "coaxWire", "Провод")
+            entry = connectors.setdefault(article.casefold(), dict(article=article, name=_field(fields, "Наименование"),
+                                                                   series=_field(fields, "coaxType", "Тип/Серия", "Серия"),
+                                                                   wires=[]))
+            if not entry["name"]:
+                entry["name"] = _field(fields, "Наименование")
+            if wire and wire not in entry["wires"]:
+                entry["wires"].append(wire)
+            if wire:
+                cables.add(wire)
+        result = []
+        for entry in connectors.values():
+            text, value, max_ghz = connector_cells(rows, entry["article"])
+            result.append({**entry, "wires": sorted(entry["wires"]), "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
+        result.sort(key=lambda entry: entry["article"].casefold())
+        return {"connectors": result, "cables": sorted(cables, key=str.casefold)}
+
+
+@router.post(PREFIX + "/adhoc/norm")
+def adhoc_norm(payload: AdhocInput, _principal: Person, refs_factory: Refs):
+    """The norm of the chosen assembly by the generator's rule — {status, reason, vswrMax, bandMhz, s21Db, lengthM,
+    cable, ends}; an undefined norm says why (never a default)."""
+    with _refusals():
+        rows, cards, wires = _coax_refs(refs_factory)
+        card = cable_card(cards, payload.cable)
+        return vswr_norm([("A", payload.connector_a), ("B", payload.connector_b)], rows, card, payload.cable,
+                         payload.length_mm, wires)
 
 
 # ---- checks ----------------------------------------------------------------------------------------------------------

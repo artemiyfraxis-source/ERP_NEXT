@@ -57,7 +57,9 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     return { kind: "measure", label: "Измерить заново" };
   }
   const next = item?.connections.find((connection) => connection.status === "pending");
-  if (next && !item?.refusal) return { kind: "connection", label: `Измерить: ${item?.target.kind === "assembly" ? (next.no === 1 ? "первое" : `повтор ${next.no - 1} из 3`) : `${next.no} из ${item?.connections_total}`}` };
+  // КБ «на границе» — «Перемерить» (владелец 01.12.2026); СИ — подключения по СТО 12.4.
+  if (next && !item?.refusal) return { kind: "connection", label: item?.target.kind === "assembly"
+    ? (next.no === 1 ? "Замерить" : "Перемерить") : `Измерить: ${next.no} из ${item?.connections_total}` };
   if (item && !item.refusal) return { kind: "wait", label: "Ожидается результат…", reason: "Дождитесь результата прибора" };
   return { kind: "measure", label: "Замерить" };
 }

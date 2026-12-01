@@ -1556,6 +1556,8 @@ export interface VswrSerialRow {
   position: number;
   serial_id: string;
   serial_number: string;
+  /** Заводской номер с этикетки (FRX.<проект>.<изделие>.<№>); до печати этикетки — null. */
+  factory_number?: string | null;
   status: string;
   attempts: number;
   /** Изделие входит в требуемые замеры (выборка 1 из N — первое и каждое N-е). */

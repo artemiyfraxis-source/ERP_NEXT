@@ -115,8 +115,10 @@ it("explains the connection and the reference plane with the chosen fixtures and
 
 it("scanning the kit opens a characterization session; the list shows states and the main action captures", async () => {
   const kitTarget: VnaBenchTarget = { kind: "instrument", instrument_id: "kit", number: "СИ.004", name: "Набор SMA-MF06", serial_number: null, kit: "SMA-MF06" };
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null));
+  // Обычный сеанс, калибровка пройдена — шаг 3 «Что меряем»; набор SMA-MF06 открывает свой сеанс.
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state(null, { session: session(view(), { id: "s0", characterization: null }) }));
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kitTarget] });
+  const close = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(state(null));
   const plan = vi.spyOn(vnaBenchApi, "plan");
   const pieces = ALL.map((item) => item.id === "OPEN-female" ? { ...item, state: "validated" as const, captures: { low: capture() },
     latest_revision: { id: "r1", revision: 1, sha256: "a".repeat(64), valid: true, reason: null, max_residual: 1e-7, limit: 0.001,
@@ -127,6 +129,8 @@ it("scanning the kit opens a characterization session; the list shows states and
   render(<VnaBench canEdit />);
   fireEvent.change(await screen.findByLabelText("СИ или КБ — скан или номер"), { target: { value: "СИ.004" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" }));
+  await waitFor(() => expect(close).toHaveBeenCalledWith("s0", 5));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ characterization: { kit_id: "kit" } }));
   expect(plan).not.toHaveBeenCalled();
   const panel = await screen.findByRole("region", { name: "Характеристика мер" });
