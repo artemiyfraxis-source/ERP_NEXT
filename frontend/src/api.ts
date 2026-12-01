@@ -1624,6 +1624,8 @@ export interface CableAssemblyPassport {
   inspected_at: string | null;
   /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
   certificate?: PassportCertificate | null;
+  /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
+  adhoc?: { number: string } | null;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
