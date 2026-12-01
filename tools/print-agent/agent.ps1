@@ -40,7 +40,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.4'
+$script:AgentVersion = '2.13.5'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -2061,7 +2061,11 @@ function Send-Heartbeat {
         printers = @($devices.printers | Where-Object { $null -ne $_ })
     }
     $vna = if ($script:VnaControlInitialized -or $Lightweight) {
-        $observed = Get-VnaObservation
+        # 2.13.5 (СИ.002, 01.12): an unfinished session sends only lightweight beats; with the 10 s freshness limit a
+        # slower S2VNA probe left them without the instrument, the server had no control route and never handed out
+        # the pending abort — a deadlock (and no update, which comes with full beats only). The server still ages the
+        # report by its own LIVE_FOR.
+        $observed = Get-VnaObservation -MaxAgeSec $(if ($Lightweight) { 120 } else { 10 })
         if ($observed) { @{ name = $observed.name; ready = [bool]$observed.ready } }
     } else { Get-VnaCapability }
     if ($vna) { $body.vna = $vna }
@@ -4249,9 +4253,10 @@ function Initialize-VnaControl {
     $script:VnaFirstObservationReported = $false
 }
 function Get-VnaObservation {
+    param([int]$MaxAgeSec = 0)
     $observation = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'observation.json')
     if ($observation -and $observation.registered -eq $false) { return $null }
-    $maxAge = if ($script:VnaWorker -and $script:VnaWorker.command) { 120 } else { 10 }
+    $maxAge = if ($MaxAgeSec -gt 0) { $MaxAgeSec } elseif ($script:VnaWorker -and $script:VnaWorker.command) { 120 } else { 10 }
     if ($observation -and ([DateTime]::UtcNow - [DateTime]::Parse($observation.observed_at).ToUniversalTime()).TotalSeconds -le $maxAge) { return $observation }
     return $null
 }
