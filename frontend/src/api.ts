@@ -1607,6 +1607,8 @@ export interface PassportEnd { side: string | null; article: string | null; vswr
 export interface CableAssemblyPassport {
   product: {
     task_number: string; project: string; item: string; name: string; serial_number: string | null; position: number;
+    /** Заводской номер FRX.<проект>.<изделие>.<№>; до печати этикетки — null. */
+    factory_number?: string | null;
     cable: { name: string | null; loss_db_m: number | null; standard?: string | null }; length_m: number | null; ends: PassportEnd[];
   };
   etk: { techcard_id: string | null; item_index: string; product_name: string; revision: number | null };
@@ -1614,10 +1616,25 @@ export interface CableAssemblyPassport {
   checks: PassportCheck[];
   control?: VswrControl;
   /** Изделие вне выборки «1 из N» без своего замера: выборка партии с последними вердиктами. */
-  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null }> } | null;
+  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; factory_number?: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null }> } | null;
   verdict: string | null;
   inspector: { id: string; name: string } | null;
   inspected_at: string | null;
+  /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
+  certificate?: PassportCertificate | null;
+}
+export interface PassportRow { label: string; value: string }
+export interface PassportCertificate {
+  issued_on: string;
+  made_on: string | null;
+  made_on_source: "task" | "measurement" | null;
+  customer: string | null;
+  order_number: string;
+  quantity: number;
+  parameters: PassportRow[];
+  mechanical: PassportRow[];
+  climatic: PassportRow[];
+  electrical: PassportRow[];
 }
 
 export type InstrumentKind = "Средство измерений" | "Принадлежность";
