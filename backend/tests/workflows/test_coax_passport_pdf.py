@@ -345,3 +345,42 @@ def test_cable_attenuation_row_is_the_makers_table_only():
     assert maker_attenuation_text(card, 1000) == "0,19 (150 МГц); 0,54 (900 МГц)"
     assert maker_attenuation_text(None, 6000) == ""
     assert {"label": "Затухание кабеля, дБ/м", "value": "0,81 (2 ГГц); 1,14 (3 ГГц)"} in electrical_rows(card, {}, 6000)
+
+
+def test_section_2_is_an_even_grid_in_the_owners_order():
+    """Владелец 01.12.2026: «чтобы ровно было и отсортировать правильно» — электрические, конструкция, эксплуатация,
+    по две пары в строке, без пустой половины; значения коротко."""
+    from app.workflows.coax_passport_pdf import technical_grid
+
+    def rows(*pairs):
+        return [{"label": label, "value": value} for label, value in pairs]
+
+    passport = _v3_passport()
+    passport["certificate"].update(
+        parameters=rows(("Разъём (сторона 1)", "SMA-male (SMA-C58P)"), ("Разъём (сторона 2)", "SMA-male (SMA-C58P)"),
+                        ("Длина, м", "1,0"), ("Марка кабеля", "RG-58 C/U, Baltic Signal BS1889"),
+                        ("Центральный проводник (материал)", "медь лужёная, 19×0,18"),
+                        ("Центральный проводник (диаметр), мм", "0,92"), ("Изоляция (материал)", "ПЭ"),
+                        ("Изоляция (диаметр), мм", "2,95"), ("Экран", "оплётка, лужёный омеднённый алюминий"),
+                        ("Диаметр экрана, мм", "3,50"), ("Внешняя оболочка (материал)", "ПВХ, чёрный"),
+                        ("Внешняя оболочка (диаметр), мм", "5,00")),
+        mechanical=rows(("Мин. радиус изгиба кабеля, мм", "20 (однократный изгиб); 50 (многократный изгиб)")),
+        climatic=rows(("Диапазон рабочей температуры кабеля, °C", "−60 … +70")),
+        electrical=rows(("Волновое сопротивление, Ом", "50"), ("Затухание кабеля, дБ/м", "0,81 (2 ГГц); 1,14 (3 ГГц)"),
+                        ("Погонная ёмкость, пФ/м", "101")))
+    grid = technical_grid(passport)
+    assert all(len(row) == 2 for row in grid)
+    assert [[label for label, _value, _bold in row] for row in grid] == [
+        ["КСВН, не более", "Затухание, не более"], ["Диапазон частот", "Импеданс, Ом"],
+        ["Затухание кабеля, дБ/м", "Ёмкость, пФ/м"], ["Разъём (сторона 1)", "Разъём (сторона 2)"],
+        ["Длина, м", "Марка кабеля"], ["Центр. проводник", "Изоляция"], ["Экран", "Оболочка"],
+        ["Радиус изгиба, мм", "Температура, °C"]]
+    values = {label: value for row in grid for label, value, _bold in row}
+    assert values["Центр. проводник"] == "медь луж. 19×0,18; Ø 0,92 мм"
+    assert values["Экран"] == "оплётка луж. омедн. Al; Ø 3,50 мм"
+    assert values["Радиус изгиба, мм"] == "20 / 50 (одно- / многократно)"
+    assert [label for row in grid for label, _value, bold in row if bold] == [
+        "КСВН, не более", "Затухание, не более", "Диапазон частот"]
+    # Нечётное число пар — последняя на всю ширину, без пустой половины.
+    passport["certificate"]["climatic"] = []
+    assert len(technical_grid(passport)[-1]) == 1

@@ -512,9 +512,22 @@ _JOINED = (("Центральный проводник (материал)", "Ц�
            ("Внешняя оболочка (материал)", "Внешняя оболочка (диаметр), мм", "Оболочка"))
 
 
+# Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку).
+_SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."),
+                ("луженый", "луж."), ("омеднённый", "омедн."), ("омедненный", "омедн."), ("алюминий", "Al"))
+_BEND = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*\(однократный изгиб\);\s*(\d+(?:[.,]\d+)?)\s*\(многократный изгиб\)\s*$")
+
+
+def _short(value: str) -> str:
+    """«медь лужёная, 19×0,18» → «медь луж. 19×0,18»; «оплётка, лужёный омеднённый алюминий» → «оплётка луж. омедн. Al»."""
+    for word, short in _SHORT_WORDS:
+        value = value.replace(word, short)
+    return value.replace("., ", ". ").replace(", луж.", " луж.")
+
+
 def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """«Основные технические данные»: материал и диаметр слоя — одной строкой («ПЭ, Ø 2,95 мм»), затем механические,
-    климатические и справочные электрические данные кабеля."""
+    """«Основные технические данные» кабеля и сборки: материал и диаметр слоя — одной строкой («ПЭ; Ø 2,95 мм»),
+    механические, климатические и справочные электрические данные; подписи и значения — коротко."""
     certificate = passport.get("certificate") or {}
     rows = {row["label"]: row["value"] for row in _parameter_rows(passport)}
     order = list(rows)
@@ -528,12 +541,13 @@ def technical_rows(passport: Mapping[str, Any]) -> list[tuple[str, str]]:
             for key in (material, diameter):
                 if key in order and key != title:
                     order.remove(key)
-    result = [(label, rows[label]) for label in order]
+    result = [(SHORT_LABELS.get(label, label), _short(rows[label])) for label in order]
     for row in (*(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
                 *(certificate.get("electrical") or ())):
         label = SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", ""))
-        result.append((label, row["value"].replace(" (однократный изгиб)", " однократный").replace(
-            " (многократный изгиб)", " многократный")))
+        bend = _BEND.match(row["value"])
+        value = f"{bend[1]} / {bend[2]} (одно- / многократно)" if bend else row["value"]
+        result.append((label, _short(value)))
     return result
 
 
@@ -541,7 +555,41 @@ SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Рад�
                 "Диапазон рабочей температуры кабеля, °C": "Температура, °C",
                 "Вносимые потери кабеля, дБ/м": "Затухание кабеля, дБ/м",
                 "Затухание кабеля, дБ/м": "Затухание кабеля, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
-                "Волновое сопротивление, Ом": "Импеданс, Ом"}
+                "Волновое сопротивление, Ом": "Импеданс, Ом", "Центральный проводник": "Центр. проводник",
+                "Экранное затухание, дБ": "Экранное затухание, дБ"}
+# Порядок раздела 2 (владелец 01.12.2026: «отсортировать правильно»): электрические, конструкция, эксплуатация —
+# парами по строкам. Подписи вне списка — в конце конструкции.
+TECHNICAL_ORDER = (
+    ("КСВН, не более", "Затухание, не более", "Диапазон частот", "Импеданс, Ом", "Затухание кабеля, дБ/м",
+     "Ёмкость, пФ/м", "Экранное затухание, дБ"),
+    ("Разъём (сторона 1)", "Разъём (сторона 2)", "Длина, м", "Марка кабеля", "Центр. проводник", "Изоляция", "Экран",
+     "Оболочка", "Цвет"),
+    ("Радиус изгиба, мм", "Температура, °C"),
+)
+NORM_LABELS = ("КСВН, не более", "Затухание, не более", "Диапазон частот")
+
+
+def technical_grid(passport: Mapping[str, Any]) -> list[list[tuple[str, str, bool]]]:
+    """Раздел 2 сеткой: нормы (жирным) и данные кабеля в порядке `TECHNICAL_ORDER`, по две пары в строке; нечётная
+    последняя — одна на всю ширину (без пустой половины). Норма КСВН не определена — её строка первой на всю ширину."""
+    norm = passport.get("norm") or {}
+    cells: dict[str, str] = {}
+    lead: list[list[tuple[str, str, bool]]] = []
+    if norm.get("status") == "ok":
+        cells["КСВН, не более"] = number(written_norm(norm.get("vswr_max")))
+        cells["Диапазон частот"] = band_text(norm.get("band_mhz")) or DASH
+    else:
+        lead.append([("КСВН, не более", norm_line(norm), True)])
+    loss = loss_max_of(norm)
+    if loss is not None:
+        cells["Затухание, не более"] = f"{norm_number(loss, 'дБ')}{NBSP}дБ"
+    for label, value in technical_rows(passport):
+        cells.setdefault(label, value)
+    known = {label for group in TECHNICAL_ORDER for label in group}
+    groups = [list(TECHNICAL_ORDER[0]), list(TECHNICAL_ORDER[1]) + [label for label in cells if label not in known],
+              list(TECHNICAL_ORDER[2])]
+    ordered = [(label, cells[label], label in NORM_LABELS) for group in groups for label in group if cells.get(label)]
+    return lead + [ordered[index:index + 2] for index in range(0, len(ordered), 2)]
 
 
 def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
@@ -565,21 +613,12 @@ def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
 
 
 def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """Как в паспортах Планара: сначала то, что проверяется при выпуске (норма КСВН), затем данные кабеля."""
-    rows = technical_rows(passport)
-    pdf.section("2 Основные технические данные", keep=min(10 + 5.4 * ((len(rows) + 1) // 2), 40))
-    # Владелец 01.12.2026: «надо показывать просто максимум без лишнего» — норма и полоса двумя строками, без основания
-    # нормы (оно — в свойствах PDF, `norm_line`).
-    # Норма вносимых потерь — рядом с КСВН (владелец 01.12.2026: «так же по затуханию»).
-    norm = passport.get("norm") or {}
-    loss = loss_max_of(norm)
-    first = [("КСВН, не более", number(written_norm(norm.get("vswr_max"))) if norm.get("status") == "ok" else norm_line(norm))]
-    if loss is not None:
-        first.append(("Затухание, не более", f"{norm_number(loss, 'дБ')}{NBSP}дБ"))
-    pdf.fields([first, [("Диапазон частот", band_text(norm.get("band_mhz")) or DASH)]] if norm.get("status") == "ok"
-               else [first])
-    if rows:
-        pdf.pairs(rows)
+    """Как в паспортах Планара: сначала то, что проверяется при выпуске (нормы КСВН и затухания, полоса), затем данные
+    кабеля и сборки — ровной сеткой, каждая строка в одну строчку (владелец 01.12.2026). Основание нормы — только в
+    свойствах PDF (`norm_line`)."""
+    rows = technical_grid(passport)
+    pdf.section("2 Основные технические данные", keep=min(10 + 5.1 * len(rows), 40))
+    pdf.grid(rows)
 
 
 RESOURCES_TITLE = "4 Ресурсы, сроки службы и хранения, гарантии изготовителя"

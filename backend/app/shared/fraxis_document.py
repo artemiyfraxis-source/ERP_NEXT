@@ -40,7 +40,7 @@ HEAD_FILL = (230, 230, 230)
 STRIPE_FILL = (250, 250, 250)
 
 PAGE_MARGIN = 11.0
-GRID = (20, 30, 20, 30)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
+GRID = (22, 28, 22, 28)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
 BOTTOM_MARGIN = 16.0
 LOGO_WIDTH = 46.0
 
@@ -168,6 +168,38 @@ class FraxisPdf(FPDF):
                     row.cell(caption, style=label)
                     row.cell(text or " ", style=value)
 
+    def grid(self, rows: Sequence[Sequence[tuple[str, str, bool]]], *, size: float = 8.5,
+             smallest: float = 7.0) -> None:
+        """Ровная сетка «подпись — значение — подпись — значение» (владелец 01.12.2026: «чтобы ровно было»): каждая
+        строка в одну строчку — текст, не влезающий в клетку, набирается мельче (до `smallest` pt), а не переносится;
+        строка из одной пары — значение на три столбца. Пара — (подпись, значение, жирное ли значение)."""
+        self._table_style()
+        total = sum(GRID)
+        widths = [self.content_width * part / total - 2 * self.c_margin - 0.2 for part in GRID]
+
+        def fitted(text: str, width: float, style: str) -> float:
+            current = size
+            self.set_font(FONT, style, current)
+            while current > smallest and self.get_string_width(text) > width:
+                current = round(current - 0.1, 1)
+                self.set_font(FONT, style, current)
+            return current
+
+        self.set_font(FONT, size=size)
+        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9, padding=(0.6, 1.4),
+                        text_align="LEFT", v_align="MIDDLE") as table:
+            for pairs in rows:
+                row = table.row()
+                spans = [1] if len(pairs) == 2 else [3]
+                for index, (caption, text, bold) in enumerate(pairs):
+                    label_width = widths[2 * index]
+                    value_width = widths[2 * index + 1] if len(pairs) == 2 else sum(widths[1:]) + 4 * self.c_margin
+                    row.cell(caption or " ", style=FontFace(emphasis="", size_pt=fitted(caption, label_width, ""),
+                                                            color=MUTED, fill_color=LABEL_FILL))
+                    style = "B" if bold else ""
+                    row.cell(text or " ", colspan=spans[0] if len(pairs) == 1 else 1, style=FontFace(
+                        emphasis="BOLD" if bold else "", size_pt=fitted(text, value_width, style), color=INK))
+
     def verdicts(self, rows: Sequence[tuple[str, str, Sequence[tuple[str, bool]]]]) -> None:
         """Строки «подпись — значение — варианты с флажками» (☑ Годно ☐ Не годно) в столбцах сетки `fields`: значение —
         во втором и третьем столбцах, варианты — в четвёртом; флажки рисуются линиями (в шрифте их может не быть)."""
@@ -229,22 +261,6 @@ class FraxisPdf(FPDF):
                 row = table.row()
                 for text in values:
                     row.cell(text or " ")
-
-    def pairs(self, rows: Sequence[tuple[str, str]]) -> None:
-        """Строки «характеристика — значение» в две пары столбцов (левый столбец сверху вниз, затем правый)."""
-        self._table_style()
-        self.set_font(FONT, size=9)
-        label = FontFace(emphasis="", size_pt=9, color=MUTED, fill_color=LABEL_FILL)
-        value = FontFace(emphasis="", size_pt=9, color=INK)
-        half = (len(rows) + 1) // 2
-        # Те же столбцы, что у `fields`: границы таблиц раздела идут одной линией.
-        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9,
-                        padding=(0.6, 1.4), text_align="LEFT", v_align="MIDDLE") as table:
-            for index in range(half):
-                row = table.row()
-                for caption, text in (rows[index], rows[index + half] if index + half < len(rows) else ("", "")):
-                    row.cell(caption or " ", style=label if caption else value)
-                    row.cell(text or " ", style=value)
 
     def signs(self, blocks: Sequence[tuple[str, Sequence[tuple[str, str]]]], *, first: float = 0.0,
               step: float = 7.0) -> None:
