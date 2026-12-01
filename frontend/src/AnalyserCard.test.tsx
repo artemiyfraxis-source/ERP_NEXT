@@ -68,8 +68,11 @@ it("opens the VNA workplace in the Planar card, keeps the passport folded in «�
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
   expect(await within(card).findByText("Калибровки нет")).toBeTruthy();
   expect(within(card).getByRole("button", { name: "Открыть сеанс" })).toBeEnabled();
-  expect(within(card).getByRole("tab", { name: "Экраны" })).toBeTruthy();
-  const connection = within(card).getByText("Подключение").closest("details")!;
+  // Владелец 01.12.2026: без вкладок; журнал — кнопка у «Закрыть», подключение — за «ⓘ».
+  expect(within(card).queryByRole("tab")).toBeNull();
+  const head = card.querySelector(".machine-card-head")!;
+  expect(within(head as HTMLElement).getByRole("button", { name: "Журнал замеров" })).toBeTruthy();
+  const connection = within(card).getByLabelText("Подключение ВАЦ").closest("details")!;
   expect(connection.open).toBe(false);
   expect(within(connection).getByText("Planar, S50180, 26030095, 26.2.2/2")).toBeTruthy();
   expect(within(connection).queryByText("DESKTOP-5O46RH6 — не найден")).toBeNull();
@@ -86,9 +89,7 @@ it.each([true, false])("header and connection use the bound agent when its onlin
   } } });
   render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
   expect(await screen.findByText(online ? "Агент на связи" : "Агент не на связи")).toBeTruthy();
-  const connection = screen.getByText("Подключение").closest("details")!;
-  expect(connection.querySelector("summary")).toHaveTextContent(`связь с агентом: ${online ? "На связи" : "Нет связи"}`);
-  expect(connection.querySelector("summary")).toHaveTextContent("ПК DESKTOP-5O46RH6");
+  const connection = screen.getByLabelText("Подключение ВАЦ").closest("details")!;
   expect(within(connection).getByText("2.12.0")).toBeTruthy();
   expect(within(connection).getAllByText("DESKTOP-5O46RH6").length).toBeGreaterThan(0);
   expect(within(connection).getByText("192.168.1.99")).toBeTruthy();
@@ -164,12 +165,13 @@ it("does not request Arinst state or recent files without quality edit permissio
   expect(calls).toHaveLength(0);
 });
 
-it("the «Журнал замеров» tab lists the instrument's measurements newest first and filters by date", async () => {
+it("«Журнал замеров» in the card header opens its own window: measurements newest first, filtered by date", async () => {
   const calls: string[] = [];
   serve(calls);
   render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
-  fireEvent.click(await screen.findByRole("tab", { name: "Журнал замеров" }));
-  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  fireEvent.click(await screen.findByRole("button", { name: "Журнал замеров" }));
+  const window_ = await screen.findByRole("dialog", { name: "Журнал замеров ВАЦ" });
+  const table = await within(window_).findByRole("table", { name: "Замеры прибора" });
   const rows = within(table).getAllByRole("row").slice(1);
   expect(rows).toHaveLength(2);
   expect(within(rows[0]).getByText("FRX.831К.КБ1.3")).toBeTruthy();
