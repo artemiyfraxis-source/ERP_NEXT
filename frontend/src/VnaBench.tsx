@@ -454,7 +454,8 @@ function ArinstCalibration({ reason, session, act, result, panelRef, kits, pinne
   </details>;
 }
 
-export function VnaBench({ canEdit, connection }: { canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode }) {
+/** `otkSerial` — заводской номер изделия из карточки ОТК (ссылка `otk_serial`): рабочее место находит его само, как при скане. */
+export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean; connection?: (device: VnaBenchDevice) => ReactNode; otkSerial?: string }) {
   const [state, setState] = useState<VnaBenchState | null>(null);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -574,7 +575,7 @@ export function VnaBench({ canEdit, connection }: { canEdit: boolean; connection
     return vnaBenchApi.state();
   });
   return <section className="vna-bench" aria-label="ВАЦ — рабочее место">
-    <ObjectPanel state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
+    <ObjectPanel linkedNumber={otkSerial} state={state} session={session} calibrationValid={state.calibration.valid} canEdit={canAct}
       busy={Boolean(busy) || commandBusy} blockedStart={notReady} act={act} open={open}
       freshReadings={!loadError && state.device.agent_online && state.device.vna_online !== false}
       visible={tab === "measure"} header={(action) => <>
@@ -773,8 +774,8 @@ function FixturePicker({ side, fixtures, value, onChange, disabled }: {
   </div>;
 }
 
-function ObjectPanel({ state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings }: {
-  state: VnaBenchState; header: (action: ReactNode) => ReactNode; visible: boolean;
+function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, busy, blockedStart, act, open, header, visible, freshReadings }: {
+  linkedNumber?: string; state: VnaBenchState; header: (action: ReactNode) => ReactNode; visible: boolean;
   freshReadings: boolean;
   session: VnaBenchSession | null; calibrationValid: boolean; canEdit: boolean; busy: boolean; blockedStart: boolean; act: Act;
   open: (input?: VnaBenchSessionInput) => Promise<void>;
@@ -785,6 +786,7 @@ function ObjectPanel({ state, session, calibrationValid, canEdit, busy, blockedS
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
+  const [missing, setMissing] = useState("");
   const [fixtures, setFixtures] = useState<ProductionInstrument[] | null>(null);
   const [fixtureError, setFixtureError] = useState("");
   const [fixtureAttempt, setFixtureAttempt] = useState(0);
@@ -831,10 +833,13 @@ function ObjectPanel({ state, session, calibrationValid, canEdit, busy, blockedS
 
   async function find(event: FormEvent) {
     event.preventDefault();
-    const text = query.trim();
+    await lookup(query.trim());
+  }
+
+  async function lookup(text: string, linked = false) {
     if (!text || looking) return;
     planRequest.current += 1;
-    setLooking(true); setError(""); setCandidates(null); setTarget(null); setPlan(null);
+    setLooking(true); setError(""); setCandidates(null); setTarget(null); setPlan(null); setMissing(linked ? text : "");
     try {
       const result = await vnaBenchApi.resolve(text);
       setCandidates(result.candidates);
@@ -845,6 +850,16 @@ function ObjectPanel({ state, session, calibrationValid, canEdit, busy, blockedS
       setLooking(false);
     }
   }
+
+  // Изделие из карточки ОТК: номер подставляется в поле и ищется один раз, как скан; неизвестный номер — своё сообщение.
+  const linkedDone = useRef("");
+  useEffect(() => {
+    const text = linkedNumber?.trim();
+    if (!text || linkedDone.current === text) return;
+    linkedDone.current = text;
+    setQuery(text);
+    void lookup(text, true);
+  }, [linkedNumber]);
 
   /** Оснастка или верхняя частота изменились — тот же объект, новый план. */
   function retarget(change: Partial<{ left: VnaBenchFixture | null; right: VnaBenchFixture | null; fmax_ghz: number | null }>) {
@@ -925,7 +940,9 @@ function ObjectPanel({ state, session, calibrationValid, canEdit, busy, blockedS
     </form>
     <VnaTargetList sessionId={sessionId} query={query} visible={!target && !looking} onPick={(next) => void pick(next)} />
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {candidates && candidates.length === 0 && <p className="muted-text">Ничего не найдено — проверьте номер СИ или задание и позицию.</p>}
+    {candidates && candidates.length === 0 && (missing
+      ? <p className="warning-inline" role="alert">Изделие с заводским номером «{missing}» не найдено — проверьте номер в карточке ОТК или введите другой выше.</p>
+      : <p className="muted-text">Ничего не найдено — проверьте номер СИ или задание и позицию.</p>)}
     {candidates && candidates.length > 1 && <ul className="vna-bench-candidates" aria-label="Найденные объекты">
       {candidates.map((candidate) => <li key={targetKey(candidate)}>
         <button type="button" className={target && targetKey(target) === targetKey(candidate) ? "secondary small on" : "secondary small"}

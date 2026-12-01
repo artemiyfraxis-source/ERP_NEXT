@@ -27,6 +27,13 @@ const BENCH = {
 const FILE = { id: "job-1", file_name: "Кабель 001.s1p", source: "arinst", finished_at: "2026-11-20T09:58:00+03:00", pc: "DESKTOP-PTA57QF",
   capture_settings: { points: 1001, start_hz: 1e6, stop_hz: 8.8e9 } };
 
+const HISTORY = [
+  { id: "m2", measured_at: "2026-11-27T09:44:00+00:00", factory_number: "FRX.831К.КБ1.3", serial_number: "ПЗ-0412-0003", product: "Кабельная сборка SMA RG58", item: "КБ1",
+    project: "831К.", task_number: "ПЗ-0412", position: 3, attempt: 2, verdict: "pass", max_vswr: 1.27, max_vswr_mhz: 11820, norm_vswr_max: 1.99, operator: "Иванов И." },
+  { id: "m1", measured_at: "2026-11-26T20:30:00+00:00", factory_number: null, serial_number: "ПЗ-0411-0001", product: "Кабель", item: "КБ2",
+    project: "708К.", task_number: "ПЗ-0411", position: 1, attempt: 1, verdict: "fail", max_vswr: 2.4, max_vswr_mhz: 900, norm_vswr_max: 1.99, operator: "Петров П." },
+];
+
 function serve(calls: string[], { captures = [FILE] as unknown[], bench = BENCH as unknown } = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
@@ -37,6 +44,8 @@ function serve(calls: string[], { captures = [FILE] as unknown[], bench = BENCH 
         reason: null, license: { state: "not_required", message: "Связь: протокол ArinstVL" } },
       profile: null, calibration: { valid: false, status: "required" }, acceptance: { eligible: false, message: "Не введён в эксплуатацию" }, session: null, latest_trace: null,
     });
+    if (url.startsWith("/api/production/vna-bench/history")) return json({ truncated: false, rows: HISTORY });
+    if (url === "/api/production/vna-bench/resolve") return json({ candidates: [] });
     if (url.startsWith("/api/production/vna-bench/screens")) return json({ screens: [] });
     if (url === "/api/production/instruments") return json({ instruments: [] });
     if (url.startsWith("/api/stock/vna/jobs?")) return json({ captures });
@@ -153,4 +162,37 @@ it("does not request Arinst state or recent files without quality edit permissio
   render(<AnalyserCard row={ARINST} benchNumber="СИ.002" canQuality={false} close={() => {}} />);
   expect(screen.getByText("Рабочее место Arinst открыто сотрудникам с «ОТК» на правку.")).toBeInTheDocument();
   expect(calls).toHaveLength(0);
+});
+
+it("the «Журнал замеров» tab lists the instrument's measurements newest first and filters by date", async () => {
+  const calls: string[] = [];
+  serve(calls);
+  render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Журнал замеров" }));
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(rows).toHaveLength(2);
+  expect(within(rows[0]).getByText("FRX.831К.КБ1.3")).toBeTruthy();
+  expect(within(rows[0]).getByText("27.11 12:44")).toBeTruthy();   // Москва, не UTC
+  expect(within(rows[0]).getByText("годен")).toBeTruthy();
+  expect(within(rows[0]).getByText("Иванов И.")).toBeTruthy();
+  expect(within(rows[0]).getByText(/КБ1 · 831К\./)).toBeTruthy();
+  expect(within(rows[1]).getByText("ПЗ-0411 · № 1")).toBeTruthy();   // номера ещё нет — задание и позиция
+  expect(within(rows[1]).getByText("не годен")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Замеры с даты"), { target: { value: "2026-11-27" } });
+  await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27"));
+  fireEvent.change(screen.getByLabelText("Замеры по дату"), { target: { value: "2026-11-28" } });
+  await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27&date_to=2026-11-28"));
+});
+
+it("a link with otk_serial opens the VNA card and searches that factory number on the bench", async () => {
+  window.history.replaceState({}, "", "/?section=machines&otk_serial=FRX.831%D0%9A.%D0%9A%D0%911.3");
+  const calls: string[] = [];
+  serve(calls);
+  render(<MachinesPage canQuality />);
+  const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
+  expect(await within(card).findByText(/Изделие с заводским номером «FRX\.831К\.КБ1\.3» не найдено/)).toBeTruthy();
+  expect(calls).toContain("POST /api/production/vna-bench/resolve");
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  expect(new URLSearchParams(window.location.search).get("otk_serial")).toBeNull();
 });
