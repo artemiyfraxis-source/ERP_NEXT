@@ -84,7 +84,14 @@
 /* Название операции — своё, из генератора, бывает длинным: две строки в компактном блоке, целиком в раскрытом. */
 .etk-dag-op { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
 .etk-dag-box.on .etk-dag-op { display: block; }
-.etk-dag-op small { display: block; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.etk-dag-note { flex: none; margin-left: auto; color: var(--muted-foreground); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.etk-dag-head { display: flex; align-items: flex-start; gap: 6px; }
+.etk-dag-head .etk-dag-title { flex: 1; min-width: 0; }
+.etk-dag-tools { display: flex; flex: none; gap: 2px; }
+.etk-dag-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted-foreground); cursor: pointer; }
+.etk-dag-tool:hover { border-color: var(--border); background: var(--accent); color: var(--primary); }
+.etk-dag-tool:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (pointer: coarse) { .etk-dag-tool { width: 40px; height: 40px; } }
 .etk-dag-out { display: flex; justify-content: space-between; gap: 8px; padding-top: 5px; border-top: 1px solid var(--border); font-weight: 600; }
 .etk-dag-out > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .etk-dag-box.on .etk-dag-out > span:first-child { white-space: normal; }
