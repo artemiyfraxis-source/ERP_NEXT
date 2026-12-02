@@ -146,4 +146,4 @@ def test_an_old_etk_takes_the_customer_norm_from_its_config(production_api):  # 
         _drop_refs()
 
     assert overview["norm"]["source"] == "customer" and overview["norm"]["vswr_max"] == 1.4
-    assert overview["norm"]["basis"] == "заказ 77" and overview["norm"]["components"]["vswr_max"] == 1.51
+    assert overview["norm"]["basis"] == "заказ 77" and overview["norm"]["components"]["vswr_max"] == 1.5

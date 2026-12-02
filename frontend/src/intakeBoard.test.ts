@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBoard, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, type BoardRights } from "./intakeBoard";
+import { buildBoard, dueChip, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
@@ -21,6 +21,57 @@ describe("kbSummary", () => {
   it("одна КБ — с именем, до трёх — через запятую, дальше «и ещё N»", () => {
     expect(kbSummary([{ item_index: "КБ3", name: "Жгут для ТМЛР.465484.016" }])).toBe("КБ3 Жгут для ТМЛР.465484.016");
     expect(kbSummary(["КБ1", "КБ2", "КБ3", "КБ4", "КБ5"].map((item_index) => ({ item_index, name: "Кабель" })))).toBe("КБ1 Кабель, КБ2 Кабель, КБ3 Кабель и ещё 2");
+  });
+});
+
+describe("kbCompact — КБ на карточке без имён", () => {
+  const kbs = (...list: string[]) => list.map((item_index) => ({ item_index }));
+  it("подряд — диапазоном, вразброс — до трёх и число КБ, одна-две — как есть", () => {
+    expect(kbCompact(kbs("КБ3"))).toBe("КБ3");
+    expect(kbCompact(kbs("КБ1", "КБ2"))).toBe("КБ1, КБ2");
+    expect(kbCompact(Array.from({ length: 41 }, (_, index) => ({ item_index: `КБ${41 - index}` })))).toBe("КБ1–КБ41");
+    expect(kbCompact(kbs("КБ5", "КБ1", "КБ3"))).toBe("КБ1, КБ3, КБ5 · 3 КБ");
+    expect(kbCompact(kbs("КБ1", "КБ2", "КБ3", "КБ4", "КБ7", "КБ9", "КБ12", "КБ1"))).toBe("КБ1–КБ4, КБ7, КБ9… · 7 КБ");
+  });
+});
+
+describe("карточка без мусора (владелец 01.12)", () => {
+  it("обычные состояния ничего не печатают: цех ничего не сдал, всё заполнено, закроется сама, срок не горит", () => {
+    const [production] = buildBoard({ rows: [row({ deadline: "2026-12-30" })], shipments: [], addressees: [], rights: warehouse, now });
+    expect(production.status).toEqual([]);
+    expect(production.due).toBeNull();
+    // Цех ничего не сдал: приёмка досрочно — в «⋯», а не главной кнопкой.
+    expect(production.action).toBeNull();
+    expect(production.extra).toEqual([{ id: "accept", label: "Принять досрочно…" }]);
+    const [toShip] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ready_to_ship: true })] });
+    expect(toShip.status).toEqual([]);
+    const [done] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Отгружена", shipped_at: "2026-11-08", upd_number: "У-1", upd_url: "/f" })] });
+    expect(done.status).toEqual([]);
+    expect(done.closed).toBe(false);
+  });
+
+  it("строка статуса — только когда чего-то нет; коротко, полная фраза — в подсказке", () => {
+    const [shipped] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Отгружена", shipped_at: "2026-11-08", upd_number: "У-1" })] });
+    expect(shipped.status).toEqual([{ text: "нет файла УПД", tone: "warn", title: "не закрыта — нет: файл УПД — закроется сама: вносит склад или менеджер" }]);
+    expect(shipped.action).toEqual({ id: "enter-upd-file", label: "Загрузить УПД…" });
+    const [packed] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ missing_ship: ["адрес доставки", "тип УПД", "№ УПД"] })] });
+    expect(packed.status.map((part) => part.text)).toEqual(["нет адреса, УПД"]);
+    const [handed] = buildBoard({ rows: [row({ delivered: "12" })], shipments: [], addressees: [], rights: warehouse, now });
+    expect(handed.status).toEqual([{ text: "сдано цехом 12", tone: "" }]);
+    expect(handed.action).toEqual({ id: "accept", label: "Принять на склад…" });
+    const late = buildBoard({ rows: [row()], shipments: [], addressees: [], rights: warehouse, now, forecasts: { "591К.3": { ready: "2026-12-02", status: "не успевает", slack_days: -3 } as never } })[0];
+    expect(late.status).toEqual([expect.objectContaining({ text: "прогноз 02.12 — позже срока", tone: "danger" })]);
+  });
+
+  it("чип срока: прошёл — красный, ≤ 3 дней — жёлтый, дальше и в «Отгружено» — нет", () => {
+    expect(dueChip("2026-11-08", now)).toEqual({ text: "срок 08.11", tone: "danger", title: "Срок прошёл" });
+    expect(dueChip("2026-11-12", now)?.tone).toBe("warn");
+    expect(dueChip("2026-11-13", now)).toBeNull();
+    expect(dueChip(null, now)).toBeNull();
+    const [shipped] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Закрыта", shipped_at: "2026-11-08", deadline: "2026-11-01" })] });
+    expect(shipped.due).toBeNull();
+    expect(shipped.closed).toBe(true);
+    expect(shipped.status).toEqual([]);
   });
 });
 

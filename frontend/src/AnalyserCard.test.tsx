@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AnalyserCard, arinstStatus } from "./AnalyserCard";
 import type { MachineRow } from "./machinesApi";
@@ -27,6 +27,13 @@ const BENCH = {
 const FILE = { id: "job-1", file_name: "Кабель 001.s1p", source: "arinst", finished_at: "2026-11-20T09:58:00+03:00", pc: "DESKTOP-PTA57QF",
   capture_settings: { points: 1001, start_hz: 1e6, stop_hz: 8.8e9 } };
 
+const HISTORY = [
+  { id: "m2", measured_at: "2026-11-27T09:44:00+00:00", factory_number: "FRX.831К.КБ1.3", serial_number: "ПЗ-0412-0003", product: "Кабельная сборка SMA RG58", item: "КБ1",
+    project: "831К.", task_number: "ПЗ-0412", position: 3, attempt: 2, verdict: "pass", max_vswr: 1.27, max_vswr_mhz: 11820, norm_vswr_max: 1.99, operator: "Иванов И." },
+  { id: "m1", measured_at: "2026-11-26T20:30:00+00:00", factory_number: null, serial_number: "ПЗ-0411-0001", product: "Кабель", item: "КБ2",
+    project: "708К.", task_number: "ПЗ-0411", position: 1, attempt: 1, verdict: "fail", max_vswr: 2.4, max_vswr_mhz: 900, norm_vswr_max: 1.99, operator: "Петров П." },
+];
+
 function serve(calls: string[], { captures = [FILE] as unknown[], bench = BENCH as unknown } = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
@@ -37,6 +44,8 @@ function serve(calls: string[], { captures = [FILE] as unknown[], bench = BENCH 
         reason: null, license: { state: "not_required", message: "Связь: протокол ArinstVL" } },
       profile: null, calibration: { valid: false, status: "required" }, acceptance: { eligible: false, message: "Не введён в эксплуатацию" }, session: null, latest_trace: null,
     });
+    if (url.startsWith("/api/production/vna-bench/history")) return json({ truncated: false, rows: HISTORY });
+    if (url === "/api/production/vna-bench/resolve") return json({ candidates: [] });
     if (url.startsWith("/api/production/vna-bench/screens")) return json({ screens: [] });
     if (url === "/api/production/instruments") return json({ instruments: [] });
     if (url.startsWith("/api/stock/vna/jobs?")) return json({ captures });
@@ -59,8 +68,11 @@ it("opens the VNA workplace in the Planar card, keeps the passport folded in «�
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
   expect(await within(card).findByText("Калибровки нет")).toBeTruthy();
   expect(within(card).getByRole("button", { name: "Открыть сеанс" })).toBeEnabled();
-  expect(within(card).getByRole("tab", { name: "Экраны" })).toBeTruthy();
-  const connection = within(card).getByText("Подключение").closest("details")!;
+  // Владелец 01.12.2026: без вкладок; журнал — кнопка у «Закрыть», подключение — за «ⓘ».
+  expect(within(card).queryByRole("tab")).toBeNull();
+  const head = card.querySelector(".machine-card-head")!;
+  expect(within(head as HTMLElement).getByRole("button", { name: "Журнал замеров" })).toBeTruthy();
+  const connection = within(card).getByLabelText("Подключение ВАЦ").closest("details")!;
   expect(connection.open).toBe(false);
   expect(within(connection).getByText("Planar, S50180, 26030095, 26.2.2/2")).toBeTruthy();
   expect(within(connection).queryByText("DESKTOP-5O46RH6 — не найден")).toBeNull();
@@ -77,9 +89,7 @@ it.each([true, false])("header and connection use the bound agent when its onlin
   } } });
   render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
   expect(await screen.findByText(online ? "Агент на связи" : "Агент не на связи")).toBeTruthy();
-  const connection = screen.getByText("Подключение").closest("details")!;
-  expect(connection.querySelector("summary")).toHaveTextContent(`связь с агентом: ${online ? "На связи" : "Нет связи"}`);
-  expect(connection.querySelector("summary")).toHaveTextContent("ПК DESKTOP-5O46RH6");
+  const connection = screen.getByLabelText("Подключение ВАЦ").closest("details")!;
   expect(within(connection).getByText("2.12.0")).toBeTruthy();
   expect(within(connection).getAllByText("DESKTOP-5O46RH6").length).toBeGreaterThan(0);
   expect(within(connection).getByText("192.168.1.99")).toBeTruthy();
@@ -153,4 +163,52 @@ it("does not request Arinst state or recent files without quality edit permissio
   render(<AnalyserCard row={ARINST} benchNumber="СИ.002" canQuality={false} close={() => {}} />);
   expect(screen.getByText("Рабочее место Arinst открыто сотрудникам с «ОТК» на правку.")).toBeInTheDocument();
   expect(calls).toHaveLength(0);
+});
+
+it("«Журнал замеров» in the card header opens its own window: measurements newest first, filtered by date", async () => {
+  const calls: string[] = [];
+  serve(calls);
+  render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Журнал замеров" }));
+  const window_ = await screen.findByRole("dialog", { name: "Журнал замеров ВАЦ" });
+  const table = await within(window_).findByRole("table", { name: "Замеры прибора" });
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(rows).toHaveLength(2);
+  expect(within(rows[0]).getByText("FRX.831К.КБ1.3")).toBeTruthy();
+  expect(within(rows[0]).getByText("27.11 12:44")).toBeTruthy();   // Москва, не UTC
+  expect(within(rows[0]).getByText("годен")).toBeTruthy();
+  expect(within(rows[0]).getByText("Иванов И.")).toBeTruthy();
+  expect(within(rows[0]).getByText(/КБ1 · 831К\./)).toBeTruthy();
+  expect(within(rows[1]).getByText("ПЗ-0411 · № 1")).toBeTruthy();   // номера ещё нет — задание и позиция
+  expect(within(rows[1]).getByText("не годен")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Замеры с даты"), { target: { value: "2026-11-27" } });
+  await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27"));
+  fireEvent.change(screen.getByLabelText("Замеры по дату"), { target: { value: "2026-11-28" } });
+  await waitFor(() => expect(calls).toContain("GET /api/production/vna-bench/history?date_from=2026-11-27&date_to=2026-11-28"));
+});
+
+it("a second otk_serial link on the open page searches the new number", async () => {
+  const calls: string[] = [];
+  serve(calls);
+  window.history.replaceState({}, "", "/?section=machines&tab=vna");
+  render(<MachinesPage canQuality />);
+  await screen.findByRole("dialog", { name: /СИ\.002/ });
+  expect(calls.filter((call) => call.startsWith("POST") && call.endsWith("/resolve"))).toHaveLength(0);
+  for (const number of ["FRX.831К.КБ1.3", "FRX.831К.КБ1.4"]) {
+    act(() => { window.history.pushState({}, "", `/?section=machines&tab=vna&otk_serial=${encodeURIComponent(number)}`); window.dispatchEvent(new PopStateEvent("popstate")); });
+    expect(await screen.findByText(new RegExp(`Изделие с заводским номером «${number.replace(/\./g, "\.")}» не найдено`))).toBeTruthy();
+  }
+  expect(calls.filter((call) => call === "POST /api/production/vna-bench/resolve")).toHaveLength(2);
+});
+
+it("a link with otk_serial opens the VNA card and searches that factory number on the bench", async () => {
+  window.history.replaceState({}, "", "/?section=machines&otk_serial=FRX.831%D0%9A.%D0%9A%D0%911.3");
+  const calls: string[] = [];
+  serve(calls);
+  render(<MachinesPage canQuality />);
+  const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
+  expect(await within(card).findByText(/Изделие с заводским номером «FRX\.831К\.КБ1\.3» не найдено/)).toBeTruthy();
+  expect(calls).toContain("POST /api/production/vna-bench/resolve");
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  expect(new URLSearchParams(window.location.search).get("otk_serial")).toBeNull();
 });

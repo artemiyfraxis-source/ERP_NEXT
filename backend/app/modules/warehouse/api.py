@@ -152,6 +152,7 @@ class EditRowPayload(BaseModel):
     storage_location: str | None = Field(default=None, max_length=STORAGE_LOCATION_MAX_LENGTH)
     unit_mass_g: str | None = Field(default=None, max_length=64)  # "" = no mass; a number as typed
     expiry_date: str | None = Field(default=None, max_length=10)  # "" = no date; ГГГГ-ММ-ДД
+    expiry_required: bool | None = None  # the shelf life is mandatory: no date → the place stays held
     manufacturer: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["manufacturer"])
     description: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["description"])
     storage_conditions: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["storage_conditions"])
@@ -358,6 +359,8 @@ class MaterialOwnerPayload(BaseModel):
 
 
 material_owners_view_principal = require_section(("warehouse", "receiving"), "view")
+# Owners are created during receiving: the same two sections, on edit.
+material_owners_edit_principal = require_section(("warehouse", "receiving"), "edit")
 
 
 @router.get("/material-owners")
@@ -371,7 +374,7 @@ def material_owners(
 @router.post("/material-owners")
 def add_material_owner(
     payload: MaterialOwnerPayload,
-    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    principal: Annotated[Principal, Depends(material_owners_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
 ) -> dict:

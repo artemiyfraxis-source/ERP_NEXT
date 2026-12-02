@@ -97,7 +97,7 @@ LOT_ROW_FIELDS = {
     "article": "АРТИКУЛ",
     "maker_article": "АРТИКУЛ ПРОИЗВОДИТЕЛЯ",
     "supplier_article": "АРТИКУЛ ПОСТАВЩИКА",
-    "series": "СЕРИЯ",
+    "series": "ПАРТИЯ ПОСТАВЩИКА",
     "name": "НАИМЕНОВАНИЕ",
     "item_type": "ТИП",
     "unit": "ЕД.ИЗМ",
@@ -105,6 +105,7 @@ LOT_ROW_FIELDS = {
     "storage_location": "МЕСТО ХРАНЕНИЯ",
     "unit_mass_g": "МАССА 1 ШТ, Г",
     "expiry_date": "СРОК ГОДНОСТИ",
+    "expiry_required": "СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН",
     "manufacturer": "ПРОИЗВОДИТЕЛЬ",
     "description": "ОПИСАНИЕ",
     "storage_conditions": "УСЛОВИЯ ХРАНЕНИЯ",
@@ -122,6 +123,8 @@ def _shown(value) -> str:
     """A cell value as the journal shows it: a number without trailing zeros, a date as ISO, None as ""."""
     if value is None:
         return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
     if isinstance(value, Decimal):
         return format(value.normalize(), "f")
     if isinstance(value, date):
@@ -515,6 +518,9 @@ class StockLot:
                 if raw is not None and not isinstance(raw, date):
                     raise WarehouseValidationError("Срок годности — дата")
                 values[field_name] = raw
+            elif field_name == "expiry_required":
+                # Off is allowed for warehouse edit; on without a date is allowed too (the lot then stays held).
+                values[field_name] = bool(raw)
             elif field_name in LOT_DETAIL_LIMITS:
                 values[field_name] = _detail(field_name, raw)
             else:

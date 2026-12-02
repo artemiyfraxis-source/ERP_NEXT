@@ -8,7 +8,7 @@ import base64
 import binascii
 import logging
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -34,6 +34,7 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal
 from app.shared.stored_files import file_response
 from app.workflows import kitset_reserve as reserve_flow
+from app.workflows import kd_from_folder as kd_flow
 from app.workflows.folders_from_calc import (
     NO_ACCESS, NO_CALC, DriveError, FolderError, drive_reader_from_env, find_folder, save_folder,
 )
@@ -808,6 +809,33 @@ def folder_from_calc(
         raise HTTPException(status_code=422, detail=str(error)) from error
     _run(lambda: save_folder(techcards_factory(request), factory, project, found.url, principal.actor, now, found_by_calc=True))
     return {"card": _card(request, _kitset(request, project))}
+
+
+NO_FOLDER_ACCESS = "Нет доступа к папке проекта на Диске у сервисного аккаунта ERP"
+
+
+@router.post("/{project}/documents/from-folder")
+def documents_from_folder(
+    project: str,
+    request: Request,
+    principal: Annotated[Principal, Depends(projects_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+) -> dict:
+    """Attach PDFs from the project folder on Google Drive by the assembly decimal designation."""
+    factory = production_factory(request)
+    if factory is None:
+        raise HTTPException(status_code=503, detail="База ERP не настроена")
+    try:
+        reader = getattr(request.app.state, "drive_reader", None) or drive_reader_from_env()
+        result = _run(lambda: kd_flow.pull_kd(
+            project, reader, techcards_factory(request), factory, principal.actor, now,
+        ))
+    except DriveError as error:
+        detail = NO_FOLDER_ACCESS if error.kind in ("missing", "config") else str(error)
+        raise HTTPException(status_code=422, detail=detail) from error
+    except FolderError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"card": _card(request, _kitset(request, project)), "res": asdict(result)}
 
 
 class DocumentPayload(BaseModel):

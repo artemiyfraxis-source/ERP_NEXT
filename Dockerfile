@@ -16,6 +16,8 @@ COPY backend/data/techcard-library-erp.json /src/backend/data/techcard-library-e
 COPY backend/tests/techcards/harness_generated_sample.json /src/backend/tests/techcards/harness_generated_sample.json
 COPY backend/tests/techcards/harness_generated_tails_sample.json /src/backend/tests/techcards/harness_generated_tails_sample.json
 COPY backend/tests/techcards/generator_713k4_config.json /src/backend/tests/techcards/generator_713k4_config.json
+# СТО ФРАК-002-2026 — «Полный текст СТО» в «Методике проверки» ВАЦ (VnaMethod.tsx, импорт ?raw).
+COPY docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md /src/docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md
 # Cap the V8 heap so the tsc/vite build stays predictable on a small host instead of being OOM-killed.
 ENV NODE_OPTIONS=--max-old-space-size=6144
 RUN npm run build && npm run build:tcgen

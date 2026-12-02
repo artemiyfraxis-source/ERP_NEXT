@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -26,17 +26,22 @@ from .traceability import InstrumentFile, InstrumentFileKind
 from .vna_bench_protocol import ArinstProfile, Screen, command_args, screen_hash
 from . import arinst_calibration as arinst_math
 from .vna_checks import KitStandard, LOAD_LIMIT
-from .vna_dsp import TwoPort, remove_fixtures, select_band, write_touchstone
+from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures, resample, select_band,
+                       write_touchstone)
 from .vna_sessions import Profile, Standard, fingerprint
 from .vna_screens import FULL_BAND_HZ
 
-ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards")
+# «adhoc» — сборка из справочников без задания (владелец 01.12.2026, 0223).
+ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards", "adhoc")
 TARGETS = ("dut", "port1", "port2", "thru", "thru_bent")
 VERDICTS = ("pass", "border", "fail", "not_judged")
 ALL_TRACES = ("S11", "S21", "S12", "S22")
 CALIBRATION_VALID = timedelta(hours=4)       # 11.5
 TEMPERATURE_DRIFT_C = 1.0                    # 11.5, 4.2
 REPEATS = 3                                  # 12.4: three connections rotated by 120°
+# Owner 01.12.2026: a lost answer on these neither changes the calibration nor writes channel settings — the session
+# may «Повторить» the step after re-reading the device instead of the stopping recovery that drops the calibration.
+RETRYABLE_OPS = ("apply_screen", "capture", "device_status", "store_memory")
 KIT_LABEL = "6650F27"
 VNA_MODEL = "S50180"
 # Ops every bench session sends besides the v1 ones; the monthly kit check additionally needs `read_kit`.
@@ -46,7 +51,8 @@ PORT_TO_END = {"1": "А", "2": "Б"}
 ARINST_COMMISSIONING = ("Сохранение Arinst заблокировано: требуется стендовое сравнение "
                         "с подтверждёнными характеристиками калибровочных мер")
 ARINST_RAW_EVIDENCE = "arinst-native-bench-2026-11-23"
-CONNECT_ACM = "Подключите АКМ к концам обоих кабелей (порт 1 АКМ — к кабелю порта 1), не сдвигая кабели"
+CONNECT_ACM = ("Подключите АКМ к концам обоих кабелей (порт 1 АКМ — к кабелю порта 1), не сдвигая кабели; "
+               "вилки SMA кабелей на портах АКМ затяните моментом SMA — 0,56 Н·м (СТО п. 11.2, прил. Б)")
 KIT_ORDER = tuple((kind, port) for port in (1, 2) for kind in ("OPEN", "SHORT", "LOAD")) + (("THRU", 0),)
 
 
@@ -138,8 +144,9 @@ def arinst_solve(snapshot, standards):
 
 
 def adapter_profile() -> Profile:
-    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1601 points, 1 kHz IF, 0 dBm, four traces."""
-    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=0,
+    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1 МГц – 18 ГГц, 1601 points, 1 kHz IF, −5 dBm,
+    four traces (1 МГц, not 10, since изм. 1 к ред. 2: new adapter files cover КБ bands natively)."""
+    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=-5,
                    traces=list(ALL_TRACES), vswr_limit=LOAD_LIMIT)
 
 
@@ -229,8 +236,10 @@ def calibration_steps(snapshot: dict, *, acm_connected: bool = False) -> list[di
 
 
 def session_steps(snapshot: dict) -> list[dict]:
+    """Opening a session: prepare and the profile. No calibration — it starts only on the operator's «Калибровать АКМ»
+    click (`calibration_steps(acm_connected=True)`): a session that calibrated by itself once ran with the ACM off USB."""
     profile = Profile.model_validate(snapshot["profile"])
-    return [step("prepare"), step("apply_profile", dict(profile=profile)), *calibration_steps(snapshot)]
+    return [step("prepare"), step("apply_profile", dict(profile=profile))]
 
 
 def item_steps(profile: Profile, screen: Screen, capture_label: str | None, item: dict, target: str = "dut",
@@ -248,6 +257,11 @@ def item_steps(profile: Profile, screen: Screen, capture_label: str | None, item
 def run_meta(item: dict) -> dict:
     """The run part of a step's item (without the connection keys)."""
     return {k: v for k, v in item.items() if k not in ("target", "connection_no", "group_id", "standard", "port", "definition")}
+
+
+def assembly_repeat_label(what: str) -> str:
+    """12.4.1: a КБ «на границе» is re-measured once; a re-measure again «на границе» goes to the controller."""
+    return (f"Отключите {what}, поверните разъём примерно на 120° и подключите снова — перемер. Кабели не двигайте")
 
 
 def repeat_label(number: int, what: str) -> str:
@@ -288,25 +302,45 @@ def calibration_refusal(calibrated_at: datetime | None, now: datetime) -> str:
     return ""
 
 
-def temperature_refusal(calibration: dict | None, temperatures: dict | None) -> str:
-    """Every VNA sensor within ±1 °C of the calibration; an unknown reading (null) refuses, never passes."""
+def temperature_refusal(calibration: dict | None, temperatures: dict | None, *, require_acm: bool = True) -> str:
+    """Every VNA sensor within ±1 °C of the calibration; an unknown reading (null) refuses, never passes.
+    `require_acm=False` after the calibration was accepted (owner 01.12.2026): the ACM is unplugged then — its
+    temperature mattered at calibration time only."""
     if not calibration or not temperatures:
         return "Температура не прочитана — откалибруйте заново"
     before, now = calibration.get("vna_c") or [], temperatures.get("vna_c") or []
     if (not before or len(before) != len(now) or any(v is None for v in (*before, *now))
-            or calibration.get("acm_c") is None or temperatures.get("acm_c") is None):
+            or (require_acm and (calibration.get("acm_c") is None or temperatures.get("acm_c") is None))):
         return "Температура ВАЦ или АКМ не прочитана — замер не принимается, откалибруйте заново"
     if any(abs(a - b) > TEMPERATURE_DRIFT_C + 1e-9 for a, b in zip(before, now)):
         return "Температура ВАЦ ушла от калибровочной больше чем на 1 °C — откалибруйте заново (СТО п. 11.5)"
     return ""
 
 
-def device_refusal(status: dict, acm_serial: str, traces) -> str:
-    """The pre-item reading of the device (protocol v2 `device_status`)."""
+def retryable(row) -> bool:
+    """A Planar bench session stopped on a lost (or refused) answer of a harmless step: «Повторить» is offered."""
+    step = row.steps[row.step] if row.step < len(row.steps) else {}
+    return (row.purpose == "bench" and row.state == "recovery_required" and row.snapshot.get("source") != "arinst"
+            and step.get("op") in RETRYABLE_OPS and (step.get("item") or {}).get("kind") != "retry_check"
+            and row.calibration_check_id is not None)
+
+
+def retry_steps(row) -> list[dict]:
+    """«Повторить»: read the device first (the calibration «Кор», 4 h, VNA temperature — `retry_check`), then the same
+    step again; the step itself re-checks the profile and the screen on the agent (Assert-S2BenchReady)."""
+    current = row.steps[row.step]
+    return [step("device_status", item=dict(kind="retry_check", retry_op=current["op"])), current]
+
+
+def device_refusal(status: dict, acm_serial: str, traces, *, at_calibration: bool = False) -> str:
+    """A reading of the device (protocol v2 `device_status`). The ACM identity is checked only when the calibration is
+    accepted (`at_calibration`): after that the operator unplugs it (USB and RF) and connects adapters and the item —
+    the calibration stays valid by time (4 h), VNA temperature and the profile (СТО 11.5; owner 01.12.2026). Another
+    ACM appearing later matters only for the next calibration."""
     if not status.get("ready"):
         return "ВАЦ не готов (строка состояния S2VNA не «Готов»)"
     acm = status.get("acm") or {}
-    if acm.get("serial") != acm_serial:
+    if at_calibration and acm.get("serial") != acm_serial:
         return "АКМ заменён или не подключён по USB — откалибруйте заново"
     correction = status.get("correction") or {}
     bad = [name for name in traces if correction.get(name) != "COR"]
@@ -346,6 +380,25 @@ def fmax_hz(name: str, series_cap_ghz: float | None, norm: Norm | None, profile:
 def reversed_two_port(data: TwoPort) -> TwoPort:
     """A fixture standing reversed: its side 2 faces VNA port 1."""
     return TwoPort(data.frequencies, data.s22, data.s12, data.s21, data.s11)
+
+
+def session_grid(profile: Profile) -> tuple[float, ...]:
+    """The frequencies S2VNA sweeps for a linear profile."""
+    step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
+    return tuple(profile.start_hz + step * i for i in range(profile.points))
+
+
+def oriented_adapter(data: TwoPort, reversed_: bool, frequencies, what: str) -> Resampled:
+    """The adapter file on the session points (СТО 12.5.3, изм. 1: its own points, phase-safe interpolation, the first
+    point held down to 1 МГц), turned when its side 2 faces VNA port 1."""
+    found = resample(data, frequencies, what)
+    return replace(found, data=reversed_two_port(found.data)) if reversed_ else found
+
+
+def assembly_without_adapters(raw: TwoPort, left: list[TwoPort], right: list[TwoPort]) -> TwoPort:
+    """12.5.4: the КБ at its own connectors — the stand adapters removed by T-matrices on the same points
+    (`left` from VNA port 1 toward the КБ, `right` from VNA port 2 toward the КБ)."""
+    return remove_fixture_chains(raw, left, right)
 
 
 def adapter_data(raw: TwoPort, top_hz: float, left: TwoPort | None, right: TwoPort | None) -> TwoPort:

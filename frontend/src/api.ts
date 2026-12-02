@@ -633,7 +633,7 @@ export type WarehouseRowEdit = Partial<Record<
   | "storage_location" | "unit_mass_g" | "expiry_date" | "manufacturer" | "description" | "storage_conditions"
   | "datasheet" | "certificate" | "inbound" | "written_off" | "reserved",
   string
->>;
+>> & { expiry_required?: boolean };
 
 /** SK-14: the item type dictionary, rows per type as written on the stock, and the dropdown choices. */
 export interface WarehouseItemTypes {
@@ -1547,7 +1547,7 @@ export interface QcPlan {
     mode: VswrControl["mode"]; every: number | null; total: number; measured: number; failed: number;
     max_vswr: number | null; norm_vswr_max: number | null; band_mhz: [number | null, number | null] | null;
     norm_status: "ok" | "undefined"; norm_reason: string;
-    units: Array<{ position: number; serial_number: string; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
+    units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
   } | null;
   defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
@@ -1556,6 +1556,8 @@ export interface VswrSerialRow {
   position: number;
   serial_id: string;
   serial_number: string;
+  /** Заводской номер FRX.<проект>.<изделие>.<k>; null — ещё не выдан. */
+  factory_number?: string | null;
   status: string;
   attempts: number;
   /** Изделие входит в требуемые замеры (выборка 1 из N — первое и каждое N-е). */
@@ -1563,7 +1565,7 @@ export interface VswrSerialRow {
   latest: VswrMeasurement | null;
 }
 export interface VswrTaskOverview {
-  task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string };
+  task: { id: string; number: string; name: string; quantity: number; project?: string; item?: string; version?: number; status?: string };
   etk?: { item_index: string; revision: number | null; current_revision: number | null };
   norm: VswrNorm;
   control: VswrControl;
@@ -1607,6 +1609,8 @@ export interface PassportEnd { side: string | null; article: string | null; vswr
 export interface CableAssemblyPassport {
   product: {
     task_number: string; project: string; item: string; name: string; serial_number: string | null; position: number;
+    /** Заводской номер FRX.<проект>.<изделие>.<k>; null — не выдан (паспорт печатает подсказку). */
+    factory_number?: string | null;
     cable: { name: string | null; loss_db_m: number | null; standard?: string | null }; length_m: number | null; ends: PassportEnd[];
   };
   etk: { techcard_id: string | null; item_index: string; product_name: string; revision: number | null };
@@ -1614,10 +1618,41 @@ export interface CableAssemblyPassport {
   checks: PassportCheck[];
   control?: VswrControl;
   /** Изделие вне выборки «1 из N» без своего замера: выборка партии с последними вердиктами. */
-  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null }> } | null;
+  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; factory_number?: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null }> } | null;
   verdict: string | null;
   inspector: { id: string; name: string } | null;
   inspected_at: string | null;
+  /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
+  certificate?: PassportCertificate | null;
+  /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
+  public_url?: string;
+  /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
+  adhoc?: { number: string } | null;
+}
+
+/** «Производство» → «Паспорта»: строка на проект. */
+export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number";
+export interface PassportItem {
+  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
+  measured_on: string | null; public_url: string; pdf_url: string;
+}
+export interface PassportProjectCard {
+  project: string; customer: string | null; items: number; passports: number;
+  kbs: Array<{ item: string; name: string; items: PassportItem[] }>;
+}
+export interface PassportRow { label: string; value: string }
+export interface PassportCertificate {
+  issued_on: string;
+  made_on: string | null;
+  made_on_source: "task" | "measurement" | null;
+  customer: string | null;
+  order_number: string;
+  quantity: number;
+  parameters: PassportRow[];
+  mechanical: PassportRow[];
+  climatic: PassportRow[];
+  electrical: PassportRow[];
 }
 
 export type InstrumentKind = "Средство измерений" | "Принадлежность";
@@ -2197,10 +2232,26 @@ export interface CoaxCard {
   verified: boolean;
   changes: string[];
   params: Partial<Record<CoaxParam, number>>;
+  /** A maker's card (owner 01.12.2026): the cable the shop buys, by maker and the maker's article; `base_type` — the
+      type card it falls back to. A type card has them empty. */
+  maker?: string;
+  article?: string;
+  base_type?: string;
+  /** The rated span's lower end, МГц (upper — `max_operating_ghz`). */
+  min_operating_mhz?: number | null;
+  /** The maker's documents: passport, datasheet, product page. */
+  documents?: Array<{ title: string; url: string; kind: "passport" | "datasheet" | "page" }>;
+}
+
+/** «Кабель по изготовителю» of the ETK generator: every coax cable card, short (`GET /api/references/coax-cards`). */
+export interface CoaxCardChoice {
+  name: string; maker: string; article: string; type: string; full_name: string;
+  min_operating_mhz: number | null; max_operating_ghz: number | null; aliases: string[]; urls: string[];
 }
 
 export type CoaxParam = "impedance_ohm" | "velocity_pct" | "capacitance_pf_m" | "shielding_db" | "bend_static_mm"
-  | "bend_dynamic_mm" | "temp_min_c" | "temp_max_c" | "voltage_max_v" | "max_power_w" | "max_power_at_mhz" | "weight_g_m";
+  | "bend_dynamic_mm" | "temp_min_c" | "temp_max_c" | "voltage_max_v" | "max_power_w" | "max_power_at_mhz" | "weight_g_m"
+  | "return_loss_db";
 
 /** The D1·D2·D3 row the ETK generator uses for a coax cable (СПР.КАБ · коаксиал). */
 export interface CableDiameters {
@@ -4486,6 +4537,15 @@ export const productionApi = {
     api<{ measurement: VswrMeasurement; position: number }>("/api/production/vswr", { method: "POST", body: JSON.stringify(payload) }),
   vswrPassport: (taskId: string, position: number) =>
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
+  /** PDF паспорта качества (архив 0226 после «Годно»). */
+  vswrPassportPdfUrl: (taskId: string, position: number) => `/api/production/vswr/tasks/${taskId}/serials/${position}/passport.pdf`,
+  passportProjects: () => api<{ projects: PassportProject[] }>("/api/production/passports"),
+  passportProject: (project: string) =>
+    api<PassportProjectCard>(`/api/production/passports/project?project=${encodeURIComponent(project)}`),
+  /** «Выдать заводские номера» изделиям задания, у которых их нет; выданные не меняются. */
+  issueFactoryNumbers: (taskId: string, version: number) =>
+    api<{ task_id: string; issued: number; serials: Array<{ position: number; serial_number: string; factory_number: string }> }>(
+      `/api/production/tasks/${taskId}/factory-numbers`, { method: "POST", body: JSON.stringify({ version }) }),
   vswrFileUrl: (measurementId: string) => `/api/production/vswr/measurements/${measurementId}/file`,
   qcRejections: () => api<{ rejections: ProductionQcRejection[] }>("/api/production/qc/rejections"),
   qcPlan: (taskId: string) => api<QcPlan>(`/api/production/qc/plan/${taskId}`),
@@ -4723,6 +4783,8 @@ export const referencesApi = {
   /** СПР.КАБ · коаксиал для генератора ЭТК: строки D1·D2·D3 и по строке на каждое другое имя кабеля (полное название,
    *  артикул поставщика, другое написание марки) с D1–D3 этого кабеля. */
   coaxDia: () => api<TechOperationResult>("/api/references/coax-dia"),
+  /** «Кабель по изготовителю» генератора ЭТК: все карточки коаксиальных кабелей, коротко. */
+  coaxCards: () => api<{ cards: CoaxCardChoice[] }>("/api/references/coax-cards"),
   editRecord: (id: string, edits: Array<{ field: string; old: string; value: string }>) =>
     api<TechOperationRecord>(`/api/references/tech-operations/${id}`, { method: "PATCH", body: JSON.stringify({ edits }) }),
   /** «+ Столбец» — своя колонка одной базы (у каждой базы свои). */
@@ -5471,6 +5533,18 @@ export interface KitsetLoadResult {
   reserve_error?: string;
 }
 
+export interface KdPullResult {
+  attached: Array<[string, string]>;
+  already_present: number;
+  assemblies_without_files: string[];
+  files_unmatched: string[];
+  failed: string[];
+  /** Same name already attached, but the file on Drive differs in size — not replaced. */
+  changed?: string[];
+  folder_url: string;
+  folder_found_now: boolean;
+}
+
 export interface KitsetSupplyLine {
   /** Opaque supply selection key; absent on older servers. */
   key?: string;
@@ -5570,6 +5644,8 @@ export type KitsetBom = {
   /** `manual` — строку добавил технолог в генераторе (не расчёт): её можно убрать, «Обновить из расчёта» её не стирает. */
   components: Array<{
     id: string; type: string; name: string; art: string; kd: string; qty: number | string; manual?: boolean;
+    /** Страница поставщика из расчёта: по ней генератор узнаёт карточку кабеля изготовителя. */
+    link?: string;
     /** Название для показа «как в КД» (справочник ERP → спецификация → склад → сайт); `name` по-прежнему читает логика генератора. */
     title?: string; title_source?: "ref" | "stock" | "spec" | "site" | ""; title_hint?: string;
   }>;
@@ -5636,6 +5712,7 @@ export const kitsetsApi = {
   setFolder: (project: string, url: string) =>
     api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder`, { method: "PUT", body: JSON.stringify({ url }) }),
   folderFromCalc: (project: string) => api<{ card: KitsetCard }>(`${kitsetPath(project)}/folder/from-calc`, { method: "POST" }),
+  pullKd: (project: string) => api<{ card: KitsetCard; res: KdPullResult }>(`${kitsetPath(project)}/documents/from-folder`, { method: "POST" }),
   addDocument: (project: string, payload: { index: string; file_name: string; content_type: string; content_b64: string }) =>
     api<{ res: KitsetDocument }>(`${kitsetPath(project)}/documents`, { method: "POST", body: JSON.stringify(payload) }),
   documentUrl: (project: string, id: string) => `${kitsetPath(project)}/documents/${encodeURIComponent(id)}`,

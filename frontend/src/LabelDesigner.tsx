@@ -293,7 +293,7 @@ export function LabelDesigner({ initialKind, usedFormat = null, settingsVersion 
     try {
       const answer = await templatesApi.save(kind, format, slot.draft, slot.version, scope, slot.form);
       setSlots((all) => ({ ...all, [slotKey(scopeKey, format)]: asSlot(answer) }));
-      setNotice("Шаблон сохранён");
+      setNotice(["Шаблон сохранён", ...((answer as { warnings?: string[] }).warnings ?? [])].join(". "));
     } catch (reason) {
       setError(reason instanceof ApiError && reason.status === 409 ? STALE : failureText(reason, "Шаблон не сохранился"));
     } finally { setBusy(""); }

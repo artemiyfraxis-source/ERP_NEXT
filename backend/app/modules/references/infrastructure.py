@@ -20,7 +20,7 @@ from sqlalchemy.ext.declarative import AbstractConcreteBase
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository
 
 from .cable_structure import (
-    ALIAS_KINDS, LAYERS, PARAMS, CoaxAlias, CoaxAttenuation, CoaxCard, CoaxConnector, CoaxLayer, CoaxMarker, CoaxNames,
+    ALIAS_KINDS, LAYERS, PARAMS, CoaxAlias, CoaxAttenuation, CoaxCard, CoaxConnector, CoaxDocument, CoaxLayer, CoaxMarker, CoaxNames,
     HookupWire, WireGauge, same_card,
 )
 from .search_text import search_rows, search_words
@@ -804,6 +804,15 @@ class CoaxCableRow(Base):
         CheckConstraint("temp_min_c IS NULL OR temp_max_c IS NULL OR temp_min_c < temp_max_c", name="ck_coax_cables_temp_range"),
         CheckConstraint("voltage_max_v IS NULL OR voltage_max_v > 0", name="ck_coax_cables_voltage_positive"),
         CheckConstraint("weight_g_m IS NULL OR weight_g_m > 0", name="ck_coax_cables_weight_positive"),
+        # 0225: a maker's card (maker + article, its type card), the rated span's lower end, return loss, documents
+        CheckConstraint("(maker = '') = (article = '')", name="ck_coax_cables_maker_article"),
+        CheckConstraint("maker = '' OR base_type <> ''", name="ck_coax_cables_maker_type"),
+        CheckConstraint("min_operating_mhz IS NULL OR min_operating_mhz >= 0", name="ck_coax_cables_min_operating_positive"),
+        CheckConstraint("min_operating_mhz IS NULL OR max_operating_ghz IS NULL OR min_operating_mhz < max_operating_ghz * 1000",
+                        name="ck_coax_cables_operating_order"),
+        CheckConstraint("return_loss_db IS NULL OR return_loss_db > 0", name="ck_coax_cables_return_loss_positive"),
+        Index("ux_coax_cables_maker_article", "maker", "article", unique=True,
+              postgresql_where=text("article <> ''"), sqlite_where=text("article <> ''")),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -829,6 +838,12 @@ class CoaxCableRow(Base):
     temp_max_c: Mapped[Decimal | None] = mapped_column(Numeric(6, 1), nullable=True)
     voltage_max_v: Mapped[Decimal | None] = mapped_column(Numeric(10, 1), nullable=True)
     weight_g_m: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    return_loss_db: Mapped[Decimal | None] = mapped_column(Numeric(6, 2), nullable=True)
+    maker: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    article: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    base_type: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    min_operating_mhz: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    documents: Mapped[list | None] = mapped_column(JSON, nullable=True)
     notes: Mapped[str] = mapped_column(Text(), nullable=False, default="", server_default="")
     param_notes: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     sources: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -1026,6 +1041,10 @@ class SqlAlchemyCableStructureRepository:
                 max_operating_note=row.max_operating_note, param_notes=dict(row.param_notes or {}),
                 full_name=row.full_name or "",
                 aliases=tuple(CoaxAlias(item.alias, item.alias_key, item.kind, item.supplier, item.url) for item in own["aliases"]),
+                maker=row.maker or "", article=row.article or "", base_type=row.base_type or "",
+                min_operating_mhz=_dec(row.min_operating_mhz),
+                documents=tuple(CoaxDocument(str(item.get("title") or ""), str(item.get("url") or ""), str(item.get("kind") or "page"))
+                                for item in row.documents or () if isinstance(item, dict)),
             ))
         return result
 
@@ -1060,6 +1079,9 @@ class SqlAlchemyCableStructureRepository:
             row.notes = card.notes; row.sources = list(card.sources)
             row.confidence = card.confidence; row.verified = card.verified; row.changes = list(card.changes)
             row.position = card.position; row.imported_at = now
+            row.maker = card.maker; row.article = card.article; row.base_type = card.base_type
+            row.min_operating_mhz = card.min_operating_mhz
+            row.documents = [{"title": item.title, "url": item.url, "kind": item.kind} for item in card.documents]
             for key in PARAMS:
                 setattr(row, key, card.params.get(key))
             self.session.flush()

@@ -21,7 +21,7 @@ from app.modules.shipping import api as shipping_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
-from app.workflows import employee_card_api, instrument_catalog_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
+from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -42,6 +42,7 @@ DEPENDENCIES = {
     # «Станки» (0193, after the transfer): the master (Производство) and the fitter (Задания) read the list and the card.
     "machines_view": machines_api.machines_view_principal,
     "material_owners_view": warehouse_api.material_owners_view_principal,
+    "material_owners_edit": warehouse_api.material_owners_edit_principal,
     # Commands to a machine, «Стоп» included (20.11.2026): Производство or Задания; ОТК only reads «Оборудование».
     "machines_command": machines_api.machines_command_principal,
     # ОБ.019 writes (0195): the fitter and the master write settings, transfers and corrections.
@@ -57,6 +58,10 @@ DEPENDENCIES = {
     "instrument_edit": instrument_catalog_api.instrument_edit_principal,
     # The registry became a «База данных» tab (ОТК-1, 27.11.2026): «Справочник» view or «ОТК» view opens it.
     "instrument_view": instrument_catalog_api.instrument_view_principal,
+    # «Выдать заводские номера» без печати этикеток (01.12.2026): мастер (Производство) или ОТК на правку.
+    "factory_numbers": factory_numbers_api.factory_numbers_principal,
+    # «Паспорта» и печать паспорта качества (01.12.2026): просмотр «Производства» или «ОТК», без права правки.
+    "passports_view": coax_vswr_api.passport_print_principal,
 }
 
 

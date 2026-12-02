@@ -53,6 +53,7 @@ function Get-BenchTraceParam { param([int]$Index) return [string]$script:ioValue
 function Invoke-BenchFakeIo {
     param([string]$Path, [string]$Mode, $Value)
     [void]$script:ioLog.Add("$Mode $Path")
+    if ($script:failPath -and $Path -eq $script:failPath) { throw 'COM: нет ответа' }
     if ($script:kitSlots -and $Path -like 'SENSe(1).CORRection.COLLect.CKIT.*') {
         # S2VNA kit table: SELect picks a slot (out of range throws), LABel and STAN(i).* read the selected slot.
         # kitFaults: path -> how many reads fail with a COM error; kitSlotFault: a slot whose selection fails once.
@@ -510,6 +511,119 @@ Describe 'ВАЦ v2: рабочее место' {
         $script:acmInfo = 'absent'
         ($null -eq (Invoke-BenchOp device_status).acm) | Should Be $true
     }
+    It 'АКМ не на USB: пустой ответ или не одна строка — понятная ошибка без двойного «ВАЦ:» (2.13.6, СИ.002, 01.12)' {
+        $text = 'АКМ не подключён к USB ПК ВАЦ — подключите АКМ и нажмите «Восстановить»'
+        foreach ($reply in @('', '   ', "ACM2520.2,26140008,x,y,z,100 kHz,20 GHz`nACM2520.2,26140009,x,y,z,100 kHz,20 GHz")) {
+            $message = $null
+            try { ConvertFrom-S2AcmInfo $reply } catch { $message = $_.Exception.Message }
+            $message | Should BeExactly $text
+        }
+        $script:acmInfo = ''
+        ($null -eq (Invoke-BenchOp device_status).acm) | Should Be $true
+        $message = $null
+        try { Assert-S2Acm $script:benchApp.SCPI '26140008' 1e6 2e6 $null } catch { $message = $_.Exception.Message }
+        $message | Should BeExactly $text
+        Format-VnaError $message | Should BeExactly ('ВАЦ: ' + $text)
+        Format-VnaError 'ВАЦ: неверный манифест АКМ' | Should BeExactly 'ВАЦ: неверный манифест АКМ'
+    }
+    It 'непрерывная развёртка оператора: экран, развёртка и калибровка — в «Удержании» только на время операции (2.13.6, 01.12)' {
+        # The owner keeps S2VNA sweeping continuously on the internal trigger while connecting and tightening.
+        $continuous = { $script:ioValues['INITiate(1).CONTinuous'] = $true; $script:ioValues['TRIGger.SEQuence.SOURce'] = 'INT' }
+        $mode = { '{0} {1}' -f $script:ioValues['INITiate(1).CONTinuous'], $script:ioValues['TRIGger.SEQuence.SOURce'] }
+        $trigger = { @($script:ioLog | Where-Object { $_ -in @('call ABORt','set INITiate(1).CONTinuous','set TRIGger.SEQuence.SOURce','call TRIGger.SEQuence.SINGle') }) }
+        & $continuous
+        Initialize-BenchCalibrated
+        & $mode | Should Be 'True INT'   # every calibration step held, then gave the operator's mode back
+        $script:ioLog.Clear()
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        $firstScreenWrite = [array]::FindIndex([string[]]$script:ioLog.ToArray(), [Predicate[string]]{ param($e) $e -like 'set CALCulate*' })
+        $script:ioLog.IndexOf('call ABORt') | Should BeLessThan $firstScreenWrite   # held before the screen writes
+        & $mode | Should Be 'True INT'
+        $script:ioLog.Clear()
+        [void](Invoke-BenchOp capture $script:captureArgs)
+        # Held, BUS before continuous (armed, never free-running), one single sweep, then the operator's mode back.
+        (& $trigger) -join ' | ' | Should Be ('call ABORt | set INITiate(1).CONTinuous | set TRIGger.SEQuence.SOURce | ' +
+            'call ABORt | set INITiate(1).CONTinuous | set TRIGger.SEQuence.SOURce | set INITiate(1).CONTinuous | ' +
+            'call TRIGger.SEQuence.SINGle | set TRIGger.SEQuence.SOURce | set INITiate(1).CONTinuous')
+        & $mode | Should Be 'True INT'
+        (Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')).trigger_before | Should Be $null
+        # An operator who held the sweep keeps it held.
+        $script:ioValues['INITiate(1).CONTinuous'] = $false
+        [void](Invoke-BenchOp capture $script:captureArgs)
+        & $mode | Should Be 'False INT'
+    }
+    It 'непрерывная развёртка до сбоя — непрерывная и после: режим оператора возвращается и после прерванной операции (2.13.6)' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        $script:ioValues['INITiate(1).CONTinuous'] = $true; $script:ioValues['TRIGger.SEQuence.SOURce'] = 'INT'
+        # A failing screen write: the operator's mode comes back on the error path too.
+        $script:failPath = 'DISPlay.WINDow(1).TITLe.DATA'
+        try { { Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash } } | Should Throw 'COM: нет ответа' }
+        finally { $script:failPath = $null }
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+        # A timeout: the worker is killed inside the operation (held, nothing restored); owner.json keeps the mode
+        # and the next operation gives it back.
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        [void](Enter-S2Hold $script:benchApp.SCPI (Read-VnaJson $ownerPath) $ownerPath 'INT')
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $false
+        (Read-VnaJson $ownerPath).trigger_before.continuous | Should Be $true
+        [void](Invoke-BenchOp capture $script:captureArgs)
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+        $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'
+        (Read-VnaJson $ownerPath).trigger_before | Should Be $null
+    }
+    It 'потерянный ответ экрана или развёртки сеанса рабочего места не ставит блокировку COM; калибровка и протокол 1 — ставят (2.13.6)' {
+        $quarantine = Join-Path (Get-VnaControlRoot) 'quarantine.json'
+        $cases = @(@{ op = 'capture'; protocol = 2; fenced = $false }, @{ op = 'apply_screen'; protocol = 2; fenced = $false },
+                   @{ op = 'acm_calibrate'; protocol = 2; fenced = $true }, @{ op = 'capture'; protocol = 1; fenced = $true })
+        try {
+            foreach ($case in $cases) {
+                # The watchdog stops a hung worker (Stop-VnaWorker).
+                Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue
+                $command = New-BenchEnvelope $case.op @{} $case.protocol
+                $entry = Get-VnaJournal $command; $entry.state = 'executing'; Write-VnaJson (Get-VnaCommandPath $command) $entry
+                $process = [pscustomobject]@{ HasExited = $true }; $process | Add-Member ScriptMethod Dispose {}
+                Stop-VnaWorker @{ process = $process; command = $command; started = [DateTime]::UtcNow } 'ВАЦ: превышено время'
+                (Test-Path -LiteralPath $quarantine) | Should Be $case.fenced
+                (Read-VnaJson (Get-VnaCommandPath $command)).state | Should Be 'uncertain'
+                # The agent restarted with the command still executing (Get-VnaJournal).
+                Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue
+                $again = New-BenchEnvelope $case.op @{} $case.protocol
+                $entry = Get-VnaJournal $again; $entry.state = 'executing'; Write-VnaJson (Get-VnaCommandPath $again) $entry
+                (Get-VnaJournal $again).state | Should Be 'uncertain'
+                (Test-Path -LiteralPath $quarantine) | Should Be $case.fenced
+            }
+        } finally { Remove-Item -LiteralPath $quarantine -ErrorAction SilentlyContinue; $script:VnaWorker = $null }
+    }
+    Context 'сроки операций (моки только здесь — Pester 3 держит их до конца блока)' {
+        It 'зависшая операция останавливается по своему сроку с понятной причиной; безвредная — без блокировки COM (2.13.6)' {
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen' }) | Should Be 45
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture' }) | Should Be 120
+            Get-VnaWorkerLimitSec $null | Should Be 8
+            [IO.File]::WriteAllText((Join-Path (Get-VnaControlRoot) 'com-last.txt'), 'call DISPlay.WINDow(1).TRACe(1).Y.SCALe.AUTO')
+            $message = Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'apply_screen'; protocol_version = 2 })
+            $message | Should Match 'за 45 с на «apply_screen» \(последний вызов COM: call DISPlay\.WINDow\(1\)\.TRACe\(1\)\.Y\.SCALe\.AUTO\)'
+            $message | Should Match 'нажмите «Повторить»'
+            Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'acm_calibrate' }) | Should Match 'требуется «Восстановить»'
+            $script:VnaControlInitialized = $true
+            Mock Stop-VnaWorker {}
+            Mock Sync-VnaReceipts {}
+            Mock Start-VnaWorker {}
+            Mock Invoke-VnaSessionApi { [pscustomobject]@{} }
+            Mock Assert-VnaLease {}
+            $command = [pscustomobject]@{ op = 'apply_screen'; protocol_version = 2; session_id = '11111111-1111-1111-1111-111111111111' }
+            $script:VnaWorker = @{ process = [pscustomobject]@{ HasExited = $false }; command = $command; started = [DateTime]::UtcNow.AddSeconds(-40) }
+            Update-VnaWorker 'http://test' 'token'
+            Assert-MockCalled Stop-VnaWorker -Times 0 -Exactly -Scope It
+            $script:VnaWorker.started = [DateTime]::UtcNow.AddSeconds(-46)
+            Update-VnaWorker 'http://test' 'token'
+            Assert-MockCalled Stop-VnaWorker -Times 1 -Exactly -Scope It -ParameterFilter { $Reason -like '*за 45 с на «apply_screen»*«Повторить»*' }
+            $script:VnaWorker = $null
+            (Test-VnaHarmless ([pscustomobject]@{ op = 'capture'; protocol_version = 2 })) | Should Be $true
+            (Test-VnaHarmless ([pscustomobject]@{ op = 'capture'; protocol_version = 1 })) | Should Be $false
+            (Test-VnaHarmless ([pscustomobject]@{ op = 'acm_calibrate' })) | Should Be $false
+        }
+    }
     It 'apply_screen задаёт графики, шкалы, линии, маркеры, заголовок свойством и читает обратно' {
         Initialize-BenchCalibrated; $script:ioLog.Clear()
         $screen = New-BenchScreen
@@ -634,15 +748,18 @@ Describe 'ВАЦ v2: рабочее место' {
         { Invoke-BenchOp capture $script:captureArgs } | Should Throw $Text
         ($script:ioLog -contains 'call TRIGger.SEQuence.SINGle') | Should Be $false
     }
-    It 'capture v2 отказывает при C? и при подключённом другом АКМ' {
+    It 'capture v2 отказывает при C?, а снятый или другой АКМ после калибровки не мешает (2.13.6, владелец 01.12)' {
         Initialize-BenchCalibrated
         [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
         $script:correction.S21 = 'C?'
         { Invoke-BenchOp capture $script:captureArgs } | Should Throw 'интерполирована'
         $script:correction.S21 = 'COR'
+        # The saved calibration does not depend on the ACM after it: another one or none at all — the sweep goes on.
         $script:acmInfo = 'ACM2520.2,99999999,30,Factory,2026-01-01,100 kHz,20 GHz,1601,3.5mm -F-,3.5mm -F-'
-        { Invoke-BenchOp capture $script:captureArgs } | Should Throw 'другой АКМ'
+        (Invoke-BenchOp capture $script:captureArgs).screen_hash | Should Be $script:benchHash
         $script:acmInfo = 'absent'
+        (Invoke-BenchOp capture $script:captureArgs).screen_hash | Should Be $script:benchHash
+        $script:acmInfo = ''
         (Invoke-BenchOp capture $script:captureArgs).screen_hash | Should Be $script:benchHash
     }
     It 'capture v2: прибор заменён во время развёртки — ошибка' {
@@ -696,8 +813,10 @@ Describe 'ВАЦ v2: рабочее место' {
         Initialize-BenchCalibrated; $script:ioLog.Clear()
         $result = Invoke-BenchOp acm_confidence @{ profile = $script:profile; module_serial = '26140008' }
         $script:ioLog.IndexOf('set TRIGger.SEQuence.SOURce') | Should BeLessThan $script:ioLog.IndexOf('call SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire')
-        $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'
-        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $false
+        # 2.13.6: held on the internal trigger for the ECAL check, the operator's trigger mode back afterwards.
+        $acquire = $script:ioLog.IndexOf('call SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire')
+        $script:ioLog.IndexOf('set INITiate(1).CONTinuous') | Should BeLessThan $acquire
+        $script:ioLog.LastIndexOf('set INITiate(1).CONTinuous') | Should BeGreaterThan $acquire
         $result.module_serial | Should Be '26140008'
         ($result.frequencies_hz -join ',') | Should Be '1000000,2000000'
         (@($result.data.PSObject.Properties.Name) -join ',') | Should Be 'S11,S21,S12,S22'

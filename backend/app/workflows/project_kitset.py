@@ -338,6 +338,8 @@ def generator_bom(
             "unit": component_unit(component, reference_units),
             "scrap": kit_number_payload(component.scrap_pct / 100),
             **({"manual": True} if component.manual else {}),
+            # the supplier's page from the calc (owner 01.12.2026): the generator finds the maker's cable card by it
+            **({"link": component.link} if not component.manual and str(component.link or "").startswith(("http://", "https://")) else {}),
         })
     return {
         "project": kitset.project, "index": assembly.index, "name": assembly.name,
@@ -1739,10 +1741,14 @@ def purge_project_tails(
             tasks = sorted((task for task in _pages(lambda after: uow.production.list(limit=500, after_id=after))
                             if normalize_project_number(task.project) == canon), key=lambda task: task.number)
             worked = uow.production.worked([task.id for task in tasks]) if tasks else set()
+            printed = uow.production.printed_factory_numbers([task.id for task in tasks]) if tasks else {}
             for task in tasks:
                 label = f"{task.number} · {task.item}"
                 if task.id in worked:
                     reason = "отмечена работа"
+                elif task.id in printed:
+                    # 0222: напечатанный заводской номер не освобождается — задание только отменяют.
+                    reason = f"напечатан заводской номер {printed[task.id]}, номер не освобождается"
                 elif task.handed_to:
                     reason = f"отдано в {task.handed_to}, там работу в ERP не отмечают"
                 else:

@@ -1,0 +1,97 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { PassportProjectCard } from "./api";
+import { ProductionPassports } from "./ProductionPassports";
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function serve(answer: (path: string) => Response) {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    calls.push(String(input));
+    return answer(String(input));
+  });
+  return calls;
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+const PDF = "/api/production/vswr/tasks/t1/serials/1/passport.pdf";
+const CARD: PassportProjectCard = {
+  project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2,
+  kbs: [{ item: "КБ1", name: "Кабель ВЧ", items: [
+    { factory_number: "FRX.591К.3.КБ1.1", status: "issued", reason: "", issued_at: "2026-12-01T10:00:00+03:00", version: 1,
+      measured_on: "2026-12-01", public_url: "https://erp.example/p/FRX.591%D0%9A.3.%D0%9A%D0%911.1?k=abc", pdf_url: PDF },
+    { factory_number: "FRX.591К.3.КБ1.2", status: "ready", reason: "", issued_at: null, version: null, measured_on: "2026-12-01",
+      public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/2/passport.pdf" },
+    { factory_number: "FRX.591К.3.КБ1.3", status: "rejected", reason: "не принято ОТК", issued_at: null, version: null,
+      measured_on: "2026-12-01", public_url: "", pdf_url: "" },
+    { factory_number: "FRX.591К.3.КБ1.4", status: "unmeasured", reason: "не измерено", issued_at: null, version: null,
+      measured_on: null, public_url: "", pdf_url: "" },
+  ] }],
+};
+
+function answer(path: string) {
+  if (path.startsWith("/api/production/passports/project")) return json(CARD);
+  if (path === "/api/production/passports") {
+    return json({ projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2, issued: 1, last_date: "2026-12-01" }] });
+  }
+  return json({ detail: "нет" }, 404);
+}
+
+it("lists one row per project with the customer, passports of items and the last date", async () => {
+  serve(answer);
+  render(<ProductionPassports />);
+  const row = (await screen.findByText("591К.3")).closest("tr")!;
+  expect(row).toHaveTextContent("ООО «Ромашка»");
+  expect(row).toHaveTextContent("2 из 4");
+  expect(row).toHaveTextContent("01.12.2026");
+});
+
+it("opens the project card: КБ, items by factory number, passport state, open / PDF / print, reasons, no ПЗ numbers", async () => {
+  const calls = serve(answer);
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog", { name: "Паспорта — проект 591К.3" });
+  await within(dialog).findByText("FRX.591К.3.КБ1.1");
+  expect(calls).toContain(`/api/production/passports/project?project=${encodeURIComponent("591К.3")}`);
+  expect(within(dialog).getByRole("region", { name: "КБ1" })).toHaveTextContent("Кабель ВЧ");
+  const issued = within(dialog).getByText("FRX.591К.3.КБ1.1").closest("tr")!;
+  expect(issued).toHaveTextContent("Выдан");
+  expect(within(issued).getByRole("link", { name: "Открыть" })).toHaveAttribute("href", CARD.kbs[0].items[0].public_url);
+  expect(within(issued).getByRole("link", { name: "PDF" })).toHaveAttribute("href", PDF);
+  expect(within(issued).getByRole("button", { name: "Печать" })).toBeInTheDocument();
+  const ready = within(dialog).getByText("FRX.591К.3.КБ1.2").closest("tr")!;
+  expect(ready).toHaveTextContent("Готов к выдаче");
+  expect(within(ready).queryByRole("link", { name: "Открыть" })).toBeNull();
+  expect(within(dialog).getByText("FRX.591К.3.КБ1.3").closest("tr")).toHaveTextContent("не принято ОТК");
+  const unmeasured = within(dialog).getByText("FRX.591К.3.КБ1.4").closest("tr")!;
+  expect(unmeasured).toHaveTextContent("не измерено");
+  expect(within(unmeasured).queryByRole("button", { name: "Печать" })).toBeNull();
+  expect(dialog.textContent).not.toContain("ПЗ-");
+});
+
+it("prints the archived PDF through a frame, without an edit right", async () => {
+  serve(answer);
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog");
+  const issued = (await within(dialog).findByText("FRX.591К.3.КБ1.1")).closest("tr")!;
+  fireEvent.click(within(issued).getByRole("button", { name: "Печать" }));
+  const frame = document.querySelector<HTMLIFrameElement>(`iframe[src="${PDF}"]`);
+  expect(frame).not.toBeNull();
+  frame?.remove();
+});
+
+it("says what to do when there are no passports and shows a failure", async () => {
+  serve((path) => path === "/api/production/passports" ? json({ projects: [] }) : json({}, 404));
+  const { unmount } = render(<ProductionPassports />);
+  expect(await screen.findByText(/Паспортов пока нет/)).toBeInTheDocument();
+  unmount();
+  vi.restoreAllMocks();
+  serve(() => json({ detail: "Раздел закрыт" }, 403));
+  render(<ProductionPassports />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Раздел закрыт");
+});

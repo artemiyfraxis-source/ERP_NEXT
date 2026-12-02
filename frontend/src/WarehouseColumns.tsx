@@ -65,7 +65,7 @@ export const TABLE_KINDS: TableKind[] = ["grouped", "flat"];
 export const COLUMN_TITLES: Record<ColumnKey, string> = {
   name: "Наименование", article: "Артикул номенклатуры", maker_article: "Артикул производителя",
   supplier_article: "Артикул поставщика", grn: "ГРН", balance: "Остаток", lots: "Партий", available: "Свободно", reserved: "Резерв",
-  place: "Места", warehouse: "Склад", purpose: "Назначение", series: "Серия", type: "Тип", maker: "Производитель",
+  place: "Места", warehouse: "Склад", purpose: "Назначение", series: "Партия поставщика", type: "Тип", maker: "Производитель",
   upd_name: "Наим. по УПД", invoice_name: "Наим. по счёту", invoice_number: "№ счёта", invoice_date: "Дата счёта",
   upd_number: "№ УПД", upd_date: "Дата УПД", prd_number: "№ ПРД", prd_date: "Дата ПРД", upd_file: "Файл УПД",
 };

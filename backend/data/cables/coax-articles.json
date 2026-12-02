@@ -14,6 +14,11 @@
    "name": "Амитрон / Амэл",
    "domain": "amel.ru",
    "note": "ООО «Амитрон Электроникс», Москва; Амитрон и Амэл — одна компания (шаблон сайта amel, почта mailbox@amel.ru). amitron.ru не отдаёт сайт (сертификат хостинга reg.ru, пустой ответ), amitron.com — американский производитель плат. Каталог — СВЧ-разъёмы и кабельные сборки, кабеля на метры нет; страница кабелей /products/cables_coaxial/ отдаёт «Страница не найдена» (в декабре 2025 содержимое сайта потеряно после атаки на хостинг). Предложений по кабелям нет."
+  },
+  {
+   "name": "Балтик Сигнал",
+   "domain": "baltic-signal.ru",
+   "note": "производитель и продавец; RG-58 C/U цеха — артикул BS1889 (владелец 01.12.2026)"
   }
  ],
  "cables": [
@@ -718,7 +723,8 @@
      "variant": true,
      "note": "у поставщика RG-58 без суффикса A/U или C/U"
     }
-   ]
+   ],
+   "card": "RG-58 A/U Baltic Signal BS1872"
   },
   {
    "mark": "RG-58 C/U",
@@ -727,6 +733,14 @@
     "RG-58C/U"
    ],
    "offers": [
+    {
+     "supplier": "Балтик Сигнал",
+     "article": "BS1889",
+     "full_name": "Кабель RG-58 C/U (черный)",
+     "url": "https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/",
+     "family_only": false,
+     "note": "кабель цеха (владелец 01.12.2026)"
+    },
     {
      "supplier": "ГСМ Репитеры",
      "article": "1893",
@@ -900,14 +914,6 @@
    ],
    "offers": [
     {
-     "supplier": "ГСМ Репитеры",
-     "article": "1951",
-     "full_name": "Кабель RG-316 50 Ом",
-     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-316-50-om",
-     "family_only": false,
-     "note": ""
-    },
-    {
      "supplier": "Крокс",
      "article": "387",
      "full_name": "Кабель коаксиальный RG-316 B/U CCS Solid PTFE CU FEP",
@@ -1052,14 +1058,6 @@
      "note": ""
     },
     {
-     "supplier": "ГСМ Репитеры",
-     "article": "2605",
-     "full_name": "Кабель RG-402 (CF-141-50-FEP)",
-     "url": "https://gsm-repiteri.ru/prodazha/cable/cable-rg-402-50-om",
-     "family_only": false,
-     "note": ""
-    },
-    {
      "supplier": "Крокс",
      "article": "1448",
      "full_name": "Кабель коаксиальный полужесткий RG-402 CF-141-50",
@@ -1104,14 +1102,6 @@
      "article": "1450",
      "full_name": "Кабель коаксиальный полужесткий RG-405 CF-086-50-FEP",
      "url": "https://kroks.ru/shop/cable-rf/kabel-koaksialnyj-poluzhestkij-rg405-cf-086-50-fep/",
-     "family_only": false,
-     "note": ""
-    },
-    {
-     "supplier": "ГСМ Репитеры",
-     "article": "2602",
-     "full_name": "Кабель RG-405 (CF-086-50-FEP)",
-     "url": "https://gsm-repiteri.ru/prodazha/cable/cable-rg-405-50-om",
      "family_only": false,
      "note": ""
     },
@@ -1299,6 +1289,93 @@
      "family_only": false,
      "variant": true,
      "note": ""
+    }
+   ]
+  },
+  {
+   "mark": "5D-FB CCA PVC Baltic Signal BS1896",
+   "card": "5D-FB CCA PVC Baltic Signal BS1896",
+   "aliases": [
+    "5D-FB CCA PVC",
+    "5D-FB CCA PVC (черный)"
+   ],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "0090",
+     "full_name": "Кабель 5D-FB CCA PVC (черный)",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-5d-fb-pvc-chernyy",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS1896)"
+    }
+   ]
+  },
+  {
+   "mark": "8D-FB CCA PVC Baltic Signal BS1919",
+   "card": "8D-FB CCA PVC Baltic Signal BS1919",
+   "aliases": [
+    "8D-FB CCA PVC",
+    "8D-FB CCA PVC (черный)"
+   ],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "0091",
+     "full_name": "Кабель 8D-FB CCA PVC (черный)",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-8d-fb-cca",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS1919)"
+    }
+   ]
+  },
+  {
+   "mark": "RG-316 Baltic Signal BS3036",
+   "card": "RG-316 Baltic Signal BS3036",
+   "aliases": [],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "1951",
+     "full_name": "Кабель RG-316 50 Ом",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/kabel-rg-316-50-om",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS3036)"
+    }
+   ]
+  },
+  {
+   "mark": "RG-405 CF-086-50-FEP Baltic Signal BS8046",
+   "card": "RG-405 CF-086-50-FEP Baltic Signal BS8046",
+   "aliases": [
+    "RG-405 (CF-086-50-FEP)",
+    "CF-086-50-FEP"
+   ],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "2602",
+     "full_name": "Кабель RG-405 (CF-086-50-FEP)",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/cable-rg-405-50-om",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS8046)"
+    }
+   ]
+  },
+  {
+   "mark": "RG-402 CF-141-50-FEP Baltic Signal BS2402",
+   "card": "RG-402 CF-141-50-FEP Baltic Signal BS2402",
+   "aliases": [
+    "RG-402 (CF-141-50-FEP)",
+    "CF-141-50-FEP"
+   ],
+   "offers": [
+    {
+     "supplier": "ГСМ Репитеры",
+     "article": "2605",
+     "full_name": "Кабель RG-402 (CF-141-50-FEP)",
+     "url": "https://gsm-repiteri.ru/prodazha/cable/cable-rg-402-50-om",
+     "family_only": false,
+     "note": "спецификация поставщика — паспорт Baltic Signal (BS2402)"
     }
    ]
   }

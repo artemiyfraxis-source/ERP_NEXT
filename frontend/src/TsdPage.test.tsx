@@ -80,7 +80,7 @@ it("a scanned ГРН opens the lot, «Списать» sends the lot's version a
   const card = await screen.findByRole("region", { name: "Партия FRX.26.0000001" });
   expect(within(card).getByText("Разъём")).toBeInTheDocument();
   expect(card).toHaveTextContent("8 шт");
-  expect(card).toHaveTextContent("GHR-04V-S · ЦАР · место 1F4 · серия S-12");
+  expect(card).toHaveTextContent("GHR-04V-S · ЦАР · место 1F4 · партия S-12");
   expect(within(card).getByRole("button", { name: "Этикетка" })).toBeInTheDocument();
 
   fireEvent.click(within(card).getByRole("button", { name: "Списать" }));

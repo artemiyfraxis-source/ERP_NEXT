@@ -1,0 +1,109 @@
+// «Производство» → «Паспорта» (владелец 01.12.2026: «где они будут храниться; там так же карточка проекта и к каждому
+// заводскому номеру паспорт»). Список — строка на проект: заказчик, паспортов из изделий, последняя дата. Клик — карточка
+// проекта в окне: КБ проекта, под каждой изделия по заводским номерам с состоянием паспорта и «Открыть» (электронный
+// паспорт), «PDF» (архив), «Печать». Нет паспорта — почему. Номеров заданий «ПЗ-…» нет (их нет и в ответе сервера).
+import { useEffect, useState } from "react";
+import { failureText, productionApi, type PassportItem, type PassportProject, type PassportProjectCard } from "./api";
+import { printPassportPdf } from "./coaxPassportPrint";
+import { DataTable, type DataColumn } from "./DataTable";
+import { formatDay } from "./format";
+import { PageWindow } from "./PageWindow";
+import { StatusChip } from "./StatusChip";
+
+const STATUS_TEXT: Record<PassportItem["status"], string> = {
+  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: "На границе", unmeasured: "Не измерено", no_number: "Номер не выдан",
+};
+const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" | "neutral" | "warning"> = {
+  issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning",
+};
+
+const projectColumns: DataColumn<PassportProject>[] = [
+  { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <b>{row.project}</b> },
+  { key: "customer", title: "Заказчик", value: (row) => row.customer ?? "", grow: true, wrap: true },
+  { key: "passports", title: "Паспортов", value: (row) => row.passports, numeric: true,
+    render: (row) => <span>{row.passports} <span className="muted">из {row.items}</span></span> },
+  { key: "issued", title: "Выдано", value: (row) => row.issued, numeric: true },
+  { key: "last", title: "Последняя дата", value: (row) => row.last_date ?? "", render: (row) => formatDay(row.last_date) },
+];
+
+export function ProductionPassports() {
+  const [projects, setProjects] = useState<PassportProject[] | null>(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState("");
+
+  async function load() {
+    setError("");
+    try { setProjects((await productionApi.passportProjects()).projects); }
+    catch (reason) { setError(failureText(reason, "Паспорта не загружены")); setProjects([]); }
+  }
+
+  useEffect(() => { void load(); }, []);
+
+  return <section className="panel passports" aria-label="Паспорта">
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {projects === null && <p className="empty">Загрузка…</p>}
+    {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — они появляются после замера КСВН изделия в ОТК → «Замеры КСВН».</p>}
+    {projects !== null && projects.length > 0 && <DataTable rows={projects} columns={projectColumns} rowKey={(row) => row.project} label="Паспорта по проектам"
+      storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
+      onRowClick={(row) => setOpen(row.project)} rowTitle={(row) => `Карточка проекта ${row.project}`} />}
+    {open && <PageWindow label={`Паспорта — проект ${open}`} width={1100} dismissable close={() => { setOpen(""); void load(); }}>
+      <PassportProjectView project={open} close={() => { setOpen(""); void load(); }} />
+    </PageWindow>}
+  </section>;
+}
+
+export function PassportProjectView({ project, close }: { project: string; close: () => void }) {
+  const [card, setCard] = useState<PassportProjectCard | null>(null);
+  const [error, setError] = useState("");
+
+  async function load() {
+    setError("");
+    try { setCard(await productionApi.passportProject(project)); }
+    catch (reason) { setError(failureText(reason, "Карточка проекта не загружена")); }
+  }
+
+  useEffect(() => { setCard(null); void load(); }, [project]);
+
+  function print(item: PassportItem) {
+    printPassportPdf(item.pdf_url);
+    // Первая печать «Годно» кладёт паспорт в архив — состояние меняется на «Выдан».
+    if (item.status === "ready") window.setTimeout(() => void load(), 1500);
+  }
+
+  return <section className="panel passport-card">
+    <div className="passport-window-head">
+      <h2>Паспорта — проект {project}</h2>
+      <button type="button" className="secondary" onClick={close}>Закрыть</button>
+    </div>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {!error && !card && <p className="empty">Загрузка…</p>}
+    {card && <PassportProjectBody card={card} print={print} />}
+  </section>;
+}
+
+function PassportProjectBody({ card, print }: { card: PassportProjectCard; print: (item: PassportItem) => void }) {
+  return <>
+    <dl className="passport-head">
+      <div><dt>Проект</dt><dd>{card.project}</dd></div>
+      <div><dt>Заказчик</dt><dd>{card.customer || "не указан в плане"}</dd></div>
+      <div><dt>Паспортов</dt><dd className="num">{card.passports} из {card.items}</dd></div>
+    </dl>
+    {card.kbs.map((kb) => <section key={kb.item} className="passport-kb" aria-label={kb.item}>
+      <h3>{kb.item}{kb.name && <span className="muted"> · {kb.name}</span>}<span className="page-count">{kb.items.length}</span></h3>
+      <table className="passport-items">
+        <thead><tr><th scope="col">Заводской №</th><th scope="col">Паспорт</th><th scope="col">Дата</th><th scope="col" aria-label="Действия" /></tr></thead>
+        <tbody>{kb.items.map((item, index) => <tr key={item.factory_number ?? `none-${index}`}>
+          <td className="fn">{item.factory_number ?? "—"}</td>
+          <td><StatusChip status={STATUS_TEXT[item.status]} tone={STATUS_TONE[item.status]} />
+            {item.version && item.version > 1 ? <span className="muted"> · версия {item.version}</span> : null}</td>
+          <td className="num">{formatDay(item.issued_at ?? item.measured_on)}</td>
+          <td>{item.pdf_url ? <span className="passport-actions">
+            {item.public_url && <a className="link-button" href={item.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
+            <a className="link-button" href={item.pdf_url} target="_blank" rel="noopener">PDF</a>
+            <button type="button" className="link-button" onClick={() => print(item)}>Печать</button>
+          </span> : <span className="muted">{item.reason}</span>}</td>
+        </tr>)}</tbody>
+      </table>
+    </section>)}
+  </>;
+}

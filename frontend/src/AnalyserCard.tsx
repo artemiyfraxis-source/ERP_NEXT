@@ -5,6 +5,7 @@ import type { MachineRow, Tone } from "./machinesApi";
 import { openSection } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { ArinstBench, VnaBench } from "./VnaBench";
+import { VnaJournal } from "./VnaJournal";
 import type { VnaBenchDevice } from "./vnaBenchApi";
 
 /* Карточка анализатора цепей в «Оборудовании» (владелец 20.11.2026: «зачем ВАЦ в ОТК, если карточка оборудования в
@@ -206,24 +207,41 @@ export function ArinstWork({ row, canQuality }: { row: MachineRow; canQuality: b
 /** Карточка анализатора: Planar — `VnaBench`; Arinst — диагностическое рабочее место; любой другой — паспорт.
  *  `row` null — рабочее место открыто ссылкой, а прибора в списке агентов нет. `benchNumber`: null — ещё проверяем,
  *  «» — рабочее место на сервере не отвечает. */
-export function AnalyserCard({ row, benchNumber, canQuality, close }: {
-  row: MachineRow | null; benchNumber: string | null; canQuality: boolean; close: () => void;
+/** Planar: рабочее место ВАЦ; «Журнал замеров» — не вкладка, а окно из шапки карточки (владелец 01.12.2026). */
+function PlanarWork({ row, canQuality, otkSerial }: { row: MachineRow | null; canQuality: boolean; otkSerial?: string }) {
+  return <VnaBench canEdit={canQuality} otkSerial={otkSerial} connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />;
+}
+
+export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }: {
+  row: MachineRow | null; benchNumber: string | null; canQuality: boolean; close: () => void; otkSerial?: string;
 }) {
   const bench = row ? drivesBench(row, benchNumber) : Boolean(benchNumber);
   const planar = !row || row.vna === "s2vna";
   const title = row ? [row.inventory, row.name].filter(Boolean).join(" · ") : `${benchNumber ?? ""} · Анализатор цепей`;
+  const [journal, setJournal] = useState(false);
+  const work = planar && canQuality && bench;
   return <PageWindow label={title} close={close} width={planar || row?.vna === "arinst" ? 1280 : 960}>
     <section className="panel machine-card analyser-card">
       <header className="machine-card-head">
         <h2>{title}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button>
+        <span className="analyser-head-actions">
+          {work && <button type="button" className="secondary small" onClick={() => setJournal(true)}>Журнал замеров</button>}
+          <button type="button" className="secondary small" onClick={close}>Закрыть</button>
+        </span>
       </header>
       {planar && (!canQuality ? <p className="machine-muted">Рабочее место ВАЦ открыто сотрудникам с «ОТК» на правку.</p>
-        : bench ? <VnaBench canEdit={canQuality} connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />
+        : bench ? <PlanarWork row={row} canQuality={canQuality} otkSerial={otkSerial} />
           : benchNumber === null ? <p className="empty" role="status">Загрузка…</p>
             : benchNumber === "" ? <p className="warning-inline" role="status">Рабочее место ВАЦ на сервере сейчас не отвечает — обновите страницу позже.</p>
               : <p className="machine-muted">Рабочее место ВАЦ ведёт {benchNumber}; этим прибором оно не управляет.</p>)}
       {row?.vna === "arinst" && <ArinstWork row={row} canQuality={canQuality} />}
+      {journal && <PageWindow label="Журнал замеров ВАЦ" close={() => setJournal(false)} width={1100}>
+        <section className="panel machine-card">
+          <header className="machine-card-head"><h2>Журнал замеров ВАЦ</h2>
+            <button type="button" className="secondary small" onClick={() => setJournal(false)}>Закрыть</button></header>
+          <VnaJournal />
+        </section>
+      </PageWindow>}
       {row && !(planar && bench && canQuality) && !(row.vna === "arinst" && row.instrument_id && canQuality) && <AnalyserConnection row={row} />}
     </section>
   </PageWindow>;
