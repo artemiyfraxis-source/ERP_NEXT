@@ -80,6 +80,7 @@ from .workflows import finished_goods_api
 from .workflows import production_intake_api
 from .workflows import coax_passports_api, coax_public_passport, coax_vswr_api, instrument_concessions_api, instrument_from_stock, instrument_labels, instrument_public_passport, marking_labels, rf_kit_standards_api
 from .workflows import factory_numbers_api, marking_outside_api
+from .workflows import production_registry_api
 from .workflows import machines_api
 from .workflows import equipment_setup_model
 from .workflows import machine_writes_api
@@ -212,6 +213,7 @@ app.include_router(finished_goods_api.router)
 app.include_router(production_intake_api.router)
 app.include_router(coax_vswr_api.router)
 app.include_router(coax_passports_api.router)
+app.include_router(production_registry_api.router)
 app.include_router(rf_interfaces_api.router)
 app.include_router(production_mating_api.router)
 app.include_router(production_vna_check_api.router)

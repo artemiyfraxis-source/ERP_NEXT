@@ -64,11 +64,14 @@ export function parseMarkdown(text: string): Block[] {
   return blocks;
 }
 
-export function MarkdownText({ text }: { text: string }) {
+/** Якорь заголовка для оглавления: `anchor` документа и номер блока разметки (`parseMarkdown`). */
+export const headingAnchor = (anchor: string, block: number) => `${anchor}-${block}`;
+
+export function MarkdownText({ text, anchor }: { text: string; anchor?: string }) {
   return <>{parseMarkdown(text).map((block, key) => {
     if (block.kind === "h") {
       const Tag = (`h${Math.min(block.level, 4)}`) as "h1" | "h2" | "h3" | "h4";
-      return <Tag key={key}>{inline(block.text)}</Tag>;
+      return <Tag key={key} id={anchor ? headingAnchor(anchor, key) : undefined}>{inline(block.text)}</Tag>;
     }
     if (block.kind === "hr") return <hr key={key} />;
     if (block.kind === "p") return <p key={key}>{inline(block.text)}</p>;
