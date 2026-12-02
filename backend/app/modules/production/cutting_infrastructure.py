@@ -260,8 +260,11 @@ class SqlAlchemyCuttingRepository:
         self.session.flush()
         return group
 
-    def task_changed(self, task):
-        """Any child edit invalidates group previews; cancellation keeps restrictive history references."""
+    def task_changed(self, task, *, previous_revision=None):
+        """Any child edit invalidates group previews; cancellation keeps restrictive history references.
+        `previous_revision` — the task's pinned ETK revision before this save: a started group refuses only a save that
+        re-pins the task (02.12.2026: a task re-pinned while its group was open keeps saving — «Обновить норму ОТК»,
+        plan, cancellation — after the group started on the row's older snapshot)."""
         members = self.session.scalars(select(CuttingMemberRow).where(
             CuttingMemberRow.task_id == task.id, CuttingMemberRow.state.in_(("active", "cancelled")))).all()
         # Groups by id, like every cutting path (project → groups → tasks); cutting paths hold them already.
@@ -277,8 +280,9 @@ class SqlAlchemyCuttingRepository:
                         or [op.code for op in operation.etk_ops] != [op["code"] for op in group.recipe["operations"]]
                         or Decimal(task.unit_factors[operation.id]) != Decimal(group.recipe["pf_per_assembly"])):
                     raise ProductionValidationError("Маршрут или тираж группы резки изменился — сначала отделите строку")
-                if task.techcard_revision != member.row_snapshot.get("techcard_revision") and (
-                        group.state != "open" or self.work(group.id)):
+                if (task.techcard_revision != previous_revision
+                        and task.techcard_revision != member.row_snapshot.get("techcard_revision")
+                        and (group.state != "open" or self.work(group.id))):
                     raise ProductionValidationError(
                         "Группа резки уже начата и работает по закреплённой ЭТК — новую ревизию к строке не применить")
                 # Re-pinned row of an unstarted group: it keeps its frozen document until «Обновить из ЭТК» moves it
