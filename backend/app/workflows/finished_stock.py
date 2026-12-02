@@ -148,6 +148,10 @@ def receive_stock_lot(command: ReceiveStockLotCommand, uow_factory: Callable[[],
             if good is None:
                 raise KeyError("КБ-источник остатка не найдена")
             project, item_index = good.project, good.item_index
+            if good.remaining > 0:
+                raise ShippingValidationError(
+                    f"По {good.project} {good.item_index} на складе уже числится {_plain(good.remaining)} {good.unit} — "
+                    "оформите их через упаковку, а не как остаток")
             article, name, unit = kb_lot_article(good.article, good.project, good.item_index), good.name, good.unit
         else:
             if command.good_id is not None:

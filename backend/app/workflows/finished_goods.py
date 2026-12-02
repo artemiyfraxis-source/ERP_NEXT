@@ -371,8 +371,8 @@ def _plain(value: Decimal) -> str:
 
 def handed_over(kb: KbProduction | None, good: FinishedGood, surplus: Decimal = ZERO) -> Decimal:
     """Сдано цехом по заданиям КБ и ещё не принято складом (N): сданное живыми заданиями (`shop_delivered`) минус
-    принятое по КБ и принятое излишком (`surplus`); КБ без заданий в ERP — 0. Тот же счёт у экрана: `remaining`."""
-    return max((kb.delivered if kb is not None else ZERO) - good.accepted - surplus, ZERO)
+    принятое по КБ от цеха (без переданного из запаса) и принятое излишком (`surplus`); КБ без заданий в ERP — 0."""
+    return max((kb.delivered if kb is not None else ZERO) - (good.accepted - good.transferred) - surplus, ZERO)
 
 
 def beyond_row(kb: KbProduction | None, good: FinishedGood, quantity: Decimal, limit: Decimal,
@@ -381,7 +381,7 @@ def beyond_row(kb: KbProduction | None, good: FinishedGood, quantity: Decimal, l
     спрашиваем — откажет `accept_into_stock`."""
     amount = Decimal(quantity)
     handed = handed_over(kb, good, surplus)
-    if not amount.is_finite() or amount <= handed or good.accepted + surplus + amount > limit:
+    if not amount.is_finite() or amount <= handed or good.accepted - good.transferred + surplus + amount > limit:
         return None
     return BeyondRow(good.project, good.item_index, good.id, handed, amount, kb is not None)
 

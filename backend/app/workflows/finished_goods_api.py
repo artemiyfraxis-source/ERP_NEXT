@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.modules.shipping.api import _good_result as _base_good_result, _number, _run, shipping_editor_principal
+from app.modules.shipping.api import _good_result as _base_good_result, _number, _run
 from app.modules.shipping.domain import GOODS_STATE_LABELS, MOVE_KIND_LABELS, GoodsState, LotOrigin
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, shipping_view_principal, shipping_warehouse_principal
@@ -244,13 +244,13 @@ def _lot_result(view: StockLotView) -> dict:
 @router.post("/stock-lots")
 def receive_finished_stock(
     payload: StockLotPayload,
-    principal: Annotated[Principal, Depends(shipping_editor_principal)],
+    principal: Annotated[Principal, Depends(shipping_warehouse_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     flow: Annotated[Callable[[], object], Depends(_flow)],
 ) -> dict:
     """Приход ГП на склад без заказа: партия со своим ГРН (этикетка — `POST /intake/{grn}/label`). Повтор с тем же
-    `idempotency_key` — та же партия и ГРН (`replayed: true`); тот же ключ с другим телом — 409. Права — «Отгрузка» или
-    «Отгрузка — склад» на правку."""
+    `idempotency_key` — та же партия и ГРН (`replayed: true`); тот же ключ с другим телом — 409. Права — как у приёмки:
+    «Отгрузка — склад» на правку. Остаток — только штуки, которых ERP не знает: у КБ с неупакованным остатком — отказ."""
     view = _run(lambda: receive_stock_lot(ReceiveStockLotCommand(
         idempotency_key=payload.idempotency_key, origin=LotOrigin(payload.origin), quantity=payload.quantity,
         reason=payload.reason, actor=principal.actor, now=now, good_id=payload.good_id, article=payload.article,

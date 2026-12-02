@@ -637,6 +637,12 @@ class SqlAlchemyFinishedGoodsRepository:
         if not wanted:
             return None
         return self.session.scalar(select(FinishedGoodsActRow.finished_good_id).where(FinishedGoodsActRow.grn == wanted))
+    def lock(self, good_id: UUID) -> int | None:
+        """Версия строки ГП под блокировкой записи до конца транзакции (PostgreSQL: SELECT … FOR UPDATE; SQLite пишет по
+        одному); строка перечитывается из базы. None — строки нет."""
+        row = self.session.scalar(select(FinishedGoodRow).where(FinishedGoodRow.id == good_id).with_for_update()
+                                  .execution_options(populate_existing=True))
+        return row.version if row is not None else None
     # ── Запас ГП без заказа (0232) ──
     def prepare_stock_lot(self, lot: StockLot, project: str | None = None) -> StockLot:
         """ГРН партии запаса из реестра в этой же транзакции (`workflows.finished_stock.allocate_stock_lot`);

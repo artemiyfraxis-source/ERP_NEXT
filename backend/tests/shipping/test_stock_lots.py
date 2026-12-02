@@ -168,14 +168,14 @@ def test_bad_bodies_are_refused_before_anything_is_written(shop, client):
         assert session.scalar(select(func.count()).select_from(GrnRegistryRow)) == 0
 
 
-def test_intake_needs_shipping_or_shipping_goods_edit(shop, client):
+def test_intake_needs_the_warehouse_right_like_acceptance(shop, client):
     _engine, sessions, _factory = shop
-    for role, section, mode in (("master", "shipping_goods", "view"), ("master", "shipping", "view"),
+    for role, section, mode in (("master", "shipping_goods", "view"), ("manager", "shipping", "edit"),
                                 ("master", "warehouse", "edit")):
         as_viewer(role, section, mode)
         assert _post(client, article="A", name="Б", unit="шт", idempotency_key=f"{section}{mode}").status_code == 403
-    as_viewer("manager", "shipping", "edit")
-    assert _post(client, article="A", name="Б", unit="шт", idempotency_key="manager").status_code == 200
+    as_viewer("foreman", "shipping_goods", "edit")
+    assert _post(client, article="A", name="Б", unit="шт", idempotency_key="sklad").status_code == 200
     as_viewer("master", "shipping_goods", "view")
     assert client.get("/api/shipping/stock-lots").status_code == 200
 
@@ -184,7 +184,6 @@ def test_lists_match_article_by_comparison_key_and_items_come_from_history(shop,
     _engine, _sessions, factory = shop
     good = _register(factory, article="ФРКС.685611.001")
     _register(factory, item="КБ3", article="ФРКС.685611.009")
-    _accept(factory, good.id, 4)
     _post(client, origin="leftover", good_id=str(good.id), quantity="2", idempotency_key="l")
     _post(client, article="ФРКС.685611.002", name="Кабель ВЧ", unit="шт", idempotency_key="s")
     found = client.get("/api/shipping/stock-lots", params={"article": "фркс 685611-001", "free": 1}).json()["lots"]
@@ -194,7 +193,8 @@ def test_lists_match_article_by_comparison_key_and_items_come_from_history(shop,
     items = client.get("/api/shipping/stock-items", params={"q": "685611"}).json()["items"]
     by_article = {item["article"]: item for item in items}
     assert set(by_article) == {"ФРКС.685611.001", "ФРКС.685611.002", "ФРКС.685611.009"}
-    assert by_article["ФРКС.685611.001"]["last_text"] == "последний раз делали для 394К.8 · КБ2 (Заказчик)"
+    assert by_article["ФРКС.685611.001"]["last_text"] == "последний раз делали для 394К.8 · КБ2"  # свежее — остаток
+    assert by_article["ФРКС.685611.009"]["last_text"] == "последний раз делали для 394К.8 · КБ3 (Заказчик)"
     assert by_article["ФРКС.685611.002"]["last_text"] == "последний раз — на склад, без заказа"
     assert [item["article"] for item in client.get("/api/shipping/stock-items", params={"q": "кабель"}).json()["items"]] \
         == ["ФРКС.685611.002"]
@@ -229,7 +229,7 @@ def test_a_full_kb_sends_everything_to_surplus_and_no_limit_means_no_split(shop)
     _accept(factory, good.id, 10, limit=10)
     full = _current(factory, good.id)
     same = _accept(factory, good.id, 3, limit=13)
-    assert (same.accepted, same.version) == (Decimal(10), full.version)  # в КБ ничего, ход журнала не пишется
+    assert (same.accepted, same.version) == (Decimal(10), full.version + 1)  # в КБ ничего, только новая версия
     assert [lot.quantity for lot in _lots(factory)] == [Decimal(3)]
     # Без предела (сдача коробки в ГП) — как раньше, всё в КБ.
     other = _register(factory, item="КБ5", ordered=1)
@@ -359,3 +359,92 @@ def test_receive_replays_through_the_workflow_with_a_conflicting_body(shop):
         receive_stock_lot(replace(command, reason="Другое"), flow)
     assert [view.lot.grn for view in stock_lots(flow, article="a-2", free_only=True)] == [first.lot.grn]
     assert [item.article for item in stock_items(flow, "a-2")] == ["A-2"]
+
+
+# ── Ревью 022dbb06 ──────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_leftover_is_refused_while_the_kb_still_holds_unpacked_pieces_in_erp(shop, client):
+    _engine, sessions, factory = shop
+    good = _register(factory)
+    _accept(factory, good.id, 4)
+    refused = _post(client, origin="leftover", good_id=str(good.id), quantity="2", idempotency_key="held")
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "По 394К.8 КБ2 на складе уже числится 4 шт — оформите их через упаковку, а не как остаток")
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(FinishedGoodsStockLotRow)) == 0
+
+
+def test_two_surplus_only_accepts_each_get_a_lot_and_bump_the_kb_version(shop):
+    engine, _sessions, factory = shop
+    good = _register(factory, ordered=10)
+    _accept(factory, good.id, 10, limit=10)
+    full = _current(factory, good.id)
+    _accept(factory, good.id, 2, limit=15)
+    _accept(factory, good.id, 2, limit=15)    # та же штук — новая приёмка, не повтор
+    _accept(factory, good.id, 1, limit=15)    # другое число штук
+    after = _current(factory, good.id)
+    assert (after.accepted, after.version) == (Decimal(10), full.version + 3)
+    assert sorted(lot.quantity for lot in _lots(factory)) == [Decimal(1), Decimal(2), Decimal(2)]
+    assert len({lot.grn for lot in _lots(factory)}) == 3
+    with pytest.raises(ShippingValidationError, match="излишком 5"):
+        _accept(factory, good.id, 1, limit=15)
+    _clean(engine)
+
+
+def test_surplus_only_accept_one_and_batch_take_new_lots_and_a_real_replay_does_not(shop, monkeypatch):
+    engine, _sessions, factory = shop
+    from app.workflows import finished_goods as flow_module
+    from app.workflows.finished_goods import AcceptBatchCommand, AcceptLine, AcceptOneCommand, accept_batch, accept_one
+    key = kit_stage_key("394К.8", "КБ2")
+    shop_kb = KbProduction(key=key, project="394К.8", item_index="КБ2", name="Жгут", run=Decimal(10), delivered=Decimal(20))
+    monkeypatch.setattr(flow_module, "read_delivered", lambda uow, tasks: {key: shop_kb})  # цех сдал 20 при заказе 10
+    good = _register(factory, ordered=10)
+    _accept(factory, good.id, 10, limit=10)
+    flow = flow_uow_factory(factory)
+
+    def one(quantity):
+        current = _current(factory, good.id)
+        return AcceptOneCommand(good.id, current.version, Decimal(quantity), None, STOREKEEPER, NOW,
+                                confirm_beyond_tasks=True)
+    first = one(2)
+    accept_one(first, flow)
+    accept_one(first, flow)                    # повтор той же команды — без новой партии
+    accept_one(one(2), flow)                   # та же штук от новой версии — новая партия
+    accept_one(one(3), flow)
+    assert sorted(lot.quantity for lot in _lots(factory)) == [Decimal(2), Decimal(2), Decimal(3)]
+    for batch_key in ("b-1", "b-2"):
+        accept_batch(AcceptBatchCommand(batch_key, (AcceptLine("394К.8", "КБ2", Decimal(1), confirm_beyond_tasks=True),),
+                                        None, STOREKEEPER, NOW), flow)
+    assert sorted(lot.quantity for lot in _lots(factory)) == [Decimal(1), Decimal(1), Decimal(2), Decimal(2), Decimal(3)]
+    assert _current(factory, good.id).accepted == Decimal(10)
+    _clean(engine)
+
+
+def test_a_stale_kb_version_is_a_conflict_and_writes_nothing(shop):
+    engine, _sessions, factory = shop
+    good = _register(factory, ordered=10)
+    _accept(factory, good.id, 10, limit=10)
+    stale = _current(factory, good.id)
+    _accept(factory, good.id, 2, limit=15)     # другая приёмка успела раньше
+    with factory() as uow:
+        with pytest.raises(ConcurrentShippingUpdate):
+            accept_into_stock(uow, stale, Decimal(2), received_at=NOW.date(), actor=STOREKEEPER, now=NOW,
+                              limit=Decimal(15))
+    assert [lot.quantity for lot in _lots(factory)] == [Decimal(2)]
+    _clean(engine)
+
+
+def test_pieces_transferred_from_stock_do_not_eat_the_shop_delivery_limit(shop):
+    _engine, sessions, factory = shop
+    good = _register(factory, ordered=10)
+    _accept(factory, good.id, 5, limit=5)
+    with sessions.begin() as session:         # как после передачи 3 шт из запаса (T2)
+        row = session.get(FinishedGoodRow, good.id)
+        row.accepted, row.transferred, row.version = Decimal(8), Decimal(3), row.version + 1
+    # Цех сдал 7: от цеха принято 5, можно ещё 2 — они идут в КБ (заказу нужно 10 − 8 = 2), излишка нет.
+    after = _accept(factory, good.id, 2, limit=7)
+    assert after.accepted == Decimal(10) and _lots(factory) == []
+    with pytest.raises(ShippingValidationError, match="уже принято 7"):
+        _accept(factory, good.id, 1, limit=7)

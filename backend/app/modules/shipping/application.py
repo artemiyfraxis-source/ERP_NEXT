@@ -506,16 +506,23 @@ def accept_into_stock(
 
     Излишек (владелец 02.12.2026): с пределом (приёмка из производства) в КБ идёт только то, что заказу ещё нужно
     (`ordered − accepted`), остальное — сама, отдельной партией запаса без заказа (`surplus`, свой ГРН и этикетка).
-    Принятое излишком входит в предел: те же сданные цехом штуки второй раз не принимаются."""
+    Принятое излишком входит в предел: те же сданные цехом штуки второй раз не принимаются; переданное в КБ из запаса
+    (`transferred`) — не от цеха и в предел не входит, а в заказ (`ordered − accepted`) входит.
+
+    Строка КБ блокируется до чтения излишка (SELECT … FOR UPDATE, сверка версии) и получает новую версию даже при
+    приёмке целиком в излишек: две приёмки одной КБ идут по очереди, а ключи повтора от версии у них разные."""
     amount = Decimal(quantity)
     if not amount.is_finite() or amount <= 0:
         raise ShippingValidationError(f"{good.project} {good.item_index}: количество должно быть больше нуля")
+    if uow.goods.lock(good.id) != good.version:
+        raise ConcurrentShippingUpdate(f"{good.project} {good.item_index}: позиция готовой продукции изменилась — обновите страницу")
     surplus_before = uow.goods.surplus_totals([good.id]).get(good.id, Decimal("0")) if limit is not None else Decimal("0")
-    if limit is not None and good.accepted + surplus_before + amount > limit:
-        left = max(limit - good.accepted - surplus_before, Decimal("0"))
+    from_shop = good.accepted - good.transferred
+    if limit is not None and from_shop + surplus_before + amount > limit:
+        left = max(limit - from_shop - surplus_before, Decimal("0"))
         raise ShippingValidationError(
             f"{good.project} {good.item_index}: {limit_basis} {_plain(limit)} {good.unit}, уже принято "
-            f"{_plain(good.accepted)}" + (f" и излишком {_plain(surplus_before)}" if surplus_before else "")
+            f"{_plain(from_shop)}" + (f" и излишком {_plain(surplus_before)}" if surplus_before else "")
             + f" — принять можно ещё {_plain(left)}"
         )
     into_kb, surplus = amount, Decimal("0")
@@ -533,6 +540,10 @@ def accept_into_stock(
             updated = replace(updated, grn=act.grn, **{name: getattr(act, name) for name in GRN_FIELDS})
         uow.goods.record_act(updated, uow.goods.add(updated, context), act)
         grn = act.grn
+    else:
+        # Целиком в излишек: счётчики КБ те же, но версия новая — следующая приёмка не повторит эту.
+        updated = replace(good, version=good.version + 1)
+        uow.goods.add(updated)
     # После акта КБ: первый ГРН приёмки — у КБ, излишек получает следующий.
     lot = _accept_surplus(uow, good, surplus, received_at=received_at, actor=actor, now=now, reason=reason,
                           seed=seed, location=location) if surplus > 0 else None
