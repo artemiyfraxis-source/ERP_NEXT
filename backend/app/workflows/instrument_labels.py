@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -16,6 +17,7 @@ from app.modules.production.instrument_serials import article_of
 from app.modules.production.instrument_characterization import (
     application, characterization, connector_line, impedance_warning, number,
 )
+from app.modules.production.instrument_concession_infrastructure import concession_for
 from app.modules.production.instrument_norms import (item_spec, loss_uncertainty_for, norm_for, resolve_vna,
                                                      uncertainty_for)
 from app.modules.production.instrument_passport import passport_pdf
@@ -76,12 +78,31 @@ def label_agent_in(session, now: datetime) -> dict:
     }
 
 
-def _characterization(session, instrument_id):
+def current_measurement(session, instrument_id):
+    """(file id, measurement) of the card's newest named `.s2p`; (None, None) without one."""
     for _, file_id in RfRepository(session).latest_characterization_file_ids([instrument_id]):
         file = SqlAlchemyInstrumentFileRepository(session).get(instrument_id, file_id)
         # A corrupt/replaced latest measurement must not silently revive an older measurement.
-        return characterization(file) if file else None
-    return None
+        return file_id, (characterization(file) if file else None)
+    return None, None
+
+
+def _characterization(session, instrument_id):
+    return current_measurement(session, instrument_id)[1]
+
+
+def unrecorded_bench_result(session, instrument_id):
+    """The newest judged bench measurement of an СИ whose files never reached its card («Записать в карточку» not
+    pressed): (day, «Применять до 3 ГГц» as judged). The label must not read «Не измерен» after a measurement."""
+    from app.modules.production.vna_session_infrastructure import VnaBenchItemRow
+    from sqlalchemy import select
+    item = session.scalar(select(VnaBenchItemRow).where(
+        VnaBenchItemRow.instrument_id == instrument_id, VnaBenchItemRow.kind == "instrument",
+        VnaBenchItemRow.target == "dut", VnaBenchItemRow.verdict.is_not(None),
+    ).order_by(VnaBenchItemRow.created_at.desc()).limit(1))
+    if item is None or not (item.result or {}).get("range_line"):
+        return None
+    return _aware(item.created_at).astimezone(MOSCOW).date(), item.result["range_line"]
 
 
 def same_day_repeats(session, instrument_id, measured) -> tuple:
@@ -122,20 +143,24 @@ def kind_line(name: str, rf: RfDetails) -> str:
     return ROLE_LABELS["adapter"] if rf.role == "adapter" or is_adapter_name(name) else type_line(name)
 
 
-def _application(item, rf: RfDetails, measured, repeats=()):
-    """«Применять до X ГГц»: the same norm and VNA uncertainty as the passport (no shop-wide VSWR threshold)."""
+def _application(item, rf: RfDetails, measured, repeats=(), concession=None):
+    """«Применять до X ГГц»: the same norm and VNA uncertainty as the passport (no shop-wide VSWR threshold);
+    an owner's concession on this measurement moves the range to its fmax."""
     model, _ = resolve_vna((*measured.comments, measured.file_name))
-    return application(measured, tuple(port.series for port in rf.interfaces),
-                       norm_for(item.name, item.doc_designation or "", rf),
-                       uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model),
-                       repeats=repeats)
+    judged = application(measured, tuple(port.series for port in rf.interfaces),
+                         norm_for(item.name, item.doc_designation or "", rf),
+                         uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model), repeats=repeats)
+    return replace(judged, concession=concession) if concession is not None else judged
 
 
 def _content(item, session=None, today=None):
     rf = RfRepository(session).get(item.id) if session is not None else RfDetails()
-    measured = _characterization(session, item.id) if session is not None else None
+    file_id, measured = current_measurement(session, item.id) if session is not None else (None, None)
     control = instrument_control(session, item.id, today or moscow_now().date(), measured) if measured else None
-    steps = _application(item, rf, measured, same_day_repeats(session, item.id, measured)) if measured else None
+    concession = concession_for(session, item.id, file_id) if measured else None
+    steps = (_application(item, rf, measured, same_day_repeats(session, item.id, measured), concession)
+             if measured else None)
+    bench = unrecorded_bench_result(session, item.id) if session is not None and measured is None else None
     # The passport's spec: the card's own mating resource, else the maker's/MIL sheet's; the count waits for PR #913.
     spec = item_spec(item.name, item.doc_designation or "", rf)
     return instrument_content(
@@ -147,18 +172,19 @@ def _content(item, session=None, today=None):
         connector_line=connector_line(item.name, item.serial_number, rf),
         parameters_line=steps.limit_line if steps else "Не измерен",
         loss_line=steps.values_line if steps else "",
-        range_line=steps.range_line if steps else "Не измерен",
+        range_line=steps.range_line if steps else bench[1] if bench else "Не измерен",
         table=steps.table_lines() if steps else ("", "", ""),
         table_long=steps.table_lines(long=True) if steps else ("", "", ""),
         bands=band_cells(steps) if steps else (),
         type_line=kind_line(item.name, rf), model_line=item.doc_designation or article_of(item) or "",
-        measured_on=measured.measured_on if measured else None,
+        measured_on=measured.measured_on if measured else bench[0] if bench else None,
         next_control=control.due_on if control else None, control_short=control.short if control else "",
         control_line=control.label_line if control else "",
         measurement_date=measured.measurement_date if measured else "",
         impedance_warning=impedance_warning(rf), card_url=public_passport_url(item.id),
         mating_resource=spec.mating_resource if spec else None, mating_count=None,
         temp_min_c=spec.temp_min_c if spec else None, temp_max_c=spec.temp_max_c if spec else None,
+        concession_line=concession.label_line if concession else "",
     )
 
 
@@ -255,8 +281,9 @@ def instrument_passport(
             item = SqlAlchemyInstrumentRepository(session).get(instrument_id)
             if item is None:
                 raise KeyError("СИ не найдено")
-            measured = _characterization(session, item.id)
+            file_id, measured = current_measurement(session, item.id)
             return passport_pdf(item, RfRepository(session).get(item.id), measured,
+                                concession=concession_for(session, item.id, file_id) if measured else None,
                                 generated=now, card_url=instrument_card_url(item.inventory_number),
                                 registry=SqlAlchemyInstrumentRepository(session).list(),
                                 repeats=same_day_repeats(session, item.id, measured),

@@ -92,6 +92,7 @@ FIELDS: dict[str, dict[str, str]] = {
         "info_3": "Строка под разъёмами 3",
         "resource_line": "Ресурс сочленений и температура",
         "dates_line": "Изм. и контроль одной строкой",
+        "concession_line": "Допущен с отклонением (до … ГГц, КСВН, потери)",
         "table_band_head": "Сетка: «Частота до, ГГц»",
         "table_vswr_head": "Сетка: «КСВН ≤»",
         "table_loss_head": "Сетка: «Потери, дБ ≤»",
@@ -456,12 +457,14 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
                        bands: tuple[tuple[str, str, str], ...] = (),
                        mating_resource: int | None = None, mating_count: int | None = None,
                        temp_min_c: float | None = None, temp_max_c: float | None = None,
-                       control_short: str = "", control_line: str = "") -> LabelContent:
+                       control_short: str = "", control_line: str = "", concession_line: str = "") -> LabelContent:
     """An instrument card's printable values; codes carry the inventory number even without an ERP connection.
 
     The caller supplies the domain's classification to keep serial-number policy outside Warehouse. `bands` —
     (frequency up to, VSWR ≤, loss ≤) per band, already formatted; `mating_count` — matings done so far;
-    `control_short`/`control_line` — the next control by date or matings, whichever first (Production decides).
+    `control_short`/`control_line` — the next control by date or matings, whichever first (Production decides);
+    `concession_line` — the owner's «Допущен до … ГГц» with the measured worst values (it takes the bottom line).
+    The label never names a side or a VNA port (owner 01.12.2026).
     """
     serial = serial_number.strip()
     values = {
@@ -492,6 +495,7 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
         "table_loss": table[2],
         "measurement_date": measurement_date,
         "impedance_warning": impedance_warning,
+        "concession_line": concession_line.strip(),
     }
     values["footer_line"] = " · ".join(filter(None, (values["verification_due"], impedance_warning)))
     values["resource_line"] = resource_line(mating_resource, mating_count, temp_min_c, temp_max_c)
@@ -504,7 +508,10 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     values.update({f"info_{n}": (info[n - 1] if n <= len(info) else "") for n in range(1, 4)})
     cells = grid_bands(bands)
     values["dates_line"] = " · ".join(filter(None, (values["date_short"], values["next_short"])))
-    if not cells and values["range_line"]:
+    if values["concession_line"]:
+        # The owner's concession is what the bench must see first: it takes the bottom line (58 mm holds no more).
+        values["dates_line"] = values["concession_line"]
+    elif not cells and values["range_line"]:
         # No measured bands: the grid stays empty, the state («Не измерен», «Не годен…») goes on the dates line.
         values["dates_line"] = " · ".join(filter(None, (values["date_short"], values["range_line"])))
     values.update({"table_band_head": "Частота до, ГГц" if cells else "", "table_vswr_head": "КСВН ≤" if cells else "",

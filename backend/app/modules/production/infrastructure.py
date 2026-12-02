@@ -690,6 +690,8 @@ class ProductionInstrumentFileRow(Base):
         CheckConstraint(REFERENCE_CURVE_CHECK, name="ck_production_instrument_files_reference"),
         Index("uq_production_instrument_files_reference", "instrument_id", unique=True,
               sqlite_where=text("is_reference"), postgresql_where=text("is_reference")),
+        # The target of the composite FK of an owner's concession (0227): the file belongs to that instrument.
+        Index("uq_production_instrument_files_owner", "instrument_id", "id", unique=True),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     instrument_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_instruments.id", ondelete="RESTRICT"), nullable=False, index=True)
@@ -2287,6 +2289,10 @@ class SqlAlchemyInstrumentFileRepository:
         return previous
 
     def delete(self, instrument_id: UUID, file_id: UUID) -> bool:
+        from .instrument_concession_infrastructure import InstrumentConcessionRow
+        if self.session.scalar(select(InstrumentConcessionRow.id).where(InstrumentConcessionRow.file_id == file_id).limit(1)):
+            raise ProductionValidationError(
+                "На замере есть решение владельца о допуске с отклонением (в том числе отозванное) — файл удалить нельзя")
         return self.session.execute(delete(ProductionInstrumentFileRow).where(
             ProductionInstrumentFileRow.id == file_id, ProductionInstrumentFileRow.instrument_id == instrument_id,
         )).rowcount == 1

@@ -8,6 +8,7 @@ import re
 
 from app.shared.clock import MOSCOW
 
+from .instrument_concessions import Concession
 from .instrument_serials import CONNECTOR_LETTERS, IN_HOUSE_SERIAL
 from .rf_interfaces import RfDetails, parse_interfaces
 from .instrument_norms import (REPEAT_CONNECTIONS, Assessment, LossAssessment, LossUncertainty, Norm, Uncertainty, assess,
@@ -72,6 +73,8 @@ class Application:
     fit_ghz: float | None = None    # highest measured frequency up to which VSWR (and loss) stay within the norm
     check: Assessment | None = None
     loss_check: LossAssessment | None = None
+    # The owner's «Допущен с отклонением» on this measurement: the range becomes its fmax, the verdict stays as measured.
+    concession: Concession | None = None
 
     @property
     def judged(self) -> bool:
@@ -79,7 +82,10 @@ class Application:
 
     @property
     def limit_ghz(self) -> float | None:
-        """The label's range: the last band edge within `fit_ghz` (the grid and the line agree), else `fit_ghz`."""
+        """The label's range: the last band edge within `fit_ghz` (the grid and the line agree), else `fit_ghz`;
+        with a concession — its fmax."""
+        if self.concession is not None:
+            return self.concession.fmax_ghz
         if self.fit_ghz is None:
             return None
         edges = [step.stop_ghz for step in self.steps if step.stop_ghz <= self.fit_ghz + STEP_TOLERANCE_GHZ]
@@ -101,6 +107,8 @@ class Application:
     @property
     def fit_line(self) -> str:
         """«Пригоден до 18 ГГц»; "" without a norm (the verdict says «норма не назначена») or when it fails at once."""
+        if self.concession is not None:
+            return self.concession.line
         return f"Пригоден до {ghz_text(self.fit_ghz)} ГГц" if self.judged and self.fit_ghz else ""
 
     @property
@@ -108,6 +116,8 @@ class Application:
         if not self.judged:
             below = self.check is not None and self.check.status == "below_accuracy"
             return "Норма ниже точности ВАЦ" if below else "Норма не назначена"
+        if self.concession is not None:
+            return self.concession.line
         if self.limit_ghz:
             return f"Применять до {number(self.limit_ghz)} ГГц"
         statuses = {a.status for a in (self.check, self.loss_check) if a is not None}
@@ -147,17 +157,20 @@ def series_cap_ghz(series: tuple[str, ...]) -> float | None:
 
 
 def fit_ghz(check: Assessment | None, loss: LossAssessment | None) -> float | None:
-    """«Пригоден до X ГГц»: the measured top when VSWR and loss are clean passes; otherwise it stops below the classic
-    band (1 / 3 / 6 / 12 / 18 GHz) holding the first point at the border or outside the norm (owner decision 18.11)."""
+    """«Пригоден до X ГГц»: the measured top without a clear excess; otherwise it stops below the classic band
+    (1 / 3 / 6 / 12 / 18 GHz) holding the first point above the norm + U (owner decisions 18.11, 01.12)."""
     if check is None or check.status not in ("pass", "border", "fail"):
         return None
-    failing = [a for a in (check, loss) if a is not None and a.first_bad_ghz is not None]
+    # Owner 01.12.2026: a point within ±U of the norm («на границе допуска») never cuts the range — only a clear excess
+    # above the limit + U does (СИ.034: КСВН 1,123 at 5,53 GHz under 1,144 ± 0,021 had cut it to 3 GHz).
+    failing = [a for a in (check, loss) if a is not None and a.status in ("pass", "border", "fail")
+               and a.excess_ghz is not None]
     if not failing:
         return check.stop_ghz
-    if any(a.last_pass_ghz is None for a in failing):
+    if any(a.within_ghz is None for a in failing):
         return None  # nothing within the norm was measured below the first excess
-    # An edge below the band of the first excess, and one the clean points actually reach.
-    edges = [edge for edge in STEPS_GHZ if all(edge < a.first_bad_ghz - 1e-9 and edge <= a.last_pass_ghz + STEP_TOLERANCE_GHZ
+    # An edge below the band of the first excess, and one the points within the norm actually reach.
+    edges = [edge for edge in STEPS_GHZ if all(edge < a.excess_ghz - 1e-9 and edge <= a.within_ghz + STEP_TOLERANCE_GHZ
                                                for a in failing)]
     return edges[-1] if edges else None
 
@@ -212,6 +225,23 @@ def connector_line(name: str, serial: str, rf: RfDetails) -> str:
                                   for letter in parts[1])
     short = re.sub(r"(?i)\b(?:переходник|прямой)\b|\bВЧ[-–—]", "", name)
     return " ".join(short.split()).strip(" ,–—-") or name.strip()
+
+
+ORIENTATION_MARK = "Стороны одинаковые — отметьте сторону 1 точкой маркера"
+
+
+def orientation(name: str, serial: str, rf: RfDetails) -> tuple[str, bool]:
+    """A two-port СИ is measured and de-embedded in one orientation: side 1 (registry interface 1, end «А», port 1 of
+    the stored `.s2p`) faces VNA port 1. Returns the instruction and whether the sides look alike and need a mark
+    (owner 01.12.2026: the adapter goes back into its bag and must be reconnected the same way)."""
+    ports = rf.interfaces or parse_interfaces(name)
+    if len(ports) != 2:
+        return "", False
+    ends = connector_line(name, serial, rf).split(" – ")
+    alike = (ports[0].series, ports[0].body, ports[0].center) == (ports[1].series, ports[1].body, ports[1].center)
+    if alike or len(ends) != 2:
+        return "Сторона 1 (отмечена точкой) → к порту 1 ВАЦ, сторона 2 → к порту 2", alike
+    return f"Сторона 1 ({ends[0]}, отмечена точкой) → к порту 1 ВАЦ, сторона 2 ({ends[1]}) → к порту 2", False
 
 
 def impedance_warning(rf: RfDetails) -> str:

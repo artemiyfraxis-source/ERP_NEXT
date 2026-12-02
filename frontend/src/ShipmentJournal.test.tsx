@@ -1,3 +1,4 @@
+import { shipmentTitle } from "./shipmentTitle";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
@@ -76,7 +77,7 @@ it("filters partial shipments per position and keeps separate waiting and shippe
 it("keeps newest groups first and chronological sequence after search and preset filtering", () => {
   const latest = { ...shipment, id: "s2", number: "ОТГ-2", shipped_at: "2026-11-12", lines: [shipment.lines[1]], note: "Особая заметка" };
   show([shipment, latest]);
-  expect(cell(shipmentRows()[0], "Наименование")).toHaveTextContent("ОТГ-2");
+  expect(cell(shipmentRows()[0], "Наименование")).toHaveTextContent("100К.1 · КБ2 · PL-1");
   expect(cell(shipmentRows()[0], "КБ")).toHaveTextContent("Отгрузка 2 из 2");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Особая заметка" } });
   expect(positions()).toHaveLength(1);
@@ -113,8 +114,8 @@ it("shows missing required tracking in its shipment cell and hides redundant def
 
 it("opens shipment data from its number with no editing or history correction authority", () => {
   show();
-  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Данные отправки ОТГ-1" }));
-  const data = within(screen.getByRole("dialog", { name: "Данные отправки ОТГ-1" }));
+  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
+  const data = within(screen.getByRole("dialog", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
   expect(data.getByRole("textbox", { name: "№ УПД" })).toHaveAttribute("readonly");
   expect(data.queryByRole("button", { name: /Сохранить|Исправить историю/ })).not.toBeInTheDocument();
 });
@@ -122,7 +123,7 @@ it("opens shipment data from its number with no editing or history correction au
 it("retains empty selected shipment identity and status without inventing a position", () => {
   const empty = { ...shipment, status: "Отменена", lines: [] };
   render(<JournalWindow shipments={[empty]} selectedShipment={empty} close={() => undefined} />);
-  expect(screen.getByText(empty.number)).toBeInTheDocument();
+  expect(screen.getByText("PL-1")).toBeInTheDocument();
   expect(screen.getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
   expect(screen.getByText(/В отгрузке нет позиций/)).toBeInTheDocument();
   expect(screen.queryByText("КБ1")).not.toBeInTheDocument();
@@ -154,7 +155,7 @@ it("groups two shipments once under their project and keeps full totals when a s
   expect(document.querySelector(".dt-parent-row")).toHaveTextContent("100К.1");
   expect(document.querySelector(".dt-parent-row")).toHaveTextContent("Заказчик");
   expect(shipmentRows()).toHaveLength(2);
-  expect(cell(shipmentRows()[0], "Наименование")).toHaveTextContent("ОТГ-2");
+  expect(cell(shipmentRows()[0], "Наименование")).toHaveTextContent("100К.1 · КБ2, КБ1 · PL-1");
   expect(cell(shipmentRows()[0], "Количество")).toHaveTextContent("5 м, 2 шт");
   expect(positions().map((row) => cell(row, "КБ").textContent)).toEqual(["КБ1", "КБ2", "КБ1", "КБ2"]);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "АРТ-1" } });
@@ -175,10 +176,10 @@ it("preserves non-field authorization blockers without repeating missing field n
 });
 
 it("requires an attachment for paper UPD and permits EDO without a file", () => {
-  const paper: Shipment = { ...shipment, id: "paper", number: "БУМ-1", upd_type: "БУМАГА", upd_url: "", missing_data: ["файл УПД"] };
+  const paper: Shipment = { ...shipment, id: "paper", pl_number: "PL-2", upd_type: "БУМАГА", upd_url: "", missing_data: ["файл УПД"] };
   const rendered = show([{ ...shipment, upd_url: "" }, paper]);
-  const edoRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === shipment.number)!;
-  const paperRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === paper.number)!;
+  const edoRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === shipmentTitle(shipment))!;
+  const paperRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === shipmentTitle(paper))!;
   expect(cell(edoRow, "Файл УПД").querySelector(".tone-warn")).toBeNull();
   expect(cell(paperRow, "Файл УПД").querySelector(".tone-warn")).toHaveTextContent("не заполнено");
   rendered.unmount();
@@ -188,7 +189,7 @@ it("keeps optional metadata available and moves number and ordinal into their co
   show();
   fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
   for (const title of ["Отправка", "Отгрузка", "Создана", "Срок"]) fireEvent.click(screen.getByRole("checkbox", { name: title }));
-  expect(cell(shipmentRows()[0], "Отправка")).toHaveTextContent("ОТГ-1");
+  expect(cell(shipmentRows()[0], "Отправка")).toHaveTextContent("100К.1 · КБ1, КБ2 · PL-1");
   expect(cell(shipmentRows()[0], "Отгрузка")).toHaveTextContent("Отгрузка 1 из 1");
   expect(cell(shipmentRows()[0], "Наименование")).toBeEmptyDOMElement();
   expect(cell(shipmentRows()[0], "КБ")).toBeEmptyDOMElement();
@@ -206,8 +207,16 @@ it("exports one populated record per KB including hidden project and shipment fi
   const [header, ...records] = text.trim().split("\r\n").map((line) => line.split("\t"));
   expect(records).toHaveLength(2);
   for (const record of records) {
-    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "ОТГ-1", Организация: "Организация", ТК: "СДЭК", Телефон: "+7 123", Адрес: "Тула", Создана: "2026-11-01T12:00:00", Срок: "2026-11-08" })) {
+    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: "+7 123", Адрес: "Тула", Создана: "2026-11-01T12:00:00", Срок: "2026-11-08" })) {
       expect(record[header.indexOf(title)], title).toBe(value);
     }
   }
+});
+
+it("never shows the internal ОТГ number in the journal or in the shipment data window", () => {
+  show();
+  expect(document.body.textContent).not.toContain("ОТГ-");
+  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: /^Данные отправки/ }));
+  expect(screen.getByRole("dialog", { name: /^Данные отправки 100К\.1/ })).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("ОТГ-");
 });

@@ -203,8 +203,8 @@ def test_track_follows_the_project_through_every_module_in_time_order(erp, seede
         ("Производство", "Операция выполнена", f"{seeded.task.number} · Разделка", "Выполнена", "КБ1"),
         ("Приёмка", "Входной контроль", seeded.receipt.grn, "Принято", "КБ1"),
         ("Отгрузка", "Готовая продукция принята", seeded.good.grn or f"{PROJECT}КБ1", "Принято 2 из 2 шт", "КБ1"),
-        ("Отгрузка", "Отправка оформлена", seeded.shipment.number, "Отгружена", "КБ1"),
-        ("Отгрузка", "Отправка уехала", seeded.shipment.number, "Отгружена", "КБ1"),
+        ("Отгрузка", "Отправка оформлена", seeded.shipment.pl_number or seeded.shipment.label, "Отгружена", "КБ1"),
+        ("Отгрузка", "Отправка уехала", seeded.shipment.pl_number or seeded.shipment.label, "Отгружена", "КБ1"),
         ("Отгрузка", "Готовая продукция ожидается", f"{PROJECT}КБ2", "В очереди: 4 шт", "КБ2"),
     ]
     dated = [item.at for item in entries if item.at is not None]

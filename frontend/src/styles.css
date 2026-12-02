@@ -5557,6 +5557,16 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-screen-switch select { min-width: 260px; }
 @media (max-width: 1100px) { .vna-screen-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
+/* «Применение» in the СИ card (0227): facts as a two-column list, the concession form under them. */
+.instrument-concession { display: grid; gap: 8px; }
+.instrument-concession h3 { margin: 0; }
+.instrument-concession-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; font-size: 13px; }
+.instrument-concession-facts dt { color: var(--muted-foreground); }
+.instrument-concession-facts dd { margin: 0; }
+.instrument-concession-form { display: grid; gap: 6px; max-width: 640px; }
+.instrument-concession-form input { width: 120px; font-variant-numeric: tabular-nums; }
+.instrument-concession-preview { margin: 0; font-variant-numeric: tabular-nums; }
+
 /* «Производство» → «Паспорта» (01.12.2026): карточка проекта — КБ и изделия по заводским номерам. */
 .passport-card { display: grid; gap: 14px; }
 .passport-window-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

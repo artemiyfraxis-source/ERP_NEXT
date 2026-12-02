@@ -46,6 +46,7 @@ from app.modules.production.infrastructure import (ProductionInstrumentFileRow, 
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
+from app.modules.production.instrument_concession_infrastructure import concession_for
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
@@ -593,6 +594,9 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
         judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
                              uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
         fit = judged.fit_ghz
+        concession = concession_for(uow.session, card.id, file.id)  # owner's «допущен до N ГГц» extends the usable band
+        if concession is not None and concession.fmax_ghz > (fit or 0.0):
+            fit = concession.fmax_ghz
         if not fit:
             return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
         if top_hz / 1e9 > fit + 1e-9:
@@ -728,7 +732,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     last = rows[-1] if rows else None
     if run["kind"] == "instrument":
         target = dict(kind="instrument", instrument_id=run["instrument_id"], number=run["number"], name=run["name"],
-                      serial_number=run["serial"] or None)
+                      serial_number=run["serial"] or None,
+                      ports=ports_text(rows[-1].result.get("ports") if rows else bench_ports(run)))
         border = bool(rows) and rows[0].verdict == "border"
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
@@ -2304,30 +2309,55 @@ def record(session_id: UUID, item_id: str, payload: Version, principal: Person, 
             raise KeyError("Объект сеанса не найден")
         if run["kind"] in ("assembly", "adhoc"):
             return
-        rows = _last_group(repository.items(row.id, item_id))
-        if not rows or (rows[0].verdict == "border" and len(rows) < bench.REPEATS):
-            raise Refusal("not_final", "Решение ещё не окончательное — выполните все подключения")
-        card, _ = _card(uow, UUID(run["instrument_id"]))
-        actor = _actor(row.snapshot)
-        for it in rows:
-            if it.recorded_file_id is not None:
-                continue
-            artifact = repository.artifact(it.command_id)
-            raw = read_touchstone(bytes(artifact.content), artifact.file_name)
-            name, content, _ = _instrument_file(uow, row, run, it, raw, dict(id=str(it.command_id)), it.created_at,
-                                                it.result["temperatures"], it.result["calibration"])
-            file = InstrumentFile(id=uuid4(), instrument_id=card.id, kind=InstrumentFileKind.OTHER, file_name=name,
-                                  size=len(content), content=content, uploaded_at=as_utc(now), uploaded_by=actor.id,
-                                  uploaded_by_name=actor.name)
-            uow.instrument_files.add(file)
-            uow.session.flush()
-            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=card.id, event_type="production.instrument_file_uploaded",
-                                     actor=Actor(id=principal.actor.id, name=principal.actor.name,
-                                                 department=principal.actor.department), occurred_at=now,
-                                     details={"file_id": str(file.id), "kind": file.kind.value, "file_name": name,
-                                              "size": file.size, "source": f"vna-bench:{it.command_id}"}))
-            repository.record_file(it, file.id, now)
+        _record_series(uow, repository, row, run, repository.items(row.id, item_id), principal.actor, now)
     return _act(factory, session_id, principal, now, action)
+
+
+def _record_series(uow, repository, row, run, items, actor_now: Actor, now):
+    """The deciding series of an СИ run goes to its card as `.s2p` files (15.1); already recorded ones are kept."""
+    rows = _last_group(items)
+    if not rows or (rows[0].verdict == "border" and len(rows) < bench.REPEATS):
+        raise Refusal("not_final", "Решение ещё не окончательное — выполните все подключения")
+    card, _ = _card(uow, UUID(run["instrument_id"]))
+    actor = _actor(row.snapshot)
+    for it in rows:
+        if it.recorded_file_id is not None:
+            continue
+        artifact = repository.artifact(it.command_id)
+        raw = read_touchstone(bytes(artifact.content), artifact.file_name)
+        name, content, _ = _instrument_file(uow, row, run, it, raw, dict(id=str(it.command_id)), it.created_at,
+                                            it.result["temperatures"], it.result["calibration"])
+        file = InstrumentFile(id=uuid4(), instrument_id=card.id, kind=InstrumentFileKind.OTHER, file_name=name,
+                              size=len(content), content=content, uploaded_at=as_utc(now), uploaded_by=actor.id,
+                              uploaded_by_name=actor.name)
+        uow.instrument_files.add(file)
+        uow.session.flush()
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=card.id, event_type="production.instrument_file_uploaded",
+                                 actor=Actor(id=actor_now.id, name=actor_now.name, department=actor_now.department),
+                                 occurred_at=now,
+                                 details={"file_id": str(file.id), "kind": file.kind.value, "file_name": name,
+                                          "size": file.size, "source": f"vna-bench:{it.command_id}"}))
+        repository.record_file(it, file.id, now)
+    return rows
+
+
+def record_instrument_measurement(uow, session_id: UUID, instrument_id: UUID, actor: Actor, now) -> list:
+    """The СИ's last judged series of a bench session, written to its card if it is not yet (the same «Записать в
+    карточку»). For a decision on that measurement (a concession) — the session may already be closed."""
+    repository = VnaSessionRepository(uow.session)
+    row = repository.get(session_id)
+    if row.purpose != "bench":
+        raise KeyError("Сеанс рабочего места ВАЦ не найден")
+    repository.lock(row)
+    for run in reversed(_runs(row)):
+        if run["kind"] == "instrument" and run["instrument_id"] == str(instrument_id):
+            items = repository.items(row.id, run["run_id"])
+            if items:
+                try:
+                    return _record_series(uow, repository, row, run, items, actor, now)
+                except Refusal as refusal:
+                    raise ProductionValidationError(refusal.message) from refusal
+    raise ProductionValidationError("В этом сеансе нет замера этого СИ")
 
 
 class DecisionInput(Version):
@@ -2975,9 +3005,28 @@ def _instrument(uow, repository, row, command, artifact, item, data, now):
     worst_vswr, worst_mhz = _peak(result_data)
     _add(repository, row, command, artifact.id, item, verdict, dict(
         file_name=name, fmax_hz=item["fmax_hz"], temperatures=temperatures, worst_vswr=worst_vswr, worst_mhz=worst_mhz,
+        ports=bench_ports(item),
         vswr1=journal_number(totals.vswr1), vswr2=journal_number(totals.vswr2), loss_db=journal_number(totals.loss_db),
         **bench.application_view(judged)), now)
     return {}
+
+
+def bench_ports(run: dict) -> dict:
+    """«На каком порту стоял» (owner 01.12.2026): the item's side 1 (end А, port 1 of its `.s2p`) on VNA port 1, side 2
+    on port 2; each fixture on the port of its side, reversed or not. De-embedding reads the same `fixtures`."""
+    return dict(side_1=1, side_2=2, fixtures=[dict(inventory_number=f["inventory_number"],
+                                                   port=1 if f["side"] == "left" else 2, reversed=bool(f["reversed"]))
+                                              for f in run.get("fixtures") or ()])
+
+
+def ports_text(ports: dict | None) -> str:
+    """«Сторона 1 → порт 1 ВАЦ, сторона 2 → порт 2; СИ.012 на порту 1 (обратно)»."""
+    if not ports:
+        return ""
+    text = f"Сторона 1 → порт {ports['side_1']} ВАЦ, сторона 2 → порт {ports['side_2']}"
+    fixtures = [f"{f['inventory_number']} на порту {f['port']}" + (" (обратно)" if f["reversed"] else "")
+                for f in ports.get("fixtures") or ()]
+    return text + ("; оснастка: " + ", ".join(fixtures) if fixtures else "")
 
 
 def _instrument_matings(row, item):

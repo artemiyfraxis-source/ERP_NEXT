@@ -462,6 +462,17 @@ def _decide(judged, allowance, repeated: bool):
     return status, first_bad, last_pass, max(judged, key=lambda point: point[1])
 
 
+def _excess(judged, allowance):
+    """Applicability (owner 01.12.2026): only a clear excess — above the limit + U — ends «Применять до»; a point within
+    ±U of the norm («на границе») never cuts the range. Returns (first clear excess, last point before it), GHz."""
+    last = None
+    for ghz, value, limit in judged:
+        if value > limit + allowance(ghz) + 1e-12:
+            return ghz, last
+        last = ghz
+    return None, last
+
+
 def _resolvable(judged, allowance, margin):
     """Points whose loss limit the VNA can resolve: a limit within twice its uncertainty (`margin(limit) ≤ 2·U`) is not
     judged (owner decision 18.11; VSWR — `vswr_resolvable`)."""
@@ -483,6 +494,8 @@ class Assessment:
     peak_ghz: float = 0.0          # the worst measured value (what the passport quotes as «КСВН ≤ …»)
     peak: float = 0.0
     repeated: bool = False
+    excess_ghz: float | None = None   # the first point above limit + U: what ends the applicability
+    within_ghz: float | None = None   # the last point before it, within limit + U
 
     @property
     def first_bad_ghz(self) -> float | None:
@@ -555,8 +568,9 @@ def assess(measured, norm: Norm | None, uncertainty: Uncertainty | None = None, 
     judged = resolvable
     status, bad, last_pass, peak = _decide(judged, allowance, repeated)
     ghz, value, limit = bad or peak
+    excess, within = _excess(judged, allowance)
     return Assessment(norm, status, judged[0][0], judged[-1][0], ghz, value, limit, last_pass,
-                      allowance(ghz) if uncertainty else None, peak[0], peak[1], repeated)
+                      allowance(ghz) if uncertainty else None, peak[0], peak[1], repeated, excess, within)
 
 
 @dataclass(frozen=True)
@@ -599,6 +613,8 @@ class LossAssessment:
     peak_ghz: float = 0.0
     peak: float = 0.0
     repeated: bool = False
+    excess_ghz: float | None = None   # the first point above limit + U: what ends the applicability
+    within_ghz: float | None = None   # the last point before it, within limit + U
 
     @property
     def first_bad_ghz(self) -> float | None:
@@ -667,8 +683,9 @@ def assess_loss(measured, norm: LossNorm | None, uncertainty: LossUncertainty | 
     judged = resolvable
     status, bad, last_pass, peak = _decide(judged, allowance, repeated)
     ghz, value, limit = bad or peak
+    excess, within = _excess(judged, allowance)
     return LossAssessment(norm, status, ghz, value, limit, last_pass, uncertainty.at(ghz) if uncertainty else None,
-                          peak[0], peak[1], repeated)
+                          peak[0], peak[1], repeated, excess, within)
 
 
 _ORDER = {"fail": 5, "border": 4, "pass": 3, "below_accuracy": 2, "no_points": 1, "none": 0}

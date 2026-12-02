@@ -1222,6 +1222,7 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   return <div className="vna-bench-result">
     {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
+    {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
       <thead><tr><th scope="col">Подключение</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Состояние</th></tr></thead>
       <tbody>{item.connections.filter((connection) => !verdict?.decision_needed || connection.status !== "pending").map((connection) => <tr key={connection.no}>

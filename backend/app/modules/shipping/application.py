@@ -756,7 +756,7 @@ def _record_pack_permissions(
     fingerprint = sha256(json.dumps(
         [project, sorted((item.item_index, item.version) for item in items)], ensure_ascii=False,
     ).encode("utf-8")).hexdigest()
-    why = f" отправкой {shipment.number}" if shipment is not None else ""
+    why = f" отправкой {shipment.label}" if shipment is not None else ""
     publish_notification(uow.outbox, notification_requested(
         key=f"shipping:pack-permissions:{fingerprint}", now=now,
         title=f"Разрешения упаковки: проект {project}",
@@ -962,10 +962,10 @@ def _document_suffix(shipment: Shipment, uow: UnitOfWork) -> str:
     for number, prefix in ((shipment.pl_number, "PL"), (shipment.dn_number, "DN")):
         if number.startswith(prefix):
             return number[len(prefix):]
-    projects = sorted({line.project for line in shipment.lines if line.picked > 0})
-    if len(projects) == 1:
-        return f"{projects[0]}-{uow.shipments.document_sequence(projects[0])}"
-    return shipment.number
+    # Общая отправка нескольких проектов: «828К.+533К.11-1», последовательность первого проекта.
+    projects = list(dict.fromkeys(line.project for line in shipment.lines if line.picked > 0))\
+        or list(dict.fromkeys(line.project for line in shipment.lines))
+    return f"{'+'.join(projects)}-{uow.shipments.document_sequence(projects[0])}"
 
 
 def _pack(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork, *, with_dn: bool = True) -> Shipment:
@@ -1105,14 +1105,13 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
                {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery,
                 **_before_after(shipment, updated, fields)}, uow)
         if updated.note != shipment.note:
-            projects = ", ".join(dict.fromkeys(line.project for line in updated.lines))
             publish_notification(uow.outbox, notification_requested(
                 key=f"shipping:shipment-warehouse-comment:{updated.id}:v{updated.version}", now=command.now,
-                title=f"Комментарий для склада: отправка {updated.number}",
-                body=(f"{command.actor.name}: отправка {updated.number}, проекты {projects}\n"
+                title=f"Комментарий для склада: {updated.label}",
+                body=(f"{command.actor.name}: {updated.label}\n"
                       + (updated.note or "Комментарий для склада очищен")
                       + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-                kind="ship", reference=updated.number, audiences=(STOREKEEPER_AUDIENCE,),
+                kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,),
             ))
         uow.commit()
         return updated
@@ -1129,14 +1128,13 @@ def set_tk_note(command: SetTkNoteCommand, uow: UnitOfWork) -> Shipment:
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.head_edited", command.actor, command.now,
                {"fields": ["tk_note"], "refresh_delivery": False}, uow)
-        projects = ", ".join(dict.fromkeys(line.project for line in updated.lines))
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:shipment-carrier-comment:{updated.id}:v{updated.version}", now=command.now,
-            title=f"Комментарий для перевозчика: отправка {updated.number}",
-            body=(f"{command.actor.name}: отправка {updated.number}, проекты {projects}\n"
+            title=f"Комментарий для перевозчика: {updated.label}",
+            body=(f"{command.actor.name}: {updated.label}\n"
                   + (updated.tk_note or "Комментарий для перевозчика очищен")
                   + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-            kind="ship", reference=updated.number, audiences=(STOREKEEPER_AUDIENCE,),
+            kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,),
         ))
         uow.commit()
         return updated
@@ -1180,21 +1178,19 @@ def pack_shipment(command: ShipmentCommand, uow: UnitOfWork) -> Shipment:
 
 
 def _notify_documents(before: Shipment, after: Shipment, now: datetime, uow: UnitOfWork) -> None:
-    project = after.lines[0].project if after.lines else ""
-    of_project = f" проекта {project}" if project else ""
     # Shipment.gs:840-850: the storekeeper types the track, the manager waits for it. Recipient is the
     # shipment's manager; no matching user → every project manager (`shipTrackRecipients_`).
     if after.track_number and after.track_number != before.track_number:
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:{after.id}:track:v{after.version}",
             now=now,
-            title=f"Трек по отправке {after.number}",
+            title=f"Трек: {after.label}",
             body=(
-                f"Отправка {after.number}{of_project} ушла. Трек-номер: {after.track_number}"
+                f"{after.label} ушла. Трек-номер: {after.track_number}"
                 "\n\nОткрыть: портал → Отгрузка → карточка проекта."
             ),
             kind="ship",
-            reference=after.number,
+            reference=after.label,
             user_ids=(after.manager_id,),
             audiences=() if after.manager_id else (PROJECT_MANAGER_AUDIENCE,),
         ))
@@ -1205,20 +1201,18 @@ def _notify_documents(before: Shipment, after: Shipment, now: datetime, uow: Uni
 def _notify_upd(shipment: Shipment, now: datetime, uow: UnitOfWork) -> None:
     """Shipment.gs:888 `shipUpdAttach_`: storekeepers print the УПД, so a newly attached file goes to them — also
     a УПД link given already in the new shipment (OP-1: before, nobody heard of that file)."""
-    project = shipment.lines[0].project if shipment.lines else ""
-    of_project = f" проекта {project}" if project else ""
     items = ", ".join(f"{line.item_index} × {line.requested.normalize():f}" for line in shipment.lines)
     publish_notification(uow.outbox, notification_requested(
         key=f"shipping:{shipment.id}:upd:v{shipment.version}",
         now=now,
-        title=f"УПД к отправке {shipment.number}",
+        title=f"УПД к отправке {shipment.label}",
         body=(
             f"Менеджер приложил УПД{f' № {shipment.upd_number}' if shipment.upd_number else ''} к отправке "
-            f"{shipment.number}{of_project} ({items}).\nФайл: {shipment.upd_url}"
+            f"{shipment.label} ({items}).\nФайл: {shipment.upd_url}"
             "\n\nОткрыть: портал → Отгрузка → карточка проекта."
         ),
         kind="ship",
-        reference=shipment.number,
+        reference=shipment.label,
         audiences=(STOREKEEPER_AUDIENCE,),
     ))
 
@@ -1323,7 +1317,7 @@ def _attach_upd(
     extension = original[original.rfind("."):] if "." in original else ""
     project = shipment.lines[0].project if shipment.lines else ""
     name = " ".join(part for part in (
-        "УПД", f"№ {shipment.upd_number}" if shipment.upd_number else "", project, shipment.number,
+        "УПД", f"№ {shipment.upd_number}" if shipment.upd_number else "", shipment.pl_number or project,
     ) if part) + extension
     stored = StoredFile(
         id=uuid4(), shipment_id=shipment.id, file_name=name,

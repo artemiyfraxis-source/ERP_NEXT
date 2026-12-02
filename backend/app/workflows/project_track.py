@@ -303,11 +303,11 @@ def _shipment_entries(uow, canon: str) -> list[TrackEntry]:
         indexes = sorted({line.item_index.strip().upper() for line in lines if line.item_index.strip()})
         index = ", ".join(indexes)
         entries.append(TrackEntry(
-            shipment.created_at, MODULE_SHIPPING, "Отправка оформлена", shipment.number, shipment.status.value, index,
+            shipment.created_at, MODULE_SHIPPING, "Отправка оформлена", shipment.pl_number or shipment.label, shipment.status.value, index,
         ))
         if shipment.shipped_at is not None:
             entries.append(TrackEntry(
-                _day(shipment.shipped_at), MODULE_SHIPPING, "Отправка уехала", shipment.number, "Отгружена", index,
+                _day(shipment.shipped_at), MODULE_SHIPPING, "Отправка уехала", shipment.pl_number or shipment.label, "Отгружена", index,
             ))
     return entries
 
