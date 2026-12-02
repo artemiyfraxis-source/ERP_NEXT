@@ -405,14 +405,15 @@ def test_section_2_is_an_even_grid_in_the_owners_order():
         "Сборка", ["КСВН, не более", "Затухание, не более, дБ"], ["Диапазон частот, МГц", "Длина, мм"],
         ["Температура, °C"],
         "Соединители", ["Разъём (сторона 1)", "Разъём (сторона 2)"],
-        "Кабель", ["Марка кабеля", "Импеданс, Ом"], ["Ёмкость, пФ/м", "Радиус изгиба, мм"],
+        "Кабель", ["Марка кабеля"], ["Импеданс, Ом", "Ёмкость, пФ/м"], ["Радиус однокр., мм", "Радиус многокр., мм"],
         ["Центр. проводник", "Ø жилы, мм"], ["Изоляция", "Ø изоляции, мм"], ["Экран (оплётка)", "Ø экрана, мм"],
         ["Оболочка", "Ø оболочки, мм"]]
     values = {label: value for row in grid if not isinstance(row, str) for label, value, _bold in row}
     assert values["Длина, мм"] == "1000" and values["Диапазон частот, МГц"] == "10 – 6000"
     assert values["Затухание, не более, дБ"] == "2,3" and values["Ø жилы, мм"] == "0,92"
     assert values["Центр. проводник"] == "медь луж. 19×0,18" and values["Оболочка"] == "ПВХ, чёрный"
-    assert values["Экран (оплётка)"] == "луж. омедн. алюминий" and values["Радиус изгиба, мм"] == "20 / 50 (одно- / многократно)"
+    assert values["Экран (оплётка)"] == "луж. омедн. алюминий"
+    assert (values["Радиус однокр., мм"], values["Радиус многокр., мм"]) == ("20", "50")
     assert not any(unit in value for value in values.values() for unit in (" мм", " дБ", " Ом", "Ø"))
     assert all(fits(value) for value in values.values())
     assert [label for row in grid if not isinstance(row, str) for label, _value, bold in row if bold] == [

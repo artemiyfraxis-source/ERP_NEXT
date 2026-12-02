@@ -313,6 +313,7 @@ CURVE_COLOR = (25, 80, 190)
 AXIS_ROOM = 9.0       # слева от поля графика — подписи шкалы
 PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
 PANEL_MAX = 80.0      # высота поля графика, мм — не выше
+PANEL_MIN = 22.0      # графики КСВН на первой странице — не ниже этого поля, мм
 SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
 STAMP_COLOR = (20, 50, 140)
 MINOR_GRID = (238, 238, 238)
@@ -571,6 +572,7 @@ def norm_line(norm: Mapping[str, Any]) -> str:
 # Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку; материалы — русскими словами).
 _SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."), ("луженый", "луж."))
 _BEND = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*\(однократный изгиб\);\s*(\d+(?:[.,]\d+)?)\s*\(многократный изгиб\)\s*$")
+BEND_ONCE, BEND_MANY = "Радиус однокр., мм", "Радиус многокр., мм"
 # Вид экрана — первые слова его материала в карточке кабеля («оплётка, лужёный омеднённый алюминий»).
 SHIELD_KINDS = ("двойная оплётка", "двойная оплетка", "оплётка", "оплетка", "фольга", "обмотка", "спираль")
 
@@ -645,9 +647,13 @@ def technical_cells(passport: Mapping[str, Any], fits=None) -> dict[str, list[tu
     add("Марка кабеля", rows.get("Марка кабеля"))
     add("Импеданс, Ом", extra.get("Волновое сопротивление, Ом"))
     add("Ёмкость, пФ/м", extra.get("Погонная ёмкость, пФ/м"))
+    # Радиус изгиба — две строки (владелец 02.12.2026): однократный и многократный.
     bend = _BEND.match(str(extra.get("Мин. радиус изгиба кабеля, мм") or ""))
-    add("Радиус изгиба, мм", f"{bend[1]} / {bend[2]} (одно- / многократно)" if bend
-        else extra.get("Мин. радиус изгиба кабеля, мм"))
+    if bend:
+        add(BEND_ONCE, bend[1])
+        add(BEND_MANY, bend[2])
+    else:
+        add("Радиус изгиба, мм", extra.get("Мин. радиус изгиба кабеля, мм"))
     add("Центр. проводник", _short(rows.get("Центральный проводник (материал)", "")))
     add("Ø жилы, мм", rows.get("Центральный проводник (диаметр), мм"))
     add("Изоляция", rows.get("Изоляция (материал)"))
@@ -666,8 +672,9 @@ def technical_cells(passport: Mapping[str, Any], fits=None) -> dict[str, list[tu
 
 
 def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, str, bool]] | str]:
-    """Раздел 2 сеткой: группа — серый заголовок на всю ширину, под ним клетки по две пары в строке; нечётная —
-    последняя на всю ширину. Норма КСВН не определена — её строка первой в «Сборке» на всю ширину."""
+    """Раздел 2 сеткой: группа — серый заголовок на всю ширину, под ним клетки по две пары в строке; при нечётном
+    числе на всю ширину — «Марка кабеля» (первой строкой группы), иначе последняя. Норма КСВН не определена — её строка
+    первой в «Сборке» на всю ширину."""
     norm = passport.get("norm") or {}
     rows: list[list[tuple[str, str, bool]] | str] = []
     for title, cells in technical_cells(passport, fits).items():
@@ -675,7 +682,11 @@ def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[st
         if not cells and not lead:
             continue
         rows.append(title)
-        rows += lead + [cells[index:index + 2] for index in range(0, len(cells), 2)]
+        rows += lead
+        if len(cells) % 2 and cells[0][0] == "Марка кабеля":
+            rows.append(cells[:1])
+            cells = cells[1:]
+        rows += [cells[index:index + 2] for index in range(0, len(cells), 2)]
     return rows
 
 
@@ -965,6 +976,10 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
         second_room = limit - pdf.t_margin - legal_height - SIGNS_HEIGHT - 6.0
         first_room = limit - pdf.get_y() - 2.0
         first, height = chart_split(len(panels), first_room, second_room)
+        # Владелец 01.12.2026: на первой странице — КСВН обоих портов, если поле графика не ниже PANEL_MIN.
+        vswr_count = sum(1 for panel in panels if not panel.unit)
+        if vswr_count and first_room / vswr_count - PANEL_EXTRA >= PANEL_MIN:
+            first = vswr_count
         # Первая страница — графики во всё оставшееся место; вторая — не выше их, а если разделы 4 и 5 не оставляют
         # места, ниже (владелец 02.12.2026: «уменьшить высоту графиков затухания»).
         first_height = min(PANEL_MAX, first_room / first - PANEL_EXTRA) if first else height
