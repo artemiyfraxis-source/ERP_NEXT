@@ -16,6 +16,10 @@
  МФУ склада (2.12.0, 20.11.2026): очередь Windows того же МФУ, что и найденный сканер (или documentPrinter в config.json),
  сообщается серверу как принтер документов; агент забирает PDF из ERP, рисует страницы движком Windows (Windows.Data.Pdf)
  и печатает их в эту очередь нужное число копий. Скан с карточки МФУ приходит с цветом и разрешением — агент их ставит.
+ Паспорта ОТК (2.13.7, 02.12.2026): задание с duplex/color (паспорт изделия из ERP) печатается двусторонним цветным листом —
+ SumatraPDF (sumatraPath в config.json или своя папка агента — скачивается сам; SHA-256 сверяется перед каждой печатью) с -print-settings
+ "duplexlong,color"; без SumatraPDF — движком Windows с двусторонней печатью драйвера. Без сканера и без documentPrinter
+ принтером документов считается принтер Windows по умолчанию (не этикеточный и не виртуальный) — Canon у ПК ОТК.
 #>
 [CmdletBinding()]
 param(
@@ -40,7 +44,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.6'
+$script:AgentVersion = '2.13.7'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -48,6 +52,7 @@ $script:HeartbeatDevices = $null
 $script:VnaControlInitialized = $false
 $script:VnaWorker = $null
 $script:DocumentPrinterName = ''
+$script:SumatraPath = ''
 
 function Write-Log {
     param([string]$Message)
@@ -66,7 +71,7 @@ function Write-Log {
 
 function Read-AgentConfig {
     param([string]$Path)
-    $cfg = @{ server = ''; token = ''; printer = ''; markingPrinter = ''; scanner = ''; arinstFolders = $null; arinstDevices = @(); documentPrinter = '' }
+    $cfg = @{ server = ''; token = ''; printer = ''; markingPrinter = ''; scanner = ''; arinstFolders = $null; arinstDevices = @(); documentPrinter = ''; sumatraPath = '' }
     if ($Path -and (Test-Path $Path)) {
         $raw = Get-Content -Raw -Encoding UTF8 $Path | ConvertFrom-Json
         if ($raw.server) { $cfg.server = [string]$raw.server }
@@ -74,6 +79,7 @@ function Read-AgentConfig {
         if ($raw.markingPrinter) { $cfg.markingPrinter = [string]$raw.markingPrinter }
         if ($raw.scanner) { $cfg.scanner = [string]$raw.scanner }
         if ($raw.documentPrinter) { $cfg.documentPrinter = [string]$raw.documentPrinter }
+        if ($raw.sumatraPath) { $cfg.sumatraPath = [string]$raw.sumatraPath }
         if ($null -ne $raw.arinstFolders) { $cfg.arinstFolders = @($raw.arinstFolders) }
         if ($null -ne $raw.arinstDevices) { $cfg.arinstDevices = @($raw.arinstDevices) }
         if ($raw.tokenProtected) {
@@ -475,6 +481,7 @@ function Get-AgentPrinters {
 
 # Принтер документов (2.12.0): очередь Windows того же МФУ, что и сканер этого ПК, — её имя или драйвер содержит модель
 # сканера («Pantum BM2300 Series Scanner» → «Pantum BM2300»); documentPrinter в config.json задаёт очередь явно.
+# 2.13.7: ни сканера, ни настройки — принтер Windows по умолчанию (ПК ОТК: Canon iR C3326 по USB).
 # Очереди этикеток (TSC, Godex) и виртуальные принтеры документами не считаются.
 function Get-ScannerModel {
     param([string]$Name)
@@ -483,15 +490,26 @@ function Get-ScannerModel {
     return $model
 }
 
+function Get-DefaultPrinterName {
+    $found = Get-CimInstance -ClassName Win32_Printer -Filter 'Default=TRUE' -ErrorAction Stop | Select-Object -First 1
+    return [string]$found.Name
+}
+
 function Get-DocumentPrinters {
     param($Scanners, [string]$Configured, [string[]]$Exclude)
     $models = @($Scanners | ForEach-Object { Get-ScannerModel ([string]$_.name) } | Where-Object { $_ } | Sort-Object -Unique)
-    if (-not $models.Count -and -not $Configured) { return }
+    $virtual = '(?i)(Microsoft Print to PDF|XPS|OneNote|Fax|Факс)'
+    $fallback = ''
+    if (-not $models.Count -and -not $Configured) {
+        try { $fallback = Get-DefaultPrinterName } catch { Write-Log "Не удалось узнать принтер по умолчанию: $($_.Exception.Message)" }
+        if (-not $fallback -or $fallback -match $virtual -or $Exclude -contains $fallback) { return }
+    }
     $installed = @()
     try { $installed = @(Get-Printer -ErrorAction Stop) }
     catch { Write-Log "Не удалось проверить очереди принтеров документов: $($_.Exception.Message)"; return }
-    $virtual = '(?i)(Microsoft Print to PDF|XPS|OneNote|Fax|Факс)'
-    if ($Configured) {
+    if ($fallback) {
+        $chosen = @($installed | Where-Object { $_.Name -eq $fallback } | Select-Object -First 1)
+    } elseif ($Configured) {
         $chosen = @($installed | Where-Object { $_.Name -eq $Configured } | Select-Object -First 1)
         if (-not $chosen.Count) { return @{ name = $Configured; driver = ''; port = ''; kind = 'document'; present = $false } }
     } else {
@@ -2686,7 +2704,8 @@ function Invoke-DocumentProgress {
 }
 
 function Invoke-DocumentPrint {
-    param([string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [string]$ToFile, [int]$ExpectedPages, [scriptblock]$OnProgress)
+    param([string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [string]$ToFile, [int]$ExpectedPages, [scriptblock]$OnProgress,
+        [switch]$Duplex, [switch]$Color)
     Add-Type -AssemblyName System.Drawing
     $opened = Open-PdfDocument -Bytes $Bytes
     $document = $opened.Document
@@ -2702,6 +2721,9 @@ function Invoke-DocumentPrint {
         }
         $print.PrinterSettings.PrinterName = $PrinterName
         if (-not $print.PrinterSettings.IsValid) { throw "Очередь Windows «$PrinterName» не найдена" }
+        # 2.13.7: паспорт ОТК — двусторонний лист (переворот по длинной стороне) в цвете, если драйвер умеет.
+        if ($Duplex -and $print.PrinterSettings.CanDuplex) { $print.PrinterSettings.Duplex = [Drawing.Printing.Duplex]::Vertical }
+        if ($Color) { $print.DefaultPageSettings.Color = $true }
         # Только для проверки на ПК разработчика: «Microsoft Print to PDF» без окна выбора файла.
         if ($ToFile) { $print.PrinterSettings.PrintToFile = $true; $print.PrinterSettings.PrintFileName = $ToFile }
         $print.DocumentName = "ERP: $Title"
@@ -2741,6 +2763,114 @@ function Invoke-DocumentPrint {
     } finally {
         $print.Dispose()
         $opened.Writer.Dispose(); $opened.Stream.Dispose()
+    }
+}
+
+# 2.13.7: SumatraPDF печатает PDF сам, без окна, с настройками принтера — паспорт ОТК двусторонним цветным листом.
+# SumatraPDF печатает паспорт только из двух мест: sumatraPath в config.json или своя папка агента (рядом с config.json).
+# Перед каждой печатью SHA-256 программы сверяется с закреплённым значением (Get-FileHash): не совпал — SumatraPDF не
+# запускается, паспорт печатается движком Windows. Нет программы в своей папке — агент скачивает переносную версию с
+# официального сайта, сверяет SHA-256 архива и программы и только тогда кладёт её к себе; не вышло — повтор через час.
+$script:SumatraZipUrl = 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip'
+$script:SumatraZipSha256 = '66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989'
+$script:SumatraExeSha256 = '290e4aa7ed64c728138711c011e89aab7aa48dbc1ae430371dc2be4100b92bf0'
+$script:SumatraRetryAfter = [DateTime]::MinValue
+
+function Get-SumatraRoot { return Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))) 'SumatraPDF' }
+
+function Save-SumatraZip {
+    param([string]$Url, [string]$OutFile)
+    Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
+}
+
+function Test-SumatraHash {
+    param([string]$Path, [string]$Expected)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Expected
+}
+
+function Install-SumatraPdf {
+    $root = Get-SumatraRoot
+    $exe = Join-Path $root 'SumatraPDF.exe'
+    if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    $zip = Join-Path $root 'download.zip'
+    $unpacked = Join-Path $root 'download'
+    try {
+        Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue
+        Save-SumatraZip -Url $script:SumatraZipUrl -OutFile $zip
+        if (-not (Test-SumatraHash $zip $script:SumatraZipSha256)) { throw 'SHA-256 архива SumatraPDF не совпал с закреплённым' }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
+        $found = Get-ChildItem -LiteralPath $unpacked -Filter 'SumatraPDF*.exe' -File | Select-Object -First 1
+        if (-not $found) { throw 'В архиве SumatraPDF нет программы' }
+        if (-not (Test-SumatraHash $found.FullName $script:SumatraExeSha256)) { throw 'SHA-256 программы SumatraPDF не совпал с закреплённым' }
+        Move-Item -LiteralPath $found.FullName -Destination $exe -Force
+        Write-Log "SumatraPDF скачан и проверен: $exe"
+        return $exe
+    } finally {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Find-SumatraPdf {
+    if ($script:SumatraPath) {
+        if (-not (Test-Path -LiteralPath $script:SumatraPath -PathType Leaf)) { Write-Log "sumatraPath: нет файла $($script:SumatraPath)"; return '' }
+        if (Test-SumatraHash $script:SumatraPath $script:SumatraExeSha256) { return $script:SumatraPath }
+        Write-Log "sumatraPath: SHA-256 $($script:SumatraPath) не совпал с закреплённым — SumatraPDF не запускается"
+        return ''
+    }
+    $own = Join-Path (Get-SumatraRoot) 'SumatraPDF.exe'
+    if (Test-Path -LiteralPath $own -PathType Leaf) {
+        if (Test-SumatraHash $own $script:SumatraExeSha256) { return $own }
+        Write-Log "SumatraPDF в папке агента изменён (SHA-256 не совпал) — удаляю и скачиваю заново"
+        Remove-Item -LiteralPath $own -Force -ErrorAction SilentlyContinue
+    }
+    if ([DateTime]::UtcNow -lt $script:SumatraRetryAfter) { return '' }
+    try { return Install-SumatraPdf }
+    catch {
+        $script:SumatraRetryAfter = [DateTime]::UtcNow.AddHours(1)
+        Write-Log "SumatraPDF не скачан: $($_.Exception.Message). Паспорт печатается движком Windows"
+        return ''
+    }
+}
+
+function Get-SumatraSettings {
+    param([int]$Copies, [switch]$Duplex, [switch]$Color)
+    $parts = @(if ($Duplex) { 'duplexlong' }; if ($Color) { 'color' }; if ($Copies -gt 1) { "${Copies}x" })
+    return ($parts -join ',')
+}
+
+function Start-SumatraProcess {
+    param([string]$Exe, [string[]]$Arguments)
+    return Start-Process -FilePath $Exe -ArgumentList $Arguments -PassThru -WindowStyle Hidden
+}
+
+$script:SumatraTimeoutSec = 300
+function Invoke-SumatraPrint {
+    param([string]$Exe, [string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [scriptblock]$OnProgress,
+        [switch]$Duplex, [switch]$Color)
+    # Имя очереди уходит в командную строку в кавычках: кавычка в нём сломала бы аргументы — не печатаем.
+    if ($PrinterName.Contains('"')) { throw "Имя принтера «$PrinterName» содержит кавычку — SumatraPDF его не получит" }
+    $file = Join-Path ([IO.Path]::GetTempPath()) ('erp-print-' + [guid]::NewGuid().ToString('N') + '.pdf')
+    [IO.File]::WriteAllBytes($file, $Bytes)
+    try {
+        $settings = Get-SumatraSettings -Copies $Copies -Duplex:$Duplex -Color:$Color
+        $arguments = @('-print-to', ('"' + $PrinterName + '"'))
+        if ($settings) { $arguments += @('-print-settings', ('"' + $settings + '"')) }
+        $arguments += @('-silent', '-exit-when-done', ('"' + $file + '"'))
+        $process = Start-SumatraProcess -Exe $Exe -Arguments $arguments
+        $state = @{ nextProgress = [DateTime]::UtcNow.AddSeconds($script:DocumentProgressEverySec) }
+        $deadline = [DateTime]::UtcNow.AddSeconds($script:SumatraTimeoutSec)
+        while (-not $process.WaitForExit(1000)) {
+            Invoke-DocumentProgress $state $OnProgress
+            if ([DateTime]::UtcNow -gt $deadline) {
+                try { $process.Kill() } catch {}
+                throw "SumatraPDF не закончил печать «$Title» за $($script:SumatraTimeoutSec) с"
+            }
+        }
+        if ($process.ExitCode -ne 0) { throw "SumatraPDF не напечатал «$Title» (код $($process.ExitCode))" }
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -2784,10 +2914,20 @@ function Invoke-DocumentPollOnce {
                 try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -Cached } catch { Write-Log "Отчёт серверу не ушёл: $($_.Exception.Message)" }
                 Send-DocumentLease -Base $Base -AuthToken $AuthToken -MachineId $machineId -Job $job
             }
-            $sheets = Invoke-DocumentPrint -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
-                -ExpectedPages ([int]$job.pages) -OnProgress $progress
+            $duplex = [bool]$job.duplex; $color = [bool]$job.color
+            $sumatra = if ($duplex -or $color) { Find-SumatraPdf } else { '' }
+            if ($sumatra) {
+                Invoke-SumatraPrint -Exe $sumatra -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
+                    -OnProgress $progress -Duplex:$duplex -Color:$color
+                $sheets = [int]$job.pages * $copies
+            } else {
+                $sheets = Invoke-DocumentPrint -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
+                    -ExpectedPages ([int]$job.pages) -OnProgress $progress -Duplex:$duplex -Color:$color
+            }
             $outcome = 'spooled'
-            Write-Log "Документ отправлен на печать: $($job.id) «$($job.title)», листов $sheets, очередь «$($job.printer)»"
+            $how = if ($sumatra) { ', SumatraPDF' } else { '' }
+            $how += if ($duplex) { ', двусторонняя' } else { '' }
+            Write-Log "Документ отправлен на печать: $($job.id) «$($job.title)», страниц $sheets, очередь «$($job.printer)»$how"
         }
     } catch {
         $message = $_.Exception.Message
@@ -4457,6 +4597,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($MarkingPrinter) { $cfg.markingPrinter = $MarkingPrinter }
     if ($Scanner) { $cfg.scanner = $Scanner }
     $script:DocumentPrinterName = [string]$cfg.documentPrinter
+    $script:SumatraPath = [string]$cfg.sumatraPath
     if ($TestScan) { Invoke-TestScan -ScannerAddress $cfg.scanner; return }
     if (-not $cfg.server -or -not $cfg.token) {
         Write-Log "Нет настроек (сервер/токен) в $ConfigPath"

@@ -7,7 +7,8 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
   and the last TSPL jobs — what (lot ГРН, article, name / «Пробная этикетка» / «Этикетка СИ»), copies, who, when, state.
 
 МФУ of a PC (`machine_id` — the agent's PC id; «Сканирование документов» on edit, like every scan button):
-- `GET /api/stock/devices/mfp/{machine_id}` → `{pc, online, scanners, printers, scans, prints}`.
+- `GET /api/stock/devices/mfp/{machine_id}` → `{pc, online, scanners, printers, scans, prints, passport_printer}`;
+  `PUT …/passport-printer` `{printer | null, auto_print}` — the queue that prints the ОТК passports (0229).
 - `POST /api/stock/devices/mfp/{machine_id}/scan` `{scanner, color: color|gray, dpi: 150|300|600, append_to?}` → the
   plain scan (never read as a УПД); `GET|DELETE /api/stock/devices/scans/{id}`, `GET …/scans/{id}/file` — the PDF.
 - `POST /api/stock/devices/mfp/{machine_id}/print?printer=&copies=&idempotency_key=` multipart `file` (PDF / JPG / PNG,
@@ -17,7 +18,7 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 
 The agent (`labels:print` token, PC-bound, agent 2.12.0+):
 - `POST /api/stock/documents/agent/claim` `{machine_id, printers: [queue…]}` → `{job: {id, attempt, printer, title,
-  pages, copies, sha256, pdf_b64} | null}`;
+  pages, copies, sha256, duplex, color, pdf_b64} | null}` (`duplex`/`color` — an ОТК passport, 0229);
 - `POST /api/stock/documents/agent/jobs/{id}/lease` `{machine_id, attempt}` → `{ok, lease_until}`: still printing, every
   30 s; 403 / 409 as below;
 - `POST /api/stock/documents/agent/jobs/{id}/result` `{machine_id, attempt, outcome: spooled|failed, message}` →
@@ -138,7 +139,22 @@ def mfp(machine_id: str, _principal: ScanPerson, now: Now, uow_factory: UowFacto
               "last_seen": _moment(agent.last_seen)}
     return {"pc": pc, "online": online, "scanners": scanners, "printers": printers,
             "scans": plain_scans.recent(uow_factory(), machine_id, now),
-            "prints": document_print.recent(uow_factory(), machine_id, now)}
+            "prints": document_print.recent(uow_factory(), machine_id, now),
+            "passport_printer": document_print.passport_printer(uow_factory(), now)}
+
+
+class PassportPrinterInput(BaseModel):
+    printer: str | None = Field(default=None, min_length=1, max_length=255)
+    auto_print: bool = True
+
+
+@router.put("/devices/mfp/{machine_id}/passport-printer")
+def put_passport_printer(machine_id: str, payload: PassportPrinterInput, principal: ScanPerson, now: Now,
+                         uow_factory: UowFactory) -> dict:
+    """«Печатать паспорта ОТК» на этой очереди ПК (и «сразу после замера»); `printer: null` — снять выбор с этого ПК."""
+    _answer(lambda: document_print.set_passport_printer(uow_factory(), machine_id=machine_id, printer=payload.printer,
+                                                         auto_print=payload.auto_print, actor=principal.actor, now=now))
+    return {"passport_printer": document_print.passport_printer(uow_factory(), now)}
 
 
 class ScanInput(BaseModel):

@@ -759,15 +759,25 @@ def serial_passport_pdf(
     записанного замера — своего или, вне выборки «1 из N», выборки партии. Решение «Годно» — паспорт из архива (0226):
     первая печать кладёт его туда, перепечатка отдаёт те же байты. Печать не требует права правки."""
     task = _task(uow_factory, task_id)
+    content, file_name = passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position,
+                                         issued_by=principal.actor.name, now=now)
+    return file_response(content, file_name, download=download)
+
+
+NO_MEASUREMENT = "Паспорт выдаётся после замера КСВН изделия или выборки партии"
+
+
+def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
+                    now: datetime) -> tuple[bytes, str]:
+    """(PDF паспорта изделия, имя файла) — тот же лист, что «Паспорт» PDF и печать через ERP (0229). 409 — замера нет."""
     passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     if not passport["checks"] and not any(unit["verdict"] for unit in (passport["vswr_sample"] or {}).get("units", ())):
-        raise HTTPException(status_code=409, detail="Паспорт выдаётся после замера КСВН изделия или выборки партии")
+        raise HTTPException(status_code=409, detail=NO_MEASUREMENT)
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
     factory_number = passport["product"]["factory_number"] or ""
-    content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=principal.actor.name, now=now)
-    return file_response(content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number),
-                         download=download)
+    content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=issued_by, now=now)
+    return content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number)
 
 
 def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], latest) -> Any:

@@ -55,7 +55,7 @@ export interface PlainScan {
 export interface DocumentPrint {
   id: string;
   title: string;
-  source: "upload" | "test" | "scan";
+  source: "upload" | "test" | "scan" | "passport";
   pages: number;
   copies: number;
   printer: string;
@@ -73,7 +73,11 @@ export interface MfpView {
   printers: { name: string; driver: string; present: boolean }[];
   scans: PlainScan[];
   prints: DocumentPrint[];
+  /** Принтер паспортов ОТК (0229): очередь какого ПК печатает паспорта и «сразу после замера»; не выбран — null. */
+  passport_printer?: PassportPrinter | null;
 }
+
+export interface PassportPrinter { machine_id: string; pc: string; printer: string; auto_print: boolean; online: boolean }
 
 const mfpPath = (machineId: string) => `/api/stock/devices/mfp/${encodeURIComponent(machineId)}`;
 
@@ -98,5 +102,9 @@ export const warehouseDevicesApi = {
   printScan: (scanId: string, printer: string, copies: number, key: string) =>
     api<DocumentPrint>(`/api/stock/devices/scans/${encodeURIComponent(scanId)}/print`, {
       method: "POST", body: JSON.stringify({ printer, copies, idempotency_key: key }) }),
+  /** «Печатать паспорта ОТК» на этой очереди ПК; `printer: null` — снять. */
+  passportPrinter: (machineId: string, printer: string | null, autoPrint: boolean) =>
+    api<{ passport_printer: PassportPrinter | null }>(`${mfpPath(machineId)}/passport-printer`, {
+      method: "PUT", body: JSON.stringify({ printer, auto_print: autoPrint }) }),
   cancelPrint: (id: string) => api<DocumentPrint>(`/api/stock/devices/prints/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };

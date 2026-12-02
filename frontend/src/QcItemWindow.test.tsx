@@ -1,8 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcItemWindow, acceptProblems, vswrLine } from "./QcItemWindow";
+import { QcItemWindow, acceptProblems, lossCriterion, lossLine, vswrLine } from "./QcItemWindow";
 import { productionApi, type VswrTaskOverview } from "./api";
-import * as passportPrint from "./coaxPassportPrint";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
 
@@ -125,16 +124,30 @@ it("flow mode opens the VNA capture at once for an unmeasured item", async () =>
   expect(productionApi.vswrTask).toHaveBeenCalledWith("t1");
 });
 
-it("offers the measurement files and prints the passport of an accepted item", async () => {
+it("offers the measurement files and sends the passport of an accepted item to the ОТК printer", async () => {
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
-  const document = { serial_number: "FRX.831К.КБ1.3" } as unknown as Awaited<ReturnType<typeof productionApi.vswrPassport>>;
-  vi.spyOn(productionApi, "vswrPassport").mockResolvedValue(document);
-  const printed = vi.spyOn(passportPrint, "printCoaxPassport").mockImplementation(() => undefined);
+  const queued = vi.spyOn(qualityApi, "printPassport").mockResolvedValue({ job: { id: "j1", title: "Паспорт ПС.831К.КБ1.3.pdf", pages: 2,
+    printer: "Canon iR C3326", status: "pending", error: "" } });
   open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false }));
   const history = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
   expect(within(history).getByRole("link", { name: /Файл замера/ })).toHaveAttribute("href", productionApi.vswrFileUrl("m1"));
-  fireEvent.click(screen.getByRole("button", { name: "Паспорт" }));
-  await waitFor(() => expect(productionApi.vswrPassport).toHaveBeenCalledWith("t1", 3));
-  await waitFor(() => expect(printed).toHaveBeenCalledWith(document));
+  expect(screen.getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
+  expect(screen.getByText("двусторонняя печать")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Печать паспорта" }));
+  await waitFor(() => expect(queued).toHaveBeenCalledWith("t1", 3, expect.any(String)));
+  expect(await screen.findByText("Паспорт отправлен на принтер «Canon iR C3326»")).toBeInTheDocument();
   setRightsPrincipal(null);
+});
+
+it("shows the insertion-loss norm right after the VSWR row with the measurement's loss verdict", async () => {
+  const loss = { after: 4, norm_db: 2.4, reason: "", source: "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём; СТО ФРАК-002-2026",
+    peak_db: 0.62, peak_mhz: 12400, verdict: "pass" as const, verdict_name: "годно" };
+  open(card({ vswr, loss }));
+  const table = await screen.findByRole("table", { name: "Чек-лист ОТК изделия" });
+  const rows = within(table).getAllByRole("row").map((row) => row.textContent ?? "");
+  const at = rows.findIndex((text) => text.includes("Затухание"));
+  expect(rows[at - 1]).toMatch(/КСВН/);
+  expect(rows[at]).toMatch(/Затухание≤ 2,4 дБ.*0,1·√f.*0,62 дБ при 12\s400 МГц · годно/);
+  expect(lossCriterion({ ...loss, norm_db: null, reason: "нет данных: длина сборки" })).toBe("норма не задана (нет данных: длина сборки)");
+  expect(lossLine({ ...loss, verdict: null })).toBe("");
 });

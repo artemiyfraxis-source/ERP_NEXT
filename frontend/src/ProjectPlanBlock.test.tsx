@@ -130,6 +130,34 @@ it("sets the stage of a project without KBs through a journal mark with an empty
   await waitFor(() => expect(payload).toMatchObject({ project: "70К.26.13", kind: "stage", item_index: "", value: "Отгружено", reason: "", preview_token: "tok-plan" }));
 });
 
+it("a 409 for worked tasks asks to confirm and retries the KB stage with confirm_cancel", async () => {
+  const payloads: Record<string, unknown>[] = [];
+  const work = "операции: 12 шт сдано, коробки: 2";
+  const flagged = stagePreview({ preview_token: "tok-2", close: [{ kind: "task", id: "t1", label: "Задание ПЗ-0083 · Жгут", qty: "10", unit: "шт", worked: true, work }] });
+  let previews = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input).startsWith("/api/production/plan/stage-preview")) return json(previews++ === 0 ? stagePreview() : flagged);
+    if (String(input) === "/api/production/plan/events") {
+      const body = JSON.parse(String(init?.body));
+      payloads.push(body);
+      if (!body.confirm_cancel) return json({ detail: { code: "worked_tasks", message: `Будут отменены задания с выполненной работой: ПЗ-0083 (${work}).`,
+        tasks: [{ id: "t1", number: "ПЗ-0083", name: "Жгут", work }], preview_token: "tok-2" } }, 409);
+      return json({ event: plan.rows[0].events[0] }, 201);
+    }
+    return json(plan);
+  });
+  render(<ProjectPlanBlock project="708К.4" canEdit />);
+  fireEvent.change(await screen.findByLabelText("Этап КБ1"), { target: { value: "Отгружено" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Сменить этап" }));
+  const block = await screen.findByRole("alert", { name: "Задания с выполненной работой" });
+  expect(block).toHaveTextContent(`ПЗ-0083 · Жгут (${work})`);
+  expect(payloads[0]).not.toHaveProperty("confirm_cancel");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Отменить задания с выполненной работой" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сменить этап и закрыть 1" }));
+  await waitFor(() => expect(payloads[1]).toMatchObject({ kind: "stage", item_index: "КБ1", value: "Отгружено", preview_token: "tok-2", confirm_cancel: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Смена этапа" })).toBeNull());
+});
+
 it("records manual kit stage and techcard review", async () => {
   const payloads: Record<string, unknown>[] = [];
   const previews: string[] = [];

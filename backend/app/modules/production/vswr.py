@@ -23,7 +23,7 @@ import math
 from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.events import AuditEvent
+from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
 from .domain import ProductionValidationError
@@ -732,9 +732,30 @@ def record_vswr(
                 "loss_verdict": loss.verdict.value,
             },
         ))
+        publish_passed(uow, measurement, task.id, command.position, command.actor, command.now)
         if manage_transaction:
             uow.commit()
         return measurement
+
+
+# Годный окончательный замер (КСВН и затухание годны — затухание с нормой, решение не ждёт контролёра) → после коммита воркер очереди
+# (`workflows/otk_passport_print.py`): автоматическая приёмка ОТК по замеру, если чек-лист больше ничего не ждёт, и
+# паспорт на принтер ПК ОТК (владелец 02.12.2026: «паспорт должен так же печататься, как сегодня — после замера»).
+VSWR_PASSED_TOPIC = "production.vswr_passed"
+
+
+def publish_passed(uow, measurement: VswrMeasurement, task_id: UUID, position: int, actor: Actor, now: datetime) -> None:
+    """В той же транзакции, что замер: годный замер — сообщение очереди; у UoW без очереди (тесты) — ничего."""
+    outbox = getattr(uow, "outbox", None)
+    # Затухание без нормы («не оценено») — не автоматом: такой замер решает контролёр.
+    if (outbox is None or measurement.outcome is not VswrVerdict.PASS or measurement.loss_verdict is not LossVerdict.PASS
+            or not measurement.complete):
+        return
+    outbox.add(OutboxMessage(
+        id=uuid4(), topic=VSWR_PASSED_TOPIC, idempotency_key=f"{VSWR_PASSED_TOPIC}:{measurement.id}", created_at=now,
+        payload={"measurement_id": str(measurement.id), "serial_id": str(measurement.serial_id), "task_id": str(task_id),
+                 "position": str(position), "actor_id": str(actor.id), "actor_name": actor.name,
+                 "actor_department": actor.department}))
 
 
 BORDER_DECISION_TEXT = {True: "принято", False: "брак"}
@@ -791,6 +812,7 @@ def border_decision(
         details={"serial_number": serial.serial_number, "attempt": decision.attempt, "decision_of": str(latest.id),
                  "verdict": decision.verdict.value, "max_vswr": str(latest.max_vswr), "reason": reason},
     ))
+    publish_passed(uow, decision, task_id, position, actor, now)
     return decision
 
 

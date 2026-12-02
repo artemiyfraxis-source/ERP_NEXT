@@ -40,7 +40,10 @@ from app.modules.shipping.domain import GoodsRegister
 from app.modules.production.infrastructure import (
     PLAN_EVENT_CHECKS,
     PROGRESS_CHECKS,
+    ProductionBoxRow,
+    ProductionOutputRow,
     ProductionPlanEventRow,
+    ProductionSerialRow,
     SqlAlchemyPlanEventRepository,
     SqlAlchemyProductionUnitOfWork,
 )
@@ -443,10 +446,46 @@ def _state(factory, sessions, kb: str = ""):
     )
 
 
-def _move(factory, sessions, value: str, *, kb: str = "", token: str = "", reason: str = ""):
+def _move(factory, sessions, value: str, *, kb: str = "", token: str = "", reason: str = "", confirm: bool = False):
     return flow.change_project_stage(flow.ChangeProjectStageCommand(
         project=PROJECT, value=value, kb=kb, reason=reason, actor=ACTOR, now=NOW, preview_token=token,
+        confirm_cancel=confirm,
     ), _state(factory, sessions, kb), factory)
+
+
+def _work(sessions, task: ProductionTask, *, good: str = "12", serial: int = 0, corrected_to: str | None = None):
+    """Work done on ``task``: a box with ``good`` pcs and its output; ``serial`` — an item with a factory number;
+    ``corrected_to`` — the output corrected to that many pcs (the first one drops out of every sum)."""
+    operation, operator = task.operations[0], uuid4()
+    with sessions() as session:
+        box = ProductionBoxRow(
+            id=uuid4(), version=1, task_id=task.id, operation_id=operation.id, item=task.item, operation_position=1,
+            operator_id=operator, quantity=Decimal(corrected_to if corrected_to is not None else good),
+            consumed=Decimal(0), reserved=Decimal(0), status="Закрыта оператором", created_at=NOW, return_reason="",
+            rejected=Decimal(0),
+        )
+        session.add(box)
+        session.flush()
+        output = ProductionOutputRow(
+            id=uuid4(), task_id=task.id, operation_id=operation.id, operator_id=operator, started_at=NOW,
+            finished_at=NOW, pause_seconds=0, good_quantity=Decimal(good), defect_quantity=Decimal(0),
+            output_box_id=box.id,
+        )
+        session.add(output)
+        session.flush()
+        if corrected_to is not None:
+            session.add(ProductionOutputRow(
+                id=uuid4(), task_id=task.id, operation_id=operation.id, operator_id=operator, started_at=NOW,
+                finished_at=NOW, pause_seconds=0, good_quantity=Decimal(corrected_to), defect_quantity=Decimal(0),
+                output_box_id=box.id, correction_of_id=output.id,
+            ))
+        for position in range(1, serial + 1):
+            session.add(ProductionSerialRow(
+                id=uuid4(), serial_number=f"{task.number}-{position}", task_id=task.id, position=position,
+                status="В работе", item_serial=position, product_designation="КБ1",
+                factory_number=f"FRX.708К.4.КБ1.{position}",
+            ))
+        session.commit()
 
 
 def _world(sessions):
@@ -670,6 +709,108 @@ def test_backward_and_auto_close_nothing_and_reopen_nothing(production):
     # Набранная заявка осталась как была (не воскресла и не отменилась), новая довыдача и задание не тронуты.
     assert _world(sessions) == before
     assert before[0][fresh.number] == "Новая"
+
+
+# ── Задание с выполненной работой не отменяется молча (владелец 02.12.2026: 831К.1 «Готово → ОТК» отменил ПЗ-0083/0084) ──
+
+
+def test_to_qc_a_task_with_work_done_stays_and_an_idle_one_is_still_cancelled(production):
+    factory, sessions = production
+    idle = _task(factory, "КБ1", "П-1")
+    worked = _task(factory, "КБ1", "П-2")
+    _work(sessions, worked, good="12")
+
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "ОТК", "КБ1")
+    [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
+    assert [(item["label"], item["worked"]) for item in kb1["close"]] == [("Задание П-1 · Жгут", False)]
+    assert kb1["keep"] == [{"kind": "task", "label": "Задание П-2 · Жгут",
+                            "reason": "Изделия идут в ОТК — задание остаётся (сделано: операции: 12 шт сдано, коробки: 1)."}]
+
+    _move(factory, sessions, "ОТК", kb="КБ1", token=preview["preview_token"])  # подтверждать нечего
+
+    assert _world(sessions)[3] == {idle.number: "Отменено", worked.number: "Запущено"}
+
+
+def test_past_qc_a_task_with_work_done_is_cancelled_only_after_confirmation(production):
+    factory, sessions = production
+    idle = _task(factory, "КБ1", "П-1")
+    worked = _task(factory, "КБ1", "П-2")
+    _work(sessions, worked, good="12", serial=2)
+
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "Принято складом", "КБ1")
+    [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
+    assert sorted((item["label"], item["worked"], item["work"]) for item in kb1["close"]) == [
+        ("Задание П-1 · Жгут", False, ""),
+        ("Задание П-2 · Жгут", True, "операции: 12 шт сдано, заводские номера: 2, коробки: 1"),
+    ]
+    assert sorted(item["worked"] for item in preview["close"]) == [False, True]
+    before = _world(sessions)
+
+    with pytest.raises(stage_cascade.WorkedTasksConflict) as refused:
+        _move(factory, sessions, "Принято складом", kb="КБ1", token=preview["preview_token"])
+
+    assert isinstance(refused.value, StageChangeConflict)
+    assert refused.value.detail() == {
+        "message": "Будут отменены задания с выполненной работой: П-2 (операции: 12 шт сдано, заводские номера: 2, "
+                   "коробки: 1). Подтвердите отмену или выберите «ОТК».",
+        "code": "worked_tasks",
+        "tasks": [{"id": str(worked.id), "number": "П-2", "name": "Жгут",
+                   "work": "операции: 12 шт сдано, заводские номера: 2, коробки: 1"}],
+        "preview_token": preview["preview_token"],
+    }
+    assert _world(sessions) == before and _rows(sessions) == [] and _audit(sessions) == []
+
+    _move(factory, sessions, "Принято складом", kb="КБ1", token=preview["preview_token"], confirm=True)
+
+    assert _world(sessions)[3] == {idle.number: "Отменено", worked.number: "Отменено"}
+
+
+def test_work_gained_after_the_preview_refuses_the_old_token(production):
+    factory, sessions = production
+    task = _task(factory, "КБ1", "П-1")
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "Готово", "КБ1")
+    assert [item["worked"] for item in preview["close"]] == [False]
+    _work(sessions, task, good="3")  # пока окно открыто, сдали коробку
+
+    with pytest.raises(StageChangeConflict) as refused:
+        _move(factory, sessions, "Готово", kb="КБ1", token=preview["preview_token"], confirm=True)
+
+    assert not isinstance(refused.value, stage_cascade.WorkedTasksConflict)
+    assert _world(sessions)[3] == {task.number: "Запущено"}
+
+
+def test_an_output_corrected_to_nothing_is_no_work():
+    task = ProductionTask.create(
+        number="П-1", source_idempotency_key="k", source_fingerprint="fp", project=PROJECT, item="КБ1", name="Жгут",
+        quantity=10, fulfillment_request_id=None, deadline=None, launched_by="Мастер", created_at=NOW,
+        operations=(ProductionOperation.create(
+            position=1, code="OP-01", stage="Разделка", description="Кабель", seconds_per_unit=Decimal("60"),
+            setup_seconds=Decimal("0"), quantity=10,
+        ),),
+    )
+    plan = plan_stage_change(
+        (KitStageNow(item_index="КБ1", status="Готово", manual=True, auto_status="Новый"),), "Упаковано", "КБ1",
+    )
+    plain = stage_cascade.plan_cascade(PROJECT, plan, stage_cascade.CascadeFacts(tasks=(task,)))
+    flagged = stage_cascade.plan_cascade(PROJECT, plan, stage_cascade.CascadeFacts(
+        tasks=(task,), work={task.id: stage_cascade.TaskWork(good=Decimal("4"), defect=Decimal("1"), outputs=2)},
+    ))
+
+    assert plain.worked == () and [item.work for item in plain.close] == [""]
+    assert [item.work for item in flagged.worked] == ["операции: 4 шт сдано, брак 1 шт"]
+
+
+def test_the_cascade_session_reads_work_without_superseded_outputs(production):
+    factory, sessions = production
+    corrected = _task(factory, "КБ1", "П-1")
+    _work(sessions, corrected, good="5", corrected_to="0")
+    real = _task(factory, "КБ1", "П-2")
+    _work(sessions, real, good="7", corrected_to="6")
+
+    facts = stage_cascade.load_cascade_facts(stage_cascade.cascade_uow_factory(factory), PROJECT)
+
+    assert corrected.id not in facts.work
+    assert facts.work[real.id] == stage_cascade.TaskWork(good=Decimal("6"), defect=Decimal(0), outputs=1, boxes=1)
 
 
 # ── Миграция 0100 ───────────────────────────────────────────────────────

@@ -36,10 +36,24 @@ Describe 'Get-DocumentPrinters' {
         $found[0].kind | Should Be 'document'
         $found[0].present | Should Be $true
     }
-    It 'без сканера и без настройки очереди не ищет' {
+    It 'без сканера и без настройки: виртуальный принтер по умолчанию — не ищет' {
+        Mock Get-DefaultPrinterName { 'Microsoft Print to PDF' }
         Mock Get-Printer { throw 'must not list printers' }
         @(Get-DocumentPrinters @() '' @()).Count | Should Be 0
         Assert-MockCalled Get-Printer -Times 0 -Exactly -Scope It
+    }
+    It 'без сканера и без настройки — принтер Windows по умолчанию (ПК ОТК, 2.13.7)' {
+        Mock Get-DefaultPrinterName { 'Canon iR C3326' }
+        Mock Get-Printer { @($queues + [pscustomobject]@{ Name = 'Canon iR C3326'; DriverName = 'Canon Generic Plus UFR II'; PortName = 'USB003' }) }
+        $found = @(Get-DocumentPrinters @() '' @('TSC MB341', ''))
+        $found.Count | Should Be 1
+        $found[0].name | Should Be 'Canon iR C3326'
+        $found[0].present | Should Be $true
+    }
+    It 'принтер по умолчанию — этикеточный: не документы' {
+        Mock Get-DefaultPrinterName { 'TSC MB341' }
+        Mock Get-Printer { throw 'must not list printers' }
+        @(Get-DocumentPrinters @() '' @('TSC MB341', '')).Count | Should Be 0
     }
     It 'documentPrinter из настроек: нет такой очереди — сообщает её отсутствующей' {
         Mock Get-Printer { $queues }
@@ -264,5 +278,136 @@ Describe 'Настройки скана из ERP' {
         $itemProps['6147'].Value | Should Be 600
         $result.Mime | Should Be 'application/pdf'
         [Text.Encoding]::ASCII.GetString($result.Bytes) | Should Match '/MediaBox \[0 0 72 108\]'
+    }
+}
+
+Describe 'Паспорт ОТК: двусторонний цветной лист (2.13.7)' {
+    BeforeEach {
+        $script:HeartbeatDevices = @{ printers = @(@{ name = 'Canon iR C3326'; kind = 'document'; present = $true }) }
+        Mock Get-MachineId { 'pc-1' }
+    }
+    It 'настройки SumatraPDF: двусторонняя, цвет, копии' {
+        Get-SumatraSettings -Copies 1 -Duplex -Color | Should Be 'duplexlong,color'
+        Get-SumatraSettings -Copies 3 | Should Be '3x'
+    }
+    It 'SumatraPDF есть — печатает им с duplexlong,color, движок Windows не нужен' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true; $script:PassportJob.copies = 1
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { 'C:\Sumatra\SumatraPDF.exe' }
+        Mock Start-SumatraProcess {
+            $process = [pscustomobject]@{ ExitCode = 0 }
+            $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }
+            $process
+        }
+        Mock Invoke-DocumentPrint { throw 'must not render' }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Start-SumatraProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Exe -eq 'C:\Sumatra\SumatraPDF.exe' -and ($Arguments -join ' ').StartsWith('-print-to "Canon iR C3326" -print-settings "duplexlong,color" -silent -exit-when-done "') }
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { $Url -like '*/result' -and $Body.outcome -eq 'spooled' }
+    }
+    It 'SumatraPDF вернул ошибку — failed с кодом' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { 'C:\Sumatra\SumatraPDF.exe' }
+        Mock Start-SumatraProcess {
+            $process = [pscustomobject]@{ ExitCode = 1 }
+            $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }
+            $process
+        }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'error'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Url -like '*/result' -and $Body.outcome -eq 'failed' -and $Body.message -match 'код 1' }
+    }
+    It 'без SumatraPDF — движок Windows с двусторонней печатью драйвера' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { '' }
+        Mock Start-SumatraProcess { throw 'must not run' }
+        Mock Invoke-DocumentPrint { 2 }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { $Duplex -and $Color }
+    }
+    It 'обычный документ склада печатается как прежде, SumatraPDF не ищется' {
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = (New-DocJob -Printer 'Canon iR C3326') } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { throw 'must not look' }
+        Mock Invoke-DocumentPrint { 3 }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Duplex -and -not $Color }
+    }
+}
+
+Describe 'SumatraPDF: своя папка, закреплённый SHA-256, скачивание (2.13.7)' {
+    BeforeEach {
+        $script:SumatraPath = ''
+        $script:SumatraRetryAfter = [DateTime]::MinValue
+        $script:SumatraHome = Join-Path $tmp ('sumatra-' + [guid]::NewGuid().ToString('N'))
+        Mock Get-SumatraRoot { $script:SumatraHome }
+        # Настоящий маленький архив вместо 8 МБ с сайта: внутри — «программа» SumatraPDF-3.5.2-64.exe.
+        $source = Join-Path $tmp ('zip-src-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $source | Out-Null
+        $script:FakeExeSource = Join-Path $source 'SumatraPDF-3.5.2-64.exe'
+        [IO.File]::WriteAllText($script:FakeExeSource, 'MZ fake')
+        $script:FakeZip = Join-Path $tmp ('fake-' + [guid]::NewGuid().ToString('N') + '.zip')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($source, $script:FakeZip)
+        $script:PinnedZip = $script:SumatraZipSha256; $script:PinnedExe = $script:SumatraExeSha256
+        $script:SumatraZipSha256 = (Get-FileHash -LiteralPath $script:FakeZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $script:SumatraExeSha256 = (Get-FileHash -LiteralPath $script:FakeExeSource -Algorithm SHA256).Hash.ToLowerInvariant()
+        Mock Save-SumatraZip { Copy-Item -LiteralPath $script:FakeZip -Destination $OutFile }
+    }
+    AfterEach { $script:SumatraZipSha256 = $script:PinnedZip; $script:SumatraExeSha256 = $script:PinnedExe; $script:SumatraPath = '' }
+    It 'закреплены официальный адрес 3.5.2, SHA-256 архива и программы' {
+        $script:SumatraZipUrl | Should Be 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip'
+        $script:PinnedZip | Should Be '66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989'
+        $script:PinnedExe | Should Be '290e4aa7ed64c728138711c011e89aab7aa48dbc1ae430371dc2be4100b92bf0'
+    }
+    It 'нет в своей папке — скачивает, сверяет архив и программу, кладёт SumatraPDF.exe к себе; второй раз не качает' {
+        $exe = Find-SumatraPdf
+        $exe | Should Be (Join-Path $script:SumatraHome 'SumatraPDF.exe')
+        [IO.File]::ReadAllText($exe) | Should Be 'MZ fake'
+        Find-SumatraPdf | Should Be $exe
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It -ParameterFilter { $Url -eq $script:SumatraZipUrl }
+        @(Get-ChildItem -LiteralPath $script:SumatraHome).Name | Should Be 'SumatraPDF.exe'
+    }
+    It 'SHA-256 архива не совпал — отказ: программы нет, печать движком Windows, повтор не раньше чем через час' {
+        $script:SumatraZipSha256 = '0' * 64
+        Find-SumatraPdf | Should Be ''
+        Test-Path -LiteralPath (Join-Path $script:SumatraHome 'SumatraPDF.exe') | Should Be $false
+        Find-SumatraPdf | Should Be ''
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It
+    }
+    It 'SHA-256 программы в архиве не совпал — отказ, программа не кладётся' {
+        $script:SumatraExeSha256 = '1' * 64
+        Find-SumatraPdf | Should Be ''
+        Test-Path -LiteralPath (Join-Path $script:SumatraHome 'SumatraPDF.exe') | Should Be $false
+    }
+    It 'программа в своей папке подменена — не запускается, удаляется и скачивается заново' {
+        New-Item -ItemType Directory $script:SumatraHome -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $script:SumatraHome 'SumatraPDF.exe'), 'MZ tampered')
+        $exe = Find-SumatraPdf
+        [IO.File]::ReadAllText($exe) | Should Be 'MZ fake'
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It
+    }
+    It 'sumatraPath с другим SHA-256 — отказ, ничего не качает; с закреплённым — берётся он' {
+        New-Item -ItemType Directory $script:SumatraHome -Force | Out-Null
+        $other = Join-Path $script:SumatraHome 'other.exe'
+        [IO.File]::WriteAllText($other, 'MZ other')
+        $script:SumatraPath = $other
+        Find-SumatraPdf | Should Be ''
+        $script:SumatraPath = $script:FakeExeSource
+        Find-SumatraPdf | Should Be $script:FakeExeSource
+        Assert-MockCalled Save-SumatraZip -Times 0 -Exactly -Scope It
+    }
+    It 'имя принтера с кавычкой — SumatraPDF не запускается, печать отклонена' {
+        Mock Start-SumatraProcess { throw 'must not run' }
+        { Invoke-SumatraPrint -Exe 'C:\s.exe' -PrinterName 'Canon "x' -Bytes $script:PdfBytes -Copies 1 -Title 't' -Duplex } | Should Throw 'кавычку'
+        Assert-MockCalled Start-SumatraProcess -Times 0 -Exactly -Scope It
     }
 }

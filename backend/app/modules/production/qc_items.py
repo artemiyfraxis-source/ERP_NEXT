@@ -147,6 +147,14 @@ class DecideItemCommand:
     reason: str = ""
     defect_character: str = ""
     defect_description: str = ""
+    # «Годен» без контролёра: годный окончательный замер ВАЦ, остальной чек-лист уже «годно» (owner 02.12.2026).
+    # Контролёр записывается как AUTOMATIC_INSPECTOR (id — того, кто мерил: FK на пользователя), мерявший — в журнале.
+    automatic: bool = False
+    operator: Actor | None = None
+
+
+AUTOMATIC_ACCEPTANCE = "автоматическая приёмка по замеру ВАЦ"
+AUTOMATIC_INSPECTOR = "автоматически (стенд ВАЦ)"
 
 
 @dataclass(frozen=True)
@@ -391,6 +399,11 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
                                    checked_at=vswr.measured_at)
                            if item.kind == "vswr" and vswr is not None else item for item in review.checks)
             updated = replace(review, state=ReviewState.ACCEPTED, checks=checks, **decided)
+            if command.automatic:
+                updated = replace(updated, reason=AUTOMATIC_ACCEPTANCE, inspector_name=AUTOMATIC_INSPECTOR)
+                details["automatic"] = AUTOMATIC_ACCEPTANCE
+                if command.operator is not None:
+                    details.update(operator=command.operator.name, operator_id=str(command.operator.id))
         elif command.decision == "rework":
             reason = str(command.reason or "").strip()
             if not reason:

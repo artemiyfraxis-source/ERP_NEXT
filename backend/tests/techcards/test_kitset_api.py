@@ -764,6 +764,85 @@ def test_stage_apply_with_a_stale_preview_token_is_409_and_writes_nothing(kitset
     assert [item["kind"] for item in plan_preview.json()["kbs"][0]["close"]] == ["kit_request"]
 
 
+def _worked_task(number: str, kb: str = "КБ1"):
+    """A running shop task of 708К.4 with a box of 4 pcs handed in — work done."""
+    from uuid import uuid4
+
+    from app.modules.production.domain import ProductionOperation, ProductionTask
+    from app.modules.production.infrastructure import ProductionBoxRow
+
+    task = ProductionTask.create(
+        number=number, source_idempotency_key=f"task-{number}", source_fingerprint="fp", project="708К.4", item=kb,
+        name="Жгут", quantity=10, fulfillment_request_id=None, deadline=None, launched_by="Мастер",
+        created_at=datetime(2026, 9, 29, 9, 0), operations=(ProductionOperation.create(
+            position=1, code="OP-01", stage="Разделка", description="Кабель", seconds_per_unit=Decimal("60"),
+            setup_seconds=Decimal("0"), quantity=10,
+        ),),
+    )
+    with app.state.production_uow_factory() as uow:
+        uow.production.add(task)
+        uow.session.add(ProductionBoxRow(
+            id=uuid4(), version=1, task_id=task.id, operation_id=task.operations[0].id, item=kb, operation_position=1,
+            operator_id=uuid4(), quantity=Decimal(4), consumed=Decimal(0), reserved=Decimal(0),
+            status="Закрыта оператором", created_at=datetime(2026, 9, 29, 9, 30), return_reason="", rejected=Decimal(0),
+        ))
+        uow.commit()
+    return task
+
+
+def _task_status(task) -> str:
+    with app.state.production_uow_factory() as uow:
+        return uow.production.get(task.id).status.value
+
+
+def test_a_stage_that_cancels_a_worked_task_is_409_with_the_list_until_confirmed(kitset_api):
+    """Владелец 02.12.2026: смена этапа не отменяет молча задание, по которому уже работали — 409 со списком на всех
+    трёх путях записи, отмена — только с `confirm_cancel`."""
+    client, _lot = kitset_api
+    _load(client)
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit", "production": "edit"})
+    task = _worked_task("ПЗ-0083")
+    work = "коробки: 1"
+
+    preview = client.get("/api/techcards/kitsets/708К.4/status/preview", params={"value": "Принято складом", "kb": "КБ1"})
+    assert preview.status_code == 200, preview.text
+    [flagged] = [item for item in preview.json()["close"] if item["kind"] == "task"]
+    assert (flagged["worked"], flagged["work"]) == (True, work)
+    token = preview.json()["preview_token"]
+
+    refusals = [
+        client.post("/api/techcards/kitsets/708К.4/marks", json={
+            "kb": "КБ1", "kind": "stage", "value": "Принято складом", "preview_token": token,
+        }),
+        client.post("/api/production/plan/events", json={
+            "project": "708К.4", "kind": "stage", "item_index": "КБ1", "value": "Принято складом", "preview_token": token,
+        }),
+        client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Принято складом"}),
+    ]
+    for refused in refusals:
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert detail["code"] == "worked_tasks" and detail["preview_token"]
+        assert detail["tasks"] == [{"id": str(task.id), "number": "ПЗ-0083", "name": "Жгут", "work": work}]
+        assert detail["message"] == (
+            f"Будут отменены задания с выполненной работой: ПЗ-0083 ({work}). Подтвердите отмену или выберите «ОТК»."
+        )
+    assert _task_status(task) == "Запущено"
+    assert client.get("/api/techcards/kitsets/708К.4").json()["journal"] == []
+
+    # «ОТК» — задание остаётся без подтверждения: изделия идут в ОТК по коробкам.
+    to_qc = client.post("/api/techcards/kitsets/708К.4/marks", json={"kb": "КБ1", "kind": "stage", "value": "ОТК"})
+    assert to_qc.status_code == 200, to_qc.text
+    assert [item["label"] for item in to_qc.json()["change"]["keep"] if item["kind"] == "task"] == ["Задание ПЗ-0083 · Жгут"]
+    assert _task_status(task) == "Запущено"
+
+    confirmed = client.post("/api/production/plan/events", json={
+        "project": "708К.4", "kind": "stage", "item_index": "КБ1", "value": "Принято складом", "confirm_cancel": True,
+    })
+    assert confirmed.status_code == 201, confirmed.text
+    assert _task_status(task) == "Отменено"
+
+
 def test_the_old_stage_word_is_refused_on_every_write_route(kitset_api):
     """«КБ на складе» — слово прежней лестницы (до 12.10): новая запись с ним — 422 с подсказкой нового этапа."""
     client, _lot = kitset_api

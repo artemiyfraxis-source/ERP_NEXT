@@ -40,6 +40,7 @@ from app.workflows.folders_from_calc import (
 )
 from app.workflows import project_kitset as flow
 from app.workflows import project_track as track_flow
+from app.workflows import stage_cascade
 
 from .application import CreateProjectTechcardCommand, create_project_techcard
 from .kitsets import (
@@ -133,7 +134,9 @@ def _run(operation):
         WarehouseValidationError,
     ) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    except (ConcurrentFulfillmentUpdate, StageChangeConflict) as error:  # changed since the screen was loaded
+    except StageChangeConflict as error:  # changed since the screen was loaded, or worked tasks not confirmed
+        raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error
+    except ConcurrentFulfillmentUpdate as error:  # changed since the screen was loaded
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (IntegrityError, StaleDataError, reserve_flow.ConcurrentKitsetUpdate) as error:
         raise HTTPException(status_code=409, detail="Карточка проекта изменена конкурентно — обновите") from error
@@ -602,6 +605,8 @@ class MarkPayload(BaseModel):
     reason: str = Field(default="", max_length=2000)
     # Из предпросмотра: изменилось закрываемое (задания, заявки, резервы) или этапы — 409.
     preview_token: str = Field(default="", max_length=64)
+    # Подтверждена отмена заданий с выполненной работой; без него такая смена — 409 со списком.
+    confirm_cancel: bool = False
 
 
 class KbProgressPayload(BaseModel):
@@ -677,7 +682,7 @@ def mark(
     if payload.kind == "stage":
         change = _run(lambda: flow.change_project_stage(flow.ChangeProjectStageCommand(
             project=kitset.project, value=payload.value, kb=payload.kb, reason=payload.reason or payload.text,
-            actor=principal.actor, now=now, preview_token=payload.preview_token,
+            actor=principal.actor, now=now, preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
         ), _stage_state(request, kitset, payload.kb), factory))
         last = change.events[-1] if change.events else None
         return {
@@ -702,6 +707,8 @@ class StatusPayload(BaseModel):
     reason: str = Field(default="", max_length=2000)
     # Этап — из предпросмотра: изменилось закрываемое или этапы — 409.
     preview_token: str = Field(default="", max_length=64)
+    # Этап: подтверждена отмена заданий с выполненной работой; без него такая смена — 409 со списком.
+    confirm_cancel: bool = False
 
 
 @router.post("/{project}/status")
@@ -724,6 +731,7 @@ def change_status(
         action=payload.action, value=payload.value,
         text=(payload.reason or payload.text) if stage else payload.text, actor=principal.actor, now=now,
         preview_token=payload.preview_token if stage else "", field=payload.field,
+        confirm_cancel=payload.confirm_cancel if stage else False,
     ), factory, techcards=techcards_factory(request), fulfillment=fulfillment_factory(request),
         shipping=shipping_factory(request)))
     if isinstance(result, flow.ProjectStageChange):
