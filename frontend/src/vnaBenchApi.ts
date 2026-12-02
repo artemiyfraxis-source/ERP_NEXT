@@ -235,6 +235,8 @@ export interface VnaBenchSession {
   characterization?: KitView | null;
   /** Сетка калибровки сеанса: «1–18 000 МГц, 2001 точка, −5 дБм». */
   profile?: VnaBenchProfile | null;
+  /** Переходы, которые оператор поставил на кабели порта 1 / 2: действуют на все следующие изделия сеанса. */
+  ports?: { port1?: string | null; port2?: string | null };
 }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
@@ -515,6 +517,9 @@ export const vnaBenchApi = {
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
   /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
    *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
+  /** Переходы на кабелях порта 1 / 2 на весь сеанс (владелец 02.12.2026): следующие изделия берут их, если подходят. */
+  ports: (sessionId: string, version: number, ports: { port1?: string | null; port2?: string | null }) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/ports`, { version, port1: ports.port1 || null, port2: ports.port2 || null }),
   preview: (sessionId: string, version: number, target: VnaBenchTarget) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/preview`, { version, target }),
   /** «Показать на ВАЦ»: сохранённый экран — на S2VNA в откалиброванном сеансе, без развёртки; калибровка остаётся. */

@@ -210,8 +210,8 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
-      {(!session || !ours) && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
-        {busy === "open" ? "Настраиваем…" : "Настроить ВАЦ под задание"}</button>}
+      {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
+        {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}
       {session && ours && action.kind !== "open" && <button type="button" className="primary small"
         disabled={Boolean(busy) || commandBusy || action.kind === "wait" || (action.kind === "measure" && !benchTarget) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}

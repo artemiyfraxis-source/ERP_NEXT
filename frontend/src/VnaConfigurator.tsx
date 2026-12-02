@@ -64,6 +64,7 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
   /** Поле скана (форма поиска рабочего места) — справа в заголовке. */
   scan: ReactNode; kitLabel?: string; refresh: string;
   onPick: (target: VnaBenchTarget | null) => void;
+  /** Переходы на портах — на весь сеанс (сервер, `/ports`); план показывает, какие стоят для этого объекта. */
   onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
   onOverview: (overview: VswrTaskOverview | null) => void;
 }) {
@@ -96,18 +97,19 @@ export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId,
             </div> : null}
     {shown === "si" && !siChosen && !kitLabel && <VnaTargetList sessionId={sessionId} query={query} visible={!looking}
       onPick={(next) => onPick(next)} />}
-    {target && target.kind !== "instrument" && plan?.adapter_choices && <PortPickers target={target} plan={plan} locked={locked} onPorts={onPorts} />}
+    {target && target.kind !== "instrument" && plan?.adapter_choices && <PortPickers plan={plan} locked={locked} onPorts={onPorts} />}
   </section>;
 }
 
-/** Переходы стенда на портах (владелец 02.12.2026): план подставляет свои, оператор ставит те, что на кабелях. */
-function PortPickers({ target, plan, locked, onPorts }: {
-  target: Extract<VnaBenchTarget, { kind: "assembly" | "adhoc" }>; plan: VnaBenchPlan; locked: boolean;
+/** Переходы стенда на портах (владелец 02.12.2026): план подставляет свои, оператор ставит те, что на кабелях — на весь
+ *  сеанс: «Измерить следующее» и новый объект берут их же, если они подходят к его разъёмам. */
+function PortPickers({ plan, locked, onPorts }: {
+  plan: VnaBenchPlan; locked: boolean;
   onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
 }) {
   const choices = plan.adapter_choices ?? { port1: [], port2: [] };
   const planned = (end: "A" | "B") => (plan.adapters ?? []).find((adapter) => adapter.end === end)?.instrument_id ?? "";
-  const port1 = target.port1 ?? planned("A"), port2 = target.port2 ?? planned("B");
+  const port1 = planned("A"), port2 = planned("B");
   if (!choices.port1.length && !choices.port2.length) return null;
   const swappable = Boolean(port1 && port2) && choices.port1.some((c) => c.instrument_id === port2)
     && choices.port2.some((c) => c.instrument_id === port1);
@@ -158,7 +160,7 @@ function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther
         <select name="vna-otk-serial" value={String(target.position)} disabled={locked}
           onChange={(event) => {
             const serial = overview.serials.find((row) => String(row.position) === event.target.value);
-            if (serial) onPick({ ...otkTarget(overview.task, serial), port1: target.port1, port2: target.port2 });
+            if (serial) onPick(otkTarget(overview.task, serial));
           }}>
           {overview.serials.map((serial) => <option key={serial.position} value={serial.position}>
             {serialName(serial)} — {serialState(serial)}</option>)}

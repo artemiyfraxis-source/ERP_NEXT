@@ -146,6 +146,8 @@ def arinst_solve(snapshot, standards):
 # Owner 02.12.2026: 1601 points (step 11,25 МГц) refused a 1 m КБ by прил. А.2 (≤ 9,8 МГц) — the full grid is 2001 points
 # (step 9,0 МГц) by default and finer when the chosen КБ needs it (`points_for_step`).
 ADAPTER_POINTS = 2001
+# The finest full grid the bench opens (review #1093): a КБ that needs more points is calibrated on its own ETK band.
+FULL_GRID_MAX_POINTS = 4001
 
 
 def points_for_step(step_mhz: float | None) -> int:

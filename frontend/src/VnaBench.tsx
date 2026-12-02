@@ -816,6 +816,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [candidates, setCandidates] = useState<VnaBenchTarget[] | null>(null);
   const [target, setTarget] = useState<VnaBenchTarget | null>(() => session?.items.at(-1)?.target ?? null);
   const [plan, setPlan] = useState<VnaBenchPlan | null>(null);
+  // The session the plan was made for: right after a reopen the old plan still says «another calibration».
+  const [planSession, setPlanSession] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
   const [missing, setMissing] = useState("");
@@ -846,7 +848,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     try {
       const result = await vnaBenchApi.plan(sessionId, next);
       if (request !== planRequest.current) return;
-      setPlan(result);
+      setPlan(result); setPlanSession(sessionId);
       // Экран объекта — сразу на ВАЦ, до «Измерить»: при подключении на непрерывной развёртке видны его линии нормы.
       if (!result.refusal && ready && canEdit && !busy && session && session.owned !== false)
         void act("preview", () => vnaBenchApi.preview(session.id, session.version, next));
@@ -905,13 +907,19 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     void lookup(text, true);
   }, [linkedNumber]);
 
-  /** Оснастка, верхняя частота или переходы на портах изменились — тот же объект, новый план. */
-  function retarget(change: Partial<{ left: VnaBenchFixture | null; right: VnaBenchFixture | null; fmax_ghz: number | null;
-    port1: string | null; port2: string | null }>) {
+  /** Оснастка или верхняя частота изменились — тот же объект, новый план. */
+  function retarget(change: Partial<{ left: VnaBenchFixture | null; right: VnaBenchFixture | null; fmax_ghz: number | null }>) {
     if (!target) return;
     const next = { ...target, ...change } as VnaBenchTarget;
     setTarget(next);
     void loadPlan(next);
+  }
+
+  /** Переходы на кабелях портов — на весь сеанс; план объекта пересчитывается с ними. */
+  async function setPorts(ports: { port1?: string | null; port2?: string | null }) {
+    if (!session || !canEdit) return;
+    await act("ports", () => vnaBenchApi.ports(session.id, session.version, ports));
+    if (target) await loadPlan(target);
   }
 
   function applyFmax() {
@@ -930,7 +938,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const item = benchItem(session, target);
   // Замер объекта идёт (не окончательный и не отказ) — выбор, цепочку и частоту не меняют.
   const inProgress = item !== null && !itemDone(item);
-  const wrongCalibration = plan?.refusal?.code === "other_calibration";
+  const wrongCalibration = plan?.refusal?.code === "other_calibration" && planSession === sessionId;
   const kitView = session?.characterization ?? null;
   const kitTarget = target?.kind === "instrument" && target.kit ? target : null;
   // «Характеристика мер»: отсканирован набор SMA-MF06 или открыт его сеанс (другой объект ведёт в обычный замер).
@@ -973,6 +981,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   // Сеанс ещё не откалиброван, а выбранному объекту нужна другая сетка: сеанс сам переоткрывается под объект — терять
   // нечего (владелец 02.12.2026: «калибровка — под то, что меряем»). После калибровки — только по кнопке.
   const reopened = useRef("");
+  const chosenKey = target ? targetKey(target) : "";
+  useEffect(() => { if (reopened.current && reopened.current !== chosenKey) reopened.current = ""; }, [chosenKey]);
   useEffect(() => {
     if (!wrongCalibration || !session || !target || stepsDone || session.items.length || session.command || !canEdit || busy
       || blockedStart || session.owned === false) return;
@@ -1085,7 +1095,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       locked={inProgress || busy && running} sessionId={sessionId} query={query} looking={looking}
       kitLabel={kitMode ? `Набор мер ${kitView?.kit.number ?? kitTarget?.number ?? ""} SMA-MF06 — характеристика мер` : undefined}
       refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
-      onPick={(next) => void pick(next)} onPorts={(ports) => retarget(ports)} onOverview={setOverview}
+      onPick={(next) => void pick(next)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview}
       scan={<form className="vna-bench-find" onSubmit={(event) => void find(event)}>
         <input name="vna-object" aria-label="Скан этикетки или номер" value={query} onChange={(event) => setQuery(event.target.value)}
           placeholder="Скан: FRX.831К.КБ2.3, СИ.035, N8B140…" autoComplete="off" spellCheck={false} />
@@ -1155,7 +1165,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       </div>}
       {target.kind === "assembly" && <TaskTiles taskId={target.task_id} current={target.position}
         refresh={`${item?.id ?? ""}:${verdict?.code ?? ""}:${item?.connections.length ?? 0}:${verdict?.final ?? ""}`}
-        onPick={(picked) => void pick({ ...picked, port1: target.port1, port2: target.port2 } as VnaBenchTarget)} onOverview={setOverview} />}
+        onPick={(picked) => void pick(picked)} onOverview={setOverview} />}
       {plan && !wrongCalibration && <PlanCard plan={plan} />}
       {target.kind === "assembly" && <p className="muted-text vna-measure-task">Задание {target.task_number}, позиция {target.position}</p>}
     </section>}

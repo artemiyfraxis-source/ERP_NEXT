@@ -242,6 +242,12 @@ class PreviewInput(Version):
     target: Target
 
 
+class PortsInput(Version):
+    """The stand adapters mounted on the cables of port 1 / 2 for the whole session; None — the plan's own pick."""
+    port1: UUID | None = None
+    port2: UUID | None = None
+
+
 class CheckInput(Version):
     kind: Literal["flex", "weekly", "monthly"]
     instrument_id: UUID | None = None                                # СИ.009 / the 6650F27 card; default — the only one
@@ -613,12 +619,13 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
 
 def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
                    top_hz: float | None = None, chosen: dict | None = None,
-                   choices: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
+                   choices: dict | None = None, mounted: dict | None = None) -> tuple[list[dict], str | None, dict | None]:
     """Per side of the item (А → кабель порта 1, Б → кабель порта 2): the registry adapter between the cable end and the
     item connector, with its characterization file — the operator's (`chosen` by side) when given, else the first with
-    a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers.
+    a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers; `mounted` — the
+    session's adapters on the ports, taken when they fit (else the plan's own pick).
     → (chain, refusal text, the adapter to measure first)."""
-    chosen = chosen or {}
+    chosen, mounted = chosen or {}, mounted or {}
     rf = RfRepository(uow.session)
     details = rf.list()
     cards = {card.id: card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
@@ -669,6 +676,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"])
                                   for c in candidates]
         wanted = chosen.get(port_side)
+        if wanted is None and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates):
+            wanted = mounted.get(port_side)
         if wanted is not None:
             picked = next((c for c in candidates if c["instrument_id"] == str(wanted)), None)
             if picked is None:
@@ -686,7 +695,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
         if picked["problem"]:
             return chain, f"Сначала померьте переход {picked['number']} ({picked['text']}) заново: {picked['problem']}", picked
     if len(chain) == 2 and chain[0]["instrument_id"] == chain[1]["instrument_id"]:
-        return chain, "Один и тот же переход не может стоять на обоих портах — выберите для порта 2 другой", None
+        return chain, (f"Переход {chain[0]['number']} выбран и для порта 1, и для порта 2 — один переход не может стоять на "
+                       "обоих портах; выберите для одного из них другой"), None
     return chain, None, None
 
 
@@ -744,6 +754,12 @@ def _adhoc_target(desc: dict) -> dict:
 def _ports(target) -> dict:
     """The stand adapters the operator chose per port (target `port1` / `port2`) — kept in the run for its view."""
     return {key: str(value) for key in ("port1", "port2") if (value := getattr(target, key, None)) is not None}
+
+
+def _mounted(row) -> dict:
+    """The stand adapters the operator set for the session (`/ports`) by side: every new item takes them by default."""
+    ports = row.snapshot.get("ports") or {}
+    return {side: UUID(ports[key]) for side, key in (("left", "port1"), ("right", "port2")) if ports.get(key)}
 
 
 def _unit_name(target: dict) -> str:
@@ -935,7 +951,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
-                       profile=_profile_view(row),
+                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {},
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
@@ -1403,7 +1419,11 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                                         band="low", captures=[])
             profile = kc.band_profile("low")
         elif payload.assembly is None:
-            profile = bench.adapter_profile(bench.points_for_step(payload.step_mhz))
+            points = bench.points_for_step(payload.step_mhz)
+            if points > bench.FULL_GRID_MAX_POINTS:
+                raise Refusal("points_over_limit", f"Сетке 1 МГц – 18 ГГц с таким шагом нужно {points} точек, больше "
+                                                   f"{bench.FULL_GRID_MAX_POINTS} — откройте сеанс для КБ на полосе её ЭТК")
+            profile = bench.adapter_profile(points)
         else:
             plan = vna_plan(payload.assembly.task_id, operation_id, vna_id, principal, now, factory, techcards_factory,
                             refs_factory)
@@ -1949,7 +1969,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             choices: dict = {}
             chain, problem, first = _adapter_chain(uow, row, [("A", desc["connector_a"]), ("B", desc["connector_b"])],
                                                    refs()[0], as_utc(now or datetime.now(MOSCOW)).astimezone(MOSCOW).date(), top,
-                                                   chosen={"left": target.port1, "right": target.port2}, choices=choices)
+                                                   chosen={"left": target.port1, "right": target.port2}, choices=choices,
+                                                   mounted=_mounted(row))
             port_choices = _port_choices_view(choices)
             if problem:
                 card_, _ = refused("adapter_uncharacterized" if first else "no_adapter", problem)
@@ -2027,9 +2048,14 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         if task is None or target.position > task.quantity:
             raise ValueError("Позиция изделия выходит за количество задания")
         port_choices = _assembly_port_choices(uow, assembly.get("adapters") or [])
-        ports = _ports(target)
+        # The operator's choice for this item, else the session's mounted adapters where they fit this КБ's ports.
+        mounted = _mounted(row)
+        wanted = {key: getattr(target, key) or (mounted.get(side) if any(
+            c["instrument_id"] == str(mounted.get(side)) for c in port_choices.get(side, ())) else None)
+            for side, key in (("left", "port1"), ("right", "port2"))}
+        ports = {key: str(value) for key, value in wanted.items() if value is not None}
         if ports:
-            assembly = _choose_ports(uow, row, assembly, target, port_choices, now)
+            assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
         spec = _screen(uow, "assembly")
         plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"]),
@@ -2116,7 +2142,7 @@ def _assembly_port_choices(uow, adapters: list[dict]) -> dict:
     return result
 
 
-def _choose_ports(uow, row, assembly: dict, target: Target, choices: dict, now) -> dict:
+def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, now) -> dict:
     """The operator's stand adapters per port instead of the planner's (owner 02.12.2026: «N8B140 стоял на порту 1»):
     each must be an adapter of the same kind as the plan's on that port; its orientation follows its interface order,
     and it is judged (file, 12 months / 100 matings, applicability, grid) like the planner's own."""
@@ -2126,7 +2152,7 @@ def _choose_ports(uow, row, assembly: dict, target: Target, choices: dict, now) 
     band = assembly["band_mhz"]
     grid = bench.session_grid(_profile(row))
     for side, key in (("left", "port1"), ("right", "port2")):
-        wanted = getattr(target, key)
+        wanted = wanted_ports.get(key)
         if wanted is None:
             continue
         port = 1 if side == "left" else 2
@@ -2179,9 +2205,14 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
                             f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
                             "нужна калибровка на полосе этой КБ")
     if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
-        raise _GridMismatch(f"Шаг калибровки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
-                            f"{number_text(float(source['target_step_mhz']), 4)} МГц — нужна калибровка на более частой сетке",
-                            float(source["target_step_mhz"]))
+        need = float(source["target_step_mhz"])
+        text = (f"Шаг калибровки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
+                f"{number_text(need, 4)} МГц")
+        # Review #1093: the full grid stops at 4001 points; a finer step than that — the КБ's own session on its band.
+        if bench.points_for_step(need) > bench.FULL_GRID_MAX_POINTS:
+            raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
+                                "калибровка на полосе этой КБ")
+        raise _GridMismatch(f"{text} — нужна калибровка на более частой сетке", need)
     through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
                and chains.get("mode") == "two_port"
                and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
@@ -2255,6 +2286,30 @@ def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], flo
         card, rf = _card(uow, UUID(run["instrument_id"]))
         item = item_limits(card.inventory_number, card.name, rf, stop_hz=run["fmax_hz"])
     return item, (profile.start_hz, profile.stop_hz), None
+
+
+@router.post(PREFIX + "/sessions/{session_id}/ports")
+def set_ports(session_id: UUID, payload: PortsInput, principal: Person, now: Now, factory: Factory):
+    """Owner 02.12.2026 (review #1093): the stand adapters the operator mounted on the cables of port 1 / 2 stay for the
+    whole session — every next item and «Измерить следующее» take them where they fit its ports (the plan checks the
+    kind per item). Only registry adapters, two different ones."""
+    def action(uow, repository, row):
+        _version(row, payload.version)
+        if row.state != "ready":
+            raise Refusal("device_busy", "Дождитесь окончания команды")
+        ports = {}
+        for key in ("port1", "port2"):
+            instrument_id = getattr(payload, key)
+            if instrument_id is None:
+                continue
+            card, rf = _card(uow, instrument_id)
+            if rf.role != "adapter":
+                raise ValueError(f"{card.inventory_number} — не переход стенда: на порт ставят только переходы из реестра")
+            ports[key] = str(instrument_id)
+        if ports.get("port1") and ports.get("port1") == ports.get("port2"):
+            raise ValueError("Один переход не может стоять на обоих портах — выберите для одного из них другой")
+        repository.set_ports(row, ports, now)
+    return _act(factory, session_id, principal, now, action)
 
 
 @router.post(PREFIX + "/sessions/{session_id}/preview")

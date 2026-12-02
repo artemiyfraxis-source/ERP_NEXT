@@ -230,7 +230,7 @@ it("reopens a not yet calibrated session for the chosen КБ by itself — there
   await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ assembly: { task_id: "t1", operation_id: null } }));
 });
 
-it("lets the operator put the stand adapters on the ports and swap them; the plan follows the choice", async () => {
+it("lets the operator put the stand adapters on the ports for the session and swap them; the plan follows", async () => {
   const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "N-C58F", connector_b: "N-C58F", cable: "RG-58 C/U", length_mm: 1000, name: "Сборка" };
   const choices = [{ instrument_id: "si-008", number: "СИ.008", name: "Переход", text: "SMA розетка – N вилка" },
     { instrument_id: "si-009", number: "СИ.009", name: "Переход", text: "SMA розетка – N вилка" }];
@@ -243,8 +243,14 @@ it("lets the operator put the stand adapters on the ports and swap them; the pla
   render(<VnaBench canEdit />);
   const ports = await screen.findByRole("group", { name: "Переходы на портах" });
   expect(within(ports).getByLabelText("Порт 1")).toHaveValue("si-008");
+  // The ports are the session's (review #1093): saved on the server, then the plan of the same object is made again.
+  const mounted = vi.spyOn(vnaBenchApi, "ports").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)],
+    ports: { port1: "si-009", port2: "si-008" } }) }));
+  const calls = planned.mock.calls.length;
   fireEvent.click(within(ports).getByRole("button", { name: "Поменять переходы портов местами" }));
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...adhoc, port1: "si-009", port2: "si-008" }));
+  await waitFor(() => expect(mounted).toHaveBeenCalledWith("s1", 7, { port1: "si-009", port2: "si-008" }));
+  await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
+  expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
 });
 
 it("opens the methodology page from the action row", async () => {
