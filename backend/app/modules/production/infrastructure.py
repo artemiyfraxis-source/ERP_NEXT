@@ -1198,6 +1198,8 @@ class SqlAlchemyProductionRepository:
             row = self.session.get(ProductionTaskRow, task.id)
             if row is not None:
                 SqlAlchemyCuttingRepository(self.session).check_task_change(self.get(task.id), task)
+        # The pinned revision as stored before this save: the cutting rows refuse only a save that re-pins the task.
+        previous_revision = row.techcard_revision if row is not None else task.techcard_revision
         if self.resources is not None:
             self.resources.record_task(task)
         if row is None:
@@ -1291,7 +1293,7 @@ class SqlAlchemyProductionRepository:
                 ))
         for stale in existing.values():
             self.session.delete(stale)
-        SqlAlchemyCuttingRepository(self.session).task_changed(task)
+        SqlAlchemyCuttingRepository(self.session).task_changed(task, previous_revision=previous_revision)
 
     def worked(self, task_ids) -> set[UUID]:
         """Задания со следом работы: короб, сессия, выработка, брак или «взял/закончил» в доле монтажника."""

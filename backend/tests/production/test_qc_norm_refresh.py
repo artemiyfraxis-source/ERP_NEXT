@@ -208,3 +208,35 @@ def test_an_otk_attempt_built_on_the_old_norm_cannot_open_after_the_refresh(prod
         attempt(1)
     with pytest.raises(ProductionValidationError):  # the current norm passes this check (the item is not handed yet)
         attempt(2)
+
+
+def test_a_task_repinned_before_its_group_started_still_saves(production_api):  # noqa: F811
+    """Prod 02.12 (ПЗ-0083 / ПЗ-0084): the task was re-pinned (rev 1 → 2) while its cutting row kept the rev-1 snapshot,
+    then the group started. Saves that do not re-pin the task go through — «Обновить норму ОТК» to rev 3 among them;
+    a real re-pin on the started group is still refused."""
+    from app.modules.production.cutting_infrastructure import CuttingGroupRow
+
+    client, operator = production_api
+    card = issue("КБ1", _coax(document()))
+    batch(client, [card])
+    _new_revision(card, _coax(document()))  # revision 2: the same ETK
+    task = _tasks()["КБ1"]
+    repinned = client.post(f"/api/production/tasks/{task.id}/norms/refresh", json={"version": task.version})
+    assert repinned.status_code == 200, repinned.text
+    assert groups(client)[0]["rows"][0]["techcard_revision"] == 1  # the row keeps its rev-1 snapshot
+    with app.state.production_uow_factory() as uow:  # the group started on that row (as on prod)
+        uow.session.execute(update(CuttingGroupRow).values(state="frozen", started_at=NOW))
+        uow.commit()
+    _new_revision(card, _coax(document(), NEW_NORM))  # revision 3: only the acceptance norm
+    task = _tasks()["КБ1"]
+    assert task.techcard_revision == 2
+    _as({"quality": "edit", "production": "edit"})
+
+    refreshed = _refresh(client, task)
+
+    assert refreshed.status_code == 200, refreshed.text
+    assert (refreshed.json()["task"]["techcard_revision"], refreshed.json()["task"]["qc_norm_revision"]) == (2, 3)
+    repin = client.post(f"/api/production/tasks/{task.id}/norms/refresh",
+                        json={"version": refreshed.json()["task"]["version"]})
+    assert repin.status_code == 422 and "Группа резки уже начата" in repin.json()["detail"], repin.text
+    assert _tasks()["КБ1"].techcard_revision == 2
