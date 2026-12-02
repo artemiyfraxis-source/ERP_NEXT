@@ -24,3 +24,15 @@
 .ship-track { margin: 6px 0 0; font-size: 13px; }
 .ship-no-upd { margin: 6px 0 0; font-size: 13px; color: var(--tone-warn); }
 .ship-pack-decision { margin: 4px 0; font-size: 13px; }
+
+/* «Как у этого заказчика раньше» (01.12.2026): строка подсказки над полями пустой карточки доставки. */
+.dispatch-suggest { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 10px; padding: 6px 10px; font-size: 13px;
+  background: var(--primary-soft, #eef3fd); border: 1px solid var(--border); border-radius: 6px; }
+.dispatch-suggest .dispatch-suggest-text { flex: 1 1 320px; overflow-wrap: anywhere; }
+.dispatch-suggest-more { flex-basis: 100%; margin: 2px 0 0; padding: 0; list-style: none; }
+.dispatch-suggest-more li { display: flex; gap: 10px; align-items: baseline; padding: 2px 0; }
+.customers-table-note { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
+.customer-lines { display: grid; gap: 2px; }
+.customer-lines span { overflow-wrap: anywhere; }
+.customer-lines .muted { white-space: nowrap; }
+@media (pointer: coarse) { .dispatch-suggest button { min-height: 40px; } }

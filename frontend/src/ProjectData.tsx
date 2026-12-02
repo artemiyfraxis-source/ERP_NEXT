@@ -3,6 +3,7 @@ import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField
 import { PageWindow } from "./PageWindow";
 import { CARRIERS, PICKUP_CARRIER, isPickup } from "./carriers";
 import { UPD_TYPES } from "./ShipmentData";
+import { normalizePhone } from "./phone";
 
 /* Данные отправки проекта — карточка, которую наследуют новые отправки (владелец 14.10 и 28.10). Те же поля и тот же вид,
    что в окне данных отправки; реквизиты проекта, плановая дата и комментарий — в свёрнутом блоке, не на панели упаковки.
@@ -66,7 +67,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
           {carrier && !(CARRIER_CHOICES as readonly string[]).includes(carrier) && <option value={carrier}>{carrier} (прежнее)</option>}</select></label>}
         <label className={pickup || !delivery ? "ship-span2" : undefined}>Организация<input aria-label="Организация" placeholder="как в документах" value={receiver} onChange={(event) => setReceiver(event.target.value)} /></label>
         <label>Получатель<input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} onChange={(event) => setContact(event.target.value)} /></label>
-        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} onBlur={(event) => setPhone(normalizePhone(event.target.value))} /></label>
         {carrierTrip && <label className="ship-span2">Адрес доставки<input aria-label="Адрес доставки" value={point} onChange={(event) => setPoint(event.target.value)} /></label>}
         <label>УПД<select aria-label="Тип УПД" value={updType} onChange={(event) => setUpdType(event.target.value)}>
           <option value="">не выбран</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
@@ -157,7 +158,8 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: 
                 {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 {draft[key] && !choices.some(([value]) => value === draft[key]) && <option value={draft[key]}>{draft[key]} (прежнее)</option>}
               </select> : <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]}
-                placeholder={different && !edited[key] ? "разные" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : undefined} onChange={(event) => set(event.target.value)} />}
+                placeholder={different && !edited[key] ? "разные" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : undefined} onChange={(event) => set(event.target.value)}
+                onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== event.target.value) set(next); } : undefined} />}
             </label>
             {refreshed && <span className="muted">Сейчас: {items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}</span>}
           </div>;

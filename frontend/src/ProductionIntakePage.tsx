@@ -3,6 +3,7 @@ import { failureText, shippingApi, type ItemAddressee, type Principal, type Proj
 import { DispatchCard } from "./DispatchCard";
 import type { DispatchStage } from "./dispatchStage";
 import { IntakePositionsWindow } from "./IntakePositionsWindow";
+import { CustomersWindow } from "./CustomersWindow";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { formatNumber, NBSP, plural } from "./format";
 import { actShares, type DataRow } from "./dispatchPositionRows";
@@ -68,7 +69,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   // `?tab=journal` открывает только «Журнал»; `?shipment=` — окно отправки, а если её нет на доске (старше 30 дней, отменена) — «Журнал».
   const linkedShipment = useRef(linked.current.get("tab") === "journal" ? null : linked.current.get("shipment"));
   const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: null } : null);
-  const [header, setHeader] = useState<"journal" | "positions" | "good" | "request" | null>(linked.current.get("tab") === "journal" ? "journal" : null);
+  const [header, setHeader] = useState<"journal" | "positions" | "good" | "request" | "customers" | null>(linked.current.get("tab") === "journal" ? "journal" : null);
   const [label, setLabel] = useState<{ grn: string; result: PrintResult | null; error: string; busy: boolean } | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
@@ -281,6 +282,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     <header className="page-head"><h1>Приёмка с производства</h1>
       <div className="page-actions">
         <button type="button" className="secondary small" onClick={() => setHeader("journal")}>Журнал</button>
+        <button type="button" className="secondary small" onClick={() => setHeader("customers")}>Заказчики</button>
         <button type="button" className="secondary small" onClick={() => setHeader("positions")}>Все позиции (Excel)</button>
         {canManage && <button type="button" className="secondary small" onClick={() => setHeader("request")}>+ Заявка на отгрузку</button>}
         {canManage && <button type="button" className="secondary small" onClick={() => setHeader("good")}>+ Позиция ГП</button>}
@@ -307,6 +309,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}
     {header === "positions" && <IntakePositionsWindow shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts}
       canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} close={() => setHeader(null)} />}
+    {header === "customers" && <CustomersWindow close={() => setHeader(null)} />}
     {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
     {header === "good" && <RegisterGoodWindow reload={reload} close={() => setHeader(null)} />}
     {header === "request" && <CreateShipmentWindow reload={reload} close={() => setHeader(null)} />}

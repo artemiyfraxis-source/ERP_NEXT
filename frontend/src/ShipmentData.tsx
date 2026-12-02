@@ -10,6 +10,7 @@ import { ScanDeviceLine } from "./ScanAgent";
 import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
+import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
 import "./dispatch.css";
@@ -216,7 +217,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       {!shipped && <div className="ship-block"><h3>Адрес</h3><div className="ship-form">
         <label>Организация<input aria-label="Организация" placeholder="как в документах" value={receiver} readOnly={!canEditHead} onChange={canEditHead ? (event) => setReceiver(event.target.value) : undefined} /></label>
         <label>Получатель<input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} readOnly={!canEditHead} onChange={canEditHead ? (event) => setContact(event.target.value) : undefined} /></label>
-        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPhone(event.target.value) : undefined} /></label>
+        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPhone(event.target.value) : undefined} onBlur={canEditHead ? (event) => setPhone(normalizePhone(event.target.value)) : undefined} /></label>
         {!pickup && <label className="ship-span2">Адрес доставки<input aria-label="Адрес доставки" value={point} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPoint(event.target.value) : undefined} /></label>}
         <label className="ship-span2">Комментарий для склада<textarea aria-label="Комментарий для склада" maxLength={5000} value={warehouseNote} readOnly={!canEditHead} onChange={canEditHead ? (event) => setWarehouseNote(event.target.value) : undefined} /></label>
       </div></div>}
@@ -370,7 +371,8 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
               aria-label={`Исправить ${label}`} onChange={(event) => setSelected(event.target.checked ? [...selected, key] : selected.filter((item) => item !== key))} />{label}</label>
             <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={`Новое значение: ${label}`}
               value={values[key] ?? shipment[key]} maxLength={max} disabled={!selected.includes(key) || busy || conflict}
-              onChange={(event) => setValues({ ...values, [key]: event.target.value })} />
+              onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+              onBlur={key === "phone" ? (event) => setValues({ ...values, phone: normalizePhone(event.target.value) }) : undefined} />
             {selected.includes(key) && <button type="button" className="secondary small" disabled={busy || conflict}
               aria-label={`Очистить ${label}`} onClick={() => setValues({ ...values, [key]: "" })}>Очистить</button>}
           </div>)}

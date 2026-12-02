@@ -29,6 +29,7 @@ Inventory (column policies below are also the executable per-table inventory):
   shipping_pack_permissions: project_key moves; movement amounts and history text stay.
   shipping_item_addressees: project_key moves with the КБ delivery overrides.
 * shipping_project_addressees, shipping_files: project moves; file bytes/names stay as history.
+* shipping_customer_projects, shipping_customers/_uses (customer directory): the project link and the «last project» hints move.
   shipping_sequences' hashed document:<sha256(project)> counters stay in their old namespace;
   future PL/DN numbers use NEW and a new namespace, existing PL/DN numbers stay document history.
   shipments version increments when a child line changes; boxes/documents/acts/lots stay by UUID.
@@ -124,6 +125,9 @@ POLICIES: dict[str, dict[str, str]] = {
     "shipping_item_addressees": {"project_key": "k"},
     "shipping_project_addressees": {"project": "p"},
     "shipping_files": {"project": "p"},
+    "shipping_customer_projects": {"project": "p", "project_key": "k"},
+    "shipping_customers": {"last_project": "p"},
+    "shipping_customer_uses": {"last_project": "p"},
     "fulfillment_requests": {"project_key": "k", "purpose": "c"},
     "fulfillment_lines": {"article": "c"},
     "fulfillment_kit_reserves": {"project": "p", "article": "c"},
