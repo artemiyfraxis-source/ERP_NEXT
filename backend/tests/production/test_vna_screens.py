@@ -10,12 +10,13 @@ from app.modules.production.vna_screens import SCREENS, ItemLimits, Line, Screen
 ITEM = ItemLimits(swr=(Line("upper", 5e8, 18e9, 1.0525, 1.14), Line("upper", 1e7, 18e9, 1.3, 1.3)),
                   loss=(Line("lower", 5e8, 18e9, -0.0212, -0.1273),), title="СИ.035 · КСВН ≤ 1,05 + 0,005·F")
 # screen_hash of every preset as the code drew it BEFORE the screens moved to the database (computed on 2c6061da):
+# (the assembly goldens were re-drawn on 02.12.2026 for the four-graph screen; the rest are unchanged)
 # (with the item lines, an ETK band 1–6000 МГц and norm 1,32) and (bare, the same band).
 GOLDEN = {
     "adapter": ("6ba4ed289fbe158761f57859be7ec0c96222919c6fbec89a064289522b420ea5",
                 "78df508edd35b2ca33fd94b43190417321dbc08de17d2bf9ff1c8a1efc46976c"),
-    "assembly": ("d2e4c8c32b75bd074c2ff70725dd318bcb23451a389fdb07a97a7f1f02a28614",
-                 "7b1e8a44db0b31f3c6756592abd90be78f744e4fda6947c678db779a8daca436"),
+    "assembly": ("c06c9bf974d93acb729ff014466ed3701d545d51fe4325b512302c189263d44e",
+                 "3b9b9aa8c3097b4039a3bc877401181b092ca319a1188db87a069ea7e226b003"),
     "one_port": ("b3f5e661fd2b24cb51ba78e5428c519a8bf8459438623c782dd53c406da2011d",
                  "5659b2588ef04e16868357d622bd1bf5a0fafc86b890399e22f38ddf512c073a"),
     "load_check": ("2f60a446c0d9a4b35cc5b85060e33a555bed3fc84b115617f01e2982422153c3",
@@ -47,7 +48,11 @@ def test_presets_are_one_per_purpose_with_line_sources():
     assert list(by_purpose) == ["adapter", "assembly", "one_port", "load", "flex", "engineer"]
     assert [t.limit for t in by_purpose["adapter"].traces] == ["norm"] * 4
     assert [t.scale for t in by_purpose["adapter"].traces][0] == "norm"
-    assert [t.limit for t in by_purpose["assembly"].traces] == ["etk", "none", "etk"]
+    assert [(t.param, t.format, t.limit) for t in by_purpose["assembly"].traces] == [
+        ("S11", "SWR", "etk"), ("S21", "MLOG", "etk"), ("S12", "MLOG", "etk"), ("S22", "SWR", "etk")]
+    assert [(t.param, t.format) for t in by_purpose["assembly"].traces] == [
+        (t.param, t.format) for t in by_purpose["adapter"].traces]
+    assert by_purpose["assembly"].split == by_purpose["adapter"].split
     load = by_purpose["load"].traces[0]
     assert load.limit == "fixed" and (load.fixed.kind, load.fixed.value) == ("upper", 1.06)
 
@@ -61,7 +66,7 @@ def edited(**trace):
 @pytest.mark.parametrize("trace,message", [
     (dict(format="MLOG", scale="norm"), "по норме"),
     (dict(format="PHAS", scale={"pdiv": 36.0, "rlev": 0.0, "rpos": 5}, limit="norm"), "нормы СИ"),
-    (dict(format="MLOG", scale={"pdiv": 0.1, "rlev": 0.0, "rpos": 10}, limit="etk"), "ЭТК"),
+    (dict(format="PHAS", scale={"pdiv": 36.0, "rlev": 0.0, "rpos": 5}, limit="etk"), "ЭТК"),
     (dict(limit="fixed"), "Своё число"),
     (dict(limit="none", fixed={"kind": "upper", "value": 1.2}), "Своё число"),
     (dict(format="SMIT", scale={"pdiv": 1.0, "rlev": None, "rpos": None}, limit="fixed",
@@ -138,3 +143,66 @@ def test_markers_stay_inside_the_vna_band():
         ScreenDef.model_validate({**data, "markers_hz": [1e9, 19e9]})
     with pytest.raises(ValidationError, match="Маркер вне диапазона"):
         ScreenDef.model_validate({**data, "markers_hz": [5e4]})
+
+
+def test_assembly_screen_draws_vswr_and_loss_norm_lines_with_their_scales():
+    drawn_ = screen("assembly", band_hz=(1e6, 6e9), assembly_vswr=1.32, assembly_loss_db=2.4)
+    assert [(t.param, t.format) for t in drawn_.traces] == [("S11", "SWR"), ("S21", "MLOG"), ("S12", "MLOG"), ("S22", "SWR")]
+    s11, s21, s12, s22 = drawn_.traces
+    for trace in (s11, s22):
+        assert [(x.kind, x.start_value, x.stop_value) for x in trace.limits] == [("upper", 1.32, 1.32)]
+        assert trace.scale.pdiv == 0.065                                    # 1,00…1,65: norm + 0,30 up to 0,05
+    for trace in (s21, s12):
+        assert [(x.kind, x.start_hz, x.stop_hz, x.start_value, x.stop_value) for x in trace.limits] == [
+            ("lower", 1e6, 6e9, -2.4, -2.4)]
+        assert (trace.scale.pdiv, trace.scale.rlev, trace.scale.rpos) == (0.34, 0.0, 10)   # 0…−3,4 дБ
+    assert "КСВН сборки ≤ 1,32" in drawn_.title and "затухание ≤ 2,4 дБ" in drawn_.title
+
+
+def test_assembly_screen_without_a_loss_norm_has_no_loss_line_and_keeps_the_stored_scale():
+    drawn_ = screen("assembly", band_hz=(1e6, 6e9), assembly_vswr=1.32)
+    assert [t.limits for t in drawn_.traces if t.format == "MLOG"] == [[], []]
+    assert all(t.scale.pdiv == 0.3 for t in drawn_.traces if t.format == "MLOG")
+    with pytest.raises(ProductionValidationError, match="затухания"):
+        screen("assembly", band_hz=(1e6, 6e9), assembly_vswr=1.32, assembly_loss_db=0)
+
+
+def test_default_assembly_row_with_the_old_three_graphs_is_upgraded_once_and_an_edited_one_is_kept():
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, VnaScreenRow, stored
+    from app.modules.production.vna_screens import TraceDef, legacy_assembly_traces
+
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    engine = create_engine("sqlite://")
+    VnaScreenRow.__table__.create(engine)
+    old = definition("assembly").model_dump(mode="json")
+    old.update(split=5, traces=legacy_assembly_traces())
+    with Session(engine) as session:
+        row = VnaScreenRow(id=uuid4(), is_default=True, active=True, version=1, updated_by=None, updated_by_name="",
+                           updated_at=now, **stored(ScreenDef.model_validate(old)))
+        session.add(row)
+        session.flush()
+        repository = VnaScreenRepository(session)
+        assert [t.format for t in repository.default("assembly").traces] == ["SWR", "MLOG", "MLOG", "SWR"]
+        assert (row.split, row.version) == (8, 2)
+        assert repository.upgrade_assembly_default(row, now) is False and row.version == 2   # idempotent
+
+        edited = definition("assembly").model_dump(mode="json")
+        edited.update(split=5, traces=legacy_assembly_traces(), name="Моя сборка")
+        edited["traces"][1] = {**edited["traces"][1], "limit": "fixed", "fixed": {"kind": "lower", "value": -1.5}}
+    engine2 = create_engine("sqlite://")
+    VnaScreenRow.__table__.create(engine2)
+    with Session(engine2) as session:
+        repository = VnaScreenRepository(session)
+        other = VnaScreenRow(id=uuid4(), is_default=True, active=True, version=1, updated_by=None, updated_by_name="",
+                             updated_at=now, **stored(ScreenDef.model_validate(edited)))
+        session.add(other)
+        session.flush()
+        assert repository.default("assembly") is not None
+        assert repository.upgrade_assembly_default(other, now) is False and other.version == 1
+        assert [TraceDef.model_validate(t).limit for t in other.traces] == ["etk", "fixed", "etk"]
