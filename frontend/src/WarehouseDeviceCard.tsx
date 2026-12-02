@@ -340,7 +340,27 @@ function PrintBlock({ view, reload, machineId }: { view: MfpView; reload: () => 
     </div>
     {why && <p className="machine-cmd-note machine-muted">Печатать нельзя: {why}</p>}
     <NoteLine note={note} />
+    {chosen && <PassportChoice view={view} reload={reload} machineId={machineId} printer={chosen} />}
   </section>;
+}
+
+/** «Паспорта ОТК» (владелец 02.12.2026): эта очередь печатает паспорта изделий двусторонним цветным листом — и сразу
+ *  после годного замера, если отмечено. Выбор один на ERP: отметка здесь снимает его с другого ПК. */
+function PassportChoice({ view, reload, machineId, printer }: { view: MfpView; reload: () => void; machineId: string; printer: string }) {
+  const [note, setNote] = useState<Note>(null);
+  const { busy, run } = useAction(reload);
+  const current = view.passport_printer ?? null;
+  const here = current?.machine_id === machineId && current.printer === printer;
+  const save = (on: boolean, auto: boolean) => void run("passport", () => warehouseDevicesApi.passportPrinter(machineId, on ? printer : null, auto),
+    on ? (auto ? "Паспорта ОТК печатаются здесь сразу после замера" : "Паспорта ОТК печатаются здесь по кнопке") : "Паспорта ОТК здесь не печатаются", setNote);
+  return <div className="device-passport" aria-label="Паспорта ОТК">
+    <label className="device-check"><input type="checkbox" name="passport-printer" checked={here} disabled={!!busy}
+      onChange={(event) => save(event.target.checked, current?.auto_print ?? true)} />Печатать паспорта ОТК на «{printer}» — двусторонний цветной лист</label>
+    <label className="device-check"><input type="checkbox" name="passport-auto" checked={here && current.auto_print} disabled={!!busy || !here}
+      onChange={(event) => save(true, event.target.checked)} />Печатать паспорт сразу после замера</label>
+    {current && !here && <p className="machine-cmd-note machine-muted">Сейчас паспорта печатает «{current.printer}» на ПК {current.pc}</p>}
+    <NoteLine note={note} />
+  </div>;
 }
 
 function ScanList({ scans }: { scans: PlainScan[] }) {
@@ -381,7 +401,8 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
           const [text, tone] = PRINT_STATUS[job.status] ?? [job.status, "neutral"];
           return <tr key={job.id}>
             <td className="machine-mono nowrap">{moment(job.at)}</td>
-            <td className="device-name" title={job.title}>{job.title}{job.source === "scan" && <span className="machine-muted"> · копия скана</span>}</td>
+            <td className="device-name" title={job.title}>{job.title}{job.source === "scan" && <span className="machine-muted"> · копия скана</span>}
+              {job.source === "passport" && <span className="machine-muted"> · паспорт ОТК, двусторонний</span>}</td>
             <td className="num nowrap">{job.pages} × {job.copies}</td>
             <td>{job.by || EMPTY}</td>
             <td className={toneText(tone)}>{text}

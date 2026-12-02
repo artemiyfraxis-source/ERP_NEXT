@@ -4630,6 +4630,8 @@ export const productionPlanApi = {
     field?: string;
     reason?: string;
     preview_token?: string;
+    /** «Этап КБ»: человек подтвердил отмену заданий с выполненной работой (без него — 409 `worked_tasks`). */
+    confirm_cancel?: boolean;
   }) => api<{ event: ProductionPlanEvent }>("/api/production/plan/events", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -5293,7 +5295,19 @@ export interface StagePreviewKb {
 }
 
 /** Закрываемое ручной сменой вперёд: задание цеха, заявка на комплектацию, резерв техкарты. */
-export interface StageCloseItem { kind: "task" | "kit_request" | "reserve" | string; id: string; label: string; qty: string; unit: string }
+export interface StageCloseItem {
+  kind: "task" | "kit_request" | "reserve" | string; id: string; label: string; qty: string; unit: string;
+  /** Задание с выполненной работой: отменяется только с подтверждением (`confirm_cancel`); `work` — что сделано. */
+  worked?: boolean;
+  work?: string;
+}
+/** 409 смены этапа: задания с выполненной работой не подтверждены к отмене (`ApiError.detail`). */
+export interface StageWorkedConflict {
+  code: "worked_tasks";
+  message: string;
+  tasks: Array<{ id: string; number: string; name: string; work: string }>;
+  preview_token: string;
+}
 export interface StageKeepItem { kind: string; label: string; reason: string }
 export interface StageCascadeTotals { tasks: number; kit_requests: number; reserves: number; close: number; keep: number }
 
@@ -5527,7 +5541,7 @@ export interface KitsetJournalEvent {
 }
 
 /** Смена статуса проекта в один клик (POST …/status): этап на все КБ, «авто», закрытие, блокер. */
-export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string }
+export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }
   | { action: "block"; value: string; text: string }
   | { action: "unblock"; text?: string }
   | { action: "marker"; field: ProjectMarkerField; value: ProjectMarkerValue };
@@ -5719,7 +5733,7 @@ export const kitsetsApi = {
       `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline }) },
     ),
   remove: (project: string) => api<{ res: KitsetDeleteResult }>(kitsetPath(project), { method: "DELETE" }),
-  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string }) =>
+  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }) =>
     api<{ msg: string }>(`${kitsetPath(project)}/marks`, { method: "POST", body: JSON.stringify(payload) }),
   stagePreview: (project: string, value: string, kb = "") =>
     api<StagePreview>(`${kitsetPath(project)}/status/preview?value=${encodeURIComponent(value)}&kb=${encodeURIComponent(kb)}`),

@@ -36,10 +36,24 @@ Describe 'Get-DocumentPrinters' {
         $found[0].kind | Should Be 'document'
         $found[0].present | Should Be $true
     }
-    It 'без сканера и без настройки очереди не ищет' {
+    It 'без сканера и без настройки: виртуальный принтер по умолчанию — не ищет' {
+        Mock Get-DefaultPrinterName { 'Microsoft Print to PDF' }
         Mock Get-Printer { throw 'must not list printers' }
         @(Get-DocumentPrinters @() '' @()).Count | Should Be 0
         Assert-MockCalled Get-Printer -Times 0 -Exactly -Scope It
+    }
+    It 'без сканера и без настройки — принтер Windows по умолчанию (ПК ОТК, 2.13.7)' {
+        Mock Get-DefaultPrinterName { 'Canon iR C3326' }
+        Mock Get-Printer { @($queues + [pscustomobject]@{ Name = 'Canon iR C3326'; DriverName = 'Canon Generic Plus UFR II'; PortName = 'USB003' }) }
+        $found = @(Get-DocumentPrinters @() '' @('TSC MB341', ''))
+        $found.Count | Should Be 1
+        $found[0].name | Should Be 'Canon iR C3326'
+        $found[0].present | Should Be $true
+    }
+    It 'принтер по умолчанию — этикеточный: не документы' {
+        Mock Get-DefaultPrinterName { 'TSC MB341' }
+        Mock Get-Printer { throw 'must not list printers' }
+        @(Get-DocumentPrinters @() '' @('TSC MB341', '')).Count | Should Be 0
     }
     It 'documentPrinter из настроек: нет такой очереди — сообщает её отсутствующей' {
         Mock Get-Printer { $queues }
@@ -264,5 +278,67 @@ Describe 'Настройки скана из ERP' {
         $itemProps['6147'].Value | Should Be 600
         $result.Mime | Should Be 'application/pdf'
         [Text.Encoding]::ASCII.GetString($result.Bytes) | Should Match '/MediaBox \[0 0 72 108\]'
+    }
+}
+
+Describe 'Паспорт ОТК: двусторонний цветной лист (2.13.7)' {
+    BeforeEach {
+        $script:HeartbeatDevices = @{ printers = @(@{ name = 'Canon iR C3326'; kind = 'document'; present = $true }) }
+        Mock Get-MachineId { 'pc-1' }
+    }
+    It 'настройки SumatraPDF: двусторонняя, цвет, копии' {
+        Get-SumatraSettings -Copies 1 -Duplex -Color | Should Be 'duplexlong,color'
+        Get-SumatraSettings -Copies 3 | Should Be '3x'
+    }
+    It 'SumatraPDF есть — печатает им с duplexlong,color, движок Windows не нужен' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true; $script:PassportJob.copies = 1
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { 'C:\Sumatra\SumatraPDF.exe' }
+        Mock Start-SumatraProcess {
+            $process = [pscustomobject]@{ ExitCode = 0 }
+            $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }
+            $process
+        }
+        Mock Invoke-DocumentPrint { throw 'must not render' }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Start-SumatraProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Exe -eq 'C:\Sumatra\SumatraPDF.exe' -and ($Arguments -join ' ').StartsWith('-print-to "Canon iR C3326" -print-settings "duplexlong,color" -silent -exit-when-done "') }
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { $Url -like '*/result' -and $Body.outcome -eq 'spooled' }
+    }
+    It 'SumatraPDF вернул ошибку — failed с кодом' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { 'C:\Sumatra\SumatraPDF.exe' }
+        Mock Start-SumatraProcess {
+            $process = [pscustomobject]@{ ExitCode = 1 }
+            $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }
+            $process
+        }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'error'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Url -like '*/result' -and $Body.outcome -eq 'failed' -and $Body.message -match 'код 1' }
+    }
+    It 'без SumatraPDF — движок Windows с двусторонней печатью драйвера' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $true; $script:PassportJob | Add-Member color $true
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { '' }
+        Mock Start-SumatraProcess { throw 'must not run' }
+        Mock Invoke-DocumentPrint { 2 }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { $Duplex -and $Color }
+    }
+    It 'обычный документ склада печатается как прежде, SumatraPDF не ищется' {
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = (New-DocJob -Printer 'Canon iR C3326') } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { throw 'must not look' }
+        Mock Invoke-DocumentPrint { 3 }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Duplex -and -not $Color }
     }
 }

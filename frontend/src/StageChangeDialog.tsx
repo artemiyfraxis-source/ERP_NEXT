@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StagePreview } from "./api";
+import { ApiError } from "./api";
+import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StagePreview, StageWorkedConflict } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 
 export const STAGE_AUTO = "авто";
@@ -47,6 +48,19 @@ function ClosePart({ items }: { items: StageCloseItem[] }) {
   </ul>;
 }
 
+/** 409 смены этапа со списком заданий с выполненной работой (сервер ждёт `confirm_cancel`). */
+function workedConflict(reason: unknown): StageWorkedConflict | null {
+  const detail = reason instanceof ApiError && reason.status === 409 ? reason.detail as Partial<StageWorkedConflict> | undefined : undefined;
+  return detail?.code === "worked_tasks" && Array.isArray(detail.tasks) ? detail as StageWorkedConflict : null;
+}
+
+/** «ПЗ-0083 · Жгут (операции: 12 шт сдано, коробки: 2)» — задание с выполненной работой в подтверждении. */
+function workedLines(preview: StagePreview | null, conflict: StageWorkedConflict | null) {
+  const flagged = (preview?.close ?? []).filter((item) => item.kind === "task" && item.worked);
+  if (flagged.length > 0) return flagged.map((item) => ({ id: item.id, text: `${item.label.replace(/^Задание\s+/, "")} (${item.work ?? ""})` }));
+  return (conflict?.tasks ?? []).map((task) => ({ id: task.id, text: `${[task.number, task.name].filter(Boolean).join(" · ")} (${task.work})` }));
+}
+
 function KeepPart({ items }: { items: StageKeepItem[] }) {
   return <details className="stage-cascade-keep" open={items.length <= OPEN_LIMIT}>
     <summary>Остаётся как есть (переносу не мешает): {items.length}</summary>
@@ -65,8 +79,9 @@ type StageDialogProps = {
   current: string;
   value: string;
   loadPreview: () => Promise<StagePreview>;
-  /** `previewToken` — из предпросмотра: изменилось закрываемое с тех пор → сервер ответит 409. */
-  apply: (reason: string, previewToken: string) => Promise<void>;
+  /** `previewToken` — из предпросмотра: изменилось закрываемое с тех пор → сервер ответит 409. `confirmCancel` —
+   *  человек подтвердил отмену заданий с выполненной работой (без него сервер отвечает 409 со списком). */
+  apply: (reason: string, previewToken: string, confirmCancel: boolean) => Promise<void>;
   onClose: () => void;
   progressOnly?: false;
 };
@@ -90,26 +105,37 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   const [error, setError] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  // Отмена заданий с выполненной работой — только с отметкой человека; 409 со списком — та же отметка.
+  const [confirmed, setConfirmed] = useState(false);
+  const [conflict, setConflict] = useState<StageWorkedConflict | null>(null);
   const loader = useRef(loadPreview);
   loader.current = loadPreview;
 
   const load = useCallback(async () => {
-    setPreview(null); setLoadError("");
+    setPreview(null); setLoadError(""); setConfirmed(false);
     try { setPreview(await loader.current()); }
     catch (cause) { setLoadError(failure(cause, "Предпросмотр не получен")); }
   }, []);
-  useEffect(() => { void load(); }, [load, project, kb, value]);
+  useEffect(() => { setConflict(null); void load(); }, [load, project, kb, value]);
 
+  const worked = workedLines(preview, conflict);
   const needReason = Boolean(preview?.reason_required);
-  const blocked = !preview || Boolean(preview.error) || preview.direction === "none" || (needReason && !reason.trim());
+  const blocked = !preview || Boolean(preview.error) || preview.direction === "none" || (needReason && !reason.trim())
+    || (worked.length > 0 && !confirmed);
 
   async function submit() {
     if (busy || blocked) return;
     setBusy(true); setError("");
-    try { await apply(reason.trim(), preview?.preview_token ?? ""); }
+    const flagged = (preview?.close ?? []).some((item) => item.worked);
+    // Токен 409 — когда список пришёл только с отказом (предпросмотр его не показал).
+    const token = !flagged && conflict ? conflict.preview_token : preview?.preview_token ?? "";
+    try { await apply(reason.trim(), token, worked.length > 0 && confirmed); }
     catch (cause) {
-      // Этапы проекта могли измениться (409) — показываем ответ сервера и перечитываем предпросмотр.
-      setError(failure(cause, "Этап не изменён"));
+      const refused = workedConflict(cause);
+      // Задания с выполненной работой — то же подтверждение со списком; иначе этапы могли измениться (409):
+      // показываем ответ сервера. Предпросмотр перечитываем в обоих случаях.
+      setConflict(refused);
+      if (!refused) setError(failure(cause, "Этап не изменён"));
       void load();
     } finally { setBusy(false); }
   }
@@ -145,6 +171,13 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
           </tr>)}</tbody></table>}
         {preview.direction === "none" && !preview.error && <div className="page-sub">{preview.message || "Без изменений."}</div>}
         {warnings.length > 0 && <div className="warning-inline stage-dialog-warn" role="status"><ul>{warnings.map((text) => <li key={text}>{text}</li>)}</ul></div>}
+        {worked.length > 0 && <div className="warning-inline stage-dialog-warn" role="alert" aria-label="Задания с выполненной работой">
+          <b>Будут отменены задания с выполненной работой:</b>
+          <ul>{worked.map((item) => <li key={item.id}>{item.text}</li>)}</ul>
+          <div>Чтобы задания остались, выберите «ОТК» — изделия пойдут в ОТК по коробкам.</div>
+          <label className="inline-check"><input type="checkbox" checked={confirmed} disabled={busy}
+            onChange={(event) => setConfirmed(event.target.checked)} /> Отменить задания с выполненной работой</label>
+        </div>}
         {(closing.length > 0 || keeping.length > 0 || note || (forward && closing.length === 0)) && <div className="stage-cascade">
           {closing.length > 0 && <section><h3>Будет закрыто</h3><ClosePart items={closing} /></section>}
           {forward && closing.length === 0 && <div className="page-sub">Меняется только этап, остальное не трогаем.</div>}

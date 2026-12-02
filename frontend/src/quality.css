@@ -60,6 +60,8 @@
 .qc-result-actions button.on { border-color: var(--tone-ok); color: var(--tone-ok); }
 .qc-result-actions button.on-danger { border-color: var(--tone-danger); color: var(--tone-danger); }
 .qc-result-actions .button-link { text-decoration: none; display: inline-flex; align-items: center; }
+/* Паспорт принятого изделия без строки «Паспорт» — слева внизу карточки, решения справа. */
+.qc-item .form-actions > .qc-result-actions { margin: 0 auto 0 0; }
 .qc-history summary { cursor: pointer; font-size: 13px; }
 .qc-history table { margin-top: 4px; font-size: 13px; }
 .qc-history ul { margin: 4px 0; padding-left: 16px; font-size: 13px; }
@@ -92,6 +94,9 @@
 .qc-task-head > h2 { margin: 0; }
 .qc-task-head > button { margin-left: auto; min-width: 32px; }
 .qc-task-name { color: var(--muted-foreground); font-size: 14px; }
+/* «Печать паспортов задания» (0230): справа в шапке, крестик — сразу за ней. */
+.qc-task-head > .qc-print-all { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.qc-task-head > .qc-print-all ~ button { margin-left: 0; }
 .qc-task-sub { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .qc-task-batches, .qc-task-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .qc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px; }

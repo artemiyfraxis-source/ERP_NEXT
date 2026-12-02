@@ -89,6 +89,8 @@ export interface QcItemCard {
   };
   checks: QcItemCheck[];
   vswr: QcVswr | null;
+  /** Строка «Затухание» сразу за «КСВН» (02.12): норма вносимых потерь и решение замера; КСВН не меряется — null. */
+  loss?: QcLoss | null;
   measurements: QcVswr[];
   attempts: Array<{ attempt: number; state: string; state_name: string; decided_at: string | null; inspector: string; reason: string;
     defect_number: string | null; defect_character: string; disposition: QcDisposition | null }>;
@@ -97,6 +99,20 @@ export interface QcItemCard {
   sto: { designation: string; revision: string; title: string };
   machine: { vna: boolean; analyser_id: string | null; link: string };
 }
+
+export interface QcLoss {
+  after: number;
+  norm_db: number | null;
+  reason: string;
+  source: string;
+  peak_db: number | null;
+  peak_mhz: number | null;
+  verdict: "pass" | "fail" | "undefined" | null;
+  verdict_name: string;
+}
+
+/** Задание печати паспорта на принтер ОТК (очередь документов, 0230). */
+export interface PassportPrintJob { id: string; title: string; pages: number; printer: string; status: string; error: string }
 
 /** Карточка задания ОТК (владелец 01.12): норма и полоса, ход КСВН, изделия плиткой, все замеры задания. */
 export interface QcTaskCard {
@@ -133,7 +149,12 @@ export const qualityApi = {
   check: (serialId: string, position: number, body: { version: number; result: "ok" | "fail" | null; value?: string; instrument_id?: string | null }) =>
     api<{ version: number; attempt: number }>(`/api/production/qc/items/${serialId}/checks/${position}`, json(body)),
   decide: (serialId: string, body: { version: number; decision: "accept" | "rework" | "reject"; reason?: string; defect_character?: string; defect_description?: string }) =>
-    api<{ state: string; state_name: string; defect_number: string | null; attempt: number }>(`/api/production/qc/items/${serialId}/decision`, json(body)),
+    api<{ state: string; state_name: string; defect_number: string | null; attempt: number; passport?: string }>(`/api/production/qc/items/${serialId}/decision`, json(body)),
+  /** «Печать паспорта» — на принтер паспортов ОТК; ключ повтора — одно задание на нажатие. */
+  printPassport: (taskId: string, position: number, key: string) =>
+    api<{ job: PassportPrintJob }>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport/print`, json({ idempotency_key: key })),
+  printTaskPassports: (taskId: string, key: string) =>
+    api<{ jobs: PassportPrintJob[]; items: string[] }>(`/api/production/vswr/tasks/${taskId}/passports/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
     api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
       json({ version, disposition, act_reference: actReference })),

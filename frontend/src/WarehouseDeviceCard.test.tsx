@@ -189,3 +189,30 @@ it("the old printer-template link opens the TSC equipment card and guards its dr
   expect(card.getByRole("button",{name:"Текст: Текст"})).toBeInTheDocument();
   window.history.replaceState({},"","/");
 });
+
+it("MFP: the printer is chosen for the ОТК passports and to print them right after the measurement", async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    calls.push({ url: String(input), init });
+    return json({ passport_printer: null });
+  });
+  const reload = vi.fn();
+  const canon = { printers: [{ name: "Canon iR C3326", driver: "Canon Generic Plus UFR II", present: true }], scanners: [], prints: [] };
+  const { rerender } = render(<MfpCardView view={mfp(canon)} reload={reload} machineId="pc" />);
+  const auto = screen.getByRole("checkbox", { name: "Печатать паспорт сразу после замера" }) as HTMLInputElement;
+  expect(auto.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: /Печатать паспорта ОТК на «Canon iR C3326»/ }));
+  await waitFor(() => expect(calls[0]?.url).toBe("/api/stock/devices/mfp/pc/passport-printer"));
+  expect(calls[0].init?.method).toBe("PUT");
+  expect(JSON.parse(String(calls[0].init?.body))).toEqual({ printer: "Canon iR C3326", auto_print: true });
+
+  rerender(<MfpCardView view={mfp({ ...canon, passport_printer: { machine_id: "pc", pc: "DESKTOP-PTA57QF", printer: "Canon iR C3326",
+    auto_print: true, online: true } })} reload={reload} machineId="pc" />);
+  expect((screen.getByRole("checkbox", { name: "Печатать паспорт сразу после замера" }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Печатать паспорт сразу после замера" }));
+  await waitFor(() => expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({ printer: "Canon iR C3326", auto_print: false }));
+
+  rerender(<MfpCardView view={mfp({ passport_printer: { machine_id: "other", pc: "DESKTOP-PTA57QF", printer: "Canon iR C3326",
+    auto_print: true, online: true } })} reload={reload} machineId="pc" />);
+  expect(screen.getByText("Сейчас паспорта печатает «Canon iR C3326» на ПК DESKTOP-PTA57QF")).toBeTruthy();
+});

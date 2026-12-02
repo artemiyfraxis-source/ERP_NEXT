@@ -27,7 +27,7 @@ from app.modules.techcards.td_sto import sto_defects, sto_reference, sto_section
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .coax_vswr_api import NO_ETK_REASON, CoaxRefs, _norm_result, _num, _task, _task_etk, coax_config, etk_control, task_measured, task_norm, undefined_norm
+from .coax_vswr_api import NO_ETK_REASON, CoaxRefs, _norm_result, _num, _task, _task_etk, coax_config, etk_control, loss_norm_result, task_measured, task_norm, undefined_norm
 
 router = APIRouter(prefix="/api/production/qc", tags=["production"])
 
@@ -177,7 +177,8 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
         control = etk_control(document, norm)
         vswr = _vswr_progress(uow_factory, task, control, norm)
         shown = _norm_result(norm)
-        context.update(control=control, basis=shown["basis"], source=shown["source"])
+        context.update(control=control, basis=shown["basis"], source=shown["source"],
+                       loss_norm=loss_norm_result(norm))
         # КСВН и затухание вне нормы (СТО 4.8) — причины брака любой коаксиальной сборки, даже без операций раздела 4.8.
         known = {row["code"] for row in defects}
         defects += [row for row in sto_section_defects("4.8") if _VSWR_METHOD.search(row["method"]) and row["code"] not in known]
