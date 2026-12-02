@@ -58,6 +58,7 @@ class FinishedGoodsRepository(Protocol):
     def move_exists(self, move_id: UUID) -> bool: ...
     def by_project(self, project: str) -> Sequence[FinishedGood]: ...
     def for_project(self, project: str) -> Sequence[FinishedGood]: ...
+    def project_customers(self) -> Sequence[tuple[str, str]]: ...
     def in_shipments(self, good_ids: Sequence[UUID]) -> set[UUID]: ...
     def in_journal(self, good_ids: Sequence[UUID]) -> set[UUID]: ...
     def remove(self, good_id: UUID) -> None: ...
@@ -104,6 +105,16 @@ class UpdFileRepository(Protocol):
     def names(self, file_ids: Sequence[UUID]) -> dict[UUID, str]: ...
 
 
+class CustomerDirectory(Protocol):
+    """Справочник заказчиков (`customers_infrastructure`): производные данные, пополняются при записи данных доставки."""
+    def remember(self, **values) -> object: ...
+    def for_project(self, project: str) -> object | None: ...
+    def find(self, name: object, inn: object = None) -> object | None: ...
+    def link_project(self, project: str, customer: object, now: datetime) -> None: ...
+    def summaries(self) -> list: ...
+    def project_keys(self, customer_id) -> list[str]: ...
+
+
 class UnitOfWork(Protocol):
     files: UpdFileRepository
     goods: FinishedGoodsRepository
@@ -113,6 +124,7 @@ class UnitOfWork(Protocol):
     pack_permissions: PackPermissionRepository
     audit: AppendOnlyRepository
     outbox: NotificationOutbox
+    customers: CustomerDirectory
     def __enter__(self): ...
     def __exit__(self, exc_type, exc, traceback): ...
     def commit(self) -> None: ...
@@ -235,6 +247,8 @@ class SetProjectAddresseeCommand:
     expected_version: int | None
     actor: Actor
     now: datetime
+    # Справочник заказчиков пополняют правки людей; массовая нормализация вида счётчики применений не увеличивает.
+    track_directory: bool = True
 
 
 @dataclass(frozen=True)
@@ -293,6 +307,7 @@ class EditHeadCommand(ShipmentCommand):
     """Patch shipment fields; only legacy shipments interpret blanks as inheritance."""
     fields: dict
     refresh_delivery: bool = False
+    track_directory: bool = True
 
 
 @dataclass(frozen=True)
@@ -385,6 +400,7 @@ def register_good(command: RegisterGoodCommand, uow: UnitOfWork) -> FinishedGood
             unit=command.unit, note=command.note,
         )
         uow.goods.add(good)
+        _remember_delivery(uow, good.project, command.now, customer=good.customer)
         _audit(good.id, "shipping.good_registered", command.actor, command.now, {"project": good.project, "item_index": good.item_index}, uow)
         uow.commit()
         return good
@@ -979,6 +995,28 @@ def issue_document(command: IssueDocumentCommand, uow: UnitOfWork) -> Shipment:
         return updated
 
 
+def _before_after(before, after, fields) -> dict:
+    """Прежние и новые значения изменённых полей — в событие аудита (`before_<поле>` / `after_<поле>`)."""
+    def text(value) -> str:
+        return "" if value is None else str(getattr(value, "value", value))
+    details = {}
+    for key in sorted(fields):
+        if hasattr(before, key) and text(getattr(before, key)) != text(getattr(after, key)):
+            details[f"before_{key}"], details[f"after_{key}"] = text(getattr(before, key)), text(getattr(after, key))
+    return details
+
+
+def _remember_delivery(uow: UnitOfWork, project: str, now: datetime, *, customer: str = "", **values) -> None:
+    """Справочник заказчиков (01.12.2026): каждая запись данных доставки пополняет адреса, получателей и ТК заказчика.
+    Заказчик проекта — из его ГП, а пока ГП нет — тот, к кому проект уже привязан."""
+    name = customer.strip() or next((good.customer for good in uow.goods.for_project(project) if good.customer), "")
+    if not name:
+        known = uow.customers.for_project(project)
+        name = known.name if known is not None else ""
+    if name:
+        uow.customers.remember(project=project, customer=name, now=now, **values)
+
+
 def _addressee_id(project: str) -> UUID:
     return uuid5(NAMESPACE_URL, "erp-next:shipping:project-addressee:" + project)
 
@@ -1010,7 +1048,13 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
     uow.addressees.add(updated)
     _audit(_addressee_id(project), "shipping.addressee_set", command.actor, command.now, {
         "project": project, "fields": sorted(command.fields),
+        **_before_after(current, updated, command.fields),
     }, uow)
+    if command.track_directory:
+        _remember_delivery(
+            uow, project, command.now, address=updated.shipping_point, contact=updated.contact, phone=updated.phone,
+            carrier=updated.carrier, upd_type=updated.upd_type.value if updated.upd_type else None,
+        )
     if updated.note != current.note:
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:warehouse-comment:{project}:v{updated.version}", now=command.now,
@@ -1051,8 +1095,15 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
         if updated is shipment:
             return shipment
         uow.shipments.add(updated)
+        if updated.lines and command.track_directory:
+            _remember_delivery(
+                uow, updated.lines[0].project, command.now, customer=updated.customer, address=updated.shipping_point,
+                contact=updated.contact, phone=updated.phone, carrier=updated.carrier,
+                upd_type=updated.upd_type.value if updated.upd_type else None,
+            )
         _audit(shipment.id, "shipping.head_edited", command.actor, command.now,
-               {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery}, uow)
+               {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery,
+                **_before_after(shipment, updated, fields)}, uow)
         if updated.note != shipment.note:
             publish_notification(uow.outbox, notification_requested(
                 key=f"shipping:shipment-warehouse-comment:{updated.id}:v{updated.version}", now=command.now,
@@ -1301,6 +1352,28 @@ def correct_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWork)
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.history_corrected", command.actor, command.now, details, uow)
         updated = _close_if_complete(updated, command.actor, command.now, uow)
+        uow.commit()
+        return updated
+
+
+def normalize_shipment_history(command: HistoryCorrectionCommand, uow: UnitOfWork) -> Shipment:
+    """Правка вида данных доставки отгруженной/закрытой отправки (`address_normalize --apply`): пробелы, сокращения, кавычки.
+    Как `correct_shipment_history`, но статус не трогает — закрытая остаётся закрытой, отгруженная отгруженной; в журнале
+    свой тип события с прежними и новыми значениями."""
+    if not command.allowed:
+        raise ShippingPermissionError("Править историю отгрузки может только администратор")
+    with uow:
+        shipment = _shipment(command.shipment_id, command.expected_version, uow)
+        updated = shipment.correct_history(command.fields)
+        if updated == shipment:
+            return shipment
+        details = {"reason": command.reason.strip(), "source": command.source.strip(), "status": shipment.status.value}
+        for prefix, item in (("before", shipment), ("after", updated)):
+            details[f"{prefix}_version"] = str(item.version)
+            for key in command.fields:
+                details[f"{prefix}_{key}"] = getattr(item, key)
+        uow.shipments.add(updated)
+        _audit(shipment.id, "shipping.history_normalized", command.actor, command.now, details, uow)
         uow.commit()
         return updated
 

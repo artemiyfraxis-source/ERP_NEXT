@@ -66,6 +66,8 @@ class DocumentPrintJobRow(Base):
                         name="ck_document_print_job_status"),
         # 'passport' (0229): the ОТК passport of an item — printed duplex and in colour (agent 2.13.7).
         CheckConstraint("source IN ('upload', 'test', 'scan', 'passport')", name="ck_document_print_job_source"),
+        # 0231: a passport is always printed in colour.
+        CheckConstraint("source <> 'passport' OR color", name="ck_document_print_job_passport_color"),
         CheckConstraint("trim(title) <> ''", name="ck_document_print_job_title"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_document_print_job_pdf"),
         CheckConstraint("length(sha256) = 64", name="ck_document_print_job_sha256"),
@@ -109,6 +111,8 @@ class DocumentPrintJobRow(Base):
     error: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 0231 (owner 02.12.2026): цветная (TRUE) или ч/б печать; агент — SumatraPDF color / monochrome или драйвер.
+    color: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
 
 
 class PassportPrinterRow(Base):
@@ -189,7 +193,7 @@ def _printer(session, machine_id: str, printer: str, now: datetime):
 
 
 def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, source: str, copies: int, actor,
-            now: datetime, key: str | None = None, request: str | None = None) -> dict:
+            now: datetime, key: str | None = None, request: str | None = None, color: bool = True) -> dict:
     """One PDF to the МФУ's queue (`key` / `request` — the retry key and the request's fingerprint, see `queued`).
     WarehouseValidationError — the printer is not reported now, too many sheets, not a printable PDF."""
     if not pdf or len(pdf) > PDF_LIMIT:
@@ -210,7 +214,7 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
                                   title=title, source=source, pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(),
                                   pages=pages, copies=copies, target_machine_id=machine_id, target_printer=printer,
                                   status="pending", error="", idempotency_key=key or None,
-                                  fingerprint=request if key else None)
+                                  fingerprint=request if key else None, color=bool(color) or source == "passport")
         session.add(row)
         session.flush()
         view = _view(row)
@@ -279,11 +283,10 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
                 attempt=attempt, claim_token_id=token_id).execution_options(synchronize_session=False))
             if taken.rowcount == 1:
                 row = session.get(DocumentPrintJobRow, candidate, populate_existing=True)
-                # A passport is one duplex sheet in colour (agent 2.13.7); other documents print as before.
-                passport = row.source == "passport"
+                # A passport is one duplex sheet in colour (agent 2.13.7); colour or ч/б as chosen (0231, agent 2.13.8).
                 result = {"id": str(row.id), "attempt": attempt, "printer": row.target_printer, "title": row.title,
                           "pages": row.pages, "copies": row.copies, "sha256": row.sha256,
-                          "duplex": passport, "color": passport,
+                          "duplex": row.source == "passport", "color": bool(row.color),
                           "pdf_b64": base64.b64encode(row.pdf).decode("ascii")}
                 break
         uow.commit()
@@ -354,6 +357,7 @@ def cancel(uow, job_id: UUID, now: datetime) -> dict:
 
 def _view(row: DocumentPrintJobRow) -> dict:
     return {"id": str(row.id), "title": row.title, "source": row.source, "pages": row.pages, "copies": row.copies,
+            "color": bool(row.color),
             "printer": row.target_printer, "status": row.status, "error": row.error or "", "by": row.created_by,
             "at": row.created_at.isoformat(), "finished_at": row.finished_at.isoformat() if row.finished_at else None}
 

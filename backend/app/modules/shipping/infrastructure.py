@@ -22,6 +22,7 @@ from app.shared.persistence import (
 )
 from app.shared.project_number import normalize_project_number
 from app.shared.advisory_lock import lock_key, lock_project_run
+from .customers_infrastructure import SqlAlchemyCustomerDirectory
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ADDRESSEE_PLAN_FIELDS, ADDRESSEE_REQUISITE_FIELDS, AcceptanceAct, BoxItem, DeliveryTerms, FinishedGood, GoodMove, GoodsState, MOVE_ROUTES, MoveContext, ItemAddressee,
     LineLot, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError, StoredFile,
@@ -404,6 +405,11 @@ class SqlAlchemyFinishedGoodsRepository:
             or_(FinishedGoodRow.project_key == key, FinishedGoodRow.project_key.is_(None)),
         ).order_by(FinishedGoodRow.project, FinishedGoodRow.item_index))
         return [_good(row) for row in rows if normalize_project_number(row.project) == key]
+    def project_customers(self) -> list[tuple[str, str]]:
+        """(проект, заказчик) по каждой КБ с непустым заказчиком: заказчик проекта берётся из его ГП."""
+        rows = self.session.execute(select(FinishedGoodRow.project, FinishedGoodRow.customer).where(
+            FinishedGoodRow.customer != "").order_by(FinishedGoodRow.project, FinishedGoodRow.item_index))
+        return [(project, customer) for project, customer in rows if str(customer or "").strip()]
     def by_project(self, project: str) -> list[FinishedGood]:
         rows = self.session.scalars(select(FinishedGoodRow).where(FinishedGoodRow.project == project).order_by(FinishedGoodRow.item_index))
         return [_good(row) for row in rows]
@@ -893,6 +899,7 @@ class SqlAlchemyShippingUnitOfWork:
         self.item_addressees = SqlAlchemyItemAddresseeRepository(self.session)
         self.pack_permissions = SqlAlchemyPackPermissionRepository(self.session)
         self.files = SqlAlchemyUpdFileRepository(self.session)
+        self.customers = SqlAlchemyCustomerDirectory(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
         self.outbox = SqlAlchemyOutboxRepository(self.session)
         return self
