@@ -198,7 +198,10 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
     if item.kind is InstrumentKind.MEASURING and item.quantity != 1:
         raise ProductionValidationError("Средство измерений учитывается поштучно: количество 1")
     evidence = (item.verification_number, item.verified_at, item.verification_due)
-    if item.kind is InstrumentKind.ACCESSORY:
+    if item.kind is InstrumentKind.CONTROL:
+        if any(value is not None for value in evidence) or item.status is InstrumentStatus.UNVERIFIED:
+            raise ProductionValidationError("Средство контроля не подлежит поверке")
+    elif item.kind is InstrumentKind.ACCESSORY:
         if any(value is not None for value in evidence) or item.status is InstrumentStatus.UNVERIFIED:
             raise ProductionValidationError("Принадлежность не подлежит поверке")
         if any(child.parent_id == item.id for child in repository.list()):

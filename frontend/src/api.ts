@@ -1659,7 +1659,7 @@ export interface PassportCertificate {
   electrical: PassportRow[];
 }
 
-export type InstrumentKind = "Средство измерений" | "Принадлежность";
+export type InstrumentKind = "Средство измерений" | "Принадлежность" | "Средство контроля";
 export type InstrumentStatus = "Действует" | "Не используется" | "Поверка не подтверждена";
 export type InstrumentFileKind = "Паспорт" | "Свидетельство о поверке" | "Руководство" | "Прочее";
 

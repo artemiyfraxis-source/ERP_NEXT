@@ -28,6 +28,7 @@ from .domain import ProductionTask, ProductionValidationError
 from .quality import InspectBoxCommand, inspect_box_in_transaction
 from .traceability import (
     DefectDisposition,
+    InstrumentKind,
     ProductionBox,
     QcDecision,
     SerialStatus,
@@ -318,7 +319,7 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
             instrument = uow.instruments.get(instrument_id)
             if instrument is None:
                 raise ProductionValidationError("Средство измерения не найдено")
-            instrument.validate_for(command.now)
+            instrument.validate_for(command.now, allow_control=check.kind == "dimensions")
         elif result == "ok" and check.kind in MEASURED_KINDS:
             raise ProductionValidationError(f"«{check.title}»: выберите действующее СИ, которым проверено")
         updated_check = replace(check, result=result, value=value, instrument_id=instrument_id,
@@ -328,7 +329,8 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
         uow.qc_reviews.save(updated, review.version)
         _audit(uow, serial.id, "production.qc_item_checked", command.actor, command.now, {
             "attempt": review.attempt, "position": check.position, "kind": check.kind, "result": result, "value": value,
-            "instrument_id": str(instrument_id) if instrument_id else None})
+            "instrument_id": str(instrument_id) if instrument_id else None,
+            "without_verification": bool(instrument_id and instrument.kind is InstrumentKind.CONTROL)})
         uow.commit()
         return updated
 
