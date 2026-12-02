@@ -53,6 +53,11 @@ describe("shipmentSaves", () => {
     expect(editableKeys(shipment({ status }), false).size).toBe(0);
   });
 
+  it("a shipped track of «—» stays editable (empty for history correction), a real one does not", () => {
+    expect(editableKeys(shipment({ status: "Отгружена", track_number: "—" }), true).has("track_number")).toBe(true);
+    expect(editableKeys(shipment({ status: "Отгружена", track_number: "TRK-1" }), true).has("track_number")).toBe(false);
+  });
+
   it("saves head → documents → carrier comment, each with the version from the previous answer", async () => {
     stub((url, body) => json({ shipment: shipment({ version: Number(body.version) + 1, ...(url.endsWith("/head") ? { phone: String(body.phone) } : {}),
       ...(url.endsWith("/documents") ? { upd_number: String(body.upd_number) } : {}), ...(url.endsWith("/tk-note") ? { tk_note: String(body.tk_note) } : {}) }) }));
