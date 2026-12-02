@@ -1,12 +1,22 @@
 import { api } from "./api";
 
-/* «Производство» → «Реестр изделий» (`workflows/production_registry_api.py`, владелец 02.12.2026): строка на изделие
-   задания — заводской номер, КСВН, решение ОТК, паспорт, коробка, готовая продукция КБ. Только чтение. */
+/* «Производство» → «Реестр изделий» (`workflows/production_registry_api.py`, владелец 02.12.2026; v2 — группы «заказ →
+   КБ», колонки по типу сборки, карточка КБ, без отменённых заданий). Только чтение. */
 
 export const REGISTRY_STATUSES = ["В работе", "Принято ОТК", "Сдано на ГП", "Брак", "На доработке"] as const;
-export type RegistryStatus = typeof REGISTRY_STATUSES[number];
+export const CANCELLED_STATUS = "Задание отменено";
+export type RegistryStatus = typeof REGISTRY_STATUSES[number] | typeof CANCELLED_STATUS;
 
-export interface RegistryRow {
+/** Виды проверок чек-листа ОТК из ЭТК (`qc_checklist.build_checklist`), по порядку. */
+export type CheckKind = "visual" | "dimensions" | "marking" | "vswr" | "continuity" | "insulation" | "passport";
+export const CHECK_NAMES: Record<CheckKind, string> = {
+  visual: "Осмотр", dimensions: "Размеры", marking: "Маркировка", vswr: "КСВН", continuity: "Прозвонка",
+  insulation: "Изоляция", passport: "Паспорт",
+};
+
+export interface RegistryCheckResult { result: "ok" | "fail" | null; value: string; checked_by: string; checked_at: string | null }
+
+export interface RegistryItem {
   serial_id: string;
   factory_number: string | null;
   position: number;
@@ -15,10 +25,13 @@ export interface RegistryRow {
   name: string;
   task_id: string;
   task_number: string;
+  task_cancelled: boolean;
   etk_revision: number | null;
   status: RegistryStatus;
-  /** Дата строки: решение ОТК, без него — последний замер, без него — запуск задания (ISO-день). */
+  /** Дата изделия: решение ОТК, без него — последний замер, без него — запуск задания (ISO-день). */
   date: string;
+  /** Результаты строк последней попытки ОТК по видам проверок. */
+  checks: Partial<Record<CheckKind, RegistryCheckResult>>;
   vswr: {
     max_vswr: number | null; max_vswr_mhz: number | null; norm: number | null;
     verdict: "pass" | "fail" | "border"; verdict_name: string;
@@ -31,28 +44,81 @@ export interface RegistryRow {
   goods: { grn: string; state: string; accepted: number | null; sent: number | null; location: string } | null;
 }
 
+export interface RegistryGroup {
+  key: string;
+  project: string;
+  item: string;
+  name: string;
+  tasks: { id: string; number: string; quantity: number; cancelled: boolean }[];
+  /** Штук по заданиям КБ (без отменённых). */
+  quantity: number;
+  /** Изделий в группе по отбору. */
+  items: number;
+  counts: Record<RegistryStatus, number>;
+  numbered: number;
+  /** Изделий с замером КСВН или записанной проверкой ОТК. */
+  measured: number;
+  /** Принято ОТК или сдано на ГП. */
+  passed: number;
+  passports: number;
+  /** Чем изделия КБ уже проверяли (виды проверок попыток ОТК и замер КСВН). */
+  controls: CheckKind[];
+  date_from: string;
+  date_to: string;
+  last: string;
+  cancelled: boolean;
+}
+
+export interface KbPlanCheck { kind: CheckKind; title: string; criterion: string; source: string; tools: string; required: boolean }
+
+export interface KbPlan {
+  task_number: string;
+  etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
+  checks: KbPlanCheck[];
+  vswr: {
+    mode: "all" | "sample" | "none"; every: number | null; norm: number | null; band_mhz: number[] | null;
+    norm_status: string; norm_reason: string; basis: string | null; source: string | null;
+    loss_norm_db: number | null; loss_reason: string;
+  } | null;
+  instruments: { name: string; number: string; purpose: string }[];
+  missing_instruments: { tool: string; purpose: string }[];
+}
+
+export interface KbCard extends RegistryGroup {
+  plan: KbPlan | null;
+  /** Проверки плана КБ — колонки изделий (без ЭТК — записанные в попытках ОТК). */
+  columns: CheckKind[];
+  rows: RegistryItem[];
+}
+
 export interface RegistryFilters {
   q: string;
   project: string;
   status: "" | RegistryStatus;
   date_from: string;
   date_to: string;
+  /** Показать и изделия отменённых заданий (по умолчанию — нет). */
+  cancelled: boolean;
 }
 
 export interface RegistryPage {
-  rows: RegistryRow[];
+  groups: RegistryGroup[];
   total: number;
+  items: number;
   offset: number;
   limit: number;
   counts: Record<RegistryStatus, number>;
   projects: string[];
 }
 
-export const REGISTRY_PAGE = 200;
+export const REGISTRY_PAGE = 100;
 
 export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGISTRY_PAGE): string {
   const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  for (const [key, value] of Object.entries(filters)) {
+    if (value === true) params.set(key, "true");
+    else if (value) params.set(key, String(value));
+  }
   if (offset) params.set("offset", String(offset));
   params.set("limit", String(limit));
   return params.toString();
@@ -60,4 +126,9 @@ export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGI
 
 export const registryApi = {
   page: (filters: RegistryFilters, offset = 0) => api<RegistryPage>(`/api/production/registry?${registryQuery(filters, offset)}`),
+  kb: (project: string, item: string, cancelled: boolean) => {
+    const params = new URLSearchParams({ project, item });
+    if (cancelled) params.set("cancelled", "true");
+    return api<KbCard>(`/api/production/registry/kb?${params.toString()}`);
+  },
 };

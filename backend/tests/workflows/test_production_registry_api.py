@@ -1,63 +1,100 @@
-"""«Производство» → «Реестр изделий»: все изделия заданий с заводским номером, замером КСВН, решением ОТК и паспортом."""
+"""«Производство» → «Реестр изделий» v2: группы «проект → КБ», отменённые задания скрыты, карточка КБ с планом ОТК из
+ЭТК и колонками по типу сборки."""
 
+from uuid import UUID
+
+from sqlalchemy import update
+
+from app.main import app
+from app.modules.production.infrastructure import ProductionTaskRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.workflows.test_coax_passport_pdf import _measured, configured  # noqa: F401
-from tests.workflows.test_coax_vswr_api import _as
+from tests.workflows.test_coax_vswr_api import _as, _card, _launch
 
 
-def test_registry_lists_every_item_with_measurement_passport_and_status(production_api):  # noqa: F811
+def _cancel(task):
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(status="Отменено"))
+        uow.commit()
+
+
+def _harness(client, index="КБ2", key="registry-harness", quantity=2):
+    """Жгут без коаксиальной сборки в ЭТК — плана КСВН нет."""
+    _as({"quality": "edit", "production": "edit"})
+    return _launch(client, _card(None, index=index), key=key, quantity=quantity)
+
+
+def test_registry_groups_items_by_project_and_kb_freshest_first(production_api):  # noqa: F811
     client, _ = production_api
     task, passport, _pdf, _instrument = _measured(client)
-    factory = passport["product"]["factory_number"]
-    _as({"quality": "view"})   # ОТК на просмотр читает реестр
+    harness = _harness(client)
+    _as({"quality": "view"})
 
     listed = client.get("/api/production/registry")
     assert listed.status_code == 200, listed.text
     body = listed.json()
-    assert body["total"] == 3 and len(body["rows"]) == 3
-    assert body["counts"]["Принято ОТК"] == 1 and body["counts"]["В работе"] == 2
-    project = body["rows"][0]["project"]
-    assert body["projects"] == [project]
-    first = next(row for row in body["rows"] if row["factory_number"] == factory)
-    assert first["status"] == "Принято ОТК" and first["item"] == "КБ1" and first["position"] == 1
-    assert first["task_number"] == task["number"] and first["date"] == "2026-09-22"
-    assert first["vswr"]["verdict"] == "pass" and first["vswr"]["verdict_name"] == "Годно"
-    assert first["vswr"]["max_vswr"] == 1.3 and first["vswr"]["max_vswr_mhz"] == 2400 and first["vswr"]["norm"] is not None
-    assert first["passport"]["version"] == 1
-    assert first["passport"]["pdf_url"] == f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf"
-    assert first["passport"]["public_url"] == passport["public_url"]
-    others = [row for row in body["rows"] if row["serial_id"] != first["serial_id"]]
-    assert all(row["vswr"] is None and row["passport"] is None and row["qc"] is None for row in others)
-    assert client.get(first["passport"]["pdf_url"]).status_code == 200
+    assert body["total"] == 2 and body["items"] == 5
+    assert body["counts"]["Принято ОТК"] == 1 and body["counts"]["В работе"] == 4
+    coax = next(group for group in body["groups"] if group["item"] == "КБ1")
+    assert coax["project"] == body["groups"][0]["project"] and coax["tasks"][0]["number"] == task["number"]
+    assert coax["quantity"] == 3 and coax["items"] == 3 and coax["passed"] == 1 and coax["passports"] == 1
+    assert coax["measured"] == 1 and coax["controls"] == ["vswr"]
+    assert coax["counts"]["Принято ОТК"] == 1 and coax["counts"]["В работе"] == 2 and coax["date_to"] == "2026-09-22"
+    wired = next(group for group in body["groups"] if group["item"] == "КБ2")
+    assert wired["tasks"][0]["number"] == harness["number"] and wired["measured"] == 0 and wired["controls"] == []
+    # Свежие первыми — по последнему событию изделий группы.
+    assert [group["last"] for group in body["groups"]] == sorted((group["last"] for group in body["groups"]), reverse=True)
+    assert client.get("/api/production/registry", params={"q": passport["product"]["factory_number"]}).json()["total"] == 1
 
 
-def test_registry_filters_search_and_pages(production_api):  # noqa: F811
+def test_cancelled_task_items_are_hidden_unless_asked_and_are_not_in_work(production_api):  # noqa: F811
     client, _ = production_api
-    _task, passport, _pdf, _instrument = _measured(client)
-    factory = passport["product"]["factory_number"]
+    _measured(client)
+    harness = _harness(client)
+    _cancel(harness)
     _as({"production": "view"})
 
-    def rows(**params):
-        response = client.get("/api/production/registry", params=params)
-        assert response.status_code == 200, response.text
-        return response.json()
+    default = client.get("/api/production/registry").json()
+    assert [group["item"] for group in default["groups"]] == ["КБ1"] and default["items"] == 3
+    shown = client.get("/api/production/registry", params={"cancelled": "true"}).json()
+    cancelled = next(group for group in shown["groups"] if group["item"] == "КБ2")
+    assert cancelled["cancelled"] is True and cancelled["quantity"] == 0
+    assert cancelled["counts"]["Задание отменено"] == 2 and cancelled["counts"]["В работе"] == 0
+    only = client.get("/api/production/registry", params={"cancelled": "true", "status": "Задание отменено"}).json()
+    assert only["items"] == 2
+    project = shown["groups"][0]["project"]
+    assert client.get("/api/production/registry/kb", params={"project": project, "item": "КБ2"}).status_code == 404
+    card = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ2", "cancelled": "true"})
+    assert card.status_code == 200, card.text
+    assert {row["status"] for row in card.json()["rows"]} == {"Задание отменено"}
 
-    accepted = rows(status="Принято ОТК")
-    assert accepted["total"] == 1 and accepted["rows"][0]["factory_number"] == factory
-    assert accepted["counts"]["В работе"] == 2   # счётчики — без фильтра статуса
-    assert rows(q=factory.lower())["total"] == 1
-    assert rows(q="кб1 " + factory.rsplit(".", 1)[0])["total"] >= 1
-    assert rows(q="нет-такого")["total"] == 0
-    assert rows(project=accepted["rows"][0]["project"])["total"] == 3
-    assert rows(project="000")["total"] == 0
-    assert rows(date_from="2030-01-01")["total"] == 0
-    assert rows(date_from="2026-09-22", date_to="2026-09-22", status="Принято ОТК")["total"] == 1
-    page = rows(limit=2, offset=2)
-    assert page["total"] == 3 and len(page["rows"]) == 1
-    assert client.get("/api/production/registry", params={"status": "Неизвестно"}).status_code == 422
+
+def test_kb_card_shows_the_etk_plan_and_columns_by_assembly_type(production_api):  # noqa: F811
+    client, _ = production_api
+    task, passport, _pdf, _instrument = _measured(client)
+    _harness(client)
+    _as({"quality": "view", "production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+
+    coax = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"})
+    assert coax.status_code == 200, coax.text
+    body = coax.json()
+    assert "vswr" in body["columns"] and body["plan"]["task_number"] == task["number"]
+    vswr = next(check for check in body["plan"]["checks"] if check["kind"] == "vswr")
+    assert vswr["required"] and vswr["title"] == "КСВН"
+    assert body["plan"]["vswr"]["mode"] == "all"
+    first = next(row for row in body["rows"] if row["factory_number"] == passport["product"]["factory_number"])
+    assert first["vswr"]["verdict"] == "pass" and first["passport"]["version"] == 1
+    assert [row["position"] for row in body["rows"]] == [1, 2, 3]
+    assert "task_quantity" not in first and "activity" not in first
+
+    wired = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ2"}).json()
+    assert "vswr" not in wired["columns"] and wired["plan"]["vswr"] is None
+    assert all(check["kind"] != "vswr" for check in wired["plan"]["checks"])
 
 
 def test_registry_is_closed_without_production_or_quality(production_api):  # noqa: F811
     client, _ = production_api
     _as({"warehouse": "view"})
     assert client.get("/api/production/registry").status_code == 403
+    assert client.get("/api/production/registry/kb", params={"project": "1", "item": "КБ1"}).status_code == 403
