@@ -141,6 +141,8 @@ app.add_middleware(
     path_limits={"/api/techcards/kitsets": 30 * 1_048_576, "/api/production/vswr": 4 * 1_048_576, "/api/production/instruments": 30 * 1_048_576, "/api/shipping/upd-files": 30 * 1_048_576,
                  "/api/procurement/invoice-files": 30 * 1_048_576, "/api/receiving/files": 30 * 1_048_576, "/api/stock/receipts/scan": 21 * 1_048_576,
                  "/api/stock/scan/agent/jobs": 21 * 1_048_576,
+                 # МФУ: файл на печать (до 20 МБ в окне) и результат скана от агента — не общий 1 МБ (02.12: Пантум «тело слишком большое»).
+                 "/api/stock/devices/mfp": 21 * 1_048_576, "/api/stock/documents/agent/jobs": 21 * 1_048_576,
                  "/api/techcards/assembly/drawings": 30 * 1_048_576, "/api/techcards/std-figures": 18 * 1_048_576, "/api/purchasing/upd/import-edo": 30 * 1_048_576,
                  "/api/references/import": MAX_IMPORT_BODY_BYTES},
 )
