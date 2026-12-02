@@ -8,6 +8,7 @@ import { forgetPersonalViews } from "./personalViews";
 const base = { user: { id: "u1", email: "k@example.test", name: "Сотрудник", department: "Склад" }, roles: ["foreman"], access_level: "foreman" };
 const warehouse = { ...base, permissions: { shipping_goods: "edit" as const } };
 const manager = { ...base, permissions: { shipping: "edit" as const } };
+const both = { ...base, permissions: { shipping: "edit" as const, shipping_goods: "edit" as const } };
 const viewer = { ...base, permissions: { shipping: "view" as const } };
 
 const row = (over: Record<string, unknown>) => ({
@@ -72,79 +73,94 @@ const SHIPMENTS = () => [
 ];
 
 describe("доска по стадиям", () => {
-  it("каждая колонка рисует свои карточки: проект · заказчик, номера КБ без имён, горящий срок; доставка — только в окне", async () => {
+  it("каждая колонка рисует свои карточки: проект · заказчик, список КБ, ГРН; ни сроков, ни доставки — доставка только в окне", async () => {
     shipments = SHIPMENTS();
     await load();
     const production = cardsIn("Производство");
     expect(production).toHaveLength(1);
     expect(production[0].textContent).toContain("591К.3");
-    expect(production[0].querySelector(".board-card-kb > span")!.textContent).toBe("КБ1");
-    expect(production[0].querySelector(".board-card-kb span")).toHaveAttribute("title", "КБ1 Жгут");
-    expect(production[0].textContent).toContain("срок 12.11");
-    expect(production[0].textContent).toContain("сдано цехом 20");
-    // «В ожидании» свёрнута по умолчанию: только счётчик, карточки открываются шапкой группы.
+    expect(production[0].querySelector(".kb-list")!.textContent).toContain("цех сдал 20 из 40");
+    expect(production[0].textContent).not.toMatch(/срок|прогноз/);
+    // Три группы: «Цех сдал» и «В работе» открыты, «В ожидании» свёрнута — только счётчик.
+    expect(within(column("Производство")).getByRole("button", { name: /Цех сдал — принять на склад · 1 проект · 1 КБ/ })).toHaveAttribute("aria-expanded", "true");
+    expect(within(column("Производство")).getByRole("button", { name: /В работе в цехе · 0 проектов/ })).toHaveAttribute("aria-expanded", "true");
     expect(within(column("Производство")).getByRole("button", { name: /В ожидании · 1 проект/ })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("КБ7")).toBeNull();
     fireEvent.click(within(column("Производство")).getByRole("button", { name: /В ожидании/ }));
     expect(screen.getByText("КБ7")).toBeInTheDocument();
     expect(column("Производство").textContent).not.toMatch(/ждёт запуска|ничего не сдал/);
     expect(cardsIn("Принято").map((card) => card.textContent)).toEqual([expect.stringContaining("591К.3"), expect.stringContaining("710К.2"), expect.stringContaining("690К.1")]);
+    expect(cardsIn("Принято")[0].querySelector(".kb-list")!.textContent).toMatch(/КБ1.*6.шт.*ГП\.26\.0000001.*можно упаковать/);
     const packed = cardsIn("Упаковано");
     expect(packed).toHaveLength(1);
     expect(packed[0].textContent).toContain("828К.");
     expect(packed[0].textContent).toContain("ООО «НТЦ Альбатрос»");
-    expect(packed[0].querySelector(".board-card-kb > span")!.textContent).toBe("КБ3");
-    expect(packed[0].querySelector(".board-card-kb .board-card-pl")!.textContent).toBe("PL828К.-1");
-    // Срок 02.12 ещё не горит, доставка — в окне: на карточке ни «доставка не выбрана», ни «срок».
+    expect(packed[0].querySelector(".kb-list td.kb")!.textContent).toBe("КБ3");
+    expect(packed[0].querySelector(".board-card-head .board-card-pl")!.textContent).toBe("PL828К.-1");
+    // Срок 02.12 и доставка — в окне: на карточке ни «доставка не выбрана», ни «срок».
     expect(packed[0].textContent).not.toMatch(/доставка|срок/);
-    expect(packed[0].textContent).toContain("PL828К.-1");
-    expect(cardsIn("На отгрузку")[0].textContent).not.toMatch(/ПЭК|всё заполнено/);
-    expect(cardsIn("На отгрузку")[0].querySelector(".board-card-status")).toBeNull();
-    // Закрытая отгруженная — одна строка: шапка с «✓», без строки КБ и статуса.
+    expect(cardsIn("На отгрузку")[0].textContent).not.toMatch(/срок/);
+    expect(cardsIn("На отгрузку")[0].textContent).toContain("✓ Все данные есть — склад отгружает");
+    // Закрытая отгруженная — одна строка: шапка с «✓», без списка КБ и блоков.
     const closed = cardsIn("Отгружено")[0];
     expect(closed).toHaveClass("is-closed");
     expect(within(closed).getByLabelText("Закрыта")).toBeInTheDocument();
-    expect(closed.querySelector(".board-card-kb, .board-card-foot")).toBeNull();
+    expect(closed.querySelector(".board-card-kb, .kb-list, .todo")).toBeNull();
     expect(closed.textContent).not.toMatch(/СДЭК|отгружено/);
   });
 
-  it("нет общего количества и «ОТГ» ни на доске, ни в окне карточки", async () => {
+  it("«В работе в цехе» — однострочная карточка «проект · заказчик» и «N КБ · не сдано»", async () => {
+    intakeRows = [row({ project: "663К.1", customer: "НПК", item_index: "КБ1", delivered: "0", accepted: "0", remaining: "40" }), row({ project: "663К.1", customer: "НПК", item_index: "КБ2", delivered: "0", accepted: "0", remaining: "40" })];
+    await load();
+    const card = cardsIn("Производство")[0];
+    expect(card).toHaveClass("is-closed");
+    expect(card.textContent).toContain("2 КБ · не сдано");
+    expect(within(column("Производство")).getByRole("button", { name: /В работе в цехе · 1 проект · 2 КБ/ })).toBeInTheDocument();
+  });
+
+  it("«ОТГ» нет ни на доске, ни в окне карточки", async () => {
     shipments = SHIPMENTS();
     await load(manager);
     const text = () => document.body.textContent ?? "";
     expect(text()).not.toMatch(/ОТГ/);
-    expect(cardsIn("Упаковано")[0].textContent).not.toMatch(/\d+\s*шт/);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть 828К\./ }));
     expect(await screen.findByRole("dialog", { name: /Карточка 828К\. · КБ3 · PL828К\.-1/ })).toBeInTheDocument();
     expect(text()).not.toMatch(/ОТГ/);
     expect(document.querySelector("[aria-label*='ОТГ']")).toBeNull();
   });
 
-  it("статус коротко называет, чего нет, кто вносит — в подсказке; кнопка — по первому пробелу", async () => {
+  it("блоки «Менеджер» / «Склад»: чего не хватает по ролям; склад ждёт менеджера, а не читает чужое «вносит»", async () => {
     shipments = SHIPMENTS();
     await load(warehouse);
     const packed = cardsIn("Упаковано")[0];
-    expect(packed.querySelector(".board-card-status")!.textContent).toBe("нет способа доставки, адреса, УПД");
-    expect(packed.querySelector(".board-card-status .tone-warn")).toHaveAttribute("title", "нет: способ доставки, адрес, тип УПД — вносит склад или менеджер");
-    expect(within(packed).getByRole("button", { name: "Внести УПД…" })).toBeInTheDocument();
-    // Принято: нет разрешения упаковки — склад может упаковать лишь разрешённое, а разрешает менеджер.
+    expect(packed.querySelector(".todo")).toBeNull();
+    expect(packed.textContent).toContain("ждём менеджера: способ доставки, адрес, тип УПД");
+    expect(packed.querySelector(".board-card-act")).toBeNull();
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    expect(noPermit.querySelector(".board-card-status")!.textContent).toBe("нет разрешения упаковки: КБ2");
-    // Разрешение упаковки даёт и склад (владелец 27.11).
-    expect(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
+    expect(noPermit.textContent).toContain("ждём менеджера: разрешить упаковку КБ2");
     const assembled = cardsIn("Принято").find((card) => card.textContent!.includes("690К.1"))!;
-    expect(assembled.querySelector(".board-card-status")!.textContent).toBe("нет PL");
+    expect(assembled.querySelector('.todo[data-role="warehouse"]')!.textContent).toBe("Складсформировать PL");
+    cleanup();
+    await load(manager);
+    const asManager = cardsIn("Упаковано")[0];
+    expect(asManager.querySelector('.todo[data-role="manager"]')!.textContent).toBe("Менеджер · внестиспособ доставкиадрестип УПД");
+    expect(within(asManager).getByRole("button", { name: "Внести данные…" })).toBeInTheDocument();
+    cleanup();
+    await load(both);
+    const asBoth = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
+    expect(asBoth.querySelector('.todo[data-role="manager"] .todo-who')!.textContent).toBe("Менеджер");
+    expect(cardsIn("Упаковано")[0].querySelectorAll(".todo")).toHaveLength(1);
   });
 
   it("кнопки следующей стадии по ролям: склад принимает и упаковывает, менеджер разрешает упаковку", async () => {
     shipments = SHIPMENTS();
     await load(warehouse);
-    expect(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять на склад…" })).toBeInTheDocument();
+    expect(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять КБ1…" })).toBeInTheDocument();
     expect(within(cardsIn("Принято")[0]).getByRole("button", { name: "Упаковать КБ1…" })).toBeInTheDocument();
     expect(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: "Отгрузить" })).toBeEnabled();
     cleanup();
     await load(manager);
-    expect(within(cardsIn("Производство")[0]).queryByRole("button", { name: "Принять на склад…" })).toBeNull();
+    expect(within(cardsIn("Производство")[0]).queryByRole("button", { name: /^Принять/ })).toBeNull();
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
     expect(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" })).toBeInTheDocument();
     // Отгружает склад: у менеджера на карточке кнопки нет, в окне — выключенная с пояснением.
@@ -160,7 +176,7 @@ describe("доска по стадиям", () => {
 
   it("«Принять на склад…» открывает окно приёмки с КБ карточки", async () => {
     await load(warehouse);
-    fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять на склад…" }));
+    fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять КБ1…" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("КБ1");
   });
@@ -216,17 +232,6 @@ describe("доска по стадиям", () => {
     expect(within(column("Отгружено")).getByRole("button", { name: /Старше 30 дней — в «Журнале»/ })).toBeInTheDocument();
   });
 
-  it("«отгрузка k из n» — только когда у проекта несколько живых отправок", async () => {
-    shipments = [shipment({ id: "a", created_at: "2026-11-04T09:00:00" }), shipment({ id: "b", created_at: "2026-11-06T09:00:00", pl_number: "PL828К.-2" }),
-      shipment({ id: "c", lines: [line({ id: "lc", project: "999К.1" })], pl_number: "PL999К.1-1" })];
-    intakeRows = [];
-    await load(warehouse);
-    const texts = cardsIn("Упаковано").map((card) => card.textContent!);
-    expect(texts.filter((text) => text.includes("отгрузка 1 из 2") && text.includes("PL828К.-1"))).toHaveLength(1);
-    expect(texts.filter((text) => text.includes("отгрузка 2 из 2") && text.includes("PL828К.-2"))).toHaveLength(1);
-    expect(texts.find((text) => text.includes("999К.1"))).not.toContain("отгрузка");
-  });
-
   it("окно карточки: шаги PL → DN → УПД → трек и правка на месте шапки с версией", async () => {
     shipments = SHIPMENTS();
     await load(warehouse);
@@ -244,7 +249,8 @@ describe("доска по стадиям", () => {
 
   it("главная кнопка «Внести УПД…» открывает окно сразу в правке поля УПД", async () => {
     shipments = SHIPMENTS();
-    await load(warehouse);
+    shipments = [shipment({ missing_data: [], missing_ship: ["тип УПД"] })];
+    await load(manager);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Внести УПД…" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("combobox", { name: "УПД" })).toBeInTheDocument();
@@ -272,7 +278,7 @@ describe("доска по стадиям", () => {
     intakeRows = [kb("КБ1"), kb("КБ2"), kb("КБ3", { delivered: "4" }), kb("КБ4")];
     await load(warehouse);
     // Кнопка карточки принимает то, что сдал цех, — одну КБ3, а не всё подряд.
-    fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять на склад…" }));
+    fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: "Принять КБ3…" }));
     let intake = screen.getAllByRole("dialog").at(-1)!;
     expect(intake.textContent).toContain("КБ3");
     expect(intake.textContent).not.toMatch(/КБ1|КБ2|КБ4/);
@@ -298,7 +304,7 @@ describe("доска по стадиям", () => {
   it("«Сформировать DN» показывается, когда у отправки есть PL без DN (слова сервера)", async () => {
     shipments = [shipment({ dn_number: "", missing_ship: ["DN не сформирован", "тип УПД"], missing_data: [] })];
     await load(warehouse);
-    expect(cardsIn("Упаковано")[0].querySelector(".board-card-status")!.textContent).toBe("нет DN, УПД");
+    expect(cardsIn("Упаковано")[0].querySelector('.todo[data-role="warehouse"] .miss')!.textContent).toBe("сформировать DN");
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Сформировать DN" }));
     await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/shipments/s1/issue-document", body: expect.objectContaining({ document: "dn" }) })]));
   });
@@ -309,7 +315,7 @@ describe("доска по стадиям", () => {
     intakeRows = [];
     await load(warehouse);
     const empty = cardsIn("Принято")[0];
-    expect(empty.querySelector(".board-card-status")!.textContent).toBe("ничего не набрано");
+    expect(empty.querySelector('.todo[data-role="warehouse"] .miss')!.textContent).toBe("набрать позиции");
     expect(within(empty).queryByRole("button", { name: "Сформировать PL" })).toBeNull();
     expect(within(empty).getByRole("button", { name: "Открыть упаковку…" })).toBeInTheDocument();
     expect(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: "Отгрузить" })).toBeEnabled();
@@ -318,9 +324,9 @@ describe("доска по стадиям", () => {
   it("«Отгружено» без № УПД: блокер по правилам закрытия и кнопка ведёт к полю", async () => {
     shipments = [shipment({ status: "Отгружена", shipped_at: "2026-11-05", upd_type: "БЕЗ УПД", missing_data: ["адрес доставки"], missing_ship: ["адрес доставки"], dn_number: "" })];
     intakeRows = [];
-    await load(warehouse);
+    await load(both);
     const sent = cardsIn("Отгружено")[0];
-    expect(sent.querySelector(".board-card-status")!.textContent).toBe("нет № УПД, файла УПД");
+    expect([...sent.querySelectorAll('.todo[data-role="manager"] .miss')].map((chip) => chip.textContent)).toEqual(["№ УПД", "файл УПД"]);
     expect(sent).not.toHaveClass("is-closed");
     fireEvent.click(within(sent).getByRole("button", { name: "Внести УПД…" }));
     const dialog = await screen.findByRole("dialog");
@@ -329,12 +335,12 @@ describe("доска по стадиям", () => {
 
   it("шаг DN не говорит «после PL», когда PL уже есть; «Заполнить данные…» ведёт к первому пустому полю", async () => {
     shipments = [shipment({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки"], missing_data: ["адрес доставки"] })];
-    await load(manager);
+    await load(warehouse);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Сформировать DN" }));
     cleanup(); stub(); setRightsPrincipal(null);
     shipments = [shipment({ missing_ship: ["адрес доставки"], missing_data: ["адрес доставки"] })];
     await load(manager);
-    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Заполнить данные…" }));
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: "Внести данные…" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByRole("textbox", { name: "Адрес" })).toBeInTheDocument();
     expect(within(dialog).queryByText("после PL")).toBeNull();
@@ -368,28 +374,25 @@ describe("доска по стадиям", () => {
     expect(button).toHaveFocus();
   });
 
-  it("«Производство»: прогноз на карточке — только позже срока (красным), успевающий — в окне карточки", async () => {
-    forecast = { "591К.3": { ready: "2026-11-10", status: "успевает", slack_days: 2 }, "600К.1": { ready: "2026-12-30", status: "не успевает", slack_days: -5 } };
-    await load();
-    const production = cardsIn("Производство");
-    const early = production.find((card) => card.textContent!.includes("591К.3"))!;
-    expect(early.textContent).not.toContain("прогноз");
-    expect(cardsIn("Принято").some((card) => card.textContent!.includes("прогноз"))).toBe(false);
-    fireEvent.click(within(early).getByRole("button", { name: /^Открыть 591К\.3/ }));
-    expect((await screen.findByRole("dialog", { name: /Карточка 591К\.3/ })).textContent).toContain("прогноз готовности 10.11");
-    // Позже срока проекта (12.11) — красным и словами.
-    cleanup();
+  it("ни прогноза, ни срока: ни на карточках «Производства», ни в окне карточки", async () => {
     forecast = { "591К.3": { ready: "2026-11-20", status: "не успевает", slack_days: -8 } };
     await load();
-    const late = cardsIn("Производство").find((card) => card.textContent!.includes("591К.3"))!.querySelector(".board-card-status .tone-danger")!;
-    expect(late.textContent).toBe("прогноз 20.11 — позже срока");
-    expect(late).toHaveClass("tone-danger");
+    const card = cardsIn("Производство").find((item) => item.textContent!.includes("591К.3"))!;
+    expect(card.textContent).not.toMatch(/прогноз|срок/);
+    fireEvent.click(within(card).getByRole("button", { name: /^Открыть 591К\.3/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Карточка 591К\.3/ });
+    expect(dialog.textContent).not.toMatch(/прогноз|срок/);
+    expect(dialog.querySelector(".board-window-blocker, .board-window-sub")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Срок горит" })).toBeNull();
   });
 
   it("кладовщик разрешает упаковку: «Разрешить упаковку…» в «Принято» открывает окно с правкой", async () => {
     await load(warehouse);
     const noPermit = cardsIn("Принято").find((card) => card.textContent!.includes("710К.2"))!;
-    fireEvent.click(within(noPermit).getByRole("button", { name: "Разрешить упаковку…" }));
+    // Склад ждёт менеджера, но разрешить может и сам — через «⋯» (владелец 27.11).
+    expect(within(noPermit).queryByRole("button", { name: "Разрешить упаковку…" })).toBeNull();
+    fireEvent.click(within(noPermit).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(within(noPermit).getByRole("menuitem", { name: "Разрешить упаковку…" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 710К.2" }));
     expect(await dialog.findByLabelText("Разрешить ещё КБ2")).toBeEnabled();
   });
@@ -402,6 +405,38 @@ describe("доска по стадиям", () => {
       expect(within(card).getByRole("menuitem", { name: "Данные доставки проекта…" })).toBeInTheDocument();
       fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     }
+  });
+
+  it("ГРН — кнопка печати: клик шлёт этикетку и показывает тост «Ещё раз»; без права склада ГРН — просто текст", async () => {
+    await load(warehouse);
+    const grn = within(cardsIn("Принято")[0]).getByRole("button", { name: "Печать этикетки ГП.26.0000001" });
+    fireEvent.click(grn);
+    await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: `/api/shipping/intake/${encodeURIComponent("ГП.26.0000001")}/label`, method: "POST" })]));
+    const toast = await screen.findByText(/отправлена на принтер/);
+    expect(toast.closest(".intake-toast")!.textContent).toContain("ГП.26.0000001");
+    expect(screen.queryByText("Печать")).toBeNull();
+    fireEvent.click(within(toast.closest(".intake-toast") as HTMLElement).getByRole("button", { name: "Ещё раз" }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    // Карточка не открылась от клика по ГРН.
+    expect(screen.queryByRole("dialog", { name: /Карточка/ })).toBeNull();
+    cleanup();
+    await load(manager);
+    expect(within(cardsIn("Принято")[0]).queryByRole("button", { name: /Печать этикетки/ })).toBeNull();
+    expect(cardsIn("Принято")[0].textContent).toContain("ГП.26.0000001");
+  });
+
+  it("окно карточки: ГРН печатает, а откат акта — отдельная ссылка «Откатить…» у руководителя", async () => {
+    intakeRows = [row({ accepted: "6", delivered: "6", remaining: "0", pack_permission_remaining: "6", grn: null,
+      acts: [{ grn: "FRX.26.000014", quantity: "6", received_at: "2026-11-05T09:00:00", location: "A1", grn_contract_version: 1, quality_state: "RELEASED" }] })];
+    const admin = { ...both, roles: ["admin"], access_level: "admin" };
+    await load(admin as Principal);
+    fireEvent.click(within(cardsIn("Принято")[0]).getByRole("button", { name: /^Открыть 591К\.3/ }));
+    const dialog = within(await screen.findByRole("dialog", { name: /Карточка 591К\.3/ }));
+    expect(dialog.queryByRole("button", { name: "Печать" })).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Печать этикетки FRX.26.000014" }));
+    await waitFor(() => expect(writes()).toEqual([expect.objectContaining({ url: "/api/shipping/intake/FRX.26.000014/label" })]));
+    fireEvent.click(dialog.getByRole("button", { name: "Откатить акт приёмки FRX.26.000014" }));
+    expect(await screen.findByRole("dialog", { name: "Акт приёмки FRX.26.000014" })).toBeInTheDocument();
   });
 
   it("«Все позиции (Excel)»: одна таблица КБ и отправок без «ОТГ», фильтр «Только с пробелами»", async () => {

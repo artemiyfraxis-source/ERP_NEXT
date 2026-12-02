@@ -68,7 +68,6 @@
 .intake-confirm .num { font-variant-numeric: tabular-nums; }
 @media (max-width: 720px) { .intake-act-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .intake-window .ship-inline input[type="date"] { min-width: 150px; }
-.intake-print-status { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 /* Упаковка и отгрузка на этом же экране (владелец 29.10): «Упаковано» и «Отгружено» — числа-кнопки, как «Можно принять».
    Подсвечена — есть что делать; спокойная — окно отправок проекта; выключена — ждёт решения менеджера. */
 .intake-num-btn { min-width: 44px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card);
@@ -207,19 +206,14 @@
 .board-card-title strong { font-variant-numeric: tabular-nums; }
 .board-card-customer { font-weight: 400; color: var(--muted-foreground); }
 .board-card-closed { flex: none; font-weight: 600; }
-.board-due { flex: none; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, currentColor 12%, var(--card)); }
+.board-card-brief { flex: none; font-size: 12px; white-space: nowrap; }
+.board-group-head b { font-weight: 700; }
 .board-card-kb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--foreground); font-variant-numeric: tabular-nums; }
 .board-card-pl, .board-card-seq { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap;
   font-variant-numeric: tabular-nums slashed-zero; }
 .board-card-head .board-card-pl { flex: none; }
-.board-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 24px; }
-.board-card-status { flex: 0 1 auto; min-width: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-.board-card-act { flex: none; margin-left: auto; min-height: 28px; padding: 2px 8px; border: 0; border-radius: 6px; background: transparent; font: inherit;
-  /* Текст кнопки на белом: бирюза темнее на четверть к цвету текста — контраст ≥ 4.5 в обеих темах. */
-  color: color-mix(in srgb, var(--primary) 75%, var(--foreground)); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
-.board-card-act:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 12%, var(--card)); }
-.board-card-act:disabled { color: var(--muted-foreground); cursor: default; }
+.board-card-act { min-height: 30px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+.board-card-act:disabled { cursor: default; }
 .board-card-act:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .board-menu { position: relative; flex: none; margin-left: auto; }
 .board-menu .board-menu-btn { min-width: 28px; min-height: 24px; padding: 0 6px; border-color: transparent; background: transparent; color: var(--muted-foreground); }
@@ -231,9 +225,7 @@
 .board-window { padding: 16px 20px; }
 .board-window-head { align-items: flex-start; }
 .board-window-head h2 { margin: 0; font-size: 18px; }
-.board-window-sub { margin: 2px 0 0; font-size: 13px; }
 .board-window-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.board-window-blocker { margin: 0 0 12px; font-size: 14px; }
 .board-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 12px; padding: 0; list-style: none; }
 .board-step { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; }
 .board-step.is-done { background: color-mix(in srgb, var(--tone-ok) 8%, var(--card)); }
@@ -249,6 +241,34 @@
 .board-window-links { margin: 12px 0 0; }
 @media (max-width: 899px) { .board-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (pointer: coarse) {
-  .board-chip, .board-search, .board-customer, .board-more, .board-group-head, .board-menu-btn, .board-menu-list button, .board-card-act { min-height: 40px; }
+  .board-chip, .board-search, .board-customer, .board-more, .board-group-head, .board-menu-btn, .board-menu-list button, .board-card-act, .grn-link { min-height: 40px; }
   .board-menu .board-menu-btn { min-width: 40px; }
 }
+/* Список КБ на карточке (владелец 02.12): строка на КБ — номер, количество, ГРН (клик — печать этикетки), состояние. */
+.kb-list { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kb-list td { padding: 3px 4px 3px 0; border-top: 1px solid var(--border); vertical-align: baseline; white-space: nowrap; }
+.kb-list td.kb { width: 44px; font-weight: 600; }
+.kb-list td.n { padding-right: 10px; text-align: right; }
+.kb-list td.st { width: 1%; text-align: right; }
+.kb-more, .todo-wait { font-size: 12px; color: var(--muted-foreground); }
+.grn-link { padding: 0; border: 0; background: none; color: var(--primary); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.grn-link:hover { text-decoration-style: solid; }
+.grn-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.pill { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+.pill.ok { background: color-mix(in srgb, var(--tone-ok) 14%, var(--card)); color: var(--tone-ok); }
+.pill.warn { background: color-mix(in srgb, var(--tone-warn) 16%, var(--card)); color: var(--tone-warn); }
+.pill.wait { background: var(--accent); color: var(--muted-foreground); }
+.pill.info { background: color-mix(in srgb, var(--primary) 12%, var(--card)); color: color-mix(in srgb, var(--primary) 75%, var(--foreground)); }
+/* Кто что вносит: блок роли — «Менеджер» / «Склад» и чипы того, чего не хватает; зелёный — всё есть. */
+.todo { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--tone-warn) 8%, var(--card)); }
+.todo.done { background: color-mix(in srgb, var(--tone-ok) 8%, var(--card)); }
+.todo-who { font-size: 12px; font-weight: 700; color: var(--tone-warn); }
+.todo.done .todo-who { color: var(--tone-ok); }
+.todo-items { display: flex; flex-wrap: wrap; gap: 4px; }
+.miss { padding: 0 6px; border: 1px solid color-mix(in srgb, var(--tone-warn) 40%, var(--border)); border-radius: 4px; background: var(--card); font-size: 12px; line-height: 20px; color: var(--foreground); }
+.card-act { display: flex; justify-content: flex-end; }
+/* Итог печати этикетки — тост внизу экрана. */
+.intake-toast { position: fixed; left: 50%; bottom: 24px; z-index: 99; display: flex; align-items: center; gap: 12px; max-width: min(720px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px;
+  transform: translateX(-50%); background: var(--foreground); color: var(--card); font-size: 14px; box-shadow: 0 8px 24px rgb(0 0 0 / 25%); }
+.intake-toast.is-error { outline: 2px solid var(--tone-danger); }
+.intake-toast .link-button { padding: 0; color: inherit; text-decoration: underline; }

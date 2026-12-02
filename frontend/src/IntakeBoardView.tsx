@@ -1,19 +1,39 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { COLUMNS, GROUPS, matchesFilter, NO_FILTER, PAGE_SIZE, type BoardCard, type BoardFilter, type CardAction, type ColumnId, type ProductionGroup } from "./intakeBoard";
+import { COLUMNS, GROUPS, matchesFilter, NO_FILTER, PAGE_SIZE, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow, type ProductionGroup } from "./intakeBoard";
 import { plural } from "./format";
 
 /* Доска «Приёмка с производства»: пять колонок по стадиям, поиск и чипы над ними. Карточка — проект или отправка;
    клик открывает окно, главная кнопка двигает дальше, «⋯» — остальное. Первые 20 карточек колонки, дальше «ещё N».
-   Карточка читается за пару секунд (владелец 01.12, «чистить от мусора»): строка 1 — проект, заказчик, чип срока, только
-   если горит; строка 2 — номера КБ и PL; строка 3 — только когда чего-то нет, и кнопка следующего шага роли. Закрытая
-   отгруженная — одна строка. Доставка, имена КБ, «кто вносит» — в подсказках и в окне карточки. */
+   Карточка (владелец 02.12): строка 1 — проект, заказчик, PL; список КБ с количеством, ГРН (клик — печать этикетки) и
+   состоянием; блоки «Менеджер» / «Склад» — чего не хватает и чья это работа; одна кнопка следующего шага роли зрителя.
+   Сроков и прогнозов на доске нет. Закрытая отгруженная — одна строка. */
 
 export interface MenuItem { label: string; run: () => void; disabled?: boolean }
-const FOLD_KEY = "production-intake:groups:v1";
+const FOLD_KEY = "production-intake:groups:v2";
+const FOLD_DEFAULT: Record<ProductionGroup, boolean> = { handed: false, work: false, waiting: true };
 const loadFolded = (): Record<ProductionGroup, boolean> => {
-  try { return { production: false, waiting: true, ...JSON.parse(window.localStorage.getItem(FOLD_KEY) ?? "{}") }; }
-  catch { return { production: false, waiting: true }; }
+  try { return { ...FOLD_DEFAULT, ...JSON.parse(window.localStorage.getItem(FOLD_KEY) ?? "{}") }; }
+  catch { return { ...FOLD_DEFAULT }; }
 };
+
+/** ГРН на экране — кнопка печати этикетки (владелец 02.12): клик сразу шлёт этикетку; без права печати — просто текст. */
+export function GrnLink({ grn, canPrint, onPrint }: { grn: string; canPrint: boolean; onPrint: (grn: string) => void }) {
+  if (!canPrint) return <span>{grn}</span>;
+  return <button type="button" className="grn-link" title={`Печать этикетки ${grn}`} aria-label={`Печать этикетки ${grn}`}
+    onClick={(event) => { event.stopPropagation(); onPrint(grn); }}>{grn}</button>;
+}
+
+const ACTION_DATA = new Set(["fill", "enter-upd", "enter-upd-number", "enter-upd-file"]);
+export interface CardRightsView extends Pick<BoardRights, "canManage" | "canWarehouse"> { canPrint: boolean }
+
+function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsView; onPrint: (grn: string) => void }) {
+  const grns = rows.some((row) => row.grns.length > 0); const notes = rows.some((row) => row.note);
+  return <table className="kb-list"><tbody>{rows.map((row) => <tr key={row.index}>
+    <td className="kb">{row.index}</td><td className="n">{row.qty}</td>
+    {grns && <td>{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
+    {notes && <td className="muted">{row.note}</td>}
+    <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;
+}
 
 function CardMenu({ items, label }: { items: MenuItem[]; label: string }) {
   const [open, setOpen] = useState(false);
@@ -47,43 +67,48 @@ function CardMenu({ items, label }: { items: MenuItem[]; label: string }) {
   </span>;
 }
 
-function Card({ card, busy, onOpen, onAction, menu }: {
-  card: BoardCard; busy: boolean; onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void; menu: MenuItem[];
+function Card({ card, busy, rights, onOpen, onAction, onPrint, menu }: {
+  card: BoardCard; busy: boolean; rights: CardRightsView; onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void;
+  onPrint: (grn: string) => void; menu: MenuItem[];
 }) {
   const title = `${card.project}${card.customer ? ` · ${card.customer}` : ""}`;
   // На карточке — только следующий шаг этой роли: выключенная кнопка («отгружает склад») живёт в окне карточки.
   const action = card.action && !card.action.disabled ? card.action : null;
   const pl = card.code ? <span className="board-card-pl" title="Упаковочный лист">{card.code}</span> : null;
+  const compact = card.closed || card.group === "work";
   const head = <div className="board-card-head">
     {card.closed && <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span>}
     <button type="button" className="board-card-title" aria-label={`Открыть ${title}`} title={title} onClick={(event) => { event.stopPropagation(); onOpen(card); }}>
       <strong>{card.project}</strong>{card.customer && <span className="board-card-customer"> · {card.customer}</span>}</button>
-    {card.closed && pl}
-    {card.due && <span className={`board-due tone-${card.due.tone}`} title={card.due.title}>{card.due.text}</span>}
-    {card.closed && <CardMenu items={menu} label={title} />}
+    {pl}
+    {card.group === "work" && <span className="muted board-card-brief">{card.brief}</span>}
+    <CardMenu items={menu} label={title} />
   </div>;
-  if (card.closed) return <article className="board-card is-closed" data-column={card.column} data-card={card.id} title={card.kbLine} onClick={() => onOpen(card)}>{head}</article>;
+  if (compact) return <article className="board-card is-closed" data-column={card.column} data-card={card.id} title={card.kbLine} onClick={() => onOpen(card)}>{head}</article>;
+  const view = todoView(card, rights);
   return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => onOpen(card)}>
     {head}
-    <div className="board-card-kb"><span title={card.kbLine}>{card.kbShort}</span>{pl}{card.sequence && <span className="board-card-seq">{card.sequence}</span>}
-      <CardMenu items={menu} label={title} /></div>
-    {(card.status.length > 0 || action) && <div className="board-card-foot">
-      {card.status.length > 0 && <span className="board-card-status" role="note">{card.status.map((part, index) => <Fragment key={index}>{index > 0 && " · "}<span className={part.tone ? `tone-${part.tone}` : undefined}
-        title={part.title}>{part.text}</span></Fragment>)}</span>}
-      {action && <button type="button" className="board-card-act" disabled={busy} onClick={(event) => { event.stopPropagation(); onAction(card, action); }}>{action.label}</button>}
-    </div>}
+    {card.kbRows.length > 0 ? <KbList rows={card.kbRows} rights={rights} onPrint={onPrint} />
+      : <div className="board-card-kb"><span title={card.kbLine}>{card.kbShort}</span>{card.brief && <span> · {card.brief}</span>}</div>}
+    {card.more && <div className="kb-more">{card.more}</div>}
+    {view.ready && <div className="todo done"><span className="todo-who">✓ Все данные есть — склад отгружает</span></div>}
+    {view.blocks.map((block) => <div key={block.role} className="todo" data-role={block.role}><span className="todo-who">{block.title}</span>
+      <div className="todo-items">{block.items.map((item) => <span key={item} className="miss">{item}</span>)}</div></div>)}
+    {view.waiting.map((text) => <div key={text} className="todo-wait muted">{text}</div>)}
+    {action && <div className="card-act"><button type="button" className={`board-card-act ${ACTION_DATA.has(action.id) ? "secondary" : "primary"}`} disabled={busy}
+      onClick={(event) => { event.stopPropagation(); onAction(card, action); }}>{action.label}</button></div>}
   </article>;
 }
 
-function Cards({ cards, busy, onOpen, onAction, menuOf, empty }: {
-  cards: BoardCard[]; busy: boolean; onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void;
+function Cards({ cards, busy, rights, onOpen, onAction, onPrint, menuOf, empty }: {
+  cards: BoardCard[]; busy: boolean; rights: CardRightsView; onPrint: (grn: string) => void; onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void;
   menuOf: (card: BoardCard) => MenuItem[]; empty: string;
 }) {
   const [shown, setShown] = useState(PAGE_SIZE);
   const rest = cards.length - shown;
   if (!cards.length) return <div className="board-empty muted">{empty}</div>;
   return <>
-    {cards.slice(0, shown).map((card) => <Card key={card.id} card={card} busy={busy} onOpen={onOpen} onAction={onAction} menu={menuOf(card)} />)}
+    {cards.slice(0, shown).map((card) => <Card key={card.id} card={card} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menu={menuOf(card)} />)}
     {rest > 0 && <button type="button" className="board-more" onClick={() => setShown(shown + PAGE_SIZE)}>ещё {rest} · показать</button>}
   </>;
 }
@@ -93,8 +118,10 @@ const EMPTY: Record<ColumnId, string> = {
   to_ship: "Готового к отгрузке нет — нужны УПД, ТК и трек.", shipped: "Отгруженного за 30 дней нет.",
 };
 
-export function IntakeBoard({ cards, busy, initial, picked, onOpen, onAction, menuOf, columnTools, onJournal }: {
-  cards: BoardCard[]; busy: boolean; initial: Partial<BoardFilter>; picked: ColumnId | null;
+const EMPTY_GROUP: Record<ProductionGroup, string> = { handed: "Цех пока ничего не сдал.", work: "В работе в цехе ничего нет.", waiting: "В ожидании ничего нет." };
+
+export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAction, onPrint, menuOf, columnTools, onJournal }: {
+  cards: BoardCard[]; busy: boolean; rights: CardRightsView; onPrint: (grn: string) => void; initial: Partial<BoardFilter>; picked: ColumnId | null;
   onOpen: (card: BoardCard) => void; onAction: (card: BoardCard, action: CardAction) => void; menuOf: (card: BoardCard) => MenuItem[];
   /** Кнопки в шапке колонки («Отгрузить все готовые»). */
   columnTools: (column: ColumnId, shown: BoardCard[]) => ReactNode;
@@ -110,9 +137,9 @@ export function IntakeBoard({ cards, busy, initial, picked, onOpen, onAction, me
   });
   const customers = useMemo(() => [...new Set(cards.map((card) => card.customer).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")), [cards]);
   const visible = useMemo(() => cards.filter((card) => matchesFilter(card, filter)), [cards, filter]);
-  const filtered = Boolean(filter.query.trim() || filter.mine || filter.gaps || filter.hot || filter.customer);
+  const filtered = Boolean(filter.query.trim() || filter.mine || filter.gaps || filter.customer);
   const total = (column: ColumnId, list: BoardCard[]) => list.filter((card) => card.column === column);
-  const kbCount = (list: BoardCard[]) => list.reduce((sum, card) => sum + (card.shipment ? new Set(card.shipment.lines.filter((line) => Number(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size : card.kbs.length), 0);
+  const kbCount = (list: BoardCard[]) => list.reduce((sum, card) => sum + card.kbCount, 0);
 
   return <div className="board">
     <div className="board-tools">
@@ -120,7 +147,6 @@ export function IntakeBoard({ cards, busy, initial, picked, onOpen, onAction, me
         value={filter.query} onChange={(event) => set({ query: event.target.value })} />
       <button type="button" className={`board-chip${filter.mine ? " on" : ""}`} aria-pressed={filter.mine} onClick={() => set({ mine: !filter.mine })}>Мои действия</button>
       <button type="button" className={`board-chip${filter.gaps ? " on" : ""}`} aria-pressed={filter.gaps} onClick={() => set({ gaps: !filter.gaps })}>Только с пробелами</button>
-      <button type="button" className={`board-chip${filter.hot ? " on" : ""}`} aria-pressed={filter.hot} onClick={() => set({ hot: !filter.hot })}>Срок горит</button>
       <select className="board-customer" aria-label="Заказчик" value={filter.customer} onChange={(event) => set({ customer: event.target.value })}>
         <option value="">Заказчик: все</option>{customers.map((name) => <option key={name} value={name}>{name}</option>)}
       </select>
@@ -142,11 +168,11 @@ export function IntakeBoard({ cards, busy, initial, picked, onOpen, onAction, me
               const open = !folded[group];
               return <div key={group} className="board-group">
                 <button type="button" className="board-group-head" aria-expanded={open} onClick={() => toggleGroup(group)}>
-                  <span aria-hidden="true">{open ? "▾" : "▸"}</span> {groupTitle} · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ</button>
-                {open && <Cards cards={own} busy={busy} onOpen={onOpen} onAction={onAction} menuOf={menuOf} empty={group === "production" ? "В производстве ничего нет." : "В ожидании ничего нет."} />}
+                  <span aria-hidden="true">{open ? "▾" : "▸"}</span> <b>{groupTitle}</b> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ</button>
+                {open && <Cards cards={own} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={EMPTY_GROUP[group]} />}
               </div>;
             }) : <>
-              <Cards cards={list} busy={busy} onOpen={onOpen} onAction={onAction} menuOf={menuOf} empty={filtered ? "Ничего не найдено." : EMPTY[column]} />
+              <Cards cards={list} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={filtered ? "Ничего не найдено." : EMPTY[column]} />
               {column === "shipped" && <button type="button" className="board-journal link-button" onClick={onJournal}>Старше 30 дней — в «Журнале»</button>}
             </>}
           </div>
