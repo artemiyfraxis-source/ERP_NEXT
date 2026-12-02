@@ -225,9 +225,9 @@ def test_migration_up_down_up_and_constraints(tmp_path, monkeypatch):
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     path = tmp_path / "erp.db"
     config = _config(path)
-    command.upgrade(config, "0222_production_serial_factory_number")
+    command.upgrade(config, "0226_production_passport_documents")
     assert "shipping_customers" not in _tables(path)
-    command.upgrade(config, "0224_shipping_customers")
+    command.upgrade(config, "0227_shipping_customers")
     mine = {"shipping_customers", "shipping_customer_uses", "shipping_customer_projects"}
     assert mine <= _tables(path)
     with sqlite3.connect(path) as connection:
@@ -249,9 +249,9 @@ def test_migration_up_down_up_and_constraints(tmp_path, monkeypatch):
             with pytest.raises(sqlite3.IntegrityError):
                 connection.execute(use, args)
         connection.commit()
-    command.downgrade(config, "0222_production_serial_factory_number")
+    command.downgrade(config, "0226_production_passport_documents")
     assert mine.isdisjoint(_tables(path))
-    command.upgrade(config, "0224_shipping_customers")
+    command.upgrade(config, "0227_shipping_customers")
     assert mine <= _tables(path)
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM shipping_customers").fetchone()[0] == 0

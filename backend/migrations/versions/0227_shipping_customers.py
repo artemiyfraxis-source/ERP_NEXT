@@ -15,8 +15,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0224_shipping_customers"
-down_revision = "0222_production_serial_factory_number"
+revision = "0227_shipping_customers"
+down_revision = "0226_production_passport_documents"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
