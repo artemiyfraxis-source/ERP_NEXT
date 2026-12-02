@@ -143,10 +143,25 @@ def arinst_solve(snapshot, standards):
                 acceptance_eligible=False)
 
 
-def adapter_profile() -> Profile:
-    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1 МГц – 18 ГГц, 1601 points, 1 kHz IF, −5 dBm,
-    four traces (1 МГц, not 10, since изм. 1 к ред. 2: new adapter files cover КБ bands natively)."""
-    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=1601, if_bandwidth_hz=1000, power_dbm=-5,
+# Owner 02.12.2026: 1601 points (step 11,25 МГц) refused a 1 m КБ by прил. А.2 (≤ 9,8 МГц) — the full grid is 2001 points
+# (step 9,0 МГц) by default and finer when the chosen КБ needs it (`points_for_step`).
+ADAPTER_POINTS = 2001
+# The finest full grid the bench opens (review #1093): a КБ that needs more points is calibrated on its own ETK band.
+FULL_GRID_MAX_POINTS = 4001
+
+
+def points_for_step(step_mhz: float | None) -> int:
+    """Points of the full grid 1 МГц – 18 ГГц whose step is not coarser than `step_mhz` (never below the default)."""
+    if step_mhz is None or step_mhz <= 0:
+        return ADAPTER_POINTS
+    span_mhz = (FULL_BAND_HZ[1] - FULL_BAND_HZ[0]) / 1e6
+    return max(ADAPTER_POINTS, math.ceil(span_mhz / step_mhz - 1e-9) + 1)
+
+
+def adapter_profile(points: int = ADAPTER_POINTS) -> Profile:
+    """Приложение А.1: the calibration grid of the «ОТК — переход» screen — 1 МГц – 18 ГГц, 1 kHz IF, −5 dBm, four traces
+    (1 МГц, not 10, since изм. 1 к ред. 2: new adapter files cover КБ bands natively); 2001 points by default."""
+    return Profile(start_hz=FULL_BAND_HZ[0], stop_hz=FULL_BAND_HZ[1], points=points, if_bandwidth_hz=1000, power_dbm=-5,
                    traces=list(ALL_TRACES), vswr_limit=LOAD_LIMIT)
 
 

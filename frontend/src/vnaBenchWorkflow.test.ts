@@ -27,11 +27,11 @@ describe("the single workplace action", () => {
     expect(benchMainAction(value, target, null).kind).toBe("open");
     value.session = state().session!;
     value.session.steps = [step("calibration", "pending")];
-    expect(benchMainAction(value, target, null)).toEqual({ kind: "step", step: "calibration", label: "Калибровать АКМ" });
+    expect(benchMainAction(value, target, null)).toEqual({ kind: "step", step: "calibration", label: "Откалибровать АКМ" });
     value.session.steps = [];
     expect(benchMainAction(value, target, null)).toMatchObject({ kind: "step", step: "calibration" });
     value.session.steps = [step("calibration")];
-    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Замерить" });
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Измерить" });
   });
 
   it("an old session waiting for its LOAD or confidence test calibrates anew; a finished one measures", () => {
@@ -39,7 +39,7 @@ describe("the single workplace action", () => {
     value.session!.steps = OLD_STEPS.map((key, index) => step(key, index < 2 ? "passed" : "pending"));
     expect(benchMainAction(value, target, plan)).toEqual({ kind: "step", step: "calibration", label: "Откалибровать заново" });
     value.session!.steps = OLD_STEPS.map((key) => step(key));
-    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Замерить" });
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Измерить" });
   });
 
   it("waits for a running calibration and running measurements", () => {
@@ -65,12 +65,19 @@ describe("the single workplace action", () => {
     const value = state();
     expect(benchMainAction(value, null, null).reason).toBeTruthy();
     expect(benchMainAction(value, target, null).reason).toBeTruthy();
-    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Замерить" });
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Измерить" });
     expect(benchMainAction(value, target, { ...plan, refusal: { code: "no_norm", message: "Нет нормы" } }).reason).toBeTruthy();
   });
 
   it("opens a different band before attempting a measurement", () => {
-    expect(benchMainAction(state(), target, { ...plan, refusal: { code: "other_calibration", message: "Другая полоса" } }).kind).toBe("open");
+    expect(benchMainAction(state(), target, { ...plan, refusal: { code: "other_calibration", message: "Другая полоса" } }))
+      .toMatchObject({ kind: "open", label: "Откалибровать под этот объект" });
+    // Owner 02.12.2026: a КБ that needs a finer step than the calibration — recalibrate on the finer grid.
+    expect(benchMainAction(state(), target, { ...plan, grid_step_mhz: 9.8, refusal: { code: "other_calibration", message: "Шаг" } }))
+      .toMatchObject({ kind: "open", label: "Откалибровать на частой сетке" });
+    // The plan refusal is the reason next to the main button, in the server's words.
+    expect(benchMainAction(state(), target, { ...plan, refusal: { code: "invalid", message: "План замера КБ не готов: нет полосы" } }).reason)
+      .toBe("План замера КБ не готов: нет полосы");
   });
 
   it("repeats a border connection, then saves a final instrument result once", () => {

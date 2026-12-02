@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { formatMoment, formatNumber } from "./format";
 import { connectionPrompt } from "./VnaBench";
-import { CalibrationProgress, StepBar, VerdictBoard, wizardStep, type WizardStep } from "./VnaWizard";
+import { CalibrationProgress, VerdictBoard } from "./VnaWizard";
 import { qualityApi, type QcVnaSessionInfo } from "./qualityApi";
 import { REFUSAL_FALLBACK, refusalText, vnaBenchApi, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 import { benchItem, benchMainAction } from "./vnaBenchWorkflow";
@@ -172,22 +172,14 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
     else if (action.kind === "measure" && benchTarget) void act("measure", () => vnaBenchApi.measure(session.id, session.version, benchTarget));
     else if (action.kind === "connection" && item) void act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
   };
-  const actionLabel = action.kind === "measure" && target ? `${action.label === "Измерить заново" ? "Измерить заново" : "Замерить"}: ${target.label}`
+  const actionLabel = action.kind === "measure" && target ? `${action.label === "Измерить заново" ? "Измерить заново" : "Измерить"}: ${target.label}`
     : action.label;
   const verdict = item?.verdict ?? null;
   const running = Boolean(item?.connections.some((connection) => connection.status === "running"));
   const decisionNeeded = Boolean(verdict?.decision_needed) && !running;
   const calibrationStep = session?.steps.find((entry) => entry.key === "calibration") ?? null;
   const calibrated = Boolean(ours && calibration.valid && calibrationStep?.status !== "running");
-  // Шаги и поле вердикта — те же компоненты, что у рабочего места ВАЦ по шагам (#1076); сеансом управляет только эта панель.
-  const step = wizardStep({ session: ours, calibrated, chosen: Boolean(target), final: Boolean(verdict?.final) });
-  const notes: Partial<Record<WizardStep, string>> = {
-    1: ours && session ? `открыт в ${formatMoment(session.started_at)}` : undefined,
-    2: calibrated ? `в ${formatMoment(calibration.calibrated_at)}` : calibrationStep?.status === "running" ? "идёт…" : undefined,
-    3: target?.label,
-    4: running ? "идёт замер…" : verdict?.worst_vswr != null ? `КСВН ${vswr(verdict.worst_vswr)}` : undefined,
-    5: verdict?.final ? "записано в замеры изделия" : undefined,
-  };
+  // Поле вердикта — тот же компонент, что у рабочего места ВАЦ; шагов нет (владелец 02.12.2026), сеансом управляет эта панель.
   const prompt = item ? connectionPrompt(item) : null;
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
     : decisionNeeded ? "Перемер тоже на границе допуска — решите: принять или брак."
@@ -208,7 +200,6 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         {calibration.valid ? `калибровка АКМ ${formatMoment(calibration.calibrated_at)}${calibration.valid_until ? `, до ${formatMoment(calibration.valid_until)}` : ""}`
           : `калибровка: ${calibration.reason ?? "не выполнена"}`}</span>}
     </div>
-    {ours && <StepBar step={step} notes={notes} />}
     {loadError && <p className="warning-inline" role="status">{loadError} Показано последнее известное состояние.</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {foreign && <p className="warning-inline" role="status">Сеанс ВАЦ открыл {session?.operator ?? "другой сотрудник"} — управлять им может только он.</p>}
@@ -219,8 +210,8 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
       · {plan.points} точек{plan.norm_vswr != null ? ` · норма ≤ ${vswr(plan.norm_vswr)}` : ""}{plan.connection_hint ? ` · ${plan.connection_hint}` : ""}</p>}
     {plan?.refusal && ours && <p className="warning-inline" role="alert">{refusalText(plan.refusal)}</p>}
     {canEdit && !foreign && <div className="qc-vna-actions">
-      {(!session || !ours) && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
-        {busy === "open" ? "Настраиваем…" : "Настроить ВАЦ под задание"}</button>}
+      {(!session || !ours || action.kind === "open") && <button type="button" className="primary qc-vna-prepare" disabled={Boolean(busy) || notReady || commandBusy} onClick={prepare}>
+        {busy === "open" ? "Настраиваем…" : ours && action.kind === "open" ? "Перенастроить ВАЦ под задание и откалибровать заново" : "Настроить ВАЦ под задание"}</button>}
       {session && ours && action.kind !== "open" && <button type="button" className="primary small"
         disabled={Boolean(busy) || commandBusy || action.kind === "wait" || (action.kind === "measure" && !benchTarget) || notReady}
         title={action.reason} onClick={run}>{busy && busy !== "close" ? "Выполняется…" : actionLabel}</button>}
