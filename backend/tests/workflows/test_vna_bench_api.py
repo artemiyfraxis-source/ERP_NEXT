@@ -1881,7 +1881,7 @@ def _si_grid_session_calibrate(env):
 
 def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, monkeypatch):
     """0226 (владелец 01.12.2026): затухание выше нормы — брак на стенде, как КСВН: КСВН 1,02 годен, |S21| 0,9
-    (0,92 дБ) при норме затухания 0,4 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,06·√6) — результат изделия «Брак»."""
+    (0,92 дБ) при норме затухания 0,6 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,1·√6) — результат изделия «Брак»."""
     from copy import deepcopy
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow, ProductionVswrMeasurementRow
@@ -1916,5 +1916,5 @@ def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, mo
     assert item["verdict"]["code"] == "fail"
     with env["sessions"]() as session:
         row = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.measured_at.desc())).first()
-        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.4)
+        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.6)
         assert float(row.loss_peak_db) == pytest.approx(0.915, abs=1e-3)

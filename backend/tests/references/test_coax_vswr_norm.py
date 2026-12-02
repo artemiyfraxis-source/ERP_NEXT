@@ -221,11 +221,13 @@ def test_a_computed_norm_is_rounded_to_the_nearest_0_05_half_up(raw, shown):
 
 
 def test_insertion_loss_norm_by_components_is_cable_plus_connectors_rounded_up_to_01():
-    """831К.КБ2: BS1889 1,934 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 (MIL-PRF-39012 SMA) = 2,228 → «≤ 2,3 дБ»."""
+    """BS1889 1,934 дБ/м на 6 ГГц × 1,0 м + 2 × 0,1·√6 (типовая обжимная SMA на RG-58, владелец 02.12.2026) = 2,424
+    → «≤ 2,5 дБ»."""
     norm = insertion_loss_norm(1.934, 1.0, 6000, 2)
-    assert norm["status"] == "ok" and norm["lossMaxDb"] == 2.3 and norm["source"] == "components"
-    assert norm["cableDb"] == 1.934 and norm["connectorDb"] == pytest.approx(0.294, abs=1e-3)
-    assert insertion_loss_norm(1.0, 2.0, 1000, 2)["lossMaxDb"] == 2.2   # 2,0 + 0,12 → 2,2 (вверх)
+    assert norm["status"] == "ok" and norm["lossMaxDb"] == 2.5 and norm["source"] == "components"
+    assert norm["cableDb"] == 1.934 and norm["connectorDb"] == pytest.approx(0.490, abs=1e-3)
+    assert insertion_loss_norm(1.0, 2.0, 1000, 2)["lossMaxDb"] == 2.2   # 2,0 + 0,2 → 2,2 (ровно, не 2,3)
+    assert insertion_loss_norm(1.0, 2.05, 1000, 2)["lossMaxDb"] == 2.3  # 2,05 + 0,2 → 2,3 (вверх)
     assert insertion_loss_norm(1.0, 1.9, 1000, 0)["lossMaxDb"] == 1.9   # ровно 1,9 — не 2,0
     customer = insertion_loss_norm(1.934, 1.0, 6000, 2, customer_db=3.0)
     assert customer["lossMaxDb"] == 3.0 and customer["source"] == "customer"
@@ -248,12 +250,12 @@ def test_loss_above_the_makers_table_is_sqrt_f_plus_f_through_the_two_highest_po
 
 
 def test_the_assembly_loss_norm_reads_the_norm_snapshot():
-    """831К.КБ2: кабель 1,967 дБ/м на 6 ГГц × 1,0 м + 2 × 0,06·√6 = 2,261 → «≤ 2,3 дБ»; норма заказчика главнее."""
+    """Кабель 1,967 дБ/м на 6 ГГц × 1,0 м + 2 × 0,1·√6 = 2,457 → «≤ 2,5 дБ»; норма заказчика главнее."""
     norm = {"status": "ok", "vswrMax": 1.45, "bandMhz": [10.0, 6000.0], "lengthM": 1.0,
             "cable": {"name": "RG-58 C/U", "lossDbM": 1.9672},
             "ends": [{"side": "A", "article": "SMA-C58P"}, {"side": "B", "article": "SMA-C58P"}]}
     found = assembly_loss_norm(norm)
-    assert found["status"] == "ok" and found["lossMaxDb"] == 2.3 and found["topMhz"] == 6000.0
+    assert found["status"] == "ok" and found["lossMaxDb"] == 2.5 and found["topMhz"] == 6000.0
     customer = {**norm, "source": "customer", "customer": {"vswrMax": 1.3, "fromMhz": 10, "toMhz": 3000, "basis": "КД",
                                                          "lossMaxDb": 1.5},
                 "components": {"status": "ok", "bandMhz": [10.0, 6000.0]}}
@@ -274,13 +276,13 @@ def test_the_loss_norm_reads_the_makers_maximum_at_the_top_of_the_measured_band(
     rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "6")]
     norm = vswr_norm(ENDS, rows, card, "RG-316", 1000)
     assert norm["cable"]["attenuationMax"] == [[1000.0, 0.6], [3000.0, 1.1]]
-    # 3 ГГц: 1,1 дБ/м × 1 м + 2 × 0,06·√3 = 1,308 → 1,4 дБ; полоса 1 ГГц — 0,6 + 0,12 = 0,72 → 0,8 дБ.
-    assert assembly_loss_norm({**norm, "bandMhz": [1.0, 3000.0]})["lossMaxDb"] == 1.4
+    # 3 ГГц: 1,1 дБ/м × 1 м + 2 × 0,1·√3 = 1,446 → 1,5 дБ; полоса 1 ГГц — 0,6 + 0,2 = 0,8 дБ.
+    assert assembly_loss_norm({**norm, "bandMhz": [1.0, 3000.0]})["lossMaxDb"] == 1.5
     assert assembly_loss_norm(norm, 1000)["lossMaxDb"] == 0.8
     customer = with_customer_norm(norm, customer_norm({"vswrMax": 1.4, "fromMhz": 10, "toMhz": 1000, "basis": "КД 1"}))
     assert float(measured_loss_norm(customer)) == 0.8          # полоса заказчика — до 1 ГГц
     open_band = {**norm, "bandMhz": [1.0, None]}
-    assert float(measured_loss_norm(open_band, 3000)) == 1.4   # без верха нормы — полоса замера
+    assert float(measured_loss_norm(open_band, 3000)) == 1.5   # без верха нормы — полоса замера
 
 
 def test_the_customer_loss_norm_is_read_and_overrides():
@@ -387,3 +389,18 @@ def test_only_cable_cards_with_a_return_loss_add_the_cable_term():
 @pytest.mark.parametrize(("raw", "shown"), [(1.714, 1.70), (1.661, 1.65), (1.725, 1.75), (1.6749, 1.65)])
 def test_the_variant_b_norm_rounds_to_the_nearest_0_05(raw, shown):
     assert norm_step(raw) == shown
+
+
+def test_831k_loss_norms_with_the_typical_crimp_sma_default():
+    """Owner 02.12.2026: a connector without its own loss figure counts 0,1·√f дБ. 831К. on BS1889 at 6 ГГц
+    (a·√f + b·f above the passport table: 1,9672 дБ/м): КБ1 1,003 + 0,490 = 1,493 → ≤ 1,5 дБ; КБ2 1,987 + 0,490 = 2,477
+    → ≤ 2,5 дБ."""
+    from app.modules.references.coax_vswr import CONNECTOR_LOSS_K
+    assert CONNECTOR_LOSS_K == 0.1
+    bs1889 = card_from_seed(next(item for item in SEED_CABLES if item.get("article") == "BS1889"), 0)
+    c58p = next(item for item in SEED_BANDS if item["article"] == "SMA-C58P")
+    rows = [_row("SMA-C58P", "", "", wire="RG58") | {"КСВН по полосам": c58p["bands"]}]
+    for length, loss in ((510, 1.5), (1010, 2.5)):
+        found = assembly_loss_norm(vswr_norm(SMA_ENDS, rows, bs1889, "RG58C/U", length))
+        assert found["status"] == "ok" and found["lossMaxDb"] == loss and found["topMhz"] == 6000.0
+        assert found["connectorDb"] == pytest.approx(2 * 0.1 * 6 ** 0.5, abs=1e-3)
