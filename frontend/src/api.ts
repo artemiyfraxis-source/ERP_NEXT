@@ -4655,6 +4655,16 @@ export const productionPlanApi = {
 /** Прогноз готовности проекта по плану цеха: `ready` — дата, `status` — «в срок» / «риск» / «не успевает» / «без срока». */
 export interface ProjectForecast { ready: string; status: string; slack_days: number | null }
 
+export interface StockLotRequest {
+  origin: "leftover" | "stock"; good_id?: string; article?: string; name?: string; unit?: string;
+  quantity: string; location: string; reason: string; received_at?: string; idempotency_key: string;
+}
+export interface StockLot { id: string; grn: string; origin: string; origin_text: string; article: string; name: string; unit: string; quantity: string; location: string; reason: string }
+export interface StockItemSuggestion {
+  article: string; name: string; unit: string; last_project: string | null; last_item_index: string | null;
+  last_customer: string | null; last_date: string | null; last_text: string;
+}
+
 export const shippingApi = {
   /** Прошлые данные доставки заказчика проекта; `customer` — название, которое знает экран (проект может быть без ГП). */
   addresseeSuggestions: async (project: string, customer?: string) => (await api<{ suggestions?: AddresseeSuggestion[] }>(
@@ -4665,6 +4675,12 @@ export const shippingApi = {
   shipments: () => api<{ shipments: Shipment[] }>("/api/shipping/shipments"),
   /** Прогноз готовности проектов из «Загрузки» цеха (открыт по праву на отправки): проект → дата, статус, запас дней. */
   forecast: () => api<{ projects: Record<string, ProjectForecast> }>("/api/shipping/forecast"),
+  /** «+ Приход ГП на склад»: партия запаса без заказа со своим ГРН. Тот же ключ — та же партия (`replayed`); отказ — словами сервера. */
+  receiveStockLot: (payload: StockLotRequest) => api<{ lot: StockLot; replayed: boolean }>("/api/shipping/stock-lots", {
+    method: "POST", body: JSON.stringify(payload),
+  }),
+  /** Подсказки «что приходуем»: артикул, наименование, ед. и «последний раз делали для …». */
+  stockItems: async (q: string) => (await api<{ items?: StockItemSuggestion[] }>(`/api/shipping/stock-items?q=${encodeURIComponent(q)}`)).items ?? [],
   registerGood: (payload: Record<string, unknown>) => api<{ good: FinishedGood }>("/api/shipping/goods", {
     method: "POST", body: JSON.stringify(payload),
   }),

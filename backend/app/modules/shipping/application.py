@@ -25,7 +25,7 @@ from app.shared.notifications import (
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
-    ShipmentStatus, ShippingValidationError, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
+    ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
     no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted,
 )
 
@@ -502,29 +502,81 @@ def accept_into_stock(
     """«Принято складом» без фиксации: в производстве → принято, не больше `limit` всего по КБ (сдано цехом).
     Зовут приёмка одной КБ и пакетная «Из производства» — фиксирует вызывающий. `location` — место хранения КБ на
     складе ГП: непустое заменяет прежнее, пустое его оставляет. `beyond_tasks` — подтверждение приёмки сверх сданного
-    по заданиям (кто, сдано N, принято M) — в аудит приёмки."""
+    по заданиям (кто, сдано N, принято M) — в аудит приёмки.
+
+    Излишек (владелец 02.12.2026): с пределом (приёмка из производства) в КБ идёт только то, что заказу ещё нужно
+    (`ordered − accepted`), остальное — сама, отдельной партией запаса без заказа (`surplus`, свой ГРН и этикетка).
+    Принятое излишком входит в предел: те же сданные цехом штуки второй раз не принимаются; переданное в КБ из запаса
+    (`transferred`) — не от цеха и в предел не входит, а в заказ (`ordered − accepted`) входит.
+
+    Строка КБ блокируется до чтения излишка (SELECT … FOR UPDATE, сверка версии) и получает новую версию даже при
+    приёмке целиком в излишек: две приёмки одной КБ идут по очереди, а ключи повтора от версии у них разные."""
     amount = Decimal(quantity)
     if not amount.is_finite() or amount <= 0:
         raise ShippingValidationError(f"{good.project} {good.item_index}: количество должно быть больше нуля")
-    if limit is not None and good.accepted + amount > limit:
-        left = max(limit - good.accepted, Decimal("0"))
+    if uow.goods.lock(good.id) != good.version:
+        raise ConcurrentShippingUpdate(f"{good.project} {good.item_index}: позиция готовой продукции изменилась — обновите страницу")
+    surplus_before = uow.goods.surplus_totals([good.id]).get(good.id, Decimal("0")) if limit is not None else Decimal("0")
+    from_shop = good.accepted - good.transferred
+    if limit is not None and from_shop + surplus_before + amount > limit:
+        left = max(limit - from_shop - surplus_before, Decimal("0"))
         raise ShippingValidationError(
             f"{good.project} {good.item_index}: {limit_basis} {_plain(limit)} {good.unit}, уже принято "
-            f"{_plain(good.accepted)} — принять можно ещё {_plain(left)}"
+            f"{_plain(from_shop)}" + (f" и излишком {_plain(surplus_before)}" if surplus_before else "")
+            + f" — принять можно ещё {_plain(left)}"
         )
-    context = _context(actor, now, reason=reason, id_seed=id_seed or uuid5(good.id, f"accept:v{good.version}"))
-    updated = good.accept(amount, received_at, good.grn or "GRN.pending", location)
-    act = uow.goods.prepare_act(updated, balance_moves(good, updated, context, normalize_project_number(good.project)))
-    if good.grn is None:
-        from app.workflows.receiving_stock import GRN_FIELDS
-        updated = replace(updated, grn=act.grn, **{name: getattr(act, name) for name in GRN_FIELDS})
-    uow.goods.record_act(updated, uow.goods.add(updated, context), act)
+    into_kb, surplus = amount, Decimal("0")
+    if limit is not None and good.accepted + amount > good.ordered:
+        into_kb = max(good.ordered - good.accepted, Decimal("0"))
+        surplus = amount - into_kb
+    seed = id_seed or uuid5(good.id, f"accept:v{good.version}")
+    updated, grn = good, None
+    if into_kb > 0:
+        context = _context(actor, now, reason=reason, id_seed=seed)
+        updated = good.accept(into_kb, received_at, good.grn or "GRN.pending", location)
+        act = uow.goods.prepare_act(updated, balance_moves(good, updated, context, normalize_project_number(good.project)))
+        if good.grn is None:
+            from app.workflows.receiving_stock import GRN_FIELDS
+            updated = replace(updated, grn=act.grn, **{name: getattr(act, name) for name in GRN_FIELDS})
+        uow.goods.record_act(updated, uow.goods.add(updated, context), act)
+        grn = act.grn
+    else:
+        # Целиком в излишек: счётчики КБ те же, но версия новая — следующая приёмка не повторит эту.
+        updated = replace(good, version=good.version + 1)
+        uow.goods.add(updated)
+    # После акта КБ: первый ГРН приёмки — у КБ, излишек получает следующий.
+    lot = _accept_surplus(uow, good, surplus, received_at=received_at, actor=actor, now=now, reason=reason,
+                          seed=seed, location=location) if surplus > 0 else None
     _audit(good.id, "shipping.good_accepted", actor, now, {
-        "quantity": str(amount), "grn": act.grn, **({"reason": reason} if reason else {}),
+        "quantity": str(into_kb), **({"grn": grn} if grn else {}), **({"reason": reason} if reason else {}),
         **({"location": updated.location} if updated.location != good.location else {}),
         **({"beyond_tasks": beyond_tasks} if beyond_tasks else {}),
+        **({"surplus": {"quantity": _plain(surplus), "grn": lot.grn, "lot_id": str(lot.id)}} if lot else {}),
     }, uow)
     return updated
+
+
+def _accept_surplus(uow, good: FinishedGood, quantity: Decimal, *, received_at: date, actor: Actor, now: datetime,
+                    reason: str, seed: UUID, location: str) -> StockLot:
+    """Излишек цеха сверх заказа КБ — партией запаса без заказа со ссылкой на КБ, свой ГРН в этой же транзакции."""
+    why = f"Излишек цеха сверх заказа {good.project} {good.item_index}: заказано {_plain(good.ordered)} {good.unit}"
+    lot = StockLot.create(
+        id=uuid5(seed, f"{good.id}:surplus"), origin=LotOrigin.SURPLUS, origin_good_id=good.id,
+        article=kb_lot_article(good.article, good.project, good.item_index), name=good.name, unit=good.unit,
+        quantity=quantity, reason=f"{why}; {reason}" if reason else why, received_at=received_at, actor=actor.name,
+        actor_id=actor.id, created_at=now, location=str(location or "").strip() or good.location,
+    )
+    lot = uow.goods.prepare_stock_lot(lot, good.project)
+    uow.goods.add_stock_lot(lot)
+    uow.audit.add(AuditEvent(
+        id=uuid5(lot.id, "received"), aggregate_id=lot.id, event_type="shipping.stock_lot_received", actor=actor,
+        occurred_at=now, details={
+            "origin": lot.origin.value, "grn": lot.grn, "article": lot.article, "quantity": _plain(lot.quantity),
+            "reason": lot.reason, "good_id": str(good.id), "project": good.project, "item_index": good.item_index,
+            **({"location": lot.location} if lot.location else {}),
+        },
+    ))
+    return lot
 
 
 @dataclass(frozen=True)
