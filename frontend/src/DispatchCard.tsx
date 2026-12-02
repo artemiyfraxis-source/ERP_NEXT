@@ -6,6 +6,7 @@ import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchData } from "./productionIntakeApi";
 import type { DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
+import { normalizePhone } from "./phone";
 import "./dispatch.css";
 
 /* «Данные отправки» проекта (владелец 14.10): «надо только получатель, адрес, телефон, вариант УПД; если УПД бумага —
@@ -94,7 +95,8 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     <div className="form-grid dispatch-grid">
       {FIELDS.filter(([key]) => !(hideAddress && key === "shipping_point")).map(([key, label, placeholder]) => <label key={key}>{label}
         <input aria-label={`${label}${suffix}`} value={draft[key]} disabled={!editable} placeholder={editable ? placeholder : ""}
-          inputMode={key === "phone" ? "tel" : undefined} onChange={(event) => onChange({ ...draft, [key]: event.target.value })} /></label>)}
+          inputMode={key === "phone" ? "tel" : undefined} onChange={(event) => onChange({ ...draft, [key]: event.target.value })}
+          onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== draft.phone) onChange({ ...draft, phone: next }); } : undefined} /></label>)}
       <label className={hideUpd ? "dispatch-carrier-wide" : undefined}>Способ доставки<CarrierSelect label={`Способ доставки${suffix}`} value={draft.carrier} disabled={!editable}
         onChange={(carrier) => onChange({ ...draft, carrier })} /></label>
       {!hideUpd && <label>УПД<select aria-label={`УПД${suffix}`} value={draft.upd_type} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_type: event.target.value })}>

@@ -48,6 +48,17 @@ describe("Данные отправки", () => {
     await screen.findByText("Данные отправки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, contact: "Петров" });
   });
+  it("телефон при потере фокуса приводится к +7 XXX XXX-XX-XX", async () => {
+    await open();
+    const phone = screen.getByLabelText("Телефон") as HTMLInputElement;
+    fireEvent.change(phone, { target: { value: "903 111 22 33" } });
+    fireEvent.blur(phone);
+    expect(phone.value).toBe("+7 903 111-22-33");
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Данные отправки сохранены");
+    expect(calls.find((call) => call.method === "PUT")!.body).toMatchObject({ phone: "+7 903 111-22-33" });
+  });
+
   it("не разрешает запись по выдуманной версии после ошибки загрузки", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(json({ detail: "Нет связи" }, 503));
     render(<DispatchCard project="591К.3" stage="accepted" canEdit close={() => undefined} />);
