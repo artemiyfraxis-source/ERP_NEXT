@@ -283,6 +283,8 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     **{("production_serials", name): None for name in ("item_serial", "product_designation", "factory_number")},
     # 0224: an item's status is one of five words (CHECK); a seeded item is still in work.
     ("production_serials", "status"): "В работе",
+    # 0228: a seeded task judges ОТК by its pinned revision (no «Обновить норму ОТК»; CHECK: newer than the pin).
+    ("production_tasks", "qc_norm_revision"): None,
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",

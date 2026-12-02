@@ -254,3 +254,25 @@ def test_831k_with_sma_c58p_steps_takes_the_connector_vswr_at_6_ghz():
         step = _control(build_etk(config, list(CARDS.values())))
         assert (f"Норма ≤ {shown} (по комплектующим: SMA-C58P ≤1,3 до 6 ГГц; SMA-C58P ≤1,3 до 6 ГГц; "
                 "кабель BS1889 RL ≥ 20 дБ)") in step["text"]
+
+
+def test_a_rebuild_that_moves_only_the_norm_is_an_acceptance_only_change():
+    """«Обновить норму ОТК» (владелец 02.12.2026): the real builder's output differs in the norm, its step wording and
+    the generator config only — that qualifies; a different cable length (cutting) does not."""
+    from app.modules.techcards.etk_read import acceptance_only_change
+
+    cards = list(CARDS.values())
+    pinned = build_etk(enrich_coax_vswr_norm(_config(), ROWS, (CABLE,)), cards)
+    looser = build_etk(enrich_coax_vswr_norm(_config(), (ROWS[0] | {"КСВ": "≤1,60"}, ROWS[1]), (CABLE,)), cards)
+    customer = _config()
+    customer["coax"]["vswrCustomer"] = {"vswrMax": "1,5", "fromMhz": 1000, "toMhz": 3000, "basis": "КД"}
+    by_customer = build_etk(enrich_coax_vswr_norm(customer, ROWS, (CABLE,)), cards)
+    longer = _config()
+    longer["coax"]["cableLength"] = 300
+    cut_changed = build_etk(enrich_coax_vswr_norm(longer, (ROWS[0] | {"КСВ": "≤1,60"}, ROWS[1]), (CABLE,)), cards)
+
+    assert looser["coaxVswrNorm"]["vswrMax"] != pinned["coaxVswrNorm"]["vswrMax"]
+    assert acceptance_only_change(pinned, looser) and acceptance_only_change(pinned, by_customer)
+    assert not acceptance_only_change(pinned, cut_changed)
+    assert not acceptance_only_change(pinned, deepcopy(pinned))  # nothing changed — nothing to move
+    assert not acceptance_only_change(pinned, {}) and not acceptance_only_change(None, looser)

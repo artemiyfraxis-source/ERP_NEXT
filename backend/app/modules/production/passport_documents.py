@@ -166,7 +166,9 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     return [RegisterItem(
         task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
-        techcard_revision=task.techcard_revision, position=serial.position, factory_number=serial.factory_number,
+        # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
+        techcard_revision=task.qc_norm_revision if task.qc_norm_revision is not None else task.techcard_revision,
+        position=serial.position, factory_number=serial.factory_number,
         verdict=latest[serial.id][1] if serial.id in latest else None,
         measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
     ) for serial, task in pairs]

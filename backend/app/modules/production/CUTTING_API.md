@@ -198,6 +198,15 @@ All control actions require production edit permission and an optimistic `versio
   starts refuse it until then with «Обновить из ЭТК» (group start: 422, a member's standalone start: 409), besides
   the card-version check.
   A started/frozen group still refuses the re-pin.
+- `POST /api/production/tasks/{id}/qc-norm/refresh` (`{version}`, «Производство» or «ОТК» edit; owner 02.12.2026): when
+  the current issued ETK revision differs from the task's pinned one only in the acceptance data
+  (`etk_read.acceptance_only_change`: `coaxVswrNorm`, `build_config.coax.vswrNorm/vswrCustomer/vswrControl`, the
+  «Контроль КСВН» operation's norm fields and step wording, `source` stamps), the task gets `qc_norm_revision` (0228)
+  and ОТК, ВАЦ, passports read the norm from it (`coax_vswr_api.acceptance_revision`); `techcard_revision`, the cutting
+  rows and time norms stay. Refused (422): any other difference, no newer revision, a task without a pinned revision,
+  or ОТК already started on an item (an attempt, a non-«В работе» serial, an inspected box). Audit
+  `production.qc_norm_refreshed` {techcard_id, pinned_revision, from_revision, revision}. A later re-pin to that
+  revision or newer drops the override.
 
 ## Kinds: cable cut, labels, tubes (owner 20.11)
 
