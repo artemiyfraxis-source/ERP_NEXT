@@ -199,6 +199,21 @@ it("gives the QC actions by edit on «ОТК» whatever the level is called", as
   expect(screen.getByRole("button", { name: "Принять ОТК" })).toBeInTheDocument();
 });
 
+// «Методики» внутри ОТК (владелец 02.12.2026): СТО ФРАК-002 и ФРАК-001 рядом с доской; `&tab=methods` — сразу там.
+it("opens the methodologies tab next to the board and keeps it in the address", async () => {
+  qualityFetch();
+  render(<QualityPage principal={qc} />);
+  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Методики" }));
+  expect(await screen.findByRole("tab", { name: /СТО ФРАК-002-2026/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ })).toBeInTheDocument();
+  expect(screen.queryByText(/Изделий на проверку нет/)).not.toBeInTheDocument();
+  expect(window.location.search).toContain("tab=methods");
+  fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  expect(window.location.search).not.toContain("tab=");
+});
+
 it("tells the QC inspector when no box waits for inspection", async () => {
   qualityFetch();
   render(<QualityPage principal={qc} />);

@@ -20,6 +20,7 @@ import { QcBoardView, type QcTypeFilter } from "./QcBoard";
 import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
 import { QcDecisionWindow } from "./QcRejectWindow";
+import { QualityMethods } from "./QualityMethods";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
 import "./quality.css";
 
@@ -28,6 +29,13 @@ type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<boolea
 /** Старые вкладки ведут на доску (план ОТК v2 §3): «Замеры КСВН» — с фильтром «С КСВН», очередь и брак — на доску. */
 function urlFilter(): QcTypeFilter {
   return new URLSearchParams(window.location.search).get("tab") === "vswr" ? "vswr" : "all";
+}
+
+type QualityTab = "board" | "methods";
+
+/** Вкладка ОТК из адреса: `&tab=methods` — «Методики» (СТО ФРАК-002 и ФРАК-001), иначе доска. */
+function urlTab(): QualityTab {
+  return new URLSearchParams(window.location.search).get("tab") === "methods" ? "methods" : "board";
 }
 
 /* «ОТК» (владелец 27.11.2026, план ОТК v2): одна доска изделий — «Ждут ОТК», «На доработке», «Брак — решение», «Принято».
@@ -59,6 +67,16 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
   const [initialFilter] = useState(urlFilter);
   const [flow, setFlow] = useState(false);
+  // «Доска · Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики» — «внутри ОТК»).
+  const [tab, setTab] = useState<QualityTab>(urlTab);
+
+  function pickTab(next: QualityTab) {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === "methods") url.searchParams.set("tab", "methods");
+    else { url.searchParams.delete("tab"); url.searchParams.delete("doc"); }
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   async function reload() {
     setError("");
@@ -116,6 +134,12 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const windowOpen = Boolean(openItem || openTask || batch || deciding);
   return <section className="page quality-page">
     <header className="page-head"><h1>ОТК</h1></header>
+    <div className="seg-tabs" role="tablist" aria-label="Вид ОТК">
+      <button type="button" role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : undefined} onClick={() => pickTab("board")}>Доска</button>
+      <button type="button" role="tab" aria-selected={tab === "methods"} className={tab === "methods" ? "on" : undefined} onClick={() => pickTab("methods")}>Методики</button>
+    </div>
+    {tab === "methods" && <QualityMethods />}
+    {tab === "board" && <>
     {error && !windowOpen && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
@@ -136,6 +160,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
       done={() => { setBatch(null); setDrafts((current) => { const rest = { ...current }; delete rest[batchBox.id]; return rest; }); }} />}
     {deciding && <QcDecisionWindow group={deciding.group} item={deciding.item} busy={Boolean(busy)} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
+    </>}
   </section>;
 }
 

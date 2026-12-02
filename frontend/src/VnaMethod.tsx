@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
-import { MarkdownText } from "./MarkdownText";
-import stoText from "../../docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md?raw";
+import { METHOD_DOCS, MethodDocument } from "./QualityMethods";
 
 /* «Методика проверки» — короткая рабочая инструкция стенда ВАЦ в ERP. Методика — СТО ФРАК-002-2026
-   (docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md): каждое значение здесь — из СТО, со ссылкой на его пункт; полный
-   текст открывается кнопкой «Полный текст СТО ФРАК-002-2026». Где решения владельца отличаются от текста СТО, шаг
-   говорит это прямо и называет решение. */
+   (docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md): каждое значение здесь — из СТО, со ссылкой на его пункт. Кнопка
+   «Методика проверки» стенда открывает полный текст СТО — тот же, что «ОТК → Методики» (владелец 02.12.2026), а эти
+   шаги — кнопкой «Кратко: шаги на стенде». */
 
 export const METHOD_TITLE = "Методика проверки КСВН кабельных сборок";
 export const STO_TITLE = "СТО ФРАК-002-2026 — методика измерения КСВН";
@@ -63,17 +62,20 @@ export function VnaMethodText({ onFullText }: { onFullText?: () => void }) {
   </article>;
 }
 
-/** Окно с методикой (шаги 3–4); внутри — переход к полному тексту СТО. */
+const STO_002 = METHOD_DOCS.find((doc) => doc.id === "sto-002")!;
+
+/** Окно «Методика проверки»: полный текст СТО ФРАК-002-2026, как в «ОТК → Методики»; кратко — шаги на стенде. */
 export function VnaMethodWindow({ close }: { close: () => void }) {
-  const [full, setFull] = useState(false);
-  return <PageWindow label={full ? STO_TITLE : METHOD_TITLE} close={close} width={980} dismissable>
-    <div className="panel vna-method-window">
-      <div className="vna-method-close">
-        {full && <button type="button" className="secondary" onClick={() => setFull(false)}>К методике проверки</button>}
+  const [full, setFull] = useState(true);
+  return <PageWindow label={full ? STO_TITLE : METHOD_TITLE} close={close} width={1120} dismissable>
+    {full
+      ? <MethodDocument doc={STO_002} extra={<>
+        <button type="button" className="secondary" onClick={() => setFull(false)}>Кратко: шаги на стенде</button>
         <button type="button" className="secondary" onClick={close}>Закрыть</button>
-      </div>
-      {full ? <article className="vna-method vna-sto" aria-label={STO_TITLE}><MarkdownText text={stoText} /></article>
-        : <VnaMethodText onFullText={() => setFull(true)} />}
-    </div>
+      </>} />
+      : <div className="panel vna-method-window">
+        <div className="vna-method-close"><button type="button" className="secondary" onClick={close}>Закрыть</button></div>
+        <VnaMethodText onFullText={() => setFull(true)} />
+      </div>}
   </PageWindow>;
 }
