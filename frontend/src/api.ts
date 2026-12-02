@@ -1506,6 +1506,10 @@ export interface VswrNorm {
   basis?: string;
   /** При норме заказчика (`source: "customer"`) — справочная норма по комплектующим. */
   components?: { status: "ok" | "undefined"; reason: string; vswr_max: number | null; band_mhz: [number | null, number | null] | null } | null;
+  /** Карточка задания (ВАЦ, 02.12.2026): кабель, разъёмы сторон и норма затухания по ЭТК. */
+  cable?: string | null;
+  ends?: Array<{ side: string; article: string; vswr_text?: string | null; vswr?: number | null; max_ghz?: number | null }>;
+  loss?: { status: string; loss_max_db: number | null } | null;
 }
 /** «Контроль КСВН» ЭТК задания: каждое изделие, выборочно 1 из `every` (первое и каждое N-е) или без проверки. */
 export interface VswrControl { mode: "all" | "sample" | "none"; every: number | null }

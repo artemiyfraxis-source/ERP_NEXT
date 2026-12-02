@@ -127,7 +127,7 @@ it("scanning the kit opens a characterization session; the list shows states and
   const opened = state(view({ pieces }));
   const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(opened);
   render(<VnaBench canEdit />);
-  fireEvent.change(await screen.findByLabelText("СИ или КБ — скан или номер"), { target: { value: "СИ.004" } });
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: "СИ.004" } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс «Характеристика мер»" }));
   await waitFor(() => expect(close).toHaveBeenCalledWith("s0", 5));

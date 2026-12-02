@@ -1,4 +1,4 @@
-import { CALIBRATION_REFUSALS, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
+import { CALIBRATION_REFUSALS, refusalText, type KitBand, type KitCaptureInput, type KitPiece, type KitView, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchStepKey, type VnaBenchTarget } from "./vnaBenchApi";
 
 /** Шаги калибровки, которые прислал сервер: с 26.11.2026 — одна «Калибровка АКМ» (доверительный тест и нагрузку
  *  владелец отменил); старый сеанс — свои четыре шага. */
@@ -35,7 +35,7 @@ export function benchStepAction(session: VnaBenchSession, calibrationValid: bool
   }
   if (!current) return null;
   if (current.status === "refused") return { kind: "step", step: "calibration", label: "Повторить" };
-  return { kind: "step", step: "calibration", label: "Калибровать АКМ" };
+  return { kind: "step", step: "calibration", label: "Откалибровать АКМ" };
 }
 
 /** Only UI navigation is derived here; the server remains the authority for commands and verdicts. */
@@ -45,14 +45,17 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
     || session.items.some((item) => item.connections.some((connection) => connection.status === "running"))
     || session.checks.some((check) => check.status === "pending" || check.status === "running"));
   if (running) return { kind: "wait", label: "Выполняется…", reason: "Дождитесь завершения текущего действия" };
-  if (!session || plan?.refusal?.code === "other_calibration") return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
+  if (!session) return { kind: "open", label: target?.kind === "assembly" ? "Открыть сеанс для КБ" : "Открыть сеанс" };
+  // Калибровка сеанса не годится объекту (полоса, шаг прил. А.2): новый сеанс на нужной сетке и снова АКМ (владелец 02.12.2026).
+  if (plan?.refusal?.code === "other_calibration") return { kind: "open", label: plan.grid_step_mhz ? "Откалибровать на частой сетке" : "Откалибровать под этот объект",
+    reason: "" };
   const preparation = benchStepAction(session, state.calibration.valid);
   if (preparation) return preparation;
-  if (!target) return { kind: "measure", label: "Замерить", reason: "Выберите СИ или КБ — сканируйте этикетку или введите номер" };
+  if (!target) return { kind: "measure", label: "Измерить", reason: "Выберите выше, что меряем: из ОТК, свою сборку или СИ" };
   const item = benchItem(session, target);
   if (item?.verdict?.final && item.target.kind === "instrument" && !item.recorded_at) return { kind: "record", label: "Сохранить" };
-  if (!plan) return { kind: "measure", label: "Замерить", reason: "Дождитесь плана замера" };
-  if (plan.refusal) return { kind: "measure", label: "Замерить", reason: "Устраните причину отказа в плане замера" };
+  if (!plan) return { kind: "measure", label: "Измерить", reason: "Составляю план замера…" };
+  if (plan.refusal) return { kind: "measure", label: "Измерить", reason: refusalText(plan.refusal) };
   if (item?.verdict?.final) {
     if (item.target.kind === "instrument" && !item.recorded_at) return { kind: "record", label: "Сохранить" };
     return { kind: "measure", label: "Измерить заново" };
@@ -60,9 +63,9 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
   const next = item?.connections.find((connection) => connection.status === "pending");
   // КБ «на границе» — «Перемерить» (владелец 01.12.2026); СИ — подключения по СТО 12.4.
   if (next && !item?.refusal) return { kind: "connection", label: item?.target.kind !== "instrument"
-    ? (next.no === 1 ? "Замерить" : "Перемерить") : `Измерить: ${next.no} из ${item?.connections_total}` };
+    ? (next.no === 1 ? "Измерить" : "Перемерить") : `Измерить: ${next.no} из ${item?.connections_total}` };
   if (item && !item.refusal) return { kind: "wait", label: "Ожидается результат…", reason: "Дождитесь результата прибора" };
-  return { kind: "measure", label: "Замерить" };
+  return { kind: "measure", label: "Измерить" };
 }
 
 /** Оснастка розетка–розетка на порт 1 и порт 2 (её номер СИ), выбранная оператором; null — не выбрана. */

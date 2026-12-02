@@ -93,9 +93,9 @@ it("never takes the VNA by itself: one button prepares it for the task, then AKM
   expect(started).not.toHaveBeenCalled();
   fireEvent.click(prepare);
   await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
-  fireEvent.click(await screen.findByRole("button", { name: "Калибровать АКМ" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
-  fireEvent.click(await screen.findByRole("button", { name: "Замерить: FRX.831К.КБ1.3" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
   await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target));
   expect(vnaBenchApi.resolve).toHaveBeenCalledWith("FRX.831К.КБ1.3");
 });
@@ -173,7 +173,7 @@ it("an untouched session opened from the card is closed with the card", async ()
   const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
   const { unmount } = render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Настроить ВАЦ под задание" }));
-  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  await screen.findByRole("button", { name: "Откалибровать АКМ" });
   unmount();
   await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
 });
