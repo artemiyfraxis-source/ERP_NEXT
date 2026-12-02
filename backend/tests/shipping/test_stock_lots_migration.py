@@ -1,5 +1,5 @@
-"""Миграция 0232 (запас ГП без заказа) на засеянной базе 0231: строки не теряются, сверка 0, новые CHECK держат плохие
-состояния на уровне схемы, откат на пустых таблицах возвращает схему и строки 0231 один в один, а с партией — отказ."""
+"""Миграция 0233 (запас ГП без заказа) на засеянной базе 0232: строки не теряются, сверка 0, новые CHECK держат плохие
+состояния на уровне схемы, откат на пустых таблицах возвращает схему и строки 0232 один в один, а с партией — отказ."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
 
 BACKEND = Path(__file__).resolve().parents[2]
-BEFORE = "0231_document_print_color"
-AFTER = "0232_finished_stock_lots"
+BEFORE = "0232_control_instrument_kind"
+AFTER = "0233_finished_stock_lots"
 NEW_COUNTS = ("stock_lots_assigned_mismatch", "finished_goods_transferred_mismatch", "lot_transfers_move_mismatch",
               "lot_transfers_over_taken")
 
@@ -72,7 +72,7 @@ def test_upgrade_keeps_every_row_and_the_new_counts_are_zero(database):
         assert connection.execute("SELECT count(*) FROM finished_goods WHERE transferred <> 0").fetchone() == (0,)
 
 
-def test_downgrade_on_seeded_rows_returns_the_0231_schema_and_rows_exactly(database):
+def test_downgrade_on_seeded_rows_returns_the_0232_schema_and_rows_exactly(database):
     same = _with_engine(database, evidence)
     config = _config(database)
     command.upgrade(config, AFTER)

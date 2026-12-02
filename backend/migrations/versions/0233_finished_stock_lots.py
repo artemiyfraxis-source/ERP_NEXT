@@ -25,8 +25,8 @@ shipped ≤ accepted уже держат CHECK 0111). DESTRUCTIVE = False.
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0232_finished_stock_lots"
-down_revision = "0231_document_print_color"
+revision = "0233_finished_stock_lots"
+down_revision = "0232_control_instrument_kind"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

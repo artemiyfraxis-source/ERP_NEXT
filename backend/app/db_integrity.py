@@ -13,7 +13,7 @@
   «Со склада») over the lot РЕЗЕРВ, holders on a missing lot, duplicate lot keys (warehouse, ГРН, упаковка), the
   lot key constraint missing, rows whose foreign key points nowhere, foreign keys left NOT VALID (PostgreSQL), KBs
   whose finished-goods acceptance acts don't sum to their «принято» moves less what was shipped before ERP;
-  finished-goods stock lots (0232) whose «передано» differs from their transfers, KBs whose «передано из запаса»
+  finished-goods stock lots (0233) whose «передано» differs from their transfers, KBs whose «передано из запаса»
   differs from their transfers or 'transfer' moves, transfers without their matching move, transfers over-taken by
   shipment line lots;
 - the revision after is not the head of the migrations directory.
@@ -105,7 +105,7 @@ GOOD_ACTS = "finished_goods_acts"
 # Партии строк отправок (0173): Σ штук партий строки = её набранному.
 SHIPMENT_LINES = "shipment_lines"
 LINE_LOTS = "shipment_line_lots"
-# Запас ГП без заказа (0232): передано из партии = Σ её передач; у КБ — Σ передач = Σ ходов «transfer»; строки отправок
+# Запас ГП без заказа (0233): передано из партии = Σ её передач; у КБ — Σ передач = Σ ходов «transfer»; строки отправок
 # берут из передачи не больше переданного.
 STOCK_LOTS = "finished_goods_stock_lots"
 LOT_TRANSFERS = "finished_goods_lot_transfers"

@@ -35,7 +35,7 @@ FINISHED_GOODS_CHECKS = {
     "ck_finished_goods_sent_nonneg": "before_erp >= 0 AND sent >= before_erp",
     "ck_finished_goods_packed_over_sent": "shipped >= sent",
     "ck_finished_goods_accepted_over_packed": "accepted >= shipped",
-    # Переданное из запаса без заказа (0232) входит в принятое и не пересекается с отгруженным до ERP.
+    # Переданное из запаса без заказа (0233) входит в принятое и не пересекается с отгруженным до ERP.
     "ck_finished_goods_transferred": "transferred >= 0 AND accepted >= before_erp + transferred",
 }
 
@@ -88,7 +88,7 @@ class FinishedGoodRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Место хранения на складе ГП (0122): пусто — не указано.
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
-    # Передано в КБ из запаса без заказа (0232): часть accepted, ходы «transfer» журнала, строки lot_transfers.
+    # Передано в КБ из запаса без заказа (0233): часть accepted, ходы «transfer» журнала, строки lot_transfers.
     transferred: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"), server_default="0")
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -311,7 +311,7 @@ class ShipmentLineLotRow(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_shipment_line_lots_quantity"),
         UniqueConstraint("line_id", "grn", name="uq_shipment_line_lots_line_grn"),
-        # Штуки партии — либо из акта приёмки, либо из передачи запаса в КБ (0232), не из обоих.
+        # Штуки партии — либо из акта приёмки, либо из передачи запаса в КБ (0233), не из обоих.
         CheckConstraint("act_id IS NULL OR transfer_id IS NULL", name="ck_shipment_line_lots_one_source"),
     )
 
@@ -331,7 +331,7 @@ class ShipmentLineLotRow(Base):
     )
 
 
-# Запас ГП без заказа (0232). Литералы — те же, что в миграции 0232_finished_stock_lots.
+# Запас ГП без заказа (0233). Литералы — те же, что в миграции 0233_finished_stock_lots.
 GRN_CATEGORIES = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D'"
 STOCK_LOT_CHECKS = {
     "ck_finished_goods_stock_lots_version": "version >= 1",
@@ -362,7 +362,7 @@ LOT_TRANSFER_CHECKS = {
 
 
 class FinishedGoodsStockLotRow(Base):
-    """Партия запаса ГП без заказа (0232): свой ГРН из реестра, «годная» с прихода. `assigned` — передано в КБ заявок
+    """Партия запаса ГП без заказа (0233): свой ГРН из реестра, «годная» с прихода. `assigned` — передано в КБ заявок
     (Σ `finished_goods_lot_transfers`, сверяет `app.db_integrity`); CHECK не даёт передать больше партии."""
 
     __tablename__ = "finished_goods_stock_lots"
@@ -414,7 +414,7 @@ class FinishedGoodsStockLotRow(Base):
 
 
 class FinishedGoodsLotTransferRow(Base):
-    """Передача штук партии запаса в КБ (0232), только дополняется: ход «transfer» журнала КБ (`move_id`, один на
+    """Передача штук партии запаса в КБ (0233), только дополняется: ход «transfer» журнала КБ (`move_id`, один на
     передачу), без акта и нового ГРН — штуки КБ остаются под ГРН партии."""
 
     __tablename__ = "finished_goods_lot_transfers"
@@ -643,7 +643,7 @@ class SqlAlchemyFinishedGoodsRepository:
         row = self.session.scalar(select(FinishedGoodRow).where(FinishedGoodRow.id == good_id).with_for_update()
                                   .execution_options(populate_existing=True))
         return row.version if row is not None else None
-    # ── Запас ГП без заказа (0232) ──
+    # ── Запас ГП без заказа (0233) ──
     def prepare_stock_lot(self, lot: StockLot, project: str | None = None) -> StockLot:
         """ГРН партии запаса из реестра в этой же транзакции (`workflows.finished_stock.allocate_stock_lot`);
         `project` — проект КБ-источника остатка и излишка (категория FRX или R&D по нему)."""
