@@ -27,8 +27,8 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text, Uuid, delete, select, text,
-    update,
+    Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text, Uuid,
+    delete, select, text, true, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -64,7 +64,8 @@ class DocumentPrintJobRow(Base):
                              "warehouse_agent_printers.name"], name="fk_document_print_job_printer", ondelete="RESTRICT"),
         CheckConstraint("status IN ('pending', 'taken', 'spooled', 'failed', 'unknown', 'cancelled')",
                         name="ck_document_print_job_status"),
-        CheckConstraint("source IN ('upload', 'test', 'scan')", name="ck_document_print_job_source"),
+        # 'passport' (0229): the ОТК passport of an item — printed duplex and in colour (agent 2.13.7).
+        CheckConstraint("source IN ('upload', 'test', 'scan', 'passport')", name="ck_document_print_job_source"),
         CheckConstraint("trim(title) <> ''", name="ck_document_print_job_title"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_document_print_job_pdf"),
         CheckConstraint("length(sha256) = 64", name="ck_document_print_job_sha256"),
@@ -108,6 +109,26 @@ class DocumentPrintJobRow(Base):
     error: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class PassportPrinterRow(Base):
+    """Which document queue of which PC prints the ОТК passports, and whether a passport is printed right after a
+    passing measurement (0229; owner 02.12.2026: «паспорт должен так же печататься, как сегодня — после замера»)."""
+
+    __tablename__ = "warehouse_passport_printer"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_passport_printer_single_row"),
+        CheckConstraint("trim(printer) <> ''", name="ck_passport_printer_name"),
+        CheckConstraint("trim(updated_by) <> ''", name="ck_passport_printer_by"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    machine_id: Mapped[str] = mapped_column(String(80), ForeignKey("warehouse_scan_agents.machine_id", ondelete="CASCADE"),
+                                            nullable=False)
+    printer: Mapped[str] = mapped_column(String(255), nullable=False)
+    auto_print: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class PrintJobClosed(Exception):
@@ -258,8 +279,11 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
                 attempt=attempt, claim_token_id=token_id).execution_options(synchronize_session=False))
             if taken.rowcount == 1:
                 row = session.get(DocumentPrintJobRow, candidate, populate_existing=True)
+                # A passport is one duplex sheet in colour (agent 2.13.7); other documents print as before.
+                passport = row.source == "passport"
                 result = {"id": str(row.id), "attempt": attempt, "printer": row.target_printer, "title": row.title,
                           "pages": row.pages, "copies": row.copies, "sha256": row.sha256,
+                          "duplex": passport, "color": passport,
                           "pdf_b64": base64.b64encode(row.pdf).decode("ascii")}
                 break
         uow.commit()
@@ -355,3 +379,66 @@ def job(uow, job_id: UUID, now: datetime) -> dict:
         view = _view(row)
         uow.commit()
     return view
+
+
+# --- ОТК passports (0229) ---------------------------------------------------------------------------------------------
+
+NO_PASSPORT_PRINTER = "Принтер паспортов ОТК не выбран — выберите его в «Оборудование» → МФУ ПК ОТК"
+
+
+def passport_printer(uow, now: datetime) -> dict | None:
+    """The chosen passport printer: {machine_id, pc, printer, auto_print, online}; None — not chosen."""
+    with uow:
+        session = _session(uow)
+        row = session.get(PassportPrinterRow, 1)
+        if row is None:
+            return None
+        agent = session.get(ScanAgentRow, row.machine_id)
+        online = _printer(session, row.machine_id, row.printer, now) is not None
+        return {"machine_id": row.machine_id, "pc": (agent.pc_name if agent else "") or row.machine_id,
+                "printer": row.printer, "auto_print": row.auto_print, "online": online}
+
+
+def set_passport_printer(uow, *, machine_id: str, printer: str | None, auto_print: bool, actor, now: datetime) -> None:
+    """Choose this PC's document queue for the ОТК passports (`printer` None — print passports nowhere through ERP).
+    WarehouseValidationError — the queue is not a document printer this PC has reported."""
+    from .devices import PrinterRow
+
+    with uow:
+        session = _session(uow)
+        row = session.get(PassportPrinterRow, 1)
+        if printer is None:
+            if row is not None and row.machine_id == machine_id:
+                session.delete(row)
+            uow.commit()
+            return
+        known = session.scalar(select(PrinterRow).where(PrinterRow.machine_id == machine_id, PrinterRow.name == printer,
+                                                        PrinterRow.kind == "document"))
+        if known is None:
+            raise WarehouseValidationError("Этот ПК не сообщал такой принтер документов")
+        if row is None:
+            row = PassportPrinterRow(id=1)
+            session.add(row)
+        row.machine_id, row.printer, row.auto_print = machine_id, printer, bool(auto_print)
+        row.updated_by, row.updated_at = (actor.name or "—")[:255], now
+        uow.commit()
+
+
+def enqueue_passport(uow_factory, *, pdf: bytes, title: str, actor, now: datetime, key: str,
+                     automatic: bool = False) -> dict | None:
+    """The passport PDF to the chosen passport printer, once per `key` (a retry or a repeated event answers the job it
+    made). `automatic` — right after a passing measurement: skipped (None) when «сразу после замера» is off.
+    WarehouseValidationError — no printer chosen, it is offline, or the PDF is not printable."""
+    chosen = passport_printer(uow_factory(), now)
+    if chosen is None:
+        raise WarehouseValidationError(NO_PASSPORT_PRINTER)
+    if automatic and not chosen["auto_print"]:
+        return None
+    if not chosen["online"]:
+        raise WarehouseValidationError(f"Принтер паспортов «{chosen['printer']}» ({chosen['pc']}) не на связи — "
+                                       "проверьте, что ПК ОТК и принтер включены")
+    request = {"source": "passport", "key": key, "sha256": hashlib.sha256(pdf).hexdigest(),
+               "machine_id": chosen["machine_id"], "printer": chosen["printer"]}
+    return queued(uow_factory, actor=actor, key=key, request=request, build=lambda digest: enqueue(
+        uow_factory(), machine_id=chosen["machine_id"], printer=chosen["printer"], pdf=pdf, title=title,
+        source="passport", copies=1, actor=actor, now=now, key=key, request=digest))

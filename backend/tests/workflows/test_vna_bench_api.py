@@ -1683,7 +1683,7 @@ def _si_grid_session(env):
     post(env, "/sessions")
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow))
-        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
+        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6, "points": 1601}}
         session.commit()
     env["stub"].drive()
     return calibrate_from_waiting(env, state(env))
@@ -1735,7 +1735,7 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
 
 
 @pytest.mark.parametrize("change,message", [
-    (dict(target_step_mhz=10.49), "Шаг сетки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
+    (dict(target_step_mhz=10.49), "Шаг калибровки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
     (dict(target_step_mhz=20.0, band_mhz=[1.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
 ])
 def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message):
@@ -1744,6 +1744,9 @@ def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serv
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"] and message in plan["refusal"]["message"], plan
+    # Owner 02.12.2026: «другая калибровка» — the bench offers it; a too coarse step says which step it needs.
+    assert plan["refusal"]["code"] == "other_calibration"
+    assert plan.get("grid_step_mhz") == change["target_step_mhz"] if "band_mhz" not in change else plan.get("grid_step_mhz") is None
 
 
 def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
@@ -1881,7 +1884,7 @@ def _si_grid_session_calibrate(env):
 
 def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, monkeypatch):
     """0226 (владелец 01.12.2026): затухание выше нормы — брак на стенде, как КСВН: КСВН 1,02 годен, |S21| 0,9
-    (0,92 дБ) при норме затухания 0,4 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,06·√6) — результат изделия «Брак»."""
+    (0,92 дБ) при норме затухания 0,6 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,1·√6) — результат изделия «Брак»."""
     from copy import deepcopy
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow, ProductionVswrMeasurementRow
@@ -1916,5 +1919,178 @@ def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, mo
     assert item["verdict"]["code"] == "fail"
     with env["sessions"]() as session:
         row = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.measured_at.desc())).first()
-        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.4)
+        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.6)
         assert float(row.loss_peak_db) == pytest.approx(0.915, abs=1e-3)
+
+
+def test_the_full_grid_is_2001_points_and_finer_on_request_and_resolve_finds_an_adapter_by_its_serial(env, monkeypatch):
+    """Owner 02.12.2026: 1601 points (11,25 МГц) refused a 1 m КБ by прил. А.2 — the full grid is 2001 points by default
+    and as fine as the chosen КБ needs on request; the maker's serial on an adapter body finds its card."""
+    _adapter_assembly(env, monkeypatch)
+    view = post(env, "/sessions")
+    assert view["session"]["profile"]["points"] == 2001 and view["session"]["profile"]["kind"] == "adapter"
+    assert (view["session"]["profile"]["start_mhz"], view["session"]["profile"]["stop_mhz"]) == (1.0, 18000.0)
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = post(env, "/sessions", {"step_mhz": 8.0})
+    assert view["session"]["profile"]["points"] == 2251   # 17 999 МГц / 8 МГц → 2250 steps
+    found = post(env, "/resolve", {"query": "a20"})["candidates"]
+    assert [(c["kind"], c["number"]) for c in found] == [("instrument", "СИ.020")]
+
+
+def test_the_operator_puts_another_stand_adapter_of_the_same_kind_on_a_port(env, monkeypatch):
+    """Owner 02.12.2026: the planner put one adapter on port 1, the operator had another (N8B140) there — the port picker
+    takes any adapter of the same kind, the correction uses the chosen one; a port without an adapter or an adapter of
+    another kind is refused in words."""
+    task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    other = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=other, version=1, inventory_number="СИ.021",
+                    name="Переход коаксиальный 3,5 мм розетка – N вилка", instrument_type="Оснастка", kind="Принадлежность",
+                    status="Действует", parent_id=None, serial_number="N8B999"))
+        session.flush()
+        RfRepository(session).save(other, RfDetails((port(male=False), port("N")), "adapter", True, "Паспорт", norm_id="adp1a-n-35"))
+        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=other, kind="Прочее",
+                    file_name=file_name.replace("СИ.020", "СИ.021"), content=content, uploaded_at=env["clock"].now,
+                    uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    view = calibrate_from_waiting(env, state(env))
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    planned = post(env, session_path(view, "/plan"), {"target": target})
+    assert [c["number"] for c in planned["adapter_choices"]["port1"]] == ["СИ.020", "СИ.021"]
+    assert planned["adapter_choices"]["port2"] == [] and planned["adapters"][0]["number"] == "СИ.020"
+    chosen = post(env, session_path(view, "/plan"), {"target": {**target, "port1": str(other)}})
+    assert chosen["refusal"] is None and [a["number"] for a in chosen["adapters"]] == ["СИ.021"], chosen
+    for wrong, words in (({"port2": str(other)}, "К порту 2 переход не ставится"),
+                         ({"port1": str(uuid4())}, "Выбранный переход не подходит к порту 1")):
+        refused = post(env, session_path(view, "/plan"), {"target": {**target, **wrong}})
+        assert refused["refusal"] and words in refused["refusal"]["message"], refused
+    measure(env, view, {**target, "port1": str(other)})
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["target"]["port1"] == str(other) and item["verdict"]["code"] == "pass", item
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    with env["sessions"]() as session:
+        settings = session.scalar(select(ProductionVswrMeasurementRow)).file_meta["capture_settings"]
+    assert [(a["inventory_number"], a["correction"]) for a in settings["adapters"]] == [("СИ.021", True)]
+    assert matings(env, other) == 2 and matings(env, adapter_id) == 0
+
+
+def _second_adapter(env, content, file_name, *, reversed_faces=False, days_old=0):
+    """СИ.021 of the same kind as СИ.020 (3,5 мм розетка – N вилка), optionally with its interfaces in the other order
+    or with a file of an older day."""
+    other = uuid4()
+    day = env["clock"].now - timedelta(days=days_old)
+    if days_old:
+        content = content.replace(f"{env['clock'].now:%Y-%m-%d}".encode(), f"{day:%Y-%m-%d}".encode())
+        file_name = file_name.replace(f"{env['clock'].now:%d.%m.%Y}", f"{day:%d.%m.%Y}")
+    faces = (port("N"), port(male=False)) if reversed_faces else (port(male=False), port("N"))
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=other, version=1, inventory_number="СИ.021",
+                    name="Переход коаксиальный 3,5 мм розетка – N вилка", instrument_type="Оснастка", kind="Принадлежность",
+                    status="Действует", parent_id=None, serial_number="N8B998"))
+        session.flush()
+        RfRepository(session).save(other, RfDetails(faces, "adapter", True, "Паспорт", norm_id="adp1a-n-35"))
+        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=other, kind="Прочее",
+                    file_name=file_name.replace("СИ.020", "СИ.021"), content=content, uploaded_at=env["clock"].now,
+                    uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+    return other
+
+
+def _kb_session(env, task_id):
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    return calibrate_from_waiting(env, state(env))
+
+
+def _run_adapters(env):
+    """The stand adapters of every КБ run, in the order the runs were added."""
+    with env["sessions"]() as session:
+        steps = session.scalar(select(VnaSessionRow.steps))
+    runs, seen = [], set()
+    for entry in steps:
+        item = entry.get("item") or {}
+        if item.get("kind") == "assembly" and item.get("run_id") not in seen and item.get("assembly"):
+            seen.add(item["run_id"])
+            runs.append([(a["inventory_number"], a["reversed"], a["correction"]) for a in item["assembly"]["adapters"]])
+    return runs
+
+
+def test_the_mounted_adapters_stay_for_the_session_and_the_next_unit_takes_them(env, monkeypatch):
+    """Review #1093 (H1): the adapters the operator mounted are the session's — «Измерить следующее» (a new unit, no
+    port in its target) takes them: correction, matings and the record by the mounted adapter, not the planner's."""
+    from app.modules.production.infrastructure import ProductionTaskRow, ProductionVswrMeasurementRow
+    task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    with env["sessions"]() as session:
+        session.get(ProductionTaskRow, task_id).quantity = 2
+        session.commit()
+    other = _second_adapter(env, content, file_name)
+    view = _kb_session(env, task_id)
+    for wrong, code, words in (({"port1": str(uuid4())}, 404, "СИ не найдено"),
+                               ({"port1": str(other), "port2": str(other)}, 422, "обоих портах")):
+        refused = post(env, session_path(view, "/ports"), {"version": view["session"]["version"], **wrong}, expect=code)
+        assert words in str(refused["detail"]), refused
+    view = post(env, session_path(view, "/ports"), {"version": view["session"]["version"], "port1": str(other)})
+    assert view["session"]["ports"] == {"port1": str(other)}
+    for position in (1, 2):
+        target = dict(kind="assembly", task_id=str(task_id), position=position)
+        planned = post(env, session_path(view, "/plan"), {"target": target})
+        assert [a["number"] for a in planned["adapters"]] == ["СИ.021"], planned
+        measure(env, state(env), target)
+        env["stub"].drive()
+        view = state(env)
+    assert [runs[0][0] for runs in _run_adapters(env)] == ["СИ.021", "СИ.021"]
+    with env["sessions"]() as session:
+        records = session.scalars(select(ProductionVswrMeasurementRow)).all()
+        assert [[a["inventory_number"] for a in r.file_meta["capture_settings"]["adapters"]] for r in records] == [["СИ.021"]] * 2
+    assert matings(env, other) == 4 and matings(env, adapter_id) == 0
+
+
+def test_a_chosen_adapter_with_its_sides_the_other_way_round_is_turned_and_corrected(env, monkeypatch):
+    """Review #1093: an adapter of the same kind whose card lists its interfaces in the other order is turned (its file
+    read from the other side) — still corrected."""
+    task_id, _, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    other = _second_adapter(env, content, file_name, reversed_faces=True)
+    view = _kb_session(env, task_id)
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    measure(env, view, {**target, "port1": str(other)})
+    env["stub"].drive()
+    planned = _run_adapters(env)[0][0]
+    with env["sessions"]() as session:
+        default = session.scalar(select(VnaSessionRow)).snapshot["assembly"]["adapters"][0]
+    assert planned == ("СИ.021", not default["reversed"], True)
+    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+
+
+def test_a_chosen_adapter_with_an_expired_file_stays_in_the_assembly_without_correction(env, monkeypatch):
+    """Review #1093: the operator's adapter is judged like the planner's — a file older than the 12-month control
+    (СТО 15.3) gives no correction; the КБ is measured through it, U widened, the reason said."""
+    task_id, _, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    other = _second_adapter(env, content, file_name, days_old=400)
+    view = _kb_session(env, task_id)
+    planned = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1,
+                                                                    port1=str(other))})
+    assert planned["refusal"] is None and planned["adapters"][0]["number"] == "СИ.021"
+    assert planned["adapters"][0]["characterized"] is False and "старше 12 мес." in planned["adapter_note"], planned
+
+
+def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, monkeypatch):
+    """Review #1093 (M1): the full grid stops at 4001 points — a КБ whose прил. А.2 step needs more is calibrated on
+    its own ETK band (no `grid_step_mhz`, the bench opens the КБ session)."""
+    task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
+    plan_data["profile"]["target_step_mhz"] = 4.0   # 17 999 МГц / 4 МГц → 4501 points
+    view = _si_grid_session(env)
+    plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
+    assert plan["refusal"]["code"] == "other_calibration" and plan.get("grid_step_mhz") is None
+    assert "больше 4001 точек" in plan["refusal"]["message"] and "на полосе этой КБ" in plan["refusal"]["message"]
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    refused = post(env, "/sessions", {"step_mhz": 4.0}, expect=409)
+    assert "больше 4001" in str(refused["detail"]), refused

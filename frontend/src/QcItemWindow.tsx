@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { ApiError, productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { formatDay, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { QcRejectWindow } from "./QcRejectWindow";
-import { qualityApi, type QcItemCard, type QcItemCheck, type QcVswr } from "./qualityApi";
+import { qualityApi, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
 import { VswrUploadWindow } from "./VswrSection";
-import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
@@ -15,6 +14,21 @@ const NEEDS_INSTRUMENT = new Set(["dimensions", "continuity", "insulation"]);
 export function vswrLine(vswr: QcVswr): string {
   return `${num(vswr.max_vswr)} при ${num(vswr.max_vswr_mhz, 0)} МГц · ${vswr.verdict_name.toLocaleLowerCase("ru")}`;
 }
+
+/** «≤ 2,4 дБ» — критерий строки «Затухание»; нормы нет (в замере или в ЭТК) — «норма не задана (причина)». */
+export function lossCriterion(loss: QcLoss): string {
+  return loss.norm_db != null ? `≤ ${num(loss.norm_db, 1)} дБ` : `норма не задана${loss.reason ? ` (${loss.reason})` : ""}`;
+}
+
+/** «0,62 дБ при 3 000 МГц · годно» — результат строки «Затухание»; без замера — пусто. */
+export function lossLine(loss: QcLoss): string {
+  if (!loss.verdict) return "";
+  const peak = loss.peak_db != null ? `${num(loss.peak_db)} дБ${loss.peak_mhz != null ? ` при ${num(loss.peak_mhz, 0)} МГц` : ""} · ` : "";
+  return `${peak}${loss.verdict_name}`;
+}
+
+/** Что ответить после «Годен»: паспорт ушёл на принтер ОТК сам (`printed`) — так и сказать. */
+export const acceptedText = (passport?: string) => passport === "printed" ? "Годен · паспорт отправлен на принтер ОТК" : "";
 
 /** Почему «Годен» нельзя — как на сервере: обязательная строка не «годно», КСВН не померен / не годен / на границе. */
 export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): string[] {
@@ -75,6 +89,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
+  const [notice, setNotice] = useState("");
   const canPrint = useCanPrint();
   const flowStarted = useRef(false);
 
@@ -92,6 +107,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     if (busy) return;
     setBusy(true);
     setError("");
+    setNotice("");
     try {
       await operation();
       after?.();
@@ -118,6 +134,14 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     }));
   };
   const problems = card ? acceptProblems(card) : [];
+  // «Печать паспорта» принятого изделия: в строке «Паспорт» чек-листа, без неё (ЭТК без «Паспорта по ВАЦ») — внизу.
+  const passportActions = card ? <span className="qc-result-actions">
+    <button type="button" className="secondary small" disabled={busy} onClick={() => void printPassport()}>Печать паспорта</button>
+    <a className="link-button" href={productionApi.vswrPassportPdfUrl(card.item.task.id, card.item.position)} target="_blank" rel="noreferrer">Открыть PDF</a>
+    <small className="muted">двусторонняя печать</small>
+  </span> : null;
+  const passportBelow = Boolean(card && canPrint && card.item.state === "accepted" && card.machine.vna && card.measurements.length > 0
+    && !card.checks.some((check) => check.kind === "passport"));
 
   async function openUpload(capture: boolean) {
     if (!card) return;
@@ -125,11 +149,20 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     try { setUpload({ overview: await productionApi.vswrTask(card.item.task.id), capture }); }
     catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : "Задание на замер не загрузилось"); }
   }
-  async function passport() {
-    if (!card) return;
+  /** «Печать паспорта»: PDF паспорта — на принтер ОТК через ERP (агент печатает двусторонний цветной лист). */
+  async function printPassport() {
+    if (!card || busy) return;
+    setBusy(true);
     setError("");
-    try { printCoaxPassport(await productionApi.vswrPassport(card.item.task.id, card.item.position)); }
-    catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : "Паспорт не получен"); }
+    setNotice("");
+    try {
+      const { job } = await qualityApi.printPassport(card.item.task.id, card.item.position, crypto.randomUUID());
+      setNotice(`Паспорт отправлен на принтер «${job.printer}»`);
+    } catch (reasonError) {
+      setError(reasonError instanceof Error ? reasonError.message : "Паспорт не отправлен на печать");
+    } finally {
+      setBusy(false);
+    }
   }
   // «Поток»: изделие без замера — сразу съём трассы с ВАЦ (агент выбирается в окне замера).
   useEffect(() => {
@@ -158,11 +191,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
           card.item.etk.revision != null ? `ЭТК ред. ${card.item.etk.revision}` : "",
           item.handed_at ? `сдано ${formatMoment(item.handed_at)}` : ""].filter(Boolean).join(" · ")}</p>}
         {error && <div className="error-banner" role="alert">{error}</div>}
+        {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && <p className="warning-inline" role="status">{item.blocked}</p>}
         <div className="table-wrap"><table className="grid qc-item-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Критерий</th>
             <th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Результат</th></tr></thead>
-          <tbody>{card.checks.map((check) => <tr key={check.position} className={check.required ? undefined : "qc-optional"}>
+          <tbody>{card.checks.map((check) => <Fragment key={check.position}><tr className={check.required ? undefined : "qc-optional"}>
             <td className="num">{check.position}</td>
             <th scope="row">{check.title}{!check.required && check.kind !== "passport" && <small className="muted"> · не требуется</small>}</th>
             <td>{check.criterion}</td>
@@ -186,7 +220,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
                 </span>}
               </> : <span className="muted">не требуется</span>)
                 : check.kind === "passport" ? (item.state === "accepted" && canPrint
-                  ? <button type="button" className="secondary small" onClick={() => void passport()}>Паспорт</button>
+                  ? passportActions
                   : <span className="muted">{item.state === "accepted" ? "печать — с правом печати" : "после «Годен»"}</span>)
                   : <>
                     {editable && <span className="qc-result-actions">
@@ -204,7 +238,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
                     {!editable && !check.result && <span className="muted">—</span>}
                   </>}
             </td>
-          </tr>)}</tbody>
+          </tr>
+          {card.loss && card.loss.after === check.position && <LossRow loss={card.loss} tools={card.vswr?.instrument || check.tools} />}
+          </Fragment>)}</tbody>
         </table></div>
         {card.measurements.length > 0 && <details className="qc-history">
           <summary>Замеры изделия: {card.measurements.length}</summary>
@@ -230,11 +266,13 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
         </form> : <>
           {editable && problems.length > 0 && <small className="muted qc-problems" role="status">«Годен» — когда: {problems.join("; ")}.</small>}
           <div className="form-actions">
+            {passportBelow && passportActions}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>Вернуть на доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
             {editable && <button type="button" className="primary small" disabled={busy || problems.length > 0}
-              onClick={() => void write(() => qualityApi.decide(serialId, { version: card.item.version, decision: "accept" }))}>Годен</button>}
+              onClick={() => { let printed = ""; void write(async () => { printed = acceptedText((await qualityApi.decide(serialId, { version: card.item.version, decision: "accept" })).passport); },
+                () => { if (printed) setNotice(printed); }); }}>Годен</button>}
           </div>
         </>}
       </>}
@@ -249,4 +287,17 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
       label={number} onPassport={undefined} next={flow && close ? () => { setUpload(null); close(); } : undefined} nextLabel={flow ? "Сканировать следующий" : ""}
       canReject={false} onReject={() => undefined} />}
   </>;
+}
+
+/** «Затухание ≤ N дБ» — за строкой «КСВН»: норма вносимых потерь и решение замера (затухание выше нормы — брак, 0226). */
+function LossRow({ loss, tools }: { loss: QcLoss; tools: string }) {
+  const tone = loss.verdict === "pass" ? "tone-ok" : loss.verdict === "fail" ? "tone-danger" : "muted";
+  return <tr className="qc-loss">
+    <td className="num" />
+    <th scope="row">Затухание</th>
+    <td>{lossCriterion(loss)}</td>
+    <td><small>{loss.source}</small></td>
+    <td><small>{tools || "—"}</small></td>
+    <td className="qc-result">{loss.verdict ? <span className={tone}>{lossLine(loss)}</span> : <span className="muted">не померено</span>}</td>
+  </tr>;
 }

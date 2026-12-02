@@ -201,11 +201,17 @@ def test_831k_rg58cu_is_the_shops_baltic_signal_bs1889_rated_to_6_ghz():
     КБ2 1,01 м get 1…6000 МГц, not the SMA-C58P 12,4 ГГц and not the generic RG-58's 1 ГГц. The loss at 6 ГГц is
     extrapolated from the passport table (to 3000 МГц) as a·√f + b·f through its two highest points (2,7 and 3 ГГц)."""
     cards = tuple(card_from_seed(item, index) for index, item in enumerate(SEED))
-    expected = {510: (2.0, 1.0), 1010: (2.0, 1.99)}
+    # variant (б), owner 02.12.2026 — BS1889 has a return loss (RL ≥ 20 дБ, Γкаб = 0,1): with the single КСВ ≤1,398 of
+    # this fixture N(6 ГГц) gives 2,30 / 2,20; the cable reflection is named in the step
+    expected = {510: (2.3, 1.0), 1010: (2.2, 1.99)}
     for length, (vswr, s21) in expected.items():
-        norm = enrich_coax_vswr_norm(_config_831(length), C58P, cards)["coax"]["vswrNorm"]
+        config = enrich_coax_vswr_norm(_config_831(length), C58P, cards)
+        norm = config["coax"]["vswrNorm"]
         assert norm["bandMhz"] == [1.0, 6000.0] and norm["cable"]["name"] == "RG-58 C/U"
         assert norm["vswrMax"] == vswr and norm["s21Db"] == s21 and norm["cable"]["lossDbM"] == 1.9672
+        assert norm["cable"]["returnLossDb"] == 20.0 and norm["normAtMhz"] == 6000.0
+        step = _control(build_etk(config, list(CARDS.values())))
+        assert "(по комплектующим: SMA-C58P ≤1,4; SMA-C58P ≤1,4; кабель BS1889 RL ≥ 20 дБ)" in step["text"]
 
 
 def test_the_new_band_is_its_own_row_in_the_revision_changes():
@@ -234,15 +240,46 @@ def test_the_bs1889_card_is_found_by_its_article_too():
 
 def test_831k_with_sma_c58p_steps_takes_the_connector_vswr_at_6_ghz():
     """Rule А (owner 01.12.2026) with a fake step list of SMA-C58P (≤1,2 до 3 ГГц, ≤1,3 до 6, ≤1,4 до 12,4): on the
-    BS1889 card the band ends at 6 ГГц (passport), so each connector counts with 1,3:
-    Γ = 0,1304 + 0,1304·10^(−2·A(1 МГц)·L/20)."""
+    BS1889 card the band ends at 6 ГГц (passport); the ends show 1,3 at the band top. BS1889 has a return loss, so
+    variant (б) (owner 02.12.2026): N(f) = КСВН(Γ_A(f) + 0,1 + Γ_B(f)·10^(−2·A(f)·L/20)) is smallest at 3 ГГц, the top
+    of the 1,2 step: 1,74 → 1,75 (0,51 м), 1,71 → 1,70 (1,01 м)."""
     cards = tuple(card_from_seed(item, index) for index, item in enumerate(SEED))
     rows = (C58P[0] | {"КСВН по полосам": [{"to_ghz": 3, "vswr": 1.2}, {"to_ghz": 6, "vswr": 1.3},
                                            {"to_ghz": 12.4, "vswr": 1.4}]},)
-    for length in (510, 1010):
+    for length, vswr, shown in ((510, 1.75, "1,75"), (1010, 1.7, "1,70")):
         config = enrich_coax_vswr_norm(_config_831(length), rows, cards)
         norm = config["coax"]["vswrNorm"]
-        assert norm["bandMhz"] == [1.0, 6000.0] and norm["vswrMax"] == 1.7
+        assert norm["bandMhz"] == [1.0, 6000.0] and norm["vswrMax"] == vswr and norm["normAtMhz"] == 3000.0
         assert [end["vswrBand"] for end in norm["ends"]] == [{"toGhz": 6.0, "vswr": 1.3}] * 2
         step = _control(build_etk(config, list(CARDS.values())))
-        assert "Норма ≤ 1,70 (по комплектующим: SMA-C58P ≤1,3 до 6 ГГц; SMA-C58P ≤1,3 до 6 ГГц)" in step["text"]
+        assert (f"Норма ≤ {shown} (по комплектующим: SMA-C58P ≤1,3 до 6 ГГц; SMA-C58P ≤1,3 до 6 ГГц; "
+                "кабель BS1889 RL ≥ 20 дБ)") in step["text"]
+
+
+def test_a_rebuild_that_moves_only_the_norm_is_an_acceptance_only_change():
+    """«Обновить норму ОТК» (владелец 02.12.2026): the real builder's output differs in the norm, its step wording and
+    the generator config only — that qualifies; a different cable length (cutting) does not."""
+    from app.modules.techcards.etk_read import acceptance_only_change
+
+    cards = list(CARDS.values())
+    pinned = build_etk(enrich_coax_vswr_norm(_config(), ROWS, (CABLE,)), cards)
+    looser = build_etk(enrich_coax_vswr_norm(_config(), (ROWS[0] | {"КСВ": "≤1,60"}, ROWS[1]), (CABLE,)), cards)
+    customer = _config()
+    customer["coax"]["vswrCustomer"] = {"vswrMax": "1,5", "fromMhz": 1000, "toMhz": 3000, "basis": "КД"}
+    by_customer = build_etk(enrich_coax_vswr_norm(customer, ROWS, (CABLE,)), cards)
+    longer = _config()
+    longer["coax"]["cableLength"] = 300
+    cut_changed = build_etk(enrich_coax_vswr_norm(longer, (ROWS[0] | {"КСВ": "≤1,60"}, ROWS[1]), (CABLE,)), cards)
+
+    assert looser["coaxVswrNorm"]["vswrMax"] != pinned["coaxVswrNorm"]["vswrMax"]
+    assert acceptance_only_change(pinned, looser) and acceptance_only_change(pinned, by_customer)
+    assert not acceptance_only_change(pinned, cut_changed)
+    assert not acceptance_only_change(pinned, deepcopy(pinned))  # nothing changed — nothing to move
+    assert not acceptance_only_change(pinned, {}) and not acceptance_only_change(None, looser)
+    # Only the «Контроль» step wording of «Контроль КСВН» is acceptance data: another step of it is compared as is.
+    reworded = deepcopy(looser)
+    [operation] = [item for item in reworded["operations"] if item["type"] == "coaxVswr"]
+    other = [step for step in operation["card"]["steps"] if step["kind"] != "Контроль"]
+    assert other, operation["card"]["steps"]
+    other[0]["text"] += " Перед замером протереть разъёмы."
+    assert not acceptance_only_change(pinned, reworded)

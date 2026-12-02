@@ -19,7 +19,7 @@ from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyFinishedGoodsRepository
 from app.shared.advisory_lock import lock_project_run
-from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository
+from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
@@ -95,6 +95,11 @@ class ProductionTaskRow(Base):
             name="ck_production_tasks_early_quantity",
         ),
         CheckConstraint("techcard_revision IS NULL OR techcard_revision >= 1", name="ck_production_tasks_techcard_revision"),
+        # Миграция 0228: норма ОТК из ревизии ЭТК новее закреплённой — только у задания с закреплённой ревизией.
+        CheckConstraint(
+            "qc_norm_revision IS NULL OR (techcard_revision IS NOT NULL AND qc_norm_revision > techcard_revision)",
+            name="ck_production_tasks_qc_norm_revision",
+        ),
         # Миграция 0113: один номер запуска на КБ — два запуска одной КБ из одного состояния не создадут два задания.
         Index("ux_production_tasks_techcard_launch_seq", "techcard_id", "launch_seq", unique=True),
     )
@@ -119,6 +124,8 @@ class ProductionTaskRow(Base):
     # после удаления карты вместе с проектом.
     techcard_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
     techcard_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # «Обновить норму ОТК» (0228): ревизия ЭТК, по которой ОТК судит изделия; NULL — по закреплённой.
+    qc_norm_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     flow_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="mixed", server_default="mixed")
     transfer_batch: Mapped[int | None] = mapped_column(Integer, nullable=True)
     early_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -1024,7 +1031,7 @@ class SqlAlchemyProductionRepository:
                 inputs=tuple(inputs.get(operation.id, ())),
                 etk_ops=_etk_ops_domain(operation.etk_ops),
             ) for operation in operation_rows.get(row.id, ())),
-            techcard_id=row.techcard_id, techcard_revision=row.techcard_revision,
+            techcard_id=row.techcard_id, techcard_revision=row.techcard_revision, qc_norm_revision=row.qc_norm_revision,
             flow_mode=FlowMode(row.flow_mode or FlowMode.MIXED.value),
             transfer_batch=row.transfer_batch, early_quantity=row.early_quantity, team=tuple(teams.get(row.id, ())),
         ) for row in rows]
@@ -1191,6 +1198,8 @@ class SqlAlchemyProductionRepository:
             row = self.session.get(ProductionTaskRow, task.id)
             if row is not None:
                 SqlAlchemyCuttingRepository(self.session).check_task_change(self.get(task.id), task)
+        # The pinned revision as stored before this save: the cutting rows refuse only a save that re-pins the task.
+        previous_revision = row.techcard_revision if row is not None else task.techcard_revision
         if self.resources is not None:
             self.resources.record_task(task)
         if row is None:
@@ -1213,6 +1222,7 @@ class SqlAlchemyProductionRepository:
         row.handed_to = task.handed_to
         row.techcard_id = task.techcard_id
         row.techcard_revision = task.techcard_revision
+        row.qc_norm_revision = task.qc_norm_revision
         row.flow_mode = task.flow_mode.value
         row.transfer_batch = task.transfer_batch
         row.early_quantity = task.early_quantity
@@ -1283,7 +1293,7 @@ class SqlAlchemyProductionRepository:
                 ))
         for stale in existing.values():
             self.session.delete(stale)
-        SqlAlchemyCuttingRepository(self.session).task_changed(task)
+        SqlAlchemyCuttingRepository(self.session).task_changed(task, previous_revision=previous_revision)
 
     def worked(self, task_ids) -> set[UUID]:
         """Задания со следом работы: короб, сессия, выработка, брак или «взял/закончил» в доле монтажника."""
@@ -2877,6 +2887,8 @@ class SqlAlchemyProductionUnitOfWork:
         self.passport_documents = SqlAlchemyPassportDocumentRepository(self.session)
         self.genealogy = SqlAlchemyGenealogyRepository(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
+        # Годный замер КСВН → приёмка по замеру и паспорт (vswr.publish_passed), в той же транзакции.
+        self.outbox = SqlAlchemyOutboxRepository(self.session)
         return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:

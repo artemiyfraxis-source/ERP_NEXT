@@ -1,0 +1,278 @@
+"""Паспорта ОТК — на принтер ПК ОТК через ERP (владелец 02.12.2026: Canon iR C3326 у ПК ОТК; «паспорт должен так же
+печататься, как сегодня — после замера»).
+
+Паспорт изделия — один лист с двух сторон: задание очереди документов (`warehouse/document_print.py`, источник
+'passport', 0229) на очередь, выбранную «Печатать паспорта ОТК» в карточке МФУ ПК; агент печатает его двусторонним
+цветным листом (2.13.7). Без выбранного принтера — 422 с подсказкой, браузерная печать PDF остаётся («Открыть PDF»).
+
+- Сразу после замера: годный окончательный замер (КСВН годен, затухание годно по своей норме, решение не ждёт
+  контролёра — сообщение `production.vswr_passed` из `vswr.publish_passed`, та же транзакция, что замер; стенд ВАЦ и
+  загрузка файла) воркер очереди разбирает здесь: изделие, сданное в ОТК, с остальным чек-листом «годно» принимается
+  («Годен» — «автоматическая приёмка по замеру ВАЦ», контролёр «автоматически (стенд ВАЦ)», мерявший — в журнале), и
+  паспорт изделия, принятого этим сообщением, уходит на принтер, если там включено «сразу после замера». Уже принятое
+  изделие (его паспорт ушёл с «Годен» контролёра) — без второй печати. Не годен / на границе / затухание без нормы /
+  замер уже не последний — ничего. Один замер — одно задание печати (ключ замера).
+- Печать на принтер — право правки «ОТК» или «Производства»; PDF («Открыть PDF») — с просмотром, как раньше.
+- «Годен» контролёром — паспорт так же сразу (ключ решения), если включено «сразу после замера».
+- Перепечатка — «Печать паспорта» / «Печать паспортов задания» (новый ключ на каждое нажатие — новое задание).
+
+- `POST /api/production/vswr/tasks/{task_id}/serials/{position}/passport/print` `{idempotency_key}` → задание печати.
+- `POST /api/production/vswr/tasks/{task_id}/passports/print` `{idempotency_key}` → `{jobs, items, printer}`: паспорта
+  всех принятых ОТК изделий задания одним PDF (по 50 листов в задании); паспорт из нечётного числа страниц
+  дополняется пустой, чтобы следующий начинался с нового листа.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from io import BytesIO
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.modules.production.api import production_uow_factory, techcards_uow_factory
+from app.modules.production.application import ConcurrentProductionUpdate
+from app.modules.production.autoplan_api import references_uow_factory
+from app.modules.production.domain import ProductionValidationError
+from app.modules.production.qc_items import AUTOMATIC_INSPECTOR, DecideItemCommand, ReviewState, decide_item, latest_reviews
+from app.modules.production.traceability import SerialStatus
+from app.modules.production.vswr import VSWR_PASSED_TOPIC, VswrVerdict
+from app.modules.warehouse import document_print
+from app.modules.warehouse.api import warehouse_uow_factory
+from app.modules.warehouse.domain import WarehouseValidationError
+from app.shared.clock import moscow_now
+from app.shared.http_auth import Principal, require_section
+from app.shared.identity import Actor
+from app.shared.persistence import SqlAlchemyOutboxRepository
+
+from .coax_passport_archive import OTK_ACCEPTED
+from .coax_vswr_api import _task, passport_pdf_of
+
+router = APIRouter(prefix="/api/production/vswr", tags=["production"])
+Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
+Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
+Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
+Warehouse = Annotated[Callable[[], Any], Depends(warehouse_uow_factory)]
+Now = Annotated[datetime, Depends(moscow_now)]
+# Печать на принтер ОТК — действие с бумагой: право правки «ОТК» или «Производства» (PDF открывается с просмотром).
+passport_queue_principal = require_section(("quality", "production"), "edit",
+                                           detail="Печатают паспорта на принтер ОТК разделы «ОТК» и «Производство» с правом правки.")
+Printer = Annotated[Principal, Depends(passport_queue_principal)]
+NOT_ACCEPTED = "Паспорт печатается через ERP после «Годен» ОТК — до этого откройте PDF"
+NONE_ACCEPTED = "В задании нет принятых ОТК изделий с паспортом"
+SHEETS_PER_JOB = 100  # document_print.SHEETS_MAX: 50 паспортов по 2 страницы
+TASK_ITEMS_MAX = 200
+log = logging.getLogger(__name__)
+
+
+class PrintInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+def _accepted(status: SerialStatus | str) -> bool:
+    return (status.value if isinstance(status, SerialStatus) else str(status)) in OTK_ACCEPTED
+
+
+def _passed_otk(uow, serial) -> bool:
+    """«Годен» ОТК: решение по изделию (коробка ещё может ждать остальные изделия) или уже принятое изделие."""
+    if _accepted(serial.status):
+        return True
+    review = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id)
+    return review is not None and review.state is ReviewState.ACCEPTED
+
+
+def _queue(warehouse, pdf: bytes, title: str, actor: Actor, now: datetime, key: str, automatic: bool = False):
+    try:
+        return document_print.enqueue_passport(warehouse, pdf=pdf, title=title, actor=actor, now=now, key=key,
+                                               automatic=automatic)
+    except WarehouseValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except document_print.PrintJobClosed as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/tasks/{task_id}/serials/{position}/passport/print")
+def print_passport(task_id: UUID, position: int, payload: PrintInput, principal: Printer, now: Now, factory: Factory,
+                   techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
+    """«Печать паспорта»: паспорт принятого изделия — на принтер паспортов ОТК."""
+    task = _task(factory, task_id)
+    with factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+        passed = serial is not None and _passed_otk(uow, serial)
+    if serial is None:
+        raise HTTPException(status_code=404, detail="Изделие не найдено")
+    if not passed:
+        raise HTTPException(status_code=409, detail=NOT_ACCEPTED)
+    pdf, title = passport_pdf_of(factory, techcards, refs, task, position, issued_by=principal.actor.name, now=now)
+    job = _queue(warehouse, pdf, title, principal.actor, now, f"passport:{payload.idempotency_key}")
+    return {"job": job}
+
+
+def _even(pdf: bytes):
+    """Страницы паспорта; нечётное число — с пустой в конце (двусторонний лист следующего — с новой страницы)."""
+    from pypdf import PdfReader
+
+    pages = list(PdfReader(BytesIO(pdf)).pages)
+    return pages, len(pages) % 2 == 1
+
+
+def merge_passports(pdfs: list[bytes]) -> list[bytes]:
+    """Паспорта подряд, по SHEETS_PER_JOB страниц в PDF; паспорт не разрывается между заданиями."""
+    from pypdf import PdfWriter
+
+    chunks: list[bytes] = []
+    writer, count = PdfWriter(), 0
+    for pdf in pdfs:
+        pages, pad = _even(pdf)
+        size = len(pages) + (1 if pad else 0)
+        if count and count + size > SHEETS_PER_JOB:
+            chunks.append(_written(writer))
+            writer, count = PdfWriter(), 0
+        for page in pages:
+            writer.add_page(page)
+        if pad:
+            box = pages[-1].mediabox
+            writer.add_blank_page(width=float(box.width), height=float(box.height))
+        count += size
+    if count:
+        chunks.append(_written(writer))
+    return chunks
+
+
+def _written(writer) -> bytes:
+    buffer = BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+@router.post("/tasks/{task_id}/passports/print")
+def print_task_passports(task_id: UUID, payload: PrintInput, principal: Printer, now: Now, factory: Factory,
+                         techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
+    """«Печать паспортов задания»: паспорта всех принятых ОТК изделий задания — одним PDF (по 50 листов)."""
+    task = _task(factory, task_id)
+    with factory() as uow:
+        serials = sorted((serial for serial in uow.serials.list_for_task(task.id) if _passed_otk(uow, serial)),
+                         key=lambda serial: serial.position)
+    if len(serials) > TASK_ITEMS_MAX:
+        raise HTTPException(status_code=422, detail=f"За один раз — паспорта не более {TASK_ITEMS_MAX} изделий")
+    pdfs, items = [], []
+    for serial in serials:
+        try:
+            pdf, _title = passport_pdf_of(factory, techcards, refs, task, serial.position,
+                                          issued_by=principal.actor.name, now=now)
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+            continue  # без замера паспорта нет — такое изделие пропускается
+        pdfs.append(pdf)
+        items.append(serial.factory_number or serial.serial_number)
+    if not pdfs:
+        raise HTTPException(status_code=409, detail=NONE_ACCEPTED)
+    chunks = merge_passports(pdfs)
+    jobs = []
+    for index, chunk in enumerate(chunks, 1):
+        suffix = f" ({index} из {len(chunks)})" if len(chunks) > 1 else ""
+        jobs.append(_queue(warehouse, chunk, f"Паспорта {task.number}{suffix}.pdf", principal.actor, now,
+                           f"passports:{payload.idempotency_key}:{index}"))
+    return {"jobs": jobs, "items": items}
+
+
+# --- Сразу после замера (воркер очереди) ------------------------------------------------------------------------------
+
+
+def _checklist(serial, task, now, factory, techcards, refs):
+    from .qc_items_api import _checklist as checklist_of
+    from .qc_plan_api import build_plan
+
+    plan, context = build_plan(task, now, factory, techcards, refs)
+    return checklist_of(plan, context, serial), plan["etk"]["revision"]
+
+
+def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse) -> str:
+    """Годный замер: приёмка ОТК по замеру (если чек-лист больше ничего не ждёт) и паспорт на принтер ОТК.
+    → что сделано: 'superseded' | 'already_accepted' | 'not_accepted' | 'accepted:' + printed / print_off / no_printer."""
+    serial_id, measurement_id = UUID(payload["serial_id"]), UUID(payload["measurement_id"])
+    actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
+                  department=str(payload.get("actor_department") or ""))
+    with factory() as uow:
+        serial = uow.qc_reviews.serial(serial_id)
+        latest = uow.vswr.latest_for_serial(serial_id) if serial is not None else None
+        task = uow.production.get(serial.task_id) if serial is not None else None
+        reviews = list(uow.qc_reviews.for_serial(serial_id)) if serial is not None else []
+    if serial is None or task is None or latest is None or latest.id != measurement_id or latest.outcome is not VswrVerdict.PASS:
+        return "superseded"
+    review = latest_reviews(reviews).get(serial.id)
+    # Уже «Годен» (контролёр — его «Годен» уже отправил паспорт; перемер после приёмки) — второй паспорт не печатается.
+    if _accepted(serial.status) or (review is not None and review.state is ReviewState.ACCEPTED):
+        return "already_accepted"
+    version = review.version if review is not None and review.state is ReviewState.OPEN else 0
+    checklist, revision = _checklist(serial, task, now, factory, techcards, refs)
+    # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
+    automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
+    try:
+        decide_item(DecideItemCommand(serial_id=serial.id, decision="accept", expected_version=version,
+                                      checklist=checklist, etk_revision=revision, actor=automatic, now=now,
+                                      automatic=True, operator=actor), factory())
+    except (ProductionValidationError, ConcurrentProductionUpdate) as error:
+        log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
+        return "not_accepted"
+    return "accepted:" + print_after_accept(task, serial.position, f"auto:{measurement_id}", actor, now, factory,
+                                            techcards, refs, warehouse)
+
+
+def print_after_accept(task, position: int, key: str, actor: Actor, now: datetime, factory, techcards, refs,
+                       warehouse) -> str:
+    """Паспорт только что принятого изделия — на принтер ОТК, если там включено «сразу после замера». Сбой печати
+    приёмку не отменяет: он в журнале воркера, паспорт перепечатывают кнопкой. → printed | print_off | no_printer."""
+    chosen = document_print.passport_printer(warehouse(), now)
+    if chosen is None:
+        return "no_printer"
+    if not chosen["auto_print"]:
+        return "print_off"
+    try:
+        pdf, title = passport_pdf_of(factory, techcards, refs, task, position, issued_by=actor.name, now=now)
+        job = document_print.enqueue_passport(warehouse, pdf=pdf, title=title, actor=actor, now=now, key=key,
+                                              automatic=True)
+    except (HTTPException, WarehouseValidationError, document_print.PrintJobClosed) as error:
+        log.warning("Паспорт %s №%s не отправлен на печать: %s", task.number, position, getattr(error, "detail", error))
+        return "print_failed"
+    return "printed" if job else "print_off"
+
+
+def dispatch_next_vswr_passed(now: datetime, sessions: sessionmaker[Session]):
+    """Одно сообщение «годный замер»: приёмка и печать (их транзакции свои), затем отметка «обработано»."""
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+    from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+
+    from .instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
+
+    with sessions() as session:
+        message = SqlAlchemyOutboxRepository(session).next_unpublished(VSWR_PASSED_TOPIC, now)
+        # Приёмка и печать пишут своими транзакциями: чтение очереди не держим (SQLite не даст им записать). Повтор
+        # того же сообщения безопасен: решение ОТК второй раз не принимается, задание печати — по ключу замера.
+        session.rollback()
+    if message is None:
+        return None
+    try:
+        result = after_pass(dict(message.payload), now, lambda: SqlAlchemyProductionUnitOfWork(sessions),
+                            lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+                            lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions),
+                            lambda: SqlAlchemyWarehouseUnitOfWork(sessions))
+    except (KeyError, TypeError, ValueError) as error:  # испорченное сообщение — не повторять
+        with sessions() as session:
+            SqlAlchemyOutboxRepository(session).mark_failed(
+                message.id, now, f"Некорректное сообщение годного замера: {error}", max_attempts=1)
+            session.commit()
+        return message.id
+    log.info("Годный замер %s: %s", message.payload.get("measurement_id"), result)
+    with sessions() as session:
+        SqlAlchemyOutboxRepository(session).mark_published(message.id, now)
+        session.commit()
+    return message.id

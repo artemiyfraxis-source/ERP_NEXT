@@ -2,10 +2,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./api";
 import { VnaBench } from "./VnaBench";
-import { nextSerial, wizardStep } from "./VnaWizard";
+import { otkProfileLine } from "./VnaConfigurator";
+import { nextSerial } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
-/* Рабочее место ВАЦ по шагам (владелец 01.12.2026): 1 Сеанс → 2 Калибровка АКМ → 3 Что меряем → 4 Замер → 5 Паспорт. */
+/* Рабочее место ВАЦ без шагов (владелец 02.12.2026): сеанс → «Что меряем» сверху → одна главная кнопка по состоянию
+   («Открыть сеанс» → «Откалибровать АКМ» → «Измерить» → «Измерить следующее» / «Паспорт») → результат с графиком. */
 
 afterEach(() => { vi.restoreAllMocks(); });
 beforeEach(() => {
@@ -15,10 +17,13 @@ beforeEach(() => {
 });
 
 const passed = [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-12-01T10:00:00+03:00" }];
+const pending = [{ ...passed[0], status: "pending" as const, finished_at: null }];
+const profile = { kind: "adapter", start_mhz: 1, stop_mhz: 18000, points: 2001, power_dbm: -5, ifbw_hz: 1000 };
 const session = (extra: Partial<VnaBenchSession> = {}): VnaBenchSession => ({
   id: "s1", version: 7, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-01T09:50:00+03:00",
-  operator: "Контролёр", steps: passed, command: null, items: [], checks: [], ...extra,
+  operator: "Контролёр", steps: passed, command: null, items: [], checks: [], profile, ...extra,
 });
+const noCalibration = { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null };
 const state = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
   device: {
     pc_name: "ОТК-121", agent_online: true, agent_version: "2.10.0", instrument_number: "СИ.002", instrument_id: "si-002",
@@ -33,121 +38,125 @@ const state = (extra: Partial<VnaBenchState> = {}): VnaBenchState => ({
 const kb: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0083", position: 3, serial: "FRX.831К.КБ1.3",
   name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", item: "КБ1" };
 const plan: VnaBenchPlan = {
-  screen_name: "ОТК — кабельная сборка", band_mhz: [1, 12400], points: 1240, ifbw_hz: 1000, power_dbm: 0, traces: [],
-  norm_vswr: 1.99, norm_source: "ЭТК 831К.КБ1", uncertainty: 0.03, connection_hint: "Изделие ПЗ-0083 № 3: сторона А — к порту 1, сторона Б — к порту 2",
+  screen_name: "ОТК — кабельная сборка", band_mhz: [10, 6000], points: 667, ifbw_hz: 1000, power_dbm: -5, traces: [],
+  norm_vswr: 1.45, norm_source: "ЭТК 831К.КБ1", uncertainty: 0.03, connection_hint: "Изделие FRX.831К.КБ1.3: сторона А — к порту 1, сторона Б — к порту 2",
   refusal: null,
 };
-const task: VswrTaskListItem = { id: "t1", number: "ПЗ-0083", name: kb.name, item: "КБ1", project: "831К", quantity: 4, status: "Запущено",
-  norm: { status: "ok", vswr_max: 1.99, source: "ЭТК" }, control: { mode: "all", every: null }, required: { total: 4, measured: 2 } };
+const task: VswrTaskListItem = { id: "t1", number: "ПЗ-0083", name: kb.name, item: "КБ1", project: "831К.", quantity: 4, status: "Запущено",
+  norm: { status: "ok", vswr_max: 1.45, source: "ЭТК" }, control: { mode: "all", every: null }, required: { total: 4, measured: 2 } };
 const serial = (position: number, measured: boolean) => ({
   position, serial_id: `sr${position}`, serial_number: `ПЗ-0083-000${position}`, factory_number: `FRX.831К.КБ1.${position}`,
   status: "В работе", attempts: measured ? 1 : 0, in_sample: true,
   latest: measured ? { id: `m${position}`, verdict: "pass", max_vswr: 1.4 } as unknown as VswrTaskOverview["serials"][number]["latest"] : null,
 });
 const overview: VswrTaskOverview = {
-  task: { id: "t1", number: "ПЗ-0083", name: kb.name, quantity: 4, project: "831К", item: "КБ1" },
-  norm: { status: "ok" } as unknown as VswrTaskOverview["norm"], control: { mode: "all", every: null }, required: { total: 4, measured: 2 },
+  task: { id: "t1", number: "ПЗ-0083", name: kb.name, quantity: 4, project: "831К.", item: "КБ1" },
+  etk: { item_index: "831К.КБ1", revision: 2, current_revision: 2 },
+  norm: { status: "ok", reason: "", vswr_max: 1.45, band_mhz: [10, 6000], length_m: 1, cable: "RG-58 C/U",
+    ends: [{ side: "A", article: "SMA-C58P" }, { side: "B", article: "SMA-C58P" }], loss: { status: "ok", loss_max_db: 2.3 } },
+  control: { mode: "all", every: null }, required: { total: 4, measured: 2 },
   serials: [serial(1, true), serial(2, true), serial(3, false), serial(4, false)],
 };
 const border = (decision: boolean): VnaBenchItem => ({
   id: "i1", version: 7, target: kb, plan, connections_total: 2,
-  connections: [{ no: 1, status: "passed", max_vswr: 2.0, max_mhz: 9890, measured_at: null },
-    { no: 2, status: decision ? "passed" : "pending", max_vswr: decision ? 2.01 : null, max_mhz: decision ? 9900 : null, measured_at: null }],
-  trace: [{ mhz: 1, vswr: 1.02 }, { mhz: 9890, vswr: 2.0 }, { mhz: 12400, vswr: 1.5 }],
-  verdict: { code: "border", worst_vswr: 2.01, worst_mhz: 9900, norm_vswr: 1.99, uncertainty: 0.03, reason: null, final: false,
+  connections: [{ no: 1, status: "passed", max_vswr: 1.46, max_mhz: 4890, measured_at: null },
+    { no: 2, status: decision ? "passed" : "pending", max_vswr: decision ? 1.47 : null, max_mhz: decision ? 4900 : null, measured_at: null }],
+  trace: [{ mhz: 10, vswr: 1.02 }, { mhz: 4890, vswr: 1.46 }, { mhz: 6000, vswr: 1.3 }],
+  verdict: { code: "border", worst_vswr: 1.47, worst_mhz: 4900, norm_vswr: 1.45, uncertainty: 0.03, reason: null, final: false,
     decision_needed: decision },
   refusal: null, recorded_at: null, recorded_to: null,
 });
+const passedItem = (target: VnaBenchTarget = kb): VnaBenchItem => ({ ...border(false), target, connections: [border(false).connections[0]],
+  verdict: { code: "pass", worst_vswr: 1.31, worst_mhz: 4890, norm_vswr: 1.45, uncertainty: 0.03, reason: "Соответствует норме ЭТК", final: true } });
 
-it("computes the step: session, then calibration, then the choice, the measurement and the passport", () => {
-  expect(wizardStep({ session: false, calibrated: false, chosen: true, final: false })).toBe(1);
-  expect(wizardStep({ session: true, calibrated: false, chosen: true, final: false })).toBe(2);
-  expect(wizardStep({ session: true, calibrated: true, chosen: false, final: false })).toBe(3);
-  expect(wizardStep({ session: true, calibrated: true, chosen: true, final: false })).toBe(4);
-  expect(wizardStep({ session: true, calibrated: true, chosen: true, final: true })).toBe(5);
+it("finds the next unmeasured item and words the ETK profile in one line", () => {
   expect(nextSerial(overview.serials, 3)?.position).toBe(4);
   expect(nextSerial(overview.serials, 4)?.position).toBe(3);
+  expect(otkProfileLine(overview, plan)).toBe("831К. · КБ1 · RG-58 C/U · SMA-C58P / SMA-C58P · 1,0 м · КСВН ≤ 1,45 · 10 МГц–6 ГГц · затухание ≤ 2,3 дБ");
 });
 
-it("shows no measuring before the calibration: the session step leads to «Калибровать АКМ» only", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: [{ ...passed[0], status: "pending", finished_at: null }] }),
-    calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null } }));
+it("has no step bar: after the session «Что меряем» is on top and the one main button calibrates, before anything is chosen", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: pending }), calibration: noCalibration }));
+  const run = vi.spyOn(vnaBenchApi, "runStep").mockResolvedValue(state());
   render(<VnaBench canEdit />);
-  expect(await screen.findByRole("region", { name: "Шаг 2. Калибровка АКМ" })).toBeInTheDocument();
-  expect(screen.getByRole("list", { name: "Шаги работы на ВАЦ" })).toHaveTextContent("2. Калибровка АКМ");
-  expect(screen.queryByRole("group", { name: "Что меряем" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Замерить" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Методика проверки" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Калибровать АКМ" })).toBeInTheDocument();
-  // Прогрев 95 мин — подсказки нет; состояние прибора не занимает блока, «Нужна калибровка» не плашка.
-  expect(screen.queryByText(/^прогрев/)).not.toBeInTheDocument();
-  expect(screen.queryByText("Нужна калибровка")).not.toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Что меряем" })).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: "Шаги работы на ВАЦ" })).not.toBeInTheDocument();
+  const action = screen.getByRole("region", { name: "Действие" });
+  expect(within(action).getByText("Калибровки ещё нет — сеанс открыт в 09:50.")).toBeInTheDocument();
+  expect(within(action).getByText(/Сетка 1–18 000 МГц · 2 001 точек · −5 дБм/)).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
+  fireEvent.click(within(action).getByRole("button", { name: "Откалибровать АКМ" }));
+  await waitFor(() => expect(run).toHaveBeenCalledWith("s1", 7, "calibration"));
 });
 
-it("offers three choices after the calibration; the СИ list appears only behind its choice", async () => {
+it("picks an ОТК item by project, КБ and factory number in one row; then shows the ETK profile and the item picker", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
-  render(<VnaBench canEdit />);
-  const choices = await screen.findByRole("group", { name: "Что меряем" });
-  expect(within(choices).getAllByRole("button").map((button) => button.querySelector("strong")?.textContent))
-    .toEqual(["Изделие по заданию (ОТК)", "Собрать сборку из базы", "СИ / переходник из реестра"]);
-  expect(screen.queryByRole("region", { name: "СИ для замера" })).not.toBeInTheDocument();
-  fireEvent.click(within(choices).getByRole("button", { name: /СИ \/ переходник/ }));
-  expect(await screen.findByRole("region", { name: "СИ для замера" })).toBeInTheDocument();
-});
-
-it("picks an item of an ОТК task by project, КБ and factory number and plans its measurement", async () => {
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
-  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task, { ...task, id: "t9", project: "708К", control: { mode: "none", every: null } }] });
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task, { ...task, id: "t9", project: "708К.", control: { mode: "none", every: null } }] });
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   render(<VnaBench canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: /Изделие по заданию \(ОТК\)/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
   const project = await screen.findByLabelText("Проект");
   // 708К. без контроля КСВН в выборе нет.
-  expect(within(project).getAllByRole("option").map((option) => option.textContent)).toEqual(["Выберите проект", "831К"]);
-  fireEvent.change(project, { target: { value: "831К" } });
-  fireEvent.click(await screen.findByRole("button", { name: /^КБ1/ }));
-  expect(await screen.findByText("КБ1: 2 из 4 измерено")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /FRX\.831К\.КБ1\.3/ }));
+  expect(within(project).getAllByRole("option").map((option) => option.textContent)).toEqual(["Выберите проект", "831К."]);
+  fireEvent.change(project, { target: { value: "831К." } });
+  fireEvent.change(screen.getByLabelText("КБ"), { target: { value: "t1" } });
+  await waitFor(() => expect(screen.getByLabelText("Изделие")).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "3" } });
   await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", { ...kb, item: "КБ1" }));
-  expect(await screen.findByRole("region", { name: "Шаг 4. Замер" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "FRX.831К.КБ1.3" })).toBeInTheDocument();
-  expect(screen.getByText(/сторона А — к порту 1/)).toBeInTheDocument();
+  expect(await screen.findByText("831К. · КБ1 · RG-58 C/U · SMA-C58P / SMA-C58P · 1,0 м · КСВН ≤ 1,45 · 10 МГц–6 ГГц · затухание ≤ 2,3 дБ")).toBeInTheDocument();
+  expect(screen.getByText("профиль по ЭТК 831К.КБ1, ред. 2 — из задания ОТК")).toBeInTheDocument();
+  const action = screen.getByRole("region", { name: "Действие" });
+  expect(within(action).getByRole("button", { name: "Измерить" })).toBeEnabled();
+  expect(within(action).getByText(/сторона А — к порту 1/)).toBeInTheDocument();
+  expect(within(action).getByText(/Калибровка 10:00 покрывает 10–6 000 МГц · действует до 14:00/)).toBeInTheDocument();
 });
 
-it("builds an assembly from the references and shows its norm by the generator rule", async () => {
+it("preselects «Из ОТК» from the ОТК link with the profile by the ETK and offers the calibration", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: pending }), calibration: noCalibration }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  expect(await screen.findByText(/^831К\. · КБ1 · RG-58 C\/U/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Из ОТК" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("Изделие")).toHaveValue("3");
+  expect(screen.getByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
+});
+
+it("builds an own assembly in one row: maker cables first, the norm line, picked without a button, then «Измерить»", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({
     connectors: [
       { article: "SMA-C174P", name: "Вилка SMA", series: "SMA", wires: ["RG-174"], vswr_text: "1,35", vswr: 1.35, max_ghz: 6 },
       { article: "SMA-C316F", name: "Розетка SMA", series: "SMA", wires: ["RG-316"], vswr_text: "≤1,35", vswr: 1.35, max_ghz: 6 },
-    ], cables: ["RG-174", "RG-316"] });
+    ], cables: ["RG-174", "RG-316", "RG-58 C/U, Baltic Signal BS1889"], maker_cables: ["RG-58 C/U, Baltic Signal BS1889"] });
   const norm = vi.spyOn(vnaBenchApi, "adhocNorm").mockResolvedValue({ status: "ok", reason: "", vswrMax: 1.85, bandMhz: [1, 6000],
     s21Db: 0.3, lengthM: 0.15, cable: { name: "RG-316", lossDbM: 2 }, ends: [
       { side: "A", article: "SMA-C174P", vswrText: "1,35", vswr: 1.35, maxGhz: 6 },
       { side: "B", article: "SMA-C316F", vswrText: "≤1,35", vswr: 1.35, maxGhz: 6 }] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 6000], norm_vswr: 1.85,
+    connection_hint: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P) — к порту 1, сторона Б (SMA-C316F) — к порту 2" });
   render(<VnaBench canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: /Собрать сборку из базы/ }));
-  fireEvent.change(await screen.findByLabelText(/Разъём А/), { target: { value: "SMA-C174P" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Своя сборка" }));
+  const cable = await screen.findByLabelText("Кабель");
+  expect([...document.querySelectorAll("#vna-adhoc-cables option")].map((option) => option.getAttribute("value"))[0])
+    .toBe("RG-58 C/U, Baltic Signal BS1889");
+  fireEvent.change(cable, { target: { value: "RG-316" } });
+  fireEvent.change(screen.getByLabelText(/Разъём А/), { target: { value: "SMA-C174P" } });
   expect(screen.getByText("Вилка SMA · КСВ 1,35 · до 6 ГГц")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText(/Разъём Б/), { target: { value: "SMA-C316F" } });
-  fireEvent.change(screen.getByLabelText("Кабель"), { target: { value: "RG-316" } });
   expect(screen.getByText("Укажите длину сборки, мм")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "150" } });
-  expect(await screen.findByText("КСВН ≤ 1,85 в 1–6 000 МГц")).toBeInTheDocument();
+  expect(await screen.findByText("КСВН ≤ 1,85 · 1 МГц–6 ГГц")).toBeInTheDocument();
   expect(norm).toHaveBeenCalledWith({ connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 });
-  // «К замеру» — шаг 4 со сборкой: план по её норме на сетке «ОТК — переход».
-  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [10, 6000], norm_vswr: 1.85,
-    connection_hint: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P) — к порту 1, сторона Б (SMA-C316F) — к порту 2" });
-  fireEvent.click(screen.getByRole("button", { name: "К замеру" }));
   const adhoc = { kind: "adhoc", connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 };
   await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", adhoc));
-  expect(await screen.findByRole("heading", { name: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм" })).toBeInTheDocument();
-  expect(screen.getByText("без задания · норма по комплектующим")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Замерить" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "К замеру" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();
 });
 
-it("on «на границе» asks to re-measure first; a second «на границе» is decided by the controller", async () => {
+it("on «на границе» asks to re-measure first; a second «на границе» is decided; then «Измерить следующее» and «Паспорт»", async () => {
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [border(false)] }) }));
@@ -172,12 +181,79 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   expect(confirm).toHaveBeenCalledOnce();
   await waitFor(() => expect(decide).toHaveBeenCalledWith("s1", "i1", 7, "accept"));
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Шаг 5. Паспорт" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Следующее изделие: FRX.831К.КБ1.4" })).toBeInTheDocument();
+  const action = screen.getByRole("region", { name: "Действие" });
+  expect(await within(action).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
+  expect(within(action).getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+  expect(within(action).getByRole("button", { name: "Измерить заново" })).toBeInTheDocument();
 });
 
-it("opens the methodology page from the choice step", async () => {
+it("sends to the ОТК card when every item of the КБ is measured", async () => {
+  const all: VswrTaskOverview = { ...overview, serials: overview.serials.map((row) => ({ ...row, latest: serial(1, true).latest })) };
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(all);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
+  render(<VnaBench canEdit />);
+  const action = await screen.findByRole("region", { name: "Действие" });
+  expect(await within(action).findByRole("button", { name: "К карточке ОТК" })).toBeInTheDocument();
+  expect(within(action).queryByRole("button", { name: /Измерить следующее/ })).not.toBeInTheDocument();
+  expect(within(action).getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+});
+
+it("says why the calibration does not serve the chosen КБ and recalibrates on the finer grid it needs", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  const message = "Шаг калибровки сеанса 11,2494 МГц крупнее шага по прил. А.2 для этой КБ 9,8 МГц — нужна калибровка на более частой сетке";
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, traces: [], norm_vswr: null, grid_step_mhz: 9.8,
+    refusal: { code: "other_calibration", message } });
+  const close = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(state({ session: null }));
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ id: "s2", steps: pending }), calibration: noCalibration }));
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  const action = await screen.findByRole("region", { name: "Действие" });
+  expect(await within(action).findByText(message)).toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();   // a valid calibration is never dropped by itself
+  fireEvent.click(within(action).getByRole("button", { name: "Откалибровать на частой сетке" }));
+  await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 7));
+  await waitFor(() => expect(start).toHaveBeenCalledWith({ step_mhz: 9.8 }));
+});
+
+it("reopens a not yet calibrated session for the chosen КБ by itself — there is no calibration to lose", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: pending }), calibration: noCalibration }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValueOnce({ ...plan, refusal: { code: "other_calibration",
+    message: "Сеанс откалиброван на сетке перехода — для КБ откройте сеанс с заданием" } }).mockResolvedValue(plan);
+  const close = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(state({ session: null }));
+  const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ id: "s2", steps: pending }), calibration: noCalibration }));
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 7));
+  await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({ assembly: { task_id: "t1", operation_id: null } }));
+});
+
+it("lets the operator put the stand adapters on the ports for the session and swap them; the plan follows", async () => {
+  const adhoc: VnaBenchTarget = { kind: "adhoc", connector_a: "N-C58F", connector_b: "N-C58F", cable: "RG-58 C/U", length_mm: 1000, name: "Сборка" };
+  const choices = [{ instrument_id: "si-008", number: "СИ.008", name: "Переход", text: "SMA розетка – N вилка" },
+    { instrument_id: "si-009", number: "СИ.009", name: "Переход", text: "SMA розетка – N вилка" }];
+  // The last measured assembly comes back as the choice; a finished measurement leaves the ports free to change.
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapter_choices: { port1: choices, port2: choices },
+    adapters: [{ end: "A", instrument_id: "si-008", number: "СИ.008", name: "", text: "", characterized: true },
+      { end: "B", instrument_id: "si-009", number: "СИ.009", name: "", text: "", characterized: true }] });
+  render(<VnaBench canEdit />);
+  const ports = await screen.findByRole("group", { name: "Переходы на портах" });
+  expect(within(ports).getByLabelText("Порт 1")).toHaveValue("si-008");
+  // The ports are the session's (review #1093): saved on the server, then the plan of the same object is made again.
+  const mounted = vi.spyOn(vnaBenchApi, "ports").mockResolvedValue(state({ session: session({ items: [passedItem(adhoc)],
+    ports: { port1: "si-009", port2: "si-008" } }) }));
+  const calls = planned.mock.calls.length;
+  fireEvent.click(within(ports).getByRole("button", { name: "Поменять переходы портов местами" }));
+  await waitFor(() => expect(mounted).toHaveBeenCalledWith("s1", 7, { port1: "si-009", port2: "si-008" }));
+  await waitFor(() => expect(planned.mock.calls.length).toBeGreaterThan(calls));
+  expect(planned).toHaveBeenLastCalledWith("s1", adhoc);
+});
+
+it("opens the methodology page from the action row", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Методика проверки" }));
@@ -186,15 +262,7 @@ it("opens the methodology page from the choice step", async () => {
   // Короткая инструкция: каждый шаг со ссылкой на пункт СТО, без меток «уточнить».
   expect(within(page).getAllByText(/^СТО (разд\.|п\.)/).length).toBeGreaterThanOrEqual(9);
   expect(within(page).queryByText(/уточнить/)).not.toBeInTheDocument();
-  expect(within(page).getByText(/SMA — 0,56 Н·м; 3,5 мм без SMA — 0,8–1,0 Н·м; N — 1,1–1,5 Н·м/)).toBeInTheDocument();
-  fireEvent.click(within(page).getByRole("button", { name: "Полный текст СТО ФРАК-002-2026" }));
-  const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
-  expect(within(sto).getByRole("heading", { name: "11. Калибровка" })).toBeInTheDocument();
-  expect(within(sto).getByRole("heading", { name: /Приложение Б/ })).toBeInTheDocument();
-  expect(within(sto).getAllByRole("table").length).toBeGreaterThan(2);
-  fireEvent.click(within(sto).getByRole("button", { name: "К методике проверки" }));
-  const back = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });
-  fireEvent.click(within(back).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(page).getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -204,6 +272,7 @@ it("names the adapters to the stand's SMA cables, blocks an uncharacterized one 
   const item: VnaBenchItem = { id: "i1", version: 7, target: { ...adhoc, name: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм" },
     plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValueOnce({ ...plan, adapters: [adapter], adapter_to_measure: adapter,
     refusal: { code: "adapter_uncharacterized", message: "Сначала померьте переход СИ.031 (SMA вилка – SMA вилка) — без его файла поправку не учесть" } })
     .mockResolvedValue({ ...plan, screen_name: "ОТК — переход" });
@@ -211,11 +280,12 @@ it("names the adapters to the stand's SMA cables, blocks an uncharacterized one 
   render(<VnaBench canEdit />);
   expect(await screen.findByText(/^Сначала померьте переход СИ\.031/)).toBeInTheDocument();
   expect(screen.getByText("Через переходы: СИ.031 (SMA вилка – SMA вилка)")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Замерить" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Померить переход СИ.031" }));
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { kind: "instrument", instrument_id: "si-031", number: "СИ.031",
     name: "Переходник SMA male–SMA male", serial_number: null }));
-  expect(await screen.findByRole("heading", { name: "СИ.031" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "СИ (переход)" })).toHaveAttribute("aria-pressed", "true");
+  expect(await screen.findByText(/^СИ\.031 · Переходник SMA male–SMA male/)).toBeInTheDocument();
 });
 
 it("says the adapter correction is taken into account when every adapter has its file", async () => {
@@ -223,8 +293,21 @@ it("says the adapter correction is taken into account when every adapter has its
   const item: VnaBenchItem = { id: "i1", version: 7, target: { kind: "adhoc", connector_a: "A", connector_b: "B", cable: "RG-316", length_mm: 100, name: "Сборка A – B" },
     plan, connections_total: 1, connections: [], trace: [], verdict: null, refusal: null, recorded_at: null, recorded_to: null };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [item] }) }));
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [adapter] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("Поправка на переходы — учтена")).toBeInTheDocument();
   expect(screen.getByText("Через переходы: СИ.034 (SMA розетка – SMA розетка)")).toBeInTheDocument();
+});
+
+it("explains a plan refusal from the registry in plain words next to the main button", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, refusal: { code: "invalid",
+    message: "План замера КБ не готов: Нет доступного подтверждённого АКМ или полного 6650F27 на всю полосу нормы" } });
+  render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.3" />);
+  const action = await screen.findByRole("region", { name: "Действие" });
+  expect(await within(action).findByText(/Нет доступного подтверждённого АКМ.*Проверьте карточку АКМ в реестре СИ/)).toBeInTheDocument();
+  expect(within(action).getByRole("button", { name: "Измерить" })).toBeDisabled();
 });

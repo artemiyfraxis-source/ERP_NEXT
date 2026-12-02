@@ -16,12 +16,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_checklist import ChecklistFacts, build_checklist
+from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
     DecideItemCommand,
@@ -41,7 +41,7 @@ from app.modules.production.qc_items import (
     vswr_since,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
-from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement, VswrVerdict
+from app.modules.production.vswr import VERDICT_NAMES, LossVerdict, VswrMeasurement, VswrVerdict
 from app.modules.techcards.etk_builder import vswr_in_sample
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL
@@ -57,7 +57,8 @@ from app.shared.http_auth import (
     section_allowed,
 )
 
-from .coax_vswr_api import _task, _task_etk, coax_config, etk_control
+from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
+from .otk_passport_print import print_after_accept
 from .qc_plan_api import _usable, build_plan
 
 router = APIRouter(prefix="/api/production", tags=["production"])
@@ -70,6 +71,15 @@ Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
 Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
+
+
+def _warehouse(request: Request) -> Callable[[], Any] | None:
+    """Очередь печати паспортов (склад); не настроена — «Годен» без печати."""
+    factory = getattr(request.app.state, "warehouse_uow_factory", None)
+    return factory if callable(factory) else None
+
+
+Warehouse = Annotated[Callable[[], Any] | None, Depends(_warehouse)]
 ACCEPTED_DAYS = 30
 _SERIAL_TEMPLATE = re.compile(r"FRX\..*\{№", re.IGNORECASE)
 
@@ -227,6 +237,36 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
         "inspector": item.inspector_name,
         "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
     }
+
+
+LOSS_NAMES = {LossVerdict.PASS: "годно", LossVerdict.FAIL: "не годно", LossVerdict.UNDEFINED: "без нормы"}
+
+
+def _loss_result(vswr_check, measurement: VswrMeasurement | None, norm: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Строка чек-листа «Затухание» сразу за «КСВН» (владелец 02.12.2026). До замера — норма по ЭТК задания сейчас
+    (кабель на верхней частоте × длина + 0,1·√f на разъём; `lossMaxDb` заказчика важнее). После замера — только то, что
+    записал замер: его норма потерь и основание из снимка нормы замера; нормы в замере нет — «норма не задана» (по
+    текущей ЭТК замер не пересуживается). Решение — `loss_verdict` замера. Своей строки в попытке ОТК нет: решение уже в
+    готовности изделия (худшее из КСВН и затухания, 0226). КСВН не меряется — строки нет."""
+    if vswr_check is None or not vswr_check.required:
+        return None
+    if measurement is not None:
+        snapshot = loss_norm_result(measurement.norm or {}, float(measurement.band_to_mhz))
+        norm_db = float(measurement.loss_norm_db) if measurement.loss_norm_db is not None else None
+        source_of = snapshot.get("source")
+        reason = "" if norm_db is not None else str(snapshot.get("reason") or "")
+    else:
+        norm = norm or {}
+        norm_db = norm.get("loss_max_db") if norm.get("status") == "ok" else None
+        source_of = norm.get("source")
+        reason = "" if norm_db is not None else str(norm.get("reason") or "")
+    source = "норма заказчика из КД" if source_of == "customer" else         "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём"
+    verdict = measurement.loss_verdict if measurement is not None else None
+    return {"after": vswr_check.position, "norm_db": norm_db, "reason": reason, "source": f"{source}; СТО ФРАК-002-2026",
+            "peak_db": float(measurement.loss_peak_db) if measurement is not None and measurement.loss_peak_db is not None else None,
+            "peak_mhz": float(measurement.loss_peak_mhz) if measurement is not None and measurement.loss_peak_mhz is not None else None,
+            "verdict": verdict.value if verdict is not None else None,
+            "verdict_name": LOSS_NAMES[verdict] if verdict is not None else ""}
 
 
 # --- Доска ------------------------------------------------------------------------------------------------------------
@@ -406,6 +446,19 @@ def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)]
 # --- Карточка изделия -------------------------------------------------------------------------------------------------
 
 
+def _judged_note(vswr: VswrMeasurement | None, plan: Mapping[str, Any], task) -> str:
+    """Замер изделия судили по другой норме, чем критерий сейчас («Обновить норму ОТК» после замера): вердикт замера
+    остаётся его (снимок нормы), и строка КСВН говорит, по какой норме он вынесен — без молчаливого противоречия."""
+    judged = vswr.norm_vswr_max if vswr is not None else None
+    current = (plan.get("vswr") or {}).get("norm_vswr_max")
+    if judged is None or current is None or float(judged) == float(current):
+        return ""
+    revision = vswr.norm.get("etkRevision") if isinstance(vswr.norm, Mapping) else None
+    revision = revision if revision is not None else task.techcard_revision
+    return (f"; замер {vswr.attempt} судили по норме ≤ {number_text(judged)}"
+            + (f" (ревизия {revision} ЭТК)" if revision is not None else "") + " — его вердикт остаётся, перемер — по текущей")
+
+
 def _serial(factory, serial_id: UUID) -> SerialUnit:
     with factory() as uow:
         serial = uow.qc_reviews.serial(serial_id)
@@ -447,18 +500,23 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     suggested = {entry["purpose"]: entry["id"] for entry in plan["instruments"]}
     analyser = next((entry["id"] for entry in plan["instruments"] if entry["purpose"] == "КСВН"), None)
     handed = max((box.closed_at or box.created_at for box in boxes), default=None)
+    vswr_check = next((check for check in checks if check.kind == "vswr"), None)
+    judged = vswr if vswr is not None else next(
+        (entry for entry in measurements if vswr_check is not None and entry.id == vswr_check.vswr_measurement_id), None)
     return {
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
-            "position": check.position, "kind": check.kind, "title": check.title, "criterion": check.criterion,
+            "position": check.position, "kind": check.kind, "title": check.title,
+            "criterion": check.criterion + (_judged_note(vswr, plan, task) if check.kind == "vswr" else ""),
             "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
             "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
             "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),
             "checked_by": check.checked_by, "checked_at": _iso(check.checked_at),
         } for check in checks],
         "vswr": _vswr_result(vswr, registry),
+        "loss": _loss_result(vswr_check, judged, context.get("loss_norm")),
         "measurements": [_vswr_result(entry, registry) for entry in reversed(measurements)],
         "attempts": [{"attempt": review.attempt, "state": review.state.value, "state_name": STATE_NAMES[review.state],
                       "decided_at": _iso(review.decided_at), "inspector": review.inspector_name, "reason": review.reason,
@@ -512,14 +570,18 @@ def qc_item_check(serial_id: UUID, position: int, payload: CheckInput,
 @router.post("/qc/items/{serial_id}/decision")
 def qc_item_decision(serial_id: UUID, payload: DecisionInput,
                      principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
-                     factory: Factory, techcards: Techcards, refs: Refs) -> dict:
-    serial, _task_, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+                     factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
+    serial, task, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
     review = _execution(lambda: decide_item(DecideItemCommand(
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
         defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
+    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»).
+    passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
+                                   techcards, refs, warehouse)
+                if review.state is ReviewState.ACCEPTED and plan["vswr"] and warehouse is not None else "")
     return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
-            "attempt": review.attempt}
+            "attempt": review.attempt, "passport": passport}
 
 
 @router.post("/qc/items/{serial_id}/disposition")

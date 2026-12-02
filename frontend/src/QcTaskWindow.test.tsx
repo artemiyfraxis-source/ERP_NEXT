@@ -93,9 +93,9 @@ it("never takes the VNA by itself: one button prepares it for the task, then AKM
   expect(started).not.toHaveBeenCalled();
   fireEvent.click(prepare);
   await waitFor(() => expect(started).toHaveBeenCalledWith({ assembly: { task_id: "t1" } }));
-  fireEvent.click(await screen.findByRole("button", { name: "Калибровать АКМ" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(calibrated).toHaveBeenCalledWith("bench-1", 2, "calibration"));
-  fireEvent.click(await screen.findByRole("button", { name: "Замерить: FRX.831К.КБ1.3" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
   await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 3, target));
   expect(vnaBenchApi.resolve).toHaveBeenCalledWith("FRX.831К.КБ1.3");
 });
@@ -119,13 +119,18 @@ it("leaves a session opened by someone else alone and lets the master decide an 
 it("prints the passport of an accepted item and picks what to measure next", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
-  const document = { serial_number: "FRX.831К.КБ1.1" } as unknown as Awaited<ReturnType<typeof productionApi.vswrPassport>>;
-  vi.spyOn(productionApi, "vswrPassport").mockResolvedValue(document);
+  const job = { id: "j1", title: "Паспорт", pages: 2, printer: "Canon iR C3326", status: "pending", error: "" };
+  const one = vi.spyOn(qualityApi, "printPassport").mockResolvedValue({ job });
+  const all = vi.spyOn(qualityApi, "printTaskPassports").mockResolvedValue({ jobs: [job], items: ["FRX.831К.КБ1.1"] });
   const printed = vi.spyOn(passportPrint, "printCoaxPassport").mockImplementation(() => undefined);
   open();
   fireEvent.click(await screen.findByRole("button", { name: "Паспорт FRX.831К.КБ1.1" }));
-  await waitFor(() => expect(printed).toHaveBeenCalledWith(document));
-  expect(productionApi.vswrPassport).toHaveBeenCalledWith("t1", 1);
+  await waitFor(() => expect(one).toHaveBeenCalledWith("t1", 1, expect.any(String)));
+  expect(await screen.findByText("Паспорт FRX.831К.КБ1.1 отправлен на принтер «Canon iR C3326»")).toBeInTheDocument();
+  expect(printed).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Печать паспортов задания · 1 шт/ }));
+  await waitFor(() => expect(all).toHaveBeenCalledWith("t1", expect.any(String)));
+  expect(await screen.findByText("Паспорта отправлены на принтер «Canon iR C3326»: 1 шт")).toBeInTheDocument();
   expect(nextToMeasure(card, "s1")?.serial_id).toBe("s3");
   expect(nextToMeasure({ ...card, items_mode: false }, "")?.serial_id).toBe("s3");
   expect(normText({ ...card.norm!, status: "undefined", vswr_max: null, reason: "нет нормы" })).toBe("КСВН: норма не установлена (нет нормы)");
@@ -168,7 +173,7 @@ it("an untouched session opened from the card is closed with the card", async ()
   const closed = vi.spyOn(vnaBenchApi, "close").mockResolvedValue(bench());
   const { unmount } = render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Настроить ВАЦ под задание" }));
-  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  await screen.findByRole("button", { name: "Откалибровать АКМ" });
   unmount();
   await waitFor(() => expect(closed).toHaveBeenCalledWith("bench-1", 2));
 });

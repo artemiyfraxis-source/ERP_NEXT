@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { StageChangeDialog } from "./StageChangeDialog";
+import { ApiError } from "./api";
 import type { StagePreview } from "./api";
 
 const progressState = {
@@ -76,7 +77,7 @@ const preview = (over: Partial<StagePreview> = {}): StagePreview => ({
   ...over,
 });
 
-function open(data: StagePreview, apply = vi.fn(async (_reason: string, _token: string) => {})) {
+function open(data: StagePreview, apply = vi.fn(async (_reason: string, _token: string, _confirm: boolean) => {})) {
   const onClose = vi.fn();
   render(<StageChangeDialog project="708К.4" current="В работе" value="Отгружено" loadPreview={async () => data} apply={apply} onClose={onClose} />);
   return { apply, onClose };
@@ -90,7 +91,7 @@ describe("StageChangeDialog", () => {
     expect(screen.getByText("Выше выбранного этапа — не понижаем")).toBeTruthy();
     expect(screen.getByText("Причина (необязательно)")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Сменить этап" }));
-    await waitFor(() => expect(apply).toHaveBeenCalledWith("", ""));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("", "", false));
   });
 
   it("back: needs a reason before the confirm is enabled", async () => {
@@ -101,7 +102,7 @@ describe("StageChangeDialog", () => {
     fireEvent.change(screen.getByLabelText("Причина смены этапа"), { target: { value: "  нажали не туда " } });
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);
-    await waitFor(() => expect(apply).toHaveBeenCalledWith("нажали не туда", ""));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("нажали не туда", "", false));
   });
 
   it("error from the preview is shown and disables the confirm", async () => {
@@ -159,7 +160,7 @@ describe("StageChangeDialog", () => {
     expect(screen.getByText(/По заданию идёт работа/)).toBeTruthy();
     expect(screen.queryByText("Меняется только этап, остальное не трогаем.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Сменить этап и закрыть 3" }));
-    await waitFor(() => expect(apply).toHaveBeenCalledWith("", "tok-1"));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("", "tok-1", false));
   });
 
   it("backward: shows the server note and a plain confirm", async () => {
@@ -172,13 +173,69 @@ describe("StageChangeDialog", () => {
   it("409 on apply with a token: dialog stays, server message shown, preview reloaded with the new token", async () => {
     let n = 0;
     const load = vi.fn(async () => preview({ ...cascade(), preview_token: `tok-${++n}` }));
-    const apply = vi.fn(async (_r: string, _t: string) => { throw new Error("Этапы проекта или связанные задания изменились — обновите и повторите"); });
+    const apply = vi.fn(async (_r: string, _t: string, _c: boolean) => { throw new Error("Этапы проекта или связанные задания изменились — обновите и повторите"); });
     render(<StageChangeDialog project="708К.4" current="В работе" value="Отгружено" loadPreview={load} apply={apply} onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "Сменить этап и закрыть 3" }));
     expect(await screen.findByText(/связанные задания изменились/)).toBeTruthy();
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-    expect(apply).toHaveBeenCalledWith("", "tok-1");
+    expect(apply).toHaveBeenCalledWith("", "tok-1", false);
     fireEvent.click(await screen.findByRole("button", { name: "Сменить этап и закрыть 3" }));
-    await waitFor(() => expect(apply).toHaveBeenLastCalledWith("", "tok-2"));
+    await waitFor(() => expect(apply).toHaveBeenLastCalledWith("", "tok-2", false));
+  });
+});
+
+describe("StageChangeDialog — задания с выполненной работой (владелец 02.12.2026)", () => {
+  const worked = (token = "tok-1"): Partial<StagePreview> => ({
+    close: [
+      { kind: "task", id: "t1", label: "Задание ПЗ-0083 · Жгут", qty: "10", unit: "шт", worked: true, work: "операции: 12 шт сдано, коробки: 2" },
+      { kind: "task", id: "t2", label: "Задание ПЗ-0085 · Жгут", qty: "10", unit: "шт", worked: false, work: "" },
+    ],
+    keep: [], totals: { tasks: 2, kit_requests: 0, reserves: 0, close: 2, keep: 0 }, preview_token: token,
+  });
+  const refusal = () => new ApiError("Будут отменены задания с выполненной работой: ПЗ-0083 (операции: 12 шт сдано, коробки: 2).", 409, {
+    code: "worked_tasks", message: "Будут отменены задания с выполненной работой: ПЗ-0083 (операции: 12 шт сдано, коробки: 2).",
+    tasks: [{ id: "t1", number: "ПЗ-0083", name: "Жгут", work: "операции: 12 шт сдано, коробки: 2" }], preview_token: "tok-409",
+  });
+
+  it("lists them up front and sends confirm_cancel only after the box is ticked", async () => {
+    const { apply } = open(preview(worked()));
+    const block = await screen.findByRole("alert", { name: "Задания с выполненной работой" });
+    expect(block).toHaveTextContent("Будут отменены задания с выполненной работой:");
+    expect(block).toHaveTextContent("ПЗ-0083 · Жгут (операции: 12 шт сдано, коробки: 2)");
+    expect(block).not.toHaveTextContent("ПЗ-0085");
+    const confirm = screen.getByRole("button", { name: "Сменить этап и закрыть 2" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Отменить задания с выполненной работой" }));
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(apply).toHaveBeenCalledExactlyOnceWith("", "tok-1", true));
+  });
+
+  it("a 409 with the list shows the same confirmation and retries with confirm_cancel", async () => {
+    const load = vi.fn().mockResolvedValueOnce(preview({ ...worked(), close: [], totals: undefined, preview_token: "tok-1" }))
+      .mockResolvedValue(preview(worked("tok-2")));
+    const apply = vi.fn().mockRejectedValueOnce(refusal()).mockResolvedValue(undefined);
+    render(<StageChangeDialog project="831К.1" kb="КБ1" current="Готово" value="Принято складом" loadPreview={load} apply={apply} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Сменить этап" }));
+    const block = await screen.findByRole("alert", { name: "Задания с выполненной работой" });
+    expect(block).toHaveTextContent("ПЗ-0083");
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Подтвердите отмену/)).toBeNull();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Отменить задания с выполненной работой" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сменить этап и закрыть 2" }));
+    await waitFor(() => expect(apply).toHaveBeenLastCalledWith("", "tok-2", true));
+  });
+
+  it("a 409 list the reloaded preview does not flag still needs the tick and uses the token from the refusal", async () => {
+    const load = vi.fn(async () => preview({ preview_token: "tok-1" }));
+    const apply = vi.fn().mockRejectedValueOnce(refusal()).mockResolvedValue(undefined);
+    render(<StageChangeDialog project="831К.1" current="Готово" value="Принято складом" loadPreview={load} apply={apply} onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Сменить этап" }));
+    expect(await screen.findByRole("alert", { name: "Задания с выполненной работой" })).toHaveTextContent("ПЗ-0083 · Жгут (операции: 12 шт сдано, коробки: 2)");
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "Сменить этап" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Отменить задания с выполненной работой" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сменить этап" }));
+    await waitFor(() => expect(apply).toHaveBeenLastCalledWith("", "tok-409", true));
   });
 });

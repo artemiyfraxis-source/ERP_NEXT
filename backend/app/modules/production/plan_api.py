@@ -21,6 +21,7 @@ from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.shared.clock import moscow_now, moscow_today
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 from app.workflows import project_kitset as stage_flow
+from app.workflows import stage_cascade
 from app.workflows.production_plan import build_production_plan
 
 from .application import UnitOfWork
@@ -81,6 +82,8 @@ class PlanEventPayload(BaseModel):
     reason: str = Field(default="", max_length=2000)
     # «Этап КБ»: `preview_token` из `/stage-preview` — изменилось закрываемое с тех пор → 409.
     preview_token: str = Field(default="", max_length=64)
+    # «Этап КБ»: человек подтвердил отмену заданий с выполненной работой; без него — 409 со списком.
+    confirm_cancel: bool = False
 
 
 class KbProgressPayload(BaseModel):
@@ -385,10 +388,10 @@ def save_plan_event(
             change = stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
                 project=payload.project, value=payload.value, kb=payload.item_index,
                 reason=payload.reason or payload.text, actor=principal.actor, now=now,
-                preview_token=payload.preview_token,
+                preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
             ), state, uow_factory)
         except StageChangeConflict as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+            raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error
         except (ProductionValidationError, IntegrityError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         return {

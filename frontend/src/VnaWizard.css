@@ -1,17 +1,4 @@
-/* Рабочее место ВАЦ по шагам (VnaWizard.tsx): шаги, крупные кнопки шага, три выбора, поле вердикта, плитки КБ, методика. */
-.vna-stepbar { list-style: none; margin: 0; padding: 12px 16px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
-.vna-stepbar li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding-top: 8px; border-top: 3px solid var(--border); }
-.vna-stepbar li.vna-stepbar-done { border-top-color: var(--primary); }
-.vna-stepbar li.vna-stepbar-current { border-top-color: var(--primary); }
-.vna-stepbar-no { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px;
-  border-radius: 999px; background: var(--accent); color: var(--muted-foreground); font-weight: 600; font-size: 14px; }
-.vna-stepbar-done .vna-stepbar-no { background: var(--primary); color: var(--primary-foreground); }
-.vna-stepbar-current .vna-stepbar-no { background: var(--primary); color: var(--primary-foreground); box-shadow: 0 0 0 4px var(--bg-green-3); }
-.vna-stepbar-text { display: grid; gap: 2px; min-width: 0; }
-.vna-stepbar-title { font-size: 13px; color: var(--muted-foreground); }
-.vna-stepbar-current .vna-stepbar-title { color: var(--foreground); font-weight: 600; font-size: 14px; }
-.vna-stepbar-note { font-size: 13px; color: var(--foreground); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+/* Рабочее место ВАЦ (VnaBench.tsx, VnaConfigurator.tsx; владелец 02.12.2026): «Что меряем» сверху, одна главная кнопка, результат. */
 
 .vna-step { display: grid; gap: 12px; padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .vna-step > h2 { margin: 0; font-size: 18px; font-weight: 600; }
@@ -33,22 +20,7 @@
 .vna-progress progress::-webkit-progress-value { background: var(--primary); }
 .vna-progress progress::-moz-progress-bar { background: var(--primary); }
 
-.vna-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.vna-bench .vna-choice { display: grid; align-content: start; gap: 6px; min-height: 96px; padding: 16px; text-align: left;
-  background: var(--card); border: 1px solid var(--border); border-radius: 8px; color: var(--foreground); cursor: pointer; }
-.vna-choice strong { font-size: 17px; font-weight: 600; }
-.vna-choice span { font-size: 13px; color: var(--muted-foreground); line-height: 1.4; }
-.vna-bench .vna-choice:hover { border-color: var(--primary); }
-.vna-bench .vna-choice.on { border: 2px solid var(--primary); background: var(--bg-green-3); padding: 15px; }
 
-.vna-otk { display: grid; gap: 12px; }
-.vna-otk-project { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); max-width: 420px; }
-.vna-otk-tasks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
-.vna-bench .vna-tile { display: grid; gap: 2px; padding: 8px 12px; min-height: 56px; text-align: left; background: var(--card);
-  border: 1px solid var(--border); border-radius: 8px; color: var(--foreground); cursor: pointer; }
-.vna-tile strong { font-size: 15px; }
-.vna-tile span { font-size: 13px; overflow-wrap: anywhere; }
-.vna-bench .vna-tile.on, .vna-bench .vna-tile:hover { border-color: var(--primary); }
 
 .vna-kb { display: grid; gap: 8px; }
 .vna-kb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 15px; }
@@ -65,15 +37,6 @@
 .vna-kb-pick strong { font-size: 15px; overflow-wrap: anywhere; }
 .vna-kb-tile > button.secondary { flex: none; min-height: 40px; }
 
-.vna-adhoc { display: grid; gap: 12px; }
-.vna-adhoc-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; }
-.vna-adhoc-grid label { display: grid; gap: 4px; align-content: start; font-size: 12px; color: var(--muted-foreground); }
-.vna-adhoc-grid input { font-size: 14px; }
-.vna-adhoc-norm { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0; }
-.vna-adhoc-norm dt { color: var(--muted-foreground); font-size: 12px; }
-.vna-adhoc-norm dd { margin: 0; font-size: 15px; }
-.vna-adhoc-action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.vna-adhoc-action > span { max-width: 560px; font-size: 13px; }
 
 .vna-measure { display: grid; gap: 12px; }
 .vna-measure-object { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
@@ -127,11 +90,8 @@
 @media (max-width: 1400px) {
   .vna-measure-grid { grid-template-columns: minmax(0, 1fr) 260px; }
   .vna-verdict-word { font-size: 56px; }
-  .vna-adhoc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 1000px) {
-  .vna-stepbar { grid-template-columns: repeat(5, minmax(120px, 1fr)); overflow-x: auto; }
-  .vna-choices { grid-template-columns: 1fr; }
   .vna-measure-grid { grid-template-columns: 1fr; }
 }
 .vna-method-steps { margin: 12px 0 0; padding-left: 0; list-style: none; display: grid; gap: 12px; }
@@ -160,3 +120,38 @@
 .vna-window-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vna-window-head h2 { margin: 0; font-size: 16px; }
 .analyser-head-actions { display: flex; align-items: center; gap: 8px; }
+
+/* «Что меряем» (как «Что режем» у ОБ.019): режим, профиль одной строкой или поля своей сборки, переходы на портах. */
+.vna-config { display: grid; gap: 10px; padding: 10px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
+.vna-config-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.vna-config-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.vna-config-head .seg-tabs { margin: 0; }
+.vna-config-scan { margin-left: auto; }
+.vna-config-scan .vna-bench-find { display: flex; gap: 8px; align-items: center; margin: 0; }
+.vna-config-scan input { width: 300px; height: 36px; }
+.vna-config-row { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(170px, 1fr) minmax(170px, 1fr) 120px; gap: 8px 12px; align-items: start; }
+.vna-config-row.vna-config-otk { grid-template-columns: minmax(160px, 0.7fr) minmax(280px, 2fr) minmax(240px, 1.2fr); }
+.vna-config-row label { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
+.vna-config-row input, .vna-config-row select { height: 36px; font-size: 14px; color: var(--foreground); width: 100%; min-width: 0; }
+.vna-config-row .machine-muted { font-size: 12px; overflow-wrap: anywhere; }
+.vna-config-norm { margin: 0; font-size: 14px; }
+.vna-config-profile { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-width: 0; }
+.vna-config-profile label, .vna-config-ports label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.vna-config-profile select, .vna-config-ports select { height: 36px; min-width: 260px; font-size: 14px; color: var(--foreground); }
+.vna-config-line { margin: 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.vna-config-src, .vna-config-note { font-size: 12px; color: var(--muted-foreground); }
+.vna-config-change { margin-left: auto; }
+.vna-config-ports { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.vna-config-ports .machine-muted { font-size: 12px; }
+/* Одна главная кнопка по состоянию и строка «почему» рядом; мелкие действия справа. */
+.vna-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.vna-act-why { display: grid; gap: 2px; flex: 1 1 360px; font-size: 14px; max-width: 760px; min-width: 0; overflow-wrap: anywhere; }
+.vna-act-why .machine-muted { font-size: 13px; }
+.vna-act-checks { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 14px; align-items: center; flex-basis: 100%; }
+.vna-act-checks label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
+.vna-act-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
+.vna-act-small { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.vna-act .vna-progress { flex-basis: 100%; }
+.vna-result { display: grid; gap: 12px; min-width: 0; }
+@media (max-width: 1400px) { .vna-config-scan input { width: 220px; } .vna-config-row.vna-config-otk { grid-template-columns: 1fr 1fr; } }
+@media (pointer: coarse) { .vna-config-row input, .vna-config-row select, .vna-config-profile select, .vna-config-ports select, .vna-config-scan input { height: 44px; } }

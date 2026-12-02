@@ -40,7 +40,8 @@ HEAD_FILL = (230, 230, 230)
 STRIPE_FILL = (250, 250, 250)
 
 PAGE_MARGIN = 11.0
-GRID = (20, 30, 20, 30)  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
+GRID = (22.35, 27.65, 22.35, 27.65)
+GRID_PADDING = 1.4   # поле текста в клетке сетки слева и справа, мм  # доли столбцов «подпись — значение — подпись — значение» у `fields` и `pairs`
 BOTTOM_MARGIN = 16.0
 LOGO_WIDTH = 46.0
 
@@ -131,10 +132,11 @@ class FraxisPdf(FPDF):
         self.set_char_spacing(0)
         self.ln(0.4)
 
-    def paragraph(self, text: str, *, size: float = 9.0, bold: bool = False) -> None:
+    def paragraph(self, text: str, *, size: float = 9.0, bold: bool = False, markdown: bool = False) -> None:
+        """Абзац; `markdown` — «**жирное начало.** текст» (подпункты с жирным заголовком)."""
         self.set_font(FONT, "B" if bold else "", size)
         self.set_text_color(*INK)
-        self.multi_cell(0, size * 0.44, text, align="L", new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, size * 0.44, text, align="L", new_x="LMARGIN", new_y="NEXT", markdown=markdown)
         self.ln(0.4)
 
     def note(self, text: str, *, size: float = 9.0) -> None:
@@ -172,16 +174,17 @@ class FraxisPdf(FPDF):
     def grid_fits(self, text: str, *, size: float = 8.5) -> bool:
         """Помещается ли значение в одну строку клетки значения `grid` обычным шрифтом."""
         self.set_font(FONT, size=size)
-        return self.get_string_width(text) <= self.content_width * GRID[1] / sum(GRID) - 2 * self.c_margin - 0.2
+        return self.get_string_width(text) <= self.content_width * GRID[1] / sum(GRID) - 2 * GRID_PADDING - 0.1
 
-    def grid(self, rows: Sequence[Sequence[tuple[str, str, bool]]], *, size: float = 8.5,
+    def grid(self, rows: Sequence[Sequence[tuple[str, str, bool]] | str], *, size: float = 8.5,
              smallest: float = 7.0) -> None:
         """Ровная сетка «подпись — значение — подпись — значение» (владелец 01.12.2026: «чтобы ровно было»): каждая
         строка в одну строчку — текст, не влезающий в клетку, набирается мельче (до `smallest` pt), а не переносится;
-        строка из одной пары — значение на три столбца. Пара — (подпись, значение, жирное ли значение)."""
+        строка из одной пары — значение на три столбца; строка-текст — заголовок группы на всю ширину (серая).
+        Пара — (подпись, значение, жирное ли значение)."""
         self._table_style()
         total = sum(GRID)
-        widths = [self.content_width * part / total - 2 * self.c_margin - 0.2 for part in GRID]
+        widths = [self.content_width * part / total - 2 * GRID_PADDING - 0.1 for part in GRID]
 
         def fitted(text: str, width: float, style: str) -> float:
             current = size
@@ -192,14 +195,17 @@ class FraxisPdf(FPDF):
             return current
 
         self.set_font(FONT, size=size)
-        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9, padding=(0.6, 1.4),
+        with self.table(col_widths=GRID, first_row_as_headings=False, line_height=3.9, padding=(0.6, GRID_PADDING),
                         text_align="LEFT", v_align="MIDDLE") as table:
             for pairs in rows:
                 row = table.row()
+                if isinstance(pairs, str):
+                    row.cell(pairs, colspan=4, style=FontFace(emphasis="BOLD", size_pt=size, color=INK, fill_color=HEAD_FILL))
+                    continue
                 spans = [1] if len(pairs) == 2 else [3]
                 for index, (caption, text, bold) in enumerate(pairs):
                     label_width = widths[2 * index]
-                    value_width = widths[2 * index + 1] if len(pairs) == 2 else sum(widths[1:]) + 4 * self.c_margin
+                    value_width = widths[2 * index + 1] if len(pairs) == 2 else sum(widths[1:]) + 4 * GRID_PADDING
                     row.cell(caption or " ", style=FontFace(emphasis="", size_pt=fitted(caption, label_width, ""),
                                                             color=MUTED, fill_color=LABEL_FILL))
                     style = "B" if bold else ""

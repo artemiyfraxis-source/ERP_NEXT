@@ -870,7 +870,8 @@ def stage_change_payload(
 class ChangeProjectStageCommand:
     """Ручная смена этапа: ``kb`` "" — весь проект (без КБ — запись с пустым КБ), иначе одна КБ; ``value`` — этап
     лестницы или «авто». Назад — только с ``reason``. ``preview_token`` — из предпросмотра: изменилось с тех пор
-    что-то из закрываемого — отказ 409; пусто — без сверки с предпросмотром (старый экран)."""
+    что-то из закрываемого — отказ 409; пусто — без сверки с предпросмотром (старый экран). ``confirm_cancel`` —
+    человек подтвердил отмену заданий с выполненной работой; без него такая смена — отказ 409 со списком."""
 
     project: str
     value: str
@@ -879,6 +880,7 @@ class ChangeProjectStageCommand:
     kb: str = ""
     reason: str = ""
     preview_token: str = ""
+    confirm_cancel: bool = False
 
 
 @dataclass(frozen=True)
@@ -913,6 +915,7 @@ def change_project_stage(
         return ProjectStageChange(change_stage(change, uow_factory()), plan, state)
     events, cascade = stage_cascade.apply_stage_change(
         change, cascade_factory(), preview_token=str(command.preview_token or "").strip(),
+        confirm_cancel=command.confirm_cancel,
     )
     return ProjectStageChange(events, plan, state, cascade)
 
@@ -936,6 +939,8 @@ class ChangeProjectStatusCommand:
     text: str = ""
     preview_token: str = ""
     field: str = ""
+    # Этап: подтверждена отмена заданий с выполненной работой (`ChangeProjectStageCommand.confirm_cancel`).
+    confirm_cancel: bool = False
 
 
 def change_project_status(
@@ -981,7 +986,7 @@ def change_project_status(
     )
     return change_project_stage(ChangeProjectStageCommand(
         project=project, value=value, actor=command.actor, now=command.now, reason=command.text,
-        preview_token=command.preview_token,
+        preview_token=command.preview_token, confirm_cancel=command.confirm_cancel,
     ), state, uow_factory)
 
 

@@ -283,6 +283,8 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     **{("production_serials", name): None for name in ("item_serial", "product_designation", "factory_number")},
     # 0224: an item's status is one of five words (CHECK); a seeded item is still in work.
     ("production_serials", "status"): "В работе",
+    # 0228: a seeded task judges ОТК by its pinned revision (no «Обновить норму ОТК»; CHECK: newer than the pin).
+    ("production_tasks", "qc_norm_revision"): None,
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",
@@ -439,7 +441,9 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               # A concession rests on a measured file and its worst values are tied by CHECKs (0227); empty is valid.
               "production_instrument_concessions": 0,
               # A print job's times, attempt and lease follow its status (0214_warehouse_document_devices); empty is valid.
-              "warehouse_document_print_jobs": 0}
+              "warehouse_document_print_jobs": 0,
+              # The ОТК passport printer is one chosen document queue of a reporting PC (0229); none chosen is valid.
+              "warehouse_passport_printer": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({"warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings"})
 

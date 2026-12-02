@@ -68,6 +68,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const [busy, setBusy] = useState(false);
   const [issuing, setIssuing] = useState(false);
   const [issued, setIssued] = useState("");
+  const [printing, setPrinting] = useState(false);
   const canPrint = useCanPrint();
 
   async function load() {
@@ -88,8 +89,28 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   async function passport(item: TaskItem) {
     if (!card) return;
     setError("");
+    // По изделиям — паспорт принятого изделия на принтер ОТК через ERP; партия — печать браузера, как раньше.
+    if (card.items_mode && item.state === "accepted") return printPassports([item]);
     try { printCoaxPassport(await productionApi.vswrPassport(card.task.id, item.position)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
+  }
+  /** «Печать паспортов задания» (все принятые) или паспорт одного изделия — на принтер ОТК, двусторонним листом. */
+  async function printPassports(items: TaskItem[] | null) {
+    if (!card || printing) return;
+    setPrinting(true); setError(""); setIssued("");
+    try {
+      if (items && items.length === 1) {
+        const { job } = await qualityApi.printPassport(card.task.id, items[0].position, crypto.randomUUID());
+        setIssued(`Паспорт ${itemNumber(items[0])} отправлен на принтер «${job.printer}»`);
+      } else {
+        const result = await qualityApi.printTaskPassports(card.task.id, crypto.randomUUID());
+        setIssued(`Паспорта отправлены на принтер «${result.jobs[0]?.printer ?? ""}»: ${result.items.length} шт`);
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Паспорта не отправлены на печать");
+    } finally {
+      setPrinting(false);
+    }
   }
   /** «Выдать заводские номера» (#1073): номера FRX.<проект>.<изделие>.<k> изделиям задания без них — до печати этикеток. */
   async function issueNumbers() {
@@ -128,6 +149,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
   const passportReady = (item: TaskItem) => card?.items_mode ? item.state === "accepted"
     : Boolean(item.vswr?.verdict === "pass" || (card?.vswr?.mode === "sample" && !item.in_sample && sampleMeasured));
+  const accepted = card?.items_mode ? card.items.filter((item) => item.state === "accepted").length : 0;
   async function openUpload(item: TaskItem, capture: boolean) {
     if (!card) return;
     setError("");
@@ -158,6 +180,11 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           <span className="qc-task-name">{card.task.name}</span>
           {canQuality && card.without_numbers > 0 && <button type="button" className="secondary small" disabled={issuing}
             onClick={() => void issueNumbers()}>{issuing ? "Выдаю номера…" : "Выдать заводские номера"}</button>}
+          {accepted > 0 && canPrint && measures && <span className="qc-print-all">
+            <button type="button" className="secondary small" disabled={printing} onClick={() => void printPassports(null)}>
+              {printing ? "Отправляю…" : `Печать паспортов задания · ${accepted} шт`}</button>
+            <small className="muted">двусторонняя печать</small>
+          </span>}
           <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
         </div>
         <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText({ ...card.vswr, norm_vswr_max: null }).replace(/^КСВН · /, "") : "", card.control,
