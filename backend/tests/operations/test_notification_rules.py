@@ -238,8 +238,8 @@ def test_track_number_goes_to_the_manager_and_upd_to_storekeepers(sessions):
 
     inbox = _deliver(sessions)
     assert inbox == {
-        "petrova": [f"Трек по отправке {shipment.number}"],
-        "store": [f"УПД к отправке {shipment.number}"],
+        "petrova": [f"Трек: {shipment.label}"],
+        "store": [f"УПД к отправке {shipment.label}"],
     }
 
 
@@ -250,7 +250,7 @@ def test_track_without_a_manager_user_goes_to_every_project_manager(sessions):
         uow.shipments.add(shipment)
         uow.commit()
     _documents(sessions, shipment, track_number="TRK-2")
-    title = f"Трек по отправке {shipment.number}"
+    title = f"Трек: {shipment.label}"
     assert _deliver(sessions) == {"petrova": [title], "pm2": [title]}
 
 
@@ -259,8 +259,9 @@ def test_upd_given_with_the_new_shipment_reaches_storekeepers_once(sessions):
     _documents(sessions, shipment, track_number="TRK-3")  # the same УПД link stays: no second УПД notice
 
     inbox = _deliver(sessions)
-    assert inbox["store"] == [f"УПД к отправке {shipment.number}"]
-    assert inbox["petrova"] == [f"Трек по отправке {shipment.number}"]
+    # УПД приложен при создании, до упаковки: в имени ещё нет PL, только время создания.
+    assert inbox["store"] == [f"УПД к отправке {replace(shipment, pl_number='').label}"]
+    assert inbox["petrova"] == [f"Трек: {shipment.label}"]
 
 
 def test_shipment_without_upd_tells_nobody_at_creation(sessions):
