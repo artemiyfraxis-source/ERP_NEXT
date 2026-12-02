@@ -299,11 +299,15 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
     window.history.replaceState(window.history.state, "", url);
   }, [benchOpen]);
   const [onlyConnected, setOnlyConnected] = useState(false);
+  /** Сканер или принтер документов, которого агент не видел больше суток (`stale` от сервера), скрыт — «Показать отключённые». */
+  const [showStale, setShowStale] = useState(false);
+  const staleCount = rows.filter((row) => row.stale).length;
   const found = useMemo(() => {
     const words = query.toLocaleLowerCase("ru").split(/\s+/).filter(Boolean);
-    return words.length ? rows.filter((row) => { const haystack = searchText(row); return words.every((word) => haystack.includes(word)); })
-      : rows;
-  }, [rows, query]);
+    const alive = showStale ? rows : rows.filter((row) => !row.stale);
+    return words.length ? alive.filter((row) => { const haystack = searchText(row); return words.every((word) => haystack.includes(word)); })
+      : alive;
+  }, [rows, query, showStale]);
   const showSites = new Set(rows.filter((row) => row.kind === "machine" && row.site).map((row) => row.site)).size >= 2;
   useEffect(() => { if (!showSites) setSite(""); }, [showSites]);
   const activeSite = showSites ? site : "";
@@ -342,6 +346,9 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
           {view === "equipment" && <label className="machine-only-connected">
             <input type="checkbox" checked={onlyConnected} onChange={(event) => setOnlyConnected(event.target.checked)} />
             Только подключённые<span className="ship-tab-count">{connectedCount}</span></label>}
+          {view === "equipment" && staleCount > 0 && <label className="machine-only-connected">
+            <input type="checkbox" checked={showStale} onChange={(event) => setShowStale(event.target.checked)} />
+            Показать отключённые<span className="ship-tab-count">{staleCount}</span></label>}
           {view === "equipment" && <input className="search" type="search" name="equipment-search" autoComplete="off" spellCheck={false} aria-label="Поиск оборудования" placeholder="№, название, артикул, ПК или IP"
             value={query} onChange={(event) => setQuery(event.target.value)} />}
         </div>
