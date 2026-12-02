@@ -252,6 +252,13 @@ def _validated_checklist(checklist: Sequence[ReviewCheck]) -> tuple[ReviewCheck,
                          checked_at=None) for item in sorted(checklist, key=lambda row: row.position))
 
 
+def _check_norm_revision(task: ProductionTask, etk_revision: int | None) -> None:
+    """Чек-лист собран до «Обновить норму ОТК» (задание под тем же замком, что и `refresh_qc_norm`): попытка с
+    критерием прежней нормы не открывается — изделие судится одной нормой."""
+    if etk_revision is not None and task.acceptance_revision is not None and etk_revision != task.acceptance_revision:
+        raise ConcurrentProductionUpdate("Норма ОТК задания обновлена — обновите карточку изделия")
+
+
 def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version: int,
                  checklist: Sequence[ReviewCheck], etk_revision: int | None, now: datetime) -> QcReview:
     """Открытая попытка изделия; нет — открыть новую (первую или после доработки), если изделие сдано в ОТК."""
@@ -263,6 +270,7 @@ def _open_review(uow, serial: SerialUnit, task: ProductionTask, expected_version
         return latest
     if expected_version != 0:
         raise ConcurrentProductionUpdate("Попытка ОТК изделия изменилась — обновите карточку")
+    _check_norm_revision(task, etk_revision)
     if serial.status is SerialStatus.REWORK:
         raise ProductionValidationError("Изделие на доработке у монтажника — проверка после «Сдать после доработки»")
     if serial.status is not SerialStatus.IN_PROGRESS or serial.current_box_id is not None:
@@ -468,6 +476,7 @@ def rework_done(serial_id: UUID, actor: Actor, now: datetime, uow, *, checklist:
             raise NotTaskMember("Сдать после доработки может участник задания, мастер или администратор")
         if serial.status is not SerialStatus.REWORK:
             raise ProductionValidationError(f"Изделие не на доработке, а «{serial.status.value}»")
+        _check_norm_revision(task, etk_revision)
         reviews = list(uow.qc_reviews.for_serial(serial.id))
         latest = max(reviews, key=lambda item: item.attempt, default=None)
         uow.qc_reviews.set_serial_status(serial.id, SerialStatus.IN_PROGRESS, SerialStatus.REWORK)

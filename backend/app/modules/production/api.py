@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
-from app.modules.techcards.etk_read import IssuedLots, _item_index, card_views, issued_card_for_item, pinned_card, saved_harness
+from app.modules.techcards.etk_read import IssuedLots, _item_index, acceptance_only_change, card_views, issued_card_for_item, pinned_card, saved_harness
 from app.modules.techcards.project_cards import document_sketches
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.project_kitset import closed_kb_keys
@@ -20,7 +20,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW, moscow_now
 from app.shared.identity import Actor
 from app.shared.stored_files import decode_upload, file_response
-from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
+from app.shared.http_auth import Principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
 
 from .application import (
     Absence,
@@ -48,12 +48,14 @@ from .application import (
     FlowView,
     RecordDeliveryCommand,
     RefreshNormsCommand,
+    RefreshQcNormCommand,
     SetTaskDoneCommand,
     UpdateFlowCommand,
     cancel_delivery,
     flow_view,
     record_delivery,
     refresh_norms,
+    refresh_qc_norm,
     set_task_done,
     update_flow,
 )
@@ -445,6 +447,7 @@ def _result(task: ProductionTask, facts: dict | None = None, delivered: int | No
         # delivered — «Сдано N шт» площадки (без отменённых), null — не считалось в этом ответе.
         "techcard_id": str(task.techcard_id) if task.techcard_id else None,
         "techcard_revision": task.techcard_revision,
+        "qc_norm_revision": task.qc_norm_revision,
         "flow_mode": task.flow_mode.value, "transfer_batch": task.transfer_batch,
         "early_quantity": task.early_quantity, "team": [str(value) for value in task.team],
         "delivered": delivered,
@@ -2278,6 +2281,51 @@ def refresh_task_norms(
     return _run(lambda: refresh_norms(RefreshNormsCommand(
         task_id=task_id, expected_version=payload.version, techcard_id=card.id, revision=card.revision,
         norms=norms, actor=principal.actor, now=now,
+    ), uow_factory()))
+
+
+# «Обновить норму ОТК» — мастер («Производство») или ОТК, правка любого из разделов.
+qc_norm_principal = require_section(("production", "quality"), "edit",
+                                    detail="Норму ОТК задания обновляют разделы «Производство» и «ОТК» (правка).")
+
+
+@router.post("/tasks/{task_id}/qc-norm/refresh")
+def refresh_task_qc_norm(
+    task_id: UUID,
+    payload: BoxVersionPayload,
+    principal: Annotated[Principal, Depends(qc_norm_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
+) -> dict:
+    """Норма ОТК задания из текущей выданной ревизии ЭТК (владелец 02.12.2026): задание остаётся на закреплённой
+    ревизии (резка начата — `norms/refresh` её не меняет), а ОТК, ВАЦ и паспорт судят изделия по новой норме. Только
+    если ревизии отличаются одной приёмкой (`acceptance_only_change`: КСВН, полоса, затухание, «Контроль КСВН»), и
+    пока ОТК по изделиям задания не начат. Аудит — `production.qc_norm_refreshed`."""
+    with uow_factory() as uow:
+        task = uow.production.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    card = _card_of(task, techcards_factory)
+    if card is None or card.status is not TechcardStatus.ISSUED:
+        raise HTTPException(status_code=422, detail=f"Техкарта «{task.project} {task.item}» не выдана — нормы брать неоткуда")
+    if task.techcard_revision is None:
+        raise HTTPException(status_code=422, detail=(
+            f"Задание {task.number} запущено до закрепления ревизии ЭТК — ОТК и так судит по текущей"))
+    if card.revision <= (task.acceptance_revision or 0):
+        raise HTTPException(status_code=422, detail=(
+            f"Норма ОТК задания {task.number} уже по ревизии {task.acceptance_revision} ЭТК — новой ревизии нет"))
+    with techcards_factory() as techcards:
+        pinned, info = pinned_card(techcards, card, task.techcard_revision)
+    if info["fallback"]:
+        raise HTTPException(status_code=422, detail=f"{info['fallback']} — норму ОТК не с чем сравнить")
+    if not acceptance_only_change(pinned.document, card.document):
+        raise HTTPException(status_code=422, detail=(
+            f"Ревизия {card.revision} ЭТК меняет не только норму ОТК (операции, состав, резку или нормы времени) — "
+            f"задание работает по закреплённой ревизии {task.techcard_revision}, норму ОТК к нему не применить"))
+    return _run(lambda: refresh_qc_norm(RefreshQcNormCommand(
+        task_id=task_id, expected_version=payload.version, techcard_id=card.id, revision=card.revision,
+        actor=principal.actor, now=now,
     ), uow_factory()))
 
 
