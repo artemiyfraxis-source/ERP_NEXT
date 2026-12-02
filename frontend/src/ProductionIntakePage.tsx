@@ -22,6 +22,7 @@ import { CreateShipmentWindow, JournalWindow, RegisterGoodWindow, useDocLink } f
 import { ShipWindow } from "./ShipWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
+import { ShipmentDataTable } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
 import "./shipping.css";
@@ -101,6 +102,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
   const [permissionProject, setPermissionProject] = useState<string | null>(null);
   const [shipmentData, setShipmentData] = useState<string | null>(null);
+  // Владелец 02.12: «Данные отправок» — таблица всех пробелов отправок рядом с доской, правка прямо в ячейке.
+  const [view, setView] = useState<"board" | "data">(() => linked.current.get("view") === "data" ? "data" : "board");
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
   const { error: docError, link: docLink } = useDocLink();
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
@@ -319,8 +322,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
-      <IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
-        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => setHeader("journal")} />
+      <div className="seg-tabs" role="tablist" aria-label="Вид">
+        <button type="button" role="tab" aria-selected={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Доска</button>
+        <button type="button" role="tab" aria-selected={view === "data"} className={view === "data" ? "on" : undefined} onClick={() => setView("data")}>Данные отправок</button>
+      </div>
+      {view === "data" ? <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={(shipment) => { if (cards.some((item) => item.id === `s:${shipment.id}`)) setCard({ id: `s:${shipment.id}`, focus: null }); else setShipmentData(shipment.id); }} /> : <IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
+        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => setHeader("journal")} />}
       {label && <PrintToast label={label} onAgain={(grn) => void printLabel(grn)} close={() => setLabel(null)} />}
     </>}
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
@@ -329,7 +336,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       onDelivery={deliveryFor} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
     {accepting && <IntakeWindow rows={accepting.rows} quantities={accepting.quantities} blank={accepting.blank} close={() => setAccepting(null)} onDone={accepted} />}
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
-    {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} close={() => setOpened(null)} />}
+    {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "ship" && <ShipWindow project={opened.project} shipments={projectShips(opened.project)} rights={rights} reload={reload} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={opened.shipment} mutate={mutate} close={() => setOpened(null)} />}
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}
