@@ -165,16 +165,23 @@ def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[
 
 # What a revision may change and still be «only the acceptance norm» (owner 02.12.2026): the VSWR norm, band, loss and
 # «Контроль КСВН» of the assembly — the document key `coaxVswrNorm`, their inputs in `build_config.coax`, the
-# «Контроль КСВН» operation's norm fields and its step wording (band, limit, method) — and the provenance stamps.
+# «Контроль КСВН» operation's norm fields and the wording of its «Контроль» step(s) (band, limit, method:
+# `etk_builder.vswr_step` / `_short_vswr`) — and the provenance stamps of `source` (builders write only these three;
+# the card content they stamp is compared in the operations). Any other step of that operation is compared as is.
 _ACCEPTANCE_COAX_KEYS = ("vswrNorm", "vswrCustomer", "vswrControl")
 _ACCEPTANCE_FIELDS = ("coaxVswrNorm", "coaxVswrControl")
 _ACCEPTANCE_OPERATION = "coaxVswr"
+_ACCEPTANCE_STEP = "Контроль"
+_PROVENANCE_KEYS = ("operation_library_commit", "technology_snapshot", "templates")
 
 
 def _without_acceptance(document: Mapping[str, Any]) -> dict[str, Any]:
     stripped = deepcopy(dict(document))
     stripped.pop("coaxVswrNorm", None)
-    stripped.pop("source", None)  # operation library commit, references import time: provenance, not content
+    source = stripped.get("source")
+    if isinstance(source, dict):
+        for key in _PROVENANCE_KEYS:
+            source.pop(key, None)
     config = stripped.get("build_config")
     coax = config.get("coax") if isinstance(config, dict) else None
     if isinstance(coax, dict):
@@ -189,7 +196,7 @@ def _without_acceptance(document: Mapping[str, Any]) -> dict[str, Any]:
                 fields.pop(key, None)
         card = operation.get("card")
         for step in (card.get("steps") or ()) if isinstance(card, dict) else ():
-            if isinstance(step, dict):
+            if isinstance(step, dict) and step.get("kind") == _ACCEPTANCE_STEP:
                 step.pop("text", None)
                 step.pop("tolerance", None)
     return stripped

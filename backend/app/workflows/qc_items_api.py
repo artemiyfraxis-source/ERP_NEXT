@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_checklist import ChecklistFacts, build_checklist
+from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
     DecideItemCommand,
@@ -406,6 +406,19 @@ def qc_scan(q: str, _principal: Annotated[Principal, Depends(qc_view_principal)]
 # --- Карточка изделия -------------------------------------------------------------------------------------------------
 
 
+def _judged_note(vswr: VswrMeasurement | None, plan: Mapping[str, Any], task) -> str:
+    """Замер изделия судили по другой норме, чем критерий сейчас («Обновить норму ОТК» после замера): вердикт замера
+    остаётся его (снимок нормы), и строка КСВН говорит, по какой норме он вынесен — без молчаливого противоречия."""
+    judged = vswr.norm_vswr_max if vswr is not None else None
+    current = (plan.get("vswr") or {}).get("norm_vswr_max")
+    if judged is None or current is None or float(judged) == float(current):
+        return ""
+    revision = vswr.norm.get("etkRevision") if isinstance(vswr.norm, Mapping) else None
+    revision = revision if revision is not None else task.techcard_revision
+    return (f"; замер {vswr.attempt} судили по норме ≤ {number_text(judged)}"
+            + (f" (ревизия {revision} ЭТК)" if revision is not None else "") + " — его вердикт остаётся, перемер — по текущей")
+
+
 def _serial(factory, serial_id: UUID) -> SerialUnit:
     with factory() as uow:
         serial = uow.qc_reviews.serial(serial_id)
@@ -452,7 +465,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
-            "position": check.position, "kind": check.kind, "title": check.title, "criterion": check.criterion,
+            "position": check.position, "kind": check.kind, "title": check.title,
+            "criterion": check.criterion + (_judged_note(vswr, plan, task) if check.kind == "vswr" else ""),
             "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
             "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
             "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),

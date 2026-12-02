@@ -206,7 +206,12 @@ All control actions require production edit permission and an optimistic `versio
   rows and time norms stay. Refused (422): any other difference, no newer revision, a task without a pinned revision,
   or ОТК already started on an item (an attempt, a non-«В работе» serial, an inspected box). Audit
   `production.qc_norm_refreshed` {techcard_id, pinned_revision, from_revision, revision}. A later re-pin to that
-  revision or newer drops the override.
+  revision or newer drops the override. Only the «Контроль» step wording of the «Контроль КСВН» operation counts as
+  acceptance data; its other steps are compared as is. Measurements keep their own norm snapshot and verdict (after the
+  refresh the snapshot carries `etkRevision`); the ОТК item card's VSWR row and the passport basis name the norm and
+  revision a shown measurement was judged by. An ОТК attempt whose checklist was built on another revision than the
+  task's acceptance one refuses to open (409, same task lock). The assembler's ETK view stays on the pinned revision,
+  so its «Контроль КСВН» wording keeps the old norm.
 
 ## Kinds: cable cut, labels, tubes (owner 20.11)
 

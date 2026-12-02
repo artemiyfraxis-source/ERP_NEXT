@@ -106,7 +106,22 @@ def test_norm_only_revision_moves_the_acceptance_of_a_started_task(production_ap
     assert item.status_code == 200, item.text
     assert item.json()["item"]["etk"]["revision"] == 2
     [vswr] = [check for check in item.json()["checks"] if check["kind"] == "vswr"]
-    assert vswr["criterion"].startswith("≤ 1,7"), vswr
+    assert vswr["criterion"].startswith("≤ 1,7") and "судили" not in vswr["criterion"], vswr
+
+    # The item measured before the refresh: its verdict stays, and the card and passport say by which norm it was made.
+    judged = client.get(f"/api/production/qc/items/{_serial_ids(task)[0]}").json()
+    assert judged["vswr"]["verdict"] == "fail" and judged["vswr"]["norm_vswr_max"] == 1.35
+    [row] = [check for check in judged["checks"] if check["kind"] == "vswr"]
+    assert row["criterion"].startswith("≤ 1,7")
+    assert "замер 1 судили по норме ≤ 1,35 (ревизия 1 ЭТК) — его вердикт остаётся" in row["criterion"], row
+    old_passport = client.get(f"/api/production/vswr/tasks/{task.id}/serials/1/passport").json()
+    assert old_passport["norm"]["vswr_max"] == 1.35 and old_passport["norm"]["from_snapshot"] is True
+    assert old_passport["norm"]["basis"].startswith("ЭТК КБ1, ревизия 1") and old_passport["checks"][0]["verdict"] == "fail"
+    new_passport = client.get(f"/api/production/vswr/tasks/{task.id}/serials/2/passport").json()
+    assert new_passport["norm"]["vswr_max"] == 1.7 and new_passport["norm"]["basis"].startswith("ЭТК КБ1, ревизия 2")
+    assert new_passport["checks"][0]["measurement"]["norm"]["etkRevision"] == 2
+    unmeasured = client.get(f"/api/production/vswr/tasks/{task.id}/serials/3/passport").json()
+    assert unmeasured["norm"]["vswr_max"] == 1.7 and unmeasured["norm"]["basis"].startswith("ЭТК КБ1, ревизия 2")
 
     assert _audit(task) == [("Контролёр", {"techcard_id": str(card.id), "pinned_revision": 1, "from_revision": 1,
                                            "revision": 2})]
@@ -168,3 +183,28 @@ def test_repinning_the_task_later_drops_the_acceptance_override():
     norms = {1: ("OP", Decimal(1), Decimal(0))}
     assert moved.refresh_norms(norms, UUID(int=1), 2).qc_norm_revision == 3  # still newer than the new pin
     assert moved.refresh_norms(norms, UUID(int=1), 3).qc_norm_revision is None
+
+
+def test_an_otk_attempt_built_on_the_old_norm_cannot_open_after_the_refresh(production_api):  # noqa: F811
+    """Race: the item card's checklist was built before «Обновить норму ОТК»; the attempt opens under the same task lock
+    and refuses, so an item is never judged by two norms."""
+    from app.modules.production.application import ConcurrentProductionUpdate
+    from app.modules.production.qc_items import RecordCheckCommand, record_check
+    from tests.factories import Actor
+
+    client, operator = production_api
+    _card, task = _started_task(client, operator)
+    _as({"quality": "edit", "production": "edit"})
+    assert _refresh(client, task).status_code == 200
+    serial = _serial_ids(task)[0]
+
+    def attempt(revision):
+        return record_check(RecordCheckCommand(
+            serial_id=serial, position=1, result="ok", value="", instrument_id=None, expected_version=0, checklist=(),
+            etk_revision=revision, actor=Actor(id=uuid4(), name="Контролёр", department="ОТК"), now=NOW,
+        ), app.state.production_uow_factory())
+
+    with pytest.raises(ConcurrentProductionUpdate, match="Норма ОТК задания обновлена"):
+        attempt(1)
+    with pytest.raises(ProductionValidationError):  # the current norm passes this check (the item is not handed yet)
+        attempt(2)

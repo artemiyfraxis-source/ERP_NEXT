@@ -276,3 +276,10 @@ def test_a_rebuild_that_moves_only_the_norm_is_an_acceptance_only_change():
     assert not acceptance_only_change(pinned, cut_changed)
     assert not acceptance_only_change(pinned, deepcopy(pinned))  # nothing changed — nothing to move
     assert not acceptance_only_change(pinned, {}) and not acceptance_only_change(None, looser)
+    # Only the «Контроль» step wording of «Контроль КСВН» is acceptance data: another step of it is compared as is.
+    reworded = deepcopy(looser)
+    [operation] = [item for item in reworded["operations"] if item["type"] == "coaxVswr"]
+    other = [step for step in operation["card"]["steps"] if step["kind"] != "Контроль"]
+    assert other, operation["card"]["steps"]
+    other[0]["text"] += " Перед замером протереть разъёмы."
+    assert not acceptance_only_change(pinned, reworded)
