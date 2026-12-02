@@ -8,7 +8,7 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 
 МФУ of a PC (`machine_id` — the agent's PC id; «Сканирование документов» on edit, like every scan button):
 - `GET /api/stock/devices/mfp/{machine_id}` → `{pc, online, scanners, printers, scans, prints, passport_printer}`;
-  `PUT …/passport-printer` `{printer | null, auto_print}` — the queue that prints the ОТК passports (0230).
+  `PUT …/passport-printer` `{printer | null, auto_print}` — the queue that prints the ОТК passports (0229).
 - `POST /api/stock/devices/mfp/{machine_id}/scan` `{scanner, color: color|gray, dpi: 150|300|600, append_to?}` → the
   plain scan (never read as a УПД); `GET|DELETE /api/stock/devices/scans/{id}`, `GET …/scans/{id}/file` — the PDF.
 - `POST /api/stock/devices/mfp/{machine_id}/print?printer=&copies=&idempotency_key=` multipart `file` (PDF / JPG / PNG,
@@ -18,7 +18,7 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 
 The agent (`labels:print` token, PC-bound, agent 2.12.0+):
 - `POST /api/stock/documents/agent/claim` `{machine_id, printers: [queue…]}` → `{job: {id, attempt, printer, title,
-  pages, copies, sha256, duplex, color, pdf_b64} | null}` (`duplex`/`color` — an ОТК passport, 0230);
+  pages, copies, sha256, duplex, color, pdf_b64} | null}` (`duplex`/`color` — an ОТК passport, 0229);
 - `POST /api/stock/documents/agent/jobs/{id}/lease` `{machine_id, attempt}` → `{ok, lease_until}`: still printing, every
   30 s; 403 / 409 as below;
 - `POST /api/stock/documents/agent/jobs/{id}/result` `{machine_id, attempt, outcome: spooled|failed, message}` →

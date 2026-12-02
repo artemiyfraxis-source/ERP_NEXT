@@ -15,9 +15,9 @@ export function vswrLine(vswr: QcVswr): string {
   return `${num(vswr.max_vswr)} при ${num(vswr.max_vswr_mhz, 0)} МГц · ${vswr.verdict_name.toLocaleLowerCase("ru")}`;
 }
 
-/** «≤ 2,4 дБ» — критерий строки «Затухание»; нормы нет — «норма не установлена (причина)». */
+/** «≤ 2,4 дБ» — критерий строки «Затухание»; нормы нет (в замере или в ЭТК) — «норма не задана (причина)». */
 export function lossCriterion(loss: QcLoss): string {
-  return loss.norm_db != null ? `≤ ${num(loss.norm_db, 1)} дБ` : `норма не установлена${loss.reason ? ` (${loss.reason})` : ""}`;
+  return loss.norm_db != null ? `≤ ${num(loss.norm_db, 1)} дБ` : `норма не задана${loss.reason ? ` (${loss.reason})` : ""}`;
 }
 
 /** «0,62 дБ при 3 000 МГц · годно» — результат строки «Затухание»; без замера — пусто. */

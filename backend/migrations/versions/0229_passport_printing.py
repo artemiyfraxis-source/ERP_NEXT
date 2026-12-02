@@ -13,8 +13,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0230_passport_printing"
-down_revision = "0227_instrument_concessions"
+revision = "0229_passport_printing"
+down_revision = "0228_production_qc_norm_revision"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
@@ -46,7 +46,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     if bind.execute(sa.text(f"SELECT count(*) FROM {JOBS} WHERE source = 'passport'")).scalar():
-        raise RuntimeError("В очереди печати есть задания паспортов ОТК — откат 0230 отменён")
+        raise RuntimeError("В очереди печати есть задания паспортов ОТК — откат 0229 отменён")
     op.drop_table(TABLE)
     with op.batch_alter_table(JOBS) as batch:
         batch.drop_constraint(SOURCE_CHECK, type_="check")

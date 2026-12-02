@@ -64,7 +64,7 @@ class DocumentPrintJobRow(Base):
                              "warehouse_agent_printers.name"], name="fk_document_print_job_printer", ondelete="RESTRICT"),
         CheckConstraint("status IN ('pending', 'taken', 'spooled', 'failed', 'unknown', 'cancelled')",
                         name="ck_document_print_job_status"),
-        # 'passport' (0230): the ОТК passport of an item — printed duplex and in colour (agent 2.13.7).
+        # 'passport' (0229): the ОТК passport of an item — printed duplex and in colour (agent 2.13.7).
         CheckConstraint("source IN ('upload', 'test', 'scan', 'passport')", name="ck_document_print_job_source"),
         CheckConstraint("trim(title) <> ''", name="ck_document_print_job_title"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_document_print_job_pdf"),
@@ -113,7 +113,7 @@ class DocumentPrintJobRow(Base):
 
 class PassportPrinterRow(Base):
     """Which document queue of which PC prints the ОТК passports, and whether a passport is printed right after a
-    passing measurement (0230; owner 02.12.2026: «паспорт должен так же печататься, как сегодня — после замера»)."""
+    passing measurement (0229; owner 02.12.2026: «паспорт должен так же печататься, как сегодня — после замера»)."""
 
     __tablename__ = "warehouse_passport_printer"
     __table_args__ = (
@@ -381,7 +381,7 @@ def job(uow, job_id: UUID, now: datetime) -> dict:
     return view
 
 
-# --- ОТК passports (0230) ---------------------------------------------------------------------------------------------
+# --- ОТК passports (0229) ---------------------------------------------------------------------------------------------
 
 NO_PASSPORT_PRINTER = "Принтер паспортов ОТК не выбран — выберите его в «Оборудование» → МФУ ПК ОТК"
 

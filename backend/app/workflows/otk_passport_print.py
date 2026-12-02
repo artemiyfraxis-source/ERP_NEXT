@@ -2,15 +2,17 @@
 печататься, как сегодня — после замера»).
 
 Паспорт изделия — один лист с двух сторон: задание очереди документов (`warehouse/document_print.py`, источник
-'passport', 0230) на очередь, выбранную «Печатать паспорта ОТК» в карточке МФУ ПК; агент печатает его двусторонним
+'passport', 0229) на очередь, выбранную «Печатать паспорта ОТК» в карточке МФУ ПК; агент печатает его двусторонним
 цветным листом (2.13.7). Без выбранного принтера — 422 с подсказкой, браузерная печать PDF остаётся («Открыть PDF»).
 
-- Сразу после замера: годный окончательный замер (КСВН и затухание годны, решение не ждёт контролёра — сообщение
-  `production.vswr_passed` из `vswr.publish_passed`, та же транзакция, что замер; стенд ВАЦ и загрузка файла) воркер
-  очереди разбирает здесь: изделие, сданное в ОТК, с остальным чек-листом «годно» принимается («Годен» —
-  «автоматическая приёмка по замеру ВАЦ», в журнале), и паспорт принятого изделия уходит на принтер, если там включено
-  «сразу после замера». Не годен / на границе / замер уже не последний — ничего. Один замер — одно задание печати
-  (ключ замера).
+- Сразу после замера: годный окончательный замер (КСВН годен, затухание годно по своей норме, решение не ждёт
+  контролёра — сообщение `production.vswr_passed` из `vswr.publish_passed`, та же транзакция, что замер; стенд ВАЦ и
+  загрузка файла) воркер очереди разбирает здесь: изделие, сданное в ОТК, с остальным чек-листом «годно» принимается
+  («Годен» — «автоматическая приёмка по замеру ВАЦ», контролёр «автоматически (стенд ВАЦ)», мерявший — в журнале), и
+  паспорт изделия, принятого этим сообщением, уходит на принтер, если там включено «сразу после замера». Уже принятое
+  изделие (его паспорт ушёл с «Годен» контролёра) — без второй печати. Не годен / на границе / затухание без нормы /
+  замер уже не последний — ничего. Один замер — одно задание печати (ключ замера).
+- Печать на принтер — право правки «ОТК» или «Производства»; PDF («Открыть PDF») — с просмотром, как раньше.
 - «Годен» контролёром — паспорт так же сразу (ключ решения), если включено «сразу после замера».
 - Перепечатка — «Печать паспорта» / «Печать паспортов задания» (новый ключ на каждое нажатие — новое задание).
 
@@ -37,19 +39,19 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.qc_items import DecideItemCommand, ReviewState, decide_item, latest_reviews
+from app.modules.production.qc_items import AUTOMATIC_INSPECTOR, DecideItemCommand, ReviewState, decide_item, latest_reviews
 from app.modules.production.traceability import SerialStatus
 from app.modules.production.vswr import VSWR_PASSED_TOPIC, VswrVerdict
 from app.modules.warehouse import document_print
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.shared.clock import moscow_now
-from app.shared.http_auth import Principal
+from app.shared.http_auth import Principal, require_section
 from app.shared.identity import Actor
 from app.shared.persistence import SqlAlchemyOutboxRepository
 
 from .coax_passport_archive import OTK_ACCEPTED
-from .coax_vswr_api import _task, passport_pdf_of, passport_print_principal
+from .coax_vswr_api import _task, passport_pdf_of
 
 router = APIRouter(prefix="/api/production/vswr", tags=["production"])
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -57,7 +59,10 @@ Techcards = Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)]
 Refs = Annotated[Callable[[], Any] | None, Depends(references_uow_factory)]
 Warehouse = Annotated[Callable[[], Any], Depends(warehouse_uow_factory)]
 Now = Annotated[datetime, Depends(moscow_now)]
-Printer = Annotated[Principal, Depends(passport_print_principal)]
+# Печать на принтер ОТК — действие с бумагой: право правки «ОТК» или «Производства» (PDF открывается с просмотром).
+passport_queue_principal = require_section(("quality", "production"), "edit",
+                                           detail="Печатают паспорта на принтер ОТК разделы «ОТК» и «Производство» с правом правки.")
+Printer = Annotated[Principal, Depends(passport_queue_principal)]
 NOT_ACCEPTED = "Паспорт печатается через ERP после «Годен» ОТК — до этого откройте PDF"
 NONE_ACCEPTED = "В задании нет принятых ОТК изделий с паспортом"
 SHEETS_PER_JOB = 100  # document_print.SHEETS_MAX: 50 паспортов по 2 страницы
@@ -191,7 +196,7 @@ def _checklist(serial, task, now, factory, techcards, refs):
 
 def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse) -> str:
     """Годный замер: приёмка ОТК по замеру (если чек-лист больше ничего не ждёт) и паспорт на принтер ОТК.
-    → что сделано: 'superseded' | 'not_accepted' | 'accepted' (+ ':printed' / ':print_off' / ':no_printer')."""
+    → что сделано: 'superseded' | 'already_accepted' | 'not_accepted' | 'accepted:' + printed / print_off / no_printer."""
     serial_id, measurement_id = UUID(payload["serial_id"]), UUID(payload["measurement_id"])
     actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
                   department=str(payload.get("actor_department") or ""))
@@ -203,16 +208,20 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     if serial is None or task is None or latest is None or latest.id != measurement_id or latest.outcome is not VswrVerdict.PASS:
         return "superseded"
     review = latest_reviews(reviews).get(serial.id)
-    if not _accepted(serial.status) and not (review is not None and review.state is ReviewState.ACCEPTED):
-        version = review.version if review is not None and review.state is ReviewState.OPEN else 0
-        checklist, revision = _checklist(serial, task, now, factory, techcards, refs)
-        try:
-            decide_item(DecideItemCommand(serial_id=serial.id, decision="accept", expected_version=version,
-                                          checklist=checklist, etk_revision=revision, actor=actor, now=now,
-                                          automatic=True), factory())
-        except (ProductionValidationError, ConcurrentProductionUpdate) as error:
-            log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
-            return "not_accepted"
+    # Уже «Годен» (контролёр — его «Годен» уже отправил паспорт; перемер после приёмки) — второй паспорт не печатается.
+    if _accepted(serial.status) or (review is not None and review.state is ReviewState.ACCEPTED):
+        return "already_accepted"
+    version = review.version if review is not None and review.state is ReviewState.OPEN else 0
+    checklist, revision = _checklist(serial, task, now, factory, techcards, refs)
+    # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
+    automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
+    try:
+        decide_item(DecideItemCommand(serial_id=serial.id, decision="accept", expected_version=version,
+                                      checklist=checklist, etk_revision=revision, actor=automatic, now=now,
+                                      automatic=True, operator=actor), factory())
+    except (ProductionValidationError, ConcurrentProductionUpdate) as error:
+        log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
+        return "not_accepted"
     return "accepted:" + print_after_accept(task, serial.position, f"auto:{measurement_id}", actor, now, factory,
                                             techcards, refs, warehouse)
 

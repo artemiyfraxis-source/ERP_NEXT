@@ -73,7 +73,7 @@ export interface MfpView {
   printers: { name: string; driver: string; present: boolean }[];
   scans: PlainScan[];
   prints: DocumentPrint[];
-  /** Принтер паспортов ОТК (0230): очередь какого ПК печатает паспорта и «сразу после замера»; не выбран — null. */
+  /** Принтер паспортов ОТК (0229): очередь какого ПК печатает паспорта и «сразу после замера»; не выбран — null. */
   passport_printer?: PassportPrinter | null;
 }
 

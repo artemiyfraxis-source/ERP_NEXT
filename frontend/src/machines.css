@@ -349,7 +349,7 @@ button.machine-stop { min-width: 160px; min-height: 48px; font-size: 18px; font-
 .device-reprint .device-copies { grid-auto-flow: column; align-items: center; }
 .device-reprint-what { align-self: center; }
 .device-note { margin: 0; min-height: 18px; font-size: 13px; }
-/* «Паспорта ОТК» (0230): какая очередь печатает паспорта и сразу ли после замера. */
+/* «Паспорта ОТК» (0229): какая очередь печатает паспорта и сразу ли после замера. */
 .device-passport { display: grid; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 13px; }
 .device-check { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; }
 .device-check input { width: 16px; height: 16px; margin: 0; }

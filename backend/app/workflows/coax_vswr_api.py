@@ -762,7 +762,7 @@ NO_MEASUREMENT = "Паспорт выдаётся после замера КСВ
 
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
                     now: datetime) -> tuple[bytes, str]:
-    """(PDF паспорта изделия, имя файла) — тот же лист, что «Паспорт» PDF и печать через ERP (0230). 409 — замера нет."""
+    """(PDF паспорта изделия, имя файла) — тот же лист, что «Паспорт» PDF и печать через ERP (0229). 409 — замера нет."""
     passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     if not passport["checks"] and not any(unit["verdict"] for unit in (passport["vswr_sample"] or {}).get("units", ())):
         raise HTTPException(status_code=409, detail=NO_MEASUREMENT)

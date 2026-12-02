@@ -148,6 +148,6 @@ it("shows the insertion-loss norm right after the VSWR row with the measurement'
   const at = rows.findIndex((text) => text.includes("Затухание"));
   expect(rows[at - 1]).toMatch(/КСВН/);
   expect(rows[at]).toMatch(/Затухание≤ 2,4 дБ.*0,1·√f.*0,62 дБ при 12\s400 МГц · годно/);
-  expect(lossCriterion({ ...loss, norm_db: null, reason: "нет данных: длина сборки" })).toBe("норма не установлена (нет данных: длина сборки)");
+  expect(lossCriterion({ ...loss, norm_db: null, reason: "нет данных: длина сборки" })).toBe("норма не задана (нет данных: длина сборки)");
   expect(lossLine({ ...loss, verdict: null })).toBe("");
 });

@@ -738,7 +738,7 @@ def record_vswr(
         return measurement
 
 
-# Годный окончательный замер (КСВН и затухание годны, решение не ждёт контролёра) → после коммита воркер очереди
+# Годный окончательный замер (КСВН и затухание годны — затухание с нормой, решение не ждёт контролёра) → после коммита воркер очереди
 # (`workflows/otk_passport_print.py`): автоматическая приёмка ОТК по замеру, если чек-лист больше ничего не ждёт, и
 # паспорт на принтер ПК ОТК (владелец 02.12.2026: «паспорт должен так же печататься, как сегодня — после замера»).
 VSWR_PASSED_TOPIC = "production.vswr_passed"
@@ -747,7 +747,9 @@ VSWR_PASSED_TOPIC = "production.vswr_passed"
 def publish_passed(uow, measurement: VswrMeasurement, task_id: UUID, position: int, actor: Actor, now: datetime) -> None:
     """В той же транзакции, что замер: годный замер — сообщение очереди; у UoW без очереди (тесты) — ничего."""
     outbox = getattr(uow, "outbox", None)
-    if outbox is None or measurement.outcome is not VswrVerdict.PASS or not measurement.complete:
+    # Затухание без нормы («не оценено») — не автоматом: такой замер решает контролёр.
+    if (outbox is None or measurement.outcome is not VswrVerdict.PASS or measurement.loss_verdict is not LossVerdict.PASS
+            or not measurement.complete):
         return
     outbox.add(OutboxMessage(
         id=uuid4(), topic=VSWR_PASSED_TOPIC, idempotency_key=f"{VSWR_PASSED_TOPIC}:{measurement.id}", created_at=now,

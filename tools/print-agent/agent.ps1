@@ -17,7 +17,7 @@
  сообщается серверу как принтер документов; агент забирает PDF из ERP, рисует страницы движком Windows (Windows.Data.Pdf)
  и печатает их в эту очередь нужное число копий. Скан с карточки МФУ приходит с цветом и разрешением — агент их ставит.
  Паспорта ОТК (2.13.7, 02.12.2026): задание с duplex/color (паспорт изделия из ERP) печатается двусторонним цветным листом —
- SumatraPDF (sumatraPath в config.json, рядом с агентом или в Program Files / LocalAppData) с -print-settings
+ SumatraPDF (sumatraPath в config.json или своя папка агента — скачивается сам; SHA-256 сверяется перед каждой печатью) с -print-settings
  "duplexlong,color"; без SumatraPDF — движком Windows с двусторонней печатью драйвера. Без сканера и без documentPrinter
  принтером документов считается принтер Windows по умолчанию (не этикеточный и не виртуальный) — Canon у ПК ОТК.
 #>
@@ -2767,13 +2767,71 @@ function Invoke-DocumentPrint {
 }
 
 # 2.13.7: SumatraPDF печатает PDF сам, без окна, с настройками принтера — паспорт ОТК двусторонним цветным листом.
-function Find-SumatraPdf {
-    $candidates = @($script:SumatraPath, (Join-Path $PSScriptRoot 'SumatraPDF.exe'))
-    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
-        if ($root) { $candidates += (Join-Path $root 'SumatraPDF\SumatraPDF.exe') }
+# SumatraPDF печатает паспорт только из двух мест: sumatraPath в config.json или своя папка агента (рядом с config.json).
+# Перед каждой печатью SHA-256 программы сверяется с закреплённым значением (Get-FileHash): не совпал — SumatraPDF не
+# запускается, паспорт печатается движком Windows. Нет программы в своей папке — агент скачивает переносную версию с
+# официального сайта, сверяет SHA-256 архива и программы и только тогда кладёт её к себе; не вышло — повтор через час.
+$script:SumatraZipUrl = 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip'
+$script:SumatraZipSha256 = '66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989'
+$script:SumatraExeSha256 = '290e4aa7ed64c728138711c011e89aab7aa48dbc1ae430371dc2be4100b92bf0'
+$script:SumatraRetryAfter = [DateTime]::MinValue
+
+function Get-SumatraRoot { return Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))) 'SumatraPDF' }
+
+function Save-SumatraZip {
+    param([string]$Url, [string]$OutFile)
+    Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 180
+}
+
+function Test-SumatraHash {
+    param([string]$Path, [string]$Expected)
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -eq $Expected
+}
+
+function Install-SumatraPdf {
+    $root = Get-SumatraRoot
+    $exe = Join-Path $root 'SumatraPDF.exe'
+    if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    $zip = Join-Path $root 'download.zip'
+    $unpacked = Join-Path $root 'download'
+    try {
+        Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue
+        Save-SumatraZip -Url $script:SumatraZipUrl -OutFile $zip
+        if (-not (Test-SumatraHash $zip $script:SumatraZipSha256)) { throw 'SHA-256 архива SumatraPDF не совпал с закреплённым' }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
+        $found = Get-ChildItem -LiteralPath $unpacked -Filter 'SumatraPDF*.exe' -File | Select-Object -First 1
+        if (-not $found) { throw 'В архиве SumatraPDF нет программы' }
+        if (-not (Test-SumatraHash $found.FullName $script:SumatraExeSha256)) { throw 'SHA-256 программы SumatraPDF не совпал с закреплённым' }
+        Move-Item -LiteralPath $found.FullName -Destination $exe -Force
+        Write-Log "SumatraPDF скачан и проверен: $exe"
+        return $exe
+    } finally {
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue
     }
-    foreach ($path in $candidates) { if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path } }
-    return ''
+}
+
+function Find-SumatraPdf {
+    if ($script:SumatraPath) {
+        if (-not (Test-Path -LiteralPath $script:SumatraPath -PathType Leaf)) { Write-Log "sumatraPath: нет файла $($script:SumatraPath)"; return '' }
+        if (Test-SumatraHash $script:SumatraPath $script:SumatraExeSha256) { return $script:SumatraPath }
+        Write-Log "sumatraPath: SHA-256 $($script:SumatraPath) не совпал с закреплённым — SumatraPDF не запускается"
+        return ''
+    }
+    $own = Join-Path (Get-SumatraRoot) 'SumatraPDF.exe'
+    if (Test-Path -LiteralPath $own -PathType Leaf) {
+        if (Test-SumatraHash $own $script:SumatraExeSha256) { return $own }
+        Write-Log "SumatraPDF в папке агента изменён (SHA-256 не совпал) — удаляю и скачиваю заново"
+        Remove-Item -LiteralPath $own -Force -ErrorAction SilentlyContinue
+    }
+    if ([DateTime]::UtcNow -lt $script:SumatraRetryAfter) { return '' }
+    try { return Install-SumatraPdf }
+    catch {
+        $script:SumatraRetryAfter = [DateTime]::UtcNow.AddHours(1)
+        Write-Log "SumatraPDF не скачан: $($_.Exception.Message). Паспорт печатается движком Windows"
+        return ''
+    }
 }
 
 function Get-SumatraSettings {
@@ -2791,6 +2849,8 @@ $script:SumatraTimeoutSec = 300
 function Invoke-SumatraPrint {
     param([string]$Exe, [string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [scriptblock]$OnProgress,
         [switch]$Duplex, [switch]$Color)
+    # Имя очереди уходит в командную строку в кавычках: кавычка в нём сломала бы аргументы — не печатаем.
+    if ($PrinterName.Contains('"')) { throw "Имя принтера «$PrinterName» содержит кавычку — SumatraPDF его не получит" }
     $file = Join-Path ([IO.Path]::GetTempPath()) ('erp-print-' + [guid]::NewGuid().ToString('N') + '.pdf')
     [IO.File]::WriteAllBytes($file, $Bytes)
     try {

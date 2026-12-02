@@ -57,7 +57,7 @@ from app.shared.http_auth import (
     section_allowed,
 )
 
-from .coax_vswr_api import _task, _task_etk, coax_config, etk_control
+from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .otk_passport_print import print_after_accept
 from .qc_plan_api import _usable, build_plan
 
@@ -243,19 +243,26 @@ LOSS_NAMES = {LossVerdict.PASS: "годно", LossVerdict.FAIL: "не годно
 
 
 def _loss_result(vswr_check, measurement: VswrMeasurement | None, norm: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """Строка чек-листа «Затухание» сразу за «КСВН» (владелец 02.12.2026): норма вносимых потерь — записанная замером, до
-    замера — по ЭТК (кабель на верхней частоте × длина + 0,1·√f на разъём; `lossMaxDb` заказчика важнее); решение —
-    `loss_verdict` замера. Своей строки в попытке ОТК нет: решение уже в готовности изделия (худшее из КСВН и
-    затухания, 0226). КСВН не меряется — строки нет."""
+    """Строка чек-листа «Затухание» сразу за «КСВН» (владелец 02.12.2026). До замера — норма по ЭТК задания сейчас
+    (кабель на верхней частоте × длина + 0,1·√f на разъём; `lossMaxDb` заказчика важнее). После замера — только то, что
+    записал замер: его норма потерь и основание из снимка нормы замера; нормы в замере нет — «норма не задана» (по
+    текущей ЭТК замер не пересуживается). Решение — `loss_verdict` замера. Своей строки в попытке ОТК нет: решение уже в
+    готовности изделия (худшее из КСВН и затухания, 0226). КСВН не меряется — строки нет."""
     if vswr_check is None or not vswr_check.required:
         return None
-    norm = norm or {}
-    norm_db = (float(measurement.loss_norm_db) if measurement is not None and measurement.loss_norm_db is not None
-               else norm.get("loss_max_db") if norm.get("status") == "ok" else None)
-    source = "норма заказчика из КД" if norm.get("source") == "customer" else         "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём"
+    if measurement is not None:
+        snapshot = loss_norm_result(measurement.norm or {}, float(measurement.band_to_mhz))
+        norm_db = float(measurement.loss_norm_db) if measurement.loss_norm_db is not None else None
+        source_of = snapshot.get("source")
+        reason = "" if norm_db is not None else str(snapshot.get("reason") or "")
+    else:
+        norm = norm or {}
+        norm_db = norm.get("loss_max_db") if norm.get("status") == "ok" else None
+        source_of = norm.get("source")
+        reason = "" if norm_db is not None else str(norm.get("reason") or "")
+    source = "норма заказчика из КД" if source_of == "customer" else         "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём"
     verdict = measurement.loss_verdict if measurement is not None else None
-    return {"after": vswr_check.position, "norm_db": norm_db, "reason": "" if norm_db is not None else str(norm.get("reason") or ""),
-            "source": f"{source}; СТО ФРАК-002-2026",
+    return {"after": vswr_check.position, "norm_db": norm_db, "reason": reason, "source": f"{source}; СТО ФРАК-002-2026",
             "peak_db": float(measurement.loss_peak_db) if measurement is not None and measurement.loss_peak_db is not None else None,
             "peak_mhz": float(measurement.loss_peak_mhz) if measurement is not None and measurement.loss_peak_mhz is not None else None,
             "verdict": verdict.value if verdict is not None else None,
@@ -569,7 +576,7 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
         defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
-    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0230; включено «сразу после замера»).
+    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»).
     passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
                                    techcards, refs, warehouse)
                 if review.state is ReviewState.ACCEPTED and plan["vswr"] and warehouse is not None else "")

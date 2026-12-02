@@ -94,7 +94,7 @@
 .qc-task-head > h2 { margin: 0; }
 .qc-task-head > button { margin-left: auto; min-width: 32px; }
 .qc-task-name { color: var(--muted-foreground); font-size: 14px; }
-/* «Печать паспортов задания» (0230): справа в шапке, крестик — сразу за ней. */
+/* «Печать паспортов задания» (0229): справа в шапке, крестик — сразу за ней. */
 .qc-task-head > .qc-print-all { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .qc-task-head > .qc-print-all ~ button { margin-left: 0; }
 .qc-task-sub { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }

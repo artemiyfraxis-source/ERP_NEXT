@@ -342,3 +342,72 @@ Describe 'Паспорт ОТК: двусторонний цветной лис�
         Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Duplex -and -not $Color }
     }
 }
+
+Describe 'SumatraPDF: своя папка, закреплённый SHA-256, скачивание (2.13.7)' {
+    BeforeEach {
+        $script:SumatraPath = ''
+        $script:SumatraRetryAfter = [DateTime]::MinValue
+        $script:SumatraHome = Join-Path $tmp ('sumatra-' + [guid]::NewGuid().ToString('N'))
+        Mock Get-SumatraRoot { $script:SumatraHome }
+        # Настоящий маленький архив вместо 8 МБ с сайта: внутри — «программа» SumatraPDF-3.5.2-64.exe.
+        $source = Join-Path $tmp ('zip-src-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory $source | Out-Null
+        $script:FakeExeSource = Join-Path $source 'SumatraPDF-3.5.2-64.exe'
+        [IO.File]::WriteAllText($script:FakeExeSource, 'MZ fake')
+        $script:FakeZip = Join-Path $tmp ('fake-' + [guid]::NewGuid().ToString('N') + '.zip')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($source, $script:FakeZip)
+        $script:PinnedZip = $script:SumatraZipSha256; $script:PinnedExe = $script:SumatraExeSha256
+        $script:SumatraZipSha256 = (Get-FileHash -LiteralPath $script:FakeZip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $script:SumatraExeSha256 = (Get-FileHash -LiteralPath $script:FakeExeSource -Algorithm SHA256).Hash.ToLowerInvariant()
+        Mock Save-SumatraZip { Copy-Item -LiteralPath $script:FakeZip -Destination $OutFile }
+    }
+    AfterEach { $script:SumatraZipSha256 = $script:PinnedZip; $script:SumatraExeSha256 = $script:PinnedExe; $script:SumatraPath = '' }
+    It 'закреплены официальный адрес 3.5.2, SHA-256 архива и программы' {
+        $script:SumatraZipUrl | Should Be 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip'
+        $script:PinnedZip | Should Be '66ccb395c9184dce6822dfbb9970c877383b3ead6d9417b5106a844aac512989'
+        $script:PinnedExe | Should Be '290e4aa7ed64c728138711c011e89aab7aa48dbc1ae430371dc2be4100b92bf0'
+    }
+    It 'нет в своей папке — скачивает, сверяет архив и программу, кладёт SumatraPDF.exe к себе; второй раз не качает' {
+        $exe = Find-SumatraPdf
+        $exe | Should Be (Join-Path $script:SumatraHome 'SumatraPDF.exe')
+        [IO.File]::ReadAllText($exe) | Should Be 'MZ fake'
+        Find-SumatraPdf | Should Be $exe
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It -ParameterFilter { $Url -eq $script:SumatraZipUrl }
+        @(Get-ChildItem -LiteralPath $script:SumatraHome).Name | Should Be 'SumatraPDF.exe'
+    }
+    It 'SHA-256 архива не совпал — отказ: программы нет, печать движком Windows, повтор не раньше чем через час' {
+        $script:SumatraZipSha256 = '0' * 64
+        Find-SumatraPdf | Should Be ''
+        Test-Path -LiteralPath (Join-Path $script:SumatraHome 'SumatraPDF.exe') | Should Be $false
+        Find-SumatraPdf | Should Be ''
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It
+    }
+    It 'SHA-256 программы в архиве не совпал — отказ, программа не кладётся' {
+        $script:SumatraExeSha256 = '1' * 64
+        Find-SumatraPdf | Should Be ''
+        Test-Path -LiteralPath (Join-Path $script:SumatraHome 'SumatraPDF.exe') | Should Be $false
+    }
+    It 'программа в своей папке подменена — не запускается, удаляется и скачивается заново' {
+        New-Item -ItemType Directory $script:SumatraHome -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $script:SumatraHome 'SumatraPDF.exe'), 'MZ tampered')
+        $exe = Find-SumatraPdf
+        [IO.File]::ReadAllText($exe) | Should Be 'MZ fake'
+        Assert-MockCalled Save-SumatraZip -Times 1 -Exactly -Scope It
+    }
+    It 'sumatraPath с другим SHA-256 — отказ, ничего не качает; с закреплённым — берётся он' {
+        New-Item -ItemType Directory $script:SumatraHome -Force | Out-Null
+        $other = Join-Path $script:SumatraHome 'other.exe'
+        [IO.File]::WriteAllText($other, 'MZ other')
+        $script:SumatraPath = $other
+        Find-SumatraPdf | Should Be ''
+        $script:SumatraPath = $script:FakeExeSource
+        Find-SumatraPdf | Should Be $script:FakeExeSource
+        Assert-MockCalled Save-SumatraZip -Times 0 -Exactly -Scope It
+    }
+    It 'имя принтера с кавычкой — SumatraPDF не запускается, печать отклонена' {
+        Mock Start-SumatraProcess { throw 'must not run' }
+        { Invoke-SumatraPrint -Exe 'C:\s.exe' -PrinterName 'Canon "x' -Bytes $script:PdfBytes -Copies 1 -Title 't' -Duplex } | Should Throw 'кавычку'
+        Assert-MockCalled Start-SumatraProcess -Times 0 -Exactly -Scope It
+    }
+}

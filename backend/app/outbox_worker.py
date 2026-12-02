@@ -168,7 +168,7 @@ def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
             moscow_now(), SqlAlchemyOperationsUnitOfWork(sessions),
         ), (PoisonNotificationMessage,)),
         _Topic(ARBITER_TOPIC, "arbiter trigger", lambda: dispatch_next_trigger(moscow_now(), sessions), (PoisonTriggerMessage,)),
-        # Годный замер КСВН → приёмка ОТК по замеру и паспорт на принтер ОТК (0230).
+        # Годный замер КСВН → приёмка ОТК по замеру и паспорт на принтер ОТК (0229).
         _Topic(VSWR_PASSED_TOPIC, "vswr passed", lambda: dispatch_next_vswr_passed(moscow_now(), sessions), ()),
     )
 

@@ -442,7 +442,7 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "production_instrument_concessions": 0,
               # A print job's times, attempt and lease follow its status (0214_warehouse_document_devices); empty is valid.
               "warehouse_document_print_jobs": 0,
-              # The ОТК passport printer is one chosen document queue of a reporting PC (0230); none chosen is valid.
+              # The ОТК passport printer is one chosen document queue of a reporting PC (0229); none chosen is valid.
               "warehouse_passport_printer": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({"warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings"})

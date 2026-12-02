@@ -111,7 +111,7 @@ export interface QcLoss {
   verdict_name: string;
 }
 
-/** Задание печати паспорта на принтер ОТК (очередь документов, 0230). */
+/** Задание печати паспорта на принтер ОТК (очередь документов, 0229). */
 export interface PassportPrintJob { id: string; title: string; pages: number; printer: string; status: string; error: string }
 
 /** Карточка задания ОТК (владелец 01.12): норма и полоса, ход КСВН, изделия плиткой, все замеры задания. */
