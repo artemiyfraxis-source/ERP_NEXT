@@ -99,12 +99,12 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
         assert section in text, section
     assert "УПАКОВЫВАНИИ" not in text and "ОСОБЫЕ ОТМЕТКИ" not in text
     assert "признано годным для эксплуатации" in text
-    # Норма — «просто максимум без лишнего» (владелец 01.12): до ближайших 0,05 (вариант (б), 02.12: «1,45»); основание
+    # Норма — «просто максимум без лишнего» (владелец 01.12): до ближайших 0,05 (норма ЭТК 1,51 → «1,50»); основание
     # нормы — только в свойствах PDF. Итог — «пик, норма, решение» без «запаса».
     flat = " ".join(text.split())
-    assert "КСВН, не более 1,45" in flat and "Диапазон частот" in flat and "по комплектующим" not in flat
+    assert "КСВН, не более 1,50" in flat and "Диапазон частот" in flat and "по комплектующим" not in flat
     assert "по комплектующим, СТО ФРАК-002-2026 п. 13.2" in PdfReader(BytesIO(response.content)).metadata.subject
-    assert "КСВН пик 1,30 (на 2,40 ГГц), норма ≤ 1,45 Годно Не годно" in flat and "запас" not in flat
+    assert "КСВН пик 1,30 (на 2,40 ГГц), норма ≤ 1,50 Годно Не годно" in flat and "запас" not in flat
     # Средство измерений простым текстом, без инвентарного номера.
     assert "Векторный анализатор цепей Arinst VNA-DL, поверка до 01.09.2027 (свидетельство № ПВ-2026-17)." in flat
     assert "ВАЦ-01" not in flat
@@ -186,7 +186,7 @@ def test_public_page_shows_only_the_allowed_fields(production_api):  # noqa: F81
     page = client.get(item_passport_path(factory, public_settings()))
     assert page.status_code == 200, page.text
     html = page.text
-    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,45", "1,30", "Годно", "22.09.2026",
+    for shown in (factory, "Кабель ВЧ", "591K.3", "ООО «Ромашка»", "не более 1,50", "1,30", "Годно", "22.09.2026",
                   "Arinst VNA-DL", "ПВ-2026-17", "01.09.2027", "Скачать PDF"):
         assert shown in html, shown
     for hidden in (task["id"], task["number"], passport["product"]["serial_number"], "ВАЦ-01", "Контролёр",

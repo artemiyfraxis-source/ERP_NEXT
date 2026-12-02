@@ -25,8 +25,8 @@ def _with_customer(customer: dict | None = CUSTOMER) -> dict:
 
 def test_without_a_customer_norm_the_contract_is_unchanged():
     norm = enrich_coax_vswr_norm(_with_customer(None), ROWS, (CABLE,))["coax"]["vswrNorm"]
-    assert norm["vswrMax"] == 2.0 and "source" not in norm and "components" not in norm
-    assert customer_of(norm) is None and components_of(norm)["vswrMax"] == 2.0
+    assert norm["vswrMax"] == 2.05 and "source" not in norm and "components" not in norm
+    assert customer_of(norm) is None and components_of(norm)["vswrMax"] == 2.05
 
 
 def test_the_customer_norm_is_the_acceptance_norm_and_the_components_stay_for_reference():
@@ -56,7 +56,7 @@ def test_the_step_text_gives_the_customer_norm_and_the_components_for_reference(
     step = _control(document)
     assert step["text"] == ("Измерить КСВН с двух концов (S11 — сторона А, S22 — сторона Б) в полосе 700…2700 МГц, метод — по СТО ФРАК-002-2026. "
                             "Норма заказчика ≤ 1,5 в полосе 700…2700 МГц (ТУ 16-505.123, п. 3.4); "
-                            "по комплектующим ≤ 2,00 — справочно.")
+                            "по комплектующим ≤ 2,05 — справочно.")
     assert step["tolerance"] == "≤ 1,5"
     assert document["coaxVswrNorm"]["source"] == "customer"
 

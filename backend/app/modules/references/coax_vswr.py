@@ -4,20 +4,23 @@
 Сборка меряется со стороны А (S11), сторона Б нагружена согласованной нагрузкой 50 Ом. Худший случай — отражения
 разъёмов и кабеля складываются в фазе, на каждой частоте f полосы:
 
-    Γ = (КСВ − 1) / (КСВ + 1)                                  по каждому разъёму: ступень «КСВН по полосам» на f,
-                                                               без ступеней — поле «КСВ» БД.КОАКС
-    Γкаб = 10^(−RL/20)                                         возвратные потери кабеля RL, дБ, по его карточке;
-                                                               нет RL — 0
-    Γ(f) = Γ_A(f) + Γкаб + Γ_B(f) · 10^(−2 · A(f) · L / 20)     отражение Б доходит до порта через кабель дважды
-    N(f) = (1 + Γ(f)) / (1 − Γ(f))
-    КСВmax = min N(f) по полосе, до ближайших 0,05, половина вверх (владелец 01.12.2026: 1,44 → 1,45)
+    Γ = (КСВ − 1) / (КСВ + 1)                                  по каждому разъёму
+    Кабель с возвратными потерями RL в карточке — вариант (б):
+    Γкаб = 10^(−RL/20)
+    Γ(f) = Γ_A(f) + Γкаб + Γ_B(f) · 10^(−2 · A(f) · L / 20)     КСВ разъёма — ступень «КСВН по полосам» на f;
+                                                               отражение Б доходит до порта через кабель дважды
+    КСВmax = min (1 + Γ(f)) / (1 − Γ(f)) по полосе
+    Кабель без RL — как раньше:
+    Γmax = Γ_A + Γ_B · 10^(−2 · A(1 МГц) · L / 20)               КСВ разъёма — на верхней частоте полосы
+    КСВmax = (1 + Γmax) / (1 − Γmax)
+    КСВmax — до ближайших 0,05, половина вверх (владелец 01.12.2026: 1,44 → 1,45)
 
 A(f) — затухание кабеля, дБ/м (карточка кабеля «Коаксиальные кабели», точки затухания, лог-лог интерполяция), L — длина,
 м. Полоса — от 1 МГц до меньшей из «Частота до, ГГц» разъёмов и кабеля (у кабеля — его ячейка «Частота до, ГГц» в
 «Коаксиальных кабелях», пустая — рабочая частота карточки, а без неё верх рабочего диапазона карточки; то же значение
 показывает таблица, владелец 25.10.2026). Карточка семейства («RG-58» для «RG58C/U») границу полосы тоже даёт (владелец
 01.12.2026: выше рабочего диапазона кабель не нормирован — у 831К. на 12 ГГц резонанс кабеля), но не затухание и не RL.
-В ЭТК — одно число: наименьшее N(f) в полосе (строгая норма); S21 = A(f_max) · L — справочно. Нет КСВ у любого
+В ЭТК — одно число; S21 = A(f_max) · L — справочно. Нет КСВ у любого
 разъёма — норма не определена, с причиной, без подстановки значения."""
 
 from __future__ import annotations
@@ -200,7 +203,7 @@ def vswr_on(steps: Sequence[tuple[float, float]], freq_ghz: float) -> float | No
 
 def cable_reflection(card: CoaxCard | None) -> tuple[float | None, float]:
     """(RL, дБ; Γкаб) of the cable's own card: Γкаб = 10^(−RL/20) from the maker's return loss («≥ 20 дБ» → 0,1);
-    no card or no RL — (None, 0): the cable adds no reflection term (owner 02.12.2026, variant (б))."""
+    no card or no RL — (None, 0): the norm keeps the rule as before (owner 02.12.2026: variant (б) only with RL)."""
     value = card.params.get("return_loss_db") if card is not None else None
     return_loss = float(value) if value is not None and float(value) > 0 else None
     return return_loss, (10 ** (-return_loss / 20) if return_loss is not None else 0.0)
@@ -319,7 +322,8 @@ def vswr_norm(
     {status, reason, vswrMax, normAtMhz?, bandMhz: [from, to|None], s21Db, lengthM, cable: {name, lossDbM,
     returnLossDb?, article?}, ends: [{side, article, vswrText, vswr, maxGhz, vswrBand?}]} — `vswrBand` {toGhz, vswr}: the
     step of the connector's «КСВН по полосам» at the band top that gave `vswr` (none — the single «КСВ»); `normAtMhz` —
-    the frequency of the smallest N(f), the printed norm; `returnLossDb` — the cable card's RL (none — Γкаб = 0).
+    the frequency of the smallest N(f) (variant (б) only); `returnLossDb` — the cable card's RL (none — the rule as
+    before).
     `wire_rows` — БД.ПРОВ rows: the cable's «Частота до, ГГц» (`cable_max_ghz`); `family` —
     the family card of a cable without its own: only the top of its band bounds the band."""
     rows = list(rows)
@@ -367,9 +371,23 @@ def vswr_norm(
             [f"КСВ не читается: {', '.join(unreadable)}"] if unreadable else [])
         norm["reason"] = "; ".join(reasons)
         return norm
-    # Variant (б) (owner 02.12.2026): N(f) at every frequency of the band — each connector's step at f (steps that do
-    # not reach the band top do not rate it: the single «КСВ» everywhere), the cable's reflection from its return loss,
-    # the cable loss at f; the ETK prints the smallest N(f).
+    if return_loss is None:
+        # No cable return loss — the rule as before (owner 02.12.2026: variant (б) only «на эти сборки»): each connector's
+        # КСВН at the band top, the cable loss at 1 МГц, no cable term.
+        loss_low = loss_db_m(curve, BAND_FROM_MHZ) if length_m else None
+        through = 10 ** (-2 * loss_low * length_m / 20) if loss_low is not None and length_m else 1.0
+        gammas = [reflection(end["vswr"]) for end in found]
+        gamma = gammas[0] + sum(gammas[1:]) * through
+        if gamma >= 1:
+            norm["reason"] = "отражения разъёмов в сумме ≥ 1 — норма по комплектующим не определена"
+            return norm
+        norm.update(status=STATUS_OK, vswrMax=norm_step(vswr_of(gamma)))
+        if band_to is None:
+            norm["reason"] = "верхняя граница полосы не определена — нет «Частота до» у разъёмов и кабеля"
+        return norm
+    # Variant (б) (owner 02.12.2026), a cable card with its return loss: N(f) at every frequency of the band — each
+    # connector's step at f (steps that do not reach the band top do not rate it: the single «КСВ» everywhere), the
+    # cable's reflection from its return loss, the cable loss at f; the ETK prints the smallest N(f).
     gammas_at, edges = [], []
     for end in found:
         steps = steps_of[end["article"]] if end.get("vswrBand") else ()
