@@ -46,6 +46,7 @@ from app.modules.production.infrastructure import (ProductionInstrumentFileRow, 
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
+from app.modules.production.instrument_concession_infrastructure import concession_for
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
@@ -593,6 +594,9 @@ def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None
         judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
                              uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
         fit = judged.fit_ghz
+        concession = concession_for(uow.session, card.id, file.id)  # owner's «допущен до N ГГц» extends the usable band
+        if concession is not None and concession.fmax_ghz > (fit or 0.0):
+            fit = concession.fmax_ghz
         if not fit:
             return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
         if top_hz / 1e9 > fit + 1e-9:

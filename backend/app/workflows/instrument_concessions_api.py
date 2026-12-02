@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory
 from app.modules.production.domain import ProductionValidationError
@@ -134,6 +135,8 @@ def _run(operation):
         raise HTTPException(status_code=404, detail=error.args[0]) from error
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except IntegrityError as error:  # two grants at once: the partial UNIQUE (one active concession per СИ) holds
+        raise HTTPException(status_code=409, detail="Допуск уже выдан или изменён — обновите карточку СИ") from error
 
 
 @router.get("/{instrument_id}/concession")

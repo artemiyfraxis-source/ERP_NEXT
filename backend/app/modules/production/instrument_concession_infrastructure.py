@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, Index, String, Uuid, select, text
+from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, ForeignKeyConstraint, Index, String, Uuid, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
@@ -22,12 +22,17 @@ CHECKS = {
                                           "(withdrawn_at IS NOT NULL AND withdrawn_by IS NOT NULL AND withdrawn_by_name <> '')",
 }
 ACTIVE_INDEX = "ux_instrument_concession_active"
+OWNER_FK = "fk_instrument_concession_file_owner"
 
 
 class InstrumentConcessionRow(Base):
     __tablename__ = TABLE
     __table_args__ = (
         *(CheckConstraint(sql, name=name) for name, sql in CHECKS.items()),
+        # The file must be this instrument's own (a concession can never point at another СИ's measurement).
+        ForeignKeyConstraint(["instrument_id", "file_id"], ["production_instrument_files.instrument_id",
+                                                           "production_instrument_files.id"], ondelete="RESTRICT",
+                             name=OWNER_FK),
         Index(ACTIVE_INDEX, "instrument_id", unique=True, sqlite_where=text("withdrawn_at IS NULL"),
               postgresql_where=text("withdrawn_at IS NULL")),
     )
@@ -35,8 +40,7 @@ class InstrumentConcessionRow(Base):
     instrument_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_instruments.id", ondelete="RESTRICT"),
                                                 nullable=False)
     # The measurement record the verdict came from: the card's `.s2p` (and the bench item that recorded it, if any).
-    file_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_instrument_files.id", ondelete="RESTRICT"),
-                                          nullable=False)
+    file_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     bench_item_id: Mapped[UUID | None] = mapped_column(Uuid, ForeignKey("production_vna_bench_items.id",
                                                                         ondelete="RESTRICT"))
     fmax_ghz: Mapped[float] = mapped_column(Float, nullable=False)

@@ -195,3 +195,81 @@ def test_a_newer_measurement_is_judged_on_its_own(production_api):
         "content_base64": base64.b64encode(newer.content).decode()}).status_code == 200
     state = client.get(f"/api/production/instruments/{item}/concession").json()
     assert state["active"]["current"] is False and state["measured"]["range_line"] == "Применять до 6 ГГц"
+
+
+# ---- review of 7ad1e823: composite FK, deletion, empty band, concurrent grant, adapter band ------------------------
+
+def test_deleting_a_measurement_with_a_decision_is_a_clear_422_even_after_withdrawal(production_api):
+    client, _ = production_api
+    item, factory = _measured_card(client)
+    with factory() as session:
+        file_id = session.scalar(select(ProductionInstrumentFileRow.id))
+    _admin()
+    assert client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 12}).status_code == 200
+    for _ in range(2):  # active, then revoked: the decision stays in the records
+        _quality()
+        refused = client.delete(f"/api/production/instruments/{item}/files/{file_id}")
+        assert refused.status_code == 422 and "решение владельца" in refused.json()["detail"]
+        _admin()
+        client.post(f"/api/production/instruments/{item}/concession/withdraw")
+
+
+def test_no_measured_points_inside_the_band_is_refused_up_front():
+    measured = characterization(s2p([(5, 1.05, 0.99), (12, 1.25, 0.99), (18, 1.4, 0.98)]))
+    with pytest.raises(ProductionValidationError, match="нет измеренных точек"):
+        bound((measured,), norm_by_id(ESCC), 1, top_ghz=18, applicable_ghz=0.0)
+
+
+def test_a_concurrent_second_grant_is_a_409_not_a_500(production_api, monkeypatch):
+    from app.workflows import instrument_concessions_api as api
+    client, _ = production_api
+    item, _ = _measured_card(client)
+    _admin()
+    monkeypatch.setattr(api, "active_row", lambda session, instrument_id: None)  # both requests saw «no active one»
+    assert client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 12}).status_code == 200
+    again = client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 12})
+    assert again.status_code == 409 and "обновите" in again.json()["detail"]
+
+
+def test_a_concession_cannot_point_at_another_instruments_file(production_api):
+    from sqlalchemy.exc import IntegrityError
+    from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
+    client, _ = production_api
+    item, factory = _measured_card(client)
+    other = create(client, number="СИ.035", name="Переход SMA розетка – SMA розетка S-323", interfaces=SMA_FF)
+    with factory() as session:
+        file_id = session.scalar(select(ProductionInstrumentFileRow.id))
+        from uuid import UUID
+        from sqlalchemy import text
+        session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")  # SQLite checks FKs only when asked
+        session.add(InstrumentConcessionRow(
+            id=uuid4(), instrument_id=UUID(other), file_id=file_id, fmax_ghz=12, worst_vswr=1.25, worst_vswr_ghz=12,
+            max_loss_db=0.1, max_loss_ghz=12, granted_at=datetime(2026, 12, 1), granted_by=ADMIN_ID, granted_by_name="А"))
+        with pytest.raises(IntegrityError):
+            session.flush()
+
+
+def test_public_passport_and_pdf_carry_the_concession(production_api):
+    from uuid import UUID
+    from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
+    from app.modules.production.instrument_passport import passport_pdf
+    from app.modules.production.instrument_public import public_passport
+    from app.modules.production.rf_infrastructure import RfRepository
+    from app.workflows.instrument_labels import current_measurement
+    client, _ = production_api
+    item, factory = _measured_card(client)
+    _admin()
+    assert client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 12}).status_code == 200
+    with factory() as session:
+        card = SqlAlchemyInstrumentRepository(session).get(UUID(item))
+        rf = RfRepository(session).get(card.id)
+        file_id, measured = current_measurement(session, card.id)
+        from app.modules.production.instrument_concession_infrastructure import concession_for
+        concession = concession_for(session, card.id, file_id)
+        assert concession is not None
+        plain = public_passport(card, rf, measured)
+        admitted = public_passport(card, rf, measured, concession=concession)
+        assert plain.usage.range_line == "Применять до 6 ГГц" and "Допущен" not in plain.usage.range_line
+        assert admitted.usage.range_line.startswith("Допущен к применению до 12 ГГц")
+        assert admitted.usage.check == plain.usage.check          # the verdict stays as measured
+        assert passport_pdf(card, rf, measured, generated=datetime(2026, 12, 2, 9, 0), concession=concession).startswith(b"%PDF")

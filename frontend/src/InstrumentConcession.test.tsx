@@ -51,3 +51,11 @@ it("shows the refusal and keeps the button off; no grant button without the righ
   expect(await screen.findByText("Применять до 6 ГГц")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Допустить с отклонением…" })).toBeNull();
 });
+
+it("tells that the owner's decision belongs to the earlier measurement once a newer one is in the card", async () => {
+  const stale = { ...base, active: { id: "c1", fmax_ghz: 12, line: "Допущен к применению до 12 ГГц", label_line: "",
+    granted_at: "2026-12-01T12:00:00", granted_by: "Васильев А.", current: false } };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(stale));
+  render(<InstrumentConcession instrumentId="si034" refreshKey={0} />);
+  expect(await screen.findByText(/Решение владельца относится к прежнему замеру — отзовите или выдайте заново/)).toBeInTheDocument();
+});

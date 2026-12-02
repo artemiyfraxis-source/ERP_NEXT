@@ -69,7 +69,7 @@ export function InstrumentConcession({ instrumentId, refreshKey }: { instrumentI
       {state.active && <><dt>Допуск</dt><dd>
         <strong className={state.active.current ? "tone-ok" : "tone-neutral"}>{state.active.line}</strong>
         <span className="muted-text"> · {state.active.granted_by}, {formatDateTime(state.active.granted_at)}</span>
-        {!state.active.current && <span className="tone-warn"> — не действует: в карточке новый замер</span>}
+        {!state.active.current && <span className="tone-warn"> — не действует: в карточке новый замер. Решение владельца относится к прежнему замеру — отзовите или выдайте заново</span>}
       </dd></>}
       {state.ports && <><dt>Порты ВАЦ</dt><dd>{state.ports}</dd></>}
       {state.orientation && <><dt>Подключение</dt><dd>{state.orientation}

@@ -4,7 +4,8 @@
 `production_instrument_concessions` — допуск на замер: FK на СИ, на файл замера в карточке (по нему решён вердикт) и,
 если замер записан с рабочего места ВАЦ, на строку замера сеанса. Замер и его вердикт не меняются. fmax > 0; худшие
 КСВН и потери в пределах fmax — для этикетки; кто и когда допустил и отозвал — обязательно парами. Один действующий
-допуск на СИ (частичный UNIQUE по `withdrawn_at IS NULL`).
+допуск на СИ (частичный UNIQUE по `withdrawn_at IS NULL`). Файл замера обязан принадлежать этому же СИ: составной
+FK (instrument_id, file_id) → production_instrument_files(instrument_id, id) поверх нового UNIQUE-индекса файлов.
 
 Новая пустая таблица: данные не меняются, не DESTRUCTIVE. Откат отказывает, пока есть записи: это решения владельца.
 """
@@ -20,6 +21,9 @@ DESTRUCTIVE = False
 
 TABLE = "production_instrument_concessions"
 ACTIVE_INDEX = "ux_instrument_concession_active"
+FILES = "production_instrument_files"
+FILES_OWNER_INDEX = "uq_production_instrument_files_owner"
+OWNER_FK = "fk_instrument_concession_file_owner"
 # Frozen copy of instrument_concession_infrastructure.CHECKS: never import app code here.
 CHECKS = {
     "ck_instrument_concession_fmax": "fmax_ghz > 0 AND fmax_ghz <= 110",
@@ -32,13 +36,13 @@ CHECKS = {
 
 
 def upgrade() -> None:
+    op.create_index(FILES_OWNER_INDEX, FILES, ["instrument_id", "id"], unique=True)
     op.create_table(
         TABLE,
         sa.Column("id", sa.Uuid(), primary_key=True),
         sa.Column("instrument_id", sa.Uuid(), sa.ForeignKey("production_instruments.id", ondelete="RESTRICT"),
                   nullable=False),
-        sa.Column("file_id", sa.Uuid(), sa.ForeignKey("production_instrument_files.id", ondelete="RESTRICT"),
-                  nullable=False),
+        sa.Column("file_id", sa.Uuid(), nullable=False),
         sa.Column("bench_item_id", sa.Uuid(), sa.ForeignKey("production_vna_bench_items.id", ondelete="RESTRICT"),
                   nullable=True),
         sa.Column("fmax_ghz", sa.Float(), nullable=False),
@@ -53,6 +57,8 @@ def upgrade() -> None:
         sa.Column("withdrawn_by", sa.Uuid(), nullable=True),
         sa.Column("withdrawn_by_name", sa.String(200), nullable=True),
         *(sa.CheckConstraint(sql, name=name) for name, sql in CHECKS.items()),
+        sa.ForeignKeyConstraint(["instrument_id", "file_id"], [f"{FILES}.instrument_id", f"{FILES}.id"],
+                                ondelete="RESTRICT", name=OWNER_FK),
     )
     op.create_index(ACTIVE_INDEX, TABLE, ["instrument_id"], unique=True,
                     sqlite_where=sa.text("withdrawn_at IS NULL"), postgresql_where=sa.text("withdrawn_at IS NULL"))
@@ -64,3 +70,4 @@ def downgrade() -> None:
         raise RuntimeError(f"{TABLE}: {count} допусков с отклонением (0227) — это решения владельца, откат их потерял бы")
     op.drop_index(ACTIVE_INDEX, table_name=TABLE)
     op.drop_table(TABLE)
+    op.drop_index(FILES_OWNER_INDEX, table_name=FILES)

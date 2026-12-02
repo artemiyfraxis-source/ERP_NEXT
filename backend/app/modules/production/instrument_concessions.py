@@ -113,6 +113,7 @@ def bound(measurements, norm: Norm | None, fmax_ghz: float, *, top_ghz: float, a
         raise ProductionValidationError(f"Замер и так соответствует норме до {_ghz(applicable_ghz)} ГГц — допуск не нужен")
     edge = fmax_ghz + TOLERANCE_GHZ
     worst = (0.0, 0.0, None)
+    seen = False
     excess = (-1e9, 0.0, 0.0, 0.0)
     loss = (0.0, 0.0)
     loss_refusal = ""
@@ -123,6 +124,7 @@ def bound(measurements, norm: Norm | None, fmax_ghz: float, *, top_ghz: float, a
             if f != g or ghz > edge:
                 continue
             value = max(left, right)
+            seen = True
             limit = norm.limit(ghz)
             if value > worst[0]:
                 worst = (value, ghz, limit)
@@ -139,6 +141,8 @@ def bound(measurements, norm: Norm | None, fmax_ghz: float, *, top_ghz: float, a
             if limit is not None and value > limit + 1e-12 and not loss_refusal:
                 loss_refusal = (f"На {ghz_text(ghz)} ГГц потери {_num(value)} дБ при норме ≤ {_num(limit)} дБ — "
                                 "по потерям допуск с отклонением не даётся")
+    if not seen:
+        raise ProductionValidationError(f"До {_ghz(fmax_ghz)} ГГц в замере нет измеренных точек — допускать нечего")
     refusal = ""
     if excess[0] > VSWR_MARGIN + 1e-9:
         refusal = (f"На {ghz_text(excess[1])} ГГц КСВН {_num(excess[2])} при норме ≤ {_num(excess[3])} — превышение "
