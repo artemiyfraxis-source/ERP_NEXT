@@ -16,6 +16,7 @@ from app.main import app
 from app.modules.identity import domain
 from app.modules.identity.domain import ACCESS_LEVELS, FULL_ACCESS_LEVELS, LEVEL_SECTION_LABELS
 from app.modules.identity.level_migration import GATES, OLD_SECTIONS, passes_after
+from app.modules.production import api as production_api
 from app.modules.references.api import _map_rights
 from app.modules.shipping import api as shipping_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
@@ -64,6 +65,8 @@ DEPENDENCIES = {
     "instrument_concession": instrument_concessions_api.instrument_concession_principal,
     # «Паспорта» и печать паспорта качества (01.12.2026): просмотр «Производства» или «ОТК», без права правки.
     "passports_view": coax_vswr_api.passport_print_principal,
+    # «Обновить норму ОТК» задания (0228, 02.12.2026): мастер или ОТК — правка «Производства» или «ОТК».
+    "qc_norm": production_api.qc_norm_principal,
 }
 
 

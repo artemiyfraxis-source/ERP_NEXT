@@ -283,12 +283,20 @@ def _current_document(card, shown) -> dict[str, Any] | None:
     return dict(card.document or {})
 
 
+def acceptance_revision(task) -> int | None:
+    """Ревизия ЭТК, по которой ОТК судит задание: «Обновить норму ОТК» (`qc_norm_revision`, ревизия новее закреплённой,
+    отличается от неё только нормой приёмки), иначе закреплённая."""
+    override = getattr(task, "qc_norm_revision", None)
+    return override if override is not None else task.techcard_revision
+
+
 def _task_etk(
     techcards_factory: Callable[[], Any] | None, task,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]:
-    """(документ закреплённой ревизии ЭТК задания, ссылка на неё, документ текущей выданной ревизии — когда она другая).
-    Нет ЭТК — пустой документ, пустая ссылка и None."""
-    empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": task.techcard_revision,
+    """(документ ревизии ЭТК, по которой ОТК судит задание — закреплённой или «нормы ОТК» (`acceptance_revision`),
+    ссылка на неё, документ текущей выданной ревизии — когда она другая). Нет ЭТК — пустой документ, пустая ссылка и
+    None."""
+    empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": acceptance_revision(task),
              "current_revision": None, "fallback": None}
     if techcards_factory is None:
         return {}, empty, None
@@ -298,8 +306,13 @@ def _task_etk(
             card = issued_card_for_item(techcards, task.project, task.item)
         if card is None:
             return {}, empty, None
-        shown, info = pinned_card(techcards, card, task.techcard_revision)
-    return dict(shown.document or {}), {
+        shown, info = pinned_card(techcards, card, acceptance_revision(task))
+    document = dict(shown.document or {})
+    if getattr(task, "qc_norm_revision", None) is not None and isinstance(document.get(NORM_KEY), Mapping):
+        # Норма из «Обновить нормы ОТК»: замер хранит в снимке нормы её ревизию — паспорт и карточка ОТК называют
+        # ревизию, по которой судили замер, а не только текущую норму задания.
+        document[NORM_KEY] = {**document[NORM_KEY], "etkRevision": info["pinned"]}
+    return document, {
         "techcard_id": str(card.id), "item_index": card.item_index, "product_name": card.product_name,
         "revision": info["pinned"] if info["pinned"] is not None else card.revision,
         "current_revision": info["current"], "fallback": info["fallback"],
@@ -545,7 +558,7 @@ def coax_tasks(
     refs = CoaxRefs(refs_factory)
     rows = []
     for task in tasks:
-        key = (task.techcard_id, task.techcard_revision, task.project, task.item)
+        key = (task.techcard_id, acceptance_revision(task), task.project, task.item)
         found = documents.get(key)
         if found is None or coax_config(found[0]) is None:
             continue
@@ -561,7 +574,7 @@ def coax_tasks(
         rows.append({
             "id": str(task.id), "number": task.number, "name": task.name, "item": task.item, "project": task.project,
             "quantity": task.quantity, "status": task.status.value,
-            "etk_revision": task.techcard_revision if task.techcard_revision is not None else current_revision,
+            "etk_revision": acceptance_revision(task) if task.techcard_revision is not None else current_revision,
             "norm": {"status": shown["status"], "vswr_max": shown["vswr_max"], "source": shown["source"],
                      "band_mhz": shown["band_mhz"]},
             "control": control,
@@ -582,7 +595,7 @@ def _etk_documents(techcards_factory: Callable[[], Any] | None, tasks) -> dict[t
     by_card: dict[tuple[Any, Any], EtkDocuments] = {}
     with techcards_factory() as techcards:
         for task in tasks:
-            key = (task.techcard_id, task.techcard_revision, task.project, task.item)
+            key = (task.techcard_id, acceptance_revision(task), task.project, task.item)
             if key in found:
                 continue
             card = techcards.techcards.get(task.techcard_id) if task.techcard_id else None
@@ -590,9 +603,9 @@ def _etk_documents(techcards_factory: Callable[[], Any] | None, tasks) -> dict[t
                 card = issued_card_for_item(techcards, task.project, task.item)
             if card is None:
                 continue
-            card_key = (card.id, task.techcard_revision)
+            card_key = (card.id, acceptance_revision(task))
             if card_key not in by_card:
-                shown, _info = pinned_card(techcards, card, task.techcard_revision)
+                shown, _info = pinned_card(techcards, card, acceptance_revision(task))
                 by_card[card_key] = (dict(shown.document or {}), _current_document(card, shown), card.revision)
             found[key] = by_card[card_key]
     return found
@@ -750,6 +763,16 @@ def serial_passport_pdf(
                          download=download)
 
 
+def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], latest) -> Any:
+    """Ревизия ЭТК нормы паспорта: замера нет — ревизия, по которой ОТК судит задание; замер есть — та, по которой
+    судили его (снимок `etkRevision` после «Обновить норму ОТК», иначе закреплённая ревизия задания)."""
+    if latest is None:
+        return etk["revision"]
+    if isinstance(norm, Mapping) and norm.get("etkRevision") is not None:
+        return norm["etkRevision"]
+    return task.techcard_revision if task.techcard_revision is not None else etk["revision"]
+
+
 def passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
     """JSON паспорта изделия задания по позиции — общий для экрана ОТК, PDF и электронного паспорта."""
     serial, rows = _serial_measurements(uow_factory, task, position)
@@ -811,7 +834,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
         "etk": etk,
         "norm": {
             **_norm_result(norm),
-            "basis": ((f"ЭТК {etk['item_index']}, ревизия {etk['revision']}" if etk["techcard_id"]
+            "basis": ((f"ЭТК {etk['item_index']}, ревизия {_judged_revision(task, etk, norm, latest)}" if etk["techcard_id"]
                        else "ЭТК задания не найдена")
                       + (f"; {norm['basis']}" if isinstance(norm, Mapping) and norm.get("basis") else "")),
             "from_snapshot": latest is not None,

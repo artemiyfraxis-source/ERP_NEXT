@@ -5,6 +5,7 @@ the card through this function and never touches the techcards infrastructure.""
 
 import re
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import replace
 from typing import Any
 from uuid import UUID
@@ -160,3 +161,51 @@ def pinned_card(uow: Any, card: ProjectTechcard, revision: int | None) -> tuple[
         return card, info
     info["newer"] = current > revision
     return replace(card, document=row.document), info
+
+
+# What a revision may change and still be «only the acceptance norm» (owner 02.12.2026): the VSWR norm, band, loss and
+# «Контроль КСВН» of the assembly — the document key `coaxVswrNorm`, their inputs in `build_config.coax`, the
+# «Контроль КСВН» operation's norm fields and the wording of its «Контроль» step(s) (band, limit, method:
+# `etk_builder.vswr_step` / `_short_vswr`) — and the provenance stamps of `source` (builders write only these three;
+# the card content they stamp is compared in the operations). Any other step of that operation is compared as is.
+_ACCEPTANCE_COAX_KEYS = ("vswrNorm", "vswrCustomer", "vswrControl")
+_ACCEPTANCE_FIELDS = ("coaxVswrNorm", "coaxVswrControl")
+_ACCEPTANCE_OPERATION = "coaxVswr"
+_ACCEPTANCE_STEP = "Контроль"
+_PROVENANCE_KEYS = ("operation_library_commit", "technology_snapshot", "templates")
+
+
+def _without_acceptance(document: Mapping[str, Any]) -> dict[str, Any]:
+    stripped = deepcopy(dict(document))
+    stripped.pop("coaxVswrNorm", None)
+    source = stripped.get("source")
+    if isinstance(source, dict):
+        for key in _PROVENANCE_KEYS:
+            source.pop(key, None)
+    config = stripped.get("build_config")
+    coax = config.get("coax") if isinstance(config, dict) else None
+    if isinstance(coax, dict):
+        for key in _ACCEPTANCE_COAX_KEYS:
+            coax.pop(key, None)
+    for operation in stripped.get("operations") or ():
+        if not isinstance(operation, dict) or operation.get("type") != _ACCEPTANCE_OPERATION:
+            continue
+        fields = operation.get("fields")
+        if isinstance(fields, dict):
+            for key in _ACCEPTANCE_FIELDS:
+                fields.pop(key, None)
+        card = operation.get("card")
+        for step in (card.get("steps") or ()) if isinstance(card, dict) else ():
+            if isinstance(step, dict) and step.get("kind") == _ACCEPTANCE_STEP:
+                step.pop("text", None)
+                step.pop("tolerance", None)
+    return stripped
+
+
+def acceptance_only_change(pinned: Mapping[str, Any] | None, current: Mapping[str, Any] | None) -> bool:
+    """True when two ETK documents differ only in the acceptance data ОТК reads (VSWR / loss norm, band, «Контроль
+    КСВН» and its wording) — cutting, BOM, operations, times, tooling and route are the same. Identical documents are
+    not a change; a missing document never qualifies."""
+    if not isinstance(pinned, Mapping) or not isinstance(current, Mapping) or not pinned or not current:
+        return False
+    return pinned != current and _without_acceptance(pinned) == _without_acceptance(current)
