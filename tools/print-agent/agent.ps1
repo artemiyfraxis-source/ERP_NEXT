@@ -20,6 +20,9 @@
  SumatraPDF (sumatraPath в config.json или своя папка агента — скачивается сам; SHA-256 сверяется перед каждой печатью) с -print-settings
  "duplexlong,color"; без SumatraPDF — движком Windows с двусторонней печатью драйвера. Без сканера и без documentPrinter
  принтером документов считается принтер Windows по умолчанию (не этикеточный и не виртуальный) — Canon у ПК ОТК.
+ МФУ одной кнопкой (2.13.8, 02.12.2026): скан с карточки — цветной в наибольшем разрешении сканера до 600 dpi (WIA: наибольшее
+ из разрешений, что принимает сканер; PDF больше 18 МБ — страницы ужимаются до 300 dpi); печать любого документа — SumatraPDF
+ с color / monochrome из ERP, без него — движок Windows в цвете или ч/б с наибольшим разрешением принтера (до 600 dpi).
 #>
 [CmdletBinding()]
 param(
@@ -44,7 +47,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.7'
+$script:AgentVersion = '2.13.8'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -2395,6 +2398,55 @@ function ConvertTo-ScanPage {
     }
 }
 
+# 2.13.8: наибольшее разрешение WIA, не выше Cap — из списка (SubType 2) или диапазона (SubType 1) свойства 6147.
+function Select-WiaDpi {
+    param($Property, [int]$Cap)
+    $subType = [int]$Property.SubType
+    if ($subType -eq 2) {
+        $fit = @(@($Property.SubTypeValues) | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 -and $_ -le $Cap } | Sort-Object -Descending)
+        if ($fit.Count) { return $fit[0] }
+    } elseif ($subType -eq 1) {
+        $min = [int]$Property.SubTypeMin; $max = [int]$Property.SubTypeMax; $step = [Math]::Max(1, [int]$Property.SubTypeStep)
+        $top = [Math]::Min($Cap, $max)
+        if ($top -ge $min) { return $min + [Math]::Floor(($top - $min) / $step) * $step }
+    }
+    return $Cap
+}
+
+# Скан больше лимита ERP (20 МБ; цвет 600 dpi — 3–8 МБ на лист): страницы ужимаются до 300 dpi, чтобы файл дошёл.
+$script:ScanBytesLimit = 18MB
+function Resize-ScanPage {
+    param($Page, [double]$Scale)
+    Add-Type -AssemblyName System.Drawing
+    $inStream = New-Object IO.MemoryStream(,[byte[]]$Page.Bytes)
+    $src = $small = $graphics = $output = $ep = $null
+    try {
+        $src = [Drawing.Image]::FromStream($inStream)
+        $width = [Math]::Max(1, [int][Math]::Round($src.Width * $Scale)); $height = [Math]::Max(1, [int][Math]::Round($src.Height * $Scale))
+        $small = New-Object Drawing.Bitmap($width, $height, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
+        $graphics = [Drawing.Graphics]::FromImage($small)
+        $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $graphics.DrawImage($src, 0, 0, $width, $height)
+        $codec = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $ep = New-Object Drawing.Imaging.EncoderParameters 1
+        $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]80)
+        $output = New-Object IO.MemoryStream
+        $small.Save($output, $codec, $ep)
+        return @{ Bytes = $output.ToArray(); Width = $width; Height = $height }
+    } finally {
+        foreach ($resource in @($graphics, $small, $src, $output, $ep, $inStream)) { if ($null -ne $resource) { $resource.Dispose() } }
+    }
+}
+
+function Limit-ScanPages {
+    param([object[]]$Pages, [double]$DpiX, [double]$DpiY)
+    $total = 0; foreach ($page in $Pages) { $total += ([byte[]]$page.Bytes).Length }
+    if ($total -le $script:ScanBytesLimit -or $DpiX -le 300) { return @{ Pages = $Pages; DpiX = $DpiX; DpiY = $DpiY } }
+    $scale = 300 / $DpiX
+    Write-Log ("Скан: {0:N1} МБ при {1} dpi — больше лимита, ужимаю до 300 dpi" -f ($total / 1MB), $DpiX)
+    return @{ Pages = @($Pages | ForEach-Object { Resize-ScanPage $_ $scale }); DpiX = 300; DpiY = $DpiY * $scale }
+}
+
 # Minimal PDF writer: one JPEG XObject per page; offsets and lengths are byte counts.
 function New-ScanPdf {
     param([object[]]$Pages, [double]$DpiX = 300, [double]$DpiY = 300)
@@ -2464,8 +2516,11 @@ function Invoke-WiaScan {
     try {
         $item = $scanner.Items.Item(1)
         # 6146 — тип изображения (1 цвет, 2 оттенки серого), 6147/6148 — разрешение; драйвер может их не принять.
+        # 2.13.8: разрешение — наибольшее, что принимает сканер, не выше заданного ERP (до 600 dpi).
         $intent = if ($options.Color -eq 'color') { 1 } else { 2 }
-        foreach ($p in @(@(6146, $intent), @(6147, $options.Dpi), @(6148, $options.Dpi))) {
+        $best = $options.Dpi
+        try { $best = Select-WiaDpi $item.Properties.Item('6147') $options.Dpi } catch {}
+        foreach ($p in @(@(6146, $intent), @(6147, $best), @(6148, $best))) {
             try { $item.Properties.Item([string]$p[0]).Value = $p[1] } catch {}
         }
         $dpiX = $dpiY = $options.Dpi
@@ -2485,7 +2540,8 @@ function Invoke-WiaScan {
             }
             $pages.Add((ConvertTo-ScanPage -Bytes ([byte[]]$img.FileData.BinaryData)))
         } while ($feeder)
-        return ConvertTo-ScanDocument -Pages $pages.ToArray() -DpiX $dpiX -DpiY $dpiY
+        $fitted = Limit-ScanPages -Pages $pages.ToArray() -DpiX $dpiX -DpiY $dpiY
+        return ConvertTo-ScanDocument -Pages $fitted.Pages -DpiX $fitted.DpiX -DpiY $fitted.DpiY
     } finally {
         if ($null -ne $originalSource) {
             try { $scanner.Properties.Item('3088').Value = $originalSource }
@@ -2500,7 +2556,8 @@ function Invoke-ScannerScan {
         $scan = Invoke-EsclScan -Address $Address -Settings $Settings
         if ($scan.Mime -eq 'image/jpeg') {
             $dpi = (Get-ScanOptions $Settings).Dpi
-            return ConvertTo-ScanDocument -Pages @((ConvertTo-ScanPage -Bytes $scan.Bytes)) -DpiX $dpi -DpiY $dpi
+            $fitted = Limit-ScanPages -Pages @((ConvertTo-ScanPage -Bytes $scan.Bytes)) -DpiX $dpi -DpiY $dpi
+            return ConvertTo-ScanDocument -Pages $fitted.Pages -DpiX $fitted.DpiX -DpiY $fitted.DpiY
         }
         return $scan
     }
@@ -2703,6 +2760,16 @@ function Invoke-DocumentProgress {
     try { & $OnProgress } catch { Write-Log "Печать документа: продление не ушло: $($_.Exception.Message)" }
 }
 
+# Наибольшее разрешение очереди (Custom с наибольшим X, иначе High) и с каким рисовать страницы: 300…600 dpi.
+function Select-PrintResolution {
+    param([object[]]$Resolutions)
+    $custom = @($Resolutions | Where-Object { [string]$_.Kind -eq 'Custom' -and [int]$_.X -gt 0 } | Sort-Object { [int]$_.X } -Descending)
+    $best = if ($custom.Count) { $custom[0] } else { @($Resolutions | Where-Object { [string]$_.Kind -eq 'High' })[0] }
+    $dpi = if ($best -and [int]$best.X -gt 0) { [Math]::Min(600, [Math]::Max(300, [int]$best.X)) } else { 300 }
+    if ($best -and [int]$best.X -le 0) { $dpi = 600 }
+    return @{ Resolution = $best; Dpi = $dpi }
+}
+
 function Invoke-DocumentPrint {
     param([string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [string]$ToFile, [int]$ExpectedPages, [scriptblock]$OnProgress,
         [switch]$Duplex, [switch]$Color)
@@ -2711,7 +2778,7 @@ function Invoke-DocumentPrint {
     $document = $opened.Document
     $pages = [int]$document.PageCount
     $print = New-Object Drawing.Printing.PrintDocument
-    $state = @{ next = 0; total = $pages * [Math]::Max(1, $Copies); failure = $null; printed = 0
+    $state = @{ next = 0; total = $pages * [Math]::Max(1, $Copies); failure = $null; printed = 0; dpi = 300
         nextProgress = [DateTime]::UtcNow.AddSeconds($script:DocumentProgressEverySec) }
     try {
         if ($pages -lt 1) { throw 'В PDF нет страниц' }
@@ -2723,7 +2790,11 @@ function Invoke-DocumentPrint {
         if (-not $print.PrinterSettings.IsValid) { throw "Очередь Windows «$PrinterName» не найдена" }
         # 2.13.7: паспорт ОТК — двусторонний лист (переворот по длинной стороне) в цвете, если драйвер умеет.
         if ($Duplex -and $print.PrinterSettings.CanDuplex) { $print.PrinterSettings.Duplex = [Drawing.Printing.Duplex]::Vertical }
-        if ($Color) { $print.DefaultPageSettings.Color = $true }
+        # 2.13.8: цвет или ч/б — как выбрано в ERP; наибольшее разрешение принтера, страницы рисуются с ним (до 600 dpi).
+        $print.DefaultPageSettings.Color = [bool]$Color
+        $chosen = Select-PrintResolution @($print.PrinterSettings.PrinterResolutions)
+        if ($chosen.Resolution) { $print.DefaultPageSettings.PrinterResolution = $chosen.Resolution }
+        $state.dpi = $chosen.Dpi
         # Только для проверки на ПК разработчика: «Microsoft Print to PDF» без окна выбора файла.
         if ($ToFile) { $print.PrinterSettings.PrintToFile = $true; $print.PrinterSettings.PrintFileName = $ToFile }
         $print.DocumentName = "ERP: $Title"
@@ -2740,7 +2811,7 @@ function Invoke-DocumentPrint {
             $page = $null
             try {
                 if ($state.failure) { throw $state.failure }
-                $page = ConvertFrom-PdfPage -Document $document -Index ($state.next % $pages)
+                $page = ConvertFrom-PdfPage -Document $document -Index ($state.next % $pages) -Dpi $state.dpi
                 $bounds = $e.PageBounds
                 $rect = Get-PrintRectangle $page.WidthIn $page.HeightIn $bounds.Width $bounds.Height $e.PageSettings.HardMarginX $e.PageSettings.HardMarginY
                 $e.Graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -2836,7 +2907,8 @@ function Find-SumatraPdf {
 
 function Get-SumatraSettings {
     param([int]$Copies, [switch]$Duplex, [switch]$Color)
-    $parts = @(if ($Duplex) { 'duplexlong' }; if ($Color) { 'color' }; if ($Copies -gt 1) { "${Copies}x" })
+    # 2.13.8: цвет задаётся всегда — color или monochrome (иначе драйвер решает сам).
+    $parts = @(if ($Duplex) { 'duplexlong' }; if ($Color) { 'color' } else { 'monochrome' }; if ($Copies -gt 1) { "${Copies}x" })
     return ($parts -join ',')
 }
 
@@ -2914,8 +2986,9 @@ function Invoke-DocumentPollOnce {
                 try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -Cached } catch { Write-Log "Отчёт серверу не ушёл: $($_.Exception.Message)" }
                 Send-DocumentLease -Base $Base -AuthToken $AuthToken -MachineId $machineId -Job $job
             }
-            $duplex = [bool]$job.duplex; $color = [bool]$job.color
-            $sumatra = if ($duplex -or $color) { Find-SumatraPdf } else { '' }
+            # 2.13.8: любой документ — SumatraPDF (цвет / ч/б из ERP); прежний сервер цвета не присылает — цветная.
+            $duplex = [bool]$job.duplex; $color = if ($null -eq $job.color) { $true } else { [bool]$job.color }
+            $sumatra = Find-SumatraPdf
             if ($sumatra) {
                 Invoke-SumatraPrint -Exe $sumatra -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
                     -OnProgress $progress -Duplex:$duplex -Color:$color
@@ -2927,6 +3000,7 @@ function Invoke-DocumentPollOnce {
             $outcome = 'spooled'
             $how = if ($sumatra) { ', SumatraPDF' } else { '' }
             $how += if ($duplex) { ', двусторонняя' } else { '' }
+            $how += if ($color) { ', цветная' } else { ', ч/б' }
             Write-Log "Документ отправлен на печать: $($job.id) «$($job.title)», страниц $sheets, очередь «$($job.printer)»$how"
         }
     } catch {

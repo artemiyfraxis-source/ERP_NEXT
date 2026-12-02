@@ -27,8 +27,20 @@ const PRINT_STATUS: Record<DocumentPrint["status"], [string, Tone]> = {
   pending: ["В очереди", "neutral"], taken: ["Печатает", "neutral"], spooled: ["Отправлено на МФУ", "ok"], failed: ["Ошибка", "danger"],
   unknown: ["Не подтверждено", "warn"], cancelled: ["Отменено", "neutral"],
 };
-const COLORS: [ScanColor, string][] = [["gray", "Ч/б"], ["color", "Цветной"]];
-const DPIS = [150, 300, 600];
+// Печать (02.12.2026): цветная или ч/б, всегда в наибольшем качестве; выбор помнится для каждого ПК в этом браузере.
+const PRINT_MODES: [boolean, string][] = [[true, "Цветная"], [false, "Ч/б"]];
+
+function usePrintColor(machineId: string): [boolean, (color: boolean) => void] {
+  const key = `mfp-print-color:${machineId}`;
+  const [color, setColor] = useState<boolean>(() => {
+    try { return window.localStorage.getItem(key) !== "mono"; } catch { return true; }
+  });
+  const choose = (next: boolean) => {
+    setColor(next);
+    try { window.localStorage.setItem(key, next ? "color" : "mono"); } catch { /* приватный режим — только на этот раз */ }
+  };
+  return [color, choose];
+}
 const COPIES_MAX = 50;
 /** Агент, который печатает документы на МФУ (tools/print-agent, 2.12.0). */
 export const DOCUMENT_AGENT = "2.12.0";
@@ -226,9 +238,8 @@ function mfpStatus(view: MfpView): { title: string; tone: Tone; hint?: string } 
   return { title: "Готово", tone: "neutral" };
 }
 
-function ScanBlock({ view, reload, machineId }: { view: MfpView; reload: () => void; machineId: string }) {
-  const [color, setColor] = useState<ScanColor>("gray");
-  const [dpi, setDpi] = useState(300);
+/** «Сканировать» одной кнопкой (владелец 02.12.2026): всегда цветной в наибольшем разрешении сканера (до 600 dpi). */
+function ScanBlock({ view, reload, machineId, printColor }: { view: MfpView; reload: () => void; machineId: string; printColor: boolean }) {
   const [scanner, setScanner] = useState("");
   const [note, setNote] = useState<Note>(null);
   const [copies, setCopies] = useState(1);
@@ -242,23 +253,16 @@ function ScanBlock({ view, reload, machineId }: { view: MfpView; reload: () => v
   const printer = view.printers.find((item) => item.present)?.name ?? "";
   const why = !view.online ? "нет связи с ПК" : !chosen ? "сканер не найден" : open ? "идёт скан" : "";
   const start = (append?: string) => void run("scan", () => warehouseDevicesApi.scan(machineId, {
-    scanner: chosen, color, dpi, ...(append ? { append_to: append } : {}) }), append ? "Следующая страница — сканирую" : "Сканирую", setNote);
+    scanner: chosen, ...(append ? { append_to: append } : {}) }), append ? "Следующая страница — сканирую" : "Сканирую", setNote);
   return <section className="device-block" aria-label="Сканирование">
     <h3 className="device-h3">Сканировать</h3>
-    <div className="device-options">
-      <div className="seg-tabs sub" role="radiogroup" aria-label="Цвет">
-        {COLORS.map(([id, label]) => <button key={id} type="button" role="radio" aria-checked={color === id} className={color === id ? "on" : ""}
-          onClick={() => setColor(id)}>{label}</button>)}
-      </div>
-      <div className="seg-tabs sub" role="radiogroup" aria-label="Разрешение">
-        {DPIS.map((value) => <button key={value} type="button" role="radio" aria-checked={dpi === value} className={dpi === value ? "on" : ""}
-          onClick={() => setDpi(value)}>{value} dpi</button>)}
-      </div>
-      {live.length > 1 && <label className="device-field">Сканер
+    <p className="machine-cmd-note machine-muted device-mode">Цветной, наибольшее разрешение сканера (до 600 dpi)</p>
+    {live.length > 1 && <div className="device-options">
+      <label className="device-field">Сканер
         <select value={chosen} onChange={(event) => setScanner(event.target.value)} name="mfp-scanner">
           {live.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>}
-    </div>
+        </select></label>
+    </div>}
     <div className="device-actions">
       <button type="button" className="primary device-main" disabled={!!busy || !!why} onClick={() => start()}>Сканировать</button>
       {last && <button type="button" className="secondary device-main" disabled={!!busy || !!why} onClick={() => start(last.id)}
@@ -277,7 +281,7 @@ function ScanBlock({ view, reload, machineId }: { view: MfpView; reload: () => v
           onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
         <button type="button" className="secondary small" disabled={!!busy}
           onClick={() => void run("copy", async () => {
-            await warehouseDevicesApi.printScan(last.id, printer, copies, retry.key(JSON.stringify(["copy", last.id, printer, copies])));
+            await warehouseDevicesApi.printScan(last.id, printer, copies, retry.key(JSON.stringify(["copy", last.id, printer, copies, printColor])), printColor);
             retry.done();
           }, "Копия скана отправлена на МФУ", setNote)}>
           Напечатать копию</button>
@@ -286,7 +290,9 @@ function ScanBlock({ view, reload, machineId }: { view: MfpView; reload: () => v
   </section>;
 }
 
-function PrintBlock({ view, reload, machineId }: { view: MfpView; reload: () => void; machineId: string }) {
+function PrintBlock({ view, reload, machineId, color, setColor }: {
+  view: MfpView; reload: () => void; machineId: string; color: boolean; setColor: (color: boolean) => void;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [copies, setCopies] = useState(1);
   const [printer, setPrinter] = useState("");
@@ -301,8 +307,8 @@ function PrintBlock({ view, reload, machineId }: { view: MfpView; reload: () => 
   const send = () => {
     if (!file) return;
     void run("print", async () => {
-      const request = JSON.stringify(["print", chosen, copies, file.name, file.size, file.lastModified]);
-      await warehouseDevicesApi.print(machineId, chosen, copies, file, retry.key(request));
+      const request = JSON.stringify(["print", chosen, copies, file.name, file.size, file.lastModified, color]);
+      await warehouseDevicesApi.print(machineId, chosen, copies, file, retry.key(request), color);
       retry.done();
       setFile(null);
       if (picker.current) picker.current.value = "";
@@ -320,6 +326,10 @@ function PrintBlock({ view, reload, machineId }: { view: MfpView; reload: () => 
         <input ref={picker} type="file" hidden name="mfp-file" aria-label="Файл для печати"
           accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
       </div>
+      <div className="seg-tabs sub" role="radiogroup" aria-label="Цвет печати">
+        {PRINT_MODES.map(([id, label]) => <button key={label} type="button" role="radio" aria-checked={color === id} className={color === id ? "on" : ""}
+          onClick={() => setColor(id)}>{label}</button>)}
+      </div>
       <label className="device-copies">Копий
         <input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="mfp-copies"
           onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
@@ -333,7 +343,7 @@ function PrintBlock({ view, reload, machineId }: { view: MfpView; reload: () => 
         {file ? `Печатать${copies > 1 ? ` · ${copies} коп.` : ""}` : "Печатать — выберите файл"}</button>
       <button type="button" className="secondary device-main" disabled={!!busy || !!why}
         onClick={() => void run("test", async () => {
-          await warehouseDevicesApi.testPage(machineId, chosen, testRetry.key(JSON.stringify(["test", chosen])));
+          await warehouseDevicesApi.testPage(machineId, chosen, testRetry.key(JSON.stringify(["test", chosen, color])), color);
           testRetry.done();
         }, "Пробная страница отправлена", setNote)}>
         Пробная страница</button>
@@ -402,7 +412,8 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
           return <tr key={job.id}>
             <td className="machine-mono nowrap">{moment(job.at)}</td>
             <td className="device-name" title={job.title}>{job.title}{job.source === "scan" && <span className="machine-muted"> · копия скана</span>}
-              {job.source === "passport" && <span className="machine-muted"> · паспорт ОТК, двусторонний</span>}</td>
+              {job.source === "passport" && <span className="machine-muted"> · паспорт ОТК, двусторонний</span>}
+              {job.color === false && <span className="machine-muted"> · ч/б</span>}</td>
             <td className="num nowrap">{job.pages} × {job.copies}</td>
             <td>{job.by || EMPTY}</td>
             <td className={toneText(tone)}>{text}
@@ -417,12 +428,13 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
 
 export function MfpCardView({ view, reload, machineId }: { view: MfpView; reload: () => void; machineId: string }) {
   const status = mfpStatus(view);
+  const [printColor, setPrintColor] = usePrintColor(machineId);
   const link = [`ПК ${view.pc.name}`, view.pc.last_seen ? `связь ${formatMoment(view.pc.last_seen)}` : "агент ещё не выходил на связь"].join(" · ");
   return <>
     <StatusStrip title={status.title} tone={status.tone} link={link} hint={status.hint} label="Состояние МФУ" />
     <div className="device-columns">
-      <ScanBlock view={view} reload={reload} machineId={machineId} />
-      <PrintBlock view={view} reload={reload} machineId={machineId} />
+      <ScanBlock view={view} reload={reload} machineId={machineId} printColor={printColor} />
+      <PrintBlock view={view} reload={reload} machineId={machineId} color={printColor} setColor={setPrintColor} />
     </div>
     <ScanList scans={view.scans} />
     <PrintList prints={view.prints} reload={reload} />
