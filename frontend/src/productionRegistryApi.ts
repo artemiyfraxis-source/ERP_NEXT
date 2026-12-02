@@ -85,7 +85,11 @@ export interface KbPlan {
 }
 
 export interface KbCard extends RegistryGroup {
+  /** Изделий КБ по отбору списка (поиск, статус, период) — строки `rows`; `items` — вся КБ. */
+  shown: number;
   plan: KbPlan | null;
+  /** План ОТК не собрался (ЭТК, справочник): причина; колонки тогда — по записанным проверкам. */
+  plan_error: string;
   /** Проверки плана КБ — колонки изделий (без ЭТК — записанные в попытках ОТК). */
   columns: CheckKind[];
   rows: RegistryItem[];
@@ -126,9 +130,11 @@ export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGI
 
 export const registryApi = {
   page: (filters: RegistryFilters, offset = 0) => api<RegistryPage>(`/api/production/registry?${registryQuery(filters, offset)}`),
-  kb: (project: string, item: string, cancelled: boolean) => {
+  /** Карточка КБ; изделия — по тому же отбору, что у списка (кроме проекта: КБ уже названа). */
+  kb: (project: string, item: string, filters: RegistryFilters) => {
     const params = new URLSearchParams({ project, item });
-    if (cancelled) params.set("cancelled", "true");
+    if (filters.cancelled) params.set("cancelled", "true");
+    for (const key of ["q", "status", "date_from", "date_to"] as const) if (filters[key]) params.set(key, filters[key]);
     return api<KbCard>(`/api/production/registry/kb?${params.toString()}`);
   },
 };

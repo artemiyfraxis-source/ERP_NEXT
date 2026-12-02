@@ -17,6 +17,7 @@ v2 после просмотра на сервере: группы по зака
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime
@@ -48,6 +49,7 @@ from app.shared.public_url import item_passport_url
 from app.workflows.coax_vswr_api import _task, passport_print_principal
 
 router = APIRouter(prefix="/api/production/registry", tags=["production"])
+logger = logging.getLogger(__name__)
 registry_principal = passport_print_principal   # просмотр «Производства» или «ОТК» — как у «Паспортов»
 
 STATUSES = ("В работе", "Принято ОТК", "Сдано на ГП", "Брак", "На доработке")
@@ -162,6 +164,7 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
             "project": row.project, "item": row.item, "name": row.name or "",
             "task_id": str(row.task_id), "task_number": row.task_number, "task_cancelled": task_cancelled,
             "task_quantity": row.quantity, "task_created_at": row.created_at,
+            "task_revision": row.qc_norm_revision if row.qc_norm_revision is not None else row.techcard_revision,
             "etk_revision": revision, "status": status, "activity": as_utc(activity), "date": _day(activity).isoformat(),
             "checks": checks.get(decided.id, {}) if decided is not None else {},
             "vswr": None if measured is None else {
@@ -195,7 +198,8 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
 
 
 def _public(item: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in item.items() if key not in ("activity", "task_created_at", "task_quantity")}
+    return {key: value for key, value in item.items()
+            if key not in ("activity", "task_created_at", "task_quantity", "task_revision")}
 
 
 def _matches(item: dict[str, Any], words: list[str]) -> bool:
@@ -236,6 +240,24 @@ def _group(project: str, kb: str, items: list[dict[str, Any]]) -> dict[str, Any]
     }
 
 
+def _filter(items: list[dict[str, Any]], *, q: str, project: str, date_from: date | None,
+            date_to: date | None) -> list[dict[str, Any]]:
+    """Отбор изделий без статуса: поиск по словам, проект, период по дате изделия."""
+    words = [word for word in _fold(q).split() if word]
+    wanted_project = _fold(project.strip())
+
+    def kept(item: dict[str, Any]) -> bool:
+        if wanted_project and _fold(item["project"]) != wanted_project:
+            return False
+        if date_from and item["date"] < date_from.isoformat():
+            return False
+        if date_to and item["date"] > date_to.isoformat():
+            return False
+        return not words or _matches(item, words)
+
+    return [item for item in items if kept(item)]
+
+
 @router.get("")
 def production_registry(
     _principal: Annotated[Principal, Depends(registry_principal)],
@@ -254,19 +276,7 @@ def production_registry(
     with uow_factory() as uow:
         items = _items(uow.session, cancelled=cancelled)
     projects = sorted({item["project"] for item in items}, key=_fold)
-    words = [word for word in _fold(q).split() if word]
-    wanted_project = _fold(project.strip())
-
-    def kept(item: dict[str, Any]) -> bool:
-        if wanted_project and _fold(item["project"]) != wanted_project:
-            return False
-        if date_from and item["date"] < date_from.isoformat():
-            return False
-        if date_to and item["date"] > date_to.isoformat():
-            return False
-        return not words or _matches(item, words)
-
-    before_status = [item for item in items if kept(item)]
+    before_status = _filter(items, q=q, project=project, date_from=date_from, date_to=date_to)
     counts = {name: 0 for name in (*STATUSES, CANCELLED_STATUS)}
     for item in before_status:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
@@ -312,6 +322,34 @@ def _plan(task_id: str, factory, techcards, refs, now: datetime) -> dict[str, An
     }
 
 
+def _plans(items: list[dict[str, Any]], factory, techcards, refs, now: datetime) -> tuple[dict[str, Any] | None, list[str], str]:
+    """(план ОТК последнего неотменённого задания КБ, виды проверок по всем ревизиям ЭТК заданий КБ, ошибка плана).
+    Задания на разных ревизиях ЭТК: колонки — объединение видов проверок, план считается раз на ревизию. Сломанная ЭТК
+    или справочник не роняют карточку: план пустой, причина — в `plan_error`, колонки — по записанным проверкам."""
+    live = [entry for entry in items if not entry["task_cancelled"]] or items
+    by_revision: dict[Any, dict[str, Any]] = {}
+    for entry in sorted(live, key=lambda entry: entry["task_created_at"], reverse=True):
+        by_revision.setdefault(entry["task_revision"], entry)
+    latest = max(live, key=lambda entry: entry["task_created_at"])
+    primary: dict[str, Any] | None = None
+    kinds: set[str] = set()
+    errors: list[str] = []
+    for revision, entry in by_revision.items():
+        try:
+            plan = _plan(entry["task_id"], factory, techcards, refs, now)
+        except Exception as error:  # noqa: BLE001 — карточка КБ только читает: план не собрался — показать без него
+            logger.exception("registry: ОТК-план задания %s (ЭТК ред. %s) не собран", entry["task_number"], revision)
+            errors.append(f"план ОТК задания {entry['task_number']} не собран: {error}")
+            continue
+        if plan is None:
+            continue
+        if entry["task_id"] == latest["task_id"]:
+            primary = plan
+        kinds.update(check["kind"] for check in plan["checks"]
+                     if not (check["kind"] == "vswr" and plan["vswr"] is not None and plan["vswr"]["mode"] == "none"))
+    return primary, [kind for kind in CHECK_ORDER if kind in kinds], "; ".join(errors)
+
+
 @router.get("/kb")
 def production_registry_kb(
     _principal: Annotated[Principal, Depends(registry_principal)],
@@ -322,21 +360,25 @@ def production_registry_kb(
     project: Annotated[str, Query(min_length=1, max_length=255)],
     item: Annotated[str, Query(min_length=1, max_length=255)],
     cancelled: bool = False,
+    q: Annotated[str, Query(max_length=200)] = "",
+    status: StatusFilter = "",
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> dict:
-    """Карточка КБ: что и как мерится (план ОТК из ЭТК последнего задания КБ) и изделия с результатами этих проверок."""
+    """Карточка КБ: что и как мерится (план ОТК из ЭТК её заданий) и изделия КБ по тому же отбору, что у списка
+    (поиск, статус, период), с результатами этих проверок."""
     with uow_factory() as uow:
         items = _items(uow.session, cancelled=cancelled, project=project, item=item)
     if not items:
         raise HTTPException(status_code=404, detail=f"У КБ {item} проекта {project} нет изделий")
-    live = [entry for entry in items if not entry["task_cancelled"]] or items
-    latest = max(live, key=lambda entry: entry["task_created_at"])
-    plan = _plan(latest["task_id"], uow_factory, techcards, refs, now)
-    planned = [check["kind"] for check in plan["checks"]] if plan else []
-    # Колонки — проверки плана КБ; без ЭТК — те, что записаны в попытках ОТК.
-    columns = [kind for kind in CHECK_ORDER if kind in planned] if planned else _controls(items)
-    vswr_plan = plan["vswr"] if plan else None
-    if "vswr" in columns and vswr_plan is not None and vswr_plan["mode"] == "none" and not any(entry["vswr"] for entry in items):
-        columns.remove("vswr")
-    items.sort(key=lambda entry: (entry["task_number"], entry["position"]))
-    group = _group(project, item, items)
-    return {**group, "plan": plan, "columns": columns, "rows": [_public(entry) for entry in items]}
+    plan, planned, plan_error = _plans(items, uow_factory, techcards, refs, now)
+    shown = [entry for entry in _filter(items, q=q, project="", date_from=date_from, date_to=date_to)
+             if not status or entry["status"] == status]
+    # Колонки — проверки плана КБ (все её ревизии ЭТК); без плана — те, что записаны в попытках ОТК и замерах.
+    columns = planned or _controls(items)
+    if "vswr" not in columns and any(entry["vswr"] for entry in items):
+        columns = [kind for kind in CHECK_ORDER if kind in {*columns, "vswr"}]
+    shown.sort(key=lambda entry: (entry["task_number"], entry["position"]))
+    # Шапка — вся КБ; строки — изделия по отбору списка (`shown` из `items`).
+    return {**_group(project, item, items), "shown": len(shown), "plan": plan, "plan_error": plan_error,
+            "columns": columns, "rows": [_public(entry) for entry in shown]}

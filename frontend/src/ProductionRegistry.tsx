@@ -4,7 +4,7 @@
 // колонками тех проверок, что есть в плане ОТК её ЭТК (коаксиальная сборка — КСВН и затухание с нормами, жгут — прозвонка,
 // изоляция, размеры). «Карточка» — что и как мерится. Изделия отменённых заданий скрыты, пока не включить «Отменённые
 // задания». Только чтение; клик по изделию — карточка изделия ОТК.
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
@@ -152,7 +152,7 @@ function KbItemsTable({ card, openItem }: { card: KbCard; openItem: (serialId: s
   return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows} columns={itemColumns(card.columns, card.plan)} rowKey={(row) => row.serial_id}
     storageKey={`production-registry-items-${card.columns.join("-")}`} exportName={`Реестр изделий ${card.project} ${card.item}`}
     onRowClick={(row) => openItem(row.serial_id)} rowTitle={(row) => `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
-    phoneCards={false} compactBelow={12} emptyText="Изделий нет" />;
+    phoneCards={false} emptyText="По отбору списка изделий КБ нет" />;
 }
 
 /** Одна строка о плане: «ЭТК ред. 4 · Осмотр · Размеры · КСВН ≤ 1,30 (каждое изделие) · Паспорт». */
@@ -163,35 +163,42 @@ export function planLine(plan: KbPlan | null): string {
   return [`ЭТК ред. ${plan.etk.revision ?? "—"}`, ...checks].join(" · ");
 }
 
-function useKb(group: RegistryGroup, cancelled: boolean) {
+/** Загрузка карточки КБ: один запрос на КБ и отбор — его делят раскрытая строка и окно «Карточка». */
+export type KbLoader = (group: RegistryGroup) => Promise<KbCard>;
+
+function useKb(group: RegistryGroup, loadKb: KbLoader) {
   const [card, setCard] = useState<KbCard | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
     setCard(null); setError("");
-    registryApi.kb(group.project, group.item, cancelled)
+    loadKb(group)
       .then((loaded) => { if (live) setCard(loaded); })
       .catch((reason) => { if (live) setError(failureText(reason, "Изделия КБ не загрузились")); });
     return () => { live = false; };
-  }, [group.project, group.item, cancelled]);
+  }, [group.project, group.item, loadKb]);
   return { card, error };
 }
 
+/** «Изделия по отбору: 3 из 8» — когда раскрытая КБ показывает не все свои изделия. */
+const shownText = (card: KbCard) => card.shown < card.items ? `Изделия по отбору: ${card.shown} из ${card.items}` : `Все изделия КБ: ${card.items}`;
+
 /** Раскрытая группа: план одной строкой и изделия КБ. */
-function KbItems({ group, cancelled, openItem, openCard }: { group: RegistryGroup; cancelled: boolean; openItem: (id: string) => void; openCard: () => void }) {
-  const { card, error } = useKb(group, cancelled);
+function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; loadKb: KbLoader; openItem: (id: string) => void; openCard: () => void }) {
+  const { card, error } = useKb(group, loadKb);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!card) return <p className="empty">Загрузка…</p>;
   return <div className="reg-kb">
-    <div className="reg-kb-plan"><span>{planLine(card.plan)}</span>
+    <div className="reg-kb-plan"><span>{planLine(card.plan)} · {shownText(card)}</span>
       <button type="button" className="secondary small" onClick={openCard}>Что и как мерится</button></div>
+    {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
     <KbItemsTable card={card} openItem={openItem} />
   </div>;
 }
 
 /** Карточка КБ: что и как мерится (чек-лист ОТК из ЭТК) и изделия с результатами. */
-export function KbCardWindow({ group, cancelled, close, openItem }: { group: RegistryGroup; cancelled: boolean; close: () => void; openItem: (id: string) => void }) {
-  const { card, error } = useKb(group, cancelled);
+export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: (id: string) => void }) {
+  const { card, error } = useKb(group, loadKb);
   const plan = card?.plan ?? null;
   return <PageWindow label={`КБ ${group.item} · ${group.project}`} width={1280} dismissable close={close}>
     <section className="panel reg-card">
@@ -212,6 +219,7 @@ export function KbCardWindow({ group, cancelled, close, openItem }: { group: Reg
           <div><dt>Изделий</dt><dd className="tnum">{card.items} · принято {card.passed} · паспортов {card.passports}</dd></div>
         </dl>
         <h3>Что и как мерится</h3>
+        {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
         {plan ? <div className="table-wrap"><table className="grid reg-plan">
           <thead><tr><th scope="col">Проверка</th><th scope="col">Что и норма</th><th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Методика</th></tr></thead>
           <tbody>{plan.checks.map((check) => <tr key={check.kind} className={check.required ? undefined : "muted"}>
@@ -226,7 +234,7 @@ export function KbCardWindow({ group, cancelled, close, openItem }: { group: Reg
           <b>Средства измерений:</b> {plan.instruments.map((entry) => `${entry.number} ${entry.name} (${entry.purpose})`).join("; ") || "—"}
           {plan.missing_instruments.length > 0 && <span className="tone-warn"> · нет действующих: {plan.missing_instruments.map((entry) => `${entry.tool} (${entry.purpose})`).join("; ")}</span>}
         </p>}
-        <h3>Изделия</h3>
+        <h3>Изделия <span className="muted">· {shownText(card)}</span></h3>
         <KbItemsTable card={card} openItem={openItem} />
       </>}
     </section>
@@ -244,9 +252,25 @@ export function ProductionRegistry() {
   const [item, setItem] = useState("");
   const [card, setCard] = useState<RegistryGroup | null>(null);
   const request = useRef(0);
+  // Один запрос карточки КБ на КБ и отбор: раскрытая строка и окно «Карточка» берут его отсюда; новый отбор — заново.
+  const kbCache = useRef(new Map<string, Promise<KbCard>>());
+  const applied = useRef<RegistryFilters>(EMPTY_FILTERS);
+  const loadKb = useCallback<KbLoader>((group) => {
+    const filters = applied.current;
+    const key = JSON.stringify([group.project, group.item, filters.cancelled, filters.q, filters.status, filters.date_from, filters.date_to]);
+    let found = kbCache.current.get(key);
+    if (!found) {
+      found = registryApi.kb(group.project, group.item, filters);
+      found.catch(() => kbCache.current.delete(key));
+      kbCache.current.set(key, found);
+    }
+    return found;
+  }, []);
 
   async function load(next: RegistryFilters, offset = 0) {
     const ticket = ++request.current;
+    applied.current = next;
+    if (!offset) kbCache.current.clear();
     setLoading(true);
     setError("");
     try {
@@ -301,7 +325,7 @@ export function ProductionRegistry() {
         groupLabel={(name) => `Заказ ${name}`}
         groupNote={(_name, rows) => <span className="muted"> КБ · изделий {rows.reduce((sum, row) => sum + row.items, 0)}</span>}
         collapsibleGroups
-        renderDetail={(row) => <KbItems group={row} cancelled={filters.cancelled} openItem={setItem} openCard={() => setCard(row)} />}
+        renderDetail={(row) => <KbItems group={row} loadKb={loadKb} openItem={setItem} openCard={() => setCard(row)} />}
         storageKey="production-registry-groups"
         exportName="Реестр изделий по КБ"
         emptyText={loading ? "Загрузка…" : page && !page.total && !filtered
@@ -326,7 +350,7 @@ export function ProductionRegistry() {
       />
       {page && groups.length < page.total && <LoadMore busy={loading} token={groups.length} onMore={() => void load(filters, groups.length)} />}
     </section>
-    {card && <KbCardWindow group={card} cancelled={filters.cancelled} close={() => setCard(null)} openItem={setItem} />}
+    {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} />}
     {item && <QcItemWindow serialId={item} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
   </section>;
 }

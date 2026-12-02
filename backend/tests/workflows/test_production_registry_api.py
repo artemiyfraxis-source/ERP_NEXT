@@ -98,3 +98,60 @@ def test_registry_is_closed_without_production_or_quality(production_api):  # no
     _as({"warehouse": "view"})
     assert client.get("/api/production/registry").status_code == 403
     assert client.get("/api/production/registry/kb", params={"project": "1", "item": "КБ1"}).status_code == 403
+
+
+def test_kb_card_survives_a_broken_etk_plan_with_recorded_columns(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import qc_plan_api
+
+    client, _ = production_api
+    _measured(client)
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("справочник коаксиальных разъёмов недоступен")
+
+    monkeypatch.setattr(qc_plan_api, "build_plan", broken)
+    card = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"})
+    assert card.status_code == 200, card.text
+    body = card.json()
+    assert body["plan"] is None and "справочник коаксиальных разъёмов недоступен" in body["plan_error"]
+    assert body["columns"] == ["vswr"] and len(body["rows"]) == 3
+
+
+def test_kb_card_rows_follow_the_list_filters_and_columns_join_etk_revisions(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import production_registry_api as registry
+
+    client, _ = production_api
+    task, passport, _pdf, _instrument = _measured(client)
+    _as({"production": "edit", "quality": "edit"})
+    launched = client.post("/api/production/tasks", headers={"Idempotency-Key": "registry-second-revision"},
+                           json={"techcard_id": task["techcard_id"], "quantity": 1})
+    assert launched.status_code == 200, launched.text
+    second = launched.json()["task"]
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+
+    accepted = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1", "status": "Принято ОТК"}).json()
+    assert accepted["shown"] == 1 and accepted["items"] >= 3
+    assert [row["factory_number"] for row in accepted["rows"]] == [passport["product"]["factory_number"]]
+    searched = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1", "q": "нет-такого"}).json()
+    assert searched["shown"] == 0 and searched["rows"] == []
+
+    # Задания КБ на разных ревизиях ЭТК: план — раз на ревизию, колонки — объединение видов проверок.
+    plans = {}
+
+    def fake(task_id, *_args):
+        plans[task_id] = True
+        if task_id == second["id"]:
+            return {"task_number": second["number"], "etk": {}, "vswr": None, "instruments": [], "missing_instruments": [],
+                    "checks": [{"kind": "continuity", "title": "Прозвонка", "criterion": "", "source": "", "tools": "", "required": True}]}
+        return {"task_number": "старое", "etk": {}, "instruments": [], "missing_instruments": [],
+                "vswr": {"mode": "all"}, "checks": [{"kind": "vswr", "title": "КСВН", "criterion": "", "source": "", "tools": "", "required": True}]}
+
+    monkeypatch.setattr(registry, "_plan", fake)
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(second["id"])).values(techcard_revision=99))
+        uow.commit()
+    union = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"}).json()
+    assert union["columns"] == ["vswr", "continuity"] and len(plans) == 2

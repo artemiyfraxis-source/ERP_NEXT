@@ -67,8 +67,8 @@ function serve(calls: string[] = []) {
     if (path.startsWith("/api/production/registry/kb")) {
       const coax = path.includes("item=КБ1");
       const card: KbCard = coax
-        ? { ...COAX, plan: COAX_PLAN, columns: ["visual", "vswr", "passport"], rows: [ITEM] }
-        : { ...HARNESS, plan: HARNESS_PLAN, columns: ["visual", "continuity"],
+        ? { ...COAX, shown: 1, plan_error: "", plan: COAX_PLAN, columns: ["visual", "vswr", "passport"], rows: [ITEM] }
+        : { ...HARNESS, shown: 2, plan_error: "", plan: HARNESS_PLAN, columns: ["visual", "continuity"],
           rows: [{ ...ITEM, serial_id: "s9", factory_number: "FRX.713К.4.КБ2.1", item: "КБ2", vswr: null, passport: null,
             checks: { visual: ITEM.checks.visual, continuity: { result: "fail", value: "обрыв цепи 3", checked_by: "Иванова А. А.", checked_at: null } } }] };
       return json(card);
@@ -170,4 +170,37 @@ it("says the registry did not load instead of hanging", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ detail: "Недостаточно прав для раздела" }, 403));
   render(<ProductionRegistry />);
   expect(await screen.findByRole("alert")).toHaveTextContent(/Недостаточно прав|Реестр изделий не загрузился/);
+});
+
+it("loads a КБ once for the expanded row and its card, with the list filters, and exports its items", async () => {
+  const calls = serve();
+  render(<ProductionRegistry />);
+  await screen.findByText("Жгут питания");
+  fireEvent.click(screen.getByRole("tab", { name: /Принято ОТК/ }));
+  await waitFor(() => expect(calls.at(-1)).toContain("status=Принято+ОТК"));
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const items = await screen.findByRole("region", { name: "Изделия КБ КБ1" });
+  expect(within(items).getByRole("button", { name: "Excel" })).toBeInTheDocument();
+  expect(screen.getByText(/Изделия по отбору: 1 из 3/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Карточка КБ 591К.3 · КБ1" }));
+  await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" });
+  const kb = calls.filter((path) => path.startsWith("/api/production/registry/kb"));
+  expect(kb).toHaveLength(1);
+  expect(kb[0]).toContain("status=Принято+ОТК");
+});
+
+it("shows the КБ without a plan when the ETK plan could not be built", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.startsWith("/api/production/registry/kb")) {
+      return json({ ...COAX, shown: 3, plan: null, plan_error: "план ОТК задания ПЗ-000123 не собран: справочник недоступен",
+        columns: ["vswr"], rows: [ITEM] } satisfies KbCard);
+    }
+    return json(page([COAX]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  expect(await screen.findByText(/справочник недоступен/)).toBeInTheDocument();
+  expect(screen.getByText(/План ОТК не найден/)).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Изделия КБ КБ1" })).getByRole("columnheader", { name: /^КСВН/ })).toBeInTheDocument();
 });
