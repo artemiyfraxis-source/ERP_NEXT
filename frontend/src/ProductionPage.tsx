@@ -44,6 +44,7 @@ import { CuttingQueue } from "./CuttingQueue";
 import { ShopWorkloadView } from "./ShopWorkload";
 import { LaunchReady } from "./LaunchReady";
 import { ProductionToday } from "./ProductionToday";
+import { ProductionPassports } from "./ProductionPassports";
 import { JobPanel } from "./JobPlan";
 import { AutoTextarea } from "./AutoTextarea";
 import { StatusChip } from "./StatusChip";
@@ -65,7 +66,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [showSkills, setShowSkills] = useState(false);
   const [showDowntime, setShowDowntime] = useState(false);
   // Вкладки «Ресурсного планирования»: «Сегодня» мастера участка, доска мастера, «Загрузка» (прогноз готовности) и отчёт «Норма и факт».
-  const [view, setView] = useState<"today" | "board" | "workload" | "normfact" | "cutqueue">("board");
+  const [view, setView] = useState<"today" | "board" | "workload" | "normfact" | "cutqueue" | "passports">("board");
   const [holidays, setHolidays] = useState<string[]>([]);
   const [skills, setSkills] = useState<ProductionSkill[]>([]);
   const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
@@ -198,12 +199,14 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       <button type="button" role="tab" aria-selected={view === "workload"} className={view === "workload" ? "on" : undefined} onClick={() => setView("workload")}>Загрузка</button>
       <button type="button" role="tab" aria-selected={view === "normfact"} className={view === "normfact" ? "on" : undefined} onClick={() => setView("normfact")}>Норма и факт</button>
       {canSee(principal, "myops") && <button type="button" role="tab" aria-selected={view === "cutqueue"} className={view === "cutqueue" ? "on" : undefined} onClick={() => setView("cutqueue")}>Очередь резки</button>}
+      <button type="button" role="tab" aria-selected={view === "passports"} className={view === "passports" ? "on" : undefined} onClick={() => setView("passports")}>Паспорта</button>
     </div>}
     {!mine && canOverview && !selectedTask && view === "today" && <ProductionToday principal={principal} openSkills={canEdit ? () => setShowSkills(true) : undefined} openWorkload={() => setView("workload")}
       openTask={(taskId, operationId) => { if (tasks.some((task) => task.id === taskId)) { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); } }} />}
     {!mine && canOverview && !selectedTask && view === "workload" && <ShopWorkloadView />}
     {!mine && canOverview && !selectedTask && view === "normfact" && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}
     {!mine && canOverview && !selectedTask && view === "cutqueue" && canSee(principal, "myops") && <CuttingQueue readOnly />}
+    {!mine && canOverview && !selectedTask && view === "passports" && <ProductionPassports />}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}

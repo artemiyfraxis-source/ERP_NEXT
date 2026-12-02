@@ -913,6 +913,8 @@ COAX_CARD_COLUMNS = (
     "Тип пина", "Тип экрана", "Серия", "Пол", "Полярность", "Исполнение", "Монтаж", "Центральный контакт",
     "Крепление экрана", "Волновое сопротивление, Ом", "Частота до, ГГц", "КСВ", "Материал корпуса", "Покрытие", "Габариты",
     "Наименование", "Ссылка", "Примечание", "Источник данных", "Артикул поставщика",
+    # owner 01.12.2026: the connector's VSWR by band from the maker's sheet (or an analog's), `coax_vswr_bands`
+    "КСВН по полосам", "КСВН по полосам, источник",
 )
 
 # БД.ТЕР columns a load may bring before any row has them: the note on where a terminal's L− came from (owner

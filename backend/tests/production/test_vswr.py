@@ -228,6 +228,12 @@ def test_downsample_keeps_the_maximum_and_the_limit():
     assert points[3334] in kept and len(kept) <= TRACE_LIMIT
 
 
+
+def test_downsample_of_a_transmission_trace_keeps_the_worst_loss():
+    """|S21| прореживается по наименьшему значению: пик затухания паспорта не теряется."""
+    points = [(float(index), 1.0 - (0.5 if index == 777 else 0.0)) for index in range(2000)]
+    assert (777.0, 0.5) in downsample(points, lowest=True) and (777.0, 0.5) not in downsample(points)
+
 def test_real_arinst_export_is_recorded_with_sweep_parameters(setup):
     content = (Path(__file__).parent / "fixtures" / "arinst_vna_dl.s1p").read_bytes()
     measured = _record(
@@ -265,21 +271,73 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     from app.modules.production.instrument_norms import uncertainty_for
 
     planar = SimpleNamespace(name="Анализатор цепей Planar S50180", doc_designation="")
-    assert vna_uncertainty(planar, Decimal("5000"), Decimal("1.05")) == Decimal("0.0193")   # 0,01925 → half up
-    assert uncertainty_for("S50180").for_value(5, 1.05) == 0.0193
-    assert vna_uncertainty(planar, Decimal("1800"), Decimal("1.35")) == Decimal("0.0248")   # 0,02475 → half up
-    assert decide_by_rule(Decimal("1.3748"), Decimal("1800"), Decimal("1.35"), Decimal("0.0248"), [])[0] is VswrVerdict.BORDER
-    assert decide_by_rule(Decimal("1.3749"), Decimal("1800"), Decimal("1.35"), Decimal("0.0248"), [])[0] is VswrVerdict.FAIL
+    # ред. 2, 4.1: U = 0,015·КСВН² to 10 GHz, 0,020·КСВН² above (РЭ ч. 1 табл. 24).
+    assert vna_uncertainty(planar, Decimal("5000"), Decimal("1.05")) == Decimal("0.0165")   # 0,0165375 → 0,0165
+    assert uncertainty_for("S50180").for_value(5, 1.05) == 0.0165
+    assert vna_uncertainty(planar, Decimal("1800"), Decimal("1.35")) == Decimal("0.0273")   # 0,0273375 → 0,0273
+    assert decide_by_rule(Decimal("1.3773"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.3774"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.FAIL
     # 1,02: not resolvable at any band — decided by the norm alone, never «на границе».
     for mhz in ("5000", "12000"):
         u = vna_uncertainty(planar, Decimal(mhz), Decimal("1.02"))
         verdict, reason, _, _ = decide_by_rule(Decimal("1.019"), Decimal(mhz), Decimal("1.02"), u, [])
         assert verdict is VswrVerdict.PASS and "ниже точности ВАЦ" in reason
         assert decide_by_rule(Decimal("1.021"), Decimal(mhz), Decimal("1.02"), u, [])[0] is VswrVerdict.FAIL
-    # 1,05: border zone to 10 GHz (U 0,0193), none above (U 0,0254: 0,05 < 0,0508).
-    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0193"), [])[0] is VswrVerdict.BORDER
+    # 1,05: a border zone in the whole band now (СТО 13.3 п. 5: U ±0,0165 / ±0,0221, 2U < 0,05); with the proportional
+    # U of изм. 1 it had none above 10 GHz and 1,06 at 12 GHz failed at once.
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.BORDER
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.05"))
-    assert u12 == Decimal("0.0254") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.FAIL
+    assert u12 == Decimal("0.0221") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.BORDER
+    # Review #1082: U per point, each in its own band — norm 1,35: 1,32 at 8 ГГц is a clear pass (U 0,0273), but 1,319
+    # at 12 ГГц is within U 0,0365 of the norm: the КБ is «на границе», as the СИ passport would judge it.
+    from app.modules.production.vswr import point_uncertainty
+    u, mhz = point_uncertainty(planar, [(8e9, 1.32), (12e9, 1.319)], Decimal("1.32"), Decimal("8000"), Decimal("1.35"))
+    assert (u, mhz) == (Decimal("0.0365"), Decimal("12000.000"))
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"), u, [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"),
+                          vna_uncertainty(planar, Decimal("8000"), Decimal("1.35")), [])[0] is VswrVerdict.PASS   # peak only
+    # An adapter's widening never switches the ±U zone off (13.3 п. 5 judges the VNA's own U).
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.05"), [],
+                          Decimal("0.0165"))[0] is VswrVerdict.BORDER
     # 1,10: border zone everywhere.
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
     assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER
+
+
+
+def test_a_loss_above_its_norm_leaves_no_accept_to_the_controller():
+    """Ревью #1081: перемер «на границе» по КСВН, но затухание выше нормы — изделие брак: «Принять» отказывается,
+    контролёра не ждут; решение «Брак» несёт затухание перемера."""
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.production.traceability import SerialStatus
+    from app.modules.production.vswr import (
+        LossVerdict, VswrMeasurement, VswrVerdict, awaiting_controller, border_decision,
+    )
+    from app.shared.identity import Actor
+
+    serial = SimpleNamespace(id=uuid4(), status=SerialStatus.IN_PROGRESS, serial_number="ПЗ-1-0001")
+    latest = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=2, instrument_id=uuid4(), band_from_mhz=Decimal(10),
+        band_to_mhz=Decimal(6000), max_vswr=Decimal("1.45"), max_vswr_mhz=Decimal(3000), norm={}, norm_vswr_max=Decimal("1.45"),
+        verdict=VswrVerdict.BORDER, verdict_manual=False, verdict_reason="", inspector_id=uuid4(), inspector_name="К",
+        measured_at=datetime(2026, 12, 1, tzinfo=timezone.utc), file_name="a.s2p", points=2, repeat_of=uuid4(),
+        uncertainty=Decimal("0.03"), loss_peak_db=Decimal("2.4"), loss_peak_mhz=Decimal(5990), loss_norm_db=Decimal("2.3"),
+        loss_verdict=LossVerdict.FAIL)
+    assert latest.outcome is VswrVerdict.FAIL and not awaiting_controller(latest)
+    assert awaiting_controller(replace(latest, loss_verdict=LossVerdict.PASS))
+    added = []
+    vswr = SimpleNamespace(lock_task=lambda _task: None, latest_for_serial=lambda _id: latest,
+                           file=lambda _id: ("a.s2p", b"x"), list_for_serial=lambda _id: [latest],
+                           next_attempt=lambda _id: 3, add=lambda item, _content: added.append(item))
+    uow = SimpleNamespace(vswr=vswr, serials=SimpleNamespace(by_position=lambda _task, _pos: serial),
+                          audit=SimpleNamespace(add=lambda _event: None))
+    actor = Actor(id=uuid4(), name="Контролёр", department="ОТК")
+    with pytest.raises(ProductionValidationError, match="Затухание выше нормы"):
+        border_decision(uuid4(), 1, True, actor, datetime(2026, 12, 1, tzinfo=timezone.utc), uow)
+    decision = border_decision(uuid4(), 1, False, actor, datetime(2026, 12, 1, tzinfo=timezone.utc), uow)
+    assert decision.verdict is VswrVerdict.FAIL and decision.loss_verdict is LossVerdict.FAIL
+    assert (decision.loss_peak_db, decision.loss_norm_db) == (Decimal("2.4"), Decimal("2.3")) and added == [decision]

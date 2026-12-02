@@ -41,7 +41,7 @@ from .application import (
     import_coax_cards, import_coax_names, save_gauge, save_hookup,
 )
 from .cable_structure import (
-    LAYER_LABELS, CoaxCard, HookupWire, WireGauge, parse_hookup,
+    LAYER_LABELS, CoaxCard, HookupWire, WireGauge, parse_hookup, type_card,
 )
 from .cables import CONNECTOR_FIELDS, DIAMETERS, CableKind, CableRow, cable_counts, cable_rows, compatible_connectors
 from .domain import (
@@ -507,6 +507,9 @@ def _card_json(card: CoaxCard | None) -> dict | None:
         "full_name": card.full_name,
         "aliases": [{"alias": item.alias, "kind": item.kind, "supplier": item.supplier, "url": item.url}
                     for item in card.aliases],
+        "maker": card.maker, "article": card.article, "base_type": card.base_type,
+        "min_operating_mhz": _num(card.min_operating_mhz),
+        "documents": [{"title": item.title, "url": item.url, "kind": item.kind} for item in card.documents],
     }
 
 
@@ -694,6 +697,25 @@ def import_coax(
         raise HTTPException(status_code=422, detail=f"Файл карточек не прочитан: {error}") from error
     cards = _run(lambda: import_coax_cards(document, principal.actor, now, uow_factory()))
     return {**cards, "names": _run(lambda: import_coax_names(articles, principal.actor, now, uow_factory()))}
+
+
+@router.get("/coax-cards")
+def coax_cards(
+    _principal: Annotated[Principal, Depends(references_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
+) -> dict:
+    """«Кабель по изготовителю» генератора ЭТК (владелец 01.12.2026): every coax cable card, short — its name (the
+    choice `coax.cableCard` stores), maker and article (none at a type card), the type card it falls back to, the rated
+    span and the names it is known by (the BOM's cable and a kit's supplier link find the card by them)."""
+    with uow_factory() as uow:
+        cards = uow.cable_structure.cards()
+    return {"cards": [{
+        "name": card.name, "maker": card.maker, "article": card.article, "type": type_card(card, cards).name,
+        "full_name": card.full_name, "min_operating_mhz": _num(card.min_operating_mhz),
+        "max_operating_ghz": _num(card.max_operating_ghz),
+        "aliases": [item.alias for item in card.aliases],
+        "urls": sorted({item.url for item in card.aliases if item.url}),
+    } for card in cards]}
 
 
 @router.get("/coax-dia")

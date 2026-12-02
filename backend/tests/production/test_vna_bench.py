@@ -17,14 +17,16 @@ SNAPSHOT = dict(profile=bench.adapter_profile().model_dump(mode="json"),
 
 
 def test_session_steps_follow_the_agent_order():
-    """26.11.2026: the ACM calibration, «Кор», then one device reading — no confidence test, no LOAD (owner)."""
-    steps = bench.session_steps(SNAPSHOT)
-    assert [s["op"] for s in steps] == ["prepare", "apply_profile", "begin_calibration", "acm_calibrate", "save_calibration",
-                                        "device_status"]
-    assert [s["human"] for s in steps] == [False, False, False, True, False, False]
-    assert {s["item"]["kind"] for s in steps[2:]} == {"calibration"} and len({s["item"]["run_id"] for s in steps[2:]}) == 1
+    """Opening a session: prepare and the profile only — the ACM calibration starts on the «Калибровать АКМ» click
+    (01.12.2026: a session that calibrated by itself ran with the ACM off USB). The calibration: the ACM sweep, «Кор»,
+    then one device reading — no confidence test, no LOAD (owner 26.11.2026)."""
+    assert [s["op"] for s in bench.session_steps(SNAPSHOT)] == ["prepare", "apply_profile"]
+    steps = bench.calibration_steps(SNAPSHOT, acm_connected=True)
+    assert [s["op"] for s in steps] == ["begin_calibration", "acm_calibrate", "save_calibration", "device_status"]
+    assert not any(s["human"] for s in steps)
+    assert {s["item"]["kind"] for s in steps} == {"calibration"} and len({s["item"]["run_id"] for s in steps}) == 1
     assert "acm_confidence" not in bench.SESSION_OPS
-    assert not bench.calibration_steps(SNAPSHOT, acm_connected=True)[1]["human"]
+    assert "0,56 Н·м" in steps[1]["label"]   # SMA cable plug on the 3,5 mm ACM port: the SMA torque (11.2)
 
 
 def test_item_screens_carry_every_traced_parameter():
@@ -66,10 +68,19 @@ def test_temperature_stays_within_one_degree_and_unknown_never_passes(now, code)
     assert (bench.refusal_code(refusal) if refusal else None) == code
 
 
+def test_after_the_calibration_an_unplugged_acm_temperature_is_not_required():
+    assert bench.temperature_refusal(TEMPS, {"vna_c": [30.0, 30.5], "acm_c": None}, require_acm=False) == ""
+    assert bench.temperature_refusal(TEMPS, {"vna_c": [31.2, 30.5], "acm_c": None}, require_acm=False)   # VNA drift still counts
+
+
 def test_device_reading_refuses_missing_acm_and_interpolated_correction():
     good = dict(ready=True, acm=dict(serial="26140008"), correction={t: "COR" for t in bench.ALL_TRACES})
     assert bench.device_refusal(good, "26140008", bench.ALL_TRACES) == ""
-    assert bench.refusal_code(bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES)) == "acm_missing"
+    # The ACM identity counts only when the calibration is accepted; after it the ACM is unplugged (owner 01.12.2026).
+    assert bench.refusal_code(bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES,
+                                                   at_calibration=True)) == "acm_missing"
+    assert bench.device_refusal({**good, "acm": None}, "26140008", bench.ALL_TRACES) == ""
+    assert bench.device_refusal({**good, "acm": dict(serial="OTHER")}, "26140008", bench.ALL_TRACES) == ""
     assert bench.refusal_code(bench.device_refusal({**good, "correction": {**good["correction"], "S22": "C?"}},
                                                    "26140008", bench.ALL_TRACES)) == "correction_lost"
     assert bench.refusal_code(bench.device_refusal({**good, "ready": False}, "26140008", bench.ALL_TRACES)) == "not_ready"

@@ -5,6 +5,7 @@
 // Печать — тот же скрытый iframe, что и у остальных бланков (print.ts → openPrintHtml): бланк чёрно-белый, на A4.
 import type { CableAssemblyPassport, PassportCheck, PassportRow } from "./api";
 import { formatDay, formatNumber } from "./format";
+import { FORM_CSS, sign, top } from "./fraxisDocument";
 import { openPrintHtml } from "./print";
 
 function escapeHtml(value: string | number | null | undefined): string {
@@ -21,26 +22,24 @@ const BLANK = "____________________";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? DASH : formatNumber(value, { digits }));
 const ghz = (mhz: number | null | undefined) => (mhz === null || mhz === undefined ? "" : formatNumber(mhz / 1000, { digits: 3 }));
 
-export const PASSPORT_CSS = `
-  @page { size: A4 portrait; margin: 12mm 12mm 12mm 16mm; }
-  body { margin: 0; color: #000; background: #fff; font-family: Arial, Helvetica, sans-serif; font-size: 9pt; line-height: 1.25; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  h1 { font-size: 15pt; margin: 0; text-align: center; }
-  .sub { margin: 0 0 3mm; text-align: center; font-size: 10pt; }
-  h2 { font-size: 9.5pt; margin: 3mm 0 1mm; }
+// Вид — фирменный лист PL / DN (владелец 01.12.2026: «дизайн как на PL / DN»): шапка, сетка и подписи из fraxisDocument.ts;
+// здесь только то, чего у PL / DN нет: таблица «шапка паспорта», строки разделов, место под штамп ОТК.
+export const PASSPORT_CSS = FORM_CSS + `
+  body { background: #fff; }
   p { margin: 0 0 1mm; }
-  table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
-  th, td { border: 1px solid #000; padding: 0.6mm 1.8mm; text-align: left; vertical-align: top; font-weight: normal; }
-  thead th { background: #e6e6e6; font-weight: bold; }
-  .head th { width: 34%; background: #f2f2f2; }
-  .head td { font-weight: bold; }
+  table { margin-bottom: 1mm; }
+  .head th { width: 30%; background: #f1f1f1; font-weight: 400; color: #444; font-size: 8pt; vertical-align: middle; }
+  .head td { font-weight: 600; vertical-align: middle; }
+  thead th { background: #e6e6e6; font-size: 8pt; font-weight: 700; }
   .rows td:first-child { width: 46%; }
-  .rows.measured td:first-child { width: 38%; }
-  .rows.measured td:last-child { width: 32%; }
-  .note { font-size: 8.5pt; margin-top: 0.8mm; }
-  .blank, .head td.blank { font-weight: normal; }
-  .sign { margin-top: 5mm; }
-  .sign td { height: 14mm; vertical-align: top; }
-  .sign .stamp { width: 40%; }
+  .rows.measured td:first-child { width: 34%; }
+  .rows.measured td:last-child { width: 30%; }
+  .rows tbody tr:nth-child(even) td { background: #fafafa; }
+  .note { font-size: 8pt; color: #444; margin-top: 1mm; }
+  .blank, .head td.blank { font-weight: 400; }
+  .epassport { margin-top: 1.5mm; font-size: 8pt; color: #444; overflow-wrap: anywhere; }
+  .acceptance { display: grid; grid-template-columns: 36mm 1fr 1fr; gap: 6mm; margin-top: 5mm; break-inside: avoid; page-break-inside: avoid; }
+  .stamp { border: .6pt dashed #9a9a9a; min-height: 24mm; padding: 1.5mm; font-size: 7.5pt; color: #444; }
 `;
 
 function headTable(rows: [string, string][]): string {
@@ -149,28 +148,31 @@ const WARRANTY: [string, string][] = [
 
 export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
   const { product, etk, certificate } = passport;
-  const factory = product.factory_number?.trim() || "";
+  const factory = passport.adhoc?.number || product.factory_number?.trim() || "";
   // Владелец 01.12: «вместо ПЗ — понятные номера» — изделие называет только заводской №, номера задания «ПЗ-…» в паспорте нет.
   const title = `Паспорт качества ${factory}`.trim();
   const blank = (value: string | null | undefined, suffix = "") => value ? `${escapeHtml(value)}${suffix}` : `<span class="blank">${BLANK}</span>`;
-  const factoryCell = factory ? escapeHtml(factory)
+  const factoryCell = passport.adhoc ? DASH : factory ? escapeHtml(factory)
     : `<span class="blank">заводской номер не выдан</span>`;
   const head: [string, string][] = [
-    ["Дата выдачи", blank(certificate ? formatDay(certificate.issued_on) : "", " г.")],
     ["Наименование изделия", escapeHtml(product.name || etk.product_name || DASH)],
     ["Кол-во", `${certificate?.quantity ?? 1} шт.`],
     ["Дата изготовления", blank(certificate?.made_on ? formatDay(certificate.made_on) : "")],
     ["Заводской №", factoryCell],
     ["Кому выдан", blank(certificate?.customer)],
-    ["Номер заказа", escapeHtml(certificate?.order_number || product.project)],
+    // Сборка из базы без задания: заказа нет — строки нет.
+    ...(passport.adhoc ? [] : [["Номер заказа", escapeHtml(certificate?.order_number || product.project)] as [string, string]]),
     ["Конечное применение", `<span class="blank">☐ не сообщено&nbsp;&nbsp;&nbsp;☐ см. документ __________</span>`],
   ];
   const documentation = etk.techcard_id ? ` (ЭТК ${etk.item_index}, ревизия ${etk.revision ?? DASH})` : "";
   const purpose = `ООО «ЗЭП «ФРАКСИС» изготавливает кабельную сборку по технологической документации изготовителя${documentation}. ` +
     "Паспорт подтверждает соответствие изделия параметрам, установленным этой документацией и проверенным при приёмке.";
   const warranty = `<table class="head"><tbody>${WARRANTY.map(([name, value]) => `<tr><th>${escapeHtml(name)}</th><td class="blank">${escapeHtml(value)}</td></tr>`).join("")}</tbody></table>`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
-    `<h1>Паспорт качества № ${escapeHtml(factory || "_______")}</h1><p class="sub">Quality certificate</p>` +
+  const issued = certificate ? formatDay(certificate.issued_on) : "";
+  const link = passport.public_url ? `<p class="epassport">Электронный паспорт: ${escapeHtml(passport.public_url)}</p>` : "";
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>${PASSPORT_CSS}</style></head><body>` +
+    top("Паспорт качества", "Quality certificate", `№ ${factory || "_______"}`, issued ? `Дата выдачи <b>${escapeHtml(issued)}</b>` : "") +
+    `<h2>Изделие</h2>` +
     headTable(head) +
     `<h2>Назначение и основание изготовления</h2><p>${escapeHtml(purpose)}</p>` +
     section("Параметры", parameterRows(passport)) +
@@ -182,10 +184,26 @@ export function buildCoaxPassportHtml(passport: CableAssemblyPassport): string {
     `<h2>Применение в аппаратуре заказчика и рекламации</h2>${USAGE.map((text) => `<p>${escapeHtml(text)}</p>`).join("")}` +
     acceptance(passport) +
     `<h2>Нормативные ссылки</h2><p>${escapeHtml(NORMS)}</p>` +
-    `<table class="sign"><tbody><tr><td class="stamp">Штамп ОТК</td><td>Контролёр ОТК: ______________________</td><td>Дата: ______________</td></tr></tbody></table>` +
+    `<div class="acceptance"><div class="stamp">Место штампа ОТК</div>` +
+    sign("Контролёр ОТК", [["ФИО", passport.inspector?.name.replace(/\.+$/, "") ?? ""], ["Подпись", ""], ["Дата", passport.inspected_at ? formatDay(passport.inspected_at) : ""]]) +
+    sign("Начальник ОТК", [["ФИО", ""], ["Подпись", ""], ["Дата", ""]]) + `</div>` + link +
     `</body></html>`;
 }
 
 export function printCoaxPassport(passport: CableAssemblyPassport): void {
   openPrintHtml(buildCoaxPassportHtml(passport));
+}
+
+/** Печать выданного паспорта PDF (архив 0226) через скрытый iframe: печатается тот самый документ, что лежит в архиве. */
+export function printPassportPdf(url: string): void {
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  // Встроенный просмотрщик PDF печатает только видимый кадр: 1 px и прозрачность вместо visibility:hidden.
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
+  frame.src = url;
+  frame.onload = () => {
+    try { frame.contentWindow?.focus(); frame.contentWindow?.print(); } catch { window.open(url, "_blank", "noopener"); }
+    window.setTimeout(() => frame.remove(), 60_000);
+  };
+  document.body.appendChild(frame);
 }

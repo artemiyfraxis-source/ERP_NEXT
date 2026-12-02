@@ -1,0 +1,172 @@
+"""Архив выданных паспортов качества изделий (0226, решение 27.11.2026 «PDF-архив + бумага»).
+
+Паспорт выдан — его PDF лежит здесь и не меняется: перепечатка, «PDF» и электронный паспорт отдают те же байты. Строка
+привязана к изделию и к основанию — замеру, по которому ОТК решило «Годно» (`basis_key` = id замера), или к выборке
+партии «1 из N» (`basis_key` = «sample:» + отпечаток последних замеров выборки). Новый замер — новое основание и новая
+версия паспорта; старая остаётся. Правки нет ни в коде (репозиторий умеет только добавить и прочитать), ни в базе:
+UPDATE запрещён триггером миграции, всё прочее держат CHECK, UNIQUE и FK.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+from uuid import UUID, uuid4
+
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, Uuid, func, select
+from sqlalchemy.orm import Mapped, Session, mapped_column
+
+from app.shared.persistence import Base
+
+PDF_LIMIT = 20 * 1024 * 1024
+
+
+class ProductionPassportDocumentRow(Base):
+    __tablename__ = "production_passport_documents"
+    __table_args__ = (
+        UniqueConstraint("serial_id", "basis_key", name="uq_production_passport_basis"),
+        UniqueConstraint("serial_id", "version", name="uq_production_passport_version"),
+        CheckConstraint("version >= 1", name="ck_production_passport_version"),
+        CheckConstraint("factory_number LIKE 'FRX._%'", name="ck_production_passport_factory_number"),
+        CheckConstraint("length(trim(basis_key)) > 0", name="ck_production_passport_basis"),
+        CheckConstraint("measurement_id IS NOT NULL OR basis_key LIKE 'sample:%'", name="ck_production_passport_measurement"),
+        CheckConstraint("length(trim(file_name)) > 0", name="ck_production_passport_file_name"),
+        CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_production_passport_pdf"),
+        CheckConstraint("length(sha256) = 64", name="ck_production_passport_sha256"),
+        CheckConstraint("length(trim(issued_by)) > 0", name="ck_production_passport_issued_by"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    serial_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey(
+        "production_serials.id", ondelete="RESTRICT", name="fk_production_passport_serial"), nullable=False, index=True)
+    measurement_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey(
+        "production_vswr_measurements.id", ondelete="RESTRICT", name="fk_production_passport_measurement"), nullable=True)
+    basis_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    factory_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    pdf: Mapped[bytes] = mapped_column(LargeBinary(), nullable=False, deferred=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+@dataclass(frozen=True)
+class PassportDocument:
+    id: UUID
+    serial_id: UUID
+    measurement_id: UUID | None
+    basis_key: str
+    version: int
+    factory_number: str
+    file_name: str
+    sha256: str
+    issued_at: datetime
+    issued_by: str
+
+
+def _domain(row: ProductionPassportDocumentRow) -> PassportDocument:
+    return PassportDocument(id=row.id, serial_id=row.serial_id, measurement_id=row.measurement_id, basis_key=row.basis_key,
+                            version=row.version, factory_number=row.factory_number, file_name=row.file_name,
+                            sha256=row.sha256, issued_at=row.issued_at, issued_by=row.issued_by)
+
+
+class SqlAlchemyPassportDocumentRepository:
+    """Только добавить и прочитать: выданный паспорт не правится и не удаляется из приложения."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def find(self, serial_id: UUID, basis_key: str) -> tuple[PassportDocument, bytes] | None:
+        row = self.session.scalar(select(ProductionPassportDocumentRow).where(
+            ProductionPassportDocumentRow.serial_id == serial_id, ProductionPassportDocumentRow.basis_key == basis_key))
+        return (_domain(row), row.pdf) if row is not None else None
+
+    def versions(self, serial_id: UUID) -> list[PassportDocument]:
+        """Все выданные редакции паспорта изделия, первая первой (лист регистрации изменений), без PDF."""
+        return [_domain(row) for row in self.session.scalars(select(ProductionPassportDocumentRow).where(
+            ProductionPassportDocumentRow.serial_id == serial_id).order_by(ProductionPassportDocumentRow.version))]
+
+    def latest_by_serial(self, serial_ids) -> dict[UUID, PassportDocument]:
+        """Последняя версия паспорта каждого изделия (для реестра «Паспорта»); без PDF."""
+        ids = list(serial_ids)
+        if not ids:
+            return {}
+        result: dict[UUID, PassportDocument] = {}
+        for start in range(0, len(ids), 500):
+            rows = self.session.scalars(select(ProductionPassportDocumentRow).where(
+                ProductionPassportDocumentRow.serial_id.in_(ids[start:start + 500]))
+                .order_by(ProductionPassportDocumentRow.serial_id, ProductionPassportDocumentRow.version))
+            for row in rows:
+                result[row.serial_id] = _domain(row)
+        return result
+
+    def issue(self, *, serial_id: UUID, measurement_id: UUID | None, basis_key: str, factory_number: str, file_name: str,
+              pdf: bytes, issued_at: datetime, issued_by: str) -> tuple[PassportDocument, bytes]:
+        """Положить паспорт в архив; основание уже выдано — вернуть выданный, не новый. Параллельная выдача того же
+        основания или версии упирается в UNIQUE: IntegrityError — вызывающий читает выданный в новой транзакции (без
+        savepoint: pysqlite отпускает savepoint до первой записи как commit)."""
+        existing = self.find(serial_id, basis_key)
+        if existing is not None:
+            return existing
+        version = (self.session.scalar(select(func.max(ProductionPassportDocumentRow.version)).where(
+            ProductionPassportDocumentRow.serial_id == serial_id)) or 0) + 1
+        row = ProductionPassportDocumentRow(
+            id=uuid4(), serial_id=serial_id, measurement_id=measurement_id, basis_key=basis_key, version=version,
+            factory_number=factory_number, file_name=file_name, pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(),
+            issued_at=issued_at, issued_by=issued_by)
+        self.session.add(row)
+        self.session.flush()
+        return _domain(row), pdf
+
+
+@dataclass(frozen=True)
+class RegisterItem:
+    """Строка реестра «Паспорта»: изделие задания с замером КСВН или выданным паспортом (без номера задания «ПЗ-…»)."""
+    task_id: UUID
+    project: str
+    item: str
+    name: str
+    techcard_id: UUID | None
+    techcard_revision: int | None
+    position: int
+    factory_number: str | None
+    verdict: str | None          # вердикт последнего замера; None — не измерено
+    measured_at: datetime | None
+    document: PassportDocument | None
+
+
+def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
+    """Изделия заданий, у которых есть замер КСВН или выданный паспорт (все позиции таких заданий); `project` — один
+    проект. Три запроса без PDF и файлов замеров."""
+    from .infrastructure import ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow
+
+    measured = select(ProductionSerialRow.task_id).join(
+        ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
+    archived = select(ProductionSerialRow.task_id).join(
+        ProductionPassportDocumentRow, ProductionPassportDocumentRow.serial_id == ProductionSerialRow.id)
+    query = (select(ProductionSerialRow, ProductionTaskRow)
+             .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
+             .where(ProductionSerialRow.task_id.in_(measured.union(archived).scalar_subquery()))
+             .order_by(ProductionTaskRow.project, ProductionTaskRow.item, ProductionSerialRow.position))
+    if project is not None:
+        query = query.where(ProductionTaskRow.project == project)
+    pairs = session.execute(query).all()
+    ids = [serial.id for serial, _task in pairs]
+    latest: dict[UUID, tuple[int, str, datetime]] = {}
+    for start in range(0, len(ids), 500):
+        for serial_id, attempt, verdict, loss, at in session.execute(select(
+                ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
+                ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
+                ProductionVswrMeasurementRow.measured_at,
+        ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
+            if serial_id not in latest or attempt > latest[serial_id][0]:
+                # Готовность — худшее из КСВН и затухания (0226).
+                latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
+    documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
+    return [RegisterItem(
+        task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
+        techcard_revision=task.techcard_revision, position=serial.position, factory_number=serial.factory_number,
+        verdict=latest[serial.id][1] if serial.id in latest else None,
+        measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
+    ) for serial, task in pairs]

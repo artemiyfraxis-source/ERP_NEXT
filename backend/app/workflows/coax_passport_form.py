@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.modules.references.cable_structure import CoaxCard
+from app.modules.references.coax_vswr import attenuation_curve
 from app.modules.references.domain import cable_key
 
 LAYER_ROWS = (
@@ -108,19 +109,42 @@ def climatic_rows(card: CoaxCard | None, wire: Mapping[str, Any]) -> list[dict[s
     return [{"label": "Диапазон рабочей температуры кабеля, °C", "value": f"{low_text} … {high_text}"}]
 
 
-def electrical_rows(card: CoaxCard | None, wire: Mapping[str, Any], cable_loss_db_m: Any,
-                    band_to_mhz: Any) -> list[dict[str, str]]:
-    """Справочные электрические параметры кабеля (КСВН и диапазон частот печатает клиент из нормы и замера):
-    волновое сопротивление, погонные потери на верхней частоте нормы, погонная ёмкость, экранное затухание."""
+CABLE_LOSS_LABEL = "Затухание кабеля, дБ/м"
+
+
+def _frequency(mhz: float) -> str:
+    return f"{ru_number(mhz / 1000)} ГГц" if mhz >= 1000 else f"{ru_number(mhz)} МГц"
+
+
+def maker_attenuation_text(card: CoaxCard | None, band_to_mhz: Any) -> str:
+    """Затухание кабеля по данным изготовителя (владелец 01.12.2026: «криво» — «0,81 на 2 ГГц; 1,14 на 3 ГГц»):
+    две верхние точки таблицы изготовителя в полосе нормы, лучше на круглых ГГц, — «0,81 (2 ГГц); 1,14 (3 ГГц)».
+    Только опубликованные числа: выше последней точки таблицы ничего не досчитывается. Нет точек — ''."""
+    if card is None:
+        return ""
+    curve = attenuation_curve(card.attenuation)
+    try:
+        top = float(band_to_mhz) if band_to_mhz not in (None, "") else None
+    except (TypeError, ValueError):
+        top = None
+    inside = [(freq, loss) for freq, loss in curve if top is None or freq <= top + 1e-6]
+    if not inside:
+        return ""
+    round_ghz = [(freq, loss) for freq, loss in inside if freq >= 1000 and abs(freq / 1000 - round(freq / 1000)) < 1e-6]
+    chosen = (round_ghz or inside)[-2:]
+    return "; ".join(f"{ru_number(loss, 2) if loss >= 0.1 else ru_number(loss, 3)} ({_frequency(freq)})"
+                     for freq, loss in chosen)
+
+
+def electrical_rows(card: CoaxCard | None, wire: Mapping[str, Any], band_to_mhz: Any) -> list[dict[str, str]]:
+    """Справочные электрические параметры кабеля (КСВН, затухание сборки и диапазон частот печатает клиент из нормы и
+    замера): волновое сопротивление, затухание кабеля по таблице изготовителя, погонная ёмкость, экранное затухание."""
     notes = card.param_notes if card is not None else {}
     impedance = _param(card, "impedance_ohm")
-    impedance_text = str(notes.get("impedance_ohm") or "").strip() or ru_number(impedance) \
-        or ru_number(wire.get("Волновое сопротивление, Ом"))
-    loss = ru_number(cable_loss_db_m, 2)
-    top = ru_number(Decimal(str(band_to_mhz)) / 1000) if band_to_mhz not in (None, "") else ""
+    impedance_text = str(notes.get("impedance_ohm") or "").strip() or ru_number(impedance)         or ru_number(wire.get("Волновое сопротивление, Ом"))
     rows = [
         _row("Волновое сопротивление, Ом", impedance_text),
-        _row("Вносимые потери кабеля, дБ/м", f"{loss} на {top} ГГц" if loss and top else loss),
+        _row(CABLE_LOSS_LABEL, maker_attenuation_text(card, band_to_mhz)),
         _row("Погонная ёмкость, пФ/м", ru_number(_param(card, "capacitance_pf_m"))),
         _row("Экранное затухание кабеля, дБ", ru_number(_param(card, "shielding_db"))),
     ]

@@ -64,3 +64,41 @@ gsm-repiteri.ru, «Амел», kroks.ru, vegatel.ru («оттуда кстати
 **How to apply:** coax cables come only from АМЭЛ / Kroks / gsm-repiteri; a new cable from elsewhere is an exception
 to flag, not to add silently. Enrich from these first; fill only empty cells, write to prod per [[prod-reference-write]].
 [[module-reference-db]]
+
+- 01.12.2026 — кабели по изготовителю и артикулу (владелец: «надо учесть, чтобы выбирать какой провод»). Кабели цеха
+  найдены в проде (только чтение): ЭТК коакс-сборок (`cableArt`), комплекты КБ (строки «Провод/Кабель» со ссылкой
+  поставщика), партии склада. Все кабели ГСМ Репитеры, которые берёт цех, — Baltic Signal: спецификация на странице
+  товара ГСМ — тот же PDF-паспорт, что у baltic-signal.ru (текст совпадает побайтно). Карточки изготовителя
+  (`coax-cables.json`, поля `maker`/`article`/`type`/`rated_span`/`documents`; затухание — таблица паспорта «на 100 м»,
+  условия +15…+30 °C; КСВН кабеля — «Возвратные потери ≥ 20 дБ»):
+  - RG-58 C/U — BS1889 (ГСМ 1893; 831К. КБ1/КБ2): https://baltic-signal.ru/catalog/accessories/kabel/vch-cable-rg-58u/,
+    паспорт https://baltic-signal.ru/upload/shop_3/1/1/4/item_1146/shop_property_file_1146_1409.pdf. Паспорт: «Рабочая
+    частота 0–6000 МГц», затухание до 3000 МГц; страница: «лучшие показатели … до 3 ГГц» — в карточке 6 ГГц по паспорту
+    (владелец 01.12: документ изготовителя главнее страницы; слова страницы — в примечании карточки). На 1800 МГц паспорт 77,20 дБ/100 м, страница 77,50 — взят паспорт.
+  - RG-58 A/U — BS1872 (ГСМ 0448; 55МФ.): https://baltic-signal.ru/catalog/accessories/kabel/cable-rg-58-a-u/, паспорт
+    …/item_1147/shop_property_file_1147_1410.pdf; 0–6000 МГц.
+  - 5D-FB CCA PVC — BS1896 (ГСМ 0090; 447К.9, 800К., склад OLD.26.0000601): …/vch-cable-5d-fb-cca-chernyj/, паспорт
+    …/item_1140/shop_property_file_1140_1403.pdf; 0–6000 МГц.
+  - 8D-FB CCA PVC — BS1919 (ГСМ 0091; 447К.9, склад OLD.26.0000600): …/vch-cable-8d-fb-cca-chernyj/, паспорт
+    …/item_1141/shop_property_file_1141_1404.pdf; 0–6000 МГц.
+  - RG-316 — BS3036 (ГСМ 1951; 552К.5, 796К.2): …/kabel-rg-316-50-om/, паспорт …/1/5/5/item_1552/shop_property_file_1552_2576.pdf.
+  - RG-405 (CF-086-50-FEP) — BS8046 (ГСМ 2602; 33МФ.2): …/kabel-rg-405-cf-086-50-fep/, паспорт
+    …/1/6/6/item_1662/shop_property_file_1662_2998.pdf; 0–20 ГГц; оплётка, покрытая оловом (формуемый, не трубка M17/133).
+  - RG-402 (CF-141-50-FEP) — BS2402 (ГСМ 2605; 70К.26.20): …/kabel-rg-402/, паспорт
+    …/1/5/6/item_1567/shop_property_file_1567_2782.pdf; 0–34 ГГц.
+  Без источника изготовителя (карточки не заведены): LMR-100 (708К. КБ11–14, страница Крокс
+  `kabel-koaksialnyj-lmr-100-cu-solid-pe-tc-pvc-o` уходит на главную), RTK 031 (708К., SH-Link — паспорта нет, поиск
+  нашёл только сборки TE/Linx на RTK 031 без затухания), RG1.37 (751К.2, 787К.2 — «Склад», изготовитель неизвестен),
+  RG174 (34К.ЗЭП.5 — давальческий), партии склада «Кабель RG-405» LAIRMICROWAVE, «RG402 CF-141-50» (поставщик не указан;
+  по названию похоже на Baltic Signal BS8043 — не подтверждено), «Кабель 5D-FB» (ГСМ 2278, «5D-FB CU для внешней
+  прокладки»), Leoni-Dacar 302-4.
+- 01.12.2026 — «КСВН по полосам» разъёмов (`coax-connector-vswr-bands.json`, ступени [{to_ghz, vswr}]): RUICHI КСВН не
+  публикует. SMA-C58P (831К.) — аналог АМЭЛ, вилки кабельные прямые SMA под RG-58/U: SMA-ВКП-58-2-211 «0–12 ГГц, КСВН
+  не более 1,15» (https://www.amel.ru/products/coaxial_connectors/vilki-kabelnye-pryamye-3876/sma_vkp_58_2_211/, pdf
+  …/upload/iblock/16d/16d4635466b94962d33fe519428d159e.pdf) и SMA-ВКП-3.38-3-301 «0–12 ГГц, не более 1,2»
+  (…/sma_vkp_3_38_3_301/, pdf …/upload/iblock/321/321143e9ce25c45f4fb3b9afee7ed409.pdf) → худший ≤1,2 до 12 ГГц.
+  SMA-C174P на RG-316 — АМЭЛ SMA-ВКП-1,5.21-3-005 «0–12 ГГц, не более 1,15». N-111L / N-231L — АМЭЛ N-J3 / N-K3 «8 ГГц,
+  ≤1,53» (RG-174/188/316). FAKRA/HFM Rosenberger и Amphenol 2FA1 — ступени из обратных потерь их паспортов (выписки
+  25.10). Без источника: SMA-C316F (у АМЭЛ только RG-316S/RG-316D — другой кабель), 901-9610-3 Amphenol (КСВН на
+  странице нет), разъёмы ГСМ под 5D-FB/8D-FB (N-111/5D, T-112/5D, T-112/8D, T-212/5D, T-A112/5D, RP-SMA 5D-FB — у
+  ГСМ/Baltic Signal КСВН нет, у АМЭЛ нет деталей под 5D/8D-FB), Molex 73403-6270.

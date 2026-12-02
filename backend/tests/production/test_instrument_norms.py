@@ -61,22 +61,22 @@ def test_pass_fail_and_border_against_the_norm():
 
 
 @pytest.mark.parametrize("offset,once_status,final_status", [
-    (-0.03, "pass", "pass"), (-0.0201, "pass", "pass"), (-0.02, "border", "pass"), (-0.0199, "border", "pass"),
-    (0.0, "border", "pass"), (0.02, "border", "pass"),
-    (0.0199, "border", "pass"),    # within limit + U: «пару соток» over the norm conform after the repeat
-    (0.0201, "fail", "fail"),      # beyond limit + U: a real excess, before and after the repeat
+    (-0.03, "pass", "pass"), (-0.0179, "pass", "pass"), (-0.0178, "border", "pass"), (-0.0177, "border", "pass"),
+    (0.0, "border", "pass"), (0.0177, "border", "pass"),
+    (0.0178, "border", "pass"),    # within limit + U: «пару соток» over the norm conform after the repeat
+    (0.0179, "fail", "fail"),      # beyond limit + U: a real excess, before and after the repeat
     (0.03, "fail", "fail")])
 def test_vswr_decision_zone_is_the_limit_extended_by_the_uncertainty(offset, once_status, final_status):
-    # СТО ФРАК-002-2026 (owner 18.11): |КСВН − предел| ≤ U triggers the 3-connection repeat; after it the worst
-    # connection conforms when ≤ limit + U (ILAC-G8 zone extended by U). U for the norm value (13.3): limit 1,09 at
-    # 6 GHz → 0,022 · 1,09 / 1,2 = 0,01998 → 0,0200 (S50180, РЭ табл. 23; rounded half up to 0,0001).
+    # СТО ФРАК-002-2026 ред. 2, 13.3: |КСВН − предел| ≤ U triggers the 3-connection repeat of a СИ; after it the worst
+    # connection conforms when ≤ limit + U (ILAC-G8 zone extended by U). U for the norm value at the result's frequency
+    # (4.1, РЭ ч. 1 табл. 24): limit 1,09 at 6 GHz → 0,015 · 1,09² = 0,0178215 → 0,0178 (rounded half up to 0,0001).
     norm, u = norm_by_id("mil-55339-54b"), uncertainty_for("S50180")
     measured = summary({0.01: 1.02, 3: 1.02, 6: round(norm.limit(6) + offset, 4)})
     once = assess(measured, norm, u)
     assert once.status == once_status
     if once_status == "border":
         assert once.verdict == "На границе допуска выше 3 ГГц — нужен повторный замер (3 подключения с поворотом 120°)"
-        assert once.brief.endswith("погрешность ±0,02")
+        assert once.brief.endswith("погрешность ±0,018")
     final = assess(measured, norm, u, repeated=True)
     assert final.status == final_status
     assert final.verdict == ("Соответствует норме в полосе 0,01–6 ГГц" if final_status == "pass"
@@ -85,8 +85,8 @@ def test_vswr_decision_zone_is_the_limit_extended_by_the_uncertainty(offset, onc
 
 def test_uncertainty_is_stored_per_vna_model_and_resolved_by_serial():
     u = uncertainty_for("S50180")
-    assert (u.at(5), u.at(12)) == (0.022, 0.029) and u.line.startswith("±0,022 до 10 ГГц, ±0,029 выше 10 ГГц")
-    assert "табл. 23" in u.source  # РЭ S-серия, табл. 23 (methodology review PR #928)
+    assert (u.percent(5), u.percent(12)) == (1.5, 2.0) and u.line.startswith("±0,015·КСВН² до 10 ГГц, ±0,02·КСВН² выше 10 ГГц")
+    assert "табл. 24" in u.source  # РЭ ч. 1 вер. 26.1, табл. 24 (СТО ФРАК-002-2026 ред. 2, 4.1)
     assert uncertainty_for("") is None
     assert vna_model("Planar S50180 №123") == "S50180"
 
@@ -145,7 +145,7 @@ def test_every_vswr_norm_has_a_loss_norm_with_source():
         loss = holder["loss"]
         assert loss["source"] and (loss.get("segments") or loss.get("points"))
     s50180 = next(entry for entry in data["vna"] if entry["model"] == "S50180")
-    assert "табл. 23" in s50180["loss_uncertainty"]["source"]
+    assert "табл. 24" in s50180["loss_uncertainty"]["source"]
     assert [step["value_db"] for step in s50180["loss_uncertainty"]["steps"]] == [0.1, 0.1]
     assert data["decision_rule_loss"]
 
@@ -233,10 +233,11 @@ def test_vswr_limit_within_the_uncertainty_is_not_judged():
     assert result.brief == "КСВН 1,012 (норма 1,015 ниже точности ВАЦ — не оценивается)"
 
 
-@pytest.mark.parametrize("limit,judged_to", [(1.02, None), (1.05, 5), (1.10, 12)])
+@pytest.mark.parametrize("limit,judged_to", [(1.02, None), (1.05, 12), (1.10, 12)])
 def test_vswr_norm_below_twice_the_uncertainty_is_not_judged(limit, judged_to):
-    """СТО 13.3 п. 5: (норма − 1) < 2U — not judged. 1,02: 2U = 0,0374 / 0,0510 — nowhere; 1,05: 2U = 0,0386 to 10 GHz,
-    0,0508 above — judged to 10 GHz only; 1,10: 0,0404 / 0,0532 — everywhere."""
+    """СТО ред. 2, 13.3 п. 5 (its own examples): (норма − 1) < 2U — not judged. 1,02: U ±0,0156 / ±0,0208 — nowhere;
+    1,05: U ±0,0165 / ±0,0221 — judged in the whole band (was «to 10 GHz only» with the proportional U of изм. 1);
+    1,10: everywhere."""
     from app.modules.production.instrument_norms import Norm, Segment, vswr_resolvable
 
     u = uncertainty_for("S50180")
@@ -250,21 +251,36 @@ def test_vswr_norm_below_twice_the_uncertainty_is_not_judged(limit, judged_to):
 
 
 @pytest.mark.parametrize("limit", [1.10, 1.20, 1.30])
-@pytest.mark.parametrize("ghz,stated", [(5, 0.022), (10, 0.022), (10.01, 0.029), (12, 0.029)])
-def test_vswr_uncertainty_is_computed_for_the_norm_value(limit, ghz, stated):
-    """СТО ФРАК-002-2026, 4.1 изм. 1 и 13.3: U(КСВН) = U(1,2) · КСВН / 1,2; the 10 GHz edge belongs to the lower band."""
+@pytest.mark.parametrize("ghz,percent", [(5, 1.5), (10, 1.5), (10.01, 2.0), (12, 2.0)])
+def test_vswr_uncertainty_is_computed_for_the_norm_value(limit, ghz, percent):
+    """СТО ФРАК-002-2026 ред. 2, 4.1 и 13.3: U = p/100 · КСВН² with p = 1,5 to 10 GHz and 2,0 above (РЭ ч. 1 табл. 24);
+    the 10 GHz edge belongs to the lower band."""
     from app.modules.production.instrument_norms import Norm, Segment
 
     from decimal import ROUND_HALF_UP, Decimal
 
     u, norm = uncertainty_for("S50180"), Norm("Лист", "", 0.0, (Segment(18, limit),))
-    expected = float(Decimal(f"{stated * limit / 1.2:.12g}").quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+    expected = float(Decimal(f"{percent / 100 * limit * limit:.12g}").quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
     assert u.for_value(ghz, limit) == expected
     inside = assess(summary({0.01: 1.01, ghz: limit + expected - 1e-4}), norm, u)
     assert inside.status == "border" and inside.uncertainty == pytest.approx(expected)
     assert assess(summary({0.01: 1.01, ghz: limit + expected - 1e-4}), norm, u, repeated=True).status == "pass"
     assert assess(summary({0.01: 1.01, ghz: limit + expected + 1e-4}), norm, u).status == "fail"
     assert assess(summary({0.01: 1.01, ghz: limit - expected - 1e-4}), norm, u).status == "pass"
+
+
+@pytest.mark.parametrize("vswr,ghz,expected", [
+    (1.06, 5, 0.0169), (1.20, 5, 0.0216), (1.32, 5, 0.0261),      # СТО 4.1, строка «Пример», до 10 ГГц
+    (1.06, 12, 0.0225), (1.20, 12, 0.0288), (1.32, 12, 0.0348),   # 10–18 ГГц
+    (2.0, 5, 0.06),                                                # 4.1: ±0,060 at norm 2,0 (изм. 1 gave ±0,037)
+    (1.02, 5, 0.0156), (1.02, 12, 0.0208), (1.05, 5, 0.0165), (1.05, 12, 0.0221)])   # 13.3 п. 5
+def test_vswr_uncertainty_matches_the_worked_examples_of_the_sto(vswr, ghz, expected):
+    """СТО ФРАК-002-2026 ред. 2: U = 0,015·КСВН² to 10 GHz and 0,020·КСВН² above, rounded half up to 0,0001."""
+    from app.modules.production.instrument_norms import vswr_resolvable
+
+    u = uncertainty_for("S50180")
+    assert u.for_value(ghz, vswr) == expected
+    assert vswr_resolvable(vswr, expected) == (vswr != 1.02)
 
 
 def _s2p(points, model="S50180"):
@@ -311,7 +327,7 @@ def test_a_border_asks_for_three_connections_then_the_worst_decides_within_limit
     def gamma(vswr):
         return (vswr - 1) / (vswr + 1)
 
-    # /55 at 18 GHz: limit 1,14, U ±0,029 → the decision zone ends at 1,169.
+    # /55 at 18 GHz: limit 1,14, U = 0,020 · 1,14² = ±0,026 → the decision zone ends at 1,166.
     first = characterization(_s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, gamma(1.15), 0.999)]))
     once = conclusion(public_passport(instrument(), rf(), first))
     assert once.verdict == "На границе допуска (КСВН) выше 9 ГГц — нужен повторный замер (3 подключения с поворотом 120°)"
@@ -322,7 +338,7 @@ def test_a_border_asks_for_three_connections_then_the_worst_decides_within_limit
     assert (dict(final.lines).get("") == "Пригоден до 18 ГГц") == (after == "Соответствует норме")
     two = conclusion(public_passport(instrument(), rf(), first, repeats=(repeat,)))
     # Two connections are not the three the rule asks for; a connection beyond limit + U fails at once.
-    assert two.verdict.startswith("На границе допуска" if repeat_vswr <= 1.169 else "Не соответствует норме")
+    assert two.verdict.startswith("На границе допуска" if repeat_vswr <= 1.166 else "Не соответствует норме")
 
 
 def test_loss_failure_overrides_a_vswr_border():
@@ -374,3 +390,20 @@ def test_history_names_vswr_and_loss():
     entry = history_entry(instrument(), rf(), characterization(_s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, 0.01, 0.99)])))
     assert entry.summary == ("КСВН: соответствует норме до 18 ГГц; потери: норма ниже точности ВАЦ — не оценивается; "
                              "пригоден до 18 ГГц")
+
+def test_a_stored_measurement_keeps_the_u_it_was_judged_by():
+    """Review #1082: СИ passports and labels never shift retroactively — a file measured up to 01.12.2026 keeps the
+    ред. 1 изм. 1 U (±0,022 at КСВН 1,2, proportional); a file the bench marks, or measured later, gets ред. 2."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.modules.production.instrument_norms import U_RED2_MARK
+
+    old = SimpleNamespace(comments=("S2VNA Planar S50180",), measured_on=date(2026, 11, 16))
+    marked = SimpleNamespace(comments=(U_RED2_MARK,), measured_on=date(2026, 12, 1))
+    later = SimpleNamespace(comments=(), measured_on=date(2026, 12, 2))
+    assert uncertainty_for("S50180", old).for_value(5, 1.35) == 0.0248     # 0,022 · 1,35 / 1,2
+    assert uncertainty_for("S50180", old).line.startswith("±0,022 при КСВН 1,2 до 10 ГГц")
+    assert uncertainty_for("S50180", marked).for_value(5, 1.35) == 0.0273  # 0,015 · 1,35²
+    assert uncertainty_for("S50180", later).for_value(5, 1.35) == 0.0273
+    assert uncertainty_for("S50180").for_value(5, 1.35) == 0.0273          # a new sweep

@@ -1624,6 +1624,22 @@ export interface CableAssemblyPassport {
   inspected_at: string | null;
   /** «Паспорт качества» (форма без чертежа, 01.12): шапка и строки разделов; строк без данных сервер не даёт. */
   certificate?: PassportCertificate | null;
+  /** Адрес электронного паспорта (QR листа); публичный адрес ERP или ключ не заданы — пусто. */
+  public_url?: string;
+  /** Сборка из базы без задания (стенд ВАЦ): номер паспорта «дата-короткий номер», без заводского № и номера заказа. */
+  adhoc?: { number: string } | null;
+}
+
+/** «Производство» → «Паспорта»: строка на проект. */
+export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number";
+export interface PassportItem {
+  factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
+  measured_on: string | null; public_url: string; pdf_url: string;
+}
+export interface PassportProjectCard {
+  project: string; customer: string | null; items: number; passports: number;
+  kbs: Array<{ item: string; name: string; items: PassportItem[] }>;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -2226,10 +2242,26 @@ export interface CoaxCard {
   verified: boolean;
   changes: string[];
   params: Partial<Record<CoaxParam, number>>;
+  /** A maker's card (owner 01.12.2026): the cable the shop buys, by maker and the maker's article; `base_type` — the
+      type card it falls back to. A type card has them empty. */
+  maker?: string;
+  article?: string;
+  base_type?: string;
+  /** The rated span's lower end, МГц (upper — `max_operating_ghz`). */
+  min_operating_mhz?: number | null;
+  /** The maker's documents: passport, datasheet, product page. */
+  documents?: Array<{ title: string; url: string; kind: "passport" | "datasheet" | "page" }>;
+}
+
+/** «Кабель по изготовителю» of the ETK generator: every coax cable card, short (`GET /api/references/coax-cards`). */
+export interface CoaxCardChoice {
+  name: string; maker: string; article: string; type: string; full_name: string;
+  min_operating_mhz: number | null; max_operating_ghz: number | null; aliases: string[]; urls: string[];
 }
 
 export type CoaxParam = "impedance_ohm" | "velocity_pct" | "capacitance_pf_m" | "shielding_db" | "bend_static_mm"
-  | "bend_dynamic_mm" | "temp_min_c" | "temp_max_c" | "voltage_max_v" | "max_power_w" | "max_power_at_mhz" | "weight_g_m";
+  | "bend_dynamic_mm" | "temp_min_c" | "temp_max_c" | "voltage_max_v" | "max_power_w" | "max_power_at_mhz" | "weight_g_m"
+  | "return_loss_db";
 
 /** The D1·D2·D3 row the ETK generator uses for a coax cable (СПР.КАБ · коаксиал). */
 export interface CableDiameters {
@@ -4515,6 +4547,11 @@ export const productionApi = {
     api<{ measurement: VswrMeasurement; position: number }>("/api/production/vswr", { method: "POST", body: JSON.stringify(payload) }),
   vswrPassport: (taskId: string, position: number) =>
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
+  /** PDF паспорта качества (архив 0226 после «Годно»). */
+  vswrPassportPdfUrl: (taskId: string, position: number) => `/api/production/vswr/tasks/${taskId}/serials/${position}/passport.pdf`,
+  passportProjects: () => api<{ projects: PassportProject[] }>("/api/production/passports"),
+  passportProject: (project: string) =>
+    api<PassportProjectCard>(`/api/production/passports/project?project=${encodeURIComponent(project)}`),
   /** «Выдать заводские номера» изделиям задания, у которых их нет; выданные не меняются. */
   issueFactoryNumbers: (taskId: string, version: number) =>
     api<{ task_id: string; issued: number; serials: Array<{ position: number; serial_number: string; factory_number: string }> }>(
@@ -4761,6 +4798,8 @@ export const referencesApi = {
   /** СПР.КАБ · коаксиал для генератора ЭТК: строки D1·D2·D3 и по строке на каждое другое имя кабеля (полное название,
    *  артикул поставщика, другое написание марки) с D1–D3 этого кабеля. */
   coaxDia: () => api<TechOperationResult>("/api/references/coax-dia"),
+  /** «Кабель по изготовителю» генератора ЭТК: все карточки коаксиальных кабелей, коротко. */
+  coaxCards: () => api<{ cards: CoaxCardChoice[] }>("/api/references/coax-cards"),
   editRecord: (id: string, edits: Array<{ field: string; old: string; value: string }>) =>
     api<TechOperationRecord>(`/api/references/tech-operations/${id}`, { method: "PATCH", body: JSON.stringify({ edits }) }),
   /** «+ Столбец» — своя колонка одной базы (у каждой базы свои). */
@@ -5620,6 +5659,8 @@ export type KitsetBom = {
   /** `manual` — строку добавил технолог в генераторе (не расчёт): её можно убрать, «Обновить из расчёта» её не стирает. */
   components: Array<{
     id: string; type: string; name: string; art: string; kd: string; qty: number | string; manual?: boolean;
+    /** Страница поставщика из расчёта: по ней генератор узнаёт карточку кабеля изготовителя. */
+    link?: string;
     /** Название для показа «как в КД» (справочник ERP → спецификация → склад → сайт); `name` по-прежнему читает логика генератора. */
     title?: string; title_source?: "ref" | "stock" | "spec" | "site" | ""; title_hint?: string;
   }>;

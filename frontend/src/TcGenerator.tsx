@@ -136,7 +136,7 @@ import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { assignPinJoined, joinSplice, leaveJoin, renameSplice, setTail } from "./tcGenSplices";
 import { PinoutTable, TopologyMaterialSelect, TopologyTubes, type MaterialOption } from "./PinoutTable";
 import { WrapTable } from "./WrapTable";
-import { CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
+import { CoaxCableCardField, CoaxLength, CoaxMarking, CoaxReseed } from "./GenCoaxSettings";
 import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
 import { markingApi } from "./markingApi";
 import { applyEnd, firstFreePin, pinConns, pinRows, pinSummary, spliceLines } from "./tcGenPinTable";
@@ -144,9 +144,9 @@ import { useTerminalPairs } from "./useTerminalPairs";
 import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness, markTargets, mergeMarkRows } from "./tcGenMarks";
 
 /** library — карточки библиотеки операций целиком (код, сторона, нормы) для «Ручной сборки». */
-type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords"> & { library: LibraryCard[] };
+type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[] };
 
-const EMPTY_REFS: Refs = { templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, markMats: [], cableRecords: [], lugRecords: [], library: [] };
+const EMPTY_REFS: Refs = { templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, markMats: [], cableRecords: [], lugRecords: [], coaxCards: [], library: [] };
 const COAX_VSWR_OPTIONS = [["all", "Каждое изделие"], ["sample", "Выборочно"], ["none", "Не проверять"]] as const;
 const TABS: Array<[Tab, string]> = [["inter", "Межплатная"], ["complex", "Сложная сборка"], ["coax", "КОАКС"], ["manual", "Ручная сборка"], ["rework", "Доработка давальческого изделия"]];
 const WRAP_KINDS: Array<[WrapKind, string]> = [
@@ -189,7 +189,7 @@ function loadRefs(force = false): Promise<Refs> {
 async function readRefs(): Promise<Refs> {
   const safe = <T,>(promise: Promise<T>, fallback: T) => promise.catch(() => fallback);
   const noRecords = { metadata: null, columns: [], records: [] };
-  const [templates, op, ter, coax, wireDia, kabCoax, mat, prov] = await Promise.all([
+  const [templates, op, ter, coax, wireDia, kabCoax, mat, prov, coaxCards] = await Promise.all([
     safe(techcardsApi.templates(), { items: [] }),
     safe(referencesApi.techOperations("op", "", 5000), noRecords),
     // БД.ТЕР целиком — «Терминалы» и «Наконечники» (с 0165 — отдельные базы): контакты ищутся по артикулу среди всех строк
@@ -202,6 +202,7 @@ async function readRefs(): Promise<Refs> {
     // БД.ПРОВ: число жил, цвета жил по порядку и экран кабеля — для распиновки и операций с оболочкой. Весь лист —
     // монтажные и базы кабелей (коаксиальные, многожильные, LAN); вид кабеля — `cable_kind` строки.
     safe(referencesApi.techOperations("prov", "", 5000, true), noRecords),
+    safe(referencesApi.coaxCards(), { cards: [] }),
   ]);
   return {
     templates: (templates?.items || []).map((item): Tmpl => ({ id: item.id, title: item.title, category: item.category })),
@@ -217,6 +218,7 @@ async function readRefs(): Promise<Refs> {
     markMats: markMatsFromRecords((mat?.records || []).map((record) => record.fields)),
     cableRecords: (prov?.records || []).map((record) => cableRecFromFields(record.fields || {}, record.cable_kind)).filter((record): record is CableRec => !!record),
     lugRecords: lugRecordsOf(ter?.records),
+    coaxCards: coaxCards?.cards || [],
   };
 }
 
@@ -315,6 +317,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const components = useMemo<Comp[]>(() => (kit?.components || []).map((item) => ({
     id: item.id, type: item.type || "", name: item.name || "", art: item.art || "", ...(item.title ? { title: item.title } : {}), kd: item.kd || "", qty: item.qty,
     ...("unit" in item && typeof item.unit === "string" ? { unit: item.unit } : {}),
+    ...(item.link ? { link: item.link } : {}),
   })), [kit]);
   // tcLoadBomFromKit: «Кол-во» — тираж сборки, партию генератор берёт отсюда.
   const assemblyInfo = useMemo<Record<string, string>>(() => ({
@@ -1811,6 +1814,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {S.coax.cables && S.coax.cables > 1 && <Field label="Кабелей" className="short"><input aria-label="Кабелей в сборке" type="number" min={1} value={S.coax.cables}
           onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, cables: Math.max(1, parseInt(event.target.value, 10) || 1) } }))} /></Field>}
         <CoaxLength coax={S.coax} onChange={setCoax} />
+        <CoaxCableCardField cards={D.coaxCards || []} cable={gen.coaxBomCableComp_()} chosen={S.coax.cableCard}
+          onChange={(cableCard) => setCoax({ cableCard })} />
         {shieldMerged
           ? <div className="gfield span2 shield-field"><span className="gfield-label"><span>Экран (обе стороны)</span>
               <button type="button" className="glink" onClick={() => setShieldSplit(true)}>разные для А и В</button></span>
@@ -1878,6 +1883,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             <label className="gvswr-every">…
               <UnitInput unit="МГц" aria-label="Норма заказчика: полоса до, МГц" inputMode="decimal" placeholder="до"
                 value={custForm.to} onChange={(event) => setCust({ to: event.target.value })} /></label>
+            <label className="gvswr-every">затухание ≤
+              <UnitInput unit="дБ" aria-label="Норма заказчика: затухание не более, дБ" inputMode="decimal" placeholder="—"
+                value={custForm.loss ?? ""} onChange={(event) => setCust({ loss: event.target.value })} /></label>
             <label className="gvswr-every gvswr-basis">Основание
               <input aria-label="Норма заказчика: основание" placeholder="ТУ …, п. … / КД … / заказ …"
                 value={custForm.basis} onChange={(event) => setCust({ basis: event.target.value })} /></label>
