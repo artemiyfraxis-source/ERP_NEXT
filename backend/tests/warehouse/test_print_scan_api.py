@@ -461,3 +461,75 @@ def test_a_print_is_colour_unless_ч_б_is_chosen_and_the_agent_gets_it(stand):
     again = admin.post(f"{CARD}/print?printer={MFP}&copies=1&idempotency_key=mono-1&color=true", headers=_csrf(admin),
                        files={"file": ("Акт.pdf", _pdf(), "application/pdf")})
     assert again.status_code == 409
+
+
+# --- one МФУ, one tile (owner 02.12.2026) -------------------------------------------------------------------------
+
+
+def _fleet(sessions, now):
+    """PC A: Canon iR C3326 + its ScanGear scanner; PC B: only a long-gone ScanGear; PC C: two printers and scanners."""
+    from app.modules.warehouse.scan_agents import ScanAgentRow
+
+    old = now - timedelta(days=3)
+    with sessions() as session:
+        for machine in ("pc-a", "pc-b", "pc-c"):
+            session.add(ScanAgentRow(machine_id=machine, pc_name=machine.upper(), first_seen=old, last_seen=now))
+        session.flush()
+
+        def scanner(machine, device, name, seen):
+            session.add(DeviceRow(machine_id=machine, kind="scan", device_id=device, name=name, present=seen == now, last_seen=seen))
+
+        def printer(machine, name, seen=now):
+            session.add(PrinterRow(machine_id=machine, name=name, driver=name, port="USB", kind="document", present=True, last_seen=seen))
+
+        scanner("pc-a", "sg", "Color Network ScanGear 2 USB", now)
+        printer("pc-a", "Canon iR C3326 UFR II")
+        scanner("pc-b", "sg", "Color Network ScanGear 2 USB", old)
+        scanner("pc-c", "hp", "HP LaserJet M428 Scanner", now)
+        scanner("pc-c", "ep", "Epson DS-530 Scanner", now)
+        printer("pc-c", "HP LaserJet M428 PCL 6")
+        printer("pc-c", "Epson DS-530 Series")
+        session.commit()
+
+
+def _tile(machine, device, name):
+    return {"key": f"device:{machine}:scan:{device}", "kind": "device", "inventory": "", "name": "Сканер", "device": name}
+
+
+def _printer_tile(machine, name):
+    return {"key": f"printer:{machine}:{name}", "kind": "printer", "inventory": "", "name": "Принтер", "device": name}
+
+
+def test_a_pcs_scanner_goes_inside_its_printers_mfp_tile_and_a_stale_one_is_marked(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    _fleet(sessions, now)
+    rows = [_tile("pc-a", "sg", "Color Network ScanGear 2 USB"), _printer_tile("pc-a", "Canon iR C3326 UFR II"),
+            _tile("pc-b", "sg", "Color Network ScanGear 2 USB"),
+            _tile("pc-c", "hp", "HP LaserJet M428 Scanner"), _tile("pc-c", "ep", "Epson DS-530 Scanner"),
+            _printer_tile("pc-c", "HP LaserJet M428 PCL 6"), _printer_tile("pc-c", "Epson DS-530 Series")]
+    with sessions() as session:
+        shown = stations(session, rows, now)
+    by_name = {row["name"]: row for row in shown}
+    assert [row["name"] for row in shown] == ["МФУ Canon iR C3326", "Сканер Color Network ScanGear 2 USB",
+                                              "МФУ HP LaserJet M428", "МФУ Epson DS-530"]
+    canon = by_name["МФУ Canon iR C3326"]
+    assert canon["station"] == {"kind": "mfp", "machine_id": "pc-a", "scanners": ["sg"], "printers": ["Canon iR C3326 UFR II"]}
+    assert canon["stale"] is False
+    lonely = by_name["Сканер Color Network ScanGear 2 USB"]
+    assert lonely["stale"] is True and lonely["station"]["printers"] == []
+    assert by_name["МФУ HP LaserJet M428"]["station"]["scanners"] == ["hp"]
+    assert by_name["МФУ Epson DS-530"]["station"]["scanners"] == ["ep"]
+
+
+def test_a_stale_scanner_is_not_folded_into_a_live_mfp(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    _fleet(sessions, now)
+    with sessions() as session:
+        session.get(DeviceRow, ("pc-a", "scan", "sg")).last_seen = now - timedelta(hours=30)
+        session.commit()
+        shown = stations(session, [_tile("pc-a", "sg", "Color Network ScanGear 2 USB"),
+                                   _printer_tile("pc-a", "Canon iR C3326 UFR II")], now)
+    assert [(row["name"], row["stale"]) for row in shown] == [("Сканер Color Network ScanGear 2 USB", True),
+                                                              ("Принтер документов Canon iR C3326", False)]

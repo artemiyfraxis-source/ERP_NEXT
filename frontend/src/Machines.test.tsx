@@ -227,6 +227,23 @@ it("«Только подключённые» keeps only what is on line now, no
   expect(screen.getByText("СИ.002")).toBeTruthy();
 });
 
+it("hides an МФУ-or-scanner tile the agent has not seen for a day until «Показать отключённые»", async () => {
+  const mfp: MachineRow = { ...TSC, key: "printer:pc-a:canon", name: "МФУ Canon iR C3326", device: "Canon iR C3326 UFR II", pc: "DESKTOP-PTA57QF",
+    link: { code: "ok", text: "На связи", tone: "ok" }, state: { text: "Принтер виден", tone: "ok" },
+    station: { kind: "mfp", machine_id: "pc-a", scanners: ["sg"], printers: ["Canon iR C3326 UFR II"] }, stale: false };
+  const gone: MachineRow = { ...mfp, key: "device:pc-b:scan:sg", name: "Сканер Color Network ScanGear 2 USB", device: "Color Network ScanGear 2 USB",
+    pc: "OLD-PC", station: { kind: "mfp", machine_id: "pc-b", scanners: ["sg"], printers: [] }, stale: true };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ now: "2026-12-02T10:00:00+03:00", rows: [mfp, gone], families: FAMILIES }));
+  render(<MachinesPage />);
+  expect(await screen.findByText("МФУ Canon iR C3326")).toBeTruthy();
+  expect(screen.queryByText("Сканер Color Network ScanGear 2 USB")).toBeNull();
+  const toggle = screen.getByRole("checkbox", { name: /Показать отключённые/ });
+  expect(toggle.closest("label")!.textContent).toBe("Показать отключённые1");
+  fireEvent.click(toggle);
+  expect(screen.getByText("Сканер Color Network ScanGear 2 USB")).toBeTruthy();
+});
+
 it("a row whose group the API does not list stands in its own group before «Прочее»", async () => {
   const odd: MachineRow = { ...TWISTER, key: "machine:u12", equipment_id: "u12", inventory: "ОБ.012", family: "Плазма" };
   const other: MachineRow = { ...TWISTER, key: "machine:u13", equipment_id: "u13", inventory: "ОБ.013", family: "Прочее" };
