@@ -42,8 +42,10 @@ def test_two_connectors_1_35_on_a_short_cable_give_about_1_85():
 def test_1_43_and_1_41_give_about_2_06_and_the_contract_keys():
     rows = [_row("SMA-C174P", "≤1,43", "6"), _row("SMA-C316F", "≤1,41", "18")]
     norm = vswr_norm(ENDS, rows, _card(), "RG316", "285")
-    assert norm["status"] == "ok" and norm["vswrMax"] == 2.05 and norm["reason"] == ""
-    assert set(norm) == {"status", "reason", "vswrMax", "bandMhz", "s21Db", "lengthM", "cable", "ends"}
+    # variant (б): the loss at the band top (3 ГГц), not at 1 МГц — 2,02 → 2,00 (it was 2,06 → 2,05)
+    assert norm["status"] == "ok" and norm["vswrMax"] == 2.0 and norm["reason"] == ""
+    assert set(norm) == {"status", "reason", "vswrMax", "normAtMhz", "bandMhz", "s21Db", "lengthM", "cable", "ends"}
+    assert norm["normAtMhz"] == 3000.0
     assert norm["ends"] == [
         {"side": "A", "article": "SMA-C174P", "vswrText": "≤1,43", "vswr": 1.43, "maxGhz": 6.0},
         {"side": "B", "article": "SMA-C316F", "vswrText": "≤1,41", "vswr": 1.41, "maxGhz": 18.0},
@@ -184,8 +186,10 @@ def test_the_connector_vswr_is_taken_at_the_band_top_from_its_steps():
     norm = vswr_norm(SMA_ENDS, rows, shop58, "RG58C/U", 510)
     assert norm["bandMhz"] == [1.0, 3000.0]
     assert [(end["vswr"], end["vswrBand"]) for end in norm["ends"]] == [(1.2, {"toGhz": 3.0, "vswr": 1.2})] * 2
-    gamma = (0.2 / 2.2) * (1 + 10 ** (-2 * 0.013 * 0.51 / 20))
-    assert round((1 + gamma) / (1 - gamma), 2) == 1.44 and norm["vswrMax"] == 1.45
+    # variant (б): the step at f and the loss at f; N(f) is smallest at the band top, 3 ГГц
+    loss_top = loss_db_m(attenuation_curve(shop58.attenuation), 3000)
+    gamma = (0.2 / 2.2) * (1 + 10 ** (-2 * loss_top * 0.51 / 20))
+    assert round((1 + gamma) / (1 - gamma), 2) == 1.4 and norm["vswrMax"] == 1.4
     # the same connector on the generic RG-58 (band to 1 GHz) takes the same first step; without a cable — 12,4 GHz → 1,4
     assert [end["vswr"] for end in vswr_norm(SMA_ENDS, rows, None, "XYZ", 510)["ends"]] == [1.4, 1.4]
 
@@ -204,7 +208,7 @@ def test_a_customer_norm_overrides_the_component_norm():
     components = vswr_norm(SMA_ENDS, rows, _span_card("RG-58 C/U", 3, 3.0), "RG58C/U", 510)
     norm = with_customer_norm(components, customer_norm({"vswrMax": "1,3", "fromMhz": 10, "toMhz": 2500, "basis": "КД 831К."}))
     assert (norm["source"], norm["vswrMax"], norm["bandMhz"]) == ("customer", 1.3, [10.0, 2500.0])
-    assert norm["components"]["vswrMax"] == 1.45
+    assert norm["components"]["vswrMax"] == 1.4
 
 
 @pytest.mark.parametrize(("raw", "shown"), [
@@ -290,3 +294,96 @@ def test_the_customer_loss_norm_is_read_and_overrides():
     norm = with_customer_norm(vswr_norm(ENDS, rows, _card(), "RG-316", 1000), customer_norm({**base, "lossMaxDb": "1,5"}))
     found = assembly_loss_norm(norm)
     assert found["lossMaxDb"] == 1.5 and found["source"] == "customer"
+
+
+# --- Variant (б) (owner 02.12.2026): N(f) = КСВН(Γ_A(f) + Γкаб + Γ_B(f)·10^(−2·A(f)·L/20)), the ETK prints min N(f) -------
+
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from app.modules.references.coax_vswr import cable_reflection, norm_grid_mhz, norm_step, reflection, vswr_of, vswr_on  # noqa: E402
+
+SEED_CABLES = json.loads((Path(__file__).resolve().parents[2] / "data" / "cables" / "coax-cables.json")
+                         .read_text(encoding="utf-8"))["cables"]
+SEED_BANDS = json.loads((Path(__file__).resolve().parents[2] / "data" / "cables" / "coax-connector-vswr-bands.json")
+                        .read_text(encoding="utf-8"))["connectors"]
+
+
+def _rl_card(return_loss: object = 20, max_ghz: object = 6) -> object:
+    return card_from_seed({"name": "XYZ-58", "max_operating_ghz": max_ghz, "params": {"return_loss_db": return_loss},
+                           "attenuation": [{"freq_mhz": 100, "value": "0,15", "unit": "dB/m"},
+                                           {"freq_mhz": 1000, "value": "0,5", "unit": "dB/m"},
+                                           {"freq_mhz": 6000, "value": "1,4", "unit": "dB/m"}]}, 0)
+
+
+def test_the_cable_reflection_is_its_return_loss_or_nothing():
+    assert cable_reflection(_rl_card(20)) == (20.0, pytest.approx(0.1))
+    assert cable_reflection(_rl_card(None)) == (None, 0.0)
+    assert cable_reflection(None) == (None, 0.0)
+
+
+def test_the_norm_is_the_smallest_n_of_f_with_the_cable_reflection():
+    rows = [_row("SMA-C174P", "1,2", "18"), _row("SMA-C316F", "1,2", "18")]
+    gamma_c = reflection(1.2)
+    for card, gamma_cable in ((_rl_card(20), 0.1), (_rl_card(None), 0.0)):
+        norm = vswr_norm(ENDS, rows, card, "XYZ-58", 1000)
+        through = 10 ** (-2 * 1.4 * 1.0 / 20)  # A(6 ГГц) = 1,4 дБ/м — the band top, where N(f) is the smallest
+        raw = vswr_of(gamma_c + gamma_cable + gamma_c * through)
+        assert norm["status"] == "ok" and norm["normAtMhz"] == 6000.0
+        assert norm["vswrMax"] == norm_step(raw)
+    with_rl, without = (vswr_norm(ENDS, rows, card, "XYZ-58", 1000) for card in (_rl_card(20), _rl_card(None)))
+    assert with_rl["vswrMax"] == 1.7 and without["vswrMax"] == 1.35  # 1,691 and 1,372
+    assert with_rl["cable"]["returnLossDb"] == 20.0 and "returnLossDb" not in without["cable"]
+
+
+def test_no_cable_card_and_single_vswr_keep_the_connector_sum():
+    """Without a cable card (no loss, no RL) and with single «КСВ» values N(f) is flat: Γ_A + Γ_B, as before."""
+    rows = [_row("SMA-C174P", "1,35", "6"), _row("SMA-C316F", "≤1,35", "6")]
+    norm = vswr_norm(ENDS, rows, None, "RG-316", 150)
+    assert norm["vswrMax"] == norm_step(vswr_of(2 * reflection(1.35))) == 1.85
+
+
+def test_each_connector_counts_with_its_step_at_f_and_the_smallest_n_wins():
+    steps = ((3.0, 1.1), (6.0, 1.3))
+    assert vswr_on(steps, 0.001) == 1.1 and vswr_on(steps, 3.0) == 1.1 and vswr_on(steps, 3.5) == 1.3
+    assert vswr_on(steps, 7.0) is None
+    rows = [_row("SMA-C58P", "", "18") | {"КСВН по полосам": [{"to_ghz": 3, "vswr": 1.1}, {"to_ghz": 6, "vswr": 1.3}]}]
+    norm = vswr_norm(SMA_ENDS, rows, None, "XYZ", 500, [{"Марка": "XYZ", "Частота до, ГГц": "6"}])
+    assert norm["vswrMax"] == norm_step(vswr_of(2 * reflection(1.1))) and norm["normAtMhz"] <= 3000.0
+    assert 3000.0 in norm_grid_mhz(6000.0, (3.0, 12.0)) and 12000.0 not in norm_grid_mhz(6000.0, (3.0, 12.0))
+    assert norm_grid_mhz(None, (3.0,)) == (1.0, 3000.0)
+
+
+def test_831k_kb1_and_kb2_on_bs1889_with_sma_c58p():
+    """Owner 02.12.2026: 831К. — RG-58 C/U Балтик Сигнал BS1889 (RL ≥ 20 дБ), SMA-C58P ≤1,2 (аналог АМЭЛ, до 12 ГГц),
+    band 1…6000 МГц: N(6 ГГц) = 1,714 → ≤ 1,70 for КБ1 0,51 м and 1,661 → ≤ 1,65 for КБ2 1,01 м (proposal: 1,71 / 1,66)."""
+    bs1889 = card_from_seed(next(item for item in SEED_CABLES if item.get("article") == "BS1889"), 0)
+    c58p = next(item for item in SEED_BANDS if item["article"] == "SMA-C58P")
+    rows = [_row("SMA-C58P", "", "", wire="RG58") | {"КСВН по полосам": c58p["bands"]}]
+    expected = {510: 1.70, 1010: 1.65}
+    for length, vswr in expected.items():
+        norm = vswr_norm(SMA_ENDS, rows, bs1889, "RG58C/U", length)
+        assert norm["bandMhz"] == [1.0, 6000.0] and norm["normAtMhz"] == 6000.0
+        assert norm["vswrMax"] == vswr
+        assert norm["cable"]["returnLossDb"] == 20.0 and norm["cable"]["article"] == "BS1889"
+
+
+def test_only_cable_cards_with_a_return_loss_add_the_cable_term():
+    """Γкаб = 0 for every reference cable card without RL: the cable term never changes their norm; the cards that
+    carry RL are the Baltic Signal maker cards from their passports (RL ≥ 20 дБ)."""
+    cards = [card_from_seed(item, index) for index, item in enumerate(SEED_CABLES)]
+    with_rl = {card.article: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
+    assert "BS1889" in with_rl and set(with_rl.values()) == {20.0}
+    rows = [_row("SMA-C174P", "1,2", "18"), _row("SMA-C316F", "1,2", "18")]
+    for card in cards:
+        if cable_reflection(card)[0] is None:
+            assert cable_reflection(card)[1] == 0.0
+            continue
+        bare = card_from_seed({**next(item for item in SEED_CABLES if item.get("article") == card.article),
+                               "params": {}}, 0)
+        assert vswr_norm(ENDS, rows, card, card.name, 500)["vswrMax"] > vswr_norm(ENDS, rows, bare, card.name, 500)["vswrMax"]
+
+
+@pytest.mark.parametrize(("raw", "shown"), [(1.714, 1.70), (1.661, 1.65), (1.725, 1.75), (1.6749, 1.65)])
+def test_the_variant_b_norm_rounds_to_the_nearest_0_05(raw, shown):
+    assert norm_step(raw) == shown

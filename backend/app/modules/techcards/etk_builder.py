@@ -2118,10 +2118,21 @@ def _band_step(end: Mapping[str, Any]) -> str:
     return f" до {_format(step.get('toGhz'), 3)} ГГц" if isinstance(step, Mapping) and step.get("toGhz") is not None else ""
 
 
+def _cable_reflection_part(norm: Mapping[str, Any]) -> str:
+    """«кабель BS1889 RL ≥ 20 дБ» — the cable's reflection term of the norm (variant (б), owner 02.12.2026): its maker's
+    article (else its name) and return loss; a cable card without RL adds no term — ''."""
+    cable = norm.get("cable") if isinstance(norm.get("cable"), Mapping) else {}
+    if cable.get("returnLossDb") is None:
+        return ""
+    label = str(cable.get("article") or cable.get("name") or "").strip()
+    return f"кабель {label} RL ≥ {_format(cable['returnLossDb'], 2)} дБ".replace("  ", " ")
+
+
 def vswr_step(norm: Mapping[str, Any], control: Mapping[str, Any] | None = None) -> tuple[str, str]:
     """(text, tolerance) of the «Контроль КСВН» step from the assembly's `coaxVswrNorm`: «Измерить КСВН с двух концов
     (S11 — сторона А, S22 — сторона Б) в полосе 1…6000 МГц, метод — по СТО ФРАК-002-2026. Норма ≤ 2,06 (по
-    комплектующим: SMA-C174P ≤1,43; SMA-C316F ≤1,41).» Norm not defined (no КСВ of a connector) or not computed ({} — no
+    комплектующим: SMA-C174P ≤1,43; SMA-C316F ≤1,41).» — with a cable return loss also «…; кабель BS1889 RL ≥ 20 дБ».
+    Norm not defined (no КСВ of a connector) or not computed ({} — no
     references) — the reason, and the decision is ОТК's; never a default norm. `control` (generator «Контроль КСВН»)
     adds which units of the batch are measured: «…; контроль выборочный: первое изделие партии и далее каждое 50-е
     (1 из 50)»."""
@@ -2152,8 +2163,9 @@ def vswr_step(norm: Mapping[str, Any], control: Mapping[str, Any] | None = None)
         reason = str(norm.get("reason") or "нет данных разъёмов")
         return f"{head}; норма не определена — {reason}, решение принимает ОТК.", "решение ОТК"
     maximum = _norm_text(norm["vswrMax"])
-    parts = "; ".join(f"{end.get('article')} ≤{_format(end.get('vswr'), 2)}" + _band_step(end)
-                      for end in _list(norm.get("ends")) if isinstance(end, Mapping))
+    parts = "; ".join([f"{end.get('article')} ≤{_format(end.get('vswr'), 2)}" + _band_step(end)
+                       for end in _list(norm.get("ends")) if isinstance(end, Mapping)]
+                      + [part for part in (_cable_reflection_part(norm),) if part])
     text = f"{head}. Норма ≤ {maximum}" + (f" (по комплектующим: {parts})" if parts else "") + "."
     if norm.get("s21Db") is not None and band[1]:
         text += f" Справочно: затухание S21 на {_format(band[1], 2)} МГц ≈ {_format(norm['s21Db'], 2)} дБ."

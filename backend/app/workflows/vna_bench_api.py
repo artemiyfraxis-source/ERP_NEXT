@@ -2457,8 +2457,8 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
 
 
 # ---- ad-hoc assembly: a cable assembly put together from the references, without a task (owner 01.12.2026) ----------
-# The norm is the generator's: Γ1 + Γ2 of the connectors through the cable loss (`vswr_norm`), the band — from 1 MHz to
-# the lowest «Частота до» of the connectors and the cable. Recording such a measurement needs its own bench item kind.
+# The norm is the generator's (`vswr_norm`, variant (б)): the smallest over the band of Γ1 + Γкаб + Γ2 through the cable
+# loss, the band — from 1 MHz to the lowest «Частота до» of the connectors and the cable. Recording such a measurement needs its own bench item kind.
 
 class AdhocInput(StrictModel):
     connector_a: str = Field(min_length=1, max_length=120)
@@ -2477,7 +2477,8 @@ def _field(fields, *names) -> str:
     return next((str(fields.get(name) or "").strip() for name in names if str(fields.get(name) or "").strip()), "")
 
 
-ADHOC_BASIS = "по комплектующим: КСВ разъёмов БД.КОАКС и затухание кабеля (правило генератора ЭТК)"
+ADHOC_BASIS = ("по комплектующим: КСВ разъёмов БД.КОАКС, затухание и возвратные потери кабеля "
+               "(правило генератора ЭТК)")
 
 
 def _adhoc_description(target, refs) -> dict:

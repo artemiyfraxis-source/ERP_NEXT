@@ -575,7 +575,7 @@ export function CoaxCardView({ card, exact, aside, compact = false }: { card: Co
     ["Тип", card.maker && card.base_type && card.base_type !== card.name ? card.base_type : "", "карточка типа — запасной вариант, когда изготовитель не выбран"],
     ["Диапазон VNA", spanText(card), undefined],
     ["Рабочая частота", rated, card.max_operating_note || undefined],
-    ["Обратные потери", returnLoss !== undefined && returnLoss !== null ? `≥ ${num(returnLoss)} дБ` : "", undefined],
+    ["Возвратные потери, дБ", returnLoss !== undefined && returnLoss !== null ? `≥ ${num(returnLoss)}` : "", undefined],
     ["Частота среза TE11", card.fc_ghz !== null ? `≈ ${num(card.fc_ghz)} ГГц` : "", card.fc_note ? ruDecimals(card.fc_note) : undefined],
     ["Температура", temp ? `${temp} °C` : "", undefined],
   ];

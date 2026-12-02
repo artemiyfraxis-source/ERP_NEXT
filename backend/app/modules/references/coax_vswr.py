@@ -1,20 +1,23 @@
 """КСВН-норма коаксиальной сборки по её комплектующим (владелец 22.10.2026: норма приёмки — из разъёмов и кабеля,
-никогда не общая «≤1,3»).
+никогда не общая «≤1,3»; формула — вариант (б), владелец 02.12.2026).
 
 Сборка меряется со стороны А (S11), сторона Б нагружена согласованной нагрузкой 50 Ом. Худший случай — отражения
-разъёмов складываются в фазе:
+разъёмов и кабеля складываются в фазе, на каждой частоте f полосы:
 
-    Γ = (КСВ − 1) / (КСВ + 1)                                  по каждому разъёму, КСВ — поле «КСВ» БД.КОАКС
-    Γmax = Γ_A + Γ_B · 10^(−2 · A(f) · L / 20)                 отражение Б доходит до порта через кабель дважды
-    КСВmax = (1 + Γmax) / (1 − Γmax), до ближайших 0,05, половина вверх (владелец 01.12.2026: 1,44 → 1,45)
+    Γ = (КСВ − 1) / (КСВ + 1)                                  по каждому разъёму: ступень «КСВН по полосам» на f,
+                                                               без ступеней — поле «КСВ» БД.КОАКС
+    Γкаб = 10^(−RL/20)                                         возвратные потери кабеля RL, дБ, по его карточке;
+                                                               нет RL — 0
+    Γ(f) = Γ_A(f) + Γкаб + Γ_B(f) · 10^(−2 · A(f) · L / 20)     отражение Б доходит до порта через кабель дважды
+    N(f) = (1 + Γ(f)) / (1 − Γ(f))
+    КСВmax = min N(f) по полосе, до ближайших 0,05, половина вверх (владелец 01.12.2026: 1,44 → 1,45)
 
 A(f) — затухание кабеля, дБ/м (карточка кабеля «Коаксиальные кабели», точки затухания, лог-лог интерполяция), L — длина,
 м. Полоса — от 1 МГц до меньшей из «Частота до, ГГц» разъёмов и кабеля (у кабеля — его ячейка «Частота до, ГГц» в
 «Коаксиальных кабелях», пустая — рабочая частота карточки, а без неё верх рабочего диапазона карточки; то же значение
 показывает таблица, владелец 25.10.2026). Карточка семейства («RG-58» для «RG58C/U») границу полосы тоже даёт (владелец
-01.12.2026: выше рабочего диапазона кабель не нормирован — у 831К. на 12 ГГц резонанс кабеля), но не затухание: оно
-ослабило бы норму. Норма берётся в начале полосы,
-где затухание меньше всего и отражение Б почти не гасится, — строгая; S21 = A(f_max) · L — справочно. Нет КСВ у любого
+01.12.2026: выше рабочего диапазона кабель не нормирован — у 831К. на 12 ГГц резонанс кабеля), но не затухание и не RL.
+В ЭТК — одно число: наименьшее N(f) в полосе (строгая норма); S21 = A(f_max) · L — справочно. Нет КСВ у любого
 разъёма — норма не определена, с причиной, без подстановки значения."""
 
 from __future__ import annotations
@@ -189,6 +192,56 @@ def vswr_at(steps: Sequence[tuple[float, float]], top_ghz: float | None) -> tupl
     return steps[index][0], max(vswr for _top, vswr in steps[:index + 1])
 
 
+def vswr_on(steps: Sequence[tuple[float, float]], freq_ghz: float) -> float | None:
+    """КСВН of a connector at one frequency: the step whose band holds it (the first step reaching it); above every
+    step — None."""
+    return next((vswr for top, vswr in steps if top >= freq_ghz - 1e-9), None)
+
+
+def cable_reflection(card: CoaxCard | None) -> tuple[float | None, float]:
+    """(RL, дБ; Γкаб) of the cable's own card: Γкаб = 10^(−RL/20) from the maker's return loss («≥ 20 дБ» → 0,1);
+    no card or no RL — (None, 0): the cable adds no reflection term (owner 02.12.2026, variant (б))."""
+    value = card.params.get("return_loss_db") if card is not None else None
+    return_loss = float(value) if value is not None and float(value) > 0 else None
+    return return_loss, (10 ** (-return_loss / 20) if return_loss is not None else 0.0)
+
+
+NORM_GRID_POINTS = 200
+
+
+def norm_grid_mhz(band_to: float | None, edges_ghz: Iterable[float] = ()) -> tuple[float, ...]:
+    """Frequencies the norm is evaluated at, МГц: a log grid from 1 МГц to the band top plus the connectors' step edges
+    inside the band (N(f) jumps there); no band top — 1 МГц and the step edges."""
+    if band_to is None:
+        return tuple(sorted({BAND_FROM_MHZ} | {edge * 1000 for edge in edges_ghz if edge * 1000 > BAND_FROM_MHZ}))
+    if band_to <= BAND_FROM_MHZ:
+        return (float(band_to),)
+    ratio = math.log(band_to / BAND_FROM_MHZ)
+    points = {BAND_FROM_MHZ * math.exp(ratio * index / NORM_GRID_POINTS) for index in range(NORM_GRID_POINTS)}
+    points |= {edge * 1000 for edge in edges_ghz if BAND_FROM_MHZ < edge * 1000 < band_to}
+    points.add(float(band_to))
+    return tuple(sorted(points))
+
+
+def _end_reflection(steps: Sequence[tuple[float, float]], single: float) -> Any:
+    """Γ(f МГц) of one connector end: its step at f when its steps rate the whole band, else its single КСВН."""
+    def gamma(freq_mhz: float) -> float:
+        return reflection((vswr_on(steps, freq_mhz / 1000) if steps else None) or single)
+    return gamma
+
+
+def assembly_reflection(
+    gammas_at: Sequence[Any], gamma_cable: float, curve: Sequence[tuple[float, float]], length_m: float | None,
+    freq_mhz: float,
+) -> float:
+    """Γ(f) = Γ_A(f) + Γкаб + (Γ_B(f) + …) · 10^(−2·A(f)·L/20): the in-phase worst case at one frequency; `gammas_at` —
+    a Γ(f МГц) function per connector end, А first."""
+    loss = loss_db_m(curve, freq_mhz) if length_m else None
+    through = 10 ** (-2 * loss * length_m / 20) if loss is not None and length_m else 1.0
+    gammas = [gamma(freq_mhz) for gamma in gammas_at]
+    return gammas[0] + gamma_cable + sum(gammas[1:]) * through
+
+
 def cable_card(cards: Iterable[CoaxCard], name: str) -> CoaxCard | None:
     """The card of the assembly's cable: by its name or one of its aliases; a family card («RG-58» for «RG-58 A/U») is
     only a suggestion — its loss would loosen the norm, so none."""
@@ -263,9 +316,11 @@ def vswr_norm(
 ) -> dict[str, Any]:
     """The norm of an assembly with connectors `ends` [("A", article), ("B", article)] on the cable `card` (None —
     no card of its own: no loss) of `length_mm`. Returns the ETK contract `coaxVswrNorm`:
-    {status, reason, vswrMax, bandMhz: [from, to|None], s21Db, lengthM, cable: {name, lossDbM}, ends: [{side, article,
-    vswrText, vswr, maxGhz, vswrBand?}]} — `vswrBand` {toGhz, vswr}: the step of the connector's «КСВН по полосам» at
-    the band top that gave `vswr` (none — the single «КСВ»). `wire_rows` — БД.ПРОВ rows: the cable's «Частота до, ГГц» (`cable_max_ghz`); `family` —
+    {status, reason, vswrMax, normAtMhz?, bandMhz: [from, to|None], s21Db, lengthM, cable: {name, lossDbM,
+    returnLossDb?, article?}, ends: [{side, article, vswrText, vswr, maxGhz, vswrBand?}]} — `vswrBand` {toGhz, vswr}: the
+    step of the connector's «КСВН по полосам» at the band top that gave `vswr` (none — the single «КСВ»); `normAtMhz` —
+    the frequency of the smallest N(f), the printed norm; `returnLossDb` — the cable card's RL (none — Γкаб = 0).
+    `wire_rows` — БД.ПРОВ rows: the cable's «Частота до, ГГц» (`cable_max_ghz`); `family` —
     the family card of a cable without its own: only the top of its band bounds the band."""
     rows = list(rows)
     found = []
@@ -278,9 +333,10 @@ def vswr_norm(
     if cable_ghz is not None:
         limits.append(cable_ghz)
     band_to = min(limits) * 1000 if limits else None
+    steps_of = {end["article"]: connector_bands(rows, end["article"]) for end in found}
     for end in found:
         # Rule А (owner 01.12.2026): the connector's КСВН at the top of the norm band, from its step list.
-        step = vswr_at(connector_bands(rows, end["article"]), band_to / 1000 if band_to is not None else None)
+        step = vswr_at(steps_of[end["article"]], band_to / 1000 if band_to is not None else None)
         if step is not None:
             end["vswr"] = step[1]
             end["vswrBand"] = {"toGhz": step[0], "vswr": step[1]}
@@ -288,11 +344,15 @@ def vswr_norm(
     length_m = round(length / 1000, 4) if length else None
     loss_top = loss_db_m(curve, band_to) if band_to is not None else None
     s21 = round(loss_top * length_m, 2) if loss_top is not None and length_m else None
+    return_loss, gamma_cable = cable_reflection(card)
     norm: dict[str, Any] = {
         "status": STATUS_UNDEFINED, "reason": "", "vswrMax": None, "bandMhz": [BAND_FROM_MHZ, band_to],
         "s21Db": s21, "lengthM": length_m,
         "cable": {"name": card.name if card is not None else cable_name,
                   "lossDbM": round(loss_top, 4) if loss_top is not None else None,
+                  # The maker's return loss (variant (б)): the cable's own reflection term of the norm.
+                  **({"returnLossDb": return_loss} if return_loss is not None else {}),
+                  **({"article": card.article} if return_loss is not None and card is not None and card.article else {}),
                   # The maker's MAXIMUM loss by frequency — the assembly's loss norm reads it at the top of the band
                   # actually measured (`assembly_loss_norm`).
                   **({"attenuationMax": [[freq, round(loss, 4)] for freq, loss in attenuation_curve(card.attenuation, worst=True)]}
@@ -307,14 +367,21 @@ def vswr_norm(
             [f"КСВ не читается: {', '.join(unreadable)}"] if unreadable else [])
         norm["reason"] = "; ".join(reasons)
         return norm
-    loss_low = loss_db_m(curve, BAND_FROM_MHZ) if length_m else None
-    through = 10 ** (-2 * loss_low * length_m / 20) if loss_low is not None and length_m else 1.0
-    gammas = [reflection(end["vswr"]) for end in found]
-    gamma = gammas[0] + sum(gammas[1:]) * through
+    # Variant (б) (owner 02.12.2026): N(f) at every frequency of the band — each connector's step at f (steps that do
+    # not reach the band top do not rate it: the single «КСВ» everywhere), the cable's reflection from its return loss,
+    # the cable loss at f; the ETK prints the smallest N(f).
+    gammas_at, edges = [], []
+    for end in found:
+        steps = steps_of[end["article"]] if end.get("vswrBand") else ()
+        edges += [top for top, _vswr in steps]
+        gammas_at.append(_end_reflection(steps, end["vswr"]))
+    worst_case = [(assembly_reflection(gammas_at, gamma_cable, curve, length_m, freq), freq)
+                  for freq in norm_grid_mhz(band_to, edges)]
+    gamma, at_mhz = min(worst_case)
     if gamma >= 1:
-        norm["reason"] = "отражения разъёмов в сумме ≥ 1 — норма по комплектующим не определена"
+        norm["reason"] = "отражения разъёмов и кабеля в сумме ≥ 1 — норма по комплектующим не определена"
         return norm
-    norm.update(status=STATUS_OK, vswrMax=norm_step(vswr_of(gamma)))
+    norm.update(status=STATUS_OK, vswrMax=norm_step(vswr_of(gamma)), normAtMhz=round(at_mhz, 3))
     if band_to is None:
         norm["reason"] = "верхняя граница полосы не определена — нет «Частота до» у разъёмов и кабеля"
     return norm
