@@ -146,6 +146,37 @@ def test_refresh_keeps_person_edits_and_lot_binding():
 
 
 
+def test_a_run_typed_in_erp_is_a_whole_number_and_survives_the_refresh():
+    """115К.5 (owner 02.12.2026): the calculation says 10, 90 were ordered — the run is typed in ERP and «Обновить из
+    расчёта» keeps it; a card typed anew by hand takes its typed run."""
+    data = parse(calc_sheets(), "708К.4")
+    first = write_from_calc(data, None, who="Технолог", now=NOW)
+    assert first.assembly("КБ1").run == Decimal("10") and not first.assembly("КБ1").run_manual
+    for bad in ("0", "-3", "2.5", "abc", "", None, "NaN", "Infinity"):
+        with pytest.raises(KitsetValidationError, match="целое число от 1"):
+            first.with_run("КБ1", bad, who="Технолог", now=NOW)
+    with pytest.raises(KitsetValidationError, match="нет сборки"):
+        first.with_run("КБ9", 5, who="Технолог", now=NOW)
+    with pytest.raises(KitsetValidationError, match="Тираж больше 100000"):
+        first.with_run("КБ1", "100001", who="Технолог", now=NOW)
+    assert first.with_run("КБ1", 100000, who="Т", now=NOW).assembly("КБ1").run == Decimal("100000")
+
+    typed = first.with_run("кб1", "90", who="Мастер", now=NOW)
+    kb1 = typed.assembly("КБ1")
+    assert (kb1.run, kb1.run_manual, typed.version, typed.updated_by) == (Decimal("90"), True, first.version + 1, "Мастер")
+    assert typed.assembly("КБ2") == first.assembly("КБ2")
+    assert first.with_run("КБ1", 7, who="Т", now=NOW).assembly("КБ1").run == Decimal("7")
+
+    refreshed = write_from_calc(data, typed, who="Технолог", now=NOW)
+    assert (refreshed.assembly("КБ1").run, refreshed.assembly("КБ1").run_manual) == (Decimal("90"), True)
+    assert (refreshed.assembly("КБ2").run, refreshed.assembly("КБ2").run_manual) == (data.assemblies[1].run, False)
+
+    retyped = manual_kitset(project="708К.4", customer="Заказчик", assemblies=[
+        {"index": "КБ1", "name": "Жгут", "run": "12", "components": []},
+    ], who="Технолог", now=NOW, current=typed)
+    assert (retyped.assembly("КБ1").run, retyped.assembly("КБ1").run_manual) == (Decimal("12"), False)
+
+
 def test_technologist_row_stays_at_the_end_until_the_calculation_lists_it():
     data = parse(calc_sheets(), "708К.4")
     first = write_from_calc(data, None, who="Технолог", now=NOW)

@@ -320,6 +320,67 @@ describe("ProjectsPage", () => {
     expect(vi.mocked(fetch).mock.calls.some(([target]) => String(target).includes("/finished-goods/"))).toBe(false);
   });
 
+  it("saves a typed run of a КБ with the card version, marks it «вручную» and shows what did not follow (115К.5)", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    let current: unknown = card;
+    let runs = 0;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/708К.4/run") {
+        runs += 1;
+        current = { ...card, version: 3, assemblies: [{ ...card.assemblies[0], run: "90", run_manual: true }] };
+        return json({ res: {
+          project: "708К.4", index: "КБ1", run: "90", run_from: "10", version: 3, ship_error: "",
+          kit: { id: "k1", no: "REQ.26.0000142", status: "Недоукомплектован", changed: true },
+          kit_error: "", reserve_error: runs === 1 ? "нет связи со складом" : "",
+        } });
+      }
+      if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(current);
+      return json({});
+    });
+    render(<ProjectsPage principal={editor} />);
+    const run = await screen.findByLabelText("Кол-во КБ1") as HTMLInputElement;
+    expect(run.value).toBe("10");
+    expect(screen.queryByText("вручную")).toBeNull();
+
+    fireEvent.change(run, { target: { value: "2,5" } });
+    fireEvent.blur(run);
+    expect(await screen.findByText("Тираж — целое число от 1.")).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => decodeURIComponent(String(url)).endsWith("/run"))).toBe(false);
+
+    fireEvent.change(run, { target: { value: "90" } });
+    fireEvent.keyDown(run, { key: "Enter" });
+    fireEvent.blur(run);
+    expect(await screen.findByText("КБ1: тираж 10 → 90; заявка на комплектацию REQ.26.0000142 — Недоукомплектован")).toBeTruthy();
+    const saved = vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run"));
+    expect(saved).toHaveLength(1);
+    expect(saved[0][1]?.method).toBe("PUT");
+    expect(JSON.parse(String(saved[0][1]?.body))).toEqual({ index: "КБ1", run: 90, version: 2 });
+    expect(screen.getByText("Резерв ГРН пересчитан не полностью: нет связи со складом")).toBeTruthy();
+    const marker = await screen.findByText("вручную");
+    expect(marker.getAttribute("title")).toBe("Тираж введён вручную — «Обновить из расчёта» его не меняет");
+    expect((screen.getByLabelText("Кол-во КБ1") as HTMLInputElement).value).toBe("90");
+
+    // Резерв не пересчитался — то же число можно отправить ещё раз; после чистого ответа то же число не уходит.
+    const runCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run"));
+    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
+    await waitFor(() => expect(runCalls()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText(/Резерв ГРН пересчитан не полностью/)).toBeNull());
+    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runCalls()).toHaveLength(2);
+  });
+
+  it("shows the run as a plain number with its «вручную» mark to a viewer", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    const manual = { ...card, assemblies: [{ ...card.assemblies[0], run: "90", run_manual: true }] };
+    vi.mocked(fetch).mockImplementation(async () => json(manual));
+    render(<ProjectsPage principal={viewer} />);
+    expect(await screen.findByText("вручную")).toBeTruthy();
+    expect(screen.queryByLabelText("Кол-во КБ1")).toBeNull();
+    expect(screen.getByText("90")).toBeTruthy();
+  });
+
   it("shows the status, active blocker and journal in the project card", async () => {
     const held = { ...card, status: "В работе", blocker: "СТОП", deadline: "2026-10-20",
       blocker_info: { type: "СТОП", text: "ждём оплату", since: "2026-09-28T10:00:00", who: "РП" },

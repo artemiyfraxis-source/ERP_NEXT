@@ -112,6 +112,7 @@ export interface QcLoss {
 }
 
 /** Задание печати паспорта на принтер ОТК (очередь документов, 0229). */
+export interface PassportQueue { waiting: number; printer: string | null; pc: string | null; online: boolean }
 export interface PassportPrintJob { id: string; title: string; pages: number; printer: string; status: string; error: string }
 
 /** Карточка задания ОТК (владелец 01.12): норма и полоса, ход КСВН, изделия плиткой, все замеры задания. */
@@ -153,6 +154,8 @@ export const qualityApi = {
   /** «Печать паспорта» — на принтер паспортов ОТК; ключ повтора — одно задание на нажатие. */
   printPassport: (taskId: string, position: number, key: string) =>
     api<{ job: PassportPrintJob }>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport/print`, json({ idempotency_key: key })),
+  /** Паспорта, ждущие печати (принтер не на связи — они в очереди). */
+  passportQueue: () => api<PassportQueue>("/api/production/vswr/passports/queue"),
   printTaskPassports: (taskId: string, key: string) =>
     api<{ jobs: PassportPrintJob[]; items: string[] }>(`/api/production/vswr/tasks/${taskId}/passports/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>

@@ -3,7 +3,8 @@
 
 Паспорт изделия — один лист с двух сторон: задание очереди документов (`warehouse/document_print.py`, источник
 'passport', 0229) на очередь, выбранную «Печатать паспорта ОТК» в карточке МФУ ПК; агент печатает его двусторонним
-цветным листом (2.13.7). Без выбранного принтера — 422 с подсказкой, браузерная печать PDF остаётся («Открыть PDF»).
+цветным листом (2.13.7). Принтер не на связи — задание всё равно встаёт в очередь и печатается, когда агент увидит принтер (02.12.2026).
+Без выбранного принтера — 422 с подсказкой, браузерная печать PDF остаётся («Открыть PDF»).
 
 - Сразу после замера: годный окончательный замер (КСВН годен, затухание годно по своей норме, решение не ждёт
   контролёра — сообщение `production.vswr_passed` из `vswr.publish_passed`, та же транзакция, что замер; стенд ВАЦ и
@@ -112,6 +113,12 @@ def print_passport(task_id: UUID, position: int, payload: PrintInput, principal:
     pdf, title = passport_pdf_of(factory, techcards, refs, task, position, issued_by=principal.actor.name, now=now)
     job = _queue(warehouse, pdf, title, principal.actor, now, f"passport:{payload.idempotency_key}")
     return {"job": job}
+
+
+@router.get("/passports/queue")
+def passport_queue(principal: Printer, now: Now, warehouse: Warehouse) -> dict:
+    """Паспорта в очереди печати, но ещё не напечатанные: `{waiting, printer, pc, online}` (карточка ОТК)."""
+    return document_print.passport_waiting(warehouse(), now)
 
 
 def _even(pdf: bytes):
