@@ -12,13 +12,17 @@ const base = {
 } as unknown as DispatchShipment;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+let scanFails = false;
 let calls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 beforeEach(() => {
-  calls = [];
+  calls = []; scanFails = false;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body ?? "{}"));
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     calls.push({ url: String(input), method: init?.method ?? "GET", body });
     if (String(input).endsWith("/upd-files")) return json({ shipment: { ...base, version: 4, upd_url: "/api/shipping/files/f9" } });
+    if (String(input).endsWith("/upd-scan/file")) return scanFails ? json({ detail: "не читается" }, 422)
+      : json({ id: "j1", status: "done", result: { scan_file: "scan1.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } });
+    if (String(input).endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: { ...base, version: 4, upd_url: "/api/shipping/files/f9", upd_number: "498", upd_date: "2026-11-28" } });
     if (String(input).endsWith("/tk-note")) return json({ shipment: { ...base, version: 4, tk_note: body.tk_note } });
     if (String(input).endsWith("/head")) return json({ shipment: { ...base, ...body, version: 4 } });
     return json({ shipment: { ...base, ...body, version: Number(body.version) + 1 } });
@@ -31,14 +35,36 @@ const show = (shipment: DispatchShipment, onShipment = vi.fn(), canHistory = fal
 
 describe("IntakeShipmentInfo", () => {
   it("documents: upload the УПД file with the version; the screen gets the shipment from the answer", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     const onShipment = vi.fn();
     show(base, onShipment);
-    const file = screen.getByText("файл не приложен");
-    expect(file).toHaveClass("muted");
+    expect(screen.getByRole("button", { name: "Загрузить файл УПД PL1" })).toHaveTextContent("загрузить");
+    expect(screen.getByRole("button", { name: "Загрузить файл УПД PL1" })).toHaveClass("gap-cell-btn");
     const input = screen.getByLabelText("Файл УПД PL1") as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["%PDF"], "upd.pdf", { type: "application/pdf" })] } });
-    await waitFor(() => expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ upd_url: "/api/shipping/files/f9", version: 4 })));
-    expect(calls[0]).toMatchObject({ url: "/api/shipping/upd-files", method: "POST", body: { shipment_id: "s1", version: 3, file_name: "upd.pdf" } });
+    await waitFor(() => expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ upd_url: "/api/shipping/files/f9", upd_number: "498", version: 4 })));
+    expect(calls.map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/upd-scan/file", "/api/shipping/shipments/s1/upd-scan/apply"]);
+    expect(calls[1].body).toMatchObject({ version: 3, scan_file: "scan1.pdf", upd_number: "498", upd_date: "2026-11-28", number: "replace" });
+  });
+
+  it("when recognition fails the file is still attached by the plain upload and № / дата stay to fill", async () => {
+    scanFails = true;
+    const onShipment = vi.fn();
+    show({ ...base, upd_number: "" } as DispatchShipment, onShipment);
+    fireEvent.change(screen.getByLabelText("Файл УПД PL1"), { target: { files: [new File(["%PDF"], "upd.pdf", { type: "application/pdf" })] } });
+    await waitFor(() => expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ upd_url: "/api/shipping/files/f9" })));
+    expect(calls.at(-1)).toMatchObject({ url: "/api/shipping/upd-files", body: { shipment_id: "s1", version: 3 } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("распознать не удалось");
+  });
+
+  it("another typed № asks before it is replaced: «Оставить» sends number keep", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onShipment = vi.fn();
+    show(base, onShipment);
+    fireEvent.change(screen.getByLabelText("Файл УПД PL1"), { target: { files: [new File(["%PDF"], "upd.pdf", { type: "application/pdf" })] } });
+    await waitFor(() => expect(calls.at(-1)?.url).toBe("/api/shipping/shipments/s1/upd-scan/apply"));
+    expect(calls.at(-1)?.body).toMatchObject({ number: "keep" });
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("«У-1» на «498»"));
   });
 
   it("removing the file is confirmed and goes through the documents save with every value", async () => {
@@ -107,8 +133,34 @@ describe("IntakeShipmentInfo", () => {
   it("empty values are a calm «—», pickup hides the carrier and the address", () => {
     show({ ...base, terms: "САМОВЫВОЗ", carrier: "Самовывоз", phone: "", contact: "", shipping_point: "Склад", track_number: "", track_required: false, missing_ship: [] });
     const recipient = screen.getByRole("region", { name: "Получатель" });
-    for (const label of ["Получатель", "Телефон", "Адрес"]) expect(recipient.querySelector(`[data-label="${label}"]`)).toHaveTextContent("—");
+    for (const label of ["Получатель", "Адрес"]) expect(recipient.querySelector(`[data-label="${label}"]`)).toHaveTextContent("—");
+    // Телефон нужен и самовывозу: пустой — «внести», а не тихий прочерк.
+    expect(recipient.querySelector('[data-label="Телефон"]')).toHaveTextContent("внести");
     expect(screen.getByRole("region", { name: "Доставка" }).querySelector('[data-label="ТК"]')).toHaveTextContent("—");
-    expect(document.querySelector(".tone-danger, .tone-warn")).toBeNull();
+  });
+
+  it("an empty required field is a warm «внести»: it opens right there, «—» stores the dash, and «Ждём» is gone", async () => {
+    const onShipment = vi.fn();
+    show({ ...base, phone: "", shipping_point: "", missing_ship: ["телефон получателя", "адрес доставки"] } as DispatchShipment, onShipment);
+    expect(screen.queryByText("Ждём")).not.toBeInTheDocument();
+    const recipient = within(screen.getByRole("region", { name: "Получатель" }));
+    fireEvent.click(recipient.getByRole("button", { name: "внести: Телефон" }));
+    fireEvent.click(recipient.getByRole("button", { name: "Нет данных: Телефон" }));
+    await waitFor(() => expect(onShipment).toHaveBeenCalledWith(expect.objectContaining({ phone: "—" })));
+    expect(calls[0]).toMatchObject({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, phone: "—" } });
+    fireEvent.click(recipient.getByRole("button", { name: "внести: Адрес" }));
+    fireEvent.change(recipient.getByRole("textbox", { name: "Адрес" }), { target: { value: "Тула, ул. Мира 1" } });
+    fireEvent.keyDown(recipient.getByRole("textbox", { name: "Адрес" }), { key: "Enter" });
+    await waitFor(() => expect(calls.at(-1)?.body).toMatchObject({ shipping_point: "Тула, ул. Мира 1" }));
+  });
+
+  it("the УПД type select offers only ЭДО and Бумажный; «—» sets «Без УПД»", async () => {
+    const onShipment = vi.fn();
+    show({ ...base, upd_type: null, missing_ship: ["тип УПД"] } as DispatchShipment, onShipment);
+    const documents = within(screen.getByRole("region", { name: "Документы" }));
+    fireEvent.click(documents.getByRole("button", { name: "внести: УПД" }));
+    expect(within(documents.getByRole("combobox", { name: "УПД" })).getAllByRole("option").map((option) => option.textContent)).toEqual(["из карточки проекта", "ЭДО", "Бумажный"]);
+    fireEvent.click(documents.getByRole("button", { name: "Нет данных: УПД" }));
+    await waitFor(() => expect(calls[0]?.body).toMatchObject({ upd_type: "БЕЗ УПД" }));
   });
 });

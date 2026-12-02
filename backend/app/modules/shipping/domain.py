@@ -1194,7 +1194,7 @@ class Shipment:
             raise ShippingValidationError("Закрыть можно только отгруженную заявку")
         # Закрывается только с УПД (владелец 29.10.2026): уехавшая без УПД по разрешению ждёт его «Отгруженной».
         missing = []
-        if not filled(self.upd_number):
+        if not filled(self.upd_number, dash=False):
             missing.append("№ УПД")
         if not self.upd_url:
             missing.append("файл УПД")
@@ -1222,9 +1222,12 @@ class Shipment:
 _PLACEHOLDER = re.compile(r"[\s\-\u2010-\u2015\u2212_.]*")
 
 
-def filled(value: object) -> bool:
-    """Поле данных отправки заполнено: не пусто и не прочерк."""
-    return not _PLACEHOLDER.fullmatch(str(value or ""))
+def filled(value: object, *, dash: bool = True) -> bool:
+    """Поле данных отправки заполнено: не пусто и не прочерк. Буквальный «—» — осознанное «данных нет, отправляем без
+    них» (владелец 02.12.2026) и считается внесённым; «-», «–», «_», «.» по-прежнему пустое. № УПД — только с `dash=False`:
+    «—» вместо номера документа не годится, «без УПД» — это тип УПД."""
+    text = str(value or "").strip()
+    return (dash and text == "—") or not _PLACEHOLDER.fullmatch(text)
 
 
 # Коды пробелов данных отправки (один набор правил для карточки проекта и отправки) и их слова на экранах.
@@ -1286,7 +1289,7 @@ def dispatch_gap_codes(
         if no_upd_approval:
             gaps.append(GAP_NO_UPD_APPROVAL)
     else:
-        if not filled(upd_number):
+        if not filled(upd_number, dash=False):
             gaps.append(GAP_UPD_NUMBER)
         if upd_type not in UPD_WITHOUT_FILE and not filled(upd_url):
             gaps.append(GAP_UPD_FILE)

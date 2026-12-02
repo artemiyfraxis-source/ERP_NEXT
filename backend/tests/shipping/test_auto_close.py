@@ -66,7 +66,7 @@ def test_adding_last_upd_number_closes_without_receiver_phone_or_address(shippin
     _assert_result(_documents(shipping_api, before, upd_number="УПД-42"), before, closed=True)
 
 
-@pytest.mark.parametrize("track", ["", "—"])
+@pytest.mark.parametrize("track", ["", "-"])
 def test_adding_missing_required_track_closes(shipping_api, track):
     before = _stored(track_number=track)
     _assert_result(_documents(shipping_api, before, track_number="TRK-42"), before, closed=True)

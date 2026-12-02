@@ -1,72 +1,134 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type ItemAddressee, type Shipment } from "./api";
-import { isoDay } from "./Gantt";
-import { canPack, kbKey, num, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
+import { CARRIERS, termsText } from "./carriers";
+import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
 import { compareShipments } from "./shipmentOrder";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
-import { termsText } from "./carriers";
-import { Banners, ShipmentCard, useMutate, type CardRights, type Mutate } from "./ShipmentCard";
+import { Banners, BoxesEditor, readyForTrack, readyToShip, useMutate, useShipmentPrint, type CardRights, type Mutate } from "./ShipmentCard";
+import { DASH, DashButton, UPD_TYPES, filledText, gapCodes } from "./ShipmentData";
 import { ShipmentDataWindow } from "./ShipmentData";
-import { formatNumber } from "./format";
+import { GapCell } from "./ShipmentDataTable";
+import { saveShipment } from "./shipmentSaves";
+import { shipmentTitle } from "./shipmentTitle";
+import { StatusChip } from "./StatusChip";
+import { formatNumber, plural } from "./format";
 
-/* Окно «Упаковано» (владелец 29.10.2026, по аналогии с приёмкой — число в колонке открывает окно): принятое проекта —
-   КБ и сколько упаковать; упаковывать можно только после решения менеджера «упаковывать». Ниже — отправки проекта на
-   упаковке: короба и PL/DN («Сформировать», «Перевыпустить»), печать PL/DN и этикеток коробов, «Вернуть на склад» — их в
-   строках таблицы нет (06.11). Данные отправки (адрес, получатель, ТК, УПД) вносят менеджер и склад. */
+/* Окно «Упаковка» (владелец 02.12.2026): четыре шага сверху вниз — что упаковать, короба, данные отправки, упаковано и ждёт
+   отгрузки. Одна кнопка «Упаковать»: отправка → короба → данные отправки → PL → DN. «—» в данных значит «данных нет,
+   отправляем без них» и считается внесённым; менеджер может дописать позже. */
 
-export function PackWindow({ project, rows, shipments, rights, reload, close }: {
+type DataKey = "receiver" | "contact" | "phone" | "shipping_point" | "terms" | "carrier" | "upd_type";
+interface BoxDraft { kind: string; dims: string; net: string; gross: string; seal: string; q: Record<string, string> }
+const blankBox = (): BoxDraft => ({ kind: "Короб", dims: "", net: "", gross: "", seal: "", q: {} });
+const WEIGHT = /^\d+([.,]\d+)?$/;
+const fmt = (value: number) => String(round2(value)).replace(".", ",");
+const placesText = (count: number) => `${count} ${plural(count, ["место", "места", "мест"])}`;
+
+/** Поровну: целые штуки — остаток по одной в первые места; дробные — по сотым. */
+function distribute(boxes: BoxDraft[], totals: Array<{ index: string; qty: number }>): BoxDraft[] {
+  const count = boxes.length;
+  return boxes.map((box, at) => ({ ...box, q: Object.fromEntries(totals.map(({ index, qty }) => {
+    const unit = Number.isInteger(qty) ? 1 : 0.01;
+    const steps = Math.round(qty / unit);
+    const share = Math.floor(steps / count) + (at < steps % count ? 1 : 0);
+    return [index, fmt(share * unit)];
+  })) }));
+}
+
+export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel }: {
   project: string; rows: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights;
   reload: () => Promise<void> | void; close: () => void;
+  /** ГРН в таблице — ссылка на печать этикетки; без неё — просто текст. */
+  onPrintLabel?: (grn: string) => void;
 }) {
   const { busy, error, notice, mutate } = useMutate(reload);
   const [dataFor, setDataFor] = useState<string | null>(null);
   const candidates = rows.filter((row) => packable(row) > 0 && row.good_id);
   const open = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status)).sort(compareShipments);
   const dataShipment = shipments.find((shipment) => shipment.id === dataFor) ?? null;
-  // После упаковки форма собирается заново по свежим остаткам.
 
   return <PageWindow label={`Упаковка ${project}`} close={close} width={1440}>
     <section className="panel intake-window intake-pack">
-      <header className="page-head"><h2>Упаковка · {project}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <header className="page-head"><div><h2>Упаковка · {project}</h2>
+        <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p></div>
+        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <Banners error={error} notice={notice} />
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0
-        ? <PackForm project={project} candidates={candidates} rights={rights} busy={busy} mutate={mutate} reload={reload} />
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} />
         : <div className="empty">Принятого и не упакованного по проекту нет.</div>}
-      {open.length > 0 && <div className="intake-ships">
-        <h3>Отправки проекта на упаковке</h3>
-        {open.map((shipment) => <ShipmentCard key={`${shipment.id}:${shipment.version}`} shipment={shipment} rights={rights} busy={busy} mutate={mutate} openData={() => setDataFor(shipment.id)} />)}
-      </div>}
+      {open.length > 0 && <PackedTable shipments={open} rights={rights} busy={busy} mutate={mutate} reload={reload} openData={setDataFor} />}
     </section>
   </PageWindow>;
 }
 
-function PackForm({ project, candidates, rights, busy, mutate, reload }: { project: string; candidates: IntakeRow[]; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void }) {
+function Step({ no, title, children }: { no: number; title: string; children?: React.ReactNode }) {
+  return <h3 className="pw-step"><span className="pw-no">{no}</span>{title}{children}</h3>;
+}
+
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel }: {
+  project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
+  reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void;
+}) {
   const [qty, setQty] = useState<Record<string, string>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
-  const [deadline, setDeadline] = useState("");
-  const [updNumber, setUpdNumber] = useState("");
+  const [boxesDraft, setBoxesDraft] = useState<BoxDraft[] | null>(null);
+  const [edits, setEdits] = useState<Partial<Record<DataKey, string>>>({});
   const [problem, setProblem] = useState("");
   const [addresseeVersion, setAddresseeVersion] = useState<number | null>(null);
   const [destinations, setDestinations] = useState<ItemAddressee[]>([]);
   const [deliveryReload, setDeliveryReload] = useState(0);
-  const [refreshingDelivery, setRefreshingDelivery] = useState(true);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
+  // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
   useEffect(() => {
     let live = true;
-    setRefreshingDelivery(true); setAddresseeVersion(null); setProblem("");
+    setAddresseeVersion(null); setProblem(""); setRefreshFailed(false);
     Promise.all([intakeApi.dispatch(project), shippingApi.itemAddressees(project)]).then(([result, delivery]) => {
       if (live) { setAddresseeVersion(result.addressee?.version ?? 0); setDestinations(delivery.items ?? []); }
-    }).catch((reason) => { if (live) setProblem(failureText(reason, "Не удалось обновить доставку КБ. Повторите обновление.")); })
-      .finally(() => { if (live) setRefreshingDelivery(false); });
+    }).catch((reason) => { if (live) { setRefreshFailed(true); setProblem(failureText(reason, "Не удалось обновить доставку КБ.")); } });
     return () => { live = false; };
   }, [project, deliveryReload]);
+
   const chosen = candidates.filter((row) => canPack(row) && marked[kbKey(row)] && num(qty[kbKey(row)]) > 0);
-  const total = round2(chosen.reduce((sum, row) => sum + num(qty[kbKey(row)]), 0));
+  const totals = chosen.map((row) => ({ index: row.item_index, qty: num(qty[kbKey(row)]) }));
+  const total = round2(totals.reduce((sum, item) => sum + item.qty, 0));
   const groups = deliveryGroups(destinations.filter((item) => candidates.some((row) => row.item_index === item.item_index)));
   const chosenGroups = deliveryGroups(destinations.filter((item) => chosen.some((row) => row.item_index === item.item_index)));
+  const canEdit = rights.canEdit;
+
+  // Короба: пока человек не трогал раскладку, это один короб со всем отмеченным.
+  const boxes: BoxDraft[] = boxesDraft ?? [{ ...blankBox(), q: Object.fromEntries(totals.map((item) => [item.index, fmt(item.qty)])) }];
+  const edit = (next: BoxDraft[]) => setBoxesDraft(next);
+  const change = (at: number, patch: Partial<BoxDraft>) => edit(boxes.map((box, position) => position === at ? { ...box, ...patch } : box));
+  const laid = totals.map((item) => ({ ...item, got: round2(boxes.reduce((sum, box) => sum + num(box.q[item.index]), 0)) }));
+  const emptyBoxes = boxes.flatMap((box, at) => totals.every((item) => !(num(box.q[item.index]) > 0)) ? [at + 1] : []);
+  const layoutOk = chosen.length > 0 && laid.every((item) => Math.abs(item.got - item.qty) < 0.005) && emptyBoxes.length === 0;
+  const badWeight = boxes.findIndex((box) => (box.net.trim() && !WEIGHT.test(box.net.trim())) || (box.gross.trim() && !WEIGHT.test(box.gross.trim())));
+  const gross = round2(boxes.reduce((sum, box) => sum + num(box.gross), 0));
+  const previous = useMemo(() => shipments.filter((shipment) => shipment.boxes.length > 0 && ofProject(shipment, project)).sort(compareShipments)[0], [shipments, project]);
+
+  // Данные отправки: то, что даёт доставка выбранных КБ, поверх — набранное здесь.
+  const base = (chosenGroups[0] ?? groups[0])?.delivery;
+  const value = (key: DataKey): string => edits[key] ?? String(base?.[key] ?? "");
+  const set = (key: DataKey, next: string) => setEdits((current) => ({ ...current, [key]: next }));
+  const pickup = value("terms") === "САМОВЫВОЗ";
+  const carrierTrip = value("terms") === "ДОСТАВКА ТК";
+  const need: Record<DataKey, boolean> = {
+    receiver: !filledText(value("receiver")), contact: false, phone: !filledText(value("phone")),
+    shipping_point: !pickup && !filledText(value("shipping_point")), terms: !value("terms"),
+    carrier: carrierTrip && !filledText(value("carrier")), upd_type: !value("upd_type"),
+  };
+  const noUpd = value("upd_type") === "БЕЗ УПД";
+  const names: Record<DataKey, string> = { receiver: "организация", contact: "получатель", phone: "телефон", shipping_point: "адрес", terms: "способ доставки", carrier: "ТК", upd_type: "тип УПД" };
+  const open = (Object.keys(need) as DataKey[]).filter((key) => need[key]).map((key) => names[key]);
+
+  const useLast = () => {
+    if (!previous) return;
+    edit(distribute(previous.boxes.map((box) => ({ ...blankBox(), kind: box.kind, dims: box.dims, net: box.net, gross: box.gross })), totals));
+  };
 
   const pack = () => {
     setProblem("");
@@ -76,15 +138,18 @@ function PackForm({ project, candidates, rights, busy, mutate, reload }: { proje
     if (chosenGroups.length > 1) { setProblem("У выбранных КБ разные данные доставки. Упакуйте каждую группу отдельной отправкой; введённые количества сохранены."); return; }
     const over = chosen.find((row) => num(qty[kbKey(row)]) > permittedPack(row));
     if (over) { setProblem(`${over.item_index}: можно упаковать не больше ${permittedPack(over)}`); return; }
+    if (!layoutOk) { setProblem("Разложите всё упакованное по коробам: у каждой КБ сумма по местам должна совпасть, пустых мест быть не должно."); return; }
+    if (badWeight >= 0) { setProblem(`Место ${badWeight + 1}: вес — число в кг, например 12,5`); return; }
     const lines = chosen.map((row) => ({ good_id: String(row.good_id), version: row.good_version ?? 0, quantity: String(qty[kbKey(row)]).replace(",", ".") }));
+    const boxBody = boxes.map((box) => ({ kind: box.kind, dims: box.dims.trim(), net: box.net.trim(), gross: box.gross.trim(), seal: box.seal.trim(),
+      items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
+    const draft = Object.fromEntries(Object.entries(edits).filter(([, text]) => text !== undefined));
     void mutate(`pack:${project}`, async () => {
-      // The server resolves all selected KBs and freezes the destination for this consignment.
-      let result;
-      try { result = await shippingApi.projectShip({
-        project, addressee_version: addresseeVersion ?? 0, lines, ship: false,
-        // Срок и № УПД вносит и менеджер, и склад (владелец 27.11): PL выдаётся сразу обоим.
-        ...(rights.canEdit ? { documents: { upd_number: updNumber.trim(), upd_date: null, deadline: deadline || null } } : {}),
-      }, packKey.current); } catch (reason) {
+      let shipment: Shipment;
+      try {
+        // The server resolves all selected KBs and freezes the destination for this consignment.
+        shipment = (await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false }, packKey.current)).shipment;
+      } catch (reason) {
         if (reason instanceof ApiError && [409, 422].includes(reason.status)) {
           setProblem("Проверьте обновлённые остатки, разрешения и доставку; ваш ввод сохранён.");
           setAddresseeVersion(null);
@@ -95,61 +160,223 @@ function PackForm({ project, candidates, rights, busy, mutate, reload }: { proje
         throw reason;
       }
       packKey.current = crypto.randomUUID();
-      setMarked({}); setQty({}); setUpdNumber("");
-      return result;
+      setMarked({}); setQty({}); setBoxesDraft(null); setEdits({});
+      // Дальше отправка уже есть: любой сбой называет шаг, а отправка видна в шаге 4 — продолжить оттуда.
+      let step = "Короба";
+      try {
+        shipment = (await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody })).shipment;
+        step = "Данные отправки";
+        if (Object.keys(draft).length) shipment = await saveShipment(shipment as DispatchShipment, draft) as Shipment;
+        step = "PL";
+        if (!shipment.pl_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "pl")).shipment;
+        step = "DN";
+        if (!shipment.dn_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "dn")).shipment;
+      } catch (reason) {
+        const cause = (reason as { cause?: unknown }).cause ?? reason;
+        await Promise.resolve(reload()).catch(() => undefined);
+        throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — продолжите в блоке «Упаковано, ждёт отгрузки».`);
+      }
+      return { shipment };
     }, (outcome) => {
       const { shipment } = outcome as { shipment: Shipment };
       return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
     });
   };
 
+  const textCell = (key: DataKey, label: string, type: "text" | "tel" = "text") => <td className={need[key] ? "pw-need" : undefined}>
+    <span className="pw-cell"><input className="pw-t" aria-label={label} type={type} placeholder="вписать" value={value(key)} disabled={!canEdit}
+      onChange={(event) => set(key, event.target.value)} onBlur={type === "tel" ? (event) => set("phone", event.target.value.trim()) : undefined} />
+      {canEdit && <DashButton label={label.toLowerCase()} on={value(key) === DASH} onClick={() => set(key, DASH)} />}</span></td>;
+
   return <>
-        {groups.length > 0 && <div className="item-delivery-groups" aria-label="Группы доставки">
-          {groups.map((group, index) => <div key={index}>
-            <strong>{groups.length > 1 ? `Доставка ${index + 1} · ` : "Доставка · "}{group.items.join(", ")}</strong>
-            <span>{[group.delivery.receiver, group.delivery.contact, group.delivery.phone, group.delivery.shipping_point,
-              termsText(group.delivery.terms), group.delivery.carrier, group.delivery.upd_type].filter(Boolean).join(" · ") || "Не задана"}</span>
-          </div>)}
-        </div>}
-        <div className="table-scroll"><table className="grid compact intake-window-table intake-pack-table">
-          <thead><tr><th aria-label="Отметка" /><th>Позиция</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Упаковано</th><th className="num">Недобор</th><th>ГРН</th></tr></thead>
-          <tbody>{candidates.map((row) => {
-            const key = kbKey(row);
-            const allowed = canPack(row) && rights.canEdit;
-            const typed = qty[key] ?? "";
-            const value = num(typed);
-            const limit = permittedPack(row);
-            const invalid = typed.trim() !== "" && (!Number.isFinite(Number(typed.replace(",", "."))) || value <= 0 || value > limit);
-            const reason = typed.trim() === "" ? "" : value <= 0 || !Number.isFinite(Number(typed.replace(",", "."))) ? "Введите число больше нуля" : value > limit ? `Можно не больше ${formatNumber(limit)}` : "";
-            // Недобор — чего не хватает до заказанного после уже упакованного и вводимого сейчас.
-            const shortage = Math.max(round2(num(row.needed) - num(row.packed) - (invalid ? 0 : value)), 0);
-            const grn = (row.acts ?? []).map((act) => act.grn).filter(Boolean).join(", ") || row.grn || "";
-            return <tr key={key} className={allowed ? undefined : "ship-line-off"}>
-              <td><input type="checkbox" aria-label={`Упаковать ${row.item_index}`} disabled={!allowed} checked={allowed && Boolean(marked[key])} onChange={(event) => setMarked({ ...marked, [key]: event.target.checked })} /></td>
-              <td><strong>{row.project !== project ? `${row.project} · ` : ""}{row.item_index}</strong></td>
-              <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
-              <td className="num">{row.needed} {row.unit}</td>
-              <td className="num">{allowed
-                ? <span className="intake-pack-cell">
-                  <input className={invalid ? "ship-qty invalid" : "ship-qty"} aria-label={`Сколько упаковать ${row.item_index}`} aria-invalid={invalid} aria-describedby={`pack-hint-${key}`} type="text" inputMode="decimal" data-max={limit} value={typed}
-                    placeholder={`до ${limit}`}
-                    onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); setMarked({ ...marked, [key]: num(event.target.value) > 0 }); }} />
-                  <small className={invalid ? "tone-danger" : "muted"} id={`pack-hint-${key}`}>{invalid ? reason : `уже упаковано ${formatNumber(num(row.packed))}, можно ещё ${formatNumber(limit)}`}</small>
-                </span>
-                : <span className="muted" title="Упаковать можно после решения менеджера «упаковывать»">{packAllowed(row) ? row.packed : "ждёт решения менеджера"}</span>}</td>
-              <td className={shortage > 0 ? "num tone-warn" : "num"} aria-label={`Недобор ${row.item_index}`}>{formatNumber(shortage)}</td>
-              <td>{grn || <span className="muted">—</span>}</td>
-            </tr>;
-          })}</tbody>
-        </table></div>
-        {rights.canEdit && <div className="intake-window-actions">
-          <label className="ship-inline">Отгрузить до<input aria-label={`Отгрузить до: проект ${project}`} type="date" min={isoDay(new Date())} value={deadline} onChange={(event) => setDeadline(event.target.value)} /></label>
-          <label className="ship-inline">№ УПД<input aria-label={`№ УПД: проект ${project}`} type="text" maxLength={255} value={updNumber} onChange={(event) => setUpdNumber(event.target.value)} /></label>
-          {problem && <span className="tone-danger" role="alert">{problem}</span>}
-          <button type="button" className="secondary" disabled={Boolean(busy) || refreshingDelivery} onClick={() => setDeliveryReload((value) => value + 1)}>
-            {refreshingDelivery ? "Обновляем доставку…" : "Обновить доставку КБ"}</button>
-          <button type="button" className="primary" disabled={!chosen.length || Boolean(busy) || addresseeVersion === null} onClick={pack}>
-            {busy === `pack:${project}` ? "Упаковываем…" : `Упаковать · ${total} шт`}</button>
-        </div>}
+    {groups.length > 1 && <div className="item-delivery-groups" aria-label="Группы доставки">
+      {groups.map((group, index) => <div key={index}>
+        <strong>{`Доставка ${index + 1} · `}{group.items.join(", ")}</strong>
+        <span>{[group.delivery.receiver, group.delivery.contact, group.delivery.phone, group.delivery.shipping_point,
+          termsText(group.delivery.terms), group.delivery.carrier, group.delivery.upd_type].filter(Boolean).join(" · ") || "Не задана"}</span>
+      </div>)}
+    </div>}
+    <Step no={1} title="Что упаковать" />
+    <div className="table-scroll"><table className="pw-table intake-pack-table">
+      <thead><tr><th aria-label="Отметка" /><th>КБ</th><th className="grow">Наименование</th><th>ГРН</th><th className="num">Заказано</th><th className="num">Уже упаковано</th><th className="num">На складе</th><th className="num">Упаковать</th><th>Статус</th></tr></thead>
+      <tbody>{candidates.map((row) => {
+        const key = kbKey(row);
+        const allowed = canPack(row) && canEdit;
+        const typed = qty[key] ?? "";
+        const amount = num(typed);
+        const limit = permittedPack(row);
+        const invalid = typed.trim() !== "" && (!Number.isFinite(Number(typed.replace(",", "."))) || amount <= 0 || amount > limit);
+        const reason = typed.trim() === "" ? "" : amount <= 0 || !Number.isFinite(Number(typed.replace(",", "."))) ? "Введите число больше нуля" : amount > limit ? `Можно не больше ${formatNumber(limit)}` : "";
+        const grns = [...new Set((row.acts ?? []).map((act) => act.grn).filter(Boolean))];
+        if (!grns.length && row.grn) grns.push(row.grn);
+        return <tr key={key} className={allowed ? undefined : "pw-off"}>
+          <td><input type="checkbox" aria-label={`Упаковать ${row.item_index}`} disabled={!allowed} checked={allowed && Boolean(marked[key])} onChange={(event) => setMarked({ ...marked, [key]: event.target.checked })} /></td>
+          <td><strong>{row.project !== project ? `${row.project} · ` : ""}{row.item_index}</strong></td>
+          <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
+          <td>{grns.length ? grns.map((grn, at) => <span key={grn}>{at > 0 && ", "}{onPrintLabel
+            ? <button type="button" className="pw-grn" title="Печать этикетки ГРН" onClick={() => onPrintLabel(grn)}>{grn}</button> : grn}</span>) : <span className="muted">—</span>}</td>
+          <td className="num">{row.needed} {row.unit}</td>
+          <td className="num">{formatNumber(num(row.packed))}</td>
+          <td className="num">{formatNumber(packable(row))}</td>
+          <td className="num">{allowed
+            ? <span className="intake-pack-cell">
+              <input className={invalid ? "ship-qty invalid" : "ship-qty"} aria-label={`Сколько упаковать ${row.item_index}`} aria-invalid={invalid} aria-describedby={`pack-hint-${key}`} type="text" inputMode="decimal" data-max={limit} value={typed}
+                placeholder={`до ${limit}`}
+                onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); setMarked({ ...marked, [key]: num(event.target.value) > 0 }); }} />
+              <small className={invalid ? "tone-danger" : "muted"} id={`pack-hint-${key}`}>{invalid ? reason : `можно ещё ${formatNumber(limit)}`}</small>
+            </span> : <span className="muted">—</span>}</td>
+          <td>{canPack(row) ? <StatusChip tone="success">можно паковать</StatusChip>
+            : <StatusChip tone="warning" title="Упаковать можно после решения менеджера «упаковывать»">{packAllowed(row) ? "нечего упаковывать" : "ждёт разрешения менеджера"}</StatusChip>}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+
+    {canEdit && <>
+      <Step no={2} title="Короба" />
+      <div className="table-scroll"><table className="pw-table">
+        <thead><tr><th>Место</th><th>Вид упаковки</th><th>Габариты ШхДхВ, см</th><th className="num">Нетто, кг</th><th className="num">Брутто, кг</th><th>Пломба №</th>
+          {totals.map((item) => <th key={item.index} className="num">{item.index}, шт</th>)}<th /></tr></thead>
+        <tbody>{boxes.map((box, at) => <tr key={at}>
+          <td><strong>{at + 1}</strong></td>
+          <td><select className="pw-t" aria-label={`Вид упаковки, место ${at + 1}`} value={box.kind} onChange={(event) => change(at, { kind: event.target.value })}>
+            {["Короб", "Пакет"].map((kind) => <option key={kind} value={kind}>{kind}</option>)}
+            {!["Короб", "Пакет"].includes(box.kind) && <option value={box.kind}>{box.kind}</option>}</select></td>
+          <td><input className="pw-t pw-w" aria-label={`Габариты, место ${at + 1}`} placeholder="30х30х30" value={box.dims} onChange={(event) => change(at, { dims: event.target.value })} /></td>
+          <td className="num"><input className="pw-t pw-s" aria-label={`Нетто, место ${at + 1}`} value={box.net} onChange={(event) => change(at, { net: event.target.value })} /></td>
+          <td className="num"><input className="pw-t pw-s" aria-label={`Брутто, место ${at + 1}`} value={box.gross} onChange={(event) => change(at, { gross: event.target.value })} /></td>
+          <td><input className="pw-t pw-w" aria-label={`Пломба, место ${at + 1}`} placeholder="—" value={box.seal} onChange={(event) => change(at, { seal: event.target.value })} /></td>
+          {totals.map((item) => <td key={item.index} className="num"><input className="pw-t pw-s" aria-label={`${item.index} в месте ${at + 1}`} inputMode="decimal"
+            value={box.q[item.index] ?? ""} onChange={(event) => change(at, { q: { ...box.q, [item.index]: event.target.value } })} /></td>)}
+          <td><button type="button" className="secondary small" aria-label={`Убрать место ${at + 1}`} disabled={boxes.length < 2}
+            onClick={() => edit(boxes.filter((_, position) => position !== at))}>Убрать</button></td>
+        </tr>)}</tbody>
+      </table></div>
+      <div className="pw-subbar">
+        <button type="button" className="secondary" onClick={() => edit([...boxes, blankBox()])}>+ Короб</button>
+        {previous && <button type="button" className="secondary" onClick={useLast}>Как в прошлый раз ({previous.pl_number || shipmentTitle(previous)})</button>}
+        <button type="button" className="secondary" disabled={!chosen.length} onClick={() => edit(distribute(boxes, totals))}>Разложить поровну</button>
+        <span className="pw-grow" />
+        {chosen.length > 0 && <span className={layoutOk ? "pw-sum-ok" : "tone-warn"} role="status">{layoutOk ? "✓ " : ""}Разложено: {laid.map((item) => `${item.index} ${fmt(item.got)} из ${fmt(item.qty)}`).join(" · ")}
+          {emptyBoxes.length > 0 && ` · пустое место: ${emptyBoxes.join(", ")}`}</span>}
+      </div>
+
+      <Step no={3} title="Данные отправки"><span className="pw-hint">— заполните сейчас или поставьте «—», если их нет; менеджер может дописать позже</span></Step>
+      <div className="table-scroll"><table className="pw-table">
+        <thead><tr><th>Организация</th><th>Получатель</th><th>Телефон</th><th>Адрес доставки</th><th>Способ доставки</th><th>ТК</th><th>Тип УПД</th></tr></thead>
+        <tbody><tr>
+          {textCell("receiver", "Организация")}
+          {textCell("contact", "Получатель")}
+          {textCell("phone", "Телефон", "tel")}
+          {pickup ? <td><span className="muted">самовывоз — адрес не нужен</span></td> : textCell("shipping_point", "Адрес доставки")}
+          <td className={need.terms ? "pw-need" : undefined}><select className="pw-t" aria-label="Способ доставки" value={value("terms")} onChange={(event) => {
+            set("terms", event.target.value);
+            if (event.target.value === "САМОВЫВОЗ") set("carrier", "Самовывоз"); else if (value("carrier") === "Самовывоз") set("carrier", "");
+          }}>
+            <option value="">не выбран</option><option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select></td>
+          <td className={need.carrier ? "pw-need" : undefined}>{carrierTrip
+            ? <select className="pw-t" aria-label="ТК" value={value("carrier")} onChange={(event) => set("carrier", event.target.value)}>
+              <option value="">не выбран</option>{CARRIERS.filter((name) => name !== "Самовывоз").map((name) => <option key={name} value={name}>{name}</option>)}
+              {value("carrier") && !(CARRIERS as readonly string[]).includes(value("carrier")) && <option value={value("carrier")}>{value("carrier")}</option>}</select>
+            : <span className="muted">{pickup ? "Самовывоз" : "—"}</span>}</td>
+          <td className={need.upd_type ? "pw-need" : undefined}><span className="pw-cell">
+            <select className="pw-t" aria-label="Тип УПД" value={value("upd_type")} onChange={(event) => set("upd_type", event.target.value)}>
+              <option value="">не выбран</option>{UPD_TYPES.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+              {noUpd && <option value="БЕЗ УПД">— нет УПД —</option>}</select>
+            <DashButton label="тип УПД" on={noUpd} title="УПД нет — отправляем без него" onClick={() => set("upd_type", "БЕЗ УПД")} /></span></td>
+        </tr></tbody>
+      </table></div>
+
+      <div className="pw-bar">
+        <span className="pw-grow">{chosen.length
+          ? <>{totals.map((item) => item.index).join(", ")} · {formatNumber(total)} шт · {placesText(boxes.length)}{gross > 0 ? ` · брутто ${fmt(gross)} кг` : ""}
+            {noUpd && <> · <span className="tone-warn">без УПД («—»)</span></>}
+            {open.length > 0 && <> · <span className="tone-warn">не внесено: {open.join(", ")}</span></>}</>
+          : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}</span>
+        {problem && <span className="tone-danger" role="alert">{problem}</span>}
+        {refreshFailed && <button type="button" className="secondary" onClick={() => setDeliveryReload((count) => count + 1)}>Повторить загрузку доставки</button>}
+        <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null} onClick={pack}
+          title={chosen.length && !layoutOk ? "Сначала разложите всё по коробам" : undefined}>
+          {busy === `pack:${project}` ? "Упаковываем…" : chosen.length ? `Упаковать ${formatNumber(total)} шт · ${placesText(boxes.length)}` : "Упаковать 0 шт"}</button>
+      </div>
+    </>}
   </>;
+}
+
+function PackedTable({ shipments, rights, busy, mutate, reload, openData }: {
+  shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: (id: string) => void;
+}) {
+  const [layout, setLayout] = useState<string | null>(null);
+  const layoutShipment = shipments.find((shipment) => shipment.id === layout) ?? null;
+  return <>
+    <Step no={4} title="Упаковано, ждёт отгрузки" />
+    <div className="table-scroll"><table className="pw-table">
+      <thead><tr><th>PL</th><th>DN</th><th>КБ</th><th className="num">Кол-во</th><th className="num">Мест</th><th>Не хватает</th><th>Печать</th><th /></tr></thead>
+      <tbody>{shipments.map((shipment) => <PackedRow key={`${shipment.id}:${shipment.version}`} shipment={shipment} rights={rights} busy={busy} mutate={mutate} reload={reload}
+        openData={() => openData(shipment.id)} reissue={() => setLayout(shipment.id)} />)}</tbody>
+    </table></div>
+    {layoutShipment && <BoxesEditor key={`${layoutShipment.id}:${layoutShipment.version}`} shipment={layoutShipment} busy={busy} mutate={mutate} onDone={() => setLayout(null)} />}
+  </>;
+}
+
+function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue }: {
+  shipment: DispatchShipment; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: () => void; reissue: () => void;
+}) {
+  const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
+  const picked = shipment.lines.filter((line) => num(line.picked) > 0);
+  const kbs = [...new Set(picked.map((line) => line.item_index))];
+  const pieces = round2(picked.reduce((sum, line) => sum + num(line.picked), 0));
+  const places = shipment.places || shipment.boxes.length;
+  const manager = shipment.missing_data;
+  const trackMissing = gapCodes(shipment).includes("track_number");
+  const title = shipmentTitle(shipment);
+  const canShip = rights.canWarehouse && picked.length > 0 && ["Собрана", "Упакована"].includes(shipment.status);
+  const canReturn = (rights.canWarehouse && ["Новая", "Собрана"].includes(shipment.status) && picked.length > 0) || rights.canManage;
+  const saveTrack = async (track: string) => {
+    try { await saveShipment(shipment, { track_number: track }); await reload(); }
+    catch (reason) { throw new Error(failureText((reason as { cause?: unknown }).cause ?? reason, "Не удалось сохранить трек-номер")); }
+  };
+  const ship = () => {
+    if (!window.confirm(`Отгрузить ${title}? Позиций: ${picked.length}, штук: ${pieces}. Откатить отгрузку может только руководитель.`)) return;
+    void mutate(`ship:${shipment.id}`, () => shippingApi.action(shipment.id, "ship", shipment.version), `Отгружено: ${title}`);
+  };
+  const giveBack = () => {
+    if (rights.canWarehouse && ["Новая", "Собрана"].includes(shipment.status)) {
+      if (!window.confirm(`Вернуть набранное по ${title} на склад?`)) return;
+      void mutate(`unpick:${shipment.id}`, async () => {
+        let version = shipment.version;
+        for (const line of picked) version = (await shippingApi.unpick(shipment.id, version, line.id)).shipment.version;
+      }, `Возвращено на склад: ${title}`);
+    } else if (window.confirm(`Вернуть на склад и отменить заявку ${title}? Набранное вернётся на склад.`)) {
+      void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), `Возвращено на склад: ${title}`);
+    }
+  };
+  return <tr className={printError ? "pw-err" : undefined}>
+    <td><button type="button" className="link-button pw-pl" aria-label={`Данные отправки ${title}`} onClick={openData}>{shipment.pl_number || "без PL"}</button></td>
+    <td>{shipment.dn_number || <span className="muted">—</span>}</td>
+    <td>{kbs.join(", ") || "—"}</td>
+    <td className="num">{formatNumber(pieces)} шт</td>
+    <td className="num">{places || "—"}</td>
+    <td className={manager.length || trackMissing ? "pw-need" : undefined}><span className="pw-cell">
+      {!manager.length && !trackMissing && <StatusChip tone="success">всё есть</StatusChip>}
+      {manager.length > 0 && <StatusChip tone="warning" title={`Не хватает: ${manager.join(", ")}`}>менеджер: {manager.join(", ")}</StatusChip>}
+      {trackMissing && <StatusChip tone="warning">трек-номер</StatusChip>}
+      {trackMissing && readyForTrack(shipment) && (rights.canWarehouse || rights.canEdit)
+        && <GapCell label={`Трек-номер ${title}`} value="" empty="вписать" dash={DASH} onSave={saveTrack} />}
+    </span>{printError && <span className="inline-field-error" role="alert">{printError}</span>}</td>
+    <td><span className="pw-acts">
+      {canPrintDocs && shipment.pl_number && <button type="button" className="secondary small" onClick={() => void print("pl")}>PL</button>}
+      {canPrintDocs && shipment.dn_number && <button type="button" className="secondary small" disabled={dnGaps.length > 0}
+        title={dnGaps.length ? `DN печатается, когда внесены данные. Не хватает: ${dnGaps.join(", ")}` : undefined} onClick={() => void print("dn")}>DN</button>}
+      {shipment.pl_number && <button type="button" className="secondary small" onClick={() => void printLabels()}>Этикетки коробов</button>}
+    </span></td>
+    <td><span className="pw-acts">
+      {canShip && <button type="button" className="primary small" disabled={Boolean(busy) || !readyToShip(shipment)}
+        title={readyToShip(shipment) ? undefined : `Отгрузить можно, когда есть всё. Не хватает: ${shipment.missing_ship.join(", ") || "данных"}`} onClick={ship}>Отгрузить</button>}
+      {(rights.canEdit || canReturn) && <details className="ship-menu"><summary className="secondary small" aria-label={`Действия ${title}`}>⋯</summary>
+        <div className="ship-menu-list">
+          {rights.canEdit && picked.length > 0 && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={reissue}>{shipment.pl_number ? "Перевыпустить PL/DN" : "Сформировать PL/DN"}</button>}
+          {canReturn && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={giveBack}>Вернуть на склад</button>}
+        </div></details>}
+    </span></td>
+  </tr>;
 }

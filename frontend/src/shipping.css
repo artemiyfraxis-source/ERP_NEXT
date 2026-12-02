@@ -167,3 +167,56 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .intake-pack-table .ship-qty { width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
 .intake-pack-table .ship-qty.invalid { border-color: var(--tone-danger); }
 .intake-pack-table td.num { font-variant-numeric: tabular-nums; }
+
+/* Окно «Упаковка» (владелец 02.12.2026): четыре шага; «—» в ячейке — «данных нет, отправляем без них». */
+.pw-sub { margin: 2px 0 0; font-size: 13px; }
+.pw-step { display: flex; align-items: center; gap: 10px; margin: 18px 0 8px; font-size: 15px; font-weight: 600; }
+.pw-no { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 13px; }
+.pw-hint { font-size: 13px; font-weight: 400; color: var(--muted-foreground); }
+.pw-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; border: 1px solid var(--border); }
+.pw-table th { padding: 7px 10px; background: var(--accent); border-bottom: 1px solid var(--border); text-align: left; font-weight: 600; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.pw-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
+.pw-table .num { text-align: right; }
+.pw-table .grow { white-space: normal; width: 36%; }
+.pw-table tr.pw-off td { color: var(--muted-foreground); }
+.pw-table td.pw-need, .sd-grid td.gap-cell { background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
+.pw-t { height: 28px; min-height: 28px !important; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; font: inherit; background: var(--card); box-sizing: border-box; }
+.pw-w { width: 120px; } .pw-s { width: 76px; text-align: right; }
+.pw-cell { display: inline-flex; align-items: center; gap: 6px; }
+.pw-cell .pw-t { min-width: 120px; }
+.pw-grn { padding: 0; border: 0; background: none; color: var(--primary); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.pw-subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.pw-grow { flex: 1; }
+.pw-sum-ok { color: var(--tone-ok); font-weight: 600; }
+.pw-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.pw-bar .primary { min-height: 36px; padding: 6px 18px; }
+.pw-acts { display: inline-flex; align-items: center; gap: 6px; }
+.pw-pl { padding: 0; font-weight: 600; }
+.dashbtn { min-width: 28px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font: inherit; font-weight: 700; color: var(--muted-foreground); cursor: pointer; }
+.dashbtn.on { border-color: var(--tone-warn); color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
+.ship-with-dash { display: flex; gap: 6px; align-items: center; }
+.ship-with-dash > input, .ship-with-dash > select { flex: 1; min-width: 0; }
+
+/* «Внести» / «загрузить»: пустое обязательное поле светится и открывается щелчком (владелец 02.12.2026). */
+.gap-cell-box { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gap-cell-btn { padding: 0; border: 0; background: none; color: var(--tone-warn); font: inherit; font-weight: 600; cursor: pointer; }
+.gap-cell-btn:hover { text-decoration: underline; }
+.sd-value, .sd-empty-btn { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: text; }
+.sd-empty-btn { color: var(--muted-foreground); }
+.gap-cell-open input, .gap-cell-open select { height: 28px; min-width: 120px; padding: 2px 8px; border: 2px solid var(--primary); border-radius: 6px; font: inherit; box-sizing: border-box; }
+.intake-field.gap-field .intake-field-value { background: color-mix(in srgb, var(--tone-warn) 10%, transparent); border-radius: 4px; }
+
+/* «Данные отправок»: одна строка — одна отправка, одна ячейка — одно значение. */
+.sd-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.sd-search { width: min(340px, 100%); padding: 6px 10px; }
+.sd-count { margin-left: auto; font-size: 13px; }
+.sd-legend { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
+.sd-swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; background: color-mix(in srgb, var(--tone-warn) 12%, var(--card)); border: 1px solid color-mix(in srgb, var(--tone-warn) 40%, var(--border)); }
+.sd-grid { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.sd-grid th { padding: 7px 10px; background: var(--accent); border-bottom: 1px solid var(--border); text-align: left; font-weight: 600; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.sd-grid td { height: 34px; padding: 4px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sd-grid td.gap-cell { color: var(--tone-warn); font-weight: 600; }
+.sd-grid td.gap-cell-off { cursor: default; font-weight: 400; }
+.sd-grid tr.sd-closed td { color: var(--muted-foreground); }
+.sd-text { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.sd-auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }

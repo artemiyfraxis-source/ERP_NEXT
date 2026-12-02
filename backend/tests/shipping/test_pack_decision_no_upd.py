@@ -150,7 +150,7 @@ def test_absent_upd_is_offered_no_upd_approval(upd_type, own, code):
     assert shipping_gap_codes(approved) == () and no_upd_offered(approved) is False
 
 
-@pytest.mark.parametrize("blank", ["-", "—", "  ", " – "])
+@pytest.mark.parametrize("blank", ["-", "  ", " – "])
 def test_dash_counts_as_empty_on_a_shipment(blank):
     from app.modules.shipping.domain import shipping_gaps
     packed = replace(_packed(), receiver=blank, phone=blank, carrier=blank, shipping_point=blank, upd_number=blank)
@@ -313,3 +313,11 @@ def test_track_through_the_api_is_refused_until_the_upd_is_there(shipping_api):
     assert (numbered["ready_for_track"], numbered["ready_to_ship"]) == (True, False)
     assert tracked.status_code == 200, tracked.text
     assert (tracked.json()["shipment"]["ready_to_ship"], tracked.json()["shipment"]["missing_ship"]) == (True, [])
+
+
+def test_literal_dash_counts_as_filled_on_a_shipment_except_the_upd_number():
+    from app.modules.shipping.domain import shipping_gaps
+    packed = replace(_packed(), receiver="—", phone="—", carrier="—", shipping_point="—", upd_number="—", track_number="—")
+
+    assert shipping_gaps(packed, with_track=False) == ("№ УПД",)
+    assert "трек-номер" not in shipping_gaps(packed)
