@@ -1,0 +1,124 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DispatchShipment } from "./productionIntakeApi";
+import { ShipmentDataTable } from "./ShipmentDataTable";
+
+const ship = (over: Partial<DispatchShipment> = {}) => ({
+  id: "s1", number: "ОТГ-1", version: 3, created_at: "2026-11-20", status: "Упакована", customer: "Заказчик", receiver: "ООО Ромашка",
+  shipping_point: "Москва", contact: "Иванов", phone: "+7 900 000-00-00", terms: "ДОСТАВКА ТК", carrier: "СДЭК", deadline: null,
+  upd_type: "БУМАГА", upd_number: "", upd_date: null, upd_url: "", pl_number: "PL663К.1-5", dn_number: "DN663К.1-5", track_number: "",
+  packed_at: "2026-11-20", shipped_at: null, manager: "", note: "", tk_note: "", places: 1, weight: "", boxes: [], inherited: [],
+  lines: [{ id: "l1", project: "663К.1", item_index: "КБ1", picked: "5" }], missing_data: [], missing_ship: [],
+  missing_data_codes: ["upd_number", "upd_file"], missing_ship_codes: ["upd_number", "upd_file", "track_number"], ...over,
+}) as unknown as DispatchShipment;
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+type Call = { url: string; method: string; body: Record<string, unknown> };
+let calls: Call[] = [];
+let scanOk = true;
+beforeEach(() => {
+  calls = []; scanOk = true;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+    calls.push({ url, method: init?.method ?? "GET", body });
+    if (url.endsWith("/upd-scan/file")) return scanOk ? json({ id: "j", status: "done", result: { scan_file: "f.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } }) : json({ detail: "не читается" }, 422);
+    if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: ship({ version: 4, upd_url: "/api/shipping/files/f1", upd_number: "498", upd_date: "2026-11-28", missing_ship_codes: ["track_number"], missing_data_codes: [] }) });
+    if (url.endsWith("/upd-files")) return json({ shipment: ship({ version: 4, upd_url: "/api/shipping/files/f1" }) });
+    if (url.endsWith("/head")) return json({ shipment: ship({ version: 4, ...body, missing_data_codes: ["upd_number", "upd_file"] }) });
+    return json({ shipment: ship({ version: Number(body.version) + 1, ...body }) });
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const manager = { canManage: true, canWarehouse: false };
+const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
+
+it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
+  render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
+  const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
+  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес доставки", "Способ доставки", "ТК", "Тип УПД", "Файл УПД", "№ УПД", "Дата УПД", "Трек-номер"]);
+  expect(cellOf("загрузить: Файл УПД")).toHaveTextContent("загрузить");
+  expect(cellOf("внести: № УПД")).toHaveTextContent("внести");
+});
+
+it("click opens the editor, Enter saves through the head with the version, Esc cancels", async () => {
+  const reload = vi.fn();
+  render(<ShipmentDataTable shipments={[ship({ shipping_point: "", missing_data_codes: ["shipping_point"], missing_ship_codes: ["shipping_point"] })]} rights={manager} reload={reload} />);
+  fireEvent.click(cellOf("внести: Адрес доставки"));
+  const input = screen.getByRole("textbox", { name: /Адрес доставки/ });
+  fireEvent.change(input, { target: { value: "Тула" } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: /Адрес доставки/ })).not.toBeInTheDocument();
+  expect(calls).toHaveLength(0);
+  fireEvent.click(cellOf("внести: Адрес доставки"));
+  const again = screen.getByRole("textbox", { name: /Адрес доставки/ });
+  fireEvent.change(again, { target: { value: "Тула, ул. Мира 1" } });
+  fireEvent.keyDown(again, { key: "Enter" });
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]).toMatchObject({ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 3, shipping_point: "Тула, ул. Мира 1" } });
+  await waitFor(() => expect(reload).toHaveBeenCalled());
+});
+
+it("«—» stores the dash; on the УПД type it sets «Без УПД»", async () => {
+  render(<ShipmentDataTable shipments={[ship({ phone: "", upd_type: null, missing_data_codes: ["phone", "upd_type"], missing_ship_codes: ["phone", "upd_type"] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: Телефон"));
+  fireEvent.click(screen.getByRole("button", { name: /Нет данных: Телефон/ }));
+  await waitFor(() => expect(calls[0]?.body).toMatchObject({ phone: "—" }));
+  fireEvent.click(cellOf("внести: Тип УПД"));
+  expect(within(screen.getByRole("combobox", { name: /Тип УПД/ })).getAllByRole("option").map((option) => option.textContent)).toEqual(["не выбран", "ЭДО", "Бумажный"]);
+  fireEvent.click(screen.getByRole("button", { name: /Нет данных: Тип УПД/ }));
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/documents") && call.body.upd_type === "БЕЗ УПД")).toBe(true));
+});
+
+it("Tab saves the cell and opens the next empty one", async () => {
+  render(<ShipmentDataTable shipments={[ship({ phone: "", shipping_point: "", missing_data_codes: ["phone", "shipping_point"], missing_ship_codes: ["phone", "shipping_point"] })]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: Телефон"));
+  const input = screen.getByRole("textbox", { name: /Телефон/ });
+  fireEvent.change(input, { target: { value: "+7 900 111-22-33" } });
+  fireEvent.keyDown(input, { key: "Tab" });
+  expect(await screen.findByRole("textbox", { name: /Адрес доставки/ })).toBeInTheDocument();
+  expect(calls[0].body).toMatchObject({ phone: "+7 900 111-22-33" });
+});
+
+it("a УПД file is read: № and date appear with the grey «из файла»; a different typed № asks first", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.xml", { type: "text/xml" })] } });
+  await screen.findAllByText("из файла");
+  expect(screen.getByText("498")).toBeInTheDocument();
+  expect(screen.getByText(/28\.11/)).toBeInTheDocument();
+  expect(calls.map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/upd-scan/file", "/api/shipping/shipments/s1/upd-scan/apply"]);
+  expect(calls[1].body).toMatchObject({ version: 3, scan_file: "f.pdf", upd_number: "498", upd_date: "2026-11-28", number: "replace", edo: true });
+  expect(screen.getByRole("link", { name: /Открыть файл УПД/ })).toHaveAttribute("href", "/api/shipping/files/f1");
+});
+
+it("when the file cannot be read it is still attached and № / дата stay «внести»", async () => {
+  scanOk = false;
+  render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  expect(await screen.findByRole("status")).toHaveTextContent("распознать не удалось");
+  expect(calls.at(-1)?.url).toBe("/api/shipping/upd-files");
+  expect(cellOf("внести: № УПД")).toBeInTheDocument();
+});
+
+it("«Мои действия» keeps rows with gaps of my role, «Все отправки» adds closed ones; search finds by PL and project", () => {
+  const clean = ship({ id: "s2", pl_number: "PL1-1", lines: [{ id: "l2", project: "111К.1", item_index: "КБ1", picked: "1" }] as never, missing_data_codes: [], missing_ship_codes: [], upd_number: "5", upd_url: "/f", track_number: "T" });
+  const closed = ship({ id: "s3", pl_number: "PL9-1", status: "Закрыта", lines: [{ id: "l3", project: "999К.1", item_index: "КБ1", picked: "1" }] as never });
+  const warehouse = { canManage: false, canWarehouse: true };
+  const view = render(<ShipmentDataTable shipments={[ship(), clean, closed]} rights={manager} reload={vi.fn()} />);
+  expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
+  expect(screen.queryByText("PL1-1")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+  expect(screen.getByText("PL1-1")).toBeInTheDocument();
+  expect(screen.queryByText("PL9-1")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Все отправки" }));
+  expect(screen.getByText("PL9-1")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "111К" } });
+  expect(screen.queryByText("PL9-1")).not.toBeInTheDocument();
+  expect(screen.getByText("PL1-1")).toBeInTheDocument();
+  view.rerender(<ShipmentDataTable shipments={[ship()]} rights={warehouse} reload={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "" } });
+  expect(screen.getByText("PL663К.1-5")).toBeInTheDocument(); // у склада есть пустой трек
+  expect(screen.getByRole("button", { name: /^внести: Трек-номер/ })).toBeInTheDocument();
+});

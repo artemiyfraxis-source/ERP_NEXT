@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildBoard, dueChip, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, type BoardRights } from "./intakeBoard";
+import { buildBoard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, splitGaps, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
 const manager: BoardRights = { canManage: true, canWarehouse: false, canDispatch: true };
+const both: BoardRights = { canManage: true, canWarehouse: true, canDispatch: true };
+const nobody: BoardRights = { canManage: false, canWarehouse: false, canDispatch: false };
 const now = new Date(2026, 10, 9, 12);
 
 const row = (over: Partial<IntakeRow> = {}) => ({
@@ -35,43 +37,95 @@ describe("kbCompact — КБ на карточке без имён", () => {
   });
 });
 
-describe("карточка без мусора (владелец 01.12)", () => {
-  it("обычные состояния ничего не печатают: цех ничего не сдал, всё заполнено, закроется сама, срок не горит", () => {
-    const [production] = buildBoard({ rows: [row({ deadline: "2026-12-30" })], shipments: [], addressees: [], rights: warehouse, now });
-    expect(production.status).toEqual([]);
-    expect(production.due).toBeNull();
-    // Цех ничего не сдал: приёмка досрочно — в «⋯», а не главной кнопкой.
+describe("карточка без сроков и прогнозов (владелец 02.12)", () => {
+  it("на карточке нет ни срока, ни прогноза; цех ничего не сдал — «В работе в цехе» с кнопкой «досрочно» только в «⋯»", () => {
+    const [production] = buildBoard({ rows: [row({ deadline: "2026-11-10" })], shipments: [], addressees: [], rights: warehouse, now });
+    expect(production).not.toHaveProperty("due");
+    expect(production).not.toHaveProperty("forecast");
+    expect(production.group).toBe("work");
+    expect(production.brief).toBe("КБ1 · не сдано");
     expect(production.action).toBeNull();
     expect(production.extra).toEqual([{ id: "accept", label: "Принять досрочно…" }]);
-    const [toShip] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ready_to_ship: true })] });
-    expect(toShip.status).toEqual([]);
-    const [done] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Отгружена", shipped_at: "2026-11-08", upd_number: "У-1", upd_url: "/f" })] });
-    expect(done.status).toEqual([]);
-    expect(done.closed).toBe(false);
+    expect(matchesFilter(production, { ...NO_FILTER, query: "591" })).toBe(true);
   });
 
-  it("строка статуса — только когда чего-то нет; коротко, полная фраза — в подсказке", () => {
-    const [shipped] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Отгружена", shipped_at: "2026-11-08", upd_number: "У-1" })] });
-    expect(shipped.status).toEqual([{ text: "нет файла УПД", tone: "warn", title: "не закрыта — нет: файл УПД — закроется сама: вносит склад или менеджер" }]);
-    expect(shipped.action).toEqual({ id: "enter-upd-file", label: "Загрузить УПД…" });
-    const [packed] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ missing_ship: ["адрес доставки", "тип УПД", "№ УПД"] })] });
-    expect(packed.status.map((part) => part.text)).toEqual(["нет адреса, УПД"]);
-    const [handed] = buildBoard({ rows: [row({ delivered: "12" })], shipments: [], addressees: [], rights: warehouse, now });
-    expect(handed.status).toEqual([{ text: "сдано цехом 12", tone: "" }]);
-    expect(handed.action).toEqual({ id: "accept", label: "Принять на склад…" });
-    const late = buildBoard({ rows: [row()], shipments: [], addressees: [], rights: warehouse, now, forecasts: { "591К.3": { ready: "2026-12-02", status: "не успевает", slack_days: -3 } as never } })[0];
-    expect(late.status).toEqual([expect.objectContaining({ text: "прогноз 02.12 — позже срока", tone: "danger" })]);
+  it("«Цех сдал»: строка на КБ — «цех сдал 40 из 100» / «цех сдал все 12», остальные КБ — приглушённой строкой, кнопка «Принять N КБ…»", () => {
+    const rows = [row({ item_index: "КБ3", needed: "100", launched: "100", delivered: "40", remaining: "100" }), row({ item_index: "КБ7", needed: "12", launched: "12", delivered: "12", remaining: "12" }),
+      row({ item_index: "КБ9", needed: "5", launched: "5", delivered: "0", remaining: "5" })];
+    const [card] = buildBoard({ rows, shipments: [], addressees: [], rights: warehouse, now });
+    expect(card.group).toBe("handed");
+    expect(card.kbRows.map((kb) => [kb.index, kb.qty, kb.pill?.text])).toEqual([["КБ3", "цех сдал 40 из 100", "ждёт приёмки"], ["КБ7", "цех сдал все 12", "ждёт приёмки"]]);
+    expect(card.more).toBe("ещё 1 КБ в работе, цех их пока не сдавал");
+    expect(card.kbCount).toBe(2);
+    expect(card.action).toEqual({ id: "accept", label: "Принять 2 КБ…" });
+    const [one] = buildBoard({ rows: [row({ delivered: "12" })], shipments: [], addressees: [], rights: warehouse, now });
+    expect(one.action).toEqual({ id: "accept", label: "Принять КБ1…" });
+    expect(buildBoard({ rows: [row({ delivered: "12" })], shipments: [], addressees: [], rights: manager, now })[0].action).toBeNull();
   });
 
-  it("чип срока: прошёл — красный, ≤ 3 дней — жёлтый, дальше и в «Отгружено» — нет", () => {
-    expect(dueChip("2026-11-08", now)).toEqual({ text: "срок 08.11", tone: "danger", title: "Срок прошёл" });
-    expect(dueChip("2026-11-12", now)?.tone).toBe("warn");
-    expect(dueChip("2026-11-13", now)).toBeNull();
-    expect(dueChip(null, now)).toBeNull();
-    const [shipped] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Закрыта", shipped_at: "2026-11-08", deadline: "2026-11-01" })] });
-    expect(shipped.due).toBeNull();
-    expect(shipped.closed).toBe(true);
-    expect(shipped.status).toEqual([]);
+  it("«В ожидании» — как раньше, отдельной карточкой", () => {
+    const [card] = buildBoard({ rows: [row({ stage: "Новый", project_stage: "Новый", launched: "0", delivered: "0", remaining: "40" })], shipments: [], addressees: [], rights: warehouse, now });
+    expect(card.group).toBe("waiting");
+  });
+});
+
+describe("кто что вносит: роли, а не имена", () => {
+  const packed = (over: Partial<DispatchShipment> = {}, rights: BoardRights = both) => buildBoard({ rows: [], addressees: [], rights, now, shipments: [ship(over)] })[0];
+
+  it("пробелы делятся по ролям: менеджер — доставка, адрес, телефон, УПД; склад — PL, DN, трек", () => {
+    const gaps = ["условия доставки", "телефон получателя", "адрес доставки", "перевозчик", "тип УПД", "№ УПД", "файл УПД", "разрешение на отгрузку без УПД", "трек-номер", "DN не сформирован"];
+    expect(splitGaps(gaps)).toEqual({ manager: ["способ доставки", "телефон", "адрес", "ТК", "тип УПД", "№ УПД", "файл УПД", "разрешение без УПД"], warehouse: ["трек-номер"] });
+    const card = packed({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки", "тип УПД"] });
+    expect(card.todo).toEqual({ manager: ["адрес", "тип УПД"], warehouse: ["сформировать DN"] });
+    expect(packed({ pl_number: "", dn_number: "" }).todo.warehouse).toEqual(["сформировать PL"]);
+  });
+
+  it("оба права (руководитель): оба блока «Менеджер · внести» и «Склад», кнопка — первое по порядку дело", () => {
+    const card = packed({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки"] });
+    const view = todoView(card, both);
+    expect(view.blocks).toEqual([{ role: "manager", title: "Менеджер · внести", items: ["адрес"] }, { role: "warehouse", title: "Склад", items: ["сформировать DN"] }]);
+    expect(view.waiting).toEqual([]);
+    expect(card.action).toEqual({ id: "make-dn", label: "Сформировать DN" });
+  });
+
+  it("только менеджер: свой блок и «Внести данные…», чужое — строкой «ждём склад: …» без кнопки склада", () => {
+    const over = { dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки", "тип УПД"] };
+    const card = packed(over, manager);
+    expect(todoView(card, manager)).toEqual({ blocks: [{ role: "manager", title: "Менеджер · внести", items: ["адрес", "тип УПД"] }], waiting: ["ждём склад: сформировать DN"], ready: false });
+    expect(card.action).toEqual({ id: "fill", label: "Внести данные…" });
+    // Менеджер без чужой работы: PL/DN ему не по роли — кнопки склада нет, пока не внесёт своё.
+    expect(packed({ dn_number: "", missing_ship: ["DN не сформирован"] }, manager).action).toBeNull();
+  });
+
+  it("только склад: свой блок и кнопка, чужое — «ждём менеджера: …»", () => {
+    const card = packed({ dn_number: "", missing_ship: ["DN не сформирован", "адрес доставки", "тип УПД"] }, warehouse);
+    expect(todoView(card, warehouse)).toEqual({ blocks: [{ role: "warehouse", title: "Склад", items: ["сформировать DN"] }], waiting: ["ждём менеджера: адрес, тип УПД"], ready: false });
+    expect(card.action).toEqual({ id: "make-dn", label: "Сформировать DN" });
+    // Склад уже сделал своё: остались данные менеджера — кнопки нет.
+    expect(packed({ missing_ship: ["адрес доставки"] }, warehouse).action).toBeNull();
+    expect(todoView(packed({ missing_ship: ["адрес доставки"] }, nobody), nobody).waiting).toEqual(["ждём менеджера: адрес"]);
+  });
+
+  it("«На отгрузку» без пробелов: зелёный блок, склад — «Отгрузить», менеджер — выключенная кнопка в окне", () => {
+    const toShip = (rights: BoardRights) => buildBoard({ rows: [], addressees: [], rights, now, shipments: [ship({ ready_to_ship: true })] })[0];
+    expect(todoView(toShip(warehouse), warehouse)).toEqual({ blocks: [], waiting: [], ready: true });
+    expect(toShip(both).action).toEqual({ id: "ship", label: "Отгрузить" });
+    expect(toShip(manager).action).toMatchObject({ id: "ship", disabled: true, note: "отгружает склад" });
+  });
+
+  it("«Принято»: нет разрешения — менеджер получает «Разрешить упаковку…», склад — «Упаковать» и ждёт менеджера; в «⋯» склад всё же может разрешить", () => {
+    const rows = [row({ item_index: "КБ1", accepted: "5", remaining: "0", pack_permission_remaining: "5", grn: "FRX.26.000014" }), row({ item_index: "КБ2", accepted: "5", remaining: "0" })];
+    const accepted = (rights: BoardRights) => buildBoard({ rows, shipments: [], addressees: [], rights, now }).filter((card) => card.column === "accepted")[0];
+    const asWarehouse = accepted(warehouse);
+    expect(asWarehouse.action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
+    expect(asWarehouse.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…" }]);
+    expect(asWarehouse.blocker).toEqual({ text: "КБ2: нет разрешения упаковки", who: "даёт менеджер" });
+    expect(asWarehouse.kbRows.map((kb) => [kb.index, kb.qty.replace(/\s/g, " "), kb.pill?.text])).toEqual([["КБ1", "5 шт", "можно упаковать"], ["КБ2", "5 шт", "нет разрешения"]]);
+    expect(todoView(asWarehouse, warehouse).waiting).toEqual(["ждём менеджера: разрешить упаковку КБ2"]);
+    const asManager = accepted(manager);
+    expect(asManager.action).toEqual({ id: "permit", label: "Разрешить упаковку…" });
+    expect(todoView(asManager, manager).blocks).toEqual([{ role: "manager", title: "Менеджер", items: ["разрешить упаковку КБ2"] }]);
+    expect(accepted(both).action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
   });
 });
 
@@ -84,14 +138,8 @@ describe("buildBoard", () => {
     expect(cards.map((card) => `${card.id}:${card.column}`).sort()).toEqual(["s:a:packed", "s:b:to_ship", "s:c:accepted", "s:d:shipped"]);
   });
 
-  it("действие «Отгрузить»: склад — кнопка, менеджер — выключена с пояснением", () => {
-    const input = { rows: [], addressees: [], now, shipments: [ship({ ready_to_ship: true })] };
-    expect(buildBoard({ ...input, rights: warehouse })[0].action).toEqual({ id: "ship", label: "Отгрузить" });
-    expect(buildBoard({ ...input, rights: manager })[0].action).toMatchObject({ id: "ship", disabled: true, note: "отгружает склад" });
-  });
-
-  it("порядок дел в «Упаковано»: PL → DN → УПД → трек → данные", () => {
-    const action = (over: Partial<DispatchShipment>) => buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship(over)] })[0].action?.id;
+  it("порядок дел в «Упаковано»: PL → DN → данные менеджера (УПД) → трек", () => {
+    const action = (over: Partial<DispatchShipment>) => buildBoard({ rows: [], addressees: [], rights: both, now, shipments: [ship(over)] })[0].action?.id;
     expect(action({ pl_number: "", missing_ship: ["тип УПД"] })).toBe("make-pl");
     // Слова сервера: PL выдан, DN нет — `missing_ship` содержит «DN не сформирован» (`shipping_gaps`).
     expect(action({ dn_number: "", missing_ship: ["DN не сформирован", "тип УПД"] })).toBe("make-dn");
@@ -101,34 +149,31 @@ describe("buildBoard", () => {
     expect(action({ missing_ship: ["разрешение на отгрузку без УПД"] })).toBeUndefined();
   });
 
-  it("«Принято»: нет разрешения — блокер и кнопка менеджера; есть — «Упаковать»", () => {
-    const rows = [row({ item_index: "КБ1", accepted: "5", remaining: "0", pack_permission_remaining: "5" }), row({ item_index: "КБ2", accepted: "5", remaining: "0" })];
-    const [asWarehouse] = buildBoard({ rows, shipments: [], addressees: [], rights: warehouse, now }).filter((card) => card.column === "accepted");
-    expect(asWarehouse.action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
-    expect(asWarehouse.blocker).toEqual({ text: "КБ2: нет разрешения упаковки", who: "даёт менеджер или склад" });
-    const [asManager] = buildBoard({ rows, shipments: [], addressees: [], rights: manager, now }).filter((card) => card.column === "accepted");
-    expect(asManager.action).toEqual({ id: "pack", label: "Упаковать КБ1…" });
-    expect(asManager.extra).toEqual([{ id: "permit", label: "Разрешить упаковку…" }]);
-  });
-
-  it("«Отгружено»: блокер — по правилам закрытия (№ УПД, файл, трек, дата), а не по гейтам отгрузки", () => {
+  it("«Отгружено»: блокер — по правилам закрытия (№ УПД, файл, трек, дата); УПД — менеджеру, трек — складу", () => {
     const shipped: Partial<DispatchShipment> = { status: "Отгружена", shipped_at: "2026-11-08", missing_data: ["адрес доставки"], missing_ship: ["адрес доставки", "DN не сформирован"], dn_number: "" };
-    const [open] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ...shipped, upd_type: "БУМАГА" })] });
+    const [open] = buildBoard({ rows: [], addressees: [], rights: both, now, shipments: [ship({ ...shipped, upd_type: "БУМАГА" })] });
     expect(open.blocker).toEqual({ text: "не закрыта — нет: № УПД, файл УПД", who: "закроется сама: вносит склад или менеджер" });
     expect(open.action).toEqual({ id: "enter-upd-number", label: "Вписать № УПД…" });
+    expect(open.todo).toEqual({ manager: ["№ УПД", "файл УПД"], warehouse: [] });
+    expect(open.brief).toBe("отгружено 08.11");
     // Отгружена «без УПД»: № нет, закрыться она не может — ведём менять тип УПД, а не обещаем «закроется сама».
-    const [bare] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ...shipped, upd_type: "БЕЗ УПД" })] });
-    expect(bare.blocker?.text).toBe("не закрыта — нет: № УПД, файл УПД");
+    const [bare] = buildBoard({ rows: [], addressees: [], rights: both, now, shipments: [ship({ ...shipped, upd_type: "БЕЗ УПД" })] });
     expect(bare.action).toEqual({ id: "enter-upd", label: "Внести УПД…" });
-    // Файл есть, трека нет у доставки ТК — просим трек; на карточке нет ни адреса, ни DN.
-    const [track] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ...shipped, upd_number: "У-1", upd_url: "/f", terms: "ДОСТАВКА ТК", carrier: "СДЭК" })] });
+    // Склад без менеджерских прав УПД не вносит — кнопки нет, но ждёт менеджера.
+    const [bareWarehouse] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ...shipped, upd_type: "БЕЗ УПД" })] });
+    expect(bareWarehouse.action).toBeNull();
+    // Файл есть, трека нет у доставки ТК — просим трек: это работа склада.
+    const trackShipment = ship({ ...shipped, upd_number: "У-1", upd_url: "/f", terms: "ДОСТАВКА ТК", carrier: "СДЭК" });
+    const [track] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [trackShipment] });
     expect(track.blocker).toEqual({ text: "не закрыта — нет: трек-номер", who: "закроется сама: вписывает склад" });
     expect(track.action).toEqual({ id: "enter-track", label: "Вписать трек…" });
-    const [done] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ ...shipped, upd_number: "У-1", upd_url: "/f" })] });
+    expect(track.todo).toEqual({ manager: [], warehouse: ["трек-номер"] });
+    expect(buildBoard({ rows: [], addressees: [], rights: manager, now, shipments: [trackShipment] })[0].action).toBeNull();
+    const [done] = buildBoard({ rows: [], addressees: [], rights: both, now, shipments: [ship({ ...shipped, upd_number: "У-1", upd_url: "/f" })] });
     expect(done.blocker).toBeNull();
-    expect(done.okText).toBe("закроется сама");
-    const [closed] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Закрыта", shipped_at: "2026-11-08" })] });
-    expect(closed.okText).toBe("закрыта");
+    expect(done.todo).toEqual({ manager: [], warehouse: [] });
+    const [closed] = buildBoard({ rows: [], addressees: [], rights: both, now, shipments: [ship({ status: "Закрыта", shipped_at: "2026-11-08" })] });
+    expect(closed.closed).toBe(true);
     expect(closed.action).toBeNull();
   });
 
@@ -136,7 +181,8 @@ describe("buildBoard", () => {
     const empty = ship({ status: "Новая", pl_number: "", dn_number: "", lines: [{ ...ship().lines[0], picked: "0" }] });
     const [card] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [empty] });
     expect(card.column).toBe("accepted");
-    expect(card.blocker).toEqual({ text: "ничего не набрано", who: "набирает склад или менеджер в окне упаковки" });
+    expect(card.blocker).toEqual({ text: "ничего не набрано", who: "набирает склад в окне упаковки" });
+    expect(card.todo.warehouse).toEqual(["набрать позиции"]);
     expect(card.action).toEqual({ id: "pack", label: "Открыть упаковку…" });
     const [assembled] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ status: "Собрана", ready_to_ship: true })] });
     expect(assembled.column).toBe("to_ship");
@@ -145,6 +191,10 @@ describe("buildBoard", () => {
     expect(picked.action).toEqual({ id: "make-pl", label: "Сформировать PL" });
   });
 
+  it("КБ упакованной отправки: количество, ГРН и «упаковано»", () => {
+    const [card] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ lines: [{ ...ship().lines[0], grn: "FRX.26.000021", picked: "2000" }] })] });
+    expect(card.kbRows.map((kb) => [kb.index, kb.grns, kb.pill?.text])).toEqual([["КБ3", ["FRX.26.000021"], "упаковано"]]);
+  });
 });
 
 describe("shipmentBlocker и фильтры", () => {
@@ -155,12 +205,11 @@ describe("shipmentBlocker и фильтры", () => {
     expect(shipmentBlocker(ship({ dn_number: "", missing_ship: ["DN не сформирован"] }))).toEqual({ text: "нет: DN", who: "формирует склад или менеджер" });
   });
 
-  it("поиск по словам, «Срок горит» и «Заказчик»", () => {
+  it("поиск по словам и «Заказчик»; фильтра по сроку больше нет", () => {
     const [card] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship({ deadline: "2026-11-11", track_number: "TRK-77" })] });
-    expect(matchesFilter(card, { ...NO_FILTER, query: "trk-77 pl1" }, now)).toBe(true);
-    expect(matchesFilter(card, { ...NO_FILTER, query: "нет-такого" }, now)).toBe(false);
-    expect(matchesFilter(card, { ...NO_FILTER, hot: true }, now)).toBe(true);
-    expect(matchesFilter({ ...card, deadline: "2026-12-30" }, { ...NO_FILTER, hot: true }, now)).toBe(false);
-    expect(matchesFilter(card, { ...NO_FILTER, customer: "Другой" }, now)).toBe(false);
+    expect(matchesFilter(card, { ...NO_FILTER, query: "trk-77 pl1" })).toBe(true);
+    expect(matchesFilter(card, { ...NO_FILTER, query: "нет-такого" })).toBe(false);
+    expect(matchesFilter(card, { ...NO_FILTER, customer: "Другой" })).toBe(false);
+    expect(NO_FILTER).not.toHaveProperty("hot");
   });
 });

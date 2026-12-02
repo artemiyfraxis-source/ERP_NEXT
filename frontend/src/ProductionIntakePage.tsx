@@ -14,7 +14,7 @@ import { focusOf, IntakeCardWindow, type FocusField } from "./IntakeCardWindow";
 import { canAct, canSee, hasFullAccess, urlParam } from "./navigation";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeAct, type IntakeRow as ApiIntakeRow } from "./productionIntakeApi";
 import { IntakeWindow, RollbackActWindow } from "./IntakeWindow";
-import { PrintOutcome, type PrintResult } from "./LabelPrint";
+import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint";
 import { PackWindow } from "./PackWindow";
 import { PrintSetupButton } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
@@ -22,6 +22,7 @@ import { CreateShipmentWindow, JournalWindow, RegisterGoodWindow, useDocLink } f
 import { ShipWindow } from "./ShipWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
+import { ShipmentDataTable } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
 import "./shipping.css";
@@ -38,6 +39,32 @@ const TAB_COLUMN: Record<string, ColumnId> = { waiting: "production", production
 type IntakeRow = ApiIntakeRow & { pack_auto_allowed?: boolean };
 type Opened = { kind: "pack" | "ship"; project: string } | { kind: "noupd" | "bare"; shipment: DispatchShipment };
 type RollingBack = { row: IntakeRow; act: IntakeAct; onStock: number };
+
+const TOAST_MS = 6000;
+type Label = { grn: string; result: PrintResult | null; error: string; busy: boolean };
+
+/** Итог печати этикетки ГРН — тост внизу (владелец 02.12): «Этикетка … отправлена на принтер «…»» и «Ещё раз»; через 6 с гаснет, ошибка остаётся до «Закрыть». */
+function PrintToast({ label, onAgain, close }: { label: Label; onAgain: (grn: string) => void; close: () => void }) {
+  const [queuedAt, setQueuedAt] = useState(0);
+  useEffect(() => { setQueuedAt(label.result?.status === "queued" ? Date.now() - 5000 : 0); }, [label.result]);
+  const { status } = useAgentStatus(!label.busy && !label.error && Boolean(label.result));
+  const job = queuedAt > 0 ? status?.last_job : null;
+  const jobFailed = Boolean(job?.finished_at && Date.parse(job.finished_at) >= queuedAt && job.status !== "printed");
+  const failed = label.error || (label.result && (label.result.status === "failed" || label.result.status === "saved") ? printResultText(label.result) : "") || (jobFailed ? job?.error || "Не напечатано" : "");
+  useEffect(() => {
+    if (label.busy || failed) return;
+    const timer = window.setTimeout(close, TOAST_MS);
+    return () => window.clearTimeout(timer);
+  }, [label, failed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const printer = status?.printer;
+  return <div className={`intake-toast${failed ? " is-error" : ""}`} role={failed ? "alert" : "status"}>
+    {label.busy ? <span>Печатаем этикетку <b>{label.grn}</b>…</span>
+      : failed ? <span>Этикетка <b>{label.grn}</b> не напечатана: {failed}</span>
+        : <span>Этикетка <b>{label.grn}</b> отправлена на принтер{printer ? <> «{printer}»</> : null}</span>}
+    {!label.busy && <button type="button" className="link-button" onClick={() => onAgain(label.grn)}>Ещё раз</button>}
+    {failed && <button type="button" className="link-button" onClick={close}>Закрыть</button>}
+  </div>;
+}
 
 const sumByUnit = (entries: Array<{ unit: string; quantity: number }>) => {
   const totals = new Map<string, number>();
@@ -70,11 +97,13 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const linkedShipment = useRef(linked.current.get("tab") === "journal" ? null : linked.current.get("shipment"));
   const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: null } : null);
   const [header, setHeader] = useState<"journal" | "positions" | "good" | "request" | "customers" | null>(linked.current.get("tab") === "journal" ? "journal" : null);
-  const [label, setLabel] = useState<{ grn: string; result: PrintResult | null; error: string; busy: boolean } | null>(null);
+  const [label, setLabel] = useState<Label | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
   const [permissionProject, setPermissionProject] = useState<string | null>(null);
   const [shipmentData, setShipmentData] = useState<string | null>(null);
+  // Владелец 02.12: «Данные отправок» — таблица всех пробелов отправок рядом с доской, правка прямо в ячейке.
+  const [view, setView] = useState<"board" | "data">(() => linked.current.get("view") === "data" ? "data" : "board");
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
   const { error: docError, link: docLink } = useDocLink();
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
@@ -102,12 +131,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     } finally { setLoaded(true); }
   }
   useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  // Прогноз цеха — подсказка к сроку на карточках «Производства»: не пришёл (нет связи, нет данных) — карточки остаются без него.
+  // Прогноз цеха нужен только окну «Все позиции»; на доске прогнозов нет.
   useEffect(() => { void shippingApi.forecast().then((answer) => setForecasts(answer?.projects ?? {}), () => undefined); }, []);
 
   const board = useMemo(() => dispatchBoard(rows, shipments), [rows, shipments]);
-  const cards = useMemo(() => buildBoard({ rows, shipments, addressees, forecasts, rights: { canManage, canWarehouse, canDispatch } }),
-    [rows, shipments, addressees, forecasts, canManage, canWarehouse, canDispatch]);
+  const cards = useMemo(() => buildBoard({ rows, shipments, addressees, rights: { canManage, canWarehouse, canDispatch } }),
+    [rows, shipments, addressees, canManage, canWarehouse, canDispatch]);
   const head = useMemo(() => Object.fromEntries(board.rows.map((row) => [row.project, row] as const).reverse()), [board]);
   const open = card ? cards.find((item) => item.id === card.id) ?? null : null;
   useEffect(() => {
@@ -119,12 +148,18 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const projectShips = (project: string) => shipments.filter((shipment) => shipment.lines.some((line) => line.project.trim().toUpperCase() === project.trim().toUpperCase()));
   const piecesReady = (kb: ApiIntakeRow) => board.pieces.get(kbKey(kb))?.ready ?? 0;
 
-  /** «Печать» этикетки ГРН акта: та же очередь печати, что у приёмки закупки; статус — под доской. */
-  async function printLabel(grn: string) {
-    if (label?.busy) return;
-    setLabel({ grn, result: null, error: "", busy: true });
-    try { setLabel({ grn, result: await intakeApi.printLabel(grn), error: "", busy: false }); }
-    catch (reason) { setLabel({ grn, result: null, error: failureText(reason, "Этикетка не напечатана"), busy: false }); }
+  /** Клик по ГРН — печать этикетки: та же очередь печати, что у приёмки закупки; итог — тост внизу. */
+  const printChain = useRef<Promise<unknown>>(Promise.resolve());
+  function printLabel(grn: string): Promise<void> {
+    // Клик по другому ГРН во время печати не теряется: встаёт в очередь и печатается после текущей.
+    const run = async () => {
+      setLabel({ grn, result: null, error: "", busy: true });
+      try { setLabel({ grn, result: await intakeApi.printLabel(grn), error: "", busy: false }); }
+      catch (reason) { setLabel({ grn, result: null, error: failureText(reason, "Этикетка не напечатана"), busy: false }); }
+    };
+    const next = printChain.current.then(run);
+    printChain.current = next;
+    return next;
   }
   const mutate: Mutate = async (key, operation, message) => {
     if (busy) return false;
@@ -293,9 +328,13 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
-      <IntakeBoard cards={cards} busy={Boolean(busy)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
-        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => setHeader("journal")} />
-      {label && <div className="intake-print-status"><strong>Этикетка {label.grn}</strong><PrintOutcome result={label.result} error={label.error} /></div>}
+      <div className="seg-tabs" role="tablist" aria-label="Вид">
+        <button type="button" role="tab" aria-selected={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Доска</button>
+        <button type="button" role="tab" aria-selected={view === "data"} className={view === "data" ? "on" : undefined} onClick={() => setView("data")}>Данные отправок</button>
+      </div>
+      {view === "data" ? <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={(shipment) => { if (cards.some((item) => item.id === `s:${shipment.id}`)) setCard({ id: `s:${shipment.id}`, focus: null }); else setShipmentData(shipment.id); }} /> : <IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
+        onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => setHeader("journal")} />}
+      {label && <PrintToast label={label} onAgain={(grn) => void printLabel(grn)} close={() => setLabel(null)} />}
     </>}
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback }}
@@ -303,7 +342,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       onDelivery={deliveryFor} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
     {accepting && <IntakeWindow rows={accepting.rows} quantities={accepting.quantities} blank={accepting.blank} close={() => setAccepting(null)} onDone={accepted} />}
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
-    {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} close={() => setOpened(null)} />}
+    {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "ship" && <ShipWindow project={opened.project} shipments={projectShips(opened.project)} rights={rights} reload={reload} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={opened.shipment} mutate={mutate} close={() => setOpened(null)} />}
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}

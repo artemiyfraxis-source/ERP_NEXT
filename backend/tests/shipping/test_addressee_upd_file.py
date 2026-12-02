@@ -133,7 +133,7 @@ def test_own_file_or_electronic_upd_of_a_shipment_is_not_replaced_by_the_card(sh
     assert electronic["upd_url"] == ""
 
 
-@pytest.mark.parametrize("blank", ["-", " — ", "–", "  ", "--", "_"])
+@pytest.mark.parametrize("blank", ["-", "–", "  ", "--", "_"])
 def test_dash_or_spaces_count_as_empty(blank):
     card = ProjectAddressee(project=PROJECT, receiver=blank, shipping_point=blank, phone=blank,
                             terms=DeliveryTerms.CARRIER, carrier=blank, upd_type=UpdType.EDO, upd_number=blank)
@@ -161,3 +161,11 @@ def test_dispatch_gaps_name_what_is_missing():
     # «Без УПД» у проекта — не пробел: разрешение по PIN дают отправке.
     assert replace(paper, upd_type=UpdType.NONE, upd_number="").dispatch_gaps() == ()
     assert replace(paper, upd_type=UpdType.EDO, carrier="").dispatch_gap_codes() == ("carrier",)
+
+
+def test_literal_dash_means_no_data_and_counts_as_filled():
+    """«—» (кнопка «—» на экранах, 02.12.2026) — данных нет, отправляем без них: не пробел; № УПД прочерком не заменить."""
+    card = ProjectAddressee(project=PROJECT, receiver="—", shipping_point=" — ", phone="—",
+                            terms=DeliveryTerms.CARRIER, carrier="—", upd_type=UpdType.EDO, upd_number="—")
+
+    assert card.dispatch_gap_codes() == ("upd_number",)
