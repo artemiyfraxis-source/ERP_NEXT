@@ -54,6 +54,7 @@ def test_label_resource_and_temperature_come_from_the_passport_spec(monkeypatch,
         def latest_characterization_file_ids(self, ids): return iter(())
 
     monkeypatch.setattr(instrument_labels, "RfRepository", Repository)
+    monkeypatch.setattr(instrument_labels, "unrecorded_bench_result", lambda session, instrument_id: None)
     assert instrument_labels._content(item, object()).value("resource_line") == line
 
 

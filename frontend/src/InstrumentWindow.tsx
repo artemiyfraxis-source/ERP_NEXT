@@ -9,6 +9,7 @@ import { PageWindow } from "./PageWindow";
 import { InstrumentRfInterfaces } from "./InstrumentRfInterfaces";
 import { InstrumentMatings } from "./InstrumentMatings";
 import { InstrumentVnaChecks } from "./InstrumentVnaChecks";
+import { InstrumentConcession } from "./InstrumentConcession";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 
 const fileKinds: InstrumentFileKind[] = ["Паспорт", "Свидетельство о поверке", "Руководство", "Прочее"];
@@ -265,6 +266,7 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
           setRfRevision((value) => value + 1);
           await onChanged();
         }} />}
+      {record && source === "production" && <InstrumentConcession instrumentId={record.id} refreshKey={rfRevision} />}
       {record && source === "production" && <InstrumentMatings instrumentId={record.id} locked={busy || rfBusy || !canEditIdentity} refreshKey={rfRevision} onChanged={onChanged}
         onDirty={setMatingsDirty} onBusy={setMatingsBusy} />}
       {record && source === "production" && <InstrumentVnaChecks instrumentId={record.id} refreshKey={rfRevision} />}

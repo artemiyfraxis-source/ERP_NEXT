@@ -480,6 +480,10 @@ class ProductionTask:
     transfer_batch: int | None = None
     early_quantity: int | None = None
     team: tuple[UUID, ...] = ()
+    # «Обновить норму ОТК» (владелец 02.12.2026, миграция 0228): более новая выданная ревизия ЭТК, отличающаяся от
+    # закреплённой только нормой приёмки (КСВН, полоса, затухание, «Контроль КСВН»). По ней ОТК, ВАЦ и паспорт судят
+    # изделия; резка, состав и нормы времени остаются на `techcard_revision`. None — ОТК по закреплённой ревизии.
+    qc_norm_revision: int | None = None
 
     def __post_init__(self) -> None:
         # Задание без единого входа (маршрут без схемы, старые вызовы) идёт сегодняшней цепочкой по номерам:
@@ -544,6 +548,27 @@ class ProductionTask:
             ))
             for operation in task.operations
         ))
+
+    @property
+    def acceptance_revision(self) -> int | None:
+        """Ревизия ЭТК, по которой ОТК судит изделия: «Обновить норму ОТК» или закреплённая."""
+        return self.qc_norm_revision if self.qc_norm_revision is not None else self.techcard_revision
+
+    def with_qc_norm(self, revision: int) -> ProductionTask:
+        """Норма ОТК из более новой ревизии ЭТК (вызывающий проверил, что она отличается только нормой приёмки)."""
+        if self.status is ProductionStatus.CANCELLED:
+            raise ProductionValidationError(f"Задание {self.number} отменено — норма ОТК не обновляется")
+        if self.techcard_revision is None:
+            raise ProductionValidationError(
+                f"Задание {self.number} запущено до закрепления ревизии ЭТК — ОТК и так судит по текущей")
+        if revision <= (self.acceptance_revision or 0):
+            raise ProductionValidationError(
+                f"Норма ОТК задания {self.number} уже по ревизии {self.acceptance_revision} ЭТК — обновлять нечего")
+        return replace(self, qc_norm_revision=revision, version=self.version + 1)
+
+    def _kept_qc_norm(self, revision: int) -> int | None:
+        """Перезакрепили на ревизию `revision`: норма ОТК остаётся, только если она ещё новее."""
+        return self.qc_norm_revision if self.qc_norm_revision is not None and self.qc_norm_revision > revision else None
 
     @property
     def final_operation(self) -> ProductionOperation:
@@ -717,7 +742,7 @@ class ProductionTask:
             ))
         return replace(
             self, operations=tuple(operations), techcard_id=techcard_id, techcard_revision=revision,
-            version=self.version + 1,
+            qc_norm_revision=self._kept_qc_norm(revision), version=self.version + 1,
         )
 
     def restructure(
@@ -742,7 +767,8 @@ class ProductionTask:
                 operation.setup_seconds + operation.seconds_per_unit * self.quantity * factors.get(operation.id, Decimal(1)),
             ))
             for operation in ordered
-        ), techcard_id=techcard_id, techcard_revision=revision, version=self.version + 1)
+        ), techcard_id=techcard_id, techcard_revision=revision, qc_norm_revision=self._kept_qc_norm(revision),
+            version=self.version + 1)
 
     def hand_over(self, site: str, delivered: int = 0) -> ProductionTask:
         """Отдать задание площадке целиком ("" — вернуть на распределение по людям). Назначения и план по часам

@@ -18,6 +18,7 @@ from app.modules.production.rf_infrastructure import RfRepository
 from app.shared.clock import moscow_now
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import public_passport_url, public_settings, verify_passport_token
+from app.modules.production.instrument_concession_infrastructure import concession_for
 from app.workflows.instrument_labels import same_day_repeats
 
 router = APIRouter(prefix="/p", tags=["public-passports"])
@@ -103,6 +104,8 @@ def _view_public_passport(locator: str, request: Request) -> Response:
                     del previous
                 projection = public_passport(item, rf, measured, history=tuple(history), today=now.date(), registry=registry,
                                              repeats=same_day_repeats(session, item.id, measured),
+                                             concession=concession_for(session, item.id, latest[1])
+                                             if measured and latest else None,
                                              matings_since=MatingRepository(session).matings_since(item.id, measured.measured_on)
                                              if measured else None)
                 if match[3] == ".pdf":

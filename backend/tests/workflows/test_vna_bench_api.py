@@ -14,6 +14,7 @@ from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                    SqlAlchemyProductionUnitOfWork)
+from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
@@ -1221,17 +1222,21 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert refused["adapter_to_measure"]["number"] == "СИ.031" and refused["adapters"][0]["characterized"] is False
     measure(env, state(env), target, expect=409)
     # The adapter's own file on the «ОТК — переход» grid: an ideal thru — the item reads the same after the correction.
-    def upload(day, stop_hz=18e9):
+    def upload(day, stop_hz=18e9, bad_from_hz=None, flat_vswr=None):
         points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
         points = [f for f in points if f <= stop_hz]
-        content = touchstone(points, [0j] * len(points), [1 + 0j] * len(points))
+        s11 = [gamma(flat_vswr) if flat_vswr else gamma(1.12) if bad_from_hz is not None and f > bad_from_hz else 0j
+               for f in points]  # 1,12 vs norm 1,06
+        content = touchstone(points, s11, [1 + 0j] * len(points))
+        file_id = uuid4()
         with env["sessions"]() as session:
-            session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter, kind="Прочее",
+            session.add(ProductionInstrumentFileRow(id=file_id, instrument_id=adapter, kind="Прочее",
                         file_name=f"Замер ВАЦ S50180, АКМ, {day:%d.%m.%Y}, СИ.031.s2p", content=content,
                         uploaded_at=env["clock"].now + timedelta(minutes=len(uploads)),
                         uploaded_by=session.scalar(select(VnaSessionRow.operator_id))))
             session.commit()
         uploads.append(day)
+        return file_id
     uploads = []
 
     def refusal():
@@ -1241,6 +1246,22 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert "старше 12 мес." in refusal() and "Сначала померьте переход СИ.031" in refusal()
     upload(today - timedelta(days=2), stop_hz=3e9)        # СТО 12.5.3: the item's band is above the applicability
     assert "пригоден до 2,99 ГГц, а полоса изделия — до 6 ГГц" in refusal()
+    short = upload(today - timedelta(days=2), bad_from_hz=3e9)   # full band, a clear excess over the norm above 3 GHz
+    assert "пригоден до 3 ГГц, а полоса изделия — до 6 ГГц" in refusal()
+    # The owner's «допущен до 6 ГГц» on that file extends the usable band (СИ.034 «до 12 ГГц» reads the same way).
+    with env["sessions"]() as session:
+        session.add(InstrumentConcessionRow(id=uuid4(), instrument_id=adapter, file_id=short, fmax_ghz=6, worst_vswr=1.2,
+                    worst_vswr_ghz=3, max_loss_db=0.1, max_loss_ghz=3, granted_at=env["clock"].now,
+                    granted_by=uuid4(), granted_by_name="Владелец"))
+        session.commit()
+    assert post(env, session_path(view, "/plan"), {"target": target})["refusal"] is None
+    with env["sessions"]() as session:
+        session.query(InstrumentConcessionRow).update({"withdrawn_at": env["clock"].now, "withdrawn_by": uuid4(),
+                                                       "withdrawn_by_name": "Владелец"})
+        session.commit()
+    assert "пригоден до 3 ГГц" in refusal()                 # without (or after withdrawal) the band is cut again
+    upload(today - timedelta(days=1), flat_vswr=1.07)   # «на границе»: 1,07 vs 1,06 ± U(1,07) = 0,017
+    assert post(env, session_path(view, "/plan"), {"target": target})["refusal"] is None  # ±U alone never cuts the band
     upload(today - timedelta(days=1))
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["adapters"] == [dict(end="A", instrument_id=str(adapter), number="СИ.031",
@@ -1863,7 +1884,7 @@ def _si_grid_session_calibrate(env):
 
 def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, monkeypatch):
     """0226 (владелец 01.12.2026): затухание выше нормы — брак на стенде, как КСВН: КСВН 1,02 годен, |S21| 0,9
-    (0,92 дБ) при норме затухания 0,4 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,06·√6) — результат изделия «Брак»."""
+    (0,92 дБ) при норме затухания 0,6 дБ (кабель 0,1 дБ/м × 0,5 м + 2 × 0,1·√6) — результат изделия «Брак»."""
     from copy import deepcopy
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow, ProductionVswrMeasurementRow
@@ -1898,7 +1919,7 @@ def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, mo
     assert item["verdict"]["code"] == "fail"
     with env["sessions"]() as session:
         row = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.measured_at.desc())).first()
-        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.4)
+        assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.6)
         assert float(row.loss_peak_db) == pytest.approx(0.915, abs=1e-3)
 
 

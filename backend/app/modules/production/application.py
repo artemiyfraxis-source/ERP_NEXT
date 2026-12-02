@@ -64,7 +64,7 @@ from .flow import FlowPlan, FlowStep, plan_flow
 from .plan import kit_stage_key
 from .scheduling import ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
 from .marking_sources import expand_serial, serial_source
-from .traceability import clean_designation, default_designation, factory_number, factory_number_key
+from .traceability import SerialStatus, clean_designation, default_designation, factory_number, factory_number_key
 
 logger = logging.getLogger(__name__)
 
@@ -1509,6 +1509,53 @@ def refresh_norms(command: RefreshNormsCommand, uow: UnitOfWork) -> ProductionTa
                 str(operation.position): [before[operation.position], str(operation.norm_seconds)]
                 for operation in updated.operations
             },
+        }, uow)
+        uow.commit()
+        return updated
+
+
+@dataclass(frozen=True)
+class RefreshQcNormCommand:
+    """«Обновить норму ОТК»: выданная ревизия ЭТК `revision`, которая отличается от закреплённой только нормой приёмки
+    (это проверил вызывающий по документам ревизий)."""
+    task_id: UUID
+    expected_version: int
+    techcard_id: UUID
+    revision: int
+    actor: Actor
+    now: datetime
+
+
+def _qc_decided(task: ProductionTask, uow) -> list[str]:
+    """Изделия задания, по которым ОТК уже записал проверку или решение по прежней норме: попытка ОТК изделия (её
+    чек-лист с критерием КСВН закреплён при открытии), принятая/забракованная коробка партией, изделие не «В работе»."""
+    serials = {serial.id: serial for serial in uow.serials.list_for_task(task.id)}
+    reviewed = {review.serial_id for review in uow.qc_reviews.for_task(task.id)}
+    decided = [serial for serial in serials.values()
+               if serial.id in reviewed or serial.status is not SerialStatus.IN_PROGRESS]
+    names = [serial.factory_number or f"№ {serial.position}" for serial in sorted(decided, key=lambda item: item.position)]
+    inspected = [box.number or str(box.id) for box in uow.boxes.list(task_id=task.id) if uow.qc.by_box(box.id) is not None]
+    return names + [f"коробка {number}" for number in inspected]
+
+
+def refresh_qc_norm(command: RefreshQcNormCommand, uow: UnitOfWork) -> ProductionTask:
+    """Норма ОТК задания из новой ревизии ЭТК, когда ревизия поменяла только приёмку (владелец 02.12.2026). Задание с
+    начатой резкой так и остаётся на закреплённой ревизии; ОТК, ВАЦ и паспорт берут норму из `qc_norm_revision`.
+    Изделия, по которым ОТК уже начат по прежней норме, не переоцениваются — тогда отказ."""
+    with uow:
+        task = _locked(command.task_id, command.expected_version, uow)
+        if task.techcard_id is not None and command.techcard_id != task.techcard_id:
+            raise ProductionValidationError(f"Задание {task.number} запущено по другой техкарте — норма ОТК не обновлена")
+        decided = _qc_decided(task, uow)
+        if decided:
+            shown = ", ".join(decided[:10]) + (f" и ещё {len(decided) - 10}" if len(decided) > 10 else "")
+            raise ProductionValidationError(
+                f"ОТК задания {task.number} уже начат по прежней норме ({shown}) — норма ОТК не обновлена")
+        updated = task.with_qc_norm(command.revision)
+        uow.production.add(updated)
+        _audit(updated, "production.qc_norm_refreshed", command.actor, command.now, {
+            "techcard_id": str(command.techcard_id), "pinned_revision": task.techcard_revision,
+            "from_revision": task.acceptance_revision, "revision": command.revision,
         }, uow)
         uow.commit()
         return updated

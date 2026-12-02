@@ -843,7 +843,7 @@ def test_a_loss_above_the_norm_makes_the_item_fail_everywhere(production_api):  
     measurement = recorded.json()["measurement"]
     assert measurement["vswr_verdict"] == "pass" and measurement["verdict"] == "fail"
     assert measurement["verdict_name"] == "Не годно" and measurement["decision"]["status"] == "fail"
-    assert measurement["loss"] == {"peak_db": 1.938, "peak_mhz": 1000.0, "norm_db": 0.9, "verdict": "fail"}
+    assert measurement["loss"] == {"peak_db": 1.938, "peak_mhz": 1000.0, "norm_db": 1.0, "verdict": "fail"}
     passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
     [check] = passport["checks"]
     assert check["verdict"] == "fail" and check["vswr_verdict"] == "pass" and passport["verdict"] == "fail"

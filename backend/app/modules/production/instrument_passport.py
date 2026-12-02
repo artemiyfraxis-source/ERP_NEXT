@@ -347,10 +347,10 @@ def header_fields(item: MeasurementInstrument, rf: RfDetails, projection: Public
 
 def passport_pdf(item: MeasurementInstrument, rf: RfDetails, measurement: Characterization | None,
                  *, generated: datetime, card_url: str = "", registry=(), repeats=(),
-                 matings_since: int | None = None) -> bytes:
+                 matings_since: int | None = None, concession=None) -> bytes:
     pdf = _new_pdf(generated, card_url)
     projection = public_passport(item, rf, measurement, registry=registry, repeats=repeats, today=generated.date(),
-                                 matings_since=matings_since)
+                                 matings_since=matings_since, concession=concession)
     _line(pdf, f"Паспорт {item.inventory_number}", bold=True, size=17, height=8)
     _line(pdf, item.name, bold=True, size=11, height=6)
     for label, value in header_fields(item, rf, projection):

@@ -19,6 +19,7 @@ from app.modules.production import rf_infrastructure as _production_rf  # noqa: 
 from app.modules.production import rf_kit_characterization_infrastructure as _production_rf_kits  # noqa: F401
 from app.modules.production import mating_infrastructure as _production_matings  # noqa: F401
 from app.modules.production import vna_session_infrastructure as _production_vna_sessions  # noqa: F401
+from app.modules.production import instrument_concession_infrastructure as _production_concessions  # noqa: F401
 from app.modules.production import vna_screen_infrastructure as _production_vna_screens  # noqa: F401
 from app.modules.production import downtime_infrastructure as _production_downtime  # noqa: F401
 from app.modules.production import machines as _production_machines  # noqa: F401
