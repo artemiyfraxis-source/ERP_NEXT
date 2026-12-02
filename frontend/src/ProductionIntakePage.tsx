@@ -149,11 +149,17 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const piecesReady = (kb: ApiIntakeRow) => board.pieces.get(kbKey(kb))?.ready ?? 0;
 
   /** Клик по ГРН — печать этикетки: та же очередь печати, что у приёмки закупки; итог — тост внизу. */
-  async function printLabel(grn: string) {
-    if (label?.busy) return;
-    setLabel({ grn, result: null, error: "", busy: true });
-    try { setLabel({ grn, result: await intakeApi.printLabel(grn), error: "", busy: false }); }
-    catch (reason) { setLabel({ grn, result: null, error: failureText(reason, "Этикетка не напечатана"), busy: false }); }
+  const printChain = useRef<Promise<unknown>>(Promise.resolve());
+  function printLabel(grn: string): Promise<void> {
+    // Клик по другому ГРН во время печати не теряется: встаёт в очередь и печатается после текущей.
+    const run = async () => {
+      setLabel({ grn, result: null, error: "", busy: true });
+      try { setLabel({ grn, result: await intakeApi.printLabel(grn), error: "", busy: false }); }
+      catch (reason) { setLabel({ grn, result: null, error: failureText(reason, "Этикетка не напечатана"), busy: false }); }
+    };
+    const next = printChain.current.then(run);
+    printChain.current = next;
+    return next;
   }
   const mutate: Mutate = async (key, operation, message) => {
     if (busy) return false;

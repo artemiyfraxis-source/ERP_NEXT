@@ -168,7 +168,7 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
               const open = !folded[group];
               return <div key={group} className="board-group">
                 <button type="button" className="board-group-head" aria-expanded={open} onClick={() => toggleGroup(group)}>
-                  <span aria-hidden="true">{open ? "▾" : "▸"}</span> <b>{groupTitle}</b> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ</button>
+                  <span aria-hidden="true">{open ? "▾" : "▸"}</span><span className="board-group-text"><b>{groupTitle}</b> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ</span></button>
                 {open && <Cards cards={own} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={EMPTY_GROUP[group]} />}
               </div>;
             }) : <>

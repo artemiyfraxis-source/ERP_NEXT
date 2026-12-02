@@ -28,9 +28,9 @@ export const updLabel = (value: string | null | undefined) => (value === "БЕЗ
 export const DASH = "—";
 const PLACEHOLDER = /^[\s\-\u2010-\u2015\u2212_.]*$/;
 /** Как `filled` сервера: пусто и прочерки «-», «–», «_», «.» — не внесено; буквальный «—» — внесено. */
-export const filledText = (value: string | null | undefined) => {
+export const filledText = (value: string | null | undefined, dash = true) => {
   const text = String(value ?? "").trim();
-  return text === DASH || !PLACEHOLDER.test(text);
+  return (dash && text === DASH) || !PLACEHOLDER.test(text);
 };
 
 /** Коды пробелов отправки: слова сервера главнее (`missing_ship_codes`, затем `missing_data_codes`); без них — по полям, по тем же
@@ -53,7 +53,7 @@ export function gapCodes(source: GapSource): string[] {
   if (!pickup && !filledText(source.shipping_point)) codes.push("shipping_point");
   if (!source.upd_type) codes.push("upd_type");
   else if (source.upd_type !== "БЕЗ УПД") {
-    if (!filledText(source.upd_number)) codes.push("upd_number");
+    if (!filledText(source.upd_number, false)) codes.push("upd_number");
     if (source.upd_type !== "ЭДО" && !source.upd_url) codes.push("upd_file");
   }
   if (needsTrack(source) && !filledText(source.track_number)) codes.push("track_number");

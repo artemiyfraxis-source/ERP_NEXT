@@ -1,5 +1,6 @@
 import { api, shippingApi, type Shipment } from "./api";
 import { PICKUP_CARRIER, termsFor } from "./carriers";
+import { filledText } from "./ShipmentData";
 import type { DispatchShipment } from "./productionIntakeApi";
 
 /* Сохранение полей отправки с экрана «Приёмка с производства» (владелец 26.11, v2): только существующие правки сервера.
@@ -26,7 +27,7 @@ export function editableKeys(shipment: Pick<Shipment, "status" | "track_number">
   if (ACTIVE.includes(shipment.status)) { for (const key of HEAD_KEYS) keys.add(key); keys.add("tk_note"); }
   if (ACTIVE.includes(shipment.status) || shipment.status === "Отгружена") {
     for (const key of DOCUMENT_KEYS) keys.add(key);
-    if (historical(shipment) && shipment.track_number.trim()) keys.delete("track_number");
+    if (historical(shipment) && filledText(shipment.track_number, false)) keys.delete("track_number");
   }
   return keys;
 }

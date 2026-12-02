@@ -245,11 +245,14 @@
   .board-menu .board-menu-btn { min-width: 40px; }
 }
 /* Список КБ на карточке (владелец 02.12): строка на КБ — номер, количество, ГРН (клик — печать этикетки), состояние. */
-.kb-list { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-.kb-list td { padding: 3px 4px 3px 0; border-top: 1px solid var(--border); vertical-align: baseline; white-space: nowrap; }
-.kb-list td.kb { width: 44px; font-weight: 600; }
-.kb-list td.n { padding-right: 10px; text-align: right; }
-.kb-list td.st { width: 1%; text-align: right; }
+/* Строка КБ — флексом: в узкой колонке (16") статус уходит на вторую строку вправо, а не обрезается. */
+.kb-list, .kb-list tbody { display: block; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
+.kb-list td { padding: 0; white-space: nowrap; }
+.kb-list td.kb { min-width: 36px; font-weight: 600; }
+.kb-list td.n { text-align: right; }
+.kb-list td.st { margin-left: auto; text-align: right; }
+.board-group-text { min-width: 0; text-align: left; line-height: 1.35; }
 .kb-more, .todo-wait { font-size: 12px; color: var(--muted-foreground); }
 .grn-link { padding: 0; border: 0; background: none; color: var(--primary); font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
 .grn-link:hover { text-decoration-style: solid; }

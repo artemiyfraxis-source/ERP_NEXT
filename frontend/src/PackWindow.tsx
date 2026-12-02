@@ -67,6 +67,8 @@ function Step({ no, title, children }: { no: number; title: string; children?: R
   return <h3 className="pw-step"><span className="pw-no">{no}</span>{title}{children}</h3>;
 }
 
+type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
+
 function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
   reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void;
@@ -82,6 +84,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const [refreshFailed, setRefreshFailed] = useState(false);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
+  const packSignature = useRef("");
+  const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; draft: Record<string, string | undefined> } | null>(null);
   // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
   useEffect(() => {
     let live = true;
@@ -130,6 +134,43 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     edit(distribute(previous.boxes.map((box) => ({ ...blankBox(), kind: box.kind, dims: box.dims, net: box.net, gross: box.gross })), totals));
   };
 
+  /** Цепочка после создания отправки. Сбой не сбрасывает форму: короба и данные остаются, шаг можно повторить. */
+  const finish = async (created: Shipment, from: PackStep, boxBody: unknown[], draft: Record<string, string | undefined>): Promise<Shipment> => {
+    let shipment = created;
+    let step: PackStep = from;
+    try {
+      if (step === "Короба") {
+        shipment = (await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody as never })).shipment;
+        step = "Данные отправки";
+      }
+      if (step === "Данные отправки") {
+        if (Object.keys(draft).length) shipment = await saveShipment(shipment as DispatchShipment, draft) as Shipment;
+        step = "PL";
+      }
+      if (step === "PL") {
+        if (!shipment.pl_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "pl")).shipment;
+        step = "DN";
+      }
+      if (!shipment.dn_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "dn")).shipment;
+    } catch (reason) {
+      const cause = (reason as { cause?: unknown }).cause ?? reason;
+      await Promise.resolve(reload()).catch(() => undefined);
+      setPending({ shipment, step, boxBody, draft });
+      throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — нажмите «Повторить: ${step}» или продолжите в блоке «Упаковано, ждёт отгрузки».`);
+    }
+    packKey.current = crypto.randomUUID(); packSignature.current = "";
+    setPending(null);
+    setMarked({}); setQty({}); setBoxesDraft(null); setEdits({});
+    return shipment;
+  };
+  const retry = () => {
+    if (!pending) return;
+    const latest = shipments.find((item) => item.id === pending.shipment.id);
+    const base = latest && latest.version > pending.shipment.version ? latest as Shipment : pending.shipment;
+    void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, pending.draft) }),
+      (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}`);
+  };
+
   const pack = () => {
     setProblem("");
     const bad = candidates.find((row) => canPack(row) && qty[kbKey(row)]?.trim() && !(num(qty[kbKey(row)]) > 0));
@@ -144,6 +185,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     const boxBody = boxes.map((box) => ({ kind: box.kind, dims: box.dims.trim(), net: box.net.trim(), gross: box.gross.trim(), seal: box.seal.trim(),
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
     const draft = Object.fromEntries(Object.entries(edits).filter(([, text]) => text !== undefined));
+    // Ключ повтора привязан к телу запроса: тот же набор КБ и количеств — тот же ключ (повтор), иной — новый (иначе 409).
+    const signature = JSON.stringify([project, addresseeVersion ?? 0, lines]);
+    if (packSignature.current !== signature) { packKey.current = crypto.randomUUID(); packSignature.current = signature; }
     void mutate(`pack:${project}`, async () => {
       let shipment: Shipment;
       try {
@@ -153,30 +197,17 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         if (reason instanceof ApiError && [409, 422].includes(reason.status)) {
           setProblem("Проверьте обновлённые остатки, разрешения и доставку; ваш ввод сохранён.");
           setAddresseeVersion(null);
-          const [, refreshed, delivery] = await Promise.all([reload(), intakeApi.dispatch(project), shippingApi.itemAddressees(project)]);
-          setAddresseeVersion(refreshed.addressee?.version ?? 0);
-          setDestinations(delivery.items ?? []);
+          try {
+            const [, refreshed, delivery] = await Promise.all([reload(), intakeApi.dispatch(project), shippingApi.itemAddressees(project)]);
+            setAddresseeVersion(refreshed.addressee?.version ?? 0);
+            setDestinations(delivery.items ?? []);
+          } catch (refreshReason) {
+            setRefreshFailed(true); setProblem(failureText(refreshReason, "Не удалось обновить доставку КБ."));
+          }
         }
         throw reason;
       }
-      packKey.current = crypto.randomUUID();
-      setMarked({}); setQty({}); setBoxesDraft(null); setEdits({});
-      // Дальше отправка уже есть: любой сбой называет шаг, а отправка видна в шаге 4 — продолжить оттуда.
-      let step = "Короба";
-      try {
-        shipment = (await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody })).shipment;
-        step = "Данные отправки";
-        if (Object.keys(draft).length) shipment = await saveShipment(shipment as DispatchShipment, draft) as Shipment;
-        step = "PL";
-        if (!shipment.pl_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "pl")).shipment;
-        step = "DN";
-        if (!shipment.dn_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "dn")).shipment;
-      } catch (reason) {
-        const cause = (reason as { cause?: unknown }).cause ?? reason;
-        await Promise.resolve(reload()).catch(() => undefined);
-        throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — продолжите в блоке «Упаковано, ждёт отгрузки».`);
-      }
-      return { shipment };
+      return { shipment: await finish(shipment, "Короба", boxBody, draft) };
     }, (outcome) => {
       const { shipment } = outcome as { shipment: Shipment };
       return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
@@ -294,7 +325,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}</span>
         {problem && <span className="tone-danger" role="alert">{problem}</span>}
         {refreshFailed && <button type="button" className="secondary" onClick={() => setDeliveryReload((count) => count + 1)}>Повторить загрузку доставки</button>}
-        <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null} onClick={pack}
+        {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={retry}>{`Повторить: ${pending.step}`}</button>}
+        {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => setPending(null)}>Не повторять</button>}
+        <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null || Boolean(pending)} onClick={pack}
           title={chosen.length && !layoutOk ? "Сначала разложите всё по коробам" : undefined}>
           {busy === `pack:${project}` ? "Упаковываем…" : chosen.length ? `Упаковать ${formatNumber(total)} шт · ${placesText(boxes.length)}` : "Упаковать 0 шт"}</button>
       </div>

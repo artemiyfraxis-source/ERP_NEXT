@@ -218,5 +218,8 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .sd-grid td.gap-cell { color: var(--tone-warn); font-weight: 600; }
 .sd-grid td.gap-cell-off { cursor: default; font-weight: 400; }
 .sd-grid tr.sd-closed td { color: var(--muted-foreground); }
+/* Ячейка — одно значение в одну строку (16"): общие правила страницы переносили заголовки и PL. */
+.shipping-page .sd-grid th, .shipping-page .sd-grid td, .sd-grid .link-button { white-space: nowrap; }
+.sd-grid .link-button { padding: 0; }
 .sd-text { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .sd-auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
