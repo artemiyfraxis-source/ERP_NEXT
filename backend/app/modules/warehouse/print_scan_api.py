@@ -20,7 +20,7 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
 The agent (`labels:print` token, PC-bound, agent 2.12.0+):
 - `POST /api/stock/documents/agent/claim` `{machine_id, printers: [queue…]}` → `{job: {id, attempt, printer, title,
   pages, copies, sha256, duplex, color, pdf_b64} | null}` (`duplex` — an ОТК passport, 0229; `color` — цветная / ч/б
-  печать задания, 0230; `color` в «Печать», «Пробная страница», «Напечатать копию», по умолчанию true);
+  печать задания, 0231; `color` в «Печать», «Пробная страница», «Напечатать копию», по умолчанию true);
 - `POST /api/stock/documents/agent/jobs/{id}/lease` `{machine_id, attempt}` → `{ok, lease_until}`: still printing, every
   30 s; 403 / 409 as below;
 - `POST /api/stock/documents/agent/jobs/{id}/result` `{machine_id, attempt, outcome: spooled|failed, message}` →

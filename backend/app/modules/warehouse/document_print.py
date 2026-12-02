@@ -66,7 +66,7 @@ class DocumentPrintJobRow(Base):
                         name="ck_document_print_job_status"),
         # 'passport' (0229): the ОТК passport of an item — printed duplex and in colour (agent 2.13.7).
         CheckConstraint("source IN ('upload', 'test', 'scan', 'passport')", name="ck_document_print_job_source"),
-        # 0230: a passport is always printed in colour.
+        # 0231: a passport is always printed in colour.
         CheckConstraint("source <> 'passport' OR color", name="ck_document_print_job_passport_color"),
         CheckConstraint("trim(title) <> ''", name="ck_document_print_job_title"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_document_print_job_pdf"),
@@ -111,7 +111,7 @@ class DocumentPrintJobRow(Base):
     error: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # 0230 (owner 02.12.2026): цветная (TRUE) или ч/б печать; агент — SumatraPDF color / monochrome или драйвер.
+    # 0231 (owner 02.12.2026): цветная (TRUE) или ч/б печать; агент — SumatraPDF color / monochrome или драйвер.
     color: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
 
 
@@ -283,7 +283,7 @@ def claim(uow, *, machine_id: str, token_id: UUID, printers: list[str], now: dat
                 attempt=attempt, claim_token_id=token_id).execution_options(synchronize_session=False))
             if taken.rowcount == 1:
                 row = session.get(DocumentPrintJobRow, candidate, populate_existing=True)
-                # A passport is one duplex sheet in colour (agent 2.13.7); colour or ч/б as chosen (0230, agent 2.13.8).
+                # A passport is one duplex sheet in colour (agent 2.13.7); colour or ч/б as chosen (0231, agent 2.13.8).
                 result = {"id": str(row.id), "attempt": attempt, "printer": row.target_printer, "title": row.title,
                           "pages": row.pages, "copies": row.copies, "sha256": row.sha256,
                           "duplex": row.source == "passport", "color": bool(row.color),

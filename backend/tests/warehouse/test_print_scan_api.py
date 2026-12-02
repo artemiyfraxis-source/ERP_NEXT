@@ -452,10 +452,11 @@ def test_a_print_is_colour_unless_ч_б_is_chosen_and_the_agent_gets_it(stand):
     assert mono.json()["color"] is False
     test = admin.post(f"{CARD}/print-test", headers=_csrf(admin), json={"printer": MFP, "idempotency_key": "test-1"})
     assert test.json()["color"] is True
-    claimed = TestClient(app).post(DOC_CLAIM, headers=agent, json={"machine_id": PC, "printers": [MFP]}).json()["job"]
-    assert (claimed["color"], claimed["duplex"]) == (False, False)
-    second = TestClient(app).post(DOC_CLAIM, headers=agent, json={"machine_id": PC, "printers": [MFP]}).json()["job"]
-    assert (second["color"], second["duplex"]) == (True, False)
+    # Оба задания поставлены в одну секунду тестовых часов: порядок выдачи не важен, важен цвет каждого.
+    claimed = [TestClient(app).post(DOC_CLAIM, headers=agent, json={"machine_id": PC, "printers": [MFP]}).json()["job"]
+               for _ in range(2)]
+    assert {job["title"]: (job["color"], job["duplex"]) for job in claimed} == {
+        "Акт.pdf": (False, False), "Пробная страница": (True, False)}
     # Тот же ключ, другой цвет — другой запрос.
     again = admin.post(f"{CARD}/print?printer={MFP}&copies=1&idempotency_key=mono-1&color=true", headers=_csrf(admin),
                        files={"file": ("Акт.pdf", _pdf(), "application/pdf")})

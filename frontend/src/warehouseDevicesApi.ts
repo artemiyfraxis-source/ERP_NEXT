@@ -56,7 +56,7 @@ export interface DocumentPrint {
   id: string;
   title: string;
   source: "upload" | "test" | "scan" | "passport";
-  /** Цветная (true) или ч/б печать (0230); прежние задания — цветные. */
+  /** Цветная (true) или ч/б печать (0231); прежние задания — цветные. */
   color?: boolean;
   pages: number;
   copies: number;

@@ -10,8 +10,8 @@ SumatraPDF (`color` / `monochrome`) или драйверу Windows. Прежн�
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0230_document_print_color"
-down_revision = "0229_passport_printing"
+revision = "0231_document_print_color"
+down_revision = "0230_shipping_customers"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
