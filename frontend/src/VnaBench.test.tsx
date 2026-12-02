@@ -75,11 +75,11 @@ const instrument = (id: string, number: string, files: string[]): ProductionInst
 
 /** Шаг 3: «СИ / переходник из реестра» — список СИ появляется только за этим выбором. */
 async function chooseSi() {
-  fireEvent.click(await screen.findByRole("button", { name: /^СИ \/ переходник из реестра/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "СИ (переход)" }));
 }
 
 async function findObject(text: string) {
-  fireEvent.change(await screen.findByLabelText("СИ или КБ — скан или номер"), { target: { value: text } });
+  fireEvent.change(await screen.findByLabelText("Скан этикетки или номер"), { target: { value: text } });
   fireEvent.click(screen.getByRole("button", { name: "Найти" }));
 }
 
@@ -89,11 +89,12 @@ it("shows only «Открыть сеанс» before a session: no scan, no list;
     calibration: { valid: false, calibrated_at: null, valid_until: null, reason: null, temperatures: null } }));
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс" }));
-  expect(screen.queryByLabelText("СИ или КБ — скан или номер")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Скан этикетки или номер")).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "СИ для замера" })).not.toBeInTheDocument();
   await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({}));
-  expect(await screen.findByRole("region", { name: "Шаг 2. Калибровка АКМ" })).toBeInTheDocument();
-  expect(screen.queryByLabelText("СИ или КБ — скан или номер")).not.toBeInTheDocument();
+  // После сеанса сверху «Что меряем» со сканом; калибровать можно и до выбора (полная сетка).
+  expect(await screen.findByLabelText("Скан этикетки или номер")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
   expect(document.querySelectorAll(".vna-bench-head button.primary")).toHaveLength(0);
 });
 
@@ -102,7 +103,7 @@ it.each(["viewer", "warming"])("does not open a session by itself for %s", async
     s2vna_ready: mode !== "warming", warmup_min: mode === "warming" ? 28 : 60 } }));
   const start = vi.spyOn(vnaBenchApi, "startSession");
   render(<VnaBench canEdit={mode !== "viewer"} />);
-  expect(await screen.findByRole("region", { name: "Шаг 1. Сеанс" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Действие" })).toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
   if (mode === "warming") {
     expect(screen.getByRole("button", { name: "Открыть сеанс" })).toBeDisabled();
@@ -144,9 +145,9 @@ it("does not replace a newly opened session with an older in-flight poll", async
   await screen.findByRole("button", { name: "Открыть сеанс" });
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс" }));
-  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  await screen.findByRole("button", { name: "Откалибровать АКМ" });
   await act(async () => { finish(state({ session: null })); });
-  expect(screen.getByRole("button", { name: "Калибровать АКМ" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Открыть сеанс" })).not.toBeInTheDocument();
 });
 
@@ -165,7 +166,7 @@ it("opens the existing connection plan when an instrument is picked from the reg
   expect(await screen.findByText(plan.connection_hint!)).toBeInTheDocument();
   expect(resolve).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "СИ для замера" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Выбрать другое" }));
+  fireEvent.click(screen.getByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByRole("region", { name: "СИ для замера" })).toBeInTheDocument();
   fireEvent.click(await screen.findByText("СИ.035"));
   await waitFor(() => expect(planned).toHaveBeenCalledTimes(2));
@@ -188,9 +189,9 @@ it("refreshes the measured instrument date after an accepted measurement and ret
   await chooseSi();
   expect(await screen.findByText("не мерили")).toBeInTheDocument();
   fireEvent.click(screen.getByText("СИ.035"));
-  fireEvent.click(await screen.findByRole("button", { name: "Замерить" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
   await screen.findByText("ГОДЕН");
-  fireEvent.click(screen.getByRole("button", { name: "Выбрать другое" }));
+  fireEvent.click(screen.getByRole("button", { name: "Другое СИ" }));
   expect(await screen.findByText("23.11.2026")).toBeInTheDocument();
   expect(screen.queryByText("не мерили")).not.toBeInTheDocument();
   expect(vnaBenchApi.targets).toHaveBeenCalledTimes(2);
@@ -351,14 +352,14 @@ it("opens a session on the adapter grid: one calibration step, then «Что м�
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс" }));
   await waitFor(() => expect(start).toHaveBeenCalledWith({}));
-  const calibration = await screen.findByRole("region", { name: "Шаг 2. Калибровка АКМ" });
+  const calibration = await screen.findByRole("region", { name: "Действие" });
   expect(within(calibration).getByText(/Подключите АКМ к концам обоих кабелей/)).toBeInTheDocument();
   expect(screen.queryByText(/доверительный тест/i)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Калибровать АКМ" })).toBeDisabled();   // разъёмы ещё не отмечены
+  expect(screen.getByRole("button", { name: "Откалибровать АКМ" })).toBeDisabled();   // разъёмы ещё не отмечены
   fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
-  fireEvent.click(screen.getByRole("button", { name: "Калибровать АКМ" }));
+  fireEvent.click(screen.getByRole("button", { name: "Откалибровать АКМ" }));
   await waitFor(() => expect(run).toHaveBeenCalledWith("s1", 3, "calibration"));
-  expect(await screen.findByRole("region", { name: "Шаг 3. Что меряем" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Что меряем" })).toBeInTheDocument();
   expect(screen.queryByText(/Нагрузка|не проверен/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /нагрузк|доверительный тест/i })).not.toBeInTheDocument();
 });
@@ -414,7 +415,7 @@ it("finds an adapter, shows its plan card with the fixture chain and the suggest
   expect(screen.getByText("КСВН ≤ 1,06, U 0,012 · ADP1A, изготовитель")).toBeInTheDocument();
   expect(screen.getByText(/Цепочка «напрямую»/)).toBeInTheDocument();
   expect(screen.getByText("по серии и норме: до 18 ГГц")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Шаг 4. Замер" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Замер" })).toBeInTheDocument();
   expect(screen.getByText("ЖДЁТ ЗАМЕРА")).toBeInTheDocument();
 
   fireEvent.click(screen.getByText(/^Оснастка и частота/));
@@ -441,7 +442,7 @@ it("measures a ready adapter with the chosen chain", async () => {
     items: [item({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }] })] }) }));
   render(<VnaBench canEdit />);
   await findObject("СИ.035");
-  fireEvent.click(await screen.findByRole("button", { name: "Замерить" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
   await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035));
 });
 
@@ -454,7 +455,7 @@ it("opens a КБ session on its ETK band for the item from the ОТК link", asy
   render(<VnaBench canEdit otkSerial="ПЗ-0001/3" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть сеанс для КБ" }));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ assembly: { task_id: "t1", operation_id: "op-vswr" } }));
-  expect(await screen.findByText("После калибровки — замер: 591К.3.КБ1 № 3 · Кабель КБ1.")).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
 });
 
 it("closes the adapter session and opens one for the КБ when the plan says the calibration is other", async () => {
@@ -466,8 +467,8 @@ it("closes the adapter session and opens one for the КБ when the plan says the
   const start = vi.spyOn(vnaBenchApi, "startSession").mockResolvedValue(state({ session: session({ id: "s2", steps: [] }) }));
   render(<VnaBench canEdit />);
   await findObject("ПЗ-0001/3");
-  expect(await screen.findByText(/Этому объекту нужна другая калибровка/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Открыть сеанс для КБ" }));
+  expect(await screen.findByText("Сеанс откалиброван на сетке перехода — для КБ откройте сеанс с заданием")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Откалибровать под этот объект" }));
   await waitFor(() => expect(close).toHaveBeenCalledWith("s1", 3));
   await waitFor(() => expect(start).toHaveBeenCalledWith({ assembly: { task_id: "t1", operation_id: "op-vswr" } }));
 });
@@ -522,7 +523,6 @@ it("records a final adapter verdict and prints its label", async () => {
   const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue({ status: "queued", job_ids: ["j1"] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Шаг 5. Паспорт" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(record).toHaveBeenCalledWith("s1", "i1", 3));
   expect(await screen.findByText("Записано: карточка СИ.035, 19.11 15:10")).toBeInTheDocument();
@@ -534,13 +534,13 @@ it("records a final adapter verdict and prints its label", async () => {
 it("lets a viewer and a colleague read the bench but not act", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: [step("calibration", "pending")] }) }));
   const { unmount } = render(<VnaBench canEdit={false} />);
-  expect(await screen.findByText("Калибровка АКМ")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Калибровать АКМ" })).not.toBeInTheDocument();
+  expect(await screen.findByText("Управлять ВАЦ может сотрудник ОТК с правом правки.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Откалибровать АКМ" })).not.toBeInTheDocument();
   unmount();
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ owned: false, operator: "Иванов", steps: [step("calibration", "pending")] }) }));
   render(<VnaBench canEdit />);
   expect(await screen.findByText(/Сеанс открыл Иванов — управлять им может только он/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Калибровать АКМ" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Откалибровать АКМ" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Закрыть сеанс" })).not.toBeInTheDocument();
 });
 
@@ -548,9 +548,9 @@ it("turns a server refusal code into a Russian reason, never the code", async ()
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: [step("calibration", "pending")] }) }));
   vi.spyOn(vnaBenchApi, "runStep").mockRejectedValue(new ApiError("screen_changed", 409, { code: "screen_changed", message: "screen hash mismatch" }));
   render(<VnaBench canEdit />);
-  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  await screen.findByRole("button", { name: "Откалибровать АКМ" });
   fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
-  fireEvent.click(screen.getByRole("button", { name: "Калибровать АКМ" }));
+  fireEvent.click(screen.getByRole("button", { name: "Откалибровать АКМ" }));
   expect(await screen.findByText(/Экран S2VNA изменили вручную/)).toBeInTheDocument();
   expect(screen.queryByText(/screen_changed/)).not.toBeInTheDocument();
   expect(refusalText({ code: "new_code", message: "Новая причина" })).toBe("Новая причина");
@@ -733,9 +733,9 @@ it("never shows an empty refusal banner", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: [step("calibration", "pending")] }) }));
   vi.spyOn(vnaBenchApi, "runStep").mockRejectedValue(new ApiError("", 409, { code: "unknown_code", message: "" }));
   render(<VnaBench canEdit />);
-  await screen.findByRole("button", { name: "Калибровать АКМ" });
+  await screen.findByRole("button", { name: "Откалибровать АКМ" });
   fireEvent.click(screen.getByLabelText("Разъёмы осмотрены и почищены"));
-  fireEvent.click(screen.getByRole("button", { name: "Калибровать АКМ" }));
+  fireEvent.click(screen.getByRole("button", { name: "Откалибровать АКМ" }));
   expect(await screen.findByText("Команда ВАЦ не выполнена")).toBeInTheDocument();
 });
 
@@ -751,7 +751,7 @@ it("keeps only the newest plan when an older answer comes late", async () => {
   render(<VnaBench canEdit />);
   await findObject("СИ");
   fireEvent.click(await screen.findByRole("button", { name: /^СИ.035/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "Выбрать другое" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Другое СИ" }));
   await findObject("СИ");
   fireEvent.click(await screen.findByRole("button", { name: /^СИ.036/ }));
   expect(await screen.findByText("План СИ.036")).toBeInTheDocument();
@@ -808,7 +808,7 @@ it("measures a КБ in the calibrated session when its plan has no refusal — n
   render(<VnaBench canEdit />);
   await findObject("ПЗ-0001/3");
   await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", kb));
-  expect(await screen.findByRole("button", { name: "Замерить" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "Открыть сеанс для КБ" })).not.toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();

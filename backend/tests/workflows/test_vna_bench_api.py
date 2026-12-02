@@ -1662,7 +1662,7 @@ def _si_grid_session(env):
     post(env, "/sessions")
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow))
-        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
+        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6, "points": 1601}}
         session.commit()
     env["stub"].drive()
     return calibrate_from_waiting(env, state(env))
@@ -1714,7 +1714,7 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
 
 
 @pytest.mark.parametrize("change,message", [
-    (dict(target_step_mhz=10.49), "Шаг сетки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
+    (dict(target_step_mhz=10.49), "Шаг калибровки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
     (dict(target_step_mhz=20.0, band_mhz=[1.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
 ])
 def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message):
@@ -1723,6 +1723,9 @@ def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serv
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"] and message in plan["refusal"]["message"], plan
+    # Owner 02.12.2026: «другая калибровка» — the bench offers it; a too coarse step says which step it needs.
+    assert plan["refusal"]["code"] == "other_calibration"
+    assert plan.get("grid_step_mhz") == change["target_step_mhz"] if "band_mhz" not in change else plan.get("grid_step_mhz") is None
 
 
 def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
@@ -1897,3 +1900,60 @@ def test_an_assembly_with_a_loss_above_its_norm_is_rejected_on_the_bench(env, mo
         row = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.measured_at.desc())).first()
         assert (row.verdict, row.loss_verdict, float(row.loss_norm_db)) == ("pass", "fail", 0.4)
         assert float(row.loss_peak_db) == pytest.approx(0.915, abs=1e-3)
+
+
+def test_the_full_grid_is_2001_points_and_finer_on_request_and_resolve_finds_an_adapter_by_its_serial(env, monkeypatch):
+    """Owner 02.12.2026: 1601 points (11,25 МГц) refused a 1 m КБ by прил. А.2 — the full grid is 2001 points by default
+    and as fine as the chosen КБ needs on request; the maker's serial on an adapter body finds its card."""
+    _adapter_assembly(env, monkeypatch)
+    view = post(env, "/sessions")
+    assert view["session"]["profile"]["points"] == 2001 and view["session"]["profile"]["kind"] == "adapter"
+    assert (view["session"]["profile"]["start_mhz"], view["session"]["profile"]["stop_mhz"]) == (1.0, 18000.0)
+    env["stub"].drive()
+    view = state(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    env["stub"].drive()
+    view = post(env, "/sessions", {"step_mhz": 8.0})
+    assert view["session"]["profile"]["points"] == 2251   # 17 999 МГц / 8 МГц → 2250 steps
+    found = post(env, "/resolve", {"query": "a20"})["candidates"]
+    assert [(c["kind"], c["number"]) for c in found] == [("instrument", "СИ.020")]
+
+
+def test_the_operator_puts_another_stand_adapter_of_the_same_kind_on_a_port(env, monkeypatch):
+    """Owner 02.12.2026: the planner put one adapter on port 1, the operator had another (N8B140) there — the port picker
+    takes any adapter of the same kind, the correction uses the chosen one; a port without an adapter or an adapter of
+    another kind is refused in words."""
+    task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
+    other = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=other, version=1, inventory_number="СИ.021",
+                    name="Переход коаксиальный 3,5 мм розетка – N вилка", instrument_type="Оснастка", kind="Принадлежность",
+                    status="Действует", parent_id=None, serial_number="N8B999"))
+        session.flush()
+        RfRepository(session).save(other, RfDetails((port(male=False), port("N")), "adapter", True, "Паспорт", norm_id="adp1a-n-35"))
+        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=other, kind="Прочее",
+                    file_name=file_name.replace("СИ.020", "СИ.021"), content=content, uploaded_at=env["clock"].now,
+                    uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+    post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    env["stub"].drive()
+    view = calibrate_from_waiting(env, state(env))
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    planned = post(env, session_path(view, "/plan"), {"target": target})
+    assert [c["number"] for c in planned["adapter_choices"]["port1"]] == ["СИ.020", "СИ.021"]
+    assert planned["adapter_choices"]["port2"] == [] and planned["adapters"][0]["number"] == "СИ.020"
+    chosen = post(env, session_path(view, "/plan"), {"target": {**target, "port1": str(other)}})
+    assert chosen["refusal"] is None and [a["number"] for a in chosen["adapters"]] == ["СИ.021"], chosen
+    for wrong, words in (({"port2": str(other)}, "К порту 2 переход не ставится"),
+                         ({"port1": str(uuid4())}, "Выбранный переход не подходит к порту 1")):
+        refused = post(env, session_path(view, "/plan"), {"target": {**target, **wrong}})
+        assert refused["refusal"] and words in refused["refusal"]["message"], refused
+    measure(env, view, {**target, "port1": str(other)})
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["target"]["port1"] == str(other) and item["verdict"]["code"] == "pass", item
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    with env["sessions"]() as session:
+        settings = session.scalar(select(ProductionVswrMeasurementRow)).file_meta["capture_settings"]
+    assert [(a["inventory_number"], a["correction"]) for a in settings["adapters"]] == [("СИ.021", True)]
+    assert matings(env, other) == 2 and matings(env, adapter_id) == 0

@@ -1,0 +1,321 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { failureText, productionApi, type VswrSerialRow, type VswrTaskListItem, type VswrTaskOverview } from "./api";
+import { formatNumber, toNumber } from "./format";
+import { VnaTargetList } from "./VnaTargetList";
+import { otkTarget } from "./VnaWizard";
+import { benchTargetKey } from "./vnaBenchWorkflow";
+import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
+
+/* «Что меряем» — строка-конфигуратор над действием рабочего места ВАЦ (владелец 02.12.2026, как «Что режем» у ОБ.019):
+   из ОТК — профиль по ЭТК задания одной строкой и изделие по заводскому номеру; своя сборка — кабель, разъёмы, длина и
+   норма по комплектующим; СИ — переход из реестра. Пока идёт замер, строку не меняют. */
+
+export type ConfigMode = "otk" | "adhoc" | "si";
+const MODES: { id: ConfigMode; title: string }[] = [
+  { id: "otk", title: "Из ОТК" }, { id: "adhoc", title: "Своя сборка" }, { id: "si", title: "СИ (переход)" },
+];
+export const modeOf = (target: VnaBenchTarget): ConfigMode => target.kind === "assembly" ? "otk" : target.kind === "adhoc" ? "adhoc" : "si";
+
+const vswrText = (value: number) => formatNumber(value, { digits: 3, minDigits: 2 });
+const freqText = (mhz: number) => mhz >= 1000 ? `${formatNumber(mhz / 1000, { digits: 2 })} ГГц` : `${formatNumber(mhz, { digits: 0 })} МГц`;
+/** Полоса словами пульта: «10 МГц–6 ГГц». */
+export const bandText = (low: number | null | undefined, high: number | null | undefined) =>
+  low === null || low === undefined || high === null || high === undefined ? "" : `${freqText(low)}–${freqText(high)}`;
+const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
+const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
+const VERDICT_WORDS: Record<string, string> = { pass: "годен", fail: "не годен", border: "на границе" };
+const serialState = (serial: VswrSerialRow) => serial.latest
+  ? `${VERDICT_WORDS[serial.latest.verdict] ?? "измерено"}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
+  : "ждёт замера";
+
+/** Профиль КБ по ЭТК одной строкой: «831К. · КБ2 · RG-58 C/U · SMA-C58P / SMA-C58P · 1,0 м · КСВН ≤ 1,45 · 10 МГц–6 ГГц · затухание ≤ 2,3 дБ». */
+export function otkProfileLine(overview: VswrTaskOverview, plan: VnaBenchPlan | null): string {
+  const { task, norm } = overview;
+  const ends = (norm.ends ?? []).map((end) => end.article).filter(Boolean);
+  const vswrMax = norm.vswr_max ?? plan?.norm_vswr ?? null;
+  const band = norm.band_mhz ?? plan?.band_mhz ?? null;
+  const loss = norm.loss?.status === "ok" ? norm.loss.loss_max_db : null;
+  return [task.project, kbName(task), norm.cable, ends.length ? ends.join(" / ") : "",
+    norm.length_m ? `${formatNumber(norm.length_m, { digits: 2, minDigits: 1 })} м` : "",
+    vswrMax !== null ? `КСВН ≤ ${vswrText(vswrMax)}` : "норма КСВН не задана", band ? bandText(band[0], band[1]) : "",
+    loss !== null && loss !== undefined ? `затухание ≤ ${formatNumber(loss, { digits: 1, minDigits: 1 })} дБ` : ""]
+    .filter(Boolean).join(" · ");
+}
+
+/** Строка выбранного не из ОТК: своя сборка или СИ — с нормой и полосой плана. */
+export function targetLine(target: VnaBenchTarget, plan: VnaBenchPlan | null): string {
+  const norm = plan && !plan.refusal ? [plan.norm_vswr !== null ? `КСВН ≤ ${vswrText(plan.norm_vswr)}` : "без нормы",
+    bandText(plan.band_mhz[0], plan.band_mhz[1])] : [];
+  if (target.kind === "adhoc") {
+    return [target.cable, `${target.connector_a} / ${target.connector_b}`,
+      `${formatNumber(target.length_mm / 1000, { digits: 3, minDigits: 1 })} м`, ...norm].filter(Boolean).join(" · ");
+  }
+  if (target.kind === "instrument") {
+    return [target.number, `${target.name}${target.serial_number ? `, зав. № ${target.serial_number}` : ""}`, ...norm].filter(Boolean).join(" · ");
+  }
+  return [target.item, target.name, ...norm].filter(Boolean).join(" · ");
+}
+
+export function VnaConfigurator({ mode, onMode, target, plan, locked, sessionId, query, looking, scan, kitLabel, refresh,
+  onPick, onPorts, onOverview }: {
+  mode: ConfigMode | null; onMode: (mode: ConfigMode) => void; target: VnaBenchTarget | null; plan: VnaBenchPlan | null;
+  /** Идёт замер выбранного: строку не меняют. */
+  locked: boolean; sessionId: string | null; query: string; looking: boolean;
+  /** Поле скана (форма поиска рабочего места) — справа в заголовке. */
+  scan: ReactNode; kitLabel?: string; refresh: string;
+  onPick: (target: VnaBenchTarget | null) => void;
+  onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
+  onOverview: (overview: VswrTaskOverview | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const key = target ? benchTargetKey(target) : "";
+  useEffect(() => { setEditing(false); }, [key]);
+  const shown = mode ?? (target ? modeOf(target) : null);
+  const otkChosen = shown === "otk" && target?.kind === "assembly" && !editing;
+  const siChosen = shown === "si" && target?.kind === "instrument" && !editing;
+  return <section className="machine-block machine-what vna-config" aria-label="Что меряем">
+    <div className="vna-config-head">
+      <h3>Что меряем</h3>
+      <div className="seg-tabs" role="group" aria-label="Что меряем: откуда">
+        {MODES.map((item) => <button key={item.id} type="button" className={shown === item.id ? "on" : ""} aria-pressed={shown === item.id}
+          disabled={locked} onClick={() => { setEditing(false); onMode(item.id); }}>{item.title}</button>)}
+      </div>
+      {locked && <span className="machine-muted">идёт замер — выбор не меняется</span>}
+      <div className="vna-config-scan">{scan}</div>
+    </div>
+    {kitLabel ? <p className="vna-config-line">{kitLabel}</p>
+      : !shown ? <p className="machine-muted">Выберите: изделие из задания ОТК, свою сборку из базы или СИ — или отсканируйте этикетку.</p>
+        : shown === "otk" ? (otkChosen && target?.kind === "assembly"
+          ? <OtkProfile target={target} plan={plan} locked={locked} refresh={refresh} onPick={onPick} onOverview={onOverview}
+            onOther={() => setEditing(true)} />
+          : <OtkPicker onPick={onPick} />)
+          : shown === "adhoc" ? <AdhocRow target={target?.kind === "adhoc" ? target : null} locked={locked} onPick={onPick} />
+            : siChosen && target?.kind === "instrument" ? <div className="vna-config-profile">
+              <span className="vna-config-line">{targetLine(target, plan)}</span>
+              {!locked && <button type="button" className="secondary small" onClick={() => setEditing(true)}>Другое СИ</button>}
+            </div> : null}
+    {shown === "si" && !siChosen && !kitLabel && <VnaTargetList sessionId={sessionId} query={query} visible={!looking}
+      onPick={(next) => onPick(next)} />}
+    {target && target.kind !== "instrument" && plan?.adapter_choices && <PortPickers target={target} plan={plan} locked={locked} onPorts={onPorts} />}
+  </section>;
+}
+
+/** Переходы стенда на портах (владелец 02.12.2026): план подставляет свои, оператор ставит те, что на кабелях. */
+function PortPickers({ target, plan, locked, onPorts }: {
+  target: Extract<VnaBenchTarget, { kind: "assembly" | "adhoc" }>; plan: VnaBenchPlan; locked: boolean;
+  onPorts: (ports: { port1?: string | null; port2?: string | null }) => void;
+}) {
+  const choices = plan.adapter_choices ?? { port1: [], port2: [] };
+  const planned = (end: "A" | "B") => (plan.adapters ?? []).find((adapter) => adapter.end === end)?.instrument_id ?? "";
+  const port1 = target.port1 ?? planned("A"), port2 = target.port2 ?? planned("B");
+  if (!choices.port1.length && !choices.port2.length) return null;
+  const swappable = Boolean(port1 && port2) && choices.port1.some((c) => c.instrument_id === port2)
+    && choices.port2.some((c) => c.instrument_id === port1);
+  const picker = (no: 1 | 2, value: string, options: VnaBenchAdapterChoice[]) => options.length
+    ? <label>Порт {no}
+      <select name={`vna-port${no}`} value={value} disabled={locked}
+        onChange={(event) => onPorts(no === 1 ? { port1: event.target.value, port2 } : { port1, port2: event.target.value })}>
+        {options.map((option) => <option key={option.instrument_id} value={option.instrument_id}>{option.number} · {option.text}</option>)}
+      </select>
+    </label> : <span className="machine-muted">Порт {no}: напрямую</span>;
+  return <div className="vna-config-ports" role="group" aria-label="Переходы на портах">
+    {picker(1, port1, choices.port1)}
+    {swappable && <button type="button" className="secondary small" disabled={locked} aria-label="Поменять переходы портов местами"
+      onClick={() => onPorts({ port1: port2, port2: port1 })}>⇄</button>}
+    {picker(2, port2, choices.port2)}
+    <span className="machine-muted">поставьте те переходы, что стоят на кабелях стенда — поправка считается по ним</span>
+  </div>;
+}
+
+/** Из ОТК, изделие выбрано: профиль по ЭТК одной строкой (не меняется) и изделие КБ по заводскому номеру. */
+function OtkProfile({ target, plan, locked, refresh, onPick, onOverview, onOther }: {
+  target: Extract<VnaBenchTarget, { kind: "assembly" }>; plan: VnaBenchPlan | null; locked: boolean; refresh: string;
+  onPick: (target: VnaBenchTarget) => void; onOverview: (overview: VswrTaskOverview | null) => void; onOther: () => void;
+}) {
+  const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setError("");
+    productionApi.vswrTask(target.task_id).then((result) => { if (live) { setOverview(result); onOverview(result); } })
+      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить профиль КБ")); });
+    return () => { live = false; };
+    // onOverview is a state setter of the parent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target.task_id, refresh]);
+  if (error) return <div className="error-banner" role="alert">{error}</div>;
+  if (!overview) return <p className="empty" role="status">Загрузка профиля КБ…</p>;
+  const measured = overview.serials.filter((serial) => serial.latest).length;
+  const source = overview.etk?.item_index ? `профиль по ЭТК ${overview.etk.item_index}${overview.etk.revision != null
+    ? `, ред. ${overview.etk.revision}` : ""} — из задания ОТК` : "профиль по ЭТК задания";
+  return <>
+    <div className="vna-config-profile">
+      <span className="vna-config-line">{otkProfileLine(overview, plan)}</span>
+      <span className="vna-config-src">{source}</span>
+    </div>
+    <div className="vna-config-profile">
+      <label>Изделие
+        <select name="vna-otk-serial" value={String(target.position)} disabled={locked}
+          onChange={(event) => {
+            const serial = overview.serials.find((row) => String(row.position) === event.target.value);
+            if (serial) onPick({ ...otkTarget(overview.task, serial), port1: target.port1, port2: target.port2 });
+          }}>
+          {overview.serials.map((serial) => <option key={serial.position} value={serial.position}>
+            {serialName(serial)} — {serialState(serial)}</option>)}
+        </select>
+      </label>
+      <span className="vna-config-note">{kbName(overview.task)}: {measured} из {overview.serials.length} измерено</span>
+      {!locked && <button type="button" className="secondary small vna-config-change" onClick={onOther}>Другое КБ</button>}
+    </div>
+  </>;
+}
+
+/** Из ОТК, ещё не выбрано: проект → КБ → изделие тремя списками в одну строку (только задания с контролем КСВН). */
+export function OtkPicker({ onPick }: { onPick: (target: VnaBenchTarget) => void }) {
+  const [tasks, setTasks] = useState<VswrTaskListItem[] | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [project, setProject] = useState("");
+  const [taskId, setTaskId] = useState("");
+  const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
+  useEffect(() => {
+    let live = true;
+    setError("");
+    productionApi.vswrTasks().then(({ tasks: rows }) => { if (live) setTasks(rows.filter((row) => row.control?.mode !== "none")); })
+      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить задания ОТК")); });
+    return () => { live = false; };
+  }, [attempt]);
+  useEffect(() => {
+    let live = true;
+    setOverview(null);
+    if (taskId) productionApi.vswrTask(taskId).then((result) => { if (live) setOverview(result); })
+      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить изделия КБ")); });
+    return () => { live = false; };
+  }, [taskId]);
+  const projects = useMemo(() => [...new Set((tasks ?? []).map((task) => task.project || "Без проекта"))]
+    .sort((a, b) => a.localeCompare(b, "ru", { numeric: true })), [tasks]);
+  const shown = (tasks ?? []).filter((task) => (task.project || "Без проекта") === project);
+  if (error) return <div className="error-banner" role="alert">{error}{" "}
+    <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>;
+  if (!tasks) return <p className="empty" role="status">Загрузка заданий ОТК…</p>;
+  if (!tasks.length) return <p className="empty">Нет заданий с контролем КСВН — изделия появятся после запуска КБ с коаксиальной ЭТК.</p>;
+  return <div className="vna-config-row vna-config-otk">
+    <label>Проект
+      <select name="vna-otk-project" value={project} onChange={(event) => { setProject(event.target.value); setTaskId(""); }}>
+        <option value="">Выберите проект</option>
+        {projects.map((name) => <option key={name} value={name}>{name}</option>)}
+      </select>
+    </label>
+    <label>КБ
+      <select name="vna-otk-task" value={taskId} disabled={!project} onChange={(event) => setTaskId(event.target.value)}>
+        <option value="">{project ? "Выберите КБ" : "сначала проект"}</option>
+        {shown.map((task) => <option key={task.id} value={task.id}>{kbName(task)} — {task.name} · измерено {task.required.measured} из {task.required.total}
+          {task.norm.status === "ok" && task.norm.vswr_max !== null ? ` · КСВН ≤ ${vswrText(task.norm.vswr_max)}` : " · норма не задана"}</option>)}
+      </select>
+    </label>
+    <label>Изделие
+      <select name="vna-otk-serial" value="" disabled={!overview} onChange={(event) => {
+        const serial = overview?.serials.find((row) => String(row.position) === event.target.value);
+        if (overview && serial) onPick(otkTarget(overview.task, serial));
+      }}>
+        <option value="">{!taskId ? "сначала КБ" : overview ? "Выберите изделие" : "Загрузка…"}</option>
+        {overview?.serials.map((serial) => <option key={serial.position} value={serial.position}>{serialName(serial)} — {serialState(serial)}</option>)}
+      </select>
+    </label>
+  </div>;
+}
+
+const normLine = (norm: AdhocNorm) => norm.status === "ok" && norm.vswrMax !== null
+  ? `КСВН ≤ ${vswrText(norm.vswrMax)} · ${norm.bandMhz[1] === null ? `от ${freqText(norm.bandMhz[0])}` : bandText(norm.bandMhz[0], norm.bandMhz[1])}`
+  : "";
+
+/** «Своя сборка»: кабель (карточки изготовителей первыми), разъёмы А и Б, длина — и норма по комплектующим строкой ниже.
+ *  Сборка выбрана, как только норма посчитана: отдельной кнопки нет. */
+export function AdhocRow({ target, locked, onPick }: {
+  target: Extract<VnaBenchTarget, { kind: "adhoc" }> | null; locked: boolean; onPick: (target: VnaBenchTarget | null) => void;
+}) {
+  const [choices, setChoices] = useState<AdhocChoices | null>(null);
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState(() => ({ a: target?.connector_a ?? "", b: target?.connector_b ?? "", cable: target?.cable ?? "",
+    length: target ? formatNumber(target.length_mm, { digits: 1 }) : "" }));
+  const [norm, setNorm] = useState<AdhocNorm | null>(null);
+  const [normError, setNormError] = useState("");
+  const request = useRef(0);
+  const picked = useRef(target ? benchTargetKey(target) : "");
+  // Only the operator's edits pick or drop the assembly — a restored one stays while the base loads.
+  const dirty = useRef(false);
+  const edit = (change: Partial<typeof draft>) => { dirty.current = true; setDraft({ ...draft, ...change }); };
+  useEffect(() => {
+    let live = true;
+    vnaBenchApi.adhocChoices().then((result) => { if (live) setChoices(result); })
+      .catch((reason) => { if (live) setError(failureText(reason, "Не удалось загрузить разъёмы и кабели")); });
+    return () => { live = false; };
+  }, []);
+  const known = (article: string) => choices?.connectors.find((item) => item.article.toLowerCase() === article.trim().toLowerCase()) ?? null;
+  const a = known(draft.a), b = known(draft.b);
+  const length = toNumber(draft.length.replace(/\s/g, "").replace(",", "."));
+  const cableSuggestions = useMemo(() => {
+    const makers = choices?.maker_cables ?? [];
+    const wires = [...new Set([...(a?.wires ?? []), ...(b?.wires ?? [])])].filter((name) => !makers.includes(name));
+    return [...makers, ...wires, ...(choices?.cables ?? []).filter((name) => !makers.includes(name) && !wires.includes(name))];
+  }, [a, b, choices]);
+  const missing = !draft.cable.trim() ? "Выберите кабель" : !a ? "Выберите разъём стороны А (порт 1) из базы"
+    : !b ? "Выберите разъём стороны Б (порт 2) из базы" : length === null || length <= 0 ? "Укажите длину сборки, мм" : "";
+  useEffect(() => {
+    if (missing || !a || !b || length === null) { setNorm(null); setNormError(""); return; }
+    const stamp = ++request.current;
+    const timer = window.setTimeout(() => {
+      vnaBenchApi.adhocNorm({ connector_a: a.article, connector_b: b.article, cable: draft.cable.trim(), length_mm: length })
+        .then((result) => { if (stamp === request.current) { setNorm(result); setNormError(""); } })
+        .catch((reason) => { if (stamp === request.current) { setNorm(null); setNormError(failureText(reason, "Норма не рассчитана")); } });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [missing, a, b, draft.cable, length]);
+  // Норма посчитана — сборка выбрана (без кнопки); поля стали неполными — выбор снимается.
+  useEffect(() => {
+    if (locked || !dirty.current) return;
+    const next: VnaBenchTarget | null = !missing && a && b && length !== null && norm?.status === "ok"
+      ? { kind: "adhoc", connector_a: a.article, connector_b: b.article, cable: draft.cable.trim(), length_mm: length } : null;
+    const nextKey = next ? benchTargetKey(next) : "";
+    if (nextKey === picked.current || (!next && norm === null && !missing)) return;
+    picked.current = nextKey;
+    onPick(next);
+    // onPick is the parent's handler; the norm decides.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [norm, missing, locked]);
+  if (error) return <div className="error-banner" role="alert">{error}</div>;
+  if (!choices) return <p className="empty" role="status">Загрузка разъёмов и кабелей…</p>;
+  const field = (key: "a" | "b", label: string) => {
+    const found = key === "a" ? a : b;
+    return <label>{label}
+      <input name={`vna-adhoc-${key}`} list="vna-adhoc-connectors" autoComplete="off" spellCheck={false} value={draft[key]} disabled={locked}
+        placeholder="артикул разъёма" onChange={(event) => edit({ [key]: event.target.value })} />
+      <span className="machine-muted">{found ? `${found.name || found.series || "разъём"} · КСВ ${found.vswr_text || "нет в базе"}`
+        + (found.max_ghz !== null ? ` · до ${formatNumber(found.max_ghz, { digits: 1 })} ГГц` : "") : draft[key].trim() ? "нет в БД.КОАКС" : ""}</span>
+    </label>;
+  };
+  return <>
+    <datalist id="vna-adhoc-connectors">{choices.connectors.map((item) =>
+      <option key={item.article} value={item.article}>{item.name}</option>)}</datalist>
+    <datalist id="vna-adhoc-cables">{cableSuggestions.map((name) => <option key={name} value={name} />)}</datalist>
+    <div className="vna-config-row vna-config-adhoc">
+      <label>Кабель
+        <input name="vna-adhoc-cable" list="vna-adhoc-cables" autoComplete="off" spellCheck={false} value={draft.cable} disabled={locked}
+          placeholder="марка кабеля" onChange={(event) => edit({ cable: event.target.value })} />
+        <span className="machine-muted">{(choices.maker_cables ?? []).includes(draft.cable.trim()) ? "карточка изготовителя" : ""}</span>
+      </label>
+      {field("a", "Разъём А (порт 1)")}
+      {field("b", "Разъём Б (порт 2)")}
+      <label>Длина, мм
+        <input name="vna-adhoc-length" inputMode="decimal" autoComplete="off" value={draft.length} disabled={locked}
+          onChange={(event) => edit({ length: event.target.value })} />
+      </label>
+    </div>
+    {missing ? <p className="machine-muted" id="vna-adhoc-missing">{missing}</p>
+      : normError ? <div className="error-banner" role="alert">{normError}</div>
+        : !norm ? <p className="machine-muted" role="status">Считаю норму…</p>
+          : norm.status === "ok" ? <p className="vna-config-norm">Норма по комплектующим: <b className="num">{normLine(norm)}</b>
+            {norm.s21Db !== null ? <span className="num"> · затухание S21 ≈ {formatNumber(norm.s21Db, { digits: 2 })} дБ (справочно)</span> : null}</p>
+            : <p className="warning-inline" role="status">Норма не определена — {norm.reason || "нет данных разъёмов"}. Без нормы замер не оценивается.</p>}
+  </>;
+}

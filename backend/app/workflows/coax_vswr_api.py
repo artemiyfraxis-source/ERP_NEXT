@@ -409,6 +409,11 @@ def _components_result(norm: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cable_name(norm: Mapping[str, Any]) -> str | None:
+    cable = norm.get("cable")
+    return (str(cable.get("name") or "").strip() or None) if isinstance(cable, Mapping) else None
+
+
 def _ends_result(norm: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [{
         "side": end.get("side"), "article": end.get("article"), "vswr_text": end.get("vswrText"),
@@ -655,7 +660,9 @@ def task_measurements(
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
         "etk": {"item_index": etk["item_index"], "revision": etk["revision"], "current_revision": etk["current_revision"]},
-        "norm": _norm_result(norm),
+        # The ВАЦ bench shows the КБ profile by its ETK in one line (owner 02.12.2026): cable, connectors, length, norms.
+        "norm": {**_norm_result(norm), "cable": _cable_name(norm), "ends": _ends_result(norm),
+                 "loss": loss_norm_result(norm)},
         "control": control,
         "required": {"total": len(required), "measured": len(measured.intersection(required))},
         "serials": [{

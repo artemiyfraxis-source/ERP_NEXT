@@ -96,9 +96,12 @@ export type VnaBenchTarget =
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;
     item: string; operation_id?: string | null;
+    /** Переход стенда, который оператор поставил на кабель порта 1 / 2 (владелец 02.12.2026); без него — выбор плана. */
+    port1?: string | null; port2?: string | null;
   }
   /** «Собрать сборку из базы»: разъёмы сторон А и Б, кабель и длина; без задания (владелец 01.12.2026). */
-  | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string };
+  | { kind: "adhoc"; connector_a: string; connector_b: string; cable: string; length_mm: number; name?: string;
+    port1?: string | null; port2?: string | null };
 
 export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrument" }> & {
   interfaces_text: string;
@@ -131,8 +134,13 @@ export interface VnaBenchPlan {
   adapter_note?: string | null;
   /** «Сначала померьте переход СИ.0xx»: какой переход мерить первым. */
   adapter_to_measure?: VnaBenchAdapter | null;
+  /** Какие переходы можно поставить на порт 1 / порт 2 (того же вида, что выбор плана). */
+  adapter_choices?: { port1: VnaBenchAdapterChoice[]; port2: VnaBenchAdapterChoice[] };
+  /** Калибровка сеанса не годится КБ по шагу прил. А.2: шаг, на котором калибровать заново, МГц. */
+  grid_step_mhz?: number | null;
 }
 
+export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
 export interface VnaBenchAdapter { end: string; instrument_id: string; number: string; name: string; text: string; characterized: boolean }
 
 export interface VnaBenchConnection {
@@ -223,6 +231,8 @@ export interface VnaBenchSession {
   checks: VnaBenchCheck[];
   /** Сеанс «Характеристика мер» набора SMA-MF06; в обычном сеансе — null. */
   characterization?: KitView | null;
+  /** Сетка калибровки сеанса: «1–18 000 МГц, 2001 точка, −5 дБм». */
+  profile?: VnaBenchProfile | null;
 }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
@@ -284,6 +294,12 @@ export interface VnaBenchSessionInput {
   assembly?: { task_id: string; operation_id?: string | null };
   /** «Характеристика мер»: набор SMA-MF06, сетка 1 МГц «до 3 ГГц», затем «3–6 ГГц». */
   characterization?: { kit_id: string };
+  /** Полная сетка 1 МГц – 18 ГГц с шагом не крупнее этого (прил. А.2 выбранной КБ), МГц. */
+  step_mhz?: number;
+}
+
+export interface VnaBenchProfile {
+  kind: string; start_mhz: number; stop_mhz: number; points: number; power_dbm: number; ifbw_hz: number;
 }
 
 export interface VnaBenchCheckInput {
@@ -434,7 +450,7 @@ export interface AdhocConnector {
   article: string; name: string; series: string; wires: string[];
   vswr_text: string; vswr: number | null; max_ghz: number | null;
 }
-export interface AdhocChoices { connectors: AdhocConnector[]; cables: string[] }
+export interface AdhocChoices { connectors: AdhocConnector[]; cables: string[]; maker_cables?: string[] }
 export interface AdhocAssembly { connector_a: string; connector_b: string; cable: string; length_mm: number }
 /** Норма по комплектующим (контракт ЭТК `coaxVswrNorm`): «undefined» — с причиной, без подстановки. */
 export interface AdhocNorm {
@@ -570,7 +586,15 @@ const REFUSALS: Record<string, string> = {
   refused: "Команда не выполнена.",
 };
 /** Коды, у которых текст сервера точнее общего: в нём номер СИ, список мер, имя поля. */
-const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "kit_choice", "conflict", "invalid", "not_found", "refused"]);
+const DETAILED = new Set(["vna_not_connected", "station_setup", "no_fixture_file", "no_reference", "kit_choice", "conflict", "invalid", "not_found", "refused",
+  // 02.12.2026: причина плана (какая полоса, какой шаг, какой АКМ) точнее общей фразы — её и показывает строка у кнопки.
+  "other_calibration", "points_over_limit", "no_band", "no_norm"]);
+/** Что делать — к причинам плана, которые сервер говорит словами реестра (владелец 02.12.2026: «объясняй по-русски»). */
+const PLAN_HINTS: [RegExp, string][] = [
+  [/подтверждённого АКМ|полного 6650F27/, "Проверьте карточку АКМ в реестре СИ: разъёмы и рабочая полоса должны быть подтверждены и покрывать полосу изделия."],
+  [/ВЧ-интерфейсы и рабочая полоса не подтверждены/, "Проверьте карточку ВАЦ в реестре СИ: разъёмы портов и рабочая полоса."],
+  [/Интерфейсы изделия должны иметь подтверждённые 50 Ом/, "В ЭТК у разъёмов изделия нет волнового сопротивления или верхней частоты — их дополняет технолог в БД.КОАКС."],
+];
 
 /** Ни кода в словаре, ни текста сервера — всё равно понятная строка, никогда не пустой баннер. */
 export const REFUSAL_FALLBACK = "Команда ВАЦ не выполнена";
@@ -580,6 +604,9 @@ export const CALIBRATION_REFUSALS = new Set(["calibration_required", "calibratio
 
 export function refusalText(refusal: VnaBenchRefusal | null | undefined): string {
   if (!refusal) return "";
-  if (DETAILED.has(refusal.code) && refusal.message) return refusal.message;
+  if (DETAILED.has(refusal.code) && refusal.message) {
+    const hint = PLAN_HINTS.find(([pattern]) => pattern.test(refusal.message))?.[1];
+    return hint ? `${refusal.message.replace(/[.\s]+$/, "")}. ${hint}` : refusal.message;
+  }
   return REFUSALS[refusal.code] || refusal.message || REFUSAL_FALLBACK;
 }

@@ -102,8 +102,11 @@ def test_capture_settings_are_kept_in_existing_measurement_metadata(production_a
     assert response.status_code == 200, response.text
     measurement = response.json()["measurement"]
     assert measurement["file_meta"]["capture_settings"] == settings
-    serials = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"]
-    assert serials[0]["latest"]["file_meta"]["capture_settings"] == settings
+    overview = client.get(f"/api/production/vswr/tasks/{task['id']}").json()
+    assert overview["serials"][0]["latest"]["file_meta"]["capture_settings"] == settings
+    # The ВАЦ bench shows the КБ profile by its ETK in one line (owner 02.12.2026): cable, connectors and the loss norm.
+    assert overview["norm"]["cable"] == "RG-316" and [e["article"] for e in overview["norm"]["ends"]] == ["SMA-J-1", "SMA-P-2"]
+    assert set(overview["norm"]["loss"]) >= {"status", "loss_max_db"}
 
 
 @pytest.mark.parametrize(("settings", "reason"), [
