@@ -5,7 +5,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
 import { CARRIERS, PICKUP_CARRIER, isPickup, needsTrack } from "./carriers";
 import { StatusChip } from "./StatusChip";
-import { useUpdScan } from "./useUpdScan";
+import { isEdoFile, useUpdScan } from "./useUpdScan";
 import { ScanDeviceLine } from "./ScanAgent";
 import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
@@ -20,8 +20,108 @@ import "./dispatch.css";
    Кладовщик может внести их сам теми же полями. Чего не хватает — решает сервер (`missing_data`, `missing_ship`):
    экран только показывает его слова. */
 
-export const UPD_TYPES: Array<[UpdType, string]> = [["ЭДО", "ЭДО"], ["БУМАГА", "Бумага"], ["БЕЗ УПД", "Без УПД"]];
-export const updLabel = (value: string | null | undefined) => UPD_TYPES.find(([key]) => key === value)?.[1] ?? "";
+/** В выпадашках только ЭДО и бумажный (владелец 02.12.2026); «Без УПД» ставится кнопкой «—» у типа УПД. */
+export const UPD_TYPES: Array<[UpdType, string]> = [["ЭДО", "ЭДО"], ["БУМАГА", "Бумажный"]];
+export const updLabel = (value: string | null | undefined) => (value === "БЕЗ УПД" ? "Без УПД" : UPD_TYPES.find(([key]) => key === value)?.[1] ?? "");
+
+/** «—» в текстовом поле значит «данных нет, отправляем без них» (владелец 02.12.2026) и считается внесённым. */
+export const DASH = "—";
+const PLACEHOLDER = /^[\s\-\u2010-\u2015\u2212_.]*$/;
+/** Как `filled` сервера: пусто и прочерки «-», «–», «_», «.» — не внесено; буквальный «—» — внесено. */
+export const filledText = (value: string | null | undefined) => {
+  const text = String(value ?? "").trim();
+  return text === DASH || !PLACEHOLDER.test(text);
+};
+
+/** Коды пробелов отправки: слова сервера главнее (`missing_ship_codes`, затем `missing_data_codes`); без них — по полям, по тем же
+ *  правилам, что `dispatch_gap_codes`: условия, организация, телефон, ТК доставки, адрес не самовывозу, тип УПД, файл и № УПД, трек. */
+export interface GapSource {
+  terms: string | null; receiver: string; phone: string; carrier: string; shipping_point: string; upd_type: string | null;
+  upd_number: string; upd_url: string; track_number: string; status?: string; track_required?: boolean;
+  missing_ship_codes?: string[]; missing_data_codes?: string[];
+}
+export function gapCodes(source: GapSource): string[] {
+  if (source.status && ["Закрыта", "Отменена"].includes(source.status)) return [];
+  if (source.missing_ship_codes) return source.missing_ship_codes;
+  if (source.missing_data_codes) return source.missing_data_codes;
+  const pickup = source.terms === "САМОВЫВОЗ" || isPickup(source.carrier);
+  const codes: string[] = [];
+  if (!source.terms) codes.push("terms");
+  if (!filledText(source.receiver)) codes.push("receiver");
+  if (!filledText(source.phone)) codes.push("phone");
+  if (source.terms === "ДОСТАВКА ТК" && !pickup && !filledText(source.carrier)) codes.push("carrier");
+  if (!pickup && !filledText(source.shipping_point)) codes.push("shipping_point");
+  if (!source.upd_type) codes.push("upd_type");
+  else if (source.upd_type !== "БЕЗ УПД") {
+    if (!filledText(source.upd_number)) codes.push("upd_number");
+    if (source.upd_type !== "ЭДО" && !source.upd_url) codes.push("upd_file");
+  }
+  if (needsTrack(source) && !filledText(source.track_number)) codes.push("track_number");
+  return codes;
+}
+/** Что вносит менеджер, а что склад (кроме трека — всё менеджер); DN и разрешение «без УПД» — не ячейки данных. */
+export const WAREHOUSE_GAPS = ["track_number"];
+export const MANAGER_GAPS = ["terms", "receiver", "phone", "carrier", "shipping_point", "upd_type", "upd_file", "upd_number"];
+
+/** Прочитанный УПД ложится в отправку: файл, тип, № и дата документа, № счёта из «Основания» (`number` — что делать с другим
+ *  уже внесённым №). Один запрос на всех: окно отправки, таблица «Данные отправок» и карточка. */
+export const applyUpdAnswer = (shipment: Pick<Shipment, "id" | "version">, answer: WarehouseReceiptScan, number: "replace" | "keep", edo = false) =>
+  shippingApi.applyUpdScan(shipment.id, {
+    version: shipment.version, scan_file: answer.scan_file, upd_number: (answer.recognised.upd_number ?? "").trim(), upd_date: answer.recognised.upd_date || null,
+    invoice_number: (answer.recognised.invoice_number ?? "").trim(), number, ...(edo ? { edo } : {}),
+  });
+
+/** Файл УПД → распознавание (очередь отправки, как у «Файл…» окна отправки) → ответ; ждёт до 4 минут. */
+export async function readUpdFile(shipmentId: string, file: File, signal?: { stopped: boolean }): Promise<WarehouseReceiptScan> {
+  const api = shippingApi.updScan(shipmentId);
+  let job = await api.scanFile(file);
+  const deadline = Date.now() + 240_000;
+  for (;;) {
+    if (job.result) return job.result;
+    if (job.status === "failed") throw new Error(job.error || "Не удалось распознать УПД");
+    if (signal?.stopped || Date.now() >= deadline) throw new Error("УПД не распознан вовремя");
+    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    job = await api.scanJob(job.id);
+  }
+}
+
+export interface AttachedUpd { shipment: Shipment; recognised: boolean; number: string; date: string; fresh: boolean }
+/** «Загрузить» файл УПД: читаем, вносим файл, № и дату одним запросом. Другой уже внесённый № молча не затирается:
+ *  `ask(внесённый, найденный)` — «заменить?» (сервер при гонке тоже отвечает конфликтом). Не прочиталось — файл всё равно
+ *  прикладывается, № и дата остаются «внести». */
+export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed: string, found: string) => boolean): Promise<AttachedUpd> {
+  let answer: WarehouseReceiptScan;
+  try { answer = await readUpdFile(shipment.id, file); }
+  catch {
+    const kept = (await shippingApi.uploadUpd(shipment.id, shipment.version, await readDataUrl(file))).shipment;
+    return { shipment: kept, recognised: false, number: "", date: "", fresh: false };
+  }
+  const found = (answer.recognised.upd_number ?? "").trim();
+  const typed = shipment.upd_number.trim();
+  let number: "replace" | "keep" = found && typed && typed !== found && !ask(typed, found) ? "keep" : "replace";
+  let result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file));
+  if (result.status === "conflict") {
+    number = ask(result.current, result.found) ? "replace" : "keep";
+    result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file));
+  }
+  if (result.status === "conflict") throw new Error("Отгрузка изменилась — данные обновлены, повторите");
+  const taken = number === "replace" && Boolean(found);
+  return { shipment: result.shipment, recognised: true, number: taken ? found : "", date: taken ? answer.recognised.upd_date ?? "" : "", fresh: taken };
+}
+const readDataUrl = (file: File) => new Promise<{ name: string; type: string; base64: string }>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve({ name: file.name, type: file.type || "application/octet-stream", base64: String(reader.result ?? "").split(",")[1] ?? "" });
+  reader.onerror = () => reject(new Error("Не удалось прочитать файл"));
+  reader.readAsDataURL(file);
+});
+
+/** Кнопка «—»: «данных нет, отправляем без них». */
+export function DashButton({ onClick, label, on = false, title = "Данных нет — отправляем без них", disabled = false }: {
+  onClick: () => void; label: string; on?: boolean; title?: string; disabled?: boolean;
+}) {
+  return <button type="button" className={on ? "dashbtn on" : "dashbtn"} title={title} aria-label={`Нет данных: ${label}`} disabled={disabled}
+    onMouseDown={(event) => event.preventDefault()} onClick={onClick}>—</button>;
+}
 
 /** «Ждёт данных: адрес доставки, № УПД» или «Готова к отгрузке»; `ship` — со списком для «Отгрузить» (с треком ТК). */
 export function DataChip({ shipment, ship = false }: { shipment: Shipment; ship?: boolean }) {
@@ -136,10 +236,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     if (!number && found && typed && typed !== found) { setReplacing({ answer, typed }); return; }
     setReplacing(null); setApplying(true); setError(""); setNote("");
     try {
-      const result = await shippingApi.applyUpdScan(current.id, {
-        version: current.version, scan_file: answer.scan_file, upd_number: found, upd_date: answer.recognised.upd_date || null,
-        invoice_number: (answer.recognised.invoice_number ?? "").trim(), number: number ?? "replace", ...(edo ? { edo } : {}),
-      });
+      const result = await applyUpdAnswer(current, answer, number ?? "replace", edo);
       if (result.status === "conflict") { setReplacing({ answer, typed: result.current }); return; }
       const next = result.shipment;
       setShipment(next);
@@ -215,10 +312,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       {deciding && <div className="ship-block"><h3>Упаковка</h3>
         {[...new Set(shipment.lines.map((line) => line.project))].map((name) => <PackDecision key={name} project={name} editable={canEdit} />)}</div>}
       {!shipped && <div className="ship-block"><h3>Адрес</h3><div className="ship-form">
-        <label>Организация<input aria-label="Организация" placeholder="как в документах" value={receiver} readOnly={!canEditHead} onChange={canEditHead ? (event) => setReceiver(event.target.value) : undefined} /></label>
-        <label>Получатель<input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} readOnly={!canEditHead} onChange={canEditHead ? (event) => setContact(event.target.value) : undefined} /></label>
-        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPhone(event.target.value) : undefined} onBlur={canEditHead ? (event) => setPhone(normalizePhone(event.target.value)) : undefined} /></label>
-        {!pickup && <label className="ship-span2">Адрес доставки<input aria-label="Адрес доставки" value={point} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPoint(event.target.value) : undefined} /></label>}
+        <label>Организация<span className="ship-with-dash"><input aria-label="Организация" placeholder="как в документах" value={receiver} readOnly={!canEditHead} onChange={canEditHead ? (event) => setReceiver(event.target.value) : undefined} />{canEditHead && <DashButton label="организация" onClick={() => setReceiver(DASH)} />}</span></label>
+        <label>Получатель<span className="ship-with-dash"><input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} readOnly={!canEditHead} onChange={canEditHead ? (event) => setContact(event.target.value) : undefined} />{canEditHead && <DashButton label="получатель" onClick={() => setContact(DASH)} />}</span></label>
+        <label>Телефон<span className="ship-with-dash"><input aria-label="Телефон" type="tel" value={phone} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPhone(event.target.value) : undefined} onBlur={canEditHead ? (event) => setPhone(normalizePhone(event.target.value)) : undefined} />{canEditHead && <DashButton label="телефон" onClick={() => setPhone(DASH)} />}</span></label>
+        {!pickup && <label className="ship-span2">Адрес доставки<span className="ship-with-dash"><input aria-label="Адрес доставки" value={point} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPoint(event.target.value) : undefined} />{canEditHead && <DashButton label="адрес доставки" onClick={() => setPoint(DASH)} />}</span></label>}
         <label className="ship-span2">Комментарий для склада<textarea aria-label="Комментарий для склада" maxLength={5000} value={warehouseNote} readOnly={!canEditHead} onChange={canEditHead ? (event) => setWarehouseNote(event.target.value) : undefined} /></label>
       </div></div>}
       <div className="ship-block"><h3>ТК и УПД</h3><div className="ship-form">
@@ -227,8 +324,10 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         {carrierTrip && <label className={packed && !carrier ? "ship-required" : undefined}>Перевозчик<select aria-label="Перевозчик" value={carrier} disabled={!canEditHead} onChange={canEditHead ? (event) => setCarrier(event.target.value) : undefined}>
           <option value="">не выбран</option>{CARRIER_CHOICES.map((name) => <option key={name} value={name}>{name}</option>)}
           {carrier && !(CARRIER_CHOICES as readonly string[]).includes(carrier) && <option value={carrier}>{carrier} (прежнее)</option>}</select></label>}
-        <label className={packed && !updType ? "ship-required" : undefined}>УПД<select aria-label="Тип УПД" value={updType} disabled={!canEdit} onChange={canEdit ? (event) => setUpdType(event.target.value) : undefined}>
-          <option value="">не выбран</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
+        <label className={packed && !updType ? "ship-required" : undefined}>УПД<span className="ship-with-dash"><select aria-label="Тип УПД" value={updType} disabled={!canEdit} onChange={canEdit ? (event) => setUpdType(event.target.value) : undefined}>
+          <option value="">не выбран</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          {noUpd && <option value="БЕЗ УПД">Без УПД</option>}</select>
+          {canEdit && <DashButton label="тип УПД" on={noUpd} title="УПД нет — отправляем без него" onClick={() => setUpdType("БЕЗ УПД")} />}</span></label>
         {!noUpd && (canEdit || fileShown) && <div className="ship-span2 ship-upd-scan">
           {canEdit && <span className="ship-upd-buttons">
             {!edoType && canScan && (scan.pages.length > 0

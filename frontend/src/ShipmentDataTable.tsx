@@ -1,0 +1,266 @@
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { ApiError, failureText, shippingApi } from "./api";
+import { CARRIERS, isPickup, needsTrack, termsText } from "./carriers";
+import { formatDay } from "./format";
+import { normalizePhone } from "./phone";
+import type { DispatchShipment } from "./productionIntakeApi";
+import { recentShipment } from "./intakeStages";
+import { compareShipments } from "./shipmentOrder";
+import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
+import { DASH, DashButton, MANAGER_GAPS, attachUpdFile, UPD_TYPES, WAREHOUSE_GAPS, gapCodes, updLabel } from "./ShipmentData";
+import { shipmentTitle } from "./shipmentTitle";
+
+/* «Данные отправок» (владелец 02.12.2026): одна строка — одна отправка, одна ячейка — одно значение. Чего не хватает —
+   тёплая ячейка «внести» / «загрузить»: щелчок открывает поле прямо в ячейке, Enter сохраняет, Esc отменяет, Tab ведёт к
+   следующей пустой, кнопка «—» значит «данных нет, отправляем без них» (у типа УПД — «Без УПД»). Сохраняют те же запросы,
+   что окна отправки (`shipmentSaves`), с проверкой версии. */
+
+const CONFLICT_TEXT = "Отгрузка изменилась — данные обновлены, повторите";
+const TERMS_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]];
+const CARRIER_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"], ...CARRIERS.map((name) => [name, name] as const)];
+const UPD_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"], ...UPD_TYPES];
+
+export type CellKind = "text" | "tel" | "date" | "select" | "file";
+
+/** Ячейка с пробелом: «внести» (файл — «загрузить»); щелчок открывает поле. `dash` — что ставит кнопка «—». */
+export function GapCell({ label, kind = "text", options = [], value, dash, fileLabel, onSave, onFile, onNext, autoOpen = false, empty, display, hook = false }: {
+  label: string; kind?: CellKind; options?: ReadonlyArray<readonly [string, string]>; value: string;
+  /** Значение кнопки «—»; без него кнопки нет. */
+  dash?: string;
+  fileLabel?: string;
+  onSave: (value: string) => Promise<void>;
+  onFile?: (file: File) => Promise<void>;
+  /** Tab: сохранить и перейти к следующей пустой ячейке. */
+  onNext?: () => void;
+  autoOpen?: boolean;
+  /** Подпись пустой ячейки: по умолчанию тёплая «внести» («загрузить» у файла); «—» — обычная пустая, не пробел. */
+  empty?: string;
+  /** Внесённое значение: показывается вместо «внести», щелчок открывает поле. */
+  display?: ReactNode;
+  /** Скрытая «ручка» `.inline-field-pencil`: так окно отправки (главные кнопки карточки) открывает поле, не зная о ячейке. */
+  hook?: boolean;
+}) {
+  const [open, setOpen] = useState(autoOpen);
+  const [draft, setDraft] = useState(value);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Esc закрывает поле раньше его blur; закрытое поле не сохраняется.
+  const closed = useRef(!autoOpen);
+  const text = empty ?? (kind === "file" ? "загрузить" : "внести");
+
+  const close = () => { closed.current = true; setOpen(false); setError(""); };
+  const send = async (next: string, after?: () => void) => {
+    if (busy) return;
+    if (next.trim() === value.trim() || (!next.trim() && !value.trim())) { close(); after?.(); return; }
+    setBusy(true); setError("");
+    try { await onSave(kind === "tel" ? normalizePhone(next) : next); closed.current = true; setOpen(false); after?.(); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+  const upload = async (file: File | undefined) => {
+    if (!file || !onFile) return;
+    setBusy(true); setError("");
+    try { await onFile(file); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+
+  if (kind === "file") return <span className="gap-cell-box">
+    <button type="button" className="gap-cell-btn" disabled={busy} aria-label={fileLabel ?? `${text}: ${label}`} onClick={() => fileInput.current?.click()}>{busy ? "Распознаём…" : text}</button>
+    <input ref={fileInput} type="file" hidden aria-label={`Файл: ${label}`} accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip"
+      onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; void upload(chosen); }} />
+    {error && <span className="inline-field-error" role="alert">{error}</span>}
+  </span>;
+  if (!open) {
+    const edit = () => { closed.current = false; setDraft(value); setOpen(true); };
+    return <span className="gap-cell-box">{display !== undefined && display !== null
+      ? <button type="button" className="sd-value" aria-label={`Изменить: ${label}`} title={`Изменить: ${label}`} onClick={edit}>{display}</button>
+      : <button type="button" className={text === "—" ? "sd-empty-btn" : "gap-cell-btn"} aria-label={`${text === "—" ? "Внести" : text}: ${label}`} onClick={edit}>{text}</button>}
+      {hook && <button type="button" className="inline-field-pencil" hidden aria-hidden="true" tabIndex={-1} onClick={edit} />}</span>;
+  }
+
+  const keys = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+    else if (event.key === "Enter") { event.preventDefault(); void send(draft); }
+    else if (event.key === "Tab" && !event.shiftKey && onNext) { event.preventDefault(); void send(draft, onNext); }
+  };
+  const common = { "aria-label": label, value: draft, disabled: busy, autoFocus: true, onKeyDown: keys,
+    onBlur: () => { if (!closed.current && kind !== "select" && draft.trim() !== value.trim()) void send(draft); else if (!closed.current && kind !== "select") close(); } };
+  return <span className="gap-cell-box gap-cell-open">
+    {kind === "select"
+      ? <select {...common} onChange={(event) => { setDraft(event.target.value); if (event.target.value) void send(event.target.value); }}>
+        {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        {draft && !options.some(([key]) => key === draft) && <option value={draft}>{draft}</option>}</select>
+      : <input {...common} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
+    {dash !== undefined && <DashButton label={label} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
+    {error && <span className="inline-field-error" role="alert">{error}</span>}
+  </span>;
+}
+
+interface Field {
+  key: string; title: string; draft: DraftKey; code?: string; kind: CellKind;
+  options?: ReadonlyArray<readonly [string, string]>; dash?: string;
+}
+const FIELDS: Field[] = [
+  { key: "receiver", title: "Организация", draft: "receiver", code: "receiver", kind: "text", dash: DASH },
+  { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH },
+  { key: "phone", title: "Телефон", draft: "phone", code: "phone", kind: "tel", dash: DASH },
+  { key: "shipping_point", title: "Адрес доставки", draft: "shipping_point", code: "shipping_point", kind: "text", dash: DASH },
+  { key: "terms", title: "Способ доставки", draft: "terms", code: "terms", kind: "select", options: TERMS_OPTIONS },
+  { key: "carrier", title: "ТК", draft: "carrier", code: "carrier", kind: "select", options: CARRIER_OPTIONS },
+  { key: "upd_type", title: "Тип УПД", draft: "upd_type", code: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
+  { key: "upd_url", title: "Файл УПД", draft: "upd_url", code: "upd_file", kind: "file" },
+  { key: "upd_number", title: "№ УПД", draft: "upd_number", code: "upd_number", kind: "text" },
+  { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
+  { key: "track_number", title: "Трек-номер", draft: "track_number", code: "track_number", kind: "text", dash: DASH },
+];
+
+const SHOWN = ["Собрана", "Упакована", "Отгружена"];
+
+export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
+  shipments: DispatchShipment[];
+  rights: { canManage: boolean; canWarehouse: boolean };
+  reload: () => Promise<void> | void;
+  onOpen?: (shipment: DispatchShipment) => void;
+}) {
+  const canEdit = rights.canManage || rights.canWarehouse;
+  const mineSet = useMemo(() => new Set<string>([...(rights.canManage ? MANAGER_GAPS : []), ...(rights.canWarehouse ? WAREHOUSE_GAPS : [])]), [rights.canManage, rights.canWarehouse]);
+  const [query, setQuery] = useState("");
+  const [mine, setMine] = useState(canEdit);
+  const [all, setAll] = useState(false);
+  const [editing, setEditing] = useState<{ id: string; field: string } | null>(null);
+  // Ответ сервера на правку приходит раньше перечитанного списка: до него сохраняем поверх свежей версии.
+  const [local, setLocal] = useState<Record<string, DispatchShipment>>({});
+  const [error, setError] = useState("");
+  const [note, setNote] = useState("");
+  // № и дата, подставленные из файла УПД: серая пометка «из файла».
+  const [fromFile, setFromFile] = useState<Record<string, boolean>>({});
+  // Строка, которую только что правили, не исчезает из «Моих действий», пока человек на экране: видно, что сохранилось.
+  const [kept, setKept] = useState<Record<string, boolean>>({});
+  const fresh = (shipment: DispatchShipment) => (local[shipment.id] && local[shipment.id].version > shipment.version ? local[shipment.id] : shipment);
+
+  const rows = useMemo(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return shipments.map(fresh).filter((shipment) => {
+      if (shipment.status === "Закрыта" ? !all : !(shipment.status === "Отгружена" ? all || recentShipment(shipment) : SHOWN.includes(shipment.status))) return false;
+      if (mine && canEdit && !kept[shipment.id] && !gapCodes(shipment).some((code) => mineSet.has(code))) return false;
+      if (!words.length) return true;
+      const haystack = [shipment.lines.map((line) => line.project).join(" "), shipment.pl_number, shipment.dn_number, shipment.number, shipment.upd_number,
+        shipment.receiver, shipment.contact, shipment.customer].join(" ").toLowerCase();
+      return words.every((word) => haystack.includes(word));
+    }).sort(compareShipments);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shipments, local, kept, query, mine, all, canEdit, mineSet]);
+
+  /** Что правится в ячейке: ключ шапки или документов, плюс правила показа (самовывоз, БЕЗ УПД, трек). */
+  const cellState = (shipment: DispatchShipment, field: Field) => {
+    const keys = editableKeys(shipment, canEdit);
+    const pickup = shipment.terms === "САМОВЫВОЗ" || isPickup(shipment.carrier);
+    const noUpd = shipment.upd_type === "БЕЗ УПД";
+    let editable = keys.has(field.draft);
+    let hidden = "";
+    if (field.key === "shipping_point" && pickup) hidden = "—";
+    if (field.key === "carrier" && shipment.terms !== "ДОСТАВКА ТК" && !shipment.carrier.trim()) hidden = "—";
+    if (["upd_url", "upd_number", "upd_date"].includes(field.key) && (noUpd || !shipment.upd_type)) hidden = "—";
+    if (field.key === "upd_url" && shipment.upd_type === "ЭДО" && !shipment.upd_url) hidden = "—";
+    if (field.key === "track_number" && !needsTrack(shipment) && !shipment.track_number.trim()) hidden = "не нужен";
+    if (hidden) editable = false;
+    const gap = Boolean(field.code) && gapCodes(shipment).includes(field.code!) && !hidden;
+    return { editable, hidden, gap };
+  };
+  const targets = useMemo(() => rows.flatMap((shipment) => FIELDS.filter((field) => {
+    const state = cellState(shipment, field);
+    return state.gap && state.editable && field.kind !== "file";
+  }).map((field) => ({ id: shipment.id, field: field.key }))),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [rows, canEdit]);
+  const next = (id: string, field: string) => {
+    const at = targets.findIndex((item) => item.id === id && item.field === field);
+    setEditing(targets[at + 1] ?? null);
+  };
+
+  const fail = async (reason: unknown): Promise<never> => {
+    const cause = reason instanceof PartialSaveError ? reason.cause : reason;
+    if (cause instanceof ApiError && cause.status === 409) { await reload(); throw new Error(CONFLICT_TEXT); }
+    if (reason instanceof PartialSaveError && reason.saved) { setLocal((current) => ({ ...current, [reason.shipment.id]: reason.shipment })); setKept((current) => ({ ...current, [reason.shipment.id]: true })); }
+    throw new Error(failureText(cause, "Не удалось сохранить отправку"));
+  };
+  const save = async (shipment: DispatchShipment, field: Field, value: string) => {
+    setError("");
+    try {
+      const saved = await saveShipment(fresh(shipment), { [field.draft]: value });
+      setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
+      await reload();
+    } catch (reason) { await fail(reason); }
+  };
+  const upload = async (shipment: DispatchShipment, file: File) => {
+    setError(""); setNote("");
+    try {
+      const result = await attachUpdFile(fresh(shipment), file, (typed, found) =>
+        window.confirm(`Заменить № УПД «${typed}» на «${found}» из документа?\nОК — заменить, Отмена — оставить мой №.`));
+      const saved = result.shipment as DispatchShipment;
+      setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
+      setFromFile((current) => ({ ...current, [saved.id]: result.fresh }));
+      if (!result.recognised) setNote(`${shipmentTitle(saved)}: файл приложен, № и дату распознать не удалось — внесите их вручную.`);
+      await reload();
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) { await reload(); throw new Error(CONFLICT_TEXT); }
+      throw new Error(failureText(reason, "Файл УПД не загружен"));
+    }
+  };
+
+  const plain = (shipment: DispatchShipment, field: Field): ReactNode => {
+    const value = field.key === "terms" ? termsText(shipment.terms)
+      : field.key === "upd_type" ? updLabel(shipment.upd_type)
+      : field.key === "upd_date" ? formatDay(shipment.upd_date)
+      : field.key === "upd_url" ? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
+    if (field.key === "upd_url") return shipment.upd_url
+      ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${shipmentTitle(shipment)}`}>Открыть файл</a> : <span className="muted">—</span>;
+    if (!value.trim()) return <span className="muted">—</span>;
+    const auto = fromFile[shipment.id] && (field.key === "upd_number" || field.key === "upd_date");
+    return <span className="sd-text" title={value}>{value}{auto && <small className="sd-auto">из файла</small>}</span>;
+  };
+
+  const cell = (shipment: DispatchShipment, field: Field) => {
+    const state = cellState(shipment, field);
+    if (state.hidden) return <td key={field.key}><span className="muted">{state.hidden}</span></td>;
+    const name = `${field.title} ${shipmentTitle(shipment)}`;
+    const value = field.key === "upd_type" ? shipment.upd_type ?? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
+    const filled = field.kind === "file" ? Boolean(shipment.upd_url) : Boolean(value.trim());
+    if (state.gap && !state.editable) return <td key={field.key} className="gap-cell gap-cell-off" title="Эту ячейку на этом этапе здесь не правят">не внесено</td>;
+    if (!state.editable || (field.kind === "file" && filled)) return <td key={field.key}>{plain(shipment, field)}</td>;
+    const open = editing?.id === shipment.id && editing.field === field.key;
+    const options = field.key === "upd_type" && shipment.upd_type === "БЕЗ УПД" ? [...UPD_OPTIONS, ["БЕЗ УПД", "Без УПД"] as const] : field.options;
+    return <td key={field.key} className={state.gap ? "gap-cell" : undefined}>
+      <GapCell key={`${shipment.id}:${field.key}:${open}`} label={name} kind={field.kind} options={options} dash={field.dash} value={value}
+        autoOpen={open} empty={state.gap ? undefined : "—"} display={filled ? plain(shipment, field) : undefined}
+        onSave={(next) => save(shipment, field, next)} onFile={(file) => upload(shipment, file)} onNext={() => next(shipment.id, field.key)} />
+    </td>;
+  };
+
+  return <section className="sd-table" aria-label="Данные отправок">
+    <div className="sd-tools">
+      <input className="sd-search" type="search" placeholder="Проект, PL, № УПД, получатель" aria-label="Поиск по данным отправок" value={query} onChange={(event) => setQuery(event.target.value)} />
+      {canEdit && <button type="button" className={mine ? "board-chip on" : "board-chip"} aria-pressed={mine} onClick={() => setMine(!mine)}>Мои действия</button>}
+      <button type="button" className={all ? "board-chip on" : "board-chip"} aria-pressed={all} onClick={() => setAll(!all)}>Все отправки</button>
+      <span className="muted sd-count">{rows.length} шт.</span>
+    </div>
+    <p className="sd-legend"><span className="sd-swatch" />не хватает — нажмите на ячейку и впишите, или «—», если данных нет</p>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {note && <p className="sd-legend" role="status">{note}</p>}
+    {rows.length === 0
+      ? <div className="empty">{mine && canEdit ? "Для вас внести нечего. Нажмите «Все отправки», чтобы увидеть остальные." : "Отправок нет."}</div>
+      : <div className="table-scroll"><table className="sd-grid">
+        <thead><tr><th>Проект</th><th>PL</th><th>Стадия</th>{FIELDS.map((field) => <th key={field.key}>{field.title}</th>)}</tr></thead>
+        <tbody>{rows.map((shipment) => <tr key={shipment.id} className={shipment.status === "Закрыта" ? "sd-closed" : undefined}>
+          <td><strong>{[...new Set(shipment.lines.map((line) => line.project))].join(", ") || "—"}</strong></td>
+          <td>{onOpen && shipment.pl_number
+            ? <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(shipment)}`} onClick={() => onOpen(shipment)}>{shipment.pl_number}</button>
+            : shipment.pl_number || <span className="muted">—</span>}</td>
+          <td>{shipment.status}</td>
+          {FIELDS.map((field) => cell(shipment, field))}
+        </tr>)}</tbody>
+      </table></div>}
+  </section>;
+}

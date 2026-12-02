@@ -1,12 +1,12 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi } from "./api";
 import { CARRIERS, isPickup, needsTrack, termsText } from "./carriers";
-import { readFile } from "./DispatchCard";
 import { EditSection } from "./EditSection";
 import { formatDay } from "./format";
 import { InlineField } from "./InlineField";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { UPD_TYPES, updLabel } from "./ShipmentData";
+import { DASH, UPD_TYPES, attachUpdFile, gapCodes, updLabel } from "./ShipmentData";
+import { GapCell } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import { editableKeys, PartialSaveError, saveShipment, storedValue, type DraftKey, type ShipmentDraft } from "./shipmentSaves";
 
@@ -35,11 +35,11 @@ export interface ShipmentInfoRights {
 export const CONFLICT_TEXT = "Отгрузка изменилась — данные обновлены, повторите";
 const conflicted = (reason: unknown) => reason instanceof ApiError && reason.status === 409;
 
-export function IntakeShipmentInfo({ shipment, rights, gaps, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: {
+export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, onHistory, onConflict }: {
   shipment: DispatchShipment;
   rights: ShipmentInfoRights;
-  /** «Ждём»: чего не хватает, словами сервера. */
-  gaps: string[];
+  /** Прежнее «Ждём» убрано (02.12.2026): пустое поле само светится «внести». Параметр оставлен, чтобы экраны не менялись. */
+  gaps?: string[];
   pl: ReactNode;
   dn: ReactNode;
   /** «Доставка КБ» — окно доставки КБ этой отправки. */
@@ -75,14 +75,34 @@ export function IntakeShipmentInfo({ shipment, rights, gaps, pl, dn, deliveryBut
   };
   const one = (key: DraftKey) => (value: string) => save({ [key]: value });
   const values = (keys: DraftKey[]) => Object.fromEntries(keys.map((key) => [key, storedValue(shipment, key)]));
-  const field = (key: DraftKey, label: string, extra: Partial<Parameters<typeof InlineField>[0]> = {}) =>
-    <InlineField name={key} label={label} value={storedValue(shipment, key)} editable={can(key)} onSave={one(key)} {...extra} />;
+  const codes = gapCodes(shipment);
+  /** Пустое обязательное поле: тёплая «внести» открывает поле прямо здесь, «—» — «данных нет». */
+  const GAP_CODE: Partial<Record<DraftKey, string>> = { receiver: "receiver", phone: "phone", shipping_point: "shipping_point", terms: "terms", carrier: "carrier",
+    upd_type: "upd_type", upd_number: "upd_number", track_number: "track_number" };
+  const field = (key: DraftKey, label: string, extra: Partial<Parameters<typeof InlineField>[0]> = {}) => {
+    const code = GAP_CODE[key];
+    const editable = extra.editable ?? can(key);
+    if (code && codes.includes(code) && editable) {
+      const kind = extra.kind === "select" ? "select" : extra.kind === "tel" ? "tel" : "text";
+      return <div className="intake-field gap-field"><span className="intake-field-label">{label}</span>
+        <span className="intake-field-value" data-label={extra.dataLabel ?? label}>
+          <GapCell hook label={label} kind={kind} options={extra.options} value={storedValue(shipment, key)} onSave={one(key)}
+            dash={kind === "select" ? (key === "upd_type" ? "БЕЗ УПД" : undefined) : (key === "upd_number" ? undefined : DASH)} /></span></div>;
+    }
+    return <InlineField name={key} label={label} value={storedValue(shipment, key)} editable={can(key)} onSave={one(key)} {...extra} />;
+  };
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
     setFileBusy(true); setFileError("");
-    try { onShipment((await shippingApi.uploadUpd(shipment.id, shipment.version, await readFile(file))).shipment as DispatchShipment); }
-    catch (reason) {
+    try {
+      // Файл читается: № и дата документа встают в отправку сами; не прочиталось — файл приложен, № и дата «внести».
+      const result = await attachUpdFile(shipment, file, (typed, found) =>
+        window.confirm(`Заменить № УПД «${typed}» на «${found}» из документа?
+ОК — заменить, Отмена — оставить мой №.`));
+      onShipment(result.shipment as DispatchShipment);
+      if (!result.recognised) setFileError("Файл приложен, № и дату распознать не удалось — внесите их вручную.");
+    } catch (reason) {
       if (conflicted(reason)) { await onConflict(); setFileError(CONFLICT_TEXT); }
       else setFileError(failureText(reason, "Файл УПД не загружен"));
     }
@@ -96,15 +116,16 @@ export function IntakeShipmentInfo({ shipment, rights, gaps, pl, dn, deliveryBut
     finally { setFileBusy(false); }
   };
   const canFile = can("upd_url") && !noUpd;
+  const fileGap = codes.includes("upd_file");
   const file = <div className="intake-field">
     <span className="intake-field-label">Файл УПД</span>
     <span className="intake-field-value intake-file" data-label="Файл УПД">
       {shipment.upd_url
         ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${name}`}>Открыть файл</a>
-        : noUpd || !shipment.upd_type ? dash : <span className="muted">файл не приложен</span>}
+        : noUpd || !shipment.upd_type ? dash : fileGap && canFile ? null : <span className="muted">файл не приложен</span>}
       {canFile && <>
-        <button type="button" className="link-button" disabled={fileBusy} aria-label={`${shipment.upd_url ? "Заменить" : "Загрузить"} файл УПД ${name}`}
-          onClick={() => fileInput.current?.click()}>{fileBusy ? "Загружаем…" : shipment.upd_url ? "Заменить" : "Загрузить"}</button>
+        <button type="button" className={fileGap && !shipment.upd_url ? "gap-cell-btn" : "link-button"} disabled={fileBusy} aria-label={`${shipment.upd_url ? "Заменить" : "Загрузить"} файл УПД ${name}`}
+          onClick={() => fileInput.current?.click()}>{fileBusy ? "Распознаём…" : shipment.upd_url ? "Заменить" : fileGap ? "загрузить" : "Загрузить"}</button>
         {shipment.upd_url && <button type="button" className="link-button" disabled={fileBusy} aria-label={`Убрать файл УПД ${name}`}
           onClick={() => void removeFile()}>Убрать</button>}
         <input ref={fileInput} type="file" hidden accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" aria-label={`Файл УПД ${name}`}
@@ -114,7 +135,7 @@ export function IntakeShipmentInfo({ shipment, rights, gaps, pl, dn, deliveryBut
     {fileError && <span className="inline-field-error" role="alert">{fileError}</span>}
   </div>;
 
-  const updTypeOptions: Array<readonly [string, string]> = [["", shipment.delivery_snapshot_at ? "не выбран" : "из карточки проекта"], ...UPD_TYPES];
+  const updTypeOptions: Array<readonly [string, string]> = [["", shipment.delivery_snapshot_at ? "не выбран" : "из карточки проекта"], ...UPD_TYPES, ...(noUpd ? [["БЕЗ УПД", "Без УПД"] as const] : [])];
   const track = shipment.track_number.trim();
   const trackDisplay = track || (needsTrack(shipment) ? dash : <span className="muted">не нужен</span>);
   const historyButton = historical && rights.canHistory
@@ -157,8 +178,6 @@ export function IntakeShipmentInfo({ shipment, rights, gaps, pl, dn, deliveryBut
       </EditSection>
     <EditSection scope={shipment.id} title="Срок и комментарии" className="intake-panel intake-strip-section" editable={any(stripKeys)} values={values(stripKeys)} onSave={save}>
       <div className="intake-strip">
-        <div className="intake-field"><span className="intake-field-label">Ждём</span><span className="intake-field-value" data-label="Ждём">
-          {gaps.length ? <span className="tone-warn">{gaps.join(", ")}</span> : dash}</span></div>
         {field("deadline", "Срок", { kind: "date", display: shipment.deadline ? formatDay(shipment.deadline) : undefined })}
         {historical && <div className="intake-field"><span className="intake-field-label">Отгружена</span><span className="intake-field-value" data-label="Отгружена">
           {shipment.shipped_at ? formatDay(shipment.shipped_at) : dash}</span></div>}
