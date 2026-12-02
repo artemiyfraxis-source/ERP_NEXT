@@ -110,6 +110,7 @@ class SqlAlchemyKitsetRepository:
                     index=item["index"], name=item.get("name", ""), run=Decimal(item.get("run") or "0"),
                     components=tuple(_component(component) for component in item.get("components") or []),
                     calc_ops=None if item.get("calc_ops") is None else tuple(item["calc_ops"]),
+                    run_manual=bool(item.get("run_manual")),
                 )
                 for item in row.assemblies
             ),
@@ -147,6 +148,7 @@ class SqlAlchemyKitsetRepository:
                 "index": assembly.index, "name": assembly.name, "run": str(assembly.run),
                 "components": [_component_json(component) for component in assembly.components],
                 **({} if assembly.calc_ops is None else {"calc_ops": [dict(row) for row in assembly.calc_ops]}),
+                **({"run_manual": True} if assembly.run_manual else {}),
             }
             for assembly in kitset.assemblies
         ]
