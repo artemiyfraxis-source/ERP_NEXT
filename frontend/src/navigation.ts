@@ -6,7 +6,7 @@ import type { AccessMode, Principal } from "./api";
 
 export type Section =
   | "cabinet" | "card"
-  | "projects" | "techcards" | "tctemplates" | "references" | "production" | "myops" | "quality"
+  | "projects" | "techcards" | "tctemplates" | "references" | "production" | "myops" | "quality" | "registry"
   | "newrequest" | "myrequests" | "requests" | "procurement" | "purchasingrefs" | "primarydocs"
   | "receiving" | "stock" | "issues" | "handout" | "intake"
   | "prodplan" | "staff" | "access" | "notifications" | "operations" | "equipmentsetup" | "machines" | "manualjobs";
@@ -115,7 +115,10 @@ export const NAV: NavItem[] = [
   // «ОТК»: очередь на проверку, брак цеха и ОТК; приёмку ведёт правка `quality`, решение по
   // браку — правка `production` (экран сам прячет то, что не открыто).
   { id: "myops", label: "Задания", sub: "мои операции", permission: "myops", block: "prod" },
-  { id: "quality", label: "ОТК", sub: "очередь на проверку · брак", permission: "quality", block: "prod" },
+  { id: "quality", label: "ОТК", sub: "очередь на проверку · брак · методики", permission: "quality", block: "prod" },
+  // «Реестр изделий» (владелец 02.12.2026: «где хранилище всех сборок с их заводскими номерами»): строка на изделие —
+  // заводской номер, КСВН, решение ОТК, паспорт, коробка, ГП. Только чтение: просмотр «Производства» или «ОТК».
+  { id: "registry", label: "Реестр изделий", sub: "заводские номера · КСВН · решения ОТК · паспорта", anyPermission: ["production", "quality"], block: "prod" },
   // Снабжение. «Оформить заявку» is a section of its own (SUPPLYMAP Portal.gs PORTAL_SECTIONS_, owner 27.08.2026).
   // NAV-SECTIONS: «Мои заявки» and «Заявки» keep their access keys but are no menu items since Витя's edits 2–3
   // (owner-approved 23.10): «Мои заявки» open from the personal card, the «Заявки» register from the «Заявки» tab of

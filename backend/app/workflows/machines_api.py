@@ -747,7 +747,7 @@ def machines(_principal: Reader, factory: Factory, now: Now) -> dict:
         units = {row["equipment_id"] for row in machines if row["equipment_id"]}
         printers = [row for row in printers if row["equipment_id"] not in units]
         # The warehouse printers and the МФУ open their device cards (warehouse_stations.py, owner 20.11.2026).
-        rows = stations(session, [*machines, *printers, *_device_rows(session, now)])
+        rows = stations(session, [*machines, *printers, *_device_rows(session, now)], now)
         machine_list = _machine_list(session, equipment, now)
     return {"now": now.isoformat(), "machines": machine_list, "rows": _agent_names(rows),
             "families": list(rules.FAMILIES)}
