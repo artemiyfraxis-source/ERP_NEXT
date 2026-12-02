@@ -1,3 +1,4 @@
+import { shipmentTitle } from "./shipmentTitle";
 import { useState } from "react";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment } from "./productionIntakeApi";
@@ -23,17 +24,17 @@ export function TrackWindow({ title, shipments, reload, close }: {
         const ready = readyForTrack(shipment) || Boolean(shipment.track_number);
         const gaps = shipment.missing_ship.filter((gap) => gap !== "трек-номер");
         const value = tracks[shipment.id] ?? "";
-        return <div key={shipment.id} className="intake-track-row" role="group" aria-label={`Трек ${shipment.number}`}>
-          <div className="intake-track-head"><strong>{shipment.number}</strong><ShipStatus status={shipment.status} />
+        return <div key={shipment.id} className="intake-track-row" role="group" aria-label={`Трек ${shipmentTitle(shipment)}`}>
+          <div className="intake-track-head"><strong>{shipmentTitle(shipment)}</strong><ShipStatus status={shipment.status} />
             <span>{formatDay(shipmentDay(shipment))} · {shipmentDateKind(shipment)}</span>
             {shipment.carrier && <span className="muted">{shipment.carrier}</span>}
             <Readiness source={shipment} gaps={shipment.missing_ship} withTrack /></div>
           <div className="intake-window-actions">
             {!ready && <span className="tone-warn">Трек вносится, когда есть УПД и ТК{gaps.length ? ` — не хватает: ${gaps.join(", ")}` : ""}</span>}
-            <label className="ship-inline">Трек-номер<input aria-label={`Трек-номер ${shipment.number}`} autoComplete="off" maxLength={255} disabled={!ready}
+            <label className="ship-inline">Трек-номер<input aria-label={`Трек-номер ${shipmentTitle(shipment)}`} autoComplete="off" maxLength={255} disabled={!ready}
               value={value} onChange={(event) => setTracks({ ...tracks, [shipment.id]: event.target.value })} /></label>
             <button type="button" className="primary" disabled={!ready || Boolean(busy) || !value.trim() || value.trim() === shipment.track_number}
-              onClick={() => void mutate(`track:${shipment.id}`, () => intakeApi.saveTrack(shipment, value), `Трек сохранён: ${shipment.number} · ${value.trim()}`)}>Сохранить трек</button>
+              onClick={() => void mutate(`track:${shipment.id}`, () => intakeApi.saveTrack(shipment, value), `Трек сохранён: ${shipmentTitle(shipment)} · ${value.trim()}`)}>Сохранить трек</button>
           </div>
         </div>;
       })}

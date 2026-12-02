@@ -72,7 +72,7 @@ def test_adding_missing_required_track_closes(shipping_api, track):
     _assert_result(_documents(shipping_api, before, track_number="TRK-42"), before, closed=True)
     with app.state.shipping_uow_factory() as uow:
         messages = list(uow.session.scalars(select(OutboxMessageRow)))
-        assert any("Трек по отправке" in str(row.payload) for row in messages)
+        assert any("Трек: " in str(row.payload) for row in messages)
 
 
 @pytest.mark.parametrize("fields", [{"upd_url": ""}, {"upd_number": ""},

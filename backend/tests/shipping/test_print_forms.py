@@ -98,7 +98,7 @@ def _row(part, name, quantity, batch="", pl="", boxes=""):
 
 
 # Шапка отправки, итоги и сводка мест PL (владелец 20.11.2026) — проверяются отдельно от полей формы 04.2.
-PL_HEAD = ("shipper", "customer", "consignee", "shipping_address", "contact", "phone", "project", "shipment", "dn", "terms",
+PL_HEAD = ("shipper", "customer", "consignee", "shipping_address", "contact", "phone", "project", "dn", "terms",
            "carrier", "track", "positions", "quantity", "total_gross", "summary")
 
 
@@ -125,13 +125,13 @@ def test_packing_list_is_one_sheet_per_box_as_form_04_2(shipping_api):
         ]},
     ]
     # Шапка — данные отправки, как в DN; итоги места; сводка всех мест (коробов больше одного).
-    head = {key: forms[0][key] for key in PL_HEAD if key not in {"shipment", "summary"}}
+    head = {key: forms[0][key] for key in PL_HEAD if key != "summary"}
     assert head == {
         "shipper": SHIPPER, "customer": "Заказчик", "consignee": "Получатель", "shipping_address": "Москва", "contact": "",
         "phone": "+7 900 000-00-00", "project": "591К.3", "dn": "DN591К.3-1", "terms": "Доставка ТК", "carrier": "СДЭК",
         "track": "", "positions": "2 позиции", "quantity": "11 шт", "total_gross": "",
     }
-    assert forms[0]["shipment"] == shipment["number"] and (forms[1]["positions"], forms[1]["quantity"]) == ("1 позиция", "4 шт")
+    assert "shipment" not in forms[0] and (forms[1]["positions"], forms[1]["quantity"]) == ("1 позиция", "4 шт")
     assert forms[0]["summary"] == forms[1]["summary"] == [
         {"place": "1", "package": "Короб", "dims": "32x25x21", "net": "11", "gross": "11,6", "seal": "П-17", "contents": "КБ1 — 6 шт; КБ2 — 5 шт"},
         {"place": "2", "package": "Короб", "dims": "", "net": "", "gross": "", "seal": "", "contents": "КБ1 — 4 шт"},
@@ -511,7 +511,8 @@ def test_storekeeper_saves_the_track_number_and_the_manager_is_notified(shipping
     uow = app.state.shipping_uow_factory()
     with uow:
         titles = [row.payload.get("title") for row in uow.session.query(OutboxMessageRow)]
-    assert f"Трек по отправке {shipment['number']}" in titles
+    track = [title for title in titles if str(title).startswith("Трек: ")]
+    assert len(track) == 1 and "ОТГ" not in track[0] and shipment["pl_number"] in track[0] and "КБ" in track[0]
 
 
 def test_documents_are_closed_to_a_user_without_shipping_sections(shipping_api):

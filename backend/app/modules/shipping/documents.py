@@ -133,7 +133,6 @@ class PackingList:
     contact: str = ""
     phone: str = ""
     project: str = ""
-    shipment: str = ""
     dn: str = ""
     terms: str = ""
     carrier: str = ""
@@ -276,7 +275,7 @@ def build_packing_lists(
             # До отгрузки PL печатают при упаковке — в «Shipping Date» стоит дата упаковки, как в образце.
             packed_at=_day(shipment.packed_at), shipped_at=_day(shipment.shipped_at or shipment.packed_at), packer=packer,
             customer=customer, consignee=shipment.receiver, shipping_address=head["address"], contact=head["contact"],
-            phone=head["phone"], project=", ".join(projects), shipment=shipment.number, dn=shipment.dn_number,
+            phone=head["phone"], project=", ".join(projects), dn=shipment.dn_number,
             terms=head["terms"], carrier=head["carrier"], track=head["track"],
             positions=_count(len(rows), "позиция", "позиции", "позиций"),
             quantity=_quantity_total([(entry.quantity, units.get(entry.item_index, "шт")) for entry in box.items]),

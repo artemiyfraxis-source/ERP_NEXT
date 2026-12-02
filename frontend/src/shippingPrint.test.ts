@@ -10,7 +10,7 @@ const pl: PackingListForm = {
   kind: "pl", title: "PL533К.10-1", number: ["PL", "533К.10", "-", "1"], place: "1", places: "2", package: "Короб",
   dims: "40x30x20", net: "9,2", gross: "9,6", seal: "", rows: [row], packed_at: "18.09.26", shipped_at: "18.09.26", packer: "Гусев А.А.",
   shipper: 'ООО "ЗЭП ФРАКСИС"', customer: "ООО «Мегатрон»", consignee: "АО «Склад»", shipping_address: "Москва, ул. Складская, 1",
-  contact: "Соколов А.", phone: "+7 900", project: "533К.10", shipment: "ОТГ-20260918-01", dn: "DN533К.10-1", terms: "Доставка ТК",
+  contact: "Соколов А.", phone: "+7 900", project: "533К.10", dn: "DN533К.10-1", terms: "Доставка ТК",
   carrier: "СДЭК", track: "", positions: "1 позиция", quantity: "200 шт", total_gross: "",
   summary: [
     { place: "1", package: "Короб", dims: "40x30x20", net: "9,2", gross: "9,6", seal: "", contents: "КБ1 — 200 шт" },
@@ -49,12 +49,14 @@ describe("buildShippingFormsHtml — PL (владелец 20.11.2026: новый
   it("prints the shipment data in label–value pairs, an empty value stays a blank cell", () => {
     const doc = parse(buildShippingFormsHtml([pl]));
 
-    expect([".shipper", ".customer", ".consignee", ".shipping-address", ".contact", ".phone", ".project", ".shipment", ".dn", ".delivery", ".track"]
+    expect([".shipper", ".customer", ".consignee", ".shipping-address", ".contact", ".phone", ".project", ".dn", ".delivery", ".track"]
       .map((css) => text(doc, `.parties ${css}`))).toEqual([
       'ООО "ЗЭП ФРАКСИС"', "ООО «Мегатрон»", "АО «Склад»", "Москва, ул. Складская, 1", "Соколов А.", "+7 900", "533К.10",
-      "ОТГ-20260918-01", "DN533К.10-1", "Доставка ТК · СДЭК", "",
+      "DN533К.10-1", "Доставка ТК · СДЭК", "",
     ]);
     expect(caption(doc, ".parties .consignee")).toBe("Грузополучатель");
+    expect(doc.body.textContent).not.toContain("Отправка");
+    expect(doc.body.textContent).not.toContain("ОТГ");
     expect(caption(doc, ".parties .contact")).toBe("Получатель");
   });
 

@@ -1,3 +1,4 @@
+import { shipmentTitle } from "./shipmentTitle";
 import { useState } from "react";
 import { PageWindow } from "./PageWindow";
 import type { DispatchShipment } from "./productionIntakeApi";
@@ -37,9 +38,9 @@ export function ShipmentDocsWindow({ shipment, rights, reload, close }: {
   const [layout, setLayout] = useState(false);
   const upd = updState(shipment);
   const active = ACTIVE.includes(shipment.status);
-  return <PageWindow label={`Документы отправки ${shipment.number}`} close={close} width={640}>
+  return <PageWindow label={`Документы отправки ${shipmentTitle(shipment)}`} close={close} width={640}>
     <section className="panel intake-window intake-docs-window">
-      <header className="page-head"><h2>Документы отправки · {shipment.number}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <header className="page-head"><h2>Документы отправки · {shipmentTitle(shipment)}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <Banners error={error || printError} notice={notice} />
       <ul className="docs-list">
         <li><strong>PL</strong><span>{shipment.pl_number}</span>
