@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { QualityChip } from "./GrnFields";
+import { GrnLink } from "./IntakeBoardView";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
-import { formatDay, formatDayMonth, formatNumber, NBSP } from "./format";
+import { formatDay, formatNumber, NBSP } from "./format";
 import { firstGapField, updGapAction, type ActionId, type BoardCard, type CardAction } from "./intakeBoard";
 import { handedOf, leftOf } from "./IntakeWindow";
 import { num, packable, permittedPack } from "./intakeStages";
-import type { ActShare } from "./dispatchPositionRows";
+import { lineGrns, type ActShare } from "./dispatchPositionRows";
 import type { DispatchShipment, IntakeAct, IntakeRow } from "./productionIntakeApi";
 import { shipmentGaps } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
@@ -58,7 +59,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
   const [positionsOpen, setPositionsOpen] = useState(true);
-  const takeable = card.column === "production" && card.group === "production" && rights.canWarehouse ? card.kbs.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
+  const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.kbs.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(takeable.filter((kb) => piecesReady(kb) > 0).map((kb) => kb.item_index)));
   const toggle = (index: string) => setChosen((current) => { const next = new Set(current); if (!next.delete(index)) next.add(index); return next; });
   const title = shipment ? shipmentTitle(shipment) : `${card.project}${card.customer ? ` · ${card.customer}` : ""}`;
@@ -71,8 +72,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const guardedClose = () => { if (leaveUnsaved(shipment?.id)) close(); };
 
   const head = <header className="page-head board-window-head">
-    <div><h2>{title}</h2><p className="muted board-window-sub">{[card.deliveryLine, card.sequence, card.note].filter(Boolean).join(" · ")}
-      {card.forecast && <> · <span className={card.forecast.late ? "tone-danger" : undefined}>прогноз готовности {formatDayMonth(card.forecast.ready)}{card.forecast.late ? " — позже срока" : ""}</span></>}</p></div>
+    <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
       {card.action && <button type="button" className={card.action.disabled ? "secondary small" : "primary small"} disabled={card.action.disabled || busy}
@@ -81,14 +81,12 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <button type="button" className="secondary small" onClick={guardedClose}>Закрыть</button>
     </div>
   </header>;
-  const status = card.blocker
-    ? <div className="board-window-blocker" role="note"><span className="tone-warn">⚠ {card.blocker.text}</span><span className="muted"> — {card.blocker.who}</span></div>
-    : card.okText ? <div className="board-window-blocker tone-ok">✓ {card.okText}</div> : null;
+  const print = (grn: string) => <GrnLink grn={grn} canPrint={rights.canWarehouse} onPrint={onPrintLabel} />;
 
   if (!shipment) {
     const production = card.column === "production";
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
-      {head}{status}
+      {head}
       <div className="board-table-wrap"><table className="board-table">
         <thead><tr>{takeable.length > 0 && <th aria-label="Принять"></th>}<th>КБ</th><th>Наименование</th>{production
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
@@ -100,9 +98,9 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
             <td className="muted" title={kb.tasks.map((task) => `${task.number} · сдано ${task.delivered} из ${task.quantity}`).join("\n")}>{kb.tasks.map((task) => task.number).join(", ") || "—"}</td></tr>
           : (shares(kb).length ? shares(kb) : [null]).map((share, index) => <tr key={`${kb.item_index}:${share?.grn ?? index}`}>
             <td>{kb.item_index}</td><td>{kb.name}</td>
-            <td>{share?.act && rights.canRollback ? <button type="button" className="link-button" title="Карточка акта приёмки: откат" aria-label={`Акт приёмки ${share.act.grn}`}
-              onClick={() => onRollback(kb, share.act!, share.quantity)}>{share.act.grn}</button> : share?.grn || dash}
-              {share && rights.canWarehouse && share.grn && <> <button type="button" className="link-button" aria-label={`Печать этикетки ${share.grn}`} onClick={() => onPrintLabel(share.grn)}>Печать</button></>}</td>
+            <td>{share?.grn ? print(share.grn) : dash}
+              {share?.act && rights.canRollback && <> <button type="button" className="link-button" title="Карточка акта приёмки: откат" aria-label={`Откатить акт приёмки ${share.act.grn}`}
+                onClick={() => onRollback(kb, share.act!, share.quantity)}>Откатить…</button></>}</td>
             <td>{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <QualityChip passport={share.act} /> : dash}</td>
             <td>{share?.act ? formatDay(share.act.received_at) : dash}</td>
             <td className="num">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
@@ -125,7 +123,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const track = shipment.track_number.trim();
   const trackNeeded = needsTrack(shipment);
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
-    {head}{status}
+    {head}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
         button={active ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-pl", label: "Сформировать PL" })}>Сформировать PL</button> : undefined} />
@@ -144,7 +142,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       {positionsOpen && <div className="board-table-wrap"><table className="board-table">
         <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Количество</th></tr></thead>
         <tbody>{picked.map((line) => <tr key={line.id}><td>{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td>{line.name}</td>
-          <td>{(line.grns?.length ? line.grns : [line.grn]).filter(Boolean).join(", ") || dash}</td><td className="num">{formatNumber(num(line.picked))}{NBSP}{line.unit}</td></tr>)}</tbody>
+          <td>{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td><td className="num">{formatNumber(num(line.picked))}{NBSP}{line.unit}</td></tr>)}</tbody>
       </table></div>}
     </div>
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}

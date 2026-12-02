@@ -80,6 +80,7 @@ from .workflows import finished_goods_api
 from .workflows import production_intake_api
 from .workflows import coax_passports_api, coax_public_passport, coax_vswr_api, instrument_concessions_api, instrument_from_stock, instrument_labels, instrument_public_passport, marking_labels, rf_kit_standards_api
 from .workflows import factory_numbers_api, marking_outside_api
+from .workflows import production_registry_api
 from .workflows import machines_api
 from .workflows import equipment_setup_model
 from .workflows import machine_writes_api
@@ -140,6 +141,8 @@ app.add_middleware(
     path_limits={"/api/techcards/kitsets": 30 * 1_048_576, "/api/production/vswr": 4 * 1_048_576, "/api/production/instruments": 30 * 1_048_576, "/api/shipping/upd-files": 30 * 1_048_576,
                  "/api/procurement/invoice-files": 30 * 1_048_576, "/api/receiving/files": 30 * 1_048_576, "/api/stock/receipts/scan": 21 * 1_048_576,
                  "/api/stock/scan/agent/jobs": 21 * 1_048_576,
+                 # МФУ: файл на печать (до 20 МБ в окне) и результат скана от агента — не общий 1 МБ (02.12: Пантум «тело слишком большое»).
+                 "/api/stock/devices/mfp": 21 * 1_048_576, "/api/stock/documents/agent/jobs": 21 * 1_048_576,
                  "/api/techcards/assembly/drawings": 30 * 1_048_576, "/api/techcards/std-figures": 18 * 1_048_576, "/api/purchasing/upd/import-edo": 30 * 1_048_576,
                  "/api/references/import": MAX_IMPORT_BODY_BYTES},
 )
@@ -210,6 +213,7 @@ app.include_router(finished_goods_api.router)
 app.include_router(production_intake_api.router)
 app.include_router(coax_vswr_api.router)
 app.include_router(coax_passports_api.router)
+app.include_router(production_registry_api.router)
 app.include_router(rf_interfaces_api.router)
 app.include_router(production_mating_api.router)
 app.include_router(production_vna_check_api.router)

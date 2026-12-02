@@ -204,7 +204,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             <td>{NEEDS_INSTRUMENT.has(check.kind) ? <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
               onChange={(event) => setPicked((current) => ({ ...current, [check.position]: event.target.value }))}>
               <option value="">{card.instruments.length ? "— выберите СИ —" : "нет действующих СИ"}</option>
-              {card.instruments.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · до {formatDay(entry.verification_due)}</option>)}
+              {card.instruments.filter((entry) => !entry.without_verification || check.kind === "dimensions").map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}
             </select> : check.kind === "vswr" && card.vswr ? <small>{card.vswr.instrument}</small> : <small>{check.tools || "—"}</small>}
               {NEEDS_INSTRUMENT.has(check.kind) && !instrumentOf(check) && <small className="tone-warn"> нужно действующее СИ</small>}</td>
             <td className="qc-result">

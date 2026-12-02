@@ -135,7 +135,7 @@ it("groups existing permission keys by navigation and lists their shared screens
     { key: "operations", label: "Системный журнал" },
   ] });
   render(<AccessPage viewerId="viewer-a" />);
-  expect(await screen.findByText("Ресурсное планирование · Оборудование · Производственный план")).toBeInTheDocument();
+  expect(await screen.findByText("Ресурсное планирование · Оборудование · Реестр изделий · Производственный план")).toBeInTheDocument();
   expect(screen.getByText("Снабжение · Первичная документация · Закупка")).toBeInTheDocument();
   const table = screen.getByRole("table");
   for (const group of ["Производство", "Снабжение", "Администрирование"]) {
@@ -171,7 +171,7 @@ it("the existing sections have one editable row for the six matrix levels", asyn
   render(<AccessPage viewerId="viewer-a" />);
   await screen.findByLabelText("Склад · Бригадир");
   const table = screen.getByRole("table");
-  for (const name of ["Оборудование · Задания", "ОТК", "Приёмка с производства — складские действия"]) {
+  for (const name of ["Оборудование · Задания", "ОТК · Реестр изделий", "Приёмка с производства — складские действия"]) {
     const row = within(table).getByText(name).closest("tr") as HTMLElement;
     expect(within(row).getAllByRole("combobox")).toHaveLength(6);
     for (const level of ["Коммерческое руководство", "Технический руководитель", "Менеджер по проектам", "Кладовщик", "Бригадир", "Оператор"]) {
@@ -251,7 +251,7 @@ it("saves the whole level matrix to /access/levels, without the rows that open n
   const save = screen.getByRole("button", { name: "Сохранить доступы уровней" });
   expect(save).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Заявки · Коммерческое руководство"), { target: { value: "" } }); // the only cell of the row
-  fireEvent.change(screen.getByLabelText("ОТК · Технический руководитель"), { target: { value: "view" } });
+  fireEvent.change(screen.getByLabelText("ОТК · Реестр изделий · Технический руководитель"), { target: { value: "view" } });
   fireEvent.change(screen.getByLabelText("Склад · Бригадир"), { target: { value: "edit" } });
   fireEvent.change(screen.getByLabelText("Оборудование · Задания · Оператор"), { target: { value: "edit" } });
   expect(save).toBeEnabled();
@@ -344,13 +344,13 @@ it("edits one person's exceptions against what the level gives", async () => {
   ]);
   const warehouseRow = within(table).getByText("Склад", { selector: ".cell-wrap" }).closest("tr")!;
   expect(within(warehouseRow).getByText("закрыт", { selector: "span" })).toBeInTheDocument(); // the level's row has it closed
-  expect((screen.getByLabelText("Исключение: ОТК") as HTMLSelectElement).value).toBe("view");
+  expect((screen.getByLabelText("Исключение: ОТК · Реестр изделий") as HTMLSelectElement).value).toBe("view");
   expect((screen.getByLabelText("Исключение: Склад") as HTMLSelectElement).value).toBe("");
   expect(within(screen.getByLabelText("Исключение: Склад")).getAllByRole("option").map((option) => option.textContent))
     .toEqual(["как у уровня", "закрыт", "просмотр", "полный"]);
 
   fireEvent.change(screen.getByLabelText("Исключение: Склад"), { target: { value: "view" } });
-  fireEvent.change(screen.getByLabelText("Исключение: ОТК"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Исключение: ОТК · Реестр изделий"), { target: { value: "" } });
   fireEvent.change(screen.getByLabelText("Исключение: Оборудование · Задания"), { target: { value: "none" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить исключения" }));
 

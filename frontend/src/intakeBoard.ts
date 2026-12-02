@@ -1,39 +1,40 @@
-import type { ProjectAddressee, ProjectForecast } from "./api";
+import type { ProjectAddressee } from "./api";
 import { isPickup, needsTrack } from "./carriers";
 import { shipmentDispatchStage } from "./dispatchStage";
-import { formatDayMonth } from "./format";
-import { isoDay } from "./Gantt";
+import { actShares, lineGrns } from "./dispatchPositionRows";
+import { formatDayMonth, formatNumber, NBSP } from "./format";
 import { dispatchBoard, kbKey, num, packable, permittedPack, recentShipment, round2 } from "./intakeStages";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { readyForTrack } from "./ShipmentCard";
-import { readiness } from "./shippingCells";
-import { shipmentGroupKey, shipmentSequence } from "./ShipmentGroupHeader";
 import { shipmentSearch } from "./shipmentSearch";
 import { shipmentTitle } from "./shipmentTitle";
 
-/* Доска «Приёмка с производства» (владелец 27.11, вариант «В»): карточка — проект или отправка на своей стадии.
-   Здесь — чистая логика: из КБ в работе и отправок получаются карточки колонок, каждая со строкой «кто это», одним
-   следующим действием и строкой «почему нельзя дальше» (что именно не внесено и кто вносит). Без количеств и без «ОТГ». */
+/* Доска «Приёмка с производства» (владелец 27.11, вариант «В»; 02.12 — «кто что делает»): карточка — проект или отправка
+   на своей стадии. Здесь — чистая логика: из КБ в работе и отправок получаются карточки колонок со списком КБ, одним
+   следующим действием роли зрителя и блоками «Менеджер» / «Склад» с тем, чего не хватает. Сроков и прогнозов на доске нет;
+   роль — всегда роль («Менеджер», «Склад»), не имя человека. */
 
 export type ColumnId = "production" | "accepted" | "packed" | "to_ship" | "shipped";
 export const COLUMNS: ReadonlyArray<readonly [ColumnId, string]> = [
   ["production", "Производство"], ["accepted", "Принято"], ["packed", "Упаковано"], ["to_ship", "На отгрузку"], ["shipped", "Отгружено"],
 ];
-export type ProductionGroup = "production" | "waiting";
-export const GROUPS: ReadonlyArray<readonly [ProductionGroup, string]> = [["production", "В производстве"], ["waiting", "В ожидании"]];
+/** «Цех сдал — принять на склад», «В работе в цехе», «В ожидании»: три группы колонки «Производство». */
+export type ProductionGroup = "handed" | "work" | "waiting";
+export const GROUPS: ReadonlyArray<readonly [ProductionGroup, string]> = [["handed", "Цех сдал — принять на склад"], ["work", "В работе в цехе"], ["waiting", "В ожидании"]];
 /** Сколько карточек колонка показывает сразу и сколько добавляет «ещё N». */
 export const PAGE_SIZE = 20;
-const HOT_DAYS = 3;
 
 export type ActionId = "accept" | "pack" | "permit" | "make-pl" | "make-dn" | "fill" | "enter-upd" | "enter-upd-number" | "enter-upd-file"
   | "enter-track" | "ship";
 export interface CardAction { id: ActionId; label: string; disabled?: boolean; note?: string }
 export interface Blocker { text: string; who: string }
-/** Короткая строка карточки («нет файла УПД», «сдано цехом 12»); `title` — полная фраза и кто вносит. */
-export interface CardStatus { text: string; tone: "warn" | "danger" | ""; title?: string }
-/** Чип срока: красный — срок прошёл, жёлтый — осталось ≤ 3 дней; в остальных случаях чипа нет. */
-export interface DueChip { text: string; tone: "danger" | "warn"; title: string }
 export interface BoardRights { canManage: boolean; canWarehouse: boolean; canDispatch: boolean }
+export type Role = "manager" | "warehouse";
+/** Чего не хватает карточке и чья это работа: чипы вида «адрес», «сформировать DN». */
+export interface Todo { manager: string[]; warehouse: string[] }
+export interface Pill { text: string; tone: "ok" | "warn" | "info" | "wait" }
+/** Строка списка КБ на карточке: «КБ1 | 500 шт | ГРН | можно упаковать». */
+export interface KbRow { index: string; qty: string; grns: string[]; pill: Pill | null; note?: string }
 
 export interface BoardCard {
   id: string;
@@ -48,28 +49,26 @@ export interface BoardCard {
   kbLine: string;
   /** Строка КБ на карточке — только номера: «КБ1–КБ41», «КБ1, КБ3, КБ5 · 3 КБ». */
   kbShort: string;
-  /** Строка под КБ — только когда чего-то нет или есть что важное; пусто — ничего не печатаем. */
-  status: CardStatus[];
-  /** Чип срока в шапке карточки — только горящий или прошедший срок. */
-  due: DueChip | null;
+  /** Сколько КБ на карточке (для счётчиков колонки и групп). */
+  kbCount: number;
+  /** Список КБ с количеством, ГРН и состоянием — карточки «Цех сдал», «Принято», «Упаковано», «На отгрузку». */
+  kbRows: KbRow[];
+  /** Приглушённая строка под списком: «ещё 39 КБ в работе, цех их пока не сдавал». */
+  more: string;
+  /** Справа в однострочной карточке «В работе в цехе» и в строке «отгружено …». */
+  brief: string;
+  todo: Todo;
+  /** «На отгрузку»: данные есть, склад отгружает — зелёный блок. */
+  shipReady: boolean;
   /** Отгруженная и закрытая: карточка в одну строку. */
   closed: boolean;
-  /** «СДЭК · срок 02.12», «самовывоз · срок —», «СДЭК · отгружено 27.11». */
-  deliveryLine: string;
   /** Код PL — с «Упаковано». */
   code: string;
-  /** «отгрузка 1 из 2», только когда у проекта несколько живых отправок. */
-  sequence: string;
-  /** Прогноз готовности по плану цеха («Производство»); `late` — позже срока. */
-  forecast: { ready: string; late: boolean } | null;
-  /** Что цех сдал и ещё что важно на карточке («сдано цехом 12»). */
-  note: string;
   blocker: Blocker | null;
-  /** «✓ всё заполнено» / «✓ закрыта»: у карточки нечего вносить. */
-  okText: string;
   action: CardAction | null;
   /** Второе, не главное действие меню «⋯». */
   extra: CardAction[];
+  /** Только для порядка карточек в колонке; на доске не показывается. */
   deadline: string | null;
   /** Данных не хватает — чип «Только с пробелами». */
   gaps: boolean;
@@ -107,36 +106,11 @@ export function kbCompact(items: Array<{ item_index: string }>): string {
   return parts.length === 1 || unique.length < 3 ? shown : `${shown} · ${unique.length} КБ`;
 }
 
-/** Слово пробела → короткое «нет …» на карточке (полные слова — в подсказке и в окне). */
-const GAP_SHORT: Record<string, string> = {
-  "тип УПД": "УПД", "№ УПД": "№ УПД", "файл УПД": "файла УПД", "трек-номер": "трека", "дата отгрузки": "даты отгрузки",
-  "адрес доставки": "адреса", "адрес": "адреса", "условия доставки": "способа доставки", "способ доставки": "способа доставки",
-  "организация": "организации", "телефон получателя": "телефона", "телефон": "телефона", "перевозчик": "ТК",
-  "разрешение на отгрузку без УПД": "разрешения без УПД",
-};
-export function missingText(gaps: string[]): string {
-  const words = [...new Set(gaps.map((gap) => GAP_SHORT[gap] ?? gap))];
-  // Нет самого УПД — «№» и «файл» к нему не добавляем.
-  const shown = words.includes("УПД") ? words.filter((word) => word !== "№ УПД" && word !== "файла УПД") : words;
-  return `нет ${shown.join(", ")}`;
-}
-
-/** Срок, который стоит показать на карточке: прошёл — красным, через ≤ 3 дня — жёлтым; иначе ничего. */
-export function dueChip(deadline: string | null | undefined, now = new Date()): DueChip | null {
-  if (!deadline) return null;
-  const day = deadline.slice(0, 10);
-  const limit = new Date(now); limit.setDate(limit.getDate() + HOT_DAYS);
-  if (day < isoDay(now)) return { text: `срок ${formatDayMonth(day)}`, tone: "danger", title: "Срок прошёл" };
-  if (day <= isoDay(limit)) return { text: `срок ${formatDayMonth(day)}`, tone: "warn", title: `До срока ${HOT_DAYS} дня или меньше` };
-  return null;
-}
-
 function deliveryText(source: { terms?: string | null; carrier?: string | null } | undefined): string {
   if (!source) return "доставка не выбрана";
   if (isPickup(source.carrier ?? "") || source.terms === "САМОВЫВОЗ") return "самовывоз";
   return source.carrier?.trim() || (source.terms === "ДОСТАВКА ТК" ? "ТК не выбрана" : "доставка не выбрана");
 }
-const dueText = (deadline: string | null | undefined) => `срок ${deadline ? formatDayMonth(deadline) : "—"}`;
 
 /** Слова сервера → кто вносит. Трек вписывает склад после УПД и ТК, «без УПД» разрешает уполномоченный по ПИН. */
 const TRACK_GAP = "трек-номер";
@@ -164,6 +138,7 @@ const GAP_FIELD: Record<string, string> = {
   "условия доставки": "Способ доставки", "способ доставки": "Способ доставки", "организация": "Организация", "телефон получателя": "Телефон",
   "телефон": "Телефон", "перевозчик": "ТК", "адрес доставки": "Адрес", "адрес": "Адрес", "тип УПД": "УПД", "№ УПД": "№ УПД", "трек-номер": "Трек",
 };
+const UPD_WORDS = new Set(["тип УПД", "№ УПД", "файл УПД", "разрешение на отгрузку без УПД"]);
 /** Поле первого пробела отправки, которое можно заполнить прямо в окне. */
 export function firstGapField(shipment: DispatchShipment): string | null {
   for (const gap of shipmentGaps(shipment)) if (GAP_FIELD[gap]) return GAP_FIELD[gap];
@@ -202,65 +177,111 @@ export function closingBlocker(shipment: DispatchShipment): Blocker | null {
   return { text: `не закрыта — нет: ${gaps.join(", ")}`, who: "закроется сама: " + (gaps.every((gap) => gap === "трек-номер") ? "вписывает склад" : gaps.includes("дата отгрузки") && gaps.length === 1 ? "дату исправляет руководитель" : "вносит склад или менеджер") };
 }
 
+/** Слово пробела от сервера → чип на карточке. «DN не сформирован» отдельно в чипы не идёт: DN — документ склада. */
+const CHIP: Record<string, string> = {
+  "условия доставки": "способ доставки", "телефон получателя": "телефон", "адрес доставки": "адрес", "перевозчик": "ТК",
+  "разрешение на отгрузку без УПД": "разрешение без УПД",
+};
+/** Работа склада: трек и дата отгрузки; всё остальное из слов сервера — данные отправки, их вносит менеджер. */
+const WAREHOUSE_GAPS = new Set(["трек-номер", "дата отгрузки"]);
+const uniq = (list: string[]) => [...new Set(list)];
+/** Пробелы по ролям: склад — трек, дата отгрузки; менеджер — способ доставки, ТК, адрес, получатель, телефон, УПД (тип, №, файл, разрешение). */
+export function splitGaps(gaps: string[]): Todo {
+  const real = gaps.filter((gap) => !/^DN\b/i.test(gap));
+  return { manager: uniq(real.filter((gap) => !WAREHOUSE_GAPS.has(gap)).map((gap) => CHIP[gap] ?? gap)), warehouse: uniq(real.filter((gap) => WAREHOUSE_GAPS.has(gap))) };
+}
+const NO_TODO: Todo = { manager: [], warehouse: [] };
+
+export interface TodoBlock { role: Role; title: string; items: string[] }
+export interface TodoView { blocks: TodoBlock[]; waiting: string[]; ready: boolean }
+const ROLE_WAITING: Record<Role, string> = { manager: "ждём менеджера", warehouse: "ждём склад" };
+/** Что показать на карточке зрителю: оба права — оба блока «Менеджер» / «Склад»; одно — свой блок, чужое — одной приглушённой
+ *  строкой «ждём менеджера: …» без кнопки; прав нет — обе приглушённые строки. «На отгрузку» без пробелов — зелёный блок. */
+export function todoView(card: Pick<BoardCard, "todo" | "shipReady">, rights: Pick<BoardRights, "canManage" | "canWarehouse">): TodoView {
+  const blocks: TodoBlock[] = []; const waiting: string[] = [];
+  for (const role of ["manager", "warehouse"] as const) {
+    const items = card.todo[role];
+    if (!items.length) continue;
+    if (role === "manager" ? rights.canManage : rights.canWarehouse) {
+      blocks.push({ role, title: role === "warehouse" ? "Склад" : items.every((item) => item.startsWith("разрешить")) ? "Менеджер" : "Менеджер · внести", items });
+    } else waiting.push(`${ROLE_WAITING[role]}: ${items.join(", ")}`);
+  }
+  return { blocks, waiting, ready: card.shipReady };
+}
+
 export interface BuildInput {
   rows: IntakeRow[];
   shipments: DispatchShipment[];
   addressees: Array<Pick<ProjectAddressee, "project" | "terms" | "carrier">>;
-  /** Прогноз цеха по проектам (`/api/shipping/forecast`); без него карточки «Производства» остаются без строки прогноза. */
-  forecasts?: Record<string, ProjectForecast>;
   rights: BoardRights;
   now?: Date;
 }
 
-/** Все карточки доски. Порядок внутри колонки: по сроку (просроченные выше), «Отгружено» — по дате отгрузки, новые сверху. */
-export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights, now = new Date() }: BuildInput): BoardCard[] {
+const qtyText = (value: number, unit: string) => `${formatNumber(value)}${NBSP}${unit}`;
+
+/** Все карточки доски. Порядок внутри колонки: по сроку, «Отгружено» — по дате отгрузки, новые сверху. */
+export function buildBoard({ rows, shipments, addressees, rights, now = new Date() }: BuildInput): BoardCard[] {
   const board = dispatchBoard(rows, shipments, now);
   const cardOf = new Map(addressees.map((card) => [norm(card.project), card]));
   const cards: BoardCard[] = [];
-  const live = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status));
-  const sequences = shipmentSequence(live.flatMap((shipment) => shipment.lines.map((line) => ({ project: line.project, shipment }))));
   const nextDeadline = (list: IntakeRow[]) => list.map((kb) => kb.deadline).filter((day): day is string => Boolean(day)).sort()[0] ?? null;
   const byProject = new Map<string, IntakeRow[]>();
   for (const row of board.rows) byProject.set(row.project, [...(byProject.get(row.project) ?? []), row]);
   const projectSearch = (kbs: IntakeRow[]) => kbs.flatMap((kb) => [kb.project, kb.customer, kb.item_index, kb.name, kb.grn ?? "", ...(kb.acts ?? []).map((act) => act.grn),
     ...kb.tasks.map((task) => task.number)]).join(" ");
+  const can = (role: Role) => role === "manager" ? rights.canManage : rights.canWarehouse;
+  /** Первое по порядку действие, которое по праву зрителя ему доступно: чужая работа кнопки не даёт. */
+  const mine = (candidates: Array<[Role, CardAction]>): CardAction | null => candidates.find(([role]) => can(role))?.[1] ?? null;
 
   // Производство и «Принято»: одна карточка на проект и стадию.
   for (const [project, kbs] of byProject) {
     const customer = kbs[0].customer;
     const piecesOf = (kb: IntakeRow) => board.pieces.get(kbKey(kb))!;
-    const delivery = deliveryText(cardOf.get(norm(project)));
-    const base = { project, customer, code: "", sequence: "", gaps: false, sortDay: "", forecast: null, closed: false };
-    for (const [group] of [["production"], ["waiting"]] as const) {
-      const here = kbs.filter((kb) => group === "production" ? piecesOf(kb).production > 0 || piecesOf(kb).ready > 0 : piecesOf(kb).waiting > 0);
-      if (!here.length) continue;
-      const handed = round2(here.reduce((sum, kb) => sum + Math.max(num(kb.delivered) - num(kb.accepted), 0), 0));
-      const acceptable = here.filter((kb) => piecesOf(kb).ready > 0 || (group === "production" && num(kb.remaining) > 0));
-      const forecast = readiness([project], forecasts, nextDeadline(here));
-      const status: CardStatus[] = [];
-      if (group === "production" && handed > 0) status.push({ text: `сдано цехом ${handed}`, tone: "" });
-      if (forecast?.late) status.push({ text: `прогноз ${formatDayMonth(forecast.ready)} — позже срока`, tone: "danger", title: "По плану цеха проект будет готов позже срока" });
-      // Принять сданное — следующий шаг склада; досрочная приёмка (цех ещё ничего не сдал) — в «⋯» и в окне.
-      const accept: CardAction = { id: "accept", label: "Принять на склад…" };
-      const canAccept = group === "production" && rights.canWarehouse && acceptable.length > 0;
-      const handedNow = acceptable.some((kb) => piecesOf(kb).ready > 0);
-      cards.push({ ...base, id: `p:${project}:${group}`, column: "production", group, kbs: here, kbLine: kbSummary(here), kbShort: kbCompact(here),
-        deliveryLine: `${delivery} · ${dueText(nextDeadline(here))}`, note: group === "waiting" ? "ждёт запуска в цех" : handed > 0 ? `сдано цехом ${handed}` : "цех пока ничего не сдал",
-        blocker: null, okText: "", deadline: nextDeadline(here), due: dueChip(nextDeadline(here), now), status, search: projectSearch(here), forecast,
-        action: canAccept && handedNow ? accept : null, extra: canAccept && !handedNow ? [{ id: "accept", label: "Принять досрочно…" }] : [] });
+    const base = { project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
+    const live = kbs.filter((kb) => piecesOf(kb).production > 0 || piecesOf(kb).ready > 0);
+    if (live.length) {
+      const handedKbs = live.filter((kb) => piecesOf(kb).ready > 0);
+      const early = live.some((kb) => num(kb.remaining) > 0);
+      if (handedKbs.length) {
+        const pill: Pill = { text: "ждёт приёмки", tone: "info" };
+        const others = live.length - handedKbs.length;
+        cards.push({ ...base, id: `p:${project}:handed`, column: "production", group: "handed", kbs: live, kbLine: kbSummary(handedKbs), kbShort: kbCompact(handedKbs), kbCount: handedKbs.length,
+          kbRows: handedKbs.map((kb) => {
+            const ready = piecesOf(kb).ready; const ordered = num(kb.needed) > 0 ? num(kb.needed) : ready;
+            return { index: kb.item_index, qty: ready >= ordered ? `цех сдал все ${formatNumber(ready)}` : `цех сдал ${formatNumber(ready)} из ${formatNumber(ordered)}`, grns: [], pill };
+          }),
+          more: others > 0 ? `ещё ${others} КБ в работе, цех их пока не сдавал` : "", blocker: null, deadline: nextDeadline(live), search: projectSearch(live),
+          action: rights.canWarehouse ? { id: "accept", label: `Принять ${handedKbs.length === 1 ? handedKbs[0].item_index : `${handedKbs.length} КБ`}…` } : null, extra: [] });
+      } else {
+        cards.push({ ...base, id: `p:${project}:work`, column: "production", group: "work", kbs: live, kbLine: kbSummary(live), kbShort: kbCompact(live), kbCount: live.length, kbRows: [],
+          brief: live.length === 1 ? `${live[0].item_index} · не сдано` : `${live.length} КБ · не сдано`, blocker: null, deadline: nextDeadline(live), search: projectSearch(live),
+          action: null, extra: rights.canWarehouse && early ? [{ id: "accept", label: "Принять досрочно…" }] : [] });
+      }
+    }
+    const waiting = kbs.filter((kb) => piecesOf(kb).waiting > 0);
+    if (waiting.length) {
+      cards.push({ ...base, id: `p:${project}:waiting`, column: "production", group: "waiting", kbs: waiting, kbLine: kbSummary(waiting), kbShort: kbCompact(waiting), kbCount: waiting.length,
+        kbRows: [], blocker: null, deadline: nextDeadline(waiting), search: projectSearch(waiting), action: null, extra: [] });
     }
     const stock = kbs.filter((kb) => packable(kb) > 0);
     if (stock.length) {
-      const packNow = stock.filter((kb) => permittedPack(kb) > 0 && kb.good_id);
-      const blocked = stock.filter((kb) => !(permittedPack(kb) > 0 && kb.good_id) && !(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
+      const allowed = (kb: IntakeRow) => permittedPack(kb) > 0 && Boolean(kb.good_id);
+      const auto = (kb: IntakeRow) => Boolean((kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
+      const packNow = stock.filter(allowed);
+      const blocked = stock.filter((kb) => !allowed(kb) && !auto(kb));
       const permit: CardAction = { id: "permit", label: "Разрешить упаковку…" };
-      const blocker: Blocker | null = blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер или склад" } : null;
-      cards.push({ ...base, id: `p:${project}:accepted`, column: "accepted", kbs: stock, kbLine: kbSummary(stock), kbShort: kbCompact(stock), deliveryLine: `${delivery} · ${dueText(nextDeadline(stock))}`,
-        note: "", okText: "", deadline: nextDeadline(stock), due: dueChip(nextDeadline(stock), now), search: projectSearch(stock), blocker,
-        status: blocker ? [{ text: `нет разрешения упаковки: ${kbCompact(blocked)}`, tone: "warn", title: `${blocker.text} — ${blocker.who}` }] : [],
-        action: rights.canDispatch && packNow.length ? { id: "pack", label: `Упаковать ${packNow.map((kb) => kb.item_index).slice(0, 3).join(", ")}${packNow.length > 3 ? " и др." : ""}…` }
-          : rights.canDispatch && blocked.length ? permit : null,
-        extra: rights.canDispatch && blocked.length && packNow.length ? [permit] : [] });
+      const blocker: Blocker | null = blocked.length ? { text: `${blocked.map((kb) => kb.item_index).slice(0, 4).join(", ")}: нет разрешения упаковки`, who: "даёт менеджер" } : null;
+      const candidates: Array<[Role, CardAction]> = [];
+      if (packNow.length) candidates.push(["warehouse", { id: "pack", label: `Упаковать ${packNow.map((kb) => kb.item_index).slice(0, 3).join(", ")}${packNow.length > 3 ? " и др." : ""}…` }]);
+      if (blocked.length) candidates.push(["manager", permit]);
+      const action = mine(candidates);
+      cards.push({ ...base, id: `p:${project}:accepted`, column: "accepted", kbs: stock, kbLine: kbSummary(stock), kbShort: kbCompact(stock), kbCount: stock.length,
+        kbRows: stock.map((kb) => ({ index: kb.item_index, qty: qtyText(packable(kb), kb.unit), grns: uniq(actShares(kb, shipments).map((share) => share.grn).filter(Boolean)),
+          pill: blocked.includes(kb) ? { text: "нет разрешения", tone: "warn" as const } : { text: "можно упаковать", tone: "ok" as const } })),
+        deadline: nextDeadline(stock), search: projectSearch(stock), blocker, action,
+        todo: { manager: blocked.length ? [`разрешить упаковку ${kbCompact(blocked)}`] : [], warehouse: [] },
+        // Менеджер разрешает; склад, которому кнопку не дали, всё равно может разрешить через «⋯» (владелец 27.11).
+        extra: rights.canDispatch && blocked.length && action?.id !== "permit" ? [permit] : [] });
     }
   }
 
@@ -270,68 +291,66 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
     if (!stage || stage === "waiting" || stage === "production" || stage === "ready") continue;
     if (stage === "shipped" && !recentShipment(shipment, now)) continue;
     const projects = [...new Set(shipment.lines.map((line) => line.project))];
-    const first = projects[0] ?? "";
     const kbs = shipment.lines.filter((line) => num(line.picked) > 0 || shipment.lines.every((other) => !(num(other.picked) > 0)));
     const column: ColumnId = stage === "accepted" ? "accepted" : stage;
     const closed = shipment.status === "Закрыта";
-    const trackWord = shipment.track_number.trim() ? ` · трек ${shipment.track_number.trim()}` : "";
     const delivery = deliveryText(shipment);
-    let blocker: Blocker | null = null; let action: CardAction | null = null; const extra: CardAction[] = []; let okText = "";
-    let statusText = "";
+    let blocker: Blocker | null = null; let action: CardAction | null = null; const extra: CardAction[] = [];
+    let todo: Todo = NO_TODO; let shipReady = false; let pill: Pill | null = null; let brief = "";
     if (column === "accepted") {
       const picked = shipment.lines.some((line) => num(line.picked) > 0);
       if (!picked) {
         // «Новая» заявка, в которую ничего не набрано: PL сервер не выдаст — сначала набрать (окно упаковки).
-        blocker = { text: "ничего не набрано", who: "набирает склад или менеджер в окне упаковки" };
-        statusText = "ничего не набрано";
-        if (rights.canDispatch) action = { id: "pack", label: "Открыть упаковку…" };
+        blocker = { text: "ничего не набрано", who: "набирает склад в окне упаковки" };
+        todo = { manager: [], warehouse: ["набрать позиции"] };
+        action = mine([["warehouse", { id: "pack", label: "Открыть упаковку…" }]]);
       } else {
-        blocker = { text: "нет: PL — не сформирован", who: "формирует склад или менеджер" };
-        statusText = "нет PL";
-        if (rights.canDispatch) action = { id: "make-pl", label: "Сформировать PL" };
+        blocker = { text: "нет: PL — не сформирован", who: "формирует склад" };
+        todo = { manager: [], warehouse: ["сформировать PL"] };
+        action = mine([["warehouse", { id: "make-pl", label: "Сформировать PL" }]]);
       }
     } else if (column === "packed") {
       blocker = shipmentBlocker(shipment);
-      const { docs, gaps } = shipmentMissing(shipment);
-      if (blocker) statusText = missingText([...docs, ...gaps]);
+      const gaps = shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap));
+      const split = splitGaps(gaps);
+      const docs = !shipment.pl_number ? ["сформировать PL"] : !shipment.dn_number ? ["сформировать DN"] : [];
+      todo = { manager: split.manager, warehouse: [...docs, ...split.warehouse] };
+      pill = { text: "упаковано", tone: "ok" };
       const upd = updGapAction(shipment);
-      if (rights.canDispatch) {
-        if (!shipment.pl_number) action = { id: "make-pl", label: "Сформировать PL" };
-        else if (!shipment.dn_number) action = { id: "make-dn", label: "Сформировать DN" };
-        else if (upd) action = upd;
-        else if (needsTrack(shipment) && !shipment.track_number.trim() && readyForTrack(shipment)) action = { id: "enter-track", label: "Вписать трек…" };
-        else if (firstGapField(shipment)) action = { id: "fill", label: "Заполнить данные…" };
-      }
+      const dataGap = gaps.some((gap) => GAP_FIELD[gap] && !UPD_WORDS.has(gap) && gap !== "трек-номер");
+      const candidates: Array<[Role, CardAction]> = [];
+      if (!shipment.pl_number) candidates.push(["warehouse", { id: "make-pl", label: "Сформировать PL" }]);
+      else if (!shipment.dn_number) candidates.push(["warehouse", { id: "make-dn", label: "Сформировать DN" }]);
+      if (dataGap) candidates.push(["manager", { id: "fill", label: "Внести данные…" }]);
+      else if (upd) candidates.push(["manager", upd]);
+      if (needsTrack(shipment) && !shipment.track_number.trim() && readyForTrack(shipment)) candidates.push(["warehouse", { id: "enter-track", label: "Вписать трек…" }]);
+      action = mine(candidates);
     } else if (column === "to_ship") {
-      okText = "всё заполнено — можно отгружать";
+      shipReady = true;
       if (rights.canWarehouse) action = { id: "ship", label: "Отгрузить" };
       else if (rights.canManage) action = { id: "ship", label: "Отгрузить", disabled: true, note: "отгружает склад" };
-    } else {
-      if (closed) okText = "закрыта";
-      else {
-        blocker = closingBlocker(shipment);
-        if (!blocker) okText = "закроется сама";
-        const missing = closingGaps(shipment);
-        if (missing.length) statusText = missingText(missing);
-        if (rights.canDispatch) {
-          if (missing.includes("№ УПД")) action = !shipment.upd_type || shipment.upd_type === "БЕЗ УПД" ? { id: "enter-upd", label: "Внести УПД…" } : { id: "enter-upd-number", label: "Вписать № УПД…" };
-          else if (missing.includes("файл УПД")) action = { id: "enter-upd-file", label: "Загрузить УПД…" };
-          else if (missing.includes("трек-номер")) action = { id: "enter-track", label: "Вписать трек…" };
-        }
-      }
+    } else if (!closed) {
+      blocker = closingBlocker(shipment);
+      const missing = closingGaps(shipment);
+      todo = splitGaps(missing);
+      brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
+      const candidates: Array<[Role, CardAction]> = [];
+      if (missing.includes("№ УПД")) candidates.push(["manager", !shipment.upd_type || shipment.upd_type === "БЕЗ УПД" ? { id: "enter-upd", label: "Внести УПД…" } : { id: "enter-upd-number", label: "Вписать № УПД…" }]);
+      else if (missing.includes("файл УПД")) candidates.push(["manager", { id: "enter-upd-file", label: "Загрузить УПД…" }]);
+      if (missing.includes("трек-номер")) candidates.push(["warehouse", { id: "enter-track", label: "Вписать трек…" }]);
+      action = mine(candidates);
     }
-    const sequence = sequences.get(shipmentGroupKey({ project: first, shipment })) ?? "";
-    const live = ["Новая", "Собрана", "Упакована"].includes(shipment.status);
-    const [position, total] = sequence.split(" из ");
+    if (stage === "shipped" && !brief) brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
+    const shown = column === "shipped" ? [] : kbs;
+    const kbRows: KbRow[] = shown.map((line, index) => ({
+      index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill,
+      ...(column === "to_ship" && index === 0 ? { note: [delivery, shipment.upd_number ? `УПД № ${shipment.upd_number}` : ""].filter(Boolean).join(" · ") } : {}),
+    }));
     cards.push({
       id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], shipment,
-      kbLine: kbSummary(kbs), kbShort: kbCompact(kbs), closed, due: stage === "shipped" ? null : dueChip(shipment.deadline, now),
-      status: statusText && blocker ? [{ text: statusText, tone: "warn", title: `${blocker.text} — ${blocker.who}` }] : [],
-      deliveryLine: stage === "shipped" ? `${delivery} · отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`
-        : `${delivery}${trackWord} · ${dueText(shipment.deadline)}`,
-      code: column === "accepted" ? "" : shipment.pl_number, sequence: live && Number(total) > 1 ? `отгрузка ${position} из ${total}` : "",
-      note: "", forecast: null, blocker, okText, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
-      search: [shipmentSearch(shipment).join(" "), shipment.customer, shipmentTitle(shipment)].join(" "),
+      kbLine: kbSummary(kbs), kbShort: kbCompact(kbs), closed, kbCount: new Set(shipment.lines.filter((line) => num(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size,
+      kbRows, more: "", brief, todo, shipReady, blocker, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
+      code: column === "accepted" ? "" : shipment.pl_number, search: [shipmentSearch(shipment).join(" "), shipment.customer, shipmentTitle(shipment)].join(" "),
       sortDay: shipment.shipped_at ?? "",
     });
   }
@@ -345,19 +364,12 @@ export function buildBoard({ rows, shipments, addressees, forecasts = {}, rights
   return cards.sort((a, b) => a.column === b.column ? order(a, b) : COLUMNS.findIndex(([id]) => id === a.column) - COLUMNS.findIndex(([id]) => id === b.column));
 }
 
-export interface BoardFilter { query: string; mine: boolean; gaps: boolean; hot: boolean; customer: string }
-export const NO_FILTER: BoardFilter = { query: "", mine: false, gaps: false, hot: false, customer: "" };
+export interface BoardFilter { query: string; mine: boolean; gaps: boolean; customer: string }
+export const NO_FILTER: BoardFilter = { query: "", mine: false, gaps: false, customer: "" };
 
-export function isHot(card: BoardCard, now = new Date()): boolean {
-  if (!card.deadline || card.column === "shipped") return false;
-  const limit = new Date(now); limit.setDate(limit.getDate() + HOT_DAYS);
-  return card.deadline.slice(0, 10) <= isoDay(limit);
-}
-
-export function matchesFilter(card: BoardCard, filter: BoardFilter, now = new Date()): boolean {
+export function matchesFilter(card: BoardCard, filter: BoardFilter): boolean {
   if (filter.mine && !(card.action && !card.action.disabled)) return false;
   if (filter.gaps && !card.gaps && !card.blocker) return false;
-  if (filter.hot && !isHot(card, now)) return false;
   if (filter.customer && card.customer !== filter.customer) return false;
   const words = filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;

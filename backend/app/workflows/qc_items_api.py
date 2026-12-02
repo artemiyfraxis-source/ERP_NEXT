@@ -59,7 +59,7 @@ from app.shared.http_auth import (
 
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .otk_passport_print import print_after_accept
-from .qc_plan_api import _usable, build_plan
+from .qc_plan_api import _usable, build_plan, usable_controls
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 
@@ -524,7 +524,9 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                       "disposition": review.disposition.value if review.disposition else None}
                      for review in reversed(reviews)],
         "instruments": [{"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
-                         "verification_due": _iso(entry.verification_due)} for entry in usable],
+                         "verification_due": _iso(entry.verification_due), "without_verification": False} for entry in usable] + [
+            {"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
+             "verification_due": None, "without_verification": True} for entry in usable_controls(registry.values())],
         "defects": plan["defects"], "sto": plan["sto"],
         "machine": {"vna": bool(context["coax"]), "analyser_id": analyser,
                     "link": f"?section=machines&tab=vna&otk_serial={serial.factory_number or serial.serial_number}"},

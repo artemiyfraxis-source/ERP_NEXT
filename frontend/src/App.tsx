@@ -49,6 +49,7 @@ const MachinesPage = lazy(() => import("./MachinesPage").then(module => ({ defau
 const EquipmentSetupPage = lazy(() => import("./EquipmentSetupPage").then(module => ({ default: module.EquipmentSetupPage })));
 import { ProductionPlanPage } from "./ProductionPlanPage";
 import { QualityPage } from "./QualityPage";
+const ProductionRegistry = lazy(() => import("./ProductionRegistry").then((module) => ({ default: module.ProductionRegistry })));
 import { RequestsPage } from "./RequestsPage";
 import { ReceivingPage } from "./ReceivingPage";
 import { WarehousePage } from "./WarehousePage";
@@ -464,6 +465,7 @@ export function App() {
         </section>}
         {activeSection === "myops" && <ProductionPage principal={principal} mine />}
         {activeSection === "quality" && <QualityPage principal={principal} />}
+        {activeSection === "registry" && <Suspense fallback={<div className="empty">Загрузка…</div>}><ProductionRegistry /></Suspense>}
         {activeSection === "references" && <ReferencesPage key={visit} principal={principal} />}
         {activeSection === "notifications" && <NotificationsPage />}
         {activeSection === "operations" && <OperationsPage />}

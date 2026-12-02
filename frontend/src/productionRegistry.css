@@ -1,0 +1,47 @@
+/* «Реестр изделий» и «ОТК → Методики» (владелец 02.12.2026). */
+.registry-page .page-head .reg-period { margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.registry-page .page-head .reg-period b { color: var(--foreground); font-weight: 600; }
+.registry-page .reg-statuses { margin-bottom: 8px; }
+.reg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.reg-toolbar select { width: auto; }
+.reg-date { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.reg-date input { width: auto; font-variant-numeric: tabular-nums; }
+.reg-fn { font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
+.reg-task { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
+.reg-passport { display: inline-flex; gap: 8px; align-items: baseline; white-space: nowrap; }
+.reg-passport .link-button { padding: 0; }
+
+/* Методики ОТК: список документов слева, текст с оглавлением справа. */
+.qc-methods { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
+.qc-methods-list { display: grid; gap: 8px; position: sticky; top: 8px; }
+.qc-method-pick { display: grid; gap: 4px; text-align: left; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); cursor: pointer; }
+.qc-method-pick:hover { border-color: var(--primary); }
+.qc-method-pick.on { border-color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
+.qc-method-pick b { font-size: 14px; font-variant-numeric: tabular-nums; }
+.qc-method-pick span { font-size: 13px; color: var(--muted-foreground); }
+.qc-method-doc { min-width: 0; padding: 16px 24px 24px; }
+.qc-method-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.qc-method-bar .qc-method-meta { margin-right: auto; font-size: 13px; color: var(--muted-foreground); }
+.qc-method-toc { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); }
+.qc-method-toc h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.qc-method-toc ol { margin: 0; padding: 0; list-style: none; columns: 2 320px; column-gap: 24px; font-size: 13px; }
+.qc-method-toc li { break-inside: avoid; padding: 2px 0; }
+.qc-method-toc li.sub { padding-left: 16px; }
+.qc-method-toc a { color: var(--foreground); text-decoration: none; }
+.qc-method-toc a:hover, .qc-method-toc a:focus-visible { color: var(--primary); text-decoration: underline; }
+.qc-method-text.vna-method { max-width: none; }
+.qc-method-text h2, .qc-method-text h3, .qc-method-text h4 { scroll-margin-top: 16px; }
+.qc-method-text h3 { margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
+.qc-method-text h4 { margin: 12px 0 8px; font-size: 14px; font-weight: 600; }
+.qc-method-text.vna-method .vna-method-table { table-layout: auto; }
+.qc-method-text.vna-method .vna-method-table th:nth-child(n) { width: auto; }
+/* Слова не рвутся по буквам: колонка «Код» одной строкой, «Класс» и прочие переносятся по слогам. */
+.qc-method-text.vna-method .vna-method-table th, .qc-method-text.vna-method .vna-method-table td { overflow-wrap: break-word; hyphens: auto; }
+.qc-method-text.vna-method .vna-method-table td:first-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qc-method-text .table-wrap { margin: 8px 0 12px; }
+
+@media (max-width: 1100px) {
+  .qc-methods { grid-template-columns: 1fr; }
+  .qc-methods-list { position: static; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+}
+

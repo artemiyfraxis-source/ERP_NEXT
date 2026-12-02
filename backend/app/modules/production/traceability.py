@@ -256,6 +256,7 @@ class InstrumentStatus(str, Enum):
 class InstrumentKind(str, Enum):
     MEASURING = "Средство измерений"
     ACCESSORY = "Принадлежность"
+    CONTROL = "Средство контроля"  # линейка, рулетка: поверка не требуется, годится только для «Размеры» в ОТК
 
 
 class InstrumentFileKind(str, Enum):
@@ -847,7 +848,15 @@ class MeasurementInstrument:
     measurement_category: str = ""
     custom_fields: dict = field(default_factory=dict)
 
-    def validate_for(self, moment: datetime) -> None:
+    def validate_for(self, moment: datetime, *, allow_control: bool = False) -> None:
+        """`allow_control` — проверка «Размеры» в ОТК: средство контроля без поверки годится, пока оно в работе."""
+        if self.kind is InstrumentKind.CONTROL:
+            if not allow_control:
+                raise ProductionValidationError(
+                    f"{self.inventory_number} — средство контроля без поверки: годится только для проверки «Размеры»")
+            if self.status is not InstrumentStatus.ACTIVE:
+                raise ProductionValidationError(f"СИ {self.inventory_number} не используется")
+            return
         if self.kind is InstrumentKind.ACCESSORY:
             raise ProductionValidationError(f"{self.inventory_number} — принадлежность, не средство измерений")
         if self.status is InstrumentStatus.UNVERIFIED:
