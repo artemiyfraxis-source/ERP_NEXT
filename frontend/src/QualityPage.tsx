@@ -21,7 +21,7 @@ import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
 import { QcDecisionWindow } from "./QcRejectWindow";
 import { QualityMethods } from "./QualityMethods";
-import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
+import { qualityApi, type PassportQueue, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
 import "./quality.css";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<boolean>;
@@ -297,9 +297,17 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const [returning, setReturning] = useState(false);
   const [returnReason, setReturnReason] = useState("");
   const [printError, setPrintError] = useState("");
+  const [queue, setQueue] = useState<PassportQueue | null>(null);
   const active = instruments.filter((item) => item.kind === "Средство измерений" && item.status === "Действует");
   const validIds = (ids: string[]) => [...new Set(ids)].filter((id) => active.some((item) => item.id === id));
   const available = Number(box.available);
+
+  useEffect(() => {
+    if (!canPrint) return;
+    let alive = true;
+    qualityApi.passportQueue().then((loaded) => { if (alive) setQueue(loaded); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [canPrint, box.task_id]);
 
   useEffect(() => {
     let alive = true;
@@ -403,6 +411,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
               onClick={() => void passport(unit.position)}>{unit.factory_number || `№ ${unit.position}`}</button>)}
             {passed.length > 12 && <span className="muted">ещё {passed.length - 12}</span>}
           </span>}
+          {canPrint && queue && queue.waiting > 0 && <small className={queue.online ? "muted" : "tone-warn"} role="status">
+            {queue.online ? `Паспорта в очереди печати: ${queue.waiting}` : `Паспорт в очереди печати — принтер не на связи (${queue.waiting})`}</small>}
           {printError && <small className="danger-text" role="alert">{printError}</small>}
         </div>}
         <h3>Средства измерения</h3>
