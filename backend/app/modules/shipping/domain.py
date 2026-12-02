@@ -118,6 +118,9 @@ class FinishedGood:
     before_erp: Decimal = Decimal("0")
     # Место хранения принятого на складе ГП (стеллаж, полка): одно на КБ, последняя приёмка с местом его заменяет.
     location: str = ""
+    # Передано в КБ из запаса без заказа (0232): входит в accepted ходом «transfer» без акта и нового ГРН — штуки
+    # остаются под ГРН партии запаса. Откат приёмки их не трогает.
+    transferred: Decimal = Decimal("0")
 
     grn_id: UUID | None = None
     grn_category: str | None = None
@@ -213,7 +216,7 @@ class FinishedGood:
         """Откат приёмки (руководитель, с причиной): принятое снова «В производстве». Только то, что лежит на складе
         неупакованным и принято в ERP: упакованное и отгруженное сначала возвращают своими откатами."""
         amount = _positive(quantity, "Количество отката приёмки")
-        if amount > self.accepted - self.shipped or amount > self.accepted - self.before_erp:
+        if amount > self.accepted - self.shipped or amount > self.accepted - self.before_erp - self.transferred:
             raise ShippingValidationError("Откатить приёмку можно только принятое в ERP и не упакованное")
         return replace(self, accepted=self.accepted - amount, version=self.version + 1)
 
@@ -265,6 +268,9 @@ class MoveKind(str, Enum):
     SHIP = "ship"
     # Откат назад руками руководителя, всегда с причиной.
     CORRECTION = "correction"
+    # Штуки из запаса без заказа переданы в КБ (0232): без акта, под ГРН партии запаса. Последним — сеялка CI берёт
+    # первое значение CHECK (infrastructure.py, FINISHED_GOODS_MOVE_CHECKS).
+    TRANSFER = "transfer"
 
 
 MOVE_KIND_LABELS = {
@@ -273,6 +279,7 @@ MOVE_KIND_LABELS = {
     MoveKind.UNPACK: "Возврат на склад",
     MoveKind.SHIP: "Отгружено",
     MoveKind.CORRECTION: "Откат",
+    MoveKind.TRANSFER: "Из запаса без заказа",
 }
 
 # Какой ход из какого состояния в какое ведёт (та же таблица — CHECK журнала в миграции 0111).
@@ -286,6 +293,7 @@ MOVE_ROUTES: dict[MoveKind, frozenset[tuple[GoodsState, GoodsState]]] = {
         (GoodsState.PACKED, GoodsState.ACCEPTED),
         (GoodsState.ACCEPTED, GoodsState.PRODUCTION),
     }),
+    MoveKind.TRANSFER: frozenset({(GoodsState.PRODUCTION, GoodsState.ACCEPTED)}),
 }
 
 
@@ -379,15 +387,21 @@ def balance_moves(
     zero = Decimal("0")
     old = (before.accepted, before.shipped, before.sent) if before is not None else (zero, zero, zero)
     accepted, packed, shipped = (after.accepted - old[0], after.shipped - old[1], after.sent - old[2])
-    if not (accepted or packed or shipped):
+    # Передача из запаса (0232) — часть прироста «принято» ходом TRANSFER, без акта; назад её не откатывают.
+    transfer = after.transferred - (before.transferred if before is not None else zero)
+    if not (accepted or packed or shipped or transfer):
         return ()
     if context is None:
         raise ShippingValidationError("Остаток готовой продукции меняется только с записью в журнал ГП")
     if (accepted < 0 or shipped < 0) and not context.correction:
         raise ShippingValidationError("Назад по состояниям ГП — только откат руководителя с причиной")
+    if transfer < 0 or (transfer > 0 and accepted < transfer):
+        raise ShippingValidationError("Переданное из запаса входит в принятое и назад не откатывается")
     steps: list[tuple[MoveKind, Decimal, GoodsState, GoodsState]] = []
-    if accepted > 0:
-        steps.append((MoveKind.ACCEPT, accepted, GoodsState.PRODUCTION, GoodsState.ACCEPTED))
+    if accepted - transfer > 0:
+        steps.append((MoveKind.ACCEPT, accepted - transfer, GoodsState.PRODUCTION, GoodsState.ACCEPTED))
+    if transfer > 0:
+        steps.append((MoveKind.TRANSFER, transfer, GoodsState.PRODUCTION, GoodsState.ACCEPTED))
     if packed > 0:
         steps.append((MoveKind.PACK, packed, GoodsState.ACCEPTED, GoodsState.PACKED))
     if shipped > 0:
@@ -487,6 +501,111 @@ def roll_back_acts(
             if left <= 0:
                 break
     return tuple(replace(act, rolled_back=taken[index]) if taken[index] else act for index, act in enumerate(acts))
+
+
+# ── Запас ГП без заказа (0232) ──────────────────────────────────────────────────────────────────────────────────
+# Партия готовых изделий на складе ГП, не привязанная к КБ заказа: свой ГРН и этикетка при приходе, «годная», как только
+# лежит на складе (выпущена актом кладовщика, как приёмка из производства). Позже штуки передаются в КБ заявки на
+# отгрузку (ход TRANSFER); `assigned` — сколько уже передано, свободно `quantity − assigned`.
+
+
+class LotOrigin(str, Enum):
+    # Остаток: сделано под заказ КБ, лишнее осталось на складе (КБ-источник — для истории, остаток КБ не меняет).
+    LEFTOVER = "leftover"
+    # Сделано на склад, без заказа.
+    STOCK = "stock"
+    # Излишек цеха: при приёмке из производства сверх заказа КБ — принимается сам, отдельной партией (владелец 02.12).
+    SURPLUS = "surplus"
+
+
+LOT_ORIGIN_LABELS = {
+    LotOrigin.LEFTOVER: "остаток",
+    LotOrigin.SURPLUS: "излишек",
+    LotOrigin.STOCK: "на склад, без заказа",
+}
+LOT_ARTICLE_MAX, LOT_NAME_MAX, LOT_UNIT_MAX = 255, 512, 64
+
+
+def lot_origin_text(origin: LotOrigin, project: str = "", item_index: str = "") -> str:
+    """«остаток 394К.8 · КБ2», «излишек 394К.8 · КБ2», «на склад, без заказа» — КБ-источник берётся при чтении."""
+    label = LOT_ORIGIN_LABELS[origin]
+    if origin is LotOrigin.STOCK:
+        return label
+    return f"{label} {' · '.join(part for part in (str(project or '').strip(), str(item_index or '').strip()) if part)}".strip()
+
+
+def kb_lot_article(article: str, project: str, item_index: str) -> str:
+    """Артикул партии из КБ: её артикул КД, а у КБ без артикула — «проект КБ», как в строке артикула этикетки акта."""
+    return str(article or "").strip() or f"{str(project or '').strip()} {str(item_index or '').strip()}".strip()
+
+
+def _bounded(value: str | None, label: str, limit: int) -> str:
+    text = _text(value, label)
+    if len(text) > limit:
+        raise ShippingValidationError(f"{label} — не длиннее {limit} символов")
+    return text
+
+
+@dataclass(frozen=True)
+class StockLot:
+    id: UUID
+    version: int
+    origin: LotOrigin
+    origin_good_id: UUID | None
+    article: str
+    name: str
+    unit: str
+    quantity: Decimal
+    reason: str
+    received_at: date
+    actor: str
+    actor_id: UUID
+    created_at: datetime
+    location: str = ""
+    assigned: Decimal = Decimal("0")
+    grn: str = ""
+    grn_id: UUID | None = None
+    grn_category: str | None = None
+    grn_context: dict | None = None
+    grn_contract_version: int | None = None
+    material_owner_id: UUID | None = None
+    quality_state: str | None = None
+    quality_basis: str | None = None
+    quality_decided_by: UUID | None = None
+    quality_decided_at: datetime | None = None
+    quality_version: int | None = None
+    expiry_required: bool | None = None
+
+    @classmethod
+    def create(
+        cls, *, id: UUID, origin: LotOrigin, origin_good_id: UUID | None, article: str, name: str, unit: str,
+        quantity: Decimal, reason: str, received_at: date, actor: str, actor_id: UUID | None, created_at: datetime,
+        location: str = "",
+    ) -> StockLot:
+        origin = LotOrigin(origin)
+        if (origin is LotOrigin.STOCK) != (origin_good_id is None):
+            raise ShippingValidationError(
+                "Остаток и излишек ссылаются на КБ, откуда они; запас «на склад» — без КБ")
+        amount = _positive(quantity, "Количество")
+        if amount.as_tuple().exponent < -6:
+            raise ShippingValidationError("Количество: не более 6 знаков после запятой")
+        place = str(location or "").strip()
+        if len(place) > LOCATION_MAX:
+            raise ShippingValidationError(f"Место хранения — не длиннее {LOCATION_MAX} символов")
+        if actor_id is None:
+            raise ShippingValidationError("Для прихода ГП нужен идентификатор ответственного")
+        return cls(
+            id=id, version=1, origin=origin, origin_good_id=origin_good_id,
+            article=_bounded(article, "Артикул", LOT_ARTICLE_MAX), name=_bounded(name, "Наименование", LOT_NAME_MAX),
+            unit=_bounded(unit, "Единица", LOT_UNIT_MAX), quantity=amount, reason=_text(reason, "Причина"),
+            received_at=received_at, actor=_text(actor, "Кто принял"), actor_id=actor_id, created_at=created_at,
+            location=place,
+        )
+
+    @property
+    def free(self) -> Decimal:
+        """Ещё не передано в КБ заявок."""
+        return self.quantity - self.assigned
 
 
 ADDRESSEE_CONTACT_FIELDS =("shipping_point", "contact", "phone")

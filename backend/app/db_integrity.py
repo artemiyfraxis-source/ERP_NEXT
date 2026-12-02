@@ -13,6 +13,9 @@
   «Со склада») over the lot РЕЗЕРВ, holders on a missing lot, duplicate lot keys (warehouse, ГРН, упаковка), the
   lot key constraint missing, rows whose foreign key points nowhere, foreign keys left NOT VALID (PostgreSQL), KBs
   whose finished-goods acceptance acts don't sum to their «принято» moves less what was shipped before ERP;
+  finished-goods stock lots (0232) whose «передано» differs from their transfers, KBs whose «передано из запаса»
+  differs from their transfers or 'transfer' moves, transfers without their matching move, transfers over-taken by
+  shipment line lots;
 - the revision after is not the head of the migrations directory.
 New tables and new rows are fine.
 
@@ -88,6 +91,11 @@ _COUNT_LABELS = {
     "finished_goods_acts_mismatch":
         "КБ, где штуки актов приёмки ГП не равны ходам «принято» без отгруженного до ERP",
     "shipment_line_lots_mismatch": "строки отправок, где штуки партий ГРН не равны набранному",
+    "stock_lots_assigned_mismatch": "партии запаса ГП, где «передано в КБ» не равно сумме их передач",
+    "finished_goods_transferred_mismatch":
+        "КБ, где «передано из запаса» не равно сумме передач в неё или ходам «transfer» журнала",
+    "lot_transfers_move_mismatch": "передачи запаса в КБ, чей ход журнала не «transfer» той же КБ на те же штуки",
+    "lot_transfers_over_taken": "передачи запаса, из которых строки отправок взяли больше переданного",
 }
 
 # Акты приёмки ГП (0128) сверяются с журналом ГП.
@@ -97,6 +105,10 @@ GOOD_ACTS = "finished_goods_acts"
 # Партии строк отправок (0173): Σ штук партий строки = её набранному.
 SHIPMENT_LINES = "shipment_lines"
 LINE_LOTS = "shipment_line_lots"
+# Запас ГП без заказа (0232): передано из партии = Σ её передач; у КБ — Σ передач = Σ ходов «transfer»; строки отправок
+# берут из передачи не больше переданного.
+STOCK_LOTS = "finished_goods_stock_lots"
+LOT_TRANSFERS = "finished_goods_lot_transfers"
 _SUM_LABELS = {
     "stock_total": "сумма остатков по партиям (ПРИХОД − СПИСАНО)",
     "reserved_total": "сумма РЕЗЕРВА по партиям",
@@ -231,6 +243,32 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
         counts["shipment_line_lots_mismatch"] = int(scalar(
             f"SELECT count(*) FROM {q(SHIPMENT_LINES)} l WHERE abs(l.{q('picked')} - {lots}) > {_EPS}"
         ))
+
+    if schema.has(STOCK_LOTS, "id", "assigned") and schema.has(LOT_TRANSFERS, "id", "lot_id", "finished_good_id",
+                                                                 "move_id", "quantity")             and schema.has(GOODS, "id", "transferred") and schema.has(GOOD_MOVES, "id", "finished_good_id", "kind", "quantity"):
+        given = f"COALESCE((SELECT sum(t.{q('quantity')}) FROM {q(LOT_TRANSFERS)} t WHERE t.{q('lot_id')} = l.{q('id')}), 0)"
+        counts["stock_lots_assigned_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(STOCK_LOTS)} l WHERE abs(l.{q('assigned')} - {given}) > {_EPS}"
+        ))
+        received = (f"COALESCE((SELECT sum(t.{q('quantity')}) FROM {q(LOT_TRANSFERS)} t"
+                    f" WHERE t.{q('finished_good_id')} = g.{q('id')}), 0)")
+        moved = (f"COALESCE((SELECT sum(m.{q('quantity')}) FROM {q(GOOD_MOVES)} m WHERE m.{q('finished_good_id')} = g.{q('id')}"
+                 f" AND m.{q('kind')} = 'transfer'), 0)")
+        counts["finished_goods_transferred_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(GOODS)} g WHERE abs(g.{q('transferred')} - {received}) > {_EPS}"
+            f" OR abs(g.{q('transferred')} - {moved}) > {_EPS}"
+        ))
+        counts["lot_transfers_move_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(LOT_TRANSFERS)} t WHERE NOT EXISTS (SELECT 1 FROM {q(GOOD_MOVES)} m"
+            f" WHERE m.{q('id')} = t.{q('move_id')} AND m.{q('kind')} = 'transfer'"
+            f" AND m.{q('finished_good_id')} = t.{q('finished_good_id')} AND abs(m.{q('quantity')} - t.{q('quantity')}) <= {_EPS})"
+        ))
+        if schema.has(LINE_LOTS, "transfer_id", "quantity"):
+            taken = (f"COALESCE((SELECT sum(p.{q('quantity')}) FROM {q(LINE_LOTS)} p"
+                     f" WHERE p.{q('transfer_id')} = t.{q('id')}), 0)")
+            counts["lot_transfers_over_taken"] = int(scalar(
+                f"SELECT count(*) FROM {q(LOT_TRANSFERS)} t WHERE {taken} > t.{q('quantity')} + {_EPS}"
+            ))
 
     catalogs = {"ob": "equipment_machines", "ob_measuring": "equipment_measuring_units",
                 "ob_support": "equipment_support_units", "ob_applicators": "equipment_applicators",
