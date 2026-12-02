@@ -944,7 +944,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const actionReason = blockedStart ? state.device.refusal ? refusalText(state.device.refusal)
     : state.device.agent_online && state.device.vna_online !== false && state.device.warmup_min !== null && state.device.warmup_min < 40
     ? `Дождитесь прогрева: ещё ${formatNumber(40 - state.device.warmup_min)} мин` : "Проверьте связь с ВАЦ и готовность прибора" : busy ? "Дождитесь завершения текущего действия"
-    : calibrationAction && !state.device.acm ? "Подключите АКМ по USB" : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов" : action.reason;
+    : calibrationAction && !cleaned ? "Подтвердите очистку разъёмов" : action.reason;
   async function execute() {
     if (!canEdit || busy || actionReason) return;
     if (action.kind === "open") { await open(sessionInput(target)); return; }
