@@ -59,6 +59,10 @@ def kit_number(value: object) -> Decimal:
     return number if number.is_finite() else Decimal("0")
 
 
+# Верхняя граница ручного тиража: опечатка в лишний ноль не должна раздуть «Заказано» и заявку на комплектацию.
+RUN_MAX = 100000
+
+
 def batch_quantity(per: object, run: object, scrap_pct: object, unit: str) -> Decimal:
     """`tcKitBatchQty_`: расход на штуку × тираж × (1 + брак%), округление до сотых; штучное (`PIECE_UNITS`) —
     затем вверх до целого (Василий, 04.10: «округлять шт, половинки быть не может»). Метры остаются до сотых.
@@ -315,6 +319,8 @@ class Kitset:
             value = None
         if value is None or not value.is_finite() or value != value.to_integral_value() or value < 1:
             raise KitsetValidationError("Тираж — целое число от 1.")
+        if value > RUN_MAX:
+            raise KitsetValidationError(f"Тираж больше {RUN_MAX} — проверьте число.")
         return self._with_assembly(
             replace(assembly, run=Decimal(int(value)), run_manual=True), who=who, now=now,
         )

@@ -34,6 +34,7 @@ from app.modules.fulfillment.application import (
     kit_key,
     kit_requests_by_kb,
     project_reserve_by_lot,
+    ConcurrentFulfillmentUpdate,
     ResizeToRunCommand,
     resize_to_run,
 )
@@ -553,8 +554,14 @@ def _resize_kit_request(
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork], references_uow: Callable[[], Any] | None,
 ) -> dict[str, Any] | None:
     key = kit_key(f"{kitset.project} · {assembly.index}")
-    with fulfillment_uow() as uow:
-        request = kit_requests_by_kb(uow, kitset.project).get(key[1]) if key is not None else None
+    if key is None:
+        return None
+
+    def live() -> FulfillmentRequest | None:
+        with fulfillment_uow() as uow:
+            return kit_requests_by_kb(uow, kitset.project).get(key[1])
+
+    request = live()
     if request is None:
         return None
     units = material_units(reference_records(references_uow))
@@ -563,11 +570,22 @@ def _resize_kit_request(
         ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
         for item in (task.items if task is not None else ())
     )
-    updated = resize_to_run(ResizeToRunCommand(
-        request_id=request.id, expected_version=request.version, needs=needs,
-        run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
-        actor=command.actor, now=command.now,
-    ), fulfillment_uow())
+
+    def resize(current: FulfillmentRequest) -> FulfillmentRequest:
+        return resize_to_run(ResizeToRunCommand(
+            request_id=current.id, expected_version=current.version, needs=needs,
+            run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
+            actor=command.actor, now=command.now,
+        ), fulfillment_uow())
+
+    try:
+        updated = resize(request)
+    except ConcurrentFulfillmentUpdate:
+        # A lot bound between the read and the write changed the request's version: read it again, once.
+        request = live()
+        if request is None:
+            return None
+        updated = resize(request)
     return {
         "id": str(updated.id), "no": updated.number, "status": updated.status.value,
         "changed": updated.version != request.version,

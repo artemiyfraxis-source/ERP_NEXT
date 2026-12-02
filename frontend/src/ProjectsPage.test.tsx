@@ -323,14 +323,16 @@ describe("ProjectsPage", () => {
   it("saves a typed run of a КБ with the card version, marks it «вручную» and shows what did not follow (115К.5)", async () => {
     window.history.replaceState({}, "", "/?section=projects&project=708К.4");
     let current: unknown = card;
+    let runs = 0;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = decodeURIComponent(String(input));
       if (url === "/api/techcards/kitsets/708К.4/run") {
+        runs += 1;
         current = { ...card, version: 3, assemblies: [{ ...card.assemblies[0], run: "90", run_manual: true }] };
         return json({ res: {
           project: "708К.4", index: "КБ1", run: "90", run_from: "10", version: 3, ship_error: "",
           kit: { id: "k1", no: "REQ.26.0000142", status: "Недоукомплектован", changed: true },
-          kit_error: "", reserve_error: "нет связи со складом",
+          kit_error: "", reserve_error: runs === 1 ? "нет связи со складом" : "",
         } });
       }
       if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(current);
@@ -358,6 +360,15 @@ describe("ProjectsPage", () => {
     const marker = await screen.findByText("вручную");
     expect(marker.getAttribute("title")).toBe("Тираж введён вручную — «Обновить из расчёта» его не меняет");
     expect((screen.getByLabelText("Кол-во КБ1") as HTMLInputElement).value).toBe("90");
+
+    // Резерв не пересчитался — то же число можно отправить ещё раз; после чистого ответа то же число не уходит.
+    const runCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run"));
+    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
+    await waitFor(() => expect(runCalls()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText(/Резерв ГРН пересчитан не полностью/)).toBeNull());
+    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runCalls()).toHaveLength(2);
   });
 
   it("shows the run as a plain number with its «вручную» mark to a viewer", async () => {

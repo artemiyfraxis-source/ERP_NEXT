@@ -1364,3 +1364,43 @@ def test_a_kit_already_issued_keeps_the_new_run_and_says_why_its_request_did_not
     assert res["run"] == "90" and res["kit"] is None and "Довыдачей" in res["kit_error"]
     with app.state.fulfillment_uow_factory() as uow:
         assert sum(line.requirement for line in uow.fulfillment.get(kb1.id).lines if line.name == "UL1007 22AWG") == Decimal("15")
+
+
+def test_a_kit_request_changed_meanwhile_is_read_again_once(kitset_api, monkeypatch):
+    """A lot bound between reading the kit request and resizing it: the step retries with a fresh read."""
+    from app.modules.fulfillment.application import ConcurrentFulfillmentUpdate
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    real, calls = flow.resize_to_run, []
+
+    def racing(command, uow):
+        calls.append(command.expected_version)
+        if len(calls) == 1:
+            raise ConcurrentFulfillmentUpdate("Заявка изменилась после загрузки формы")
+        return real(command, uow)
+
+    monkeypatch.setattr(flow, "resize_to_run", racing)
+    changed = _run(client, "90", client.get("/api/techcards/kitsets/708К.4").json()["version"])
+
+    res = changed.json()["res"]
+    assert len(calls) == 2 and not res["kit_error"] and res["kit"]["changed"]
+
+
+def test_a_references_failure_after_the_save_is_reported_not_a_500(kitset_api, monkeypatch):
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+
+    def broken(_records):
+        raise RuntimeError("справочник недоступен")
+
+    monkeypatch.setattr(flow, "material_units", broken)
+    changed = _run(client, "90", version)
+
+    assert changed.status_code == 200, changed.text
+    res = changed.json()["res"]
+    assert res["run"] == "90" and res["kit_error"] == "справочник недоступен" and res["reserve_error"] == "справочник недоступен"

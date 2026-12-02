@@ -464,10 +464,14 @@ def change_run(
         project=project, index=payload.index, run=payload.run, expected_version=payload.version,
         actor=principal.actor, now=now,
     ), techcards_factory(request), shipping_factory(request), fulfillment_factory(request), references_uow=references))
-    reserve_error = reserve_flow.resync_project(
-        result.kitset.project, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
-        reference_units=flow.material_units(flow.reference_records(references)),
-    )
+    try:  # the run is saved: a failure from here on is reported, never a 500
+        reserve_error = reserve_flow.resync_project(
+            result.kitset.project, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
+            reference_units=flow.material_units(flow.reference_records(references)),
+        )
+    except Exception as error:  # noqa: BLE001
+        logging.exception("kitset run %s: reserve resync", project)
+        reserve_error = str(error) or "справочник единиц недоступен"
     assembly = result.kitset.assembly(payload.index)
     return {"res": {
         "project": result.kitset.project, "index": assembly.index, "run": _number(assembly.run),

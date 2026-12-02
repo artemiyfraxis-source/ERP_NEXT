@@ -769,6 +769,8 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
 
   /** Тираж КБ вручную (владелец 02.12.2026, 115К.5): следом идут «Заказано», заявка на комплектацию и резерв ГРН —
       что не пошло, показывается предупреждением, тираж при этом сохранён. */
+  // КБ, у которых после сохранения тиража что-то не пошло следом: то же число можно отправить ещё раз.
+  const [runRetry, setRunRetry] = useState<Record<string, boolean>>({});
   async function saveRun(assembly: KitsetAssembly, run: number): Promise<boolean> {
     setError(""); setWarning(""); setNote("");
     let saved = false;
@@ -781,6 +783,7 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
         res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
         res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
       ].filter(Boolean).join(" "));
+      setRunRetry((current) => ({ ...current, [assembly.index]: Boolean(res.ship_error || res.kit_error || res.reserve_error) }));
       saved = true;
     } catch (reason) { setError(message(reason, "Тираж не сохранён")); }
     await reload();
@@ -902,7 +905,7 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
         <td data-label="КБ"><strong>{assembly.index}</strong></td>
         <td className="wrap" data-label="Наименование">{assembly.name}</td>
         <td className="num" data-label="Кол-во">{canEdit
-          ? <RunInput key={`${assembly.index}:${assembly.run}`} assembly={assembly} save={(run) => saveRun(assembly, run)} invalid={() => setError("Тираж — целое число от 1.")} />
+          ? <RunInput key={`${assembly.index}:${assembly.run}`} assembly={assembly} retry={!!runRetry[assembly.index]} save={(run) => saveRun(assembly, run)} invalid={() => setError("Тираж — целое число от 1.")} />
           : assembly.run}
           {assembly.run_manual && <span className="muted kit-run-manual" title="Тираж введён вручную — «Обновить из расчёта» его не меняет"> вручную</span>}</td>
         <td className="num" data-label="Позиций">{assembly.components.length}</td>
@@ -935,13 +938,16 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
   </div>;
 }
 
-/** «Кол-во» КБ — тираж: целое от 1, сохраняется по уходу из поля или Enter; Esc возвращает прежнее. */
-function RunInput({ assembly, save, invalid }: { assembly: KitsetAssembly; save: (run: number) => Promise<boolean>; invalid: () => void }) {
+/** «Кол-во» КБ — тираж: целое от 1, сохраняется по уходу из поля или Enter; Esc возвращает прежнее. То же число
+    уходит снова только после сохранения, за которым что-то не пошло (`retry`). */
+function RunInput({ assembly, retry, save, invalid }: {
+  assembly: KitsetAssembly; retry: boolean; save: (run: number) => Promise<boolean>; invalid: () => void;
+}) {
   const [draft, setDraft] = useState(assembly.run);
   const [busy, setBusy] = useState(false);
   async function commit() {
     const text = draft.trim();
-    if (busy || text === assembly.run) return;
+    if (busy || (text === assembly.run && !retry)) return;
     if (!/^\d+$/.test(text) || Number(text) < 1) { invalid(); setDraft(assembly.run); return; }
     setBusy(true);
     try { if (!await save(Number(text))) setDraft(assembly.run); } finally { setBusy(false); }

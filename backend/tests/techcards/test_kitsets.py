@@ -157,6 +157,9 @@ def test_a_run_typed_in_erp_is_a_whole_number_and_survives_the_refresh():
             first.with_run("КБ1", bad, who="Технолог", now=NOW)
     with pytest.raises(KitsetValidationError, match="нет сборки"):
         first.with_run("КБ9", 5, who="Технолог", now=NOW)
+    with pytest.raises(KitsetValidationError, match="Тираж больше 100000"):
+        first.with_run("КБ1", "100001", who="Технолог", now=NOW)
+    assert first.with_run("КБ1", 100000, who="Т", now=NOW).assembly("КБ1").run == Decimal("100000")
 
     typed = first.with_run("кб1", "90", who="Мастер", now=NOW)
     kb1 = typed.assembly("КБ1")

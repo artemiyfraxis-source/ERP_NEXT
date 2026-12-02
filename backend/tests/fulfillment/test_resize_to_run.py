@@ -118,3 +118,48 @@ def test_a_kit_past_picking_is_not_resized(status, message):
     request = replace(kit(line("Корпус", "10")), status=status)
     with pytest.raises(FulfillmentValidationError, match=message):
         request.resized((need("Корпус", "20"),))
+
+
+def test_a_kit_split_by_issue_picked_is_not_resized_while_its_dovydacha_holds_the_rest():
+    """Review repro: «Выдать набранное» moved the waiting lines into a «Довыдача»; resizing the main kit alone would ask
+    for that part twice (B 10 in the main + B 5 in the Довыдача for a need of 10)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.main  # noqa: F401 — every table of the schema is registered
+    from app.modules.fulfillment.application import ResizeToRunCommand, resize_to_run
+    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+    from app.shared.persistence import create_schema
+    from tests.factories import Actor
+
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    a, b = line("A", "10"), line("B", "5")
+    main = kit(a, b).bind_line(a.id, LOT, Decimal("10"), "шт")
+    kept, moved = main.split_picked()
+    extra = FulfillmentRequest.remainder_of(
+        main, moved, number="REQ.26.0000143", source_idempotency_key="extra", source_fingerprint="f", created_at=NOW,
+    )
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        uow.fulfillment.add(kept)
+        uow.fulfillment.add(extra)
+        uow.commit()
+    actor = Actor(id=UUID("40000000-0000-0000-0000-000000000009"), name="Мастер", department="Производство")
+    command = ResizeToRunCommand(
+        request_id=kept.id, expected_version=kept.version, needs=(need("A", "20"), need("B", "10")),
+        run_from="1", run_to="2", actor=actor, now=NOW,
+    )
+
+    with pytest.raises(FulfillmentValidationError, match="уже оформлена довыдача REQ.26.0000143 — недостающее под новый тираж"):
+        resize_to_run(command, SqlAlchemyFulfillmentUnitOfWork(sessions))
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        assert totals(uow.fulfillment.get(kept.id)) == {"A": Decimal("10")}
+
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:  # the Довыдача cancelled: its need is dropped, the main kit follows
+        uow.fulfillment.add(replace(uow.fulfillment.get(extra.id), status=FulfillmentStatus.CANCELLED))
+        uow.commit()
+    resized = resize_to_run(command, SqlAlchemyFulfillmentUnitOfWork(sessions))
+    assert totals(resized) == {"A": Decimal("20"), "B": Decimal("10")}
+    engine.dispose()

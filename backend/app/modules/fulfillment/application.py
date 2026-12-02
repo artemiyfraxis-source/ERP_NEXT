@@ -1683,11 +1683,30 @@ def _needs_by_item(request: FulfillmentRequest) -> dict[tuple[str, str], tuple[s
     return found
 
 
+def _refuse_after_extra(request: FulfillmentRequest, uow: UnitOfWork) -> None:
+    """A «Довыдача» of the КБ (after «Выдать набранное» the open lines live there) holds part of the need the main kit
+    no longer lists: resizing the main kit alone would ask for that part twice — the person adds a «Довыдача»."""
+    key = kit_key(request.purpose)
+    if key is None:
+        return
+    extra = next((
+        item for item in uow.fulfillment.for_project(project_of(request.purpose))
+        if item.kind is FulfillmentKind.EXTRA and item.status is not FulfillmentStatus.CANCELLED
+        and kit_key(item.purpose) == key
+    ), None)
+    if extra is not None:
+        raise FulfillmentValidationError(
+            f"По заявке {request.number} уже оформлена довыдача {extra.number} — недостающее под новый тираж "
+            "оформите довыдачей."
+        )
+
+
 def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRequest:
     """A new run of the КБ reaches its kit request: waiting lines grow or shrink to the new need. Nothing to change
     → the request as it was, no write."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
+        _refuse_after_extra(request, uow)
         resized = request.resized(command.needs)
         if resized is request:
             return request
