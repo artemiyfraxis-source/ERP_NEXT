@@ -1284,3 +1284,83 @@ def test_load_refuses_invalid_nonempty_number_with_its_own_text(kitset_api, cell
     assert response.status_code == 422, response.text
     assert f"«{cell}» не подходит" in response.text
     assert "не заполнен" not in response.text
+
+
+def _run(client, run, version, index="КБ1"):
+    return client.put("/api/techcards/kitsets/708К.4/run", json={"index": index, "run": run, "version": version})
+
+
+def test_a_run_typed_in_erp_reaches_finished_goods_the_kit_request_and_survives_the_refresh(kitset_api):
+    """115К.5 (owner 02.12.2026): «поправить кол-во заказанного на 90 и дать мне возможность делать такие правки» +
+    «заявка на комплектацию там же тоже не бьётся»."""
+    from app.shared.persistence import AuditEventRow
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert (card["assemblies"][0]["run"], card["assemblies"][0]["run_manual"]) == ("10", False)
+
+    changed = _run(client, 90, card["version"])
+
+    assert changed.status_code == 200, changed.text
+    res = changed.json()["res"]
+    assert (res["run_from"], res["run"], res["version"]) == ("10", "90", card["version"] + 1)
+    assert res["kit"]["no"] == "REQ.26.0000001" and res["kit"]["changed"] and res["kit"]["status"] == "Новая"
+    assert not (res["ship_error"] or res["kit_error"] or res["reserve_error"])
+    with app.state.shipping_uow_factory() as uow:
+        ordered = {good.item_index: good.ordered for good in uow.goods.by_project("708К.4")}
+    assert ordered["КБ1"] == Decimal("90")
+    with app.state.fulfillment_uow_factory() as uow:
+        kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
+    assert sum(line.requirement for line in kb1.lines if line.name == "UL1007 22AWG") == Decimal("135")
+    with app.state.techcards_uow_factory() as uow:
+        events = {row.event_type: row.details for row in uow.session.scalars(select(AuditEventRow))}
+    assert {key: events["techcards.kitset_run_changed"][key] for key in ("index", "from", "to")} == {
+        "index": "КБ1", "from": "10", "to": "90",
+    }
+    assert events["fulfillment.resized_to_run"]["run"] == "10 → 90"
+    assert events["fulfillment.resized_to_run"]["items"]["UL1007 22AWG"] == "15 → 135"
+
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert (card["assemblies"][0]["run"], card["assemblies"][0]["run_manual"]) == ("90", True)
+    assert _load(client, number="708К.4").status_code == 200  # «Обновить из расчёта»: the calc still says 10
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert (card["assemblies"][0]["run"], card["assemblies"][0]["run_manual"]) == ("90", True)
+    with app.state.shipping_uow_factory() as uow:
+        assert {good.item_index: good.ordered for good in uow.goods.by_project("708К.4")}["КБ1"] == Decimal("90")
+
+
+def test_a_run_from_a_stale_card_is_409_and_a_bad_run_is_422(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    assert _run(client, "20", version).status_code == 200
+
+    stale = _run(client, "30", version)
+    assert stale.status_code == 409
+    assert client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["run"] == "20"
+    bad = _run(client, "2,5", version + 1)
+    assert bad.status_code == 422 and "целое число от 1" in bad.json()["detail"]
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view"})
+    assert _run(client, "40", version + 1).status_code == 403
+
+
+def test_a_kit_already_issued_keeps_the_new_run_and_says_why_its_request_did_not_follow(kitset_api):
+    from app.modules.fulfillment.domain import FulfillmentStatus
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    with app.state.fulfillment_uow_factory() as uow:
+        kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
+        uow.fulfillment.add(replace(kb1, status=FulfillmentStatus.ISSUED))
+        uow.commit()
+
+    changed = _run(client, "90", client.get("/api/techcards/kitsets/708К.4").json()["version"])
+
+    assert changed.status_code == 200, changed.text
+    res = changed.json()["res"]
+    assert res["run"] == "90" and res["kit"] is None and "Довыдачей" in res["kit_error"]
+    with app.state.fulfillment_uow_factory() as uow:
+        assert sum(line.requirement for line in uow.fulfillment.get(kb1.id).lines if line.name == "UL1007 22AWG") == Decimal("15")

@@ -552,7 +552,7 @@ function KitsetCardView({ project, principal, canEdit, canRequest, back }: {
     <div className="seg-tabs" role="tablist">
       {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}
     </div>
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
+    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {tab === "spec" && <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />}
@@ -751,9 +751,10 @@ function JournalTab({ card, canEdit, changed }: { card: KitsetCard; canEdit: boo
 
 const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
 
-function SostavTab({ card, canEdit, reload, setNote, setError, openGen, openTc, openDrawing }: {
+function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
   card: KitsetCard; canEdit: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
-  setError: (text: string) => void; openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
+  setError: (text: string) => void; setWarning: (text: string) => void;
+  openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [kdIndex, setKdIndex] = useState("");
@@ -764,6 +765,26 @@ function SostavTab({ card, canEdit, reload, setNote, setError, openGen, openTc, 
     setStagePick(null);
     setNote(result.msg || `${assembly.index}: этап — ${value === STAGE_AUTO ? "по фактам" : value}`);
     await reload();
+  }
+
+  /** Тираж КБ вручную (владелец 02.12.2026, 115К.5): следом идут «Заказано», заявка на комплектацию и резерв ГРН —
+      что не пошло, показывается предупреждением, тираж при этом сохранён. */
+  async function saveRun(assembly: KitsetAssembly, run: number): Promise<boolean> {
+    setError(""); setWarning(""); setNote("");
+    let saved = false;
+    try {
+      const { res } = await kitsetsApi.setRun(card.project, assembly.index, run, card.version);
+      const kit = res.kit?.changed ? `; заявка на комплектацию ${res.kit.no} — ${res.kit.status}` : "";
+      setNote(`${assembly.index}: тираж ${res.run_from} → ${res.run}${kit}`);
+      setWarning([
+        res.ship_error && `«Заказано» не обновлено: ${res.ship_error}`,
+        res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
+        res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
+      ].filter(Boolean).join(" "));
+      saved = true;
+    } catch (reason) { setError(message(reason, "Тираж не сохранён")); }
+    await reload();
+    return saved;
   }
 
   async function markKb(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string) {
@@ -880,7 +901,10 @@ function SostavTab({ card, canEdit, reload, setNote, setError, openGen, openTc, 
       }}>
         <td data-label="КБ"><strong>{assembly.index}</strong></td>
         <td className="wrap" data-label="Наименование">{assembly.name}</td>
-        <td className="num" data-label="Кол-во">{assembly.run}</td>
+        <td className="num" data-label="Кол-во">{canEdit
+          ? <RunInput key={`${assembly.index}:${assembly.run}`} assembly={assembly} save={(run) => saveRun(assembly, run)} invalid={() => setError("Тираж — целое число от 1.")} />
+          : assembly.run}
+          {assembly.run_manual && <span className="muted kit-run-manual" title="Тираж введён вручную — «Обновить из расчёта» его не меняет"> вручную</span>}</td>
         <td className="num" data-label="Позиций">{assembly.components.length}</td>
         <td data-label="КД">{kdCell(assembly)}</td>
         <td data-label="Техкарта">{assembly.techcard && assembly.techcard.stages > 0
@@ -909,6 +933,25 @@ function SostavTab({ card, canEdit, reload, setNote, setError, openGen, openTc, 
         return result;
       }} onClose={() => setProgressPick(null)} />}
   </div>;
+}
+
+/** «Кол-во» КБ — тираж: целое от 1, сохраняется по уходу из поля или Enter; Esc возвращает прежнее. */
+function RunInput({ assembly, save, invalid }: { assembly: KitsetAssembly; save: (run: number) => Promise<boolean>; invalid: () => void }) {
+  const [draft, setDraft] = useState(assembly.run);
+  const [busy, setBusy] = useState(false);
+  async function commit() {
+    const text = draft.trim();
+    if (busy || text === assembly.run) return;
+    if (!/^\d+$/.test(text) || Number(text) < 1) { invalid(); setDraft(assembly.run); return; }
+    setBusy(true);
+    try { if (!await save(Number(text))) setDraft(assembly.run); } finally { setBusy(false); }
+  }
+  return <input className="kit-run-input" aria-label={`Кол-во ${assembly.index}`} inputMode="numeric" value={draft} disabled={busy}
+    onChange={(event) => setDraft(event.target.value)} onBlur={() => void commit()}
+    onKeyDown={(event) => {
+      if (event.key === "Enter") event.currentTarget.blur();
+      if (event.key === "Escape") setDraft(assembly.run);
+    }} />;
 }
 
 /* «Стадия» одним словом (владелец 12.10.2026): счётчики сверху идут в том же порядке и тех же цветах. */

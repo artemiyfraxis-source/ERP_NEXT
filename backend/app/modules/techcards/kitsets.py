@@ -145,6 +145,9 @@ class KitAssembly:
     # Строки листа КБn расчёта для генератора (`tcCalcOps_`: длины резки, лужение), прочитанные при заведении или
     # «Обновить из расчёта». None — ещё не читались (карточка старше), тогда генератор прочитает лист сам и запомнит.
     calc_ops: tuple[dict[str, str], ...] | None = None
+    # Тираж введён человеком в ERP (владелец 02.12.2026, 115К.5: расчёт говорит 10, заказано 90) — «Обновить из
+    # расчёта» его не меняет.
+    run_manual: bool = False
 
 
 @dataclass(frozen=True)
@@ -303,6 +306,19 @@ class Kitset:
         rest = tuple(item for item in assembly.components if item is not found)
         return self._with_assembly(replace(assembly, components=rest), who=who, now=now)
 
+    def with_run(self, index: str, run: object, *, who: str, now: datetime) -> Kitset:
+        """Тираж КБ, введённый человеком: целое число от 1; дальше «Обновить из расчёта» его не трогает."""
+        assembly = self._assembly_or_fail(index)
+        try:
+            value = Decimal(str(run).strip().replace(",", ".")) if run is not None else None
+        except InvalidOperation:
+            value = None
+        if value is None or not value.is_finite() or value != value.to_integral_value() or value < 1:
+            raise KitsetValidationError("Тираж — целое число от 1.")
+        return self._with_assembly(
+            replace(assembly, run=Decimal(int(value)), run_manual=True), who=who, now=now,
+        )
+
     def _assembly_or_fail(self, index: str) -> KitAssembly:
         assembly = self.assembly(index)
         if assembly is None:
@@ -332,13 +348,14 @@ def _lot(value: Any) -> KitLot | None:
 
 
 def write_from_calc(
-    data: CalcKitset, current: Kitset | None, *, who: str, now: datetime,
+    data: CalcKitset, current: Kitset | None, *, who: str, now: datetime, keep_manual_run: bool = True,
 ) -> Kitset:
     """`tcKitsetWrite_(keepEdits=true)`: rows rebuilt from the calculation, a person's numbers kept.
 
     Kept per КБ + артикул: на 1 шт и % брака always; наименование and ссылка when the person filled them
     (введённое сильнее расчёта); the lot binding (расчёт про склад ничего не знает). Rows the technologist added
     (`manual`) stay at the end of their КБ; once the calculation lists the same article, its row takes over.
+    A run typed in ERP (`run_manual`) stays too — unless `keep_manual_run` is off (the rows are typed anew).
     """
     kept: dict[tuple[str, str], KitComponent] = {}
     if current is not None:
@@ -367,7 +384,12 @@ def write_from_calc(
         ops = assembly.calc_ops
         if ops is None and previous is not None:
             ops = previous.calc_ops
-        assemblies.append(replace(assembly, components=tuple(components), calc_ops=ops))
+        run, run_manual = assembly.run, False
+        if keep_manual_run and previous is not None and previous.run_manual:
+            run, run_manual = previous.run, True
+        assemblies.append(replace(
+            assembly, components=tuple(components), calc_ops=ops, run=run, run_manual=run_manual,
+        ))
     return Kitset(
         project=data.project,
         customer=data.customer,
@@ -414,7 +436,7 @@ def manual_kitset(
         raise KitsetValidationError("Нужна хотя бы одна сборка с индексом")
     return write_from_calc(
         CalcKitset(project=project, customer=customer, calc_source="", assemblies=tuple(parsed)),
-        current, who=who, now=now,
+        current, who=who, now=now, keep_manual_run=False,
     )
 
 

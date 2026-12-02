@@ -358,6 +358,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
         "terminals": list(PROJECT_TERMINALS), "blockers": list(PLAN_BLOCKERS),
         "assemblies": [{
             "index": assembly.index, "name": assembly.name, "run": _number(assembly.run),
+            "run_manual": assembly.run_manual,
             "item": item_id(kitset.project, assembly.index),
             "stage": _kb_stage(stage_of[assembly.index]) if assembly.index in stage_of else None,
             "techcard": cards.get(assembly.index),
@@ -439,6 +440,41 @@ def save_lines(
         return {"project": updated.project, "updated": count}
 
     return {"res": _run(save)}
+
+
+class RunPayload(BaseModel):
+    index: str = Field(min_length=1, max_length=64)
+    run: StrictInt | Annotated[str, Field(min_length=1, max_length=32)]
+    version: StrictInt
+
+
+@router.put("/{project}/run")
+def change_run(
+    project: str,
+    payload: RunPayload,
+    request: Request,
+    principal: Annotated[Principal, Depends(projects_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+) -> dict:
+    """Тираж КБ, введённый вручную (владелец 02.12.2026): «Заказано» готовой продукции, живая заявка на комплектацию
+    этой КБ и резервы ГРН идут следом; их сбои не откатывают тираж и приходят текстом (`*_error`).
+    `version` — версия карточки, с которой открыт экран: изменённая с тех пор карточка — 409."""
+    references = references_factory(request)
+    result = _run(lambda: flow.change_kitset_run(flow.ChangeRunCommand(
+        project=project, index=payload.index, run=payload.run, expected_version=payload.version,
+        actor=principal.actor, now=now,
+    ), techcards_factory(request), shipping_factory(request), fulfillment_factory(request), references_uow=references))
+    reserve_error = reserve_flow.resync_project(
+        result.kitset.project, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
+        reference_units=flow.material_units(flow.reference_records(references)),
+    )
+    assembly = result.kitset.assembly(payload.index)
+    return {"res": {
+        "project": result.kitset.project, "index": assembly.index, "run": _number(assembly.run),
+        "run_from": _number(result.run_from), "version": result.kitset.version,
+        "ship": result.ship, "ship_error": result.ship_error,
+        "kit": result.kit, "kit_error": result.kit_error, "reserve_error": reserve_error,
+    }}
 
 
 @router.get("/{project}/supply")

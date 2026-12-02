@@ -5504,6 +5504,8 @@ export interface KitsetAssembly {
   index: string;
   name: string;
   run: string;
+  /** Тираж введён вручную в ERP — «Обновить из расчёта» его не меняет. */
+  run_manual?: boolean;
   item: string;
   stage: KitsetKbStage | null;
   techcard: { card_id: string; status: string; issued: boolean; stages: number; revision: number } | null;
@@ -5575,6 +5577,20 @@ export interface ProjectMarkers {
   kit_picked?: boolean;
   tc_manual?: ProjectMarkerManual;
   kit_manual?: ProjectMarkerManual;
+}
+
+/** Тираж КБ, введённый вручную: что пошло следом — «Заказано» готовой продукции, заявка на комплектацию, резерв ГРН. */
+export interface KitsetRunResult {
+  project: string;
+  index: string;
+  run: string;
+  run_from: string;
+  version: number;
+  ship_error: string;
+  /** Живая заявка на комплектацию этой КБ; null — КБ на комплектацию не отправляли (или см. kit_error). */
+  kit: { id: string; no: string; status: string; changed: boolean } | null;
+  kit_error: string;
+  reserve_error: string;
 }
 
 export interface KitsetLoadResult {
@@ -5724,6 +5740,9 @@ export const kitsetsApi = {
     ship?: { shipping_point: string; contact: string; phone: string } | null;
     requests?: { purpose: string; delivery_point: string; procurement_deadline: string } | null;
   }) => api<{ res: KitsetLoadResult }>("/api/techcards/kitsets/load", { method: "POST", body: JSON.stringify(payload) }),
+  /** Тираж КБ вручную; `version` — версия карточки, с которой открыт экран (изменённая с тех пор — 409). */
+  setRun: (project: string, index: string, run: number, version: number) =>
+    api<{ res: KitsetRunResult }>(`${kitsetPath(project)}/run`, { method: "PUT", body: JSON.stringify({ index, run, version }) }),
   saveLines: (project: string, edits: KitsetLineEdit[]) =>
     api<{ res: { updated: number } }>(`${kitsetPath(project)}/lines`, { method: "PUT", body: JSON.stringify({ edits }) }),
   supply: (project: string) => api<{ lines: KitsetSupplyLine[] }>(`${kitsetPath(project)}/supply`),

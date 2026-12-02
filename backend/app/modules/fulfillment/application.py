@@ -41,9 +41,11 @@ from .domain import (
     FulfillmentRequest,
     FulfillmentStatus,
     FulfillmentValidationError,
+    ItemNeed,
     KitReserve,
     LotSnapshot,
     item_index_key,
+    item_line_key,
     kb_number,
     kb_of,
     project_of,
@@ -1658,6 +1660,50 @@ def return_to_kitting(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> 
         uow.fulfillment.add(updated)
         _audit(updated, "fulfillment.returned_to_kitting", command.actor, command.now, {
             "handout_location": request.handout_location or "", "status": updated.status.value,
+        }, uow)
+        uow.commit()
+        return updated
+
+
+@dataclass(frozen=True)
+class ResizeToRunCommand(VersionedFulfillmentCommand):
+    """The КБ's run changed: every position of the kit takes its new need (`FulfillmentRequest.resized`)."""
+
+    needs: tuple[ItemNeed, ...]
+    run_from: str = ""
+    run_to: str = ""
+
+
+def _needs_by_item(request: FulfillmentRequest) -> dict[tuple[str, str], tuple[str, Decimal]]:
+    found: dict[tuple[str, str], tuple[str, Decimal]] = {}
+    for line in request.lines:
+        key = item_line_key(line.article, line.name)
+        name, total = found.get(key, (line.name, Decimal("0")))
+        found[key] = (name, total + line.requirement)
+    return found
+
+
+def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRequest:
+    """A new run of the КБ reaches its kit request: waiting lines grow or shrink to the new need. Nothing to change
+    → the request as it was, no write."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        resized = request.resized(command.needs)
+        if resized is request:
+            return request
+        updated = resized.stamped(command.now)
+        uow.fulfillment.add(updated)
+        before, after = _needs_by_item(request), _needs_by_item(updated)
+        items = {
+            after.get(key, before.get(key))[0]: (
+                f"{_display_number(before[key][1]) if key in before else '0'} → "
+                f"{_display_number(after[key][1]) if key in after else '0'}"
+            )
+            for key in {*before, *after}
+            if before.get(key, ("", Decimal("0")))[1] != after.get(key, ("", Decimal("0")))[1]
+        }
+        _audit(updated, "fulfillment.resized_to_run", command.actor, command.now, {
+            "run": f"{command.run_from} → {command.run_to}", "status": updated.status.value, "items": items,
         }, uow)
         uow.commit()
         return updated

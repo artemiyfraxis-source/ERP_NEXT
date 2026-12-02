@@ -34,9 +34,12 @@ from app.modules.fulfillment.application import (
     kit_key,
     kit_requests_by_kb,
     project_reserve_by_lot,
+    ResizeToRunCommand,
+    resize_to_run,
 )
 from app.modules.fulfillment.domain import (
-    DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
+    DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
+    item_index_key,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -133,6 +136,7 @@ from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
 from app.workflows import stage_cascade
+from app.workflows.kitset_reserve import ConcurrentKitsetUpdate
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_calc import PROJECT_SHEET, SPEC_SHEET, parse_calc_sheets
 from app.modules.techcards.kitsets import (
@@ -424,18 +428,7 @@ def load_kitset(
     # Очередь на отгрузку встаёт САМА — по строке на каждую КБ (ADR-0016).
     if shipping_uow is not None:
         try:
-            queued = queue_project(QueueProjectCommand(
-                project=kitset.project, customer=kitset.customer,
-                assemblies=tuple(
-                    ProjectAssembly(
-                        item_index=assembly.index, name=assembly.name, run=assembly.run,
-                        article=item_id(kitset.project, assembly.index),
-                    )
-                    for assembly in kitset.assemblies
-                ),
-                actor=command.actor, now=command.now,
-            ), shipping_uow())
-            result.ship = {"added": queued.added, "updated": queued.updated, "skipped": list(queued.skipped)}
+            result.ship = queue_kitset_shipping(kitset, command.actor, command.now, shipping_uow)
         except Exception as error:  # noqa: BLE001
             result.ship_error = str(error)
         fields = {key: value for key, value in (command.ship or {}).items() if str(value or "").strip()}
@@ -466,6 +459,119 @@ def load_kitset(
         except Exception:  # noqa: BLE001 — очередь имён не роняет заведение
             logging.exception("tcKitNamesEnqueue_:%s", kitset.project)
     return result
+
+
+def queue_kitset_shipping(
+    kitset: Kitset, actor: Actor, now: datetime, shipping_uow: Callable[[], ShippingUnitOfWork],
+) -> dict[str, Any]:
+    """Готовая продукция по строке на КБ, «Заказано» = тираж (idempotent; a КБ that shipped keeps its row)."""
+    queued = queue_project(QueueProjectCommand(
+        project=kitset.project, customer=kitset.customer,
+        assemblies=tuple(
+            ProjectAssembly(
+                item_index=assembly.index, name=assembly.name, run=assembly.run,
+                article=item_id(kitset.project, assembly.index),
+            )
+            for assembly in kitset.assemblies
+        ),
+        actor=actor, now=now,
+    ), shipping_uow())
+    return {"added": queued.added, "updated": queued.updated, "skipped": list(queued.skipped)}
+
+
+@dataclass(frozen=True)
+class ChangeRunCommand:
+    project: str
+    index: str
+    run: object
+    expected_version: int
+    actor: Actor
+    now: datetime
+
+
+@dataclass
+class ChangeRunResult:
+    kitset: Kitset
+    run_from: Decimal
+    ship: dict[str, Any] | None = None
+    ship_error: str = ""
+    # The КБ's live kit request: {"id", "no", "status", "changed"}; None — the КБ was not sent to kitting.
+    kit: dict[str, Any] | None = None
+    kit_error: str = ""
+
+
+def change_kitset_run(
+    command: ChangeRunCommand,
+    techcards_uow: Callable[[], TechcardsUnitOfWork],
+    shipping_uow: Callable[[], ShippingUnitOfWork] | None,
+    fulfillment_uow: Callable[[], FulfillmentUnitOfWork] | None,
+    *, references_uow: Callable[[], Any] | None = None,
+) -> ChangeRunResult:
+    """Тираж КБ, введённый человеком (владелец 02.12.2026, 115К.5: расчёт говорит 10, заказано 90). The kitset is
+    saved under its version first; then finished goods «Заказано» and the КБ's live kit request follow the new run.
+    Those steps never undo the saved run — each failure comes back as text (`ship_error`, `kit_error`)."""
+    with techcards_uow() as uow:
+        current = uow.kitsets.get(command.project)
+        if current is None:
+            raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
+        if current.version != command.expected_version:
+            raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
+        before = current.assembly(command.index)
+        kitset = current.with_run(command.index, command.run, who=command.actor.name, now=command.now)
+        assembly = kitset.assembly(command.index)
+        uow.kitsets.save(kitset)
+        _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
+            "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
+        })
+        uow.commit()
+    result = ChangeRunResult(kitset=kitset, run_from=before.run)
+    if shipping_uow is not None:
+        try:
+            result.ship = queue_kitset_shipping(kitset, command.actor, command.now, shipping_uow)
+            with shipping_uow() as uow:
+                good = next((
+                    item for item in uow.goods.by_project(kitset.project)
+                    if item_index_key(item.item_index) == item_index_key(assembly.index)
+                ), None)
+            if good is not None and good.shipped > 0 and good.ordered != assembly.run:
+                result.ship_error = (
+                    f"{assembly.index} уже отгружалась — «Заказано» в готовой продукции осталось "
+                    f"{kit_number_payload(good.ordered)}."
+                )
+        except Exception as error:  # noqa: BLE001 — the run is saved; the person sees what did not follow
+            result.ship_error = str(error)
+    if fulfillment_uow is not None:
+        try:
+            result.kit = _resize_kit_request(kitset, assembly, before.run, command, fulfillment_uow, references_uow)
+        except Exception as error:  # noqa: BLE001
+            result.kit_error = str(error)
+    return result
+
+
+def _resize_kit_request(
+    kitset: Kitset, assembly: KitAssembly, run_from: Decimal, command: ChangeRunCommand,
+    fulfillment_uow: Callable[[], FulfillmentUnitOfWork], references_uow: Callable[[], Any] | None,
+) -> dict[str, Any] | None:
+    key = kit_key(f"{kitset.project} · {assembly.index}")
+    with fulfillment_uow() as uow:
+        request = kit_requests_by_kb(uow, kitset.project).get(key[1]) if key is not None else None
+    if request is None:
+        return None
+    units = material_units(reference_records(references_uow))
+    task = next((item for item in issue_tasks(kitset, set(), reference_units=units) if item.index == assembly.index), None)
+    needs = tuple(
+        ItemNeed(article=item.article, name=item.name, unit=item.unit, need=item.need)
+        for item in (task.items if task is not None else ())
+    )
+    updated = resize_to_run(ResizeToRunCommand(
+        request_id=request.id, expected_version=request.version, needs=needs,
+        run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
+        actor=command.actor, now=command.now,
+    ), fulfillment_uow())
+    return {
+        "id": str(updated.id), "no": updated.number, "status": updated.status.value,
+        "changed": updated.version != request.version,
+    }
 
 
 @dataclass(frozen=True)
