@@ -26,7 +26,7 @@ it.each(["Адрес отгрузки", "Получатель", "Телефон"
   vi.stubGlobal("fetch", fetcher);
   render(<Head />);
   expect(screen.getByLabelText("Организация от 16.11 09:00")).toHaveAttribute("placeholder", "как в документах");
-  const input = screen.getByLabelText(`${label} Отправка`);
+  const input = screen.getByLabelText(`${label} от 16.11 09:00`);
   expect(input).toHaveAttribute("placeholder", label === "Получатель" ? "ФИО, кому передать груз" : "пусто — оставить пустым");
   fireEvent.change(input, { target: { value: "" } });
   fireEvent.blur(input);
