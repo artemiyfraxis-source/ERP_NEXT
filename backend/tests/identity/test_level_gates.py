@@ -22,7 +22,7 @@ from app.modules.shipping import api as shipping_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
-from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
+from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api, otk_passport_print
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -67,6 +67,8 @@ DEPENDENCIES = {
     "passports_view": coax_vswr_api.passport_print_principal,
     # «Обновить норму ОТК» задания (0228, 02.12.2026): мастер или ОТК — правка «Производства» или «ОТК».
     "qc_norm": production_api.qc_norm_principal,
+    # Печать паспортов на принтер ПК ОТК через ERP (0229, 02.12.2026): правка «ОТК» или «Производства» (PDF — passports_view).
+    "passports_print": otk_passport_print.passport_queue_principal,
 }
 
 
