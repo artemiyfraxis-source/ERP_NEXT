@@ -98,7 +98,10 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
                     "4 РЕСУРСЫ, СРОКИ СЛУЖБЫ И ХРАНЕНИЯ, ГАРАНТИИ ИЗГОТОВИТЕЛЯ", "5 СВЕДЕНИЯ ОБ УТИЛИЗАЦИИ"):
         assert section in text, section
     assert "УПАКОВЫВАНИИ" not in text and "ОСОБЫЕ ОТМЕТКИ" not in text
-    assert "признано годным для эксплуатации" in text
+    # Раздел 3 — редакция владельца 02.12.2026.
+    joined = " ".join(text.split())
+    assert ("ООО «ЗЭП «ФРАКСИС» изготовило кабельную сборку" in joined and "по чертежу и техническим характеристикам заказчика" in joined
+            and "ОТК подтверждает соответствие сборки требованиям чертежа" in joined and "IPC/WHMA-A-620E, класс 3" in joined)
     # Норма — «просто максимум без лишнего» (владелец 01.12): до ближайших 0,05 (норма ЭТК 1,51 → «1,50»); основание
     # нормы — только в свойствах PDF. Итог — «пик, норма, решение» без «запаса».
     flat = " ".join(text.split())
@@ -112,7 +115,9 @@ def test_pdf_carries_the_factory_number_norm_measured_vswr_and_the_qr_link(produ
     assert "М.П. (штамп ОТК)" in flat and "ПРИНЯТО" not in flat and "Расшифровка" not in flat
     assert "Диапазон рабочих частот" not in flat
     # Комплект поставки, гарантии с исключениями, транспортирование и хранение — как в паспортах кабельных сборок Планара.
-    assert "Комплект поставки" in flat and "Гарантия не распространяется" in flat and "Транспортирование" in flat
+    assert "Комплект поставки" in flat and "4.4 Повреждения и нарушения условий обращения." in flat
+    assert "4.1 Гарантии изготовителя. ООО «ЗЭП «ФРАКСИС» изготавливает кабельную сборку " in flat
+    assert "4.6 Рекламации." in flat and "п. 8.5.4 ГОСТ Р ИСО 9001-2015" in flat
     assert "Лист регистрации изменений" not in flat and "Первая выдача" not in flat
     assert "ООО «Ромашка»" in text and "ИНН 5040191181" in text
     # QR и подпись под ним ведут на электронный паспорт; номер задания «ПЗ-…» в паспорте не печатается.
@@ -321,7 +326,7 @@ def test_v3_result_block_norms_instrument_text_charts_and_the_otk_stamp():
 
     passport = _v3_passport()
     text = " ".join(_text(coax_passport_pdf(passport)).split())
-    assert "КСВН, не более 1,45" in text and "Затухание, не более 2,3 дБ" in text
+    assert "КСВН, не более 1,45" in text and "Затухание, не более, дБ 2,3" in text
     assert "КСВН пик 1,38 (на 3,66 ГГц), норма ≤ 1,45 Годно Не годно" in text
     assert "Затухание пик 2,14 дБ (на 5,99 ГГц), норма ≤ 2,3 дБ Годно Не годно" in text
     # Решение — флажком в своём столбце (владелец 01.12.2026): ☑ Годно ☐ Не годно.
@@ -395,28 +400,26 @@ def test_section_2_is_an_even_grid_in_the_owners_order():
 
     fits = FraxisPdf(form="test").grid_fits
     grid = technical_grid(passport, fits=fits)
-    assert all(len(row) == 2 for row in grid)
-    # Владелец 01.12.2026: разъёмы первыми, затем электрические, конструкция, эксплуатация; затухание кабеля по таблице
-    # изготовителя не печатается; цвет — в оболочке; радиус изгиба — двумя строками.
-    assert [[label for label, _value, _bold in row] for row in grid] == [
-        ["Разъём (сторона 1)", "Разъём (сторона 2)"], ["КСВН, не более", "Затухание, не более"],
-        ["Диапазон частот", "Импеданс, Ом"], ["Ёмкость, пФ/м", "Длина, м"], ["Марка кабеля", "Центр. проводник"],
-        ["Изоляция", "Экран"], ["Оболочка", "Температура, °C"], ["Радиус однокр., мм", "Радиус многокр., мм"]]
-    values = {label: value for row in grid for label, value, _bold in row}
-    assert values["Центр. проводник"] == "медь луж. 19×0,18; Ø 0,92 мм"
-    assert values["Экран"] == "оплётка, луж. омедн. алюминий" and fits(values["Экран"])
-    assert values["Оболочка"] == "ПВХ, чёрный; Ø 5,00 мм"
-    assert (values["Радиус однокр., мм"], values["Радиус многокр., мм"]) == ("20", "50")
+    # Ревью 02.12.2026: группы «Сборка», «Соединители», «Кабель» — серым заголовком; единицы — только в подписи.
+    assert [row if isinstance(row, str) else [label for label, _value, _bold in row] for row in grid] == [
+        "Сборка", ["КСВН, не более", "Затухание, не более, дБ"], ["Диапазон частот, МГц", "Длина, мм"],
+        ["Температура, °C"],
+        "Соединители", ["Разъём (сторона 1)", "Разъём (сторона 2)"],
+        "Кабель", ["Марка кабеля", "Импеданс, Ом"], ["Ёмкость, пФ/м", "Радиус изгиба, мм"],
+        ["Центр. проводник", "Ø жилы, мм"], ["Изоляция", "Ø изоляции, мм"], ["Экран (оплётка)", "Ø экрана, мм"],
+        ["Оболочка", "Ø оболочки, мм"]]
+    values = {label: value for row in grid if not isinstance(row, str) for label, value, _bold in row}
+    assert values["Длина, мм"] == "1000" and values["Диапазон частот, МГц"] == "10 – 6000"
+    assert values["Затухание, не более, дБ"] == "2,3" and values["Ø жилы, мм"] == "0,92"
+    assert values["Центр. проводник"] == "медь луж. 19×0,18" and values["Оболочка"] == "ПВХ, чёрный"
+    assert values["Экран (оплётка)"] == "луж. омедн. алюминий" and values["Радиус изгиба, мм"] == "20 / 50 (одно- / многократно)"
+    assert not any(unit in value for value in values.values() for unit in (" мм", " дБ", " Ом", "Ø"))
     assert all(fits(value) for value in values.values())
-    assert [label for row in grid for label, _value, bold in row if bold] == [
-        "КСВН, не более", "Затухание, не более", "Диапазон частот"]
-    # Экран — от полного текста к короткому, первый помещающийся; без проверки места — полный.
-    assert technical_grid(passport)[5][1][1] == "оплётка, лужёный омеднённый алюминий; Ø 3,50 мм"
-    # Нечётное число клеток — «Марка кабеля» на всю ширину, без пустой половины.
-    passport["certificate"]["climatic"] = []
-    odd = technical_grid(passport, fits=fits)
-    assert [row[0][0] for row in odd if len(row) == 1] == ["Марка кабеля"] and all(len(row) in (1, 2) for row in odd)
-
+    assert [label for row in grid if not isinstance(row, str) for label, _value, bold in row if bold] == [
+        "КСВН, не более", "Затухание, не более, дБ", "Диапазон частот, МГц"]
+    # Экран — от полного названия к короткому, первое помещающееся; без проверки места — полное.
+    unchecked = {label: value for row in technical_grid(passport) if not isinstance(row, str) for label, value, _bold in row}
+    assert unchecked["Экран (оплётка)"] == "лужёный омеднённый алюминий"
 
 
 def test_a_loss_above_the_norm_makes_the_item_not_accepted():
@@ -437,7 +440,7 @@ def test_a_loss_above_the_norm_makes_the_item_not_accepted():
     assert [options for _label, _value, options in results] == [
         (("Годно", True), ("Не годно", False)), (("Годно", False), ("Не годно", True))]
     text = " ".join(_text(coax_passport_pdf_of(passport)).split())
-    assert "годным для эксплуатации не признано" in text and "ПРИНЯТО" not in text
+    assert "По результатам приёмки ОТК сборка требованиям не соответствует." in text and "ПРИНЯТО" not in text
     old = _v3_passport(loss_db=2.4)
     _with_loss(old["checks"][0], old["norm"]["loss"])
     assert old["checks"][0]["verdict"] == "pass" and old["checks"][0]["loss"]["verdict"] is None
@@ -584,3 +587,19 @@ def test_the_otk_department_is_found_by_its_name_with_or_without_the_explanation
         assert is_otk_department(name), name
     for name in ("Производственный отдел", "Отдел снабжения", "Склад", ""):
         assert not is_otk_department(name), name
+
+
+
+def test_section_3_names_the_assembly_without_its_length_and_gives_the_length_in_mm():
+    """Владелец 02.12.2026: «… изготовило кабельную сборку SMA-Male to SMA-Male RG58C/U длиной 1000 мм, обозначение
+    FRX.831К.КБ2, заводской номер FRX.831К.КБ2.1, …»; у негодной — «сборка требованиям не соответствует»."""
+    from app.workflows.coax_passport_pdf import acceptance_text, assembly_name
+
+    assert assembly_name("Кабельная сборка SMA-Male to SMA-Male RG58C/U 1000mm") == "SMA-Male to SMA-Male RG58C/U"
+    assert assembly_name("Кабель ВЧ") == "Кабель ВЧ"
+    passport = {"product": {"name": "Кабельная сборка SMA-Male to SMA-Male RG58C/U 1000mm", "length_m": 1.0}}
+    text = acceptance_text(passport, "FRX.831К.КБ2.1", True)
+    assert text.startswith("ООО «ЗЭП «ФРАКСИС» изготовило кабельную сборку SMA-Male to SMA-Male RG58C/U длиной 1000 мм, "
+                           "обозначение FRX.831К.КБ2, заводской номер FRX.831К.КБ2.1, по чертежу")
+    assert "ОТК подтверждает соответствие" in text
+    assert "сборка требованиям не соответствует" in acceptance_text(passport, "FRX.831К.КБ2.1", False)

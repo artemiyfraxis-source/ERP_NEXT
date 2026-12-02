@@ -28,20 +28,73 @@ NBSP = "\u00a0"
 BLANK = "____________"
 NORM_COLOR = (200, 30, 30)
 
-# Раздел 4 — по форме ГОСТ Р 2.610-2019 (7.11) и образцам паспортов кабельных сборок (Планар C50SMNM.2, разд. 7, 11, 12;
-# форма Василия Касаточкина): что гарантирует изготовитель, с какого дня считается срок, на что гарантия не
-# распространяется, как транспортировать и хранить, как заявить рекламацию. Сроки ERP не придумывает — по договору.
-WARRANTY = ("Изготовитель гарантирует соответствие изделия требованиям настоящего паспорта при соблюдении условий "
-            "эксплуатации, транспортирования и хранения. Гарантийный срок, срок хранения и срок службы — по договору "
-            "поставки; гарантийный срок исчисляется со дня приёмки ОТК.")
-WARRANTY_EXCLUDED = ("Гарантия не распространяется на изделие с механическими повреждениями (вмятины и надломы соединителей, "
-                     "излом кабеля, изгиб с радиусом меньше допустимого), со следами вскрытия или переделки, а также при "
-                     "нарушении условий эксплуатации, транспортирования и хранения.")
-STORAGE = ("Транспортирование — в закрытом транспорте, в упаковке, защищающей от влаги и механических повреждений. "
-           "Хранение — в упаковке изготовителя.")
-CLAIMS = ("Изготовитель отвечает за качество изготовления сборки; пригодность для конкретной аппаратуры, если её "
-          "изготовителю не сообщили, оценивает заказчик. Рекламации — с указанием заводского номера, номера заказа и "
-          "описанием несоответствия, в порядке, установленном договором.")
+# Раздел 4 — редакция владельца 02.12.2026: подпункты с жирным заголовком; {designation} — обозначение сборки.
+RESOURCES = (
+    ("4.1 Гарантии изготовителя.",
+     "{company} изготавливает кабельную сборку {designation} по чертежу и техническим характеристикам заказчика и отвечает "
+     "за качество её изготовления."),
+    ("4.2 Применение в аппаратуре заказчика.",
+     "Если изготовителю неизвестны назначение аппаратуры заказчика или фактические режимы работы сборки в её составе, "
+     "пригодность сборки для такого применения оценивает заказчик. В этом случае паспорт подтверждает характеристики "
+     "сборки, проверенные при приёмке, и не устанавливает отдельной гарантии её работы в составе конкретной аппаратуры. "
+     "Обязательства изготовителя по договору и закону сохраняются."),
+    ("4.3 Ресурс и сроки.",
+     "Ресурс сборки, в том числе допустимое число циклов сочленения соединителей, указывается в объёме, установленном "
+     "чертежом или техническими характеристиками заказчика. Срок службы, срок хранения и гарантийный срок определяются "
+     "договором поставки и указанной в нём технической документацией. Гарантийный срок исчисляется со дня приёмки ОТК, "
+     "если это прямо предусмотрено договором. В ином случае он исчисляется с момента передачи сборки заказчику, если "
+     "договором не установлена другая дата."),
+    ("4.4 Повреждения и нарушения условий обращения.",
+     "Гарантия не распространяется на недостаток, если изготовитель докажет, что он возник после передачи сборки "
+     "заказчику вследствие нарушения установленных правил обращения с изделием либо действий третьих лиц. К таким случаям "
+     "относятся повреждение соединителя, излом кабеля, изгиб с радиусом меньше допустимого по чертежу, вскрытие или "
+     "переделка сборки, если установлена связь между таким воздействием и заявленным недостатком."),
+    ("4.5 Транспортирование и хранение.",
+     "Сборку транспортируют в закрытом транспорте, в упаковке, защищающей кабель и соединители от влаги и механических "
+     "повреждений. Сборку хранят в упаковке изготовителя с соблюдением условий, указанных в документации заказа. Общие "
+     "требования к сохранению продукции, включая упаковку, хранение и транспортирование, приведены в п. 8.5.4 "
+     "ГОСТ Р ИСО 9001-2015."),
+    ("4.6 Рекламации.",
+     "Рекламацию направляют изготовителю в порядке, установленном договором поставки. В рекламации указывают обозначение "
+     "сборки, заводской номер, номер заказа и описание выявленного несоответствия. При отклонении технического параметра "
+     "указывают пункт чертежа или ТХ, требуемое значение и, при наличии, результат измерения."),
+)
+
+
+def resources_texts(designation: str) -> tuple[str, ...]:
+    """Подпункты раздела 4 абзацами «**4.n Заголовок.** текст» (жирное начало — `paragraph(markdown=True)`)."""
+    return tuple(f"**{title}** " + body.format(company=COMPANY, designation=designation or DASH) for title, body in RESOURCES)
+
+
+# Раздел 3 — редакция владельца 02.12.2026.
+ACCEPTANCE_TEXT = (
+    "{company} изготовило кабельную сборку {name}{length}, обозначение {designation}, заводской номер {factory}, по "
+    "чертежу и техническим характеристикам заказчика. Изготовитель отвечает за качество изготовления сборки. {result} "
+    "Управление производством и выпуск продукции осуществляются в соответствии с пп. 8.5.1 и 8.6 ГОСТ Р ИСО 9001-2015 и "
+    "IPC/WHMA-A-620E, класс 3. Пригодность сборки для работы в конкретной аппаратуре при условиях эксплуатации, "
+    "неизвестных изготовителю, настоящим паспортом не подтверждается."
+)
+ACCEPTED_RESULT = ("По результатам приёмки ОТК подтверждает соответствие сборки требованиям чертежа и согласованным "
+                   "техническим характеристикам.")
+REJECTED_RESULT = "По результатам приёмки ОТК сборка требованиям не соответствует."
+_NAME_PREFIX = re.compile(r"^\s*кабельная\s+сборка\s+", re.IGNORECASE)
+_NAME_LENGTH = re.compile(r"\s+\d+(?:[.,]\d+)?\s*(?:mm|мм|m|м)\.?\s*$", re.IGNORECASE)
+
+
+def assembly_name(name: str) -> str:
+    """«Кабельная сборка SMA-Male to SMA-Male RG58C/U 1000mm» → «SMA-Male to SMA-Male RG58C/U» (длина — отдельно)."""
+    return _NAME_LENGTH.sub("", _NAME_PREFIX.sub("", " ".join(str(name or "").split()))).strip()
+
+
+def acceptance_text(passport: Mapping[str, Any], factory: str, accepted: bool) -> str:
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    name = assembly_name(product.get("name") or etk.get("product_name") or "") or DASH
+    length = _length_mm(product.get("length_m")) if product.get("length_m") is not None else ""
+    return ACCEPTANCE_TEXT.format(company=COMPANY, name=name, length=f" длиной {length}{NBSP}мм" if length else "",
+                                  designation=product_designation(factory) or DASH, factory=factory or "не выдан",
+                                  result=ACCEPTED_RESULT if accepted else REJECTED_RESULT)
+
+
 # Раздел 6 — ГОСТ Р 2.610-2019, 7.23: меры безопасности и способ утилизации.
 DISPOSAL = ("Специальных мер безопасности не требуется. Изделие, непригодное для эксплуатации, утилизируют как лом цветных "
             "металлов и полимерных материалов (пункт сбора отработавшего электротехнического оборудования или вторичного "
@@ -515,15 +568,9 @@ def norm_line(norm: Mapping[str, Any]) -> str:
     return f"не более {number(written_norm(norm.get('vswr_max')))}" + (f" в полосе {band}" if band else "") + f" ({source})"
 
 
-_JOINED = (("Центральный проводник (материал)", "Центральный проводник (диаметр), мм", "Центральный проводник"),
-           ("Изоляция (материал)", "Изоляция (диаметр), мм", "Изоляция"),
-           ("Внешняя оболочка (материал)", "Внешняя оболочка (диаметр), мм", "Оболочка"))
-SHIELD, SHIELD_DIAMETER = "Экран", "Диаметр экрана, мм"
-
 # Сокращения раздела 2 (владелец 01.12.2026: «ровно» — каждое значение в одну строку; материалы — русскими словами).
 _SHORT_WORDS = (("лужёная", "луж."), ("лужёный", "луж."), ("лужёное", "луж."), ("луженая", "луж."), ("луженый", "луж."))
 _BEND = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*\(однократный изгиб\);\s*(\d+(?:[.,]\d+)?)\s*\(многократный изгиб\)\s*$")
-BEND_ONCE, BEND_MANY = "Радиус однокр., мм", "Радиус многокр., мм"
 # Вид экрана — первые слова его материала в карточке кабеля («оплётка, лужёный омеднённый алюминий»).
 SHIELD_KINDS = ("двойная оплётка", "двойная оплетка", "оплётка", "оплетка", "фольга", "обмотка", "спираль")
 
@@ -535,120 +582,101 @@ def _short(value: str) -> str:
     return value.replace("., ", ". ")
 
 
-def shield_texts(text: str, diameter: str = "") -> list[str]:
-    """Варианты строки «Экран» от полного к короткому (печатается первый, что помещается в клетку): вид и материал
-    русскими словами (владелец 01.12.2026: не «CCA» / «Al»), с диаметром, если влезает. «оплётка, лужёный омеднённый
-    алюминий» и «оплётка алюминий омеднённый лужёный» → «оплётка, лужёный омеднённый алюминий; Ø 3,50 мм», …,
-    «оплётка, луж. омедн. алюминий»."""
+def shield_parts(text: str) -> tuple[str, list[str]]:
+    """(вид, материал от полного к короткому) экрана из карточки кабеля: «оплётка, лужёный омеднённый алюминий» и
+    «оплётка алюминий омеднённый лужёный» → («оплётка», [«лужёный омеднённый алюминий», «луж. омедн. алюминий»]);
+    материалы — русскими словами (владелец 01.12.2026: не «CCA» / «Al»). Вида нет — («», [материал])."""
     text = " ".join(str(text or "").split())
     kind = next((kind for kind in SHIELD_KINDS if text.casefold().startswith(kind)), "")
     material = text[len(kind):].strip(" ,;") if kind else text
     words = material.casefold()
-    short = _short(material)
     if "омедн" in words and "алюмини" in words:
         tinned = "лужён" in words or "лужен" in words
-        material = ("лужёный " if tinned else "") + "омеднённый алюминий"
-        short = ("луж. " if tinned else "") + "омедн. алюминий"
-    full = ", ".join(part for part in (kind, material) if part)
-    brief = ", ".join(part for part in (kind, short) if part)
-    size = f"; Ø{NBSP}{diameter}{NBSP}мм" if diameter else ""
-    return list(dict.fromkeys(item for item in (full + size, brief + size, full, brief) if item))
+        return kind, [("лужёный " if tinned else "") + "омеднённый алюминий", ("луж. " if tinned else "") + "омедн. алюминий"]
+    return kind, list(dict.fromkeys((material, _short(material))))
 
 
-def technical_rows(passport: Mapping[str, Any], fits=None) -> list[tuple[str, str]]:
-    """«Основные технические данные» кабеля и сборки из карточки кабеля: материал и диаметр слоя — одной строкой
-    («ПЭ; Ø 2,95 мм»), цвет — в оболочке («ПВХ, чёрный; Ø 5,00 мм»), экран — вид и материал словами; радиус изгиба —
-    однократный и многократный отдельными строками; климатические и справочные электрические данные. `fits(text)` —
-    помещается ли значение в клетку (нет — экран без диаметра, затем короче)."""
+def _length_mm(value: object) -> str:
+    """«1,0» (м) → «1000» (мм): длина в паспорте — в мм, как в тексте раздела 3."""
+    try:
+        metres = float(str(value).replace(",", ".").replace(NBSP, "").strip())
+    except ValueError:
+        return ""
+    millimetres = metres * 1000
+    return f"{millimetres:.0f}" if abs(millimetres - round(millimetres)) < 1e-6 else f"{millimetres:.1f}".replace(".", ",")
+
+
+def _band_mhz(band: Sequence[Any] | None) -> str:
+    """[10, 6000] → «10 – 6000» (МГц — в подписи)."""
+    if not band or len(band) < 2 or band[0] is None or band[1] is None:
+        return ""
+    return " – ".join(f"{float(value):g}".replace(".", ",") for value in band[:2])
+
+
+def technical_cells(passport: Mapping[str, Any], fits=None) -> dict[str, list[tuple[str, str, bool]]]:
+    """Клетки раздела 2 по группам «Сборка», «Соединители», «Кабель» (ревью 02.12.2026: «разделить на разъёмы и провод»):
+    единицы — только в подписи («Длина, мм», «Ø жилы, мм»), значения — без единиц; данные кабеля — из его карточки.
+    `fits(text)` — помещается ли значение в клетку обычным шрифтом (экран — от полного названия к короткому)."""
     certificate = passport.get("certificate") or {}
     rows = {row["label"]: row["value"] for row in _parameter_rows(passport)}
-    colour = rows.pop("Цвет", "")
-    jacket = rows.get("Внешняя оболочка (материал)", "")
-    if colour and jacket and colour.casefold() not in jacket.casefold():
-        rows["Внешняя оболочка (материал)"] = f"{jacket}, {colour}"
-    order = list(rows)
-    if SHIELD in rows or SHIELD_DIAMETER in rows:
-        texts = shield_texts(rows.get(SHIELD, ""), rows.get(SHIELD_DIAMETER, ""))
-        anchor = order.index(SHIELD if SHIELD in rows else SHIELD_DIAMETER)
-        order[anchor] = SHIELD
-        rows[SHIELD] = next((text for text in texts if fits is None or fits(text)), texts[-1])
-        if SHIELD_DIAMETER in order:
-            order.remove(SHIELD_DIAMETER)
-    for material, diameter, title in _JOINED:
-        if material in rows or diameter in rows:
-            value = "; ".join(part for part in (rows.get(material, ""), f"Ø{NBSP}{rows[diameter]}{NBSP}мм" if rows.get(diameter) else "")
-                              if part)
-            anchor = order.index(material if material in rows else diameter)
-            order[anchor] = title
-            rows[title] = value
-            for key in (material, diameter):
-                if key in order and key != title:
-                    order.remove(key)
-    result = [(SHORT_LABELS.get(label, label), rows[label] if label == SHIELD else _short(rows[label])) for label in order]
-    for row in (*(certificate.get("mechanical") or ()), *(certificate.get("climatic") or ()),
-                *(certificate.get("electrical") or ())):
-        bend = _BEND.match(row["value"])
-        if bend:
-            result += [(BEND_ONCE, bend[1]), (BEND_MANY, bend[2])]
-            continue
-        result.append((SHORT_LABELS.get(row["label"], row["label"].replace(" кабеля", "")), _short(row["value"])))
-    return result
-
-
-SHORT_LABELS = {"Мин. радиус изгиба кабеля, мм": "Радиус изгиба, мм",
-                "Диапазон рабочей температуры кабеля, °C": "Температура, °C",
-                "Вносимые потери кабеля, дБ/м": "Затухание кабеля, дБ/м",
-                "Затухание кабеля, дБ/м": "Затухание кабеля, дБ/м", "Погонная ёмкость, пФ/м": "Ёмкость, пФ/м",
-                "Волновое сопротивление, Ом": "Импеданс, Ом", "Центральный проводник": "Центр. проводник",
-                "Экранное затухание, дБ": "Экранное затухание, дБ"}
-# Порядок раздела 2 (владелец 01.12.2026: «отсортировать правильно», «разъёмы самые первые»): разъёмы, электрические,
-# конструкция, эксплуатация — подряд, по две пары в строке. Подписи вне списка — перед эксплуатацией. Затухание кабеля
-# по таблице изготовителя не печатается (владелец 01.12.2026: «у нас есть уже измеренное затухание») — норма затухания
-# считается по нему внутри.
-TECHNICAL_ORDER = ("Разъём (сторона 1)", "Разъём (сторона 2)",
-                   "КСВН, не более", "Затухание, не более", "Диапазон частот", "Импеданс, Ом", "Ёмкость, пФ/м",
-                   "Экранное затухание, дБ",
-                   "Длина, м", "Марка кабеля", "Центр. проводник", "Изоляция", "Экран", "Оболочка")
-OPERATION_ORDER = ("Температура, °C", BEND_ONCE, BEND_MANY, "Радиус изгиба, мм")
-HIDDEN_LABELS = ("Затухание кабеля, дБ/м",)
-WIDE = ("Марка кабеля", "Диапазон частот")
-NORM_LABELS = ("КСВН, не более", "Затухание, не более", "Диапазон частот")
-
-
-def _pair_rows(cells: list[tuple[str, str, bool]]) -> list[list[tuple[str, str, bool]]]:
-    """Пары по строкам; нечётное число — одна клетка (первая найденная из `WIDE`, иначе последняя) на всю ширину на
-    своём месте."""
-    if len(cells) % 2 == 0:
-        return [cells[index:index + 2] for index in range(0, len(cells), 2)]
-    wide = next((cell for label in WIDE for cell in cells if cell[0] == label), cells[-1])
-    position = cells.index(wide)
-    rest = [cell for cell in cells if cell is not wide]
-    rows = [rest[index:index + 2] for index in range(0, len(rest), 2)]
-    rows.insert(min((position + 1) // 2, len(rows)), [wide])
-    return rows
-
-
-def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, str, bool]]]:
-    """Раздел 2 сеткой: разъёмы, нормы (жирным), данные кабеля и эксплуатация в порядке `TECHNICAL_ORDER` /
-    `OPERATION_ORDER`, по две пары в строке, без пустых половин. Норма КСВН не определена — её строка первой на всю
-    ширину."""
+    extra = {row["label"]: row["value"] for row in (*(certificate.get("mechanical") or ()),
+                                                    *(certificate.get("climatic") or ()),
+                                                    *(certificate.get("electrical") or ()))}
     norm = passport.get("norm") or {}
-    cells: dict[str, str] = {}
-    lead: list[list[tuple[str, str, bool]]] = []
+    assembly: list[tuple[str, str, bool]] = []
     if norm.get("status") == "ok":
-        cells["КСВН, не более"] = number(written_norm(norm.get("vswr_max")))
-        cells["Диапазон частот"] = band_text(norm.get("band_mhz")) or DASH
-    else:
-        lead.append([("КСВН, не более", norm_line(norm), True)])
+        assembly.append(("КСВН, не более", number(written_norm(norm.get("vswr_max"))), True))
     loss = loss_max_of(norm)
     if loss is not None:
-        cells["Затухание, не более"] = f"{norm_number(loss, 'дБ')}{NBSP}дБ"
-    for label, value in technical_rows(passport, fits):
-        if label not in HIDDEN_LABELS:
-            cells.setdefault(label, value)
-    known = set(TECHNICAL_ORDER) | set(OPERATION_ORDER)
-    order = [*TECHNICAL_ORDER, *(label for label in cells if label not in known), *OPERATION_ORDER]
-    return lead + _pair_rows([(label, cells[label], label in NORM_LABELS) for label in order if cells.get(label)])
+        assembly.append(("Затухание, не более, дБ", norm_number(loss, "дБ"), True))
+    if norm.get("status") == "ok":
+        assembly.append(("Диапазон частот, МГц", _band_mhz(norm.get("band_mhz")) or DASH, True))
+    length = _length_mm(rows["Длина, м"]) if rows.get("Длина, м") else ""
+    temperature = extra.get("Диапазон рабочей температуры кабеля, °C", "")
+    assembly += [cell for cell in (("Длина, мм", length, False), ("Температура, °C", temperature, False)) if cell[1]]
+    connectors = [(label, rows[label], False) for label in ("Разъём (сторона 1)", "Разъём (сторона 2)") if rows.get(label)]
+    cable: list[tuple[str, str, bool]] = []
+
+    def add(label: str, value: object) -> None:
+        text = " ".join(str(value or "").split())
+        if text:
+            cable.append((label, text, False))
+
+    add("Марка кабеля", rows.get("Марка кабеля"))
+    add("Импеданс, Ом", extra.get("Волновое сопротивление, Ом"))
+    add("Ёмкость, пФ/м", extra.get("Погонная ёмкость, пФ/м"))
+    bend = _BEND.match(str(extra.get("Мин. радиус изгиба кабеля, мм") or ""))
+    add("Радиус изгиба, мм", f"{bend[1]} / {bend[2]} (одно- / многократно)" if bend
+        else extra.get("Мин. радиус изгиба кабеля, мм"))
+    add("Центр. проводник", _short(rows.get("Центральный проводник (материал)", "")))
+    add("Ø жилы, мм", rows.get("Центральный проводник (диаметр), мм"))
+    add("Изоляция", rows.get("Изоляция (материал)"))
+    add("Ø изоляции, мм", rows.get("Изоляция (диаметр), мм"))
+    if rows.get("Экран"):
+        kind, materials = shield_parts(rows["Экран"])
+        add(f"Экран ({kind})" if kind else "Экран",
+            next((text for text in materials if fits is None or fits(text)), materials[-1]))
+    add("Ø экрана, мм", rows.get("Диаметр экрана, мм"))
+    jacket = rows.get("Внешняя оболочка (материал)", "")
+    colour = rows.get("Цвет", "")
+    add("Оболочка", f"{jacket}, {colour}" if jacket and colour and colour.casefold() not in jacket.casefold() else jacket or colour)
+    add("Ø оболочки, мм", rows.get("Внешняя оболочка (диаметр), мм"))
+    add("Экранное затухание, дБ", extra.get("Экранное затухание кабеля, дБ"))
+    return {"Сборка": assembly, "Соединители": connectors, "Кабель": cable}
+
+
+def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, str, bool]] | str]:
+    """Раздел 2 сеткой: группа — серый заголовок на всю ширину, под ним клетки по две пары в строке; нечётная —
+    последняя на всю ширину. Норма КСВН не определена — её строка первой в «Сборке» на всю ширину."""
+    norm = passport.get("norm") or {}
+    rows: list[list[tuple[str, str, bool]] | str] = []
+    for title, cells in technical_cells(passport, fits).items():
+        lead = [[("КСВН, не более", norm_line(norm), True)]] if title == "Сборка" and norm.get("status") != "ok" else []
+        if not cells and not lead:
+            continue
+        rows.append(title)
+        rows += lead + [cells[index:index + 2] for index in range(0, len(cells), 2)]
+    return rows
 
 
 def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
@@ -686,23 +714,23 @@ SECTION_HEAD = 6.6   # отступ и подпись раздела, мм
 
 
 def _texts_height(pdf: FraxisPdf, texts: Sequence[str], size: float = 9.0) -> float:
-    """Высота абзацев `paragraph` на листе, мм (строки считает сам fpdf)."""
+    """Высота абзацев `paragraph` на листе, мм (строки считает сам fpdf, с жирным началом подпунктов)."""
     pdf.set_font(FONT, size=size)
-    lines = sum(len(pdf.multi_cell(0, size * 0.44, text, dry_run=True, output="LINES")) for text in texts)
+    lines = sum(len(pdf.multi_cell(0, size * 0.44, text, dry_run=True, output="LINES", markdown=True)) for text in texts)
     return lines * size * 0.44 + 0.4 * len(texts)
 
 
-def _legal_blocks(pdf: FraxisPdf) -> list[tuple[str, tuple[str, ...], float]]:
-    """Разделы 4 и 5 (ГОСТ Р 2.610-2019, 7.11 и 7.23) с их высотой; упаковывание и «Особые отметки» владелец
-    01.12.2026 убрал («5 и 7 пункт убрать»)."""
-    blocks = ((RESOURCES_TITLE, (WARRANTY, WARRANTY_EXCLUDED, STORAGE, CLAIMS)), (DISPOSAL_TITLE, (DISPOSAL,)))
+def _legal_blocks(pdf: FraxisPdf, designation: str = "") -> list[tuple[str, tuple[str, ...], float]]:
+    """Разделы 4 (подпункты 4.1–4.6, редакция владельца 02.12.2026) и 5 (ГОСТ Р 2.610-2019, 7.23) с их высотой;
+    упаковывание и «Особые отметки» владелец 01.12.2026 убрал («5 и 7 пункт убрать»)."""
+    blocks = ((RESOURCES_TITLE, resources_texts(designation)), (DISPOSAL_TITLE, (DISPOSAL,)))
     return [(title, texts, SECTION_HEAD + _texts_height(pdf, texts)) for title, texts in blocks]
 
 
 def _legal(pdf: FraxisPdf, title: str, texts: Sequence[str], height: float) -> None:
     pdf.section(title, keep=height - SECTION_HEAD)
     for text in texts:
-        pdf.paragraph(text)
+        pdf.paragraph(text, markdown=True)
 
 
 def calibration_text(check: Mapping[str, Any]) -> str:
@@ -816,13 +844,10 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     name = product.get("name") or etk.get("product_name") or "Изделие"
     pdf.section("3 Свидетельство о приёмке", keep=40)
     identity = f"{name}, обозначение {product_designation(factory) or DASH}, заводской номер {factory or 'не выдан'},"
-    if _accepted(passport):
-        pdf.paragraph(f"{identity} изготовлено и принято в соответствии с обязательными требованиями государственных "
-                      "(национальных) стандартов, действующей технической документацией и признано годным для эксплуатации.")
-    elif is_draft(passport):
+    if is_draft(passport):
         pdf.paragraph(f"{identity} решение о приёмке не принято: {DRAFT_TEXT}.", bold=True)
     else:
-        pdf.paragraph(f"{identity} по результатам приёмки годным для эксплуатации не признано.")
+        pdf.paragraph(acceptance_text(passport, factory, _accepted(passport)))
     results, plain = _acceptance_rows(passport)
     if results:
         pdf.verdicts(results)
@@ -932,18 +957,24 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     _section_2(pdf, passport)
     _section_5(pdf, passport, factory)
     limit = pdf.h - pdf.b_margin
-    legal = _legal_blocks(pdf)
+    legal = _legal_blocks(pdf, product_designation(factory))
     panels = chart_panels(passport)
     axis = chart_axis(passport, panels) if panels else None
     if panels and axis is not None:
         legal_height = sum(height for _title, _texts, height in legal)
         second_room = limit - pdf.t_margin - legal_height - SIGNS_HEIGHT - 6.0
-        first, height = chart_split(len(panels), limit - pdf.get_y() - 2.0, second_room)
+        first_room = limit - pdf.get_y() - 2.0
+        first, height = chart_split(len(panels), first_room, second_room)
+        # Первая страница — графики во всё оставшееся место; вторая — не выше их, а если разделы 4 и 5 не оставляют
+        # места, ниже (владелец 02.12.2026: «уменьшить высоту графиков затухания»).
+        first_height = min(PANEL_MAX, first_room / first - PANEL_EXTRA) if first else height
+        rest = len(panels) - first
+        second_height = min(first_height, second_room / rest - PANEL_EXTRA) if rest else first_height
         if first:
-            _charts(pdf, panels[:first], axis, height)
+            _charts(pdf, panels[:first], axis, first_height)
         pdf.add_page()
-        if first < len(panels):
-            _charts(pdf, panels[first:], axis, height)
+        if rest:
+            _charts(pdf, panels[first:], axis, second_height)
         # Остаток второй страницы — поровну между графиками, разделами и подписями: без пустого низа листа.
         spare = max(0.0, limit - pdf.get_y() - legal_height - SIGNS_HEIGHT - 6.0)
         gap = min(spare / (len(legal) + 1), 20.0)
