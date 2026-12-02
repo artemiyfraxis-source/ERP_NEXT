@@ -35,9 +35,20 @@ def clean_name(text: object) -> str:
     return value if quoted.manual else quoted.text
 
 
+_LEGAL_OOO = re.compile(r"^(?:ооо|общество с ограниченной ответственностью)(?:\s+|$)")
+
+
+def _fold_name(name: object) -> str:
+    """Название без ИНН, регистра, кавычек, знаков препинания и лишних пробелов (ё = е)."""
+    raw = _INN_FRAGMENT.sub("", str(name or "")).casefold().replace("ё", "е")
+    return re.sub(r"\s+", " ", re.sub(r"[\W_]+", " ", raw)).strip()
+
+
 def customer_key(name: object) -> str:
-    stripped = _ANY_QUOTE.sub(" ", _INN_FRAGMENT.sub("", str(name or "")))
-    return bounded_key(re.sub(r"\s+", " ", stripped).strip(" ,;.").casefold().replace("ё", "е"))
+    """Ключ заказчика: ООО «Х», "Х", Х, «ЯНДЕКС.ИСПЫТАНИЯ» и «ЯНДЕКС ИСПЫТАНИЯ» — один заказчик. Приставка ООО отбрасывается,
+    другие формы (АО, ИП …) остаются: «АО МЕГАТРОН» и «МЕГАТРОН» — разные."""
+    folded = _fold_name(name)
+    return bounded_key(_LEGAL_OOO.sub("", folded) or folded)
 
 
 KEY_LIMIT = 400  # колонки ключей — String(512): длинное значение (адрес из 2000 знаков) ключуется хэшем, а не обрезкой
@@ -56,14 +67,16 @@ _GENERIC = re.compile(r"(?i)^(?:ип\b.*|частное лицо|физ(?:иче
 def is_generic_name(name: object) -> bool:
     """«ИП …», «Частное лицо», одно короткое слово без формы собственности: по такому названию разные заказчики
     сливались бы в одного, поэтому без ИНН подсказок между проектами нет."""
-    key = customer_key(name)
+    key = _fold_name(name)  # с формой собственности: «ООО Мега» — уже не одно слово
     words = key.split()
     return not key or bool(_GENERIC.match(key)) or (len(words) == 1 and len(key) <= 12)
 
 
 def phone_key(phone: object) -> str:
     digits = re.sub(r"\D", "", str(phone or ""))
-    return "7" + digits[1:] if len(digits) == 11 and digits[0] == "8" else digits
+    if len(digits) == 11 and digits[0] == "8":
+        return "7" + digits[1:]
+    return "7" + digits if len(digits) == 10 else digits  # 10 цифр без кода страны — тот же номер, что с +7
 
 
 def address_key(address: object) -> str:

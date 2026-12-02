@@ -36,7 +36,8 @@ _ABBREVIATIONS: tuple[tuple[str, str, str, bool], ...] = (
     ("обл.", "область|обл", "обл.", False),
     ("пр-кт", "проспект|просп|пр-кт|пр-т|пркт", "пр-кт", False),
     ("пер.", "переулок|пер", "пер.", False),
-    ("ш.", "шоссе", "ш.", False),
+    ("ш.", "шоссе|ш", "ш.", False),
+    ("б-р", "бульвар|бул|б-р", "б-р", False),
     ("наб.", "набережная|наб", "наб.", False),
     ("пл.", "площадь|пл", "пл.", False),
     ("мкр.", "микрорайон|мкр|мкр-н", "мкр.", False),
@@ -70,6 +71,7 @@ _LEADING_WORDS = frozenset((
 ))
 _INDEX = re.compile(r"(?<![\d\w])\d{6}(?![\d\w])")
 _MARKERS = re.compile(r"(?i)(?:\bтел\b|\btel\b|@|\+7|\b8\s?\(?\d{3}|\bинн\b|\bдоб\b)")
+_PICKUP = re.compile(r"(?i)(?<![\wа-яё])(?:само\s?вывоз|сами\s+(?:приедут|заберут|заедут|забирают)|(?:приедут|заберут|заедут)\s+сами|заберём\s+сами)")
 _PREFIX = re.compile(r"(?i)^(?:г|обл|город|область|респ|республика|край|р-н|пос)\.?\s+")
 
 
@@ -97,6 +99,8 @@ def normalize_address(text: object) -> Fix:
     """Адрес доставки: пробелы и запятые, стандартные сокращения (г., ул., д., корп., стр., обл. …), индекс вперёд,
     повторы города/региона убраны. Состав слов не меняется — иначе правка не «уверенная» и уходит на ручную проверку."""
     original = str(text or "")
+    if _PICKUP.search(original):
+        return Fix(_squash(original), (), True, "самовывоз — не адрес")
     rules: list[str] = ["пробелы"] if original.strip() != _squash(original) and not re.search(r"[;\r\n]", original) else []
     value = _squash(re.sub(r"[;\r\n]+", ", ", original))
     value, used = _abbreviate(value)
@@ -140,7 +144,8 @@ def normalize_address(text: object) -> Fix:
         reason = reason or "в адресе два обозначения улицы (ул, шоссе, проспект…): что из них название, неясно"
     first = re.search(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]*", re.sub(r"(?<!\d)\d{6}(?!\d)", " ", original))
     if first and first.group(0)[0].islower() and first.group(0).casefold().strip("-") not in _LEADING_WORDS:
-        reason = reason or "адрес начинается с середины слова — похоже, обрезан"
+        looks_structured = bool(re.search(r"\d|,", value))
+        reason = reason or ("адрес начинается с середины слова — похоже, обрезан" if looks_structured else "не похоже на адрес")
     if value and not re.search(r"[A-Za-zА-Яа-яЁё]", value):
         reason = reason or "в адресе нет букв"
     if value and len(value) < 6:
@@ -265,7 +270,7 @@ def normalize_phone(text: object) -> Fix:
         return Fix(value, (), True, "несколько номеров или «+» в середине")
     if len(digits) == 11 and digits[0] in "78":
         national = digits[1:]
-    elif len(digits) == 10 and digits[0] in "3489":
+    elif len(digits) == 10:  # владелец 02.12.2026: «везде можно через +7 вводить» — 10 цифр без кода страны тоже российский номер
         national = digits
     else:
         return Fix(value, (), True, "не похоже на российский номер из 10–11 цифр") if len(digits) >= 7 else Fix(value)

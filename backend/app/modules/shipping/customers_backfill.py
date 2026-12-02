@@ -39,14 +39,18 @@ class Summary:
     shipments_read: int = 0
     shipments_without_customer: int = 0
     by_kind: dict = field(default_factory=lambda: {"address": 0, "contact": 0, "carrier": 0})
+    merged: dict = field(default_factory=dict)  # название заказчика -> написания, слитые в него (больше одного)
 
     def lines(self) -> list[str]:
+        merged = [f"  {name} <- " + " | ".join(spellings) for name, spellings in sorted(self.merged.items())]
         return [
             f"Заказчиков в справочнике: {self.customers_total} (новых {self.customers_new})",
             f"Проектов привязано: {self.projects_linked}",
             f"Адресов {self.by_kind['address']}, получателей {self.by_kind['contact']}, ТК {self.by_kind['carrier']} (строк применений {self.uses_rows})",
             f"Карточек проектов прочитано {self.cards_read}, без заказчика {self.cards_without_customer}",
             f"Отправок прочитано {self.shipments_read}, без заказчика {self.shipments_without_customer}",
+            f"Слито написаний названий заказчика: {sum(len(v) for v in self.merged.values())} в {len(self.merged)} заказчиков" + (":" if merged else ""),
+            *merged,
         ]
 
 
@@ -60,6 +64,13 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
     directory = SqlAlchemyCustomerDirectory(session)
     summary = Summary()
     existing_before = {row.id for row in session.scalars(select(CustomerRow))}
+    spellings: dict = {}
+
+    def ensure(name):
+        row = directory.ensure(name, now)
+        if row is not None:
+            spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
+        return row
 
     project_customer: dict[str, str] = {}
     for project, customer in session.execute(
@@ -102,7 +113,7 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
     for card in session.scalars(select(ProjectAddresseeRow).order_by(ProjectAddresseeRow.project)):
         summary.cards_read += 1
         customer = project_customer.get(normalize_project_number(card.project), "")
-        row = directory.ensure(customer, now) if customer else None
+        row = ensure(customer) if customer else None
         if row is None:
             summary.cards_without_customer += 1
             continue
@@ -116,7 +127,7 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
         summary.shipments_read += 1
         project = first_project.get(shipment.id, "")
         customer = (shipment.customer or "").strip() or project_customer.get(normalize_project_number(project), "")
-        row = directory.ensure(customer, now) if customer else None
+        row = ensure(customer) if customer else None
         if row is None:
             summary.shipments_without_customer += 1
             continue
@@ -125,7 +136,7 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
 
     # Заказчики из ГП без карточек и отправок тоже попадают в справочник со своими проектами.
     for key, customer in project_customer.items():
-        row = directory.ensure(customer, now)
+        row = ensure(customer)
         if row is not None and key not in linked:
             linked[key] = (row, key)
 
@@ -152,6 +163,9 @@ def backfill(session: Session, now: datetime | None = None) -> Summary:
         session.get(CustomerRow, customer_id).upd_type = value
     session.flush()
 
+    for customer_id, names in spellings.items():
+        if len(names) > 1:
+            summary.merged[session.get(CustomerRow, customer_id).name] = sorted(names)
     summary.customers_total = session.query(CustomerRow).count()
     summary.customers_new = len({row.id for row in session.scalars(select(CustomerRow))} - existing_before)
     summary.projects_linked = session.query(CustomerProjectRow).count()

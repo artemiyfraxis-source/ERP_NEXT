@@ -66,7 +66,7 @@ def test_unbalanced_quotes_are_manual():
 
 @pytest.mark.parametrize("raw,expected", [
     ("8 (903) 111-22-33", "+7 903 111-22-33"), ("89031112233", "+7 903 111-22-33"),
-    ("+7(495)1234567", "+7 495 123-45-67"), ("903 111 22 33", "+7 903 111-22-33"), ("12-34-56", "12-34-56"),
+    ("+7(495)1234567", "+7 495 123-45-67"), ("12-34-56", "12-34-56"), ("903 111 22 33", "+7 903 111-22-33"),
 ])
 def test_phone_only_clearly_russian_numbers(raw, expected):
     assert normalize_phone(raw).text == expected
@@ -346,3 +346,61 @@ def test_whitespace_only_fixes_name_their_rule(env):  # noqa: F811
         session.commit()
         changes, _ = address_normalize.scan(session)
     assert changes and all(change.rule for change in changes)
+
+
+# ------------------------------------------------------------------ вторая репетиция на копии прода
+
+@pytest.mark.parametrize("raw", ["самовывоз", "Самовывоз", "в пн сами приедут", "сами заберут в пятницу"])
+def test_pickup_is_not_an_address(raw):
+    fix = normalize_address(raw)
+    assert fix.manual and fix.reason == "самовывоз — не адрес" and fix.text == raw
+
+
+def test_junk_is_not_called_truncated():
+    junk = normalize_address("уадыьа")
+    assert junk.manual and junk.reason == "не похоже на адрес"
+    assert "обрезан" in normalize_address("амьевское шоссе, д 5").reason
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("шереметьевское ш,", "шереметьевское ш."), ("Дмитровское ш 5", "Дмитровское ш. 5"),
+    ("Дмитровское шоссе", "Дмитровское ш."), ("Ленина ул,", "Ленина ул."), ("Мира пр-т, 5", "Мира пр-кт, 5"),
+    ("Тихий пер", "Тихий пер."), ("Невская наб,", "Невская наб."), ("Садовый б-р", "Садовый б-р"), ("Садовый бульвар", "Садовый б-р"),
+])
+def test_street_type_abbreviations_get_the_same_form(raw, expected):
+    assert normalize_address(raw).text == expected
+
+
+def test_ten_digit_phone_without_country_code_is_russian():
+    from app.modules.shipping.customers import phone_key
+    for raw in ("903 111 22 33", "9031112233", "(903) 111-22-33", "+7 903 111-22-33", "8 903 111 22 33"):
+        fix = normalize_phone(raw)
+        assert (fix.text, fix.manual) == ("+7 903 111-22-33", False), raw
+    assert normalize_phone("4951234567").text == "+7 495 123-45-67"
+    assert phone_key("903 111 22 33") == phone_key("8 903 111-22-33") == phone_key("+7 903 111-22-33")
+
+
+def test_customer_key_folds_quotes_punctuation_form_case_spaces():
+    from app.modules.shipping.customers import customer_key, is_generic_name
+    same = ['ООО «Райт Групп»', '"Райт Групп"', "Райт Групп", "ооо  райт  групп", "ООО Райт-Групп", "Райт Групп, ИНН 7701234567"]
+    assert len({customer_key(x) for x in same}) == 1
+    assert customer_key("ЯНДЕКС ИСПЫТАНИЯ") == customer_key("ЯНДЕКС.ИСПЫТАНИЯ")
+    assert customer_key("АО Мегатрон") != customer_key("Мегатрон") and customer_key("ООО") == "ооо"
+    assert not is_generic_name("ООО Мегатрон") and is_generic_name("Самовывоз")
+
+
+def test_backfill_merges_spellings_and_reports_them(env):  # noqa: F811
+    client, sessions = env
+    _dirty_world(client, sessions)
+    with sessions() as session:
+        for model in (CustomerUseRow, CustomerProjectRow, CustomerRow):
+            for row in session.scalars(select(model)):
+                session.delete(row)
+        session.scalar(select(ShipmentRow)).customer = 'ООО «ЗАКАЗЧИК.»'
+        session.commit()
+        summary = customers_backfill.backfill(session, NOW)
+        assert session.query(CustomerRow).count() == 1 and summary.customers_total == 1
+        (name, spellings), = summary.merged.items()
+        assert sorted(spellings) == ["Заказчик", "ООО «ЗАКАЗЧИК.»"]
+        assert any("<-" in line and "ООО «ЗАКАЗЧИК.»" in line for line in summary.lines())
+        session.rollback()
