@@ -143,6 +143,12 @@ def _usable(registry, now: datetime) -> list:
     return sorted(usable, key=lambda item: item.inventory_number)
 
 
+def usable_controls(registry) -> list:
+    """Средства контроля без поверки (линейка, рулетка) — годятся только для «Размеры»."""
+    return sorted((item for item in registry if item.kind is InstrumentKind.CONTROL and item.status.value == "Действует"),
+                  key=lambda item: item.inventory_number)
+
+
 def _instrument(item, purpose: str) -> dict[str, str]:
     return {"id": str(item.id), "inventory_number": item.inventory_number, "name": item.name, "purpose": purpose}
 
@@ -209,7 +215,8 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
     missing: list[dict[str, str]] = []
 
     def pick(tool: str, purpose: str, pattern: re.Pattern[str]) -> None:
-        found = next((item for item in usable if pattern.search(f"{item.name} {item.instrument_type}")), None)
+        pool = [*usable_controls(registry), *usable] if purpose == CHECK_TITLES["dimensions"] else usable
+        found = next((item for item in pool if pattern.search(f"{item.name} {item.instrument_type}")), None)
         if found is None:
             missing.append({"tool": tool, "purpose": purpose})
         elif all(entry["id"] != str(found.id) for entry in picked):

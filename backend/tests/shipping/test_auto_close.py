@@ -66,7 +66,7 @@ def test_adding_last_upd_number_closes_without_receiver_phone_or_address(shippin
     _assert_result(_documents(shipping_api, before, upd_number="УПД-42"), before, closed=True)
 
 
-@pytest.mark.parametrize("track", ["", "—"])
+@pytest.mark.parametrize("track", ["", "-"])
 def test_adding_missing_required_track_closes(shipping_api, track):
     before = _stored(track_number=track)
     _assert_result(_documents(shipping_api, before, track_number="TRK-42"), before, closed=True)
@@ -107,3 +107,10 @@ def test_existing_shipped_track_still_requires_history_correction(shipping_api):
     response = _documents(shipping_api, before, track_number="NEW")
     assert response.status_code == 422
     assert "исправление истории" in response.json()["detail"]
+
+
+def test_dash_track_of_shipped_shipment_is_replaceable_by_a_real_number(shipping_api):
+    before = _stored(track_number="—", upd_url="")
+    response = _documents(shipping_api, before, track_number="TRK-77")
+    assert response.status_code == 200, response.text
+    assert response.json()["shipment"]["track_number"] == "TRK-77"
