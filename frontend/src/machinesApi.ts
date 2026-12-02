@@ -58,6 +58,8 @@ export interface MachineRow {
   instrument_id?: string | null;
   /** «Принтеры и МФУ»: карточка принтера этикеток или МФУ (WarehouseDeviceCard.tsx). */
   station?: WarehouseStation;
+  /** Сканер или принтер документов, которого агент не видел больше суток: плитка скрыта, пока не включено «Показать отключённые». */
+  stale?: boolean;
 }
 
 export type SetupClass = "none" | "simple" | "full";

@@ -78,7 +78,7 @@ it("places primary documents after orders in supply, hides the empty docs block 
 });
 
 const EVERYTHING = {
-  "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "Задания", "ОТК"],
+  "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "Задания", "ОТК", "Реестр изделий"],
   // «Мои заявки» and «Заявки» are no menu items (Витя's edits 2–3): the card and «Снабжение → Заявки» open them.
   "Снабжение": ["Оформить заявку", ...BUYER_MENU],
   "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
@@ -127,7 +127,7 @@ it("gives the operator the request form, own rows, own tasks and read-only stock
 
 it("gives the foreman the shop, the stock and the storekeeper's shipping, of the reference books only purchasing's", () => {
   expect(layout(as("foreman", FOREMAN))).toEqual({
-    "Производство": ["Ресурсное планирование", "Оборудование", "Задания", "ОТК"],
+    "Производство": ["Ресурсное планирование", "Оборудование", "Задания", "ОТК", "Реестр изделий"],
     "Снабжение": ["Оформить заявку", ...READER_MENU],
     "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
@@ -138,7 +138,7 @@ it("gives the foreman the shop, the stock and the storekeeper's shipping, of the
 
 it("gives the technical lead projects, planning, the whole supply block and the reference book", () => {
   expect(layout(as("tech_lead", TECH_LEAD))).toEqual({
-    "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "ОТК"],
+    "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "ОТК", "Реестр изделий"],
     "Снабжение": ["Оформить заявку", ...BUYER_MENU],
     "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
@@ -148,7 +148,7 @@ it("gives the technical lead projects, planning, the whole supply block and the 
 
 it("gives the commercial lead projects, the supply sheets and shipping for reading", () => {
   expect(layout(as("commercial", COMMERCIAL))).toEqual({
-    "Производство": ["Проекты", "Ресурсное планирование", "Оборудование"],
+    "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "Реестр изделий"],
     "Снабжение": ["Оформить заявку", ...READER_MENU],
     "Склад": ["Склад", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
@@ -172,7 +172,7 @@ it("opens «Задания» by myops alone, for any level", () => {
 it("opens «Ресурсное планирование» and «Производственный план» by production, not by myops", () => {
   expect(section(as("operator", { myops: "edit" }), "Производство")).toEqual(["Оборудование", "Задания"]);
   expect(section(as("operator", { myops: "edit" }), "Менеджмент")).toEqual([]);
-  expect(section(as("foreman", { production: "view" }), "Производство")).toEqual(["Ресурсное планирование", "Оборудование"]);
+  expect(section(as("foreman", { production: "view" }), "Производство")).toEqual(["Ресурсное планирование", "Оборудование", "Реестр изделий"]);
   expect(section(as("foreman", { production: "view" }), "Менеджмент")).toEqual(["Производственный план"]);
 });
 
@@ -188,7 +188,15 @@ it("opens «ОТК» by the quality key, not by production", () => {
 });
 
 it("keeps «Ресурсное планирование» in the production block next to «ОТК»", () => {
-  expect(section(as("foreman", { production: "edit", quality: "edit" }), "Производство")).toEqual(["Ресурсное планирование", "Оборудование", "ОТК"]);
+  expect(section(as("foreman", { production: "edit", quality: "edit" }), "Производство")).toEqual(["Ресурсное планирование", "Оборудование", "ОТК", "Реестр изделий"]);
+});
+
+// «Реестр изделий» (владелец 02.12.2026): свой пункт «Производства», читают просмотр «Производства» или «ОТК».
+it("opens «Реестр изделий» by production or quality, not by the stock", () => {
+  const registry = (principal: Principal) => section(principal, "Производство").includes("Реестр изделий");
+  expect(registry(as("foreman", { quality: "view" }))).toBe(true);
+  expect(registry(as("foreman", { production: "view" }))).toBe(true);
+  expect(registry(as("operator", { myops: "edit", warehouse: "edit" }))).toBe(false);
 });
 
 it("opens «Приёмка с производства» by either shipping key; «Отгрузка» is no menu item since 29.10", () => {
