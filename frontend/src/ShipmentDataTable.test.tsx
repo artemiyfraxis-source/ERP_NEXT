@@ -8,8 +8,7 @@ const ship = (over: Partial<DispatchShipment> = {}) => ({
   shipping_point: "Москва", contact: "Иванов", phone: "+7 900 000-00-00", terms: "ДОСТАВКА ТК", carrier: "СДЭК", deadline: null,
   upd_type: "БУМАГА", upd_number: "", upd_date: null, upd_url: "", pl_number: "PL663К.1-5", dn_number: "DN663К.1-5", track_number: "",
   packed_at: "2026-11-20", shipped_at: null, manager: "", note: "", tk_note: "", places: 1, weight: "", boxes: [], inherited: [],
-  lines: [{ id: "l1", project: "663К.1", item_index: "КБ1", picked: "5" }], missing_data: [], missing_ship: [],
-  missing_data_codes: ["upd_number", "upd_file"], missing_ship_codes: ["upd_number", "upd_file", "track_number"], ...over,
+  lines: [{ id: "l1", project: "663К.1", item_index: "КБ1", picked: "5" }], missing_data: [], missing_ship: ["№ УПД", "файл УПД", "трек-номер"], ...over,
 }) as unknown as DispatchShipment;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -23,9 +22,9 @@ beforeEach(() => {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     calls.push({ url, method: init?.method ?? "GET", body });
     if (url.endsWith("/upd-scan/file")) return scanOk ? json({ id: "j", status: "done", result: { scan_file: "f.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } }) : json({ detail: "не читается" }, 422);
-    if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: ship({ version: 4, upd_url: "/api/shipping/files/f1", upd_number: "498", upd_date: "2026-11-28", missing_ship_codes: ["track_number"], missing_data_codes: [] }) });
+    if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: ship({ version: 4, upd_url: "/api/shipping/files/f1", upd_number: "498", upd_date: "2026-11-28", missing_ship: ["трек-номер"], missing_data: [] }) });
     if (url.endsWith("/upd-files")) return json({ shipment: ship({ version: 4, upd_url: "/api/shipping/files/f1" }) });
-    if (url.endsWith("/head")) return json({ shipment: ship({ version: 4, ...body, missing_data_codes: ["upd_number", "upd_file"] }) });
+    if (url.endsWith("/head")) return json({ shipment: ship({ version: 4, ...body }) });
     return json({ shipment: ship({ version: Number(body.version) + 1, ...body }) });
   }));
 });
@@ -44,7 +43,7 @@ it("columns follow the mock, no «Срок»; empty required cells are «вне�
 
 it("click opens the editor, Enter saves through the head with the version, Esc cancels", async () => {
   const reload = vi.fn();
-  render(<ShipmentDataTable shipments={[ship({ shipping_point: "", missing_data_codes: ["shipping_point"], missing_ship_codes: ["shipping_point"] })]} rights={manager} reload={reload} />);
+  render(<ShipmentDataTable shipments={[ship({ shipping_point: "", missing_ship: ["адрес доставки"] })]} rights={manager} reload={reload} />);
   fireEvent.click(cellOf("внести: Адрес доставки"));
   const input = screen.getByRole("textbox", { name: /Адрес доставки/ });
   fireEvent.change(input, { target: { value: "Тула" } });
@@ -61,7 +60,7 @@ it("click opens the editor, Enter saves through the head with the version, Esc c
 });
 
 it("«—» stores the dash; on the УПД type it sets «Без УПД»", async () => {
-  render(<ShipmentDataTable shipments={[ship({ phone: "", upd_type: null, missing_data_codes: ["phone", "upd_type"], missing_ship_codes: ["phone", "upd_type"] })]} rights={manager} reload={vi.fn()} />);
+  render(<ShipmentDataTable shipments={[ship({ phone: "", upd_type: null, missing_ship: ["телефон получателя", "тип УПД"] })]} rights={manager} reload={vi.fn()} />);
   fireEvent.click(cellOf("внести: Телефон"));
   fireEvent.click(screen.getByRole("button", { name: /Нет данных: Телефон/ }));
   await waitFor(() => expect(calls[0]?.body).toMatchObject({ phone: "—" }));
@@ -72,7 +71,7 @@ it("«—» stores the dash; on the УПД type it sets «Без УПД»", asyn
 });
 
 it("Tab saves the cell and opens the next empty one", async () => {
-  render(<ShipmentDataTable shipments={[ship({ phone: "", shipping_point: "", missing_data_codes: ["phone", "shipping_point"], missing_ship_codes: ["phone", "shipping_point"] })]} rights={manager} reload={vi.fn()} />);
+  render(<ShipmentDataTable shipments={[ship({ phone: "", shipping_point: "", missing_ship: ["телефон получателя", "адрес доставки"] })]} rights={manager} reload={vi.fn()} />);
   fireEvent.click(cellOf("внести: Телефон"));
   const input = screen.getByRole("textbox", { name: /Телефон/ });
   fireEvent.change(input, { target: { value: "+7 900 111-22-33" } });
@@ -103,7 +102,7 @@ it("when the file cannot be read it is still attached and № / дата stay «
 });
 
 it("«Мои действия» keeps rows with gaps of my role, «Все отправки» adds closed ones; search finds by PL and project", () => {
-  const clean = ship({ id: "s2", pl_number: "PL1-1", lines: [{ id: "l2", project: "111К.1", item_index: "КБ1", picked: "1" }] as never, missing_data_codes: [], missing_ship_codes: [], upd_number: "5", upd_url: "/f", track_number: "T" });
+  const clean = ship({ id: "s2", pl_number: "PL1-1", lines: [{ id: "l2", project: "111К.1", item_index: "КБ1", picked: "1" }] as never, missing_ship: [], upd_number: "5", upd_url: "/f", track_number: "T" });
   const closed = ship({ id: "s3", pl_number: "PL9-1", status: "Закрыта", lines: [{ id: "l3", project: "999К.1", item_index: "КБ1", picked: "1" }] as never });
   const warehouse = { canManage: false, canWarehouse: true };
   const view = render(<ShipmentDataTable shipments={[ship(), clean, closed]} rights={manager} reload={vi.fn()} />);
@@ -121,4 +120,21 @@ it("«Мои действия» keeps rows with gaps of my role, «Все отп
   fireEvent.change(screen.getByLabelText("Поиск по данным отправок"), { target: { value: "" } });
   expect(screen.getByText("PL663К.1-5")).toBeInTheDocument(); // у склада есть пустой трек
   expect(screen.getByRole("button", { name: /^внести: Трек-номер/ })).toBeInTheDocument();
+});
+
+it("shipped with only the УПД file missing: in «Мои действия», only the file cell is highlighted, no «не внесено»", () => {
+  const shipped = ship({ status: "Отгружена", shipped_at: new Date().toISOString().slice(0, 10), upd_number: "498", track_number: "T1", receiver: "", phone: "", shipping_point: "", missing_data: [], missing_ship: [] });
+  render(<ShipmentDataTable shipments={[shipped]} rights={manager} reload={vi.fn()} />);
+  expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
+  expect(cellOf("загрузить: Файл УПД")).toHaveTextContent("загрузить");
+  expect(screen.queryByRole("button", { name: /^внести:/ })).not.toBeInTheDocument();
+  expect(document.querySelectorAll("td.gap-cell")).toHaveLength(1);
+  expect(screen.queryByText("не внесено")).not.toBeInTheDocument();
+});
+
+it("legacy «-» shows as a muted «—»; a non-gap empty cell is a plain «—»", () => {
+  render(<ShipmentDataTable shipments={[ship({ contact: "-", missing_ship: ["№ УПД"] })]} rights={manager} reload={vi.fn()} />);
+  expect(screen.queryByText("-")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Внести: Получатель/ })).toHaveTextContent("—");
+  expect(document.querySelectorAll("td.gap-cell")).toHaveLength(1);
 });
