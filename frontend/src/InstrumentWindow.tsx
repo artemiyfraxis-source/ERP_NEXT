@@ -88,6 +88,7 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
   const editingIdentity = canEditIdentity && (!record || Object.entries(draft).some(([key, value]) =>
     key !== "custom_fields" && value !== baseline[key as keyof InstrumentInput]));
   const accessory = draft.kind === "Принадлежность";
+  const noVerification = accessory || draft.kind === "Средство контроля";
   const showVnaApp = !accessory && (Boolean(draft.vna_app) || /ВАЦ|VNA|векторн.*анализ|анализ.*(?:векторн|цеп)/i.test(`${draft.instrument_type} ${draft.name}`));
   const parents = instruments.filter((item) => item.kind === "Средство измерений" && item.id !== record?.id && !isDescendant(item, record?.id, instruments));
 
@@ -144,14 +145,15 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
     const quantity = Number(draft.quantity);
     const payload: InstrumentInput = { ...draft, quantity, name: draft.name.trim(), inventory_number: draft.inventory_number.trim() };
     if (editingIdentity && accessory && !payload.instrument_type.trim()) payload.instrument_type = "Принадлежность";
-    if (editingIdentity && (accessory || payload.status === "Поверка не подтверждена")) {
+    if (editingIdentity && payload.kind === "Средство контроля" && payload.status === "Поверка не подтверждена") payload.status = "Действует";
+    if (editingIdentity && (noVerification || payload.status === "Поверка не подтверждена")) {
       payload.verification_number = null; payload.verified_at = null; payload.verification_due = null;
     }
     if (editingIdentity && (!payload.inventory_number || !payload.name || !Number.isFinite(quantity) || quantity <= 0 ||
       (!accessory && !payload.instrument_type.trim()))) {
       setError("Заполните инвентарный номер, наименование, тип и количество."); return;
     }
-    if (editingIdentity && !accessory && payload.status === "Действует" && (!payload.verification_number?.trim() || !payload.verified_at || !payload.verification_due)) {
+    if (editingIdentity && !noVerification && payload.status === "Действует" && (!payload.verification_number?.trim() || !payload.verified_at || !payload.verification_due)) {
       setError("Укажите номер свидетельства и даты поверки."); return;
     }
     if (editingIdentity && payload.verified_at && payload.verification_due && payload.verification_due < payload.verified_at) {
@@ -204,7 +206,9 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
         <fieldset disabled={busy || rfBusy || !canEditIdentity} aria-describedby={!canEditIdentity ? "instrument-identity-reason" : undefined} className="instrument-fields">
           <section><h3>Прибор</h3><div className="form-grid">
             {text("inventory_number", "Инв. №", true)}{text("name", "Наименование", true)}{text("instrument_type", "Тип", !accessory)}
-            <label>Вид<input name="kind" readOnly value={draft.kind} /></label>
+            {draft.kind !== "Принадлежность" && (!record || record.kind !== "Принадлежность") ? <label>Вид<select name="kind" value={draft.kind} onChange={(event) => field("kind", event.target.value as InstrumentKind)}>
+              <option>Средство измерений</option><option value="Средство контроля">Средство контроля — поверка не требуется</option>
+            </select></label> : <label>Вид<input name="kind" readOnly value={draft.kind} /></label>}
             {showVnaApp && <label>Программа ВАЦ<select name="vna_app" value={draft.vna_app ?? ""} onChange={(event) => field("vna_app", event.target.value as InstrumentInput["vna_app"])}>
               <option value="">Не указана</option><option>S2VNA</option><option>Arinst VL</option>
             </select></label>}
@@ -222,10 +226,10 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
               <option value="">{accessory ? "Без прибора (общая)" : "Самостоятельный прибор"}</option>{parents.map((item) => <option value={item.id} key={item.id}>{item.inventory_number} · {item.name}</option>)}
             </select></label>
             <label>Статус<select name="status" value={draft.status} onChange={(event) => field("status", event.target.value as InstrumentInput["status"])}>
-              <option>Действует</option><option>Не используется</option>{!accessory && <option>Поверка не подтверждена</option>}
+              <option>Действует</option><option>Не используется</option>{!noVerification && <option>Поверка не подтверждена</option>}
             </select></label>
           </div></section>
-          {!accessory && <section><div className="instrument-verification-head"><h3>Поверка</h3>
+          {!noVerification && <section><div className="instrument-verification-head"><h3>Поверка</h3>
             {!verification && <button type="button" className="secondary small" onClick={() => { setVerification(true); field("status", "Действует"); }}>Добавить поверку</button>}
           </div>
             {(draft.status !== "Поверка не подтверждена" || verification) ? <div className="form-grid">
