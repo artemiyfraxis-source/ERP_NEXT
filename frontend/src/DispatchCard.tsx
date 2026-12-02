@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, failureText, shippingApi, type ProjectAddressee } from "./api";
+import { AddresseeSuggestion } from "./AddresseeSuggestion";
 import { CarrierSelect, PICKUP_CARRIER, termsFor } from "./carriers";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchData } from "./productionIntakeApi";
 import type { DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
+import { normalizePhone } from "./phone";
 import "./dispatch.css";
 
 /* «Данные отправки» проекта (владелец 14.10): «надо только получатель, адрес, телефон, вариант УПД; если УПД бумага —
@@ -93,7 +95,8 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     <div className="form-grid dispatch-grid">
       {FIELDS.filter(([key]) => !(hideAddress && key === "shipping_point")).map(([key, label, placeholder]) => <label key={key}>{label}
         <input aria-label={`${label}${suffix}`} value={draft[key]} disabled={!editable} placeholder={editable ? placeholder : ""}
-          inputMode={key === "phone" ? "tel" : undefined} onChange={(event) => onChange({ ...draft, [key]: event.target.value })} /></label>)}
+          inputMode={key === "phone" ? "tel" : undefined} onChange={(event) => onChange({ ...draft, [key]: event.target.value })}
+          onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== draft.phone) onChange({ ...draft, phone: next }); } : undefined} /></label>)}
       <label className={hideUpd ? "dispatch-carrier-wide" : undefined}>Способ доставки<CarrierSelect label={`Способ доставки${suffix}`} value={draft.carrier} disabled={!editable}
         onChange={(carrier) => onChange({ ...draft, carrier })} /></label>
       {!hideUpd && <label>УПД<select aria-label={`УПД${suffix}`} value={draft.upd_type} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_type: event.target.value })}>
@@ -154,6 +157,18 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     } finally { setBusy(false); }
   }
 
+  // Карточка пуста — предлагаем прошлые данные заказчика (01.12.2026); без клика ничего не меняется и не сохраняется.
+  const cardEmpty = loaded && !loadFailed && canEdit && !(["receiver", "contact", "shipping_point", "phone", "carrier"] as const)
+    .some((key) => draft[key].trim());
+  const useSuggestion = (card: ProjectAddressee) => {
+    const next = dispatchDraft(card);
+    setDraft((current) => ({
+      ...current, receiver: next.receiver, contact: next.contact, shipping_point: next.shipping_point, phone: next.phone,
+      carrier: next.carrier, ...(early ? {} : { upd_type: next.upd_type }),
+    }));
+    setSaved("");
+  };
+
   // Файл УПД сохранён сразу: новая версия карточки, набранное в полях остаётся.
   const fileSaved = (card: ProjectAddressee, message: string) => {
     setData(card as DispatchData); setDraft((current) => ({ ...current, upd_type: card.upd_type ?? current.upd_type })); setSaved(message);
@@ -168,6 +183,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
       {error && <div className="error-banner" role="alert">{error}</div>}
       {saved && <div className="success-banner" role="status">{saved}</div>}
       {!loaded ? <div className="empty">Загрузка…</div> : loadFailed ? <div className="empty">Закройте окно и откройте заново, чтобы загрузить данные.</div> : <>
+        <AddresseeSuggestion project={project} customer={customer} active={cardEmpty} apply={useSuggestion} />
         <DispatchFields project={project} draft={draft} onChange={(next) => { setDraft(next); setSaved(""); }} editable={canEdit}
           card={data} onCardSaved={fileSaved} hideUpd={early} />
         {deciding && <PackDecision project={project} editable={canEdit} onReload={async () => { await onSaved?.(); }} />}
