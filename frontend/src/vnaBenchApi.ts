@@ -88,6 +88,8 @@ export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
 export type VnaBenchTarget =
   | {
     kind: "instrument"; instrument_id: string; number: string; name: string; serial_number: string | null;
+    /** «На каком порту стоял»: «Сторона 1 → порт 1 ВАЦ, сторона 2 → порт 2; оснастка: …» (только в ответе сеанса). */
+    ports?: string;
     /** Набор мер SMA-MF06: скан ведёт в «Характеристику мер», а не в замер перехода. */
     kit?: "SMA-MF06" | null;
     /** Цепочка оснастки и верхняя частота ниже, чем позволяют серия и норма; без них — «напрямую», по серии. */

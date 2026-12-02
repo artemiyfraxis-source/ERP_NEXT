@@ -1,6 +1,6 @@
 """Explicit public passport projection. Private card and attachment metadata never reach a renderer."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 import re
 from urllib.parse import urlsplit
@@ -179,7 +179,7 @@ def history_entry(item: MeasurementInstrument, rf: RfDetails, measured: Characte
 
 def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Characterization | None,
                     *, history: tuple[PublicHistory, ...] = (), today: date | None = None,
-                    registry=(), repeats=(), matings_since: int | None = None) -> PublicPassport:
+                    registry=(), repeats=(), matings_since: int | None = None, concession=None) -> PublicPassport:
     """`registry` - instruments to resolve the VNA by its serial or model when the file names only «ВАЦ №…»;
     `repeats` - the other connections of the same control (same day), see `application`; `matings_since` - matings
     recorded since the measurement day (None - not read)."""
@@ -191,6 +191,8 @@ def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Charac
     control = control_due(measured.measured_on, matings_since, today or date.today()) if measured else None
     projected = _public_measurement(measured) if measured else None
     usage, model, vna = _usage(item, rf, measured, projected, registry, repeats) if projected else (None, "", "")
+    if usage is not None and concession is not None:
+        usage = replace(usage, concession=concession)  # the owner's «Допущен с отклонением»; the verdict stays measured
     return PublicPassport(item.inventory_number, _name(item, rf), item.serial_number, item.manufacturer.strip() or _manufacturer(rf),
                           connector_line(item.name, item.serial_number, rf),
                           " / ".join(number(value) for value in ohms) + " Ом" if ohms else "50 Ом" if measured else "",
