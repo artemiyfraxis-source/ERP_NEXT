@@ -94,7 +94,7 @@ it("opens the MFP card from its tile", async () => {
   expect(within(card).getByText("Печатает «Паспорт.pdf»")).toBeTruthy();
 });
 
-it("MFP: plain scan with colour and resolution, the last scan to open, print waits for a file", async () => {
+it("MFP: one «Сканировать» (colour, best resolution), the last scan to open, print waits for a file", async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     calls.push({ url: String(input), init });
@@ -103,11 +103,12 @@ it("MFP: plain scan with colour and resolution, the last scan to open, print wai
   const reload = vi.fn();
   render(<MfpCardView view={mfp({ prints: [] })} reload={reload} machineId="pc" />);
   expect(within(screen.getByRole("status", { name: "Состояние МФУ" })).getByText("Готово")).toBeTruthy();
-  fireEvent.click(screen.getByRole("radio", { name: "Цветной" }));
-  fireEvent.click(screen.getByRole("radio", { name: "600 dpi" }));
+  expect(screen.queryByRole("radiogroup", { name: "Цвет" })).toBeNull();
+  expect(screen.queryByRole("radiogroup", { name: "Разрешение" })).toBeNull();
+  expect(screen.getByText("Цветной, наибольшее разрешение сканера (до 600 dpi)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Сканировать" }));
   await waitFor(() => expect(calls[0]?.url).toBe("/api/stock/devices/mfp/pc/scan"));
-  expect(JSON.parse(String(calls[0].init?.body))).toEqual({ scanner: "wia", color: "color", dpi: 600 });
+  expect(JSON.parse(String(calls[0].init?.body))).toEqual({ scanner: "wia" });
   await waitFor(() => expect(reload).toHaveBeenCalled());
 
   fireEvent.click(screen.getByRole("button", { name: /Добавить страницу к скану/ }));
@@ -121,6 +122,7 @@ it("MFP: plain scan with colour and resolution, the last scan to open, print wai
   fireEvent.change(screen.getByLabelText("Файл для печати"), { target: { files: [new File(["%PDF-1.4"], "Паспорт.pdf", { type: "application/pdf" })] } });
   fireEvent.click(screen.getByRole("button", { name: "Печатать" }));
   await waitFor(() => expect(calls.some((call) => call.url.startsWith("/api/stock/devices/mfp/pc/print?printer=Pantum+BM2300+Series&copies=1&idempotency_key="))).toBe(true));
+  expect(calls.find((call) => call.url.includes("/print?"))?.url).toMatch(/&color=true$/);
 });
 
 it("MFP: a retry after a lost answer keeps the key, a new print after success gets a new one", async () => {
@@ -215,4 +217,29 @@ it("MFP: the printer is chosen for the ОТК passports and to print them right 
   rerender(<MfpCardView view={mfp({ passport_printer: { machine_id: "other", pc: "DESKTOP-PTA57QF", printer: "Canon iR C3326",
     auto_print: true, online: true } })} reload={reload} machineId="pc" />);
   expect(screen.getByText("Сейчас паспорта печатает «Canon iR C3326» на ПК DESKTOP-PTA57QF")).toBeTruthy();
+});
+
+it("MFP: print «Цветная / Ч/б» — colour by default, the choice goes to every print and is remembered for the PC", async () => {
+  window.localStorage.removeItem("mfp-print-color:pc");
+  const calls: { url: string; init?: RequestInit }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    calls.push({ url: String(input), init });
+    return json({ id: "p2", status: "pending" });
+  });
+  const { unmount } = render(<MfpCardView view={mfp({ prints: [] })} reload={() => undefined} machineId="pc" />);
+  expect(screen.getByRole("radio", { name: "Цветная" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("radio", { name: "Ч/б" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная страница" }));
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/print-test"))).toBe(true));
+  expect(JSON.parse(String(calls.find((call) => call.url.endsWith("/print-test"))?.init?.body)).color).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать копию" }));
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/scans/s1/print"))).toBe(true));
+  expect(JSON.parse(String(calls.find((call) => call.url.endsWith("/scans/s1/print"))?.init?.body)).color).toBe(false);
+  unmount();
+  render(<MfpCardView view={mfp({ prints: [{ id: "p9", title: "Акт.pdf", source: "upload", color: false, pages: 1, copies: 1,
+    printer: "Pantum BM2300 Series", status: "spooled", error: "", by: "Кладовщик", at: "2026-11-20T09:45:00+03:00", finished_at: null }] })}
+    reload={() => undefined} machineId="pc" />);
+  expect(screen.getByRole("radio", { name: "Ч/б" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByText(/· ч\/б/)).toBeTruthy();
+  window.localStorage.removeItem("mfp-print-color:pc");
 });

@@ -88,7 +88,7 @@ Describe 'Send-Heartbeat: принтер документов' {
 Describe 'Invoke-DocumentPollOnce' {
     BeforeEach {
         $script:HeartbeatDevices = @{ printers = @(@{ name = 'Pantum BM2300 Series'; kind = 'document'; present = $true }) }
-        Mock Get-MachineId { 'pc-1' }
+        Mock Get-MachineId { 'pc-1' }; Mock Find-SumatraPdf { '' }
     }
     It 'без очереди документов сервер не спрашивает' {
         $script:HeartbeatDevices = @{ printers = @(@{ name = 'TSC'; kind = 'tspl'; present = $true }) }
@@ -114,7 +114,7 @@ Describe 'Invoke-DocumentPollOnce' {
 Describe 'Invoke-DocumentPollOnce: отказы' {
     BeforeEach {
         $script:HeartbeatDevices = @{ printers = @(@{ name = 'Pantum BM2300 Series'; kind = 'document'; present = $true }) }
-        Mock Get-MachineId { 'pc-1' }
+        Mock Get-MachineId { 'pc-1' }; Mock Find-SumatraPdf { '' }
     }
     It 'повреждённый PDF не печатается, ERP узнаёт причину' {
         Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = (New-DocJob -Sha ('0' * 64)) } }
@@ -152,7 +152,7 @@ Describe 'Invoke-DocumentPollOnce: отказы' {
 Describe 'Invoke-DocumentPollOnce: долгая печать' {
     BeforeEach {
         $script:HeartbeatDevices = @{ printers = @(@{ name = 'Pantum BM2300 Series'; kind = 'document'; present = $true }) }
-        Mock Get-MachineId { 'pc-1' }
+        Mock Get-MachineId { 'pc-1' }; Mock Find-SumatraPdf { '' }
     }
     It 'во время печати продлевает задание и шлёт отчёт серверу без поиска устройств и без обновления' {
         Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = (New-DocJob) } }
@@ -288,7 +288,8 @@ Describe 'Паспорт ОТК: двусторонний цветной лис�
     }
     It 'настройки SumatraPDF: двусторонняя, цвет, копии' {
         Get-SumatraSettings -Copies 1 -Duplex -Color | Should Be 'duplexlong,color'
-        Get-SumatraSettings -Copies 3 | Should Be '3x'
+        Get-SumatraSettings -Copies 3 -Color | Should Be 'color,3x'
+        Get-SumatraSettings -Copies 2 | Should Be 'monochrome,2x'
     }
     It 'SumatraPDF есть — печатает им с duplexlong,color, движок Windows не нужен' {
         $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
@@ -333,13 +334,39 @@ Describe 'Паспорт ОТК: двусторонний цветной лис�
         Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
         Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { $Duplex -and $Color }
     }
-    It 'обычный документ склада печатается как прежде, SumatraPDF не ищется' {
+    It 'документ ч/б (2.13.8) — SumatraPDF с monochrome, копии, без двусторонней' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $false; $script:PassportJob | Add-Member color $false
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { 'C:\Sumatra\SumatraPDF.exe' }
+        Mock Start-SumatraProcess {
+            $process = [pscustomobject]@{ ExitCode = 0 }
+            $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { param($ms) $true }
+            $process
+        }
+        Mock Invoke-DocumentPrint { throw 'must not render' }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Start-SumatraProcess -Times 1 -Exactly -Scope It -ParameterFilter {
+            ($Arguments -join ' ').StartsWith('-print-to "Canon iR C3326" -print-settings "monochrome,3x" -silent') }
+    }
+    It 'прежний сервер без color — цветная; без SumatraPDF — движок Windows в цвете' {
         Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = (New-DocJob -Printer 'Canon iR C3326') } }
         Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
-        Mock Find-SumatraPdf { throw 'must not look' }
+        Mock Find-SumatraPdf { '' }
         Mock Invoke-DocumentPrint { 3 }
         Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
-        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Duplex -and -not $Color }
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Duplex -and $Color }
+    }
+    It 'ч/б без SumatraPDF — движок Windows без цвета' {
+        $script:PassportJob = New-DocJob -Printer 'Canon iR C3326'
+        $script:PassportJob | Add-Member duplex $false; $script:PassportJob | Add-Member color $false
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/claim' } { [pscustomobject]@{ job = $script:PassportJob } }
+        Mock Invoke-ErpApi -ParameterFilter { $Url -like '*/result' } {}
+        Mock Find-SumatraPdf { '' }
+        Mock Invoke-DocumentPrint { 3 }
+        Invoke-DocumentPollOnce -Base 'http://x' -AuthToken 't' | Should Be 'done'
+        Assert-MockCalled Invoke-DocumentPrint -Times 1 -Exactly -Scope It -ParameterFilter { -not $Color }
     }
 }
 
@@ -409,5 +436,51 @@ Describe 'SumatraPDF: своя папка, закреплённый SHA-256, с�
         Mock Start-SumatraProcess { throw 'must not run' }
         { Invoke-SumatraPrint -Exe 'C:\s.exe' -PrinterName 'Canon "x' -Bytes $script:PdfBytes -Copies 1 -Title 't' -Duplex } | Should Throw 'кавычку'
         Assert-MockCalled Start-SumatraProcess -Times 0 -Exactly -Scope It
+    }
+}
+
+Describe 'МФУ одной кнопкой: разрешение и размер (2.13.8)' {
+    It 'наибольшее разрешение принтера: Custom с наибольшим X, рисовать 300…600 dpi; только High — 600' {
+        $list = @([pscustomobject]@{ Kind = 'Custom'; X = 300 }, [pscustomobject]@{ Kind = 'Custom'; X = 1200 }, [pscustomobject]@{ Kind = 'High'; X = -4 })
+        $chosen = Select-PrintResolution $list
+        $chosen.Resolution.X | Should Be 1200
+        $chosen.Dpi | Should Be 600
+        (Select-PrintResolution @([pscustomobject]@{ Kind = 'Custom'; X = 300 })).Dpi | Should Be 300
+        $high = Select-PrintResolution @([pscustomobject]@{ Kind = 'Draft'; X = -1 }, [pscustomobject]@{ Kind = 'High'; X = -4 })
+        $high.Resolution.Kind | Should Be 'High'
+        $high.Dpi | Should Be 600
+        (Select-PrintResolution @()).Dpi | Should Be 300
+    }
+    It 'WIA: наибольшее разрешение сканера не выше 600 — из списка и из диапазона' {
+        Select-WiaDpi ([pscustomobject]@{ SubType = 2; SubTypeValues = @(75, 150, 300, 600, 1200) }) 600 | Should Be 600
+        Select-WiaDpi ([pscustomobject]@{ SubType = 2; SubTypeValues = @(100, 200, 400) }) 600 | Should Be 400
+        Select-WiaDpi ([pscustomobject]@{ SubType = 1; SubTypeMin = 75; SubTypeMax = 1200; SubTypeStep = 25 }) 600 | Should Be 600
+        Select-WiaDpi ([pscustomobject]@{ SubType = 1; SubTypeMin = 100; SubTypeMax = 300; SubTypeStep = 100 }) 600 | Should Be 300
+        Select-WiaDpi ([pscustomobject]@{ SubType = 0 }) 600 | Should Be 600
+    }
+    It 'скан больше лимита при 600 dpi ужимается до 300 dpi; меньше лимита — как есть' {
+        $limit = $script:ScanBytesLimit
+        try {
+            $script:ScanBytesLimit = 10
+            Mock Resize-ScanPage { @{ Bytes = [byte[]](1); Width = 1; Height = 1; Scale = $Scale } }
+            $fitted = Limit-ScanPages -Pages @(@{ Bytes = [byte[]](1..20) }) -DpiX 600 -DpiY 600
+            ($fitted.DpiX, $fitted.DpiY) | Should Be @(300, 300)
+            $fitted.Pages[0].Scale | Should Be 0.5
+            $script:ScanBytesLimit = 1000
+            $same = Limit-ScanPages -Pages @(@{ Bytes = [byte[]](1..20) }) -DpiX 600 -DpiY 600
+            $same.DpiX | Should Be 600
+            Assert-MockCalled Resize-ScanPage -Times 1 -Exactly -Scope It
+        } finally { $script:ScanBytesLimit = $limit }
+    }
+}
+
+Describe 'Resize-ScanPage (2.13.8)' {
+    It 'настоящая страница уменьшается вдвое' {
+        Add-Type -AssemblyName System.Drawing
+        $bitmap = New-Object Drawing.Bitmap 40, 60
+        $ms = New-Object IO.MemoryStream
+        $bitmap.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg); $bitmap.Dispose()
+        $small = Resize-ScanPage @{ Bytes = $ms.ToArray() } 0.5
+        ($small.Width, $small.Height) | Should Be @(20, 30)
     }
 }

@@ -131,7 +131,8 @@ def test_a_plain_scan_carries_its_options_is_never_read_and_never_reaches_the_up
 def test_the_next_sheet_joins_the_scan_it_continues_into_one_pdf(stand):
     admin, agent, _clock, _sessions, _read = stand
     first = _scan(admin)
-    assert _claim_scan(agent)["settings"] == {"color": "gray", "dpi": 300}
+    # Одна кнопка (02.12.2026): без полей — цветной скан в наибольшем разрешении (до 600 dpi).
+    assert _claim_scan(agent)["settings"] == {"color": "color", "dpi": 600}
     assert _send_scan(agent, first["id"], _pdf(2)).status_code == 200
     second = _scan(admin, append_to=first["id"])
     _claim_scan(agent)
@@ -435,3 +436,28 @@ def test_agent_answers_name_their_charset(stand):
     assert _report(agent, claim.json()["job"]).headers["content-type"] == "application/json; charset=utf-8"
     scan = TestClient(app).post(SCAN_CLAIM, headers=agent, json={"machine_id": PC, "kinds": ["scan"]})
     assert scan.headers["content-type"] == "application/json; charset=utf-8"
+
+
+def test_an_older_card_still_asks_for_grey_300_dpi(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    _scan(admin, color="gray", dpi=300)
+    assert _claim_scan(agent)["settings"] == {"color": "gray", "dpi": 300}
+
+
+def test_a_print_is_colour_unless_ч_б_is_chosen_and_the_agent_gets_it(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    mono = admin.post(f"{CARD}/print?printer={MFP}&copies=1&idempotency_key=mono-1&color=false", headers=_csrf(admin),
+                      files={"file": ("Акт.pdf", _pdf(), "application/pdf")})
+    assert mono.status_code == 200, mono.text
+    assert mono.json()["color"] is False
+    test = admin.post(f"{CARD}/print-test", headers=_csrf(admin), json={"printer": MFP, "idempotency_key": "test-1"})
+    assert test.json()["color"] is True
+    # Оба задания поставлены в одну секунду тестовых часов: порядок выдачи не важен, важен цвет каждого.
+    claimed = [TestClient(app).post(DOC_CLAIM, headers=agent, json={"machine_id": PC, "printers": [MFP]}).json()["job"]
+               for _ in range(2)]
+    assert {job["title"]: (job["color"], job["duplex"]) for job in claimed} == {
+        "Акт.pdf": (False, False), "Пробная страница": (True, False)}
+    # Тот же ключ, другой цвет — другой запрос.
+    again = admin.post(f"{CARD}/print?printer={MFP}&copies=1&idempotency_key=mono-1&color=true", headers=_csrf(admin),
+                       files={"file": ("Акт.pdf", _pdf(), "application/pdf")})
+    assert again.status_code == 409
