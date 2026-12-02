@@ -329,7 +329,7 @@ LAYER_LABELS = {"core": "Жила", "dielectric": "Диэлектрик", "shiel
 # what a calculation reads; `param_notes` keeps the datasheet wording («50 ±2», «>165 (EZ); >100 (Smiths)»).
 PARAMS = (
     "impedance_ohm", "velocity_pct", "capacitance_pf_m", "shielding_db", "bend_static_mm", "bend_dynamic_mm",
-    "temp_min_c", "temp_max_c", "voltage_max_v", "max_power_w", "max_power_at_mhz", "weight_g_m",
+    "temp_min_c", "temp_max_c", "voltage_max_v", "max_power_w", "max_power_at_mhz", "weight_g_m", "return_loss_db",
 )
 _SIGNED_PARAMS = {"temp_min_c", "temp_max_c"}
 
@@ -410,6 +410,18 @@ def attenuation_point(name: str, freq: Decimal, kind: str, value: object, unit: 
     )
 
 
+# A maker's document of a cable card (owner 01.12.2026: the card carries everything from the maker's document, with the
+# passport PDF when there is one): its title, the link and what it is.
+DOCUMENT_KINDS = ("passport", "datasheet", "page")
+
+
+@dataclass(frozen=True)
+class CoaxDocument:
+    title: str
+    url: str
+    kind: str  # passport | datasheet | page
+
+
 # Another name a coax cable is known by (owner 12.10.2026, «Коаксиальные кабели: алиасы + полное название»): the short
 # mark and its spellings («RG316», «RG1.37»), a supplier's full name («Кабель RG-316 50 Ом»), a supplier's article
 # («1951», with the supplier and the page). The key is the generator's cable key; it is unique across all cables.
@@ -453,6 +465,18 @@ class CoaxCard:
     # From the supplier file (`coax-articles.json`), not the card file: the card load never changes them.
     full_name: str = ""
     aliases: tuple[CoaxAlias, ...] = ()
+    # A maker's card (owner 01.12.2026: «надо учесть, чтобы выбирать какой провод»): the cable the shop buys, by its maker
+    # and the maker's article, with everything the maker's document gives; `base_type` — the type card («RG-58») it
+    # falls back to. A type card has none of them.
+    maker: str = ""
+    article: str = ""
+    base_type: str = ""
+    min_operating_mhz: Decimal | None = None  # the rated span's lower end (upper — `max_operating_ghz`)
+    documents: tuple[CoaxDocument, ...] = ()
+
+    @property
+    def is_maker_card(self) -> bool:
+        return bool(self.maker)
 
 
 def _text(value: object) -> str:
@@ -574,6 +598,28 @@ def card_from_seed(item: Mapping[str, Any], position: int) -> CoaxCard:
     if span_from is not None and span_to is not None and span_from >= span_to * 1000:
         raise ReferenceValidationError(f"«{name}»: начало диапазона выше конца")
     confidence = _text(item.get("confidence"))
+    maker, article, base_type = _text(item.get("maker")), _text(item.get("article")), _text(item.get("type"))
+    rated = item.get("rated_span") or {}
+    max_operating = positive(f"«{name}», рабочая частота", rated.get("to_ghz", item.get("max_operating_ghz")))
+    min_operating = decimal_or_none(rated.get("from_mhz"))
+    if min_operating is not None and min_operating < 0:
+        raise ReferenceValidationError(f"«{name}»: начало рабочего диапазона меньше нуля")
+    if min_operating is not None and max_operating is not None and min_operating >= max_operating * 1000:
+        raise ReferenceValidationError(f"«{name}»: начало рабочего диапазона выше конца")
+    documents = tuple(_document(name, document) for document in item.get("documents") or [])
+    sources = tuple(_text(source) for source in item.get("sources") or [] if _text(source))
+    if bool(maker) != bool(article):
+        raise ReferenceValidationError(f"«{name}»: у карточки изготовителя нужны и изготовитель, и артикул")
+    if maker:
+        if not base_type:
+            raise ReferenceValidationError(f"«{name}»: укажите тип кабеля («type»), к которому относится карточка изготовителя")
+        if not sources and not documents:
+            raise ReferenceValidationError(f"«{name}»: у карточки изготовителя нет источника")
+        unsourced = sorted({shown(point.freq_mhz) for point in attenuation.values() if not point.source})
+        if unsourced:
+            raise ReferenceValidationError(f"«{name}»: у затухания на {', '.join(unsourced)} МГц нет источника")
+    elif base_type:
+        raise ReferenceValidationError(f"«{name}»: тип («type») задаётся только карточке изготовителя")
     return CoaxCard(
         name=name, name_key=cable_key(name), family=_text(item.get("family")), layers=layers,
         connectors=tuple(connectors), markers=tuple(markers),
@@ -581,14 +627,26 @@ def card_from_seed(item: Mapping[str, Any], position: int) -> CoaxCard:
         span_from_mhz=span_from, span_to_ghz=span_to,
         span_note="; ".join(note for note in span_notes if note), fc_ghz=positive(f"«{name}», f_c", item.get("fc_ghz")),
         notes=str(item.get("notes_ru") or item.get("notes") or "").strip(),
-        sources=tuple(_text(source) for source in item.get("sources") or [] if _text(source)),
+        sources=sources,
         confidence=confidence, verified=bool(item.get("verified", False)),
         changes=tuple(_change_text(change) for change in item.get("changed") or [] if _change_text(change)),
         params=params, position=position, fc_note=_text(item.get("fc_note") or item.get("fc_basis")),
-        max_operating_ghz=positive(f"«{name}», рабочая частота", item.get("max_operating_ghz")),
+        max_operating_ghz=max_operating,
         max_operating_note=_text(item.get("max_operating_note")),
         param_notes={_text(key): _text(value) for key, value in (item.get("param_notes") or {}).items() if _text(value)},
+        maker=maker, article=article, base_type=base_type, min_operating_mhz=min_operating, documents=documents,
     )
+
+
+def _document(name: str, raw: object) -> CoaxDocument:
+    if not isinstance(raw, Mapping):
+        raise ReferenceValidationError(f"«{name}»: документ — название, ссылка и вид")
+    url, kind = _text(raw.get("url")), _text(raw.get("kind")) or "page"
+    if not url.startswith(("https://", "http://")):
+        raise ReferenceValidationError(f"«{name}»: у документа нет ссылки")
+    if kind not in DOCUMENT_KINDS:
+        raise ReferenceValidationError(f"«{name}»: документ «{kind}» — паспорт, даташит или страница")
+    return CoaxDocument(_text(raw.get("title")) or url, url, kind)
 
 
 def cards_from_seed(document: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> list[CoaxCard]:
@@ -601,7 +659,29 @@ def cards_from_seed(document: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -
     duplicates = sorted({card.name for card in cards if keys.count(card.name_key) > 1})
     if duplicates:
         raise ReferenceValidationError("Кабель повторяется в файле: " + ", ".join(duplicates))
+    types = {card.name_key for card in cards if not card.is_maker_card}
+    made = [(cable_key(card.maker), card.article.casefold()) for card in cards if card.is_maker_card]
+    for card in cards:
+        if card.is_maker_card and cable_key(card.base_type) not in types:
+            raise ReferenceValidationError(f"«{card.name}»: в файле нет карточки типа «{card.base_type}»")
+        if card.is_maker_card and made.count((cable_key(card.maker), card.article.casefold())) > 1:
+            raise ReferenceValidationError(f"Артикул {card.maker} {card.article} повторяется в файле")
     return cards
+
+
+def type_card(card: CoaxCard, cards: Iterable[CoaxCard]) -> CoaxCard:
+    """The type card a maker's card falls back to («RG-58» for Baltic Signal BS1889); a type card is its own."""
+    if not card.is_maker_card:
+        return card
+    key = cable_key(card.base_type)
+    return next((item for item in cards if item.name_key == key and not item.is_maker_card), card)
+
+
+def chosen_card(cards: Iterable[CoaxCard], choice: object) -> CoaxCard | None:
+    """The card the technologist picked in the generator (`coax.cableCard`, the card's name): exactly that card, or none
+    when the base no longer has it (the assembly then falls back to its cable's name)."""
+    key = cable_key(choice)
+    return next((card for card in cards if card.name_key == key), None) if key else None
 
 
 def same_card(stored: CoaxCard, seed: CoaxCard) -> bool:
@@ -697,12 +777,16 @@ def names_from_articles(document: Mapping[str, Any], cards: Sequence[CoaxCard]) 
     by_key = {card.name_key: card for card in cards}
     entries = [entry for entry in document.get("cables") or [] if isinstance(entry, Mapping)]
     owners: list[str | None] = []
+    # `card` (owner 01.12.2026): the entry's offers are this maker's card («RG-58 C/U» of ГСМ Репитеры арт. 1893 is
+    # Baltic Signal BS1889 — the supplier's specification is the maker's passport), not a card named as the mark.
     candidates: list[list[CoaxAlias]] = []
     full_names: list[str] = []
     family_only = variants = 0
     for entry in entries:
         spellings = [_alias(entry.get("mark"), "mark")] + [_alias(item, "mark") for item in entry.get("aliases") or []]
-        owners.append(next((alias.alias_key for alias in spellings if alias.alias_key in by_key), None))
+        named = cable_key(entry.get("card"))
+        owners.append(named if named in by_key else None if named else
+                      next((alias.alias_key for alias in spellings if alias.alias_key in by_key), None))
         found = [alias for alias in spellings if alias.alias_key]
         first_name = ""
         for offer in entry.get("offers") or []:
@@ -780,9 +864,18 @@ def alias_dia_rows(index: Mapping[str, Mapping[str, str]], cards: Iterable[CoaxC
     its aliases that has one. `index` — cable key → the D-table row the generator uses. A name with a row of its own
     keeps it: every old key finds what it found before."""
     rows: list[dict[str, str]] = []
+    cards = tuple(cards)
     for card in cards:
         names = [(card.name, card.name_key)] + [(alias.alias, alias.alias_key) for alias in card.aliases]
         source = next((index[key] for _name, key in names if key in index), None)
+        if source is None and card.is_maker_card:
+            # A maker's card (owner 01.12.2026) without a D row: its own core / dielectric / outer conductor Ø from the
+            # maker's document, else its type card's row.
+            own = {layer.layer: layer.diameter_mm for layer in card.layers}
+            if all(own.get(layer) for layer in ("core", "dielectric", "shield")) and len(diameters) == 3:
+                source = dict(zip(diameters, (shown(own["core"]), shown(own["dielectric"]), shown(own["shield"]))))
+            else:
+                source = index.get(type_card(card, cards).name_key)
         if source is None:
             continue
         rows += [{"Кабель": name, **{column: str(source.get(column) or "") for column in diameters}}

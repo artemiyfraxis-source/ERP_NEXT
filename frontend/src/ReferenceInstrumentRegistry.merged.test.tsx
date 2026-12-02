@@ -12,7 +12,7 @@ const instrument: ProductionInstrument = {
   id: "vna", version: 7, inventory_number: "СИ.001", name: "Анализатор цепей", instrument_type: "ВАЦ",
   kind: "Средство измерений", parent_id: null, serial_number: "А123", manufacturer: "Производитель",
   doc_designation: "ВАЦ-01", quantity: 1, storage_location: "ОТК", warehouse_grn: "",
-  verification_number: "П-1", verified_at: "2026-01-01T09:30:00", verification_due: "2027-01-01T09:30:00",
+  verification_number: "П-1", verified_at: "2026-01-01T09:30:00", verification_due: "2030-01-01T09:30:00",
   status: "Действует", files: [],
 };
 const accessory: ProductionInstrument = {
@@ -722,7 +722,7 @@ it("opens the instrument editor in a modal and lists verification dates without 
   await setup([instrument]);
   const table = screen.getByRole("heading", { name: "Средства измерений" }).closest(".panel") as HTMLElement;
   expect(within(table).getByRole("columnheader", { name: /Поверка до/ })).toBeInTheDocument();
-  expect(within(table).getByText("01.01.2027")).toBeInTheDocument();
+  expect(within(table).getByText("01.01.2030")).toBeInTheDocument();
   expect(within(table).queryByText(/09:30/)).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   open();

@@ -281,6 +281,23 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_machine_snapshots", "last_state_at"): None,
     # 0222: a serial gets its factory number only at label print (all three set together or none).
     **{("production_serials", name): None for name in ("item_serial", "product_designation", "factory_number")},
+    # 0224: an item's status is one of five words (CHECK); a seeded item is still in work.
+    ("production_serials", "status"): "В работе",
+    # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
+    # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
+    ("production_qc_reviews", "state"): "rework",
+    ("production_qc_reviews", "reason"): "Доработать усадку",
+    ("production_qc_reviews", "inspector_name"): "Контролёр",
+    ("production_qc_reviews", "decided_at"): datetime(2026, 9, 2, 9, 0, tzinfo=timezone.utc),
+    **{("production_qc_reviews", name): None for name in ("box_id", "defect_number", "disposition", "disposed_at")},
+    **{("production_qc_reviews", name): "" for name in ("defect_character", "defect_description", "disposed_by", "act_reference")},
+    # A seeded checklist row: a visual check not yet done (no result ⇒ no who/when), no VSWR measurement.
+    ("production_qc_review_checks", "kind"): "visual",
+    ("production_qc_review_checks", "title"): "Внешний осмотр",
+    ("production_qc_review_checks", "result"): None,
+    ("production_qc_review_checks", "checked_at"): None,
+    ("production_qc_review_checks", "checked_by"): "",
+    ("production_qc_review_checks", "vswr_measurement_id"): None,
     ("warehouse_scan_jobs", "instrument_id"): None,
     # Before 0167 arbitrary statuses were allowed; ACTIVE now needs all evidence despite nullable-date CHECKs.
     ("production_instruments", "status"): "Действует",
@@ -316,6 +333,11 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_vswr_measurements", "port_mapping"): None,
     ("production_vswr_measurements", "required_ends"): None,
     ("production_vswr_measurements", "end_results"): None,
+    # 0226: no loss recorded — the peak, its frequency and the norm empty, the verdict «undefined» (ck_production_vswr_loss).
+    ("production_vswr_measurements", "loss_peak_db"): None,
+    ("production_vswr_measurements", "loss_peak_mhz"): None,
+    ("production_vswr_measurements", "loss_norm_db"): None,
+    ("production_vswr_measurements", "loss_verdict"): "undefined",
     ("production_vswr_traces", "name"): "S11",
     ("production_vswr_traces", "quantity"): "vswr",
     ("production_vswr_traces", "points"): 2,
@@ -367,6 +389,16 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     }],
     ("purchasing_internal_projects", "number"): lambda i: f"ВП-{i + 1:03d}",
     **{("warehouse_label_settings", name): (lambda value: lambda i: value)(value) for name, value in _LABEL_SETTINGS.items()},
+    # 0226 passport archive: a «FRX.…» factory number, a batch-sample basis without a measurement, a real PDF and its
+    # SHA-256, versions from 1.
+    ("production_passport_documents", "factory_number"): lambda i: f"FRX.1.КБ1.{i + 1}",
+    ("production_passport_documents", "basis_key"): lambda i: f"sample:seed{i}",
+    ("production_passport_documents", "measurement_id"): lambda i: None,
+    ("production_passport_documents", "version"): lambda i: i + 1,
+    ("production_passport_documents", "file_name"): lambda i: "Паспорт.pdf",
+    ("production_passport_documents", "pdf"): lambda i: b"%PDF-1.3 seed",
+    ("production_passport_documents", "sha256"): lambda i: hashlib.sha256(b"%PDF-1.3 seed").hexdigest(),
+    ("production_passport_documents", "issued_by"): lambda i: "seed",
     # A VSWR band is from < to and its peak lies inside (0142_production_vswr_measurements).
     ("production_vswr_measurements", "band_from_mhz"): lambda i: Decimal(1),
     ("production_vswr_measurements", "band_to_mhz"): lambda i: Decimal(8800),

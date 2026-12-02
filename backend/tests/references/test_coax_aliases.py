@@ -206,12 +206,14 @@ def test_every_old_key_finds_the_same_d_and_every_alias_finds_its_cable(uow):  #
     assert {key: after[key] for key in before} == before
     assert report["refused"] == [] and report["aliases"] > 20
     rg316 = before["rg316"]
-    assert cards["RG-316"].full_name == "Кабель RG-316 50 Ом"
+    # owner 01.12.2026: ГСМ Репитеры арт. 1951 is Baltic Signal BS3036 (its specification is the maker's passport) — the
+    # offer names the maker's card; its D1–D3 are the passport's, the same as the RG-316 row
+    assert cards["RG-316 Baltic Signal BS3036"].full_name == "Кабель RG-316 50 Ом" and cards["RG-316"].full_name == ""
     assert after[cable_key("Кабель RG-316 50 Ом")] == after[cable_key("1951")] == rg316  # full name, article
     assert cable_key("Кабель коаксиальный RG-316 B/U CCS Solid PTFE CU FEP") not in after  # a family-only offer
     assert after[cable_key("RG1.37")] == before["rf1.37"]  # a БД.ПРОВ mark of another spelling
-    # «RG-58 A/U» has no card: it is not given the D1–D3 of the RG-58 family
-    assert cable_key("RG-58 A/U") not in after and "RG-58 A/U" in report["no_card"]
+    # «RG-58 A/U» is Baltic Signal BS1872 (owner 01.12.2026): the D1–D3 of its passport, not of the RG-58 family
+    assert after[cable_key("RG-58 A/U")] == ("1", "2,9", "3,43") != before["rg58"] and "RG-58 A/U" not in report["no_card"]
     # owner 19.10: the supplier's «5D-FB CCA PE AL PE», «5D-FB CU PVC» … are other cables, not names of the card «5D-FB»
     assert cards["5D-FB"].full_name == "" and cards["5D-FB"].aliases == ()
     assert cable_key("Кабель 5D-FB CU PVC (черный)") not in after and cable_key("3521") not in after
@@ -229,7 +231,7 @@ def test_second_load_changes_nothing(uow):  # noqa: F811
     changed["cables"][0] = {**changed["cables"][0], "notes_ru": "другое"}
     assert import_coax_cards(changed, ACTOR, NOW, uow)["updated"] == 1
     with uow:
-        assert {card.name: card.full_name for card in uow.cable_structure.cards()}["RG-316"] == "Кабель RG-316 50 Ом"
+        assert {card.name: card.full_name for card in uow.cable_structure.cards()}["RG-316 Baltic Signal BS3036"] == "Кабель RG-316 50 Ом"
 
 
 def test_a_duplicate_alias_is_refused_by_the_base(uow):  # noqa: F811
@@ -386,7 +388,9 @@ def test_api_import_loads_names_and_coax_dia_serves_alias_rows(sessions, api):  
     assert set(shared) == set(cells)  # each connector once, every one of them named by a row
     # «Источник данных» — only the site the supplier is named by, not the research log after it
     assert all("," not in fields.get("Источник данных", "") for fields in cells.values())
-    card = next(row for row in listed if row["cable"] == "RG316")["card"]
-    assert card["full_name"] == "Кабель RG-316 50 Ом"
+    # the БД.ПРОВ row «RG316» is the type card's; ГСМ Репитеры арт. 1951 is the maker's card (owner 01.12.2026)
+    assert next(row for row in listed if row["cable"] == "RG316")["card"]["name"] == "RG-316"
+    card = next(row["card"] for row in listed if row["card"] and row["card"]["article"] == "BS3036")
+    assert card["full_name"] == "Кабель RG-316 50 Ом" and (card["maker"], card["base_type"]) == ("Baltic Signal", "RG-316")
     assert {"alias": "1951", "kind": "supplier_article", "supplier": "ГСМ Репитеры"}.items() <= next(
         alias for alias in card["aliases"] if alias["alias"] == "1951").items()

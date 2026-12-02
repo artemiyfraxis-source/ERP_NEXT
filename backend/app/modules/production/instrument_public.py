@@ -158,7 +158,8 @@ def _usage(item: MeasurementInstrument, rf: RfDetails, measured: Characterizatio
     """The norm-based range and the VNA (model, label) resolved from the header, the file name or the registry."""
     model, vna = resolve_vna((projected.instrument, *measured.comments, measured.file_name), registry)
     usage = application(projected, _series(rf), norm_for(item.name, item.doc_designation or "", rf),
-                        uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model), repeats=repeats)
+                        uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model),
+                        repeats=repeats)
     title = next((entry["title"] for entry in norms_data()["vna"] if entry["model"] == model), "")
     label = " ".join(filter(None, ("ВАЦ " + title if title else projected.instrument,
                                    f"({vna.inventory_number})" if vna is not None else "")))
@@ -198,7 +199,7 @@ def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Charac
                           projected, verification, impedance_warning(rf),
                           item.status.value, control.due_on if control else None, bool(control and control.overdue),
                           tuple(history), item_spec(item.name, item.doc_designation or "", rf),
-                          usage.check if usage else None, usage, uncertainty_for(model) if usage else None,
+                          usage.check if usage else None, usage, uncertainty_for(model, measured) if usage else None,
                           usage.loss_check if usage else None, loss_uncertainty_for(model) if usage else None, vna,
                           control)
 

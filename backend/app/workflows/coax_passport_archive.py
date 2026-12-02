@@ -1,0 +1,109 @@
+"""Выдача паспорта качества из архива (0226, решение 27.11.2026 «PDF-архив + бумага»).
+
+Паспорт изделия выдаётся один раз на основание — после решения ОТК по изделию («Принято ОТК» / «Сдано на ГП») и
+только годного (худшее из КСВН и затухания): первая печать или «PDF» после приёмки кладут PDF в
+`production_passport_documents`, дальше все получают те же байты. Электронный паспорт без входа архив только читает,
+никогда не пишет. Основание — последний замер изделия, а изделие вне выборки «1 из N» без своего замера — выборка
+партии (отпечаток её последних результатов). Новый замер — новое основание, новая версия; прежняя остаётся в архиве.
+До приёмки ОТК и у негодного изделия лист строится заново и паспортом не считается.
+
+Напечатанный и электронный PDF несут ФИО контролёра и начальника ОТК (подписи приёмки по ГОСТ Р 2.610-2019) — решение
+владельца 01.12.2026; на странице электронного паспорта фамилий нет.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from datetime import datetime
+import hashlib
+import json
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
+
+from app.shared.public_url import item_passport_url
+from app.workflows.coax_passport_pdf import coax_passport_pdf, document_designation
+
+
+def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | None:
+    """(основание, id замера) паспорта с решением «Годно»; иначе None — выдавать в архив нечего."""
+    check = next((item for item in passport.get("checks") or () if item.get("kind") == "vswr"), None)
+    if check is not None:
+        measurement = check.get("measurement") or {}
+        if check.get("verdict") != "pass" or not measurement.get("id"):
+            return None
+        return str(measurement["id"]), UUID(str(measurement["id"]))
+    sample = passport.get("vswr_sample") or {}
+    measured = [unit for unit in sample.get("units") or () if unit.get("verdict")]
+    if not measured or any(unit.get("verdict") != "pass" for unit in measured):
+        return None
+    fingerprint = json.dumps([(unit.get("position"), unit.get("verdict"), unit.get("max_vswr")) for unit in measured],
+                             ensure_ascii=False, separators=(",", ":"))
+    return "sample:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:40], None
+
+
+def passport_status(factory_number: str | None, passport: Mapping[str, Any] | None) -> str:
+    """Почему паспорта нет: «номер не выдан», «не измерено», «не принято ОТК»; паспорт есть — пусто."""
+    if not factory_number:
+        return "номер не выдан"
+    if passport is None:
+        return "не измерено"
+    sample = passport.get("vswr_sample") or {}
+    if not passport.get("checks") and not any(unit.get("verdict") for unit in sample.get("units") or ()):
+        return "не измерено"
+    if passport_basis(passport) is not None:
+        return ""
+    verdicts = [check.get("verdict") for check in passport.get("checks") or ()] or [
+        unit.get("verdict") for unit in sample.get("units") or () if unit.get("verdict")]
+    return "на границе — требуется перемер" if "border" in verdicts and "fail" not in verdicts else "не принято ОТК"
+
+
+def passport_file_name(factory_number: str) -> str:
+    """«Паспорт ПС.831К.КБ2.1.pdf» — по номеру паспорта; изделие без заводского номера — по тому, что есть."""
+    number = factory_number.strip()
+    return f"Паспорт {document_designation(number) if number.upper().startswith('FRX.') else number}.pdf"
+
+
+# Изделие, принятое ОТК (решение ОТК по изделию, 0224) — только его паспорт выдаётся в архив.
+OTK_ACCEPTED = ("Принято ОТК", "Сдано на ГП")
+
+
+def accepted_by_otk(passport: Mapping[str, Any]) -> bool:
+    return str((passport.get("product") or {}).get("status") or "") in OTK_ACCEPTED
+
+
+def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, issued_by: str,
+               now: datetime, archive: bool = True) -> tuple[bytes, bool]:
+    """(PDF, из архива ли). Уже выданный паспорт — из архива, те же байты. Выдаётся в архив (первая печать после
+    решения ОТК) только паспорт годного изделия с заводским номером, принятого ОТК; иначе — лист, построенный заново,
+    без записи. `archive=False` (электронный паспорт без входа) — только читает архив, не пишет."""
+    factory_number = str((passport.get("product") or {}).get("factory_number") or "")
+    basis = passport_basis(passport)
+    url = item_passport_url(factory_number) if factory_number else ""
+    if basis is None or not factory_number:
+        return coax_passport_pdf(passport, public_url=url), False
+    key, measurement_id = basis
+    with uow_factory() as uow:
+        found = uow.passport_documents.find(serial_id, key)
+    if found is not None:
+        return found[1], True
+    content = coax_passport_pdf(passport, public_url=url)
+    if not archive or not accepted_by_otk(passport):
+        return content, False
+    for _attempt in range(2):
+        try:
+            with uow_factory() as uow:
+                _document, stored = uow.passport_documents.issue(
+                    serial_id=serial_id, measurement_id=measurement_id, basis_key=key, factory_number=factory_number,
+                    file_name=passport_file_name(factory_number), pdf=content, issued_at=now,
+                    issued_by=issued_by.strip() or "ERP")
+                uow.commit()
+            return stored, True
+        except IntegrityError:
+            # Параллельная выдача: то же основание — отдаём выданный; другое заняло версию — ещё раз со следующей.
+            with uow_factory() as uow:
+                found = uow.passport_documents.find(serial_id, key)
+            if found is not None:
+                return found[1], True
+    raise RuntimeError("Паспорт не удалось положить в архив: параллельные выдачи — повторите печать")

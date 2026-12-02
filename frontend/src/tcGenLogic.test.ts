@@ -952,6 +952,16 @@ describe("коакс: норма заказчика (КД) задаётся на
     expect(makeGen(D, S).validate().error).toBe("Норма заказчика: укажите основание — ТУ, КД или заказ");
   });
 
+  it("the customer loss norm «затухание ≤ … дБ» is optional and overrides the norm by components", () => {
+    expect(cfgOf(withCust(cust({ loss: "1,5" }))).coax.vswrCustomer).toEqual(
+      { vswrMax: 1.5, fromMhz: 700, toMhz: 2700, basis: "ТУ 16-505.123, п. 3.4", lossMaxDb: 1.5 });
+    expect(coaxVswrCustProblem(cust({ loss: "0" }))).toBe("Норма заказчика: затухание — больше 0 дБ");
+    expect(coaxVswrCustProblem(cust({ loss: "" }))).toBe("");
+    const S = withCoaxVswrFromConfig(initState(D), { coax: { vswrControl: { mode: "all", every: null },
+      vswrCustomer: { vswrMax: 1.5, fromMhz: 700, toMhz: 2700, basis: "заказ 77", lossMaxDb: 2.5 } } });
+    expect(S.coax.vswrCust?.loss).toBe("2,5");
+  });
+
   it("a saved card reopens with its customer norm", () => {
     const S = withCoaxVswrFromConfig(initState(D), { coax: { vswrControl: { mode: "all", every: null },
       vswrCustomer: { vswrMax: 1.5, fromMhz: 700, toMhz: 2700, basis: "заказ 77" } } });

@@ -21,7 +21,7 @@ from app.modules.shipping import api as shipping_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
-from app.workflows import employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
+from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api
 from tests.access_levels import principal_as
 
 # Every route dependency of the contract; references_suppliers is `_map_rights` inside references/api.py.
@@ -62,6 +62,8 @@ DEPENDENCIES = {
     "factory_numbers": factory_numbers_api.factory_numbers_principal,
     # «Допустить с отклонением» (0227, 01.12.2026): the owner's decision against a norm — the administrator only.
     "instrument_concession": instrument_concessions_api.instrument_concession_principal,
+    # «Паспорта» и печать паспорта качества (01.12.2026): просмотр «Производства» или «ОТК», без права правки.
+    "passports_view": coax_vswr_api.passport_print_principal,
 }
 
 

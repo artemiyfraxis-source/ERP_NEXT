@@ -78,7 +78,7 @@ from .modules.purchasing import api_settings as purchasing_settings_api
 from .modules.purchasing import api_suppliers as purchasing_suppliers_api
 from .workflows import finished_goods_api
 from .workflows import production_intake_api
-from .workflows import coax_vswr_api, instrument_concessions_api, instrument_from_stock, instrument_labels, instrument_public_passport, marking_labels, rf_kit_standards_api
+from .workflows import coax_passports_api, coax_public_passport, coax_vswr_api, instrument_concessions_api, instrument_from_stock, instrument_labels, instrument_public_passport, marking_labels, rf_kit_standards_api
 from .workflows import factory_numbers_api, marking_outside_api
 from .workflows import machines_api
 from .workflows import equipment_setup_model
@@ -95,6 +95,7 @@ from .modules.production import mating_api as production_mating_api
 from .modules.production import vna_check_api as production_vna_check_api
 from .workflows import vna_plan_api
 from .workflows import qc_plan_api
+from .workflows import qc_items_api
 from .workflows import vna_bench_api, vna_measurement_api, vna_screens_api
 from .workflows import receiving_by_upd_api
 from .workflows import shipping_upd_scan_api
@@ -207,17 +208,20 @@ for _purchasing in (purchasing_settings_api, purchasing_suppliers_api, purchasin
 app.include_router(finished_goods_api.router)
 app.include_router(production_intake_api.router)
 app.include_router(coax_vswr_api.router)
+app.include_router(coax_passports_api.router)
 app.include_router(rf_interfaces_api.router)
 app.include_router(production_mating_api.router)
 app.include_router(production_vna_check_api.router)
 app.include_router(vna_plan_api.router)
 app.include_router(qc_plan_api.router)
+app.include_router(qc_items_api.router)
 app.include_router(vna_measurement_api.router)
 app.include_router(vna_bench_api.router)
 app.include_router(vna_screens_api.router)
 app.include_router(instrument_from_stock.router)
 app.include_router(instrument_labels.router)
 app.include_router(instrument_concessions_api.router)
+app.include_router(coax_public_passport.router)  # /p/FRX.… before the СИ catch-all /p/{locator}
 app.include_router(instrument_public_passport.router)
 app.include_router(rf_kit_standards_api.router)
 app.include_router(marking_labels.router)
