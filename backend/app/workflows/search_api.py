@@ -380,7 +380,7 @@ def _equipment(session: Session, words: list[str]) -> list[dict]:
 
 def _shipments(session: Session, words: list[str], patterns: list[str]) -> list[dict]:
     row, line = ShipmentRow, ShipmentLineRow
-    own = [row.customer, row.receiver, row.track_number, row.upd_number, row.pl_number, row.dn_number]
+    own = [row.number, row.customer, row.receiver, row.track_number, row.upd_number, row.pl_number, row.dn_number]
     # EXISTS avoids a row per line and lets separate query words occur on different lines.
     matches = [or_(_contains(own, [word], session), select(line.id).where(
         line.shipment_id == row.id, _contains([line.project], [word], session)).exists()) for word in words]
@@ -392,7 +392,8 @@ def _shipments(session: Session, words: list[str], patterns: list[str]) -> list[
             projects.setdefault(shipment_id, set()).add(project)
     return [_result(G_SHIPMENTS, _dot(pl_number or " + ".join(sorted(projects.get(shipment_id, ()))), customer),
                     _dot("Отгрузка", status, receiver, *sorted(projects.get(shipment_id, ()))),
-                    "intake", tab="journal", q=pl_number, shipment=str(shipment_id))
+                    "intake", tab="journal", q=pl_number or " ".join(sorted(projects.get(shipment_id, ()))),
+                    shipment=str(shipment_id))
             for shipment_id, pl_number, status, customer, receiver in rows]
 
 

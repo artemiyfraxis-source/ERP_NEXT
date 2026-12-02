@@ -442,4 +442,8 @@ def test_shipment_label_names_projects_kbs_and_pl_without_the_internal_number():
                     lines=(line("828К.", "КБ3"), line("533К.11", "КБ1"), line("828К.", "КБ5", "0")))
     assert joint.label == "828К. + 533К.11 · КБ3, КБ1 · PL828К.+533К.11-1"
     many = replace(base, pl_number="", lines=tuple(line("828К.", f"КБ{n}") for n in range(1, 6)))
-    assert many.label == "828К. · КБ1, КБ2, КБ3 и ещё 2" and "ОТГ" not in many.label
+    assert many.label.startswith("828К. · КБ1, КБ2, КБ3 и ещё 2") and "ОТГ" not in many.label
+    # До упаковки PL нет: две отправки одного проекта/КБ в один день различаются временем создания.
+    first = replace(base, pl_number="", created_at=datetime(2026, 11, 1, 9, 5), lines=(line("828К.", "КБ3"),))
+    second = replace(first, created_at=datetime(2026, 11, 1, 14, 30))
+    assert first.label == "828К. · КБ3 · от 01.11 09:05" and second.label == "828К. · КБ3 · от 01.11 14:30"

@@ -123,7 +123,9 @@ def test_shipments_by_number_customer_track_and_project_of_a_line(env):
     assert "Собрана" in hit["subtitle"]
     as_person({"shipping_goods": "view"})
     assert results(client, "PL777Л.1-3", "Отгрузки") != []
-    assert results(client, "ОТГ-26-0007", "Отгрузки") == []
+    old = results(client, "ОТГ-26-0007", "Отгрузки")  # старые бумажные формы: ищется, но не показывается
+    assert [item["title"] for item in old] == ["PL777Л.1-3 · АО Заказчик"]
+    assert "ОТГ" not in str(old)
     as_person({"warehouse": "view", "procurement": "view"})
     assert "Отгрузки" not in groups(client.get(URL, params={"q": "PL777Л.1-3"}))
 

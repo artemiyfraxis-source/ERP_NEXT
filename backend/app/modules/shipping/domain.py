@@ -897,7 +897,9 @@ class Shipment:
         taken = [line for line in self.lines if line.picked > 0] or list(self.lines)
         items = list(dict.fromkeys(line.item_index for line in taken))
         what = ", ".join(items[:3]) + (f" и ещё {len(items) - 3}" if len(items) > 3 else "")
-        return " · ".join(part for part in (" + ".join(projects), what, self.pl_number) if part)
+        # До упаковки PL ещё нет: «от дд.мм чч:мм» отличает две неупакованные отправки одного проекта/КБ.
+        stamp = "" if self.pl_number else f"от {self.created_at:%d.%m %H:%M}"
+        return " · ".join(part for part in (" + ".join(projects), what, self.pl_number, stamp) if part)
 
     @classmethod
     def create(

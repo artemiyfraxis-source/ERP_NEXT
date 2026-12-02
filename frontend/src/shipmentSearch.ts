@@ -5,7 +5,7 @@ import { formatDay } from "./format";
 import { shipmentDay } from "./shipmentOrder";
 
 export function shipmentSearch(shipment: Shipment): string[] {
-  return [shipment.status, shipment.customer, shipment.receiver, shipment.shipping_point, shipment.phone,
+  return [shipment.number, shipment.status, shipment.customer, shipment.receiver, shipment.shipping_point, shipment.phone,
     shipment.contact, shipment.carrier, termsText(shipment.terms), shipment.track_number, shipment.upd_type ?? "", shipment.upd_number,
     shipment.upd_url, shipment.pl_number, shipment.dn_number, shipment.note, shipment.tk_note, shipment.manager, shipment.weight,
     shipmentDay(shipment), formatDay(shipmentDay(shipment)), shipment.created_at, shipment.deadline ?? "", shipment.packed_at ?? "", shipment.shipped_at ?? "", shipment.upd_date ?? "",
