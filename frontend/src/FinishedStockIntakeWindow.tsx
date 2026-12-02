@@ -58,8 +58,9 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
     if (mode === "leftover" && !good) return "Выберите проект и КБ";
     if (mode === "stock" && !name.trim()) return "Укажите наименование изделия";
     if (mode === "stock" && !unit.trim()) return "Укажите единицу измерения";
-    const amount = Number(quantity.replace(",", "."));
-    if (!(amount > 0)) return "Количество должно быть больше нуля";
+    // Только обычное число: «1e2» и «0x10» Number() пропускает, а сервер прочтёт иначе или откажет; знаков после запятой ≤ 6.
+    if (!/^\d+([.,]\d{1,6})?$/.test(quantity.trim())) return "Количество — число, не больше 6 знаков после запятой";
+    if (!(Number(quantity.trim().replace(",", ".")) > 0)) return "Количество должно быть больше нуля";
     if (!location.trim()) return "Укажите место хранения";
     if (!reason.trim()) return `Заполните «${LABELS[mode]}»`;
     return "";
