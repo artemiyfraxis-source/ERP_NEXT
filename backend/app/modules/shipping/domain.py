@@ -890,6 +890,17 @@ class Shipment:
     no_upd_approved_at: datetime | None = None
     delivery_snapshot_at: datetime | None = None
 
+    @property
+    def label(self) -> str:
+        """Человеческое имя отправки без служебного номера: «828К. · КБ3 · PL828К.-1» (владелец 27.11: «ОТГ» не нужен)."""
+        projects = list(dict.fromkeys(line.project for line in self.lines))
+        taken = [line for line in self.lines if line.picked > 0] or list(self.lines)
+        items = list(dict.fromkeys(line.item_index for line in taken))
+        what = ", ".join(items[:3]) + (f" и ещё {len(items) - 3}" if len(items) > 3 else "")
+        # До упаковки PL ещё нет: «от дд.мм чч:мм» отличает две неупакованные отправки одного проекта/КБ.
+        stamp = "" if self.pl_number else f"от {self.created_at:%d.%m %H:%M}"
+        return " · ".join(part for part in (" + ".join(projects), what, self.pl_number, stamp) if part)
+
     @classmethod
     def create(
         cls, *, number: str, created_at: datetime, customer: str, receiver: str,

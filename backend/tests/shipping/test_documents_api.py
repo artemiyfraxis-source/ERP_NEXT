@@ -259,3 +259,14 @@ def test_pl_only_shipment_waits_for_dn_before_shipping(shipping_api):
 
     dn = client.post(url, json={"version": pl["version"], "document": "dn"}).json()["shipment"]
     assert "DN не сформирован" not in dn["missing_ship"]
+
+
+def test_joint_shipment_of_two_projects_gets_pl_dn_tail_without_the_internal_number(shipping_api):
+    client = shipping_api
+    first = _stocked(client, project="828К.", accepted="4")
+    second = _stocked(client, project="533К.11", accepted="4")
+    assembled = _shipment(client, [{"good_id": first["id"], "quantity": "2"}, {"good_id": second["id"], "quantity": "2"}])
+    url = f"/api/shipping/shipments/{assembled['id']}/issue-document"
+    packed = assembled if assembled["pl_number"] else client.post(url, json={"version": assembled["version"], "document": "pl"}).json()["shipment"]
+    assert packed["pl_number"] == "PL828К.+533К.11-1" and "ОТГ" not in packed["pl_number"]
+    assert packed["dn_number"] in ("", "DN828К.+533К.11-1")
