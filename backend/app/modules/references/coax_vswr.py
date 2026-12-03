@@ -148,6 +148,25 @@ def loss_db_m(curve: Sequence[tuple[float, float]], freq_mhz: float) -> float | 
     return a1 * (freq_mhz / f1) ** slope
 
 
+# How far above the maker's attenuation table a norm may read the cable (review #1124): up to twice its highest
+# frequency (RTK 031: Caleb publishes to 3 ГГц — a 6 ГГц FAKRA band is fine, a 15 ГГц HFM band is not). Beyond it the
+# data does not support the band: the norm is «не определена», never a number derived from a far extrapolation.
+EXTRAPOLATION_LIMIT = 2.0
+
+
+def table_covers(curve: Sequence[tuple[float, float]], freq_mhz: float | None) -> bool:
+    """The cable's attenuation table supports a frequency: no table (nothing extrapolated) or at most
+    `EXTRAPOLATION_LIMIT` × its highest frequency."""
+    return not curve or freq_mhz is None or freq_mhz <= EXTRAPOLATION_LIMIT * curve[-1][0] + 1e-9
+
+
+def beyond_table_reason(name: str, curve: Sequence[tuple[float, float]], freq_mhz: float) -> str:
+    def shown(value: float) -> str:
+        return f"{value:g}".replace(".", ",")
+    return (f"затухание кабеля {name} опубликовано до {shown(curve[-1][0])} МГц, полоса до {shown(freq_mhz)} МГц — "
+            f"дальше чем в {shown(EXTRAPOLATION_LIMIT)} раза за таблицей изготовителя норма не определена")
+
+
 def _folded(value: object) -> str:
     return " ".join(str(value or "").casefold().split())
 
@@ -436,7 +455,8 @@ def vswr_norm(
             end["vswr"] = max(worst, end["vswr"]) if end["vswr"] is not None else worst
     length = parse_number(length_mm)
     length_m = round(length / 1000, 4) if length else None
-    loss_top = loss_db_m(curve, band_to) if band_to is not None else None
+    covered = table_covers(curve, band_to)
+    loss_top = loss_db_m(curve, band_to) if band_to is not None and covered else None
     s21 = round(loss_top * length_m, 2) if loss_top is not None and length_m else None
     return_loss, gamma_cable = cable_reflection(card)
     norm: dict[str, Any] = {
@@ -460,6 +480,9 @@ def vswr_norm(
         reasons = ([f"у {', '.join(without)} нет КСВ в БД.КОАКС"] if without else []) + (
             [f"КСВ не читается: {', '.join(unreadable)}"] if unreadable else [])
         norm["reason"] = "; ".join(reasons)
+        return norm
+    if not covered:
+        norm["reason"] = beyond_table_reason(norm["cable"]["name"], curve, band_to)
         return norm
     if return_loss is None:
         # No cable return loss — the rule as before (owner 02.12.2026: variant (б) only «на эти сборки»): each connector's
@@ -680,8 +703,9 @@ def assembly_loss_norm(norm: Mapping[str, Any], top_mhz: float | None = None) ->
     """`insertion_loss_norm` of an assembly from its КСВН norm (the ETK contract or the measurement's snapshot of it) at
     the top of the band actually measured — `top_mhz`, else the acceptance band of the norm (the customer's when set):
     the maker's MAXIMUM cable loss there (`cable.attenuationMax`; an older norm without it — `cable.lossDbM` at the top
-    of the components' band), `lengthM`, one connector per end; the customer's `lossMaxDb` overrides. One source for
-    the bench verdict and the passport."""
+    of the components' band), `lengthM`, one connector per end; the customer's `lossMaxDb` overrides. A top more than
+    `EXTRAPOLATION_LIMIT` × above the maker's table — "undefined" with the reason (review #1124). One source for the
+    bench verdict and the passport."""
     cable = norm.get("cable") if isinstance(norm.get("cable"), Mapping) else {}
     ends = [end for end in norm.get("ends") or () if isinstance(end, Mapping)]
     customer = customer_of(norm) or {}
@@ -689,6 +713,12 @@ def assembly_loss_norm(norm: Mapping[str, Any], top_mhz: float | None = None) ->
     curve = tuple(sorted((float(freq), float(loss)) for freq, loss in cable.get("attenuationMax") or ()
                          if parse_number(freq) and parse_number(loss)))
     if curve and top:
+        if not table_covers(curve, top):
+            result = insertion_loss_norm(None, parse_number(norm.get("lengthM")), top, len(ends) or 2,
+                                         customer_db=parse_number(customer.get("lossMaxDb")))
+            if result["status"] != STATUS_OK:
+                result["reason"] = beyond_table_reason(str(cable.get("name") or ""), curve, top)
+            return result
         cable_loss = loss_db_m(curve, top)
     else:
         cable_loss = parse_number(cable.get("lossDbM"))

@@ -11,7 +11,7 @@ from app.modules.references.application import apply_reference_corrections
 from app.modules.references.cable_structure import card_from_seed, cards_from_seed
 from app.modules.references.coax_corrections import correction_changes, correction_entries
 from app.modules.references.coax_vswr import (
-    CONNECTOR_LOSS_K, assembly_loss_norm, attenuation_curve, connector_loss_db, insertion_loss_norm,
+    CONNECTOR_LOSS_K, EXTRAPOLATION_LIMIT, assembly_loss_norm, table_covers, attenuation_curve, connector_loss_db, insertion_loss_norm,
     insertion_loss_spec, parse_vswr, vswr_norm,
 )
 from app.modules.references.coax_vswr_bands import seed_changes, seed_entries
@@ -242,3 +242,25 @@ def test_the_committed_corrections_find_their_rows_in_the_bundled_mirror(uow):  
     text = corrections_summary(report, "проверка")
     assert text.startswith("Исправления по документам изготовителей (проверка): исправлений в файле 12")
     assert "Коаксиальные кабели, RG-316 — Частота до, ГГц «3» → «6»:" in text
+
+
+def test_a_band_far_above_the_cable_table_gives_no_norm_not_a_number():
+    """Review #1124: 708К. КБ3–10 — HFM AMK11D (steps to 15 ГГц) on RTK 031, whose maker (Caleb) publishes the loss to
+    3 ГГц only: the old rule gave ≤ 3,00 over 1–15000 МГц. Beyond 2 × the table the norm is «не определена»."""
+    rtk = card_from_seed({"name": "RTK 031", "attenuation": [
+        {"freq_mhz": 800, "value": 437, "unit": "dB/km"}, {"freq_mhz": 3000, "value": 881, "unit": "dB/km"}]}, 0)
+    hfm = '[{"to_ghz": 3, "vswr": 1.12}, {"to_ghz": 6, "vswr": 1.22}, {"to_ghz": 12, "vswr": 1.43}, {"to_ghz": 15, "vswr": 1.67}]'
+    rows = [{"Артикул": "AMK11D-1M4Z5-Z", "КСВ": "≤1,67", "Частота до, ГГц": "15", "КСВН по полосам": hfm,
+             "Вносимые потери": '{"sqrt_k": 0.1, "to_ghz": 15}'}]
+    ends = [("A", "AMK11D-1M4Z5-Z"), ("B", "AMK11D-1M4Z5-Z")]
+    far = vswr_norm(ends, rows, rtk, "RTK 031", 1250)
+    assert far["status"] == "undefined" and far["vswrMax"] is None and far["bandMhz"] == [1.0, 15000.0]
+    assert "опубликовано до 3000 МГц" in far["reason"] and "15000" in far["reason"]
+    assert far["cable"]["lossDbM"] is None and far["s21Db"] is None
+    loss = assembly_loss_norm(far)
+    assert loss["status"] == "undefined" and "опубликовано до 3000 МГц" in loss["reason"]
+    # the FAKRA assemblies of the same cable, band 6 ГГц = 2 × 3 ГГц, keep a norm
+    near = vswr_norm(ends, [{**rows[0], "Частота до, ГГц": "6"}], rtk, "RTK 031", 1250)
+    assert near["status"] == "ok" and near["bandMhz"] == [1.0, 6000.0] and assembly_loss_norm(near)["status"] == "ok"
+    assert EXTRAPOLATION_LIMIT == 2.0 and table_covers(((3000.0, 0.88),), 6000) and not table_covers(((3000.0, 0.88),), 6001)
+    assert table_covers((), 15000) and table_covers(((3000.0, 0.88),), None)
