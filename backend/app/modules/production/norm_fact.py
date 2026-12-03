@@ -23,6 +23,20 @@ from statistics import median
 from typing import Iterable, Sequence
 from uuid import UUID
 
+from app.shared.clock import MOSCOW
+
+# Учёт статистики — с этого момента: пробный период до 04.12.2026 не учитывается, решение владельца 03.12.2026.
+# Единственное место: «Норма и факт», сводка «факт / норма» и отчёт простоев режут период по нему; сырые журналы не трогаем.
+STATS_SINCE = datetime(2026, 12, 4, tzinfo=MOSCOW)
+COUNTED_SINCE = STATS_SINCE.date().isoformat()
+
+
+def counted_window(since: datetime, until: datetime) -> tuple[datetime, datetime] | None:
+    """Период без пробного времени: начало не раньше STATS_SINCE; None — в учитываемую часть ничего не попало."""
+    since = max(since, STATS_SINCE)
+    return None if until <= since else (since, until)
+
+
 MIN_FACTS = 5
 SLOW = 1.25
 FAST = 0.8

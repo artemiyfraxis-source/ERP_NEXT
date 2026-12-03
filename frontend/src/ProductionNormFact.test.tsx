@@ -168,3 +168,9 @@ it("is a tab of «Ресурсное планирование» next to the mast
   expect(await screen.findByRole("region", { name: "По операциям" })).toBeInTheDocument();
   expect(within(tabs).getByRole("tab", { name: "Норма и факт" })).toHaveAttribute("aria-selected", "true");
 });
+
+it("shows the trial-period caption from counted_since next to the period", async () => {
+  serve(() => json(report({ counted_since: "2026-12-04" })));
+  render(<ProductionNormFact />);
+  expect(await screen.findByText("Учёт с 04.12.2026 — пробный период не учитывается")).toBeInTheDocument();
+});

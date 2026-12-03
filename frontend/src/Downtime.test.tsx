@@ -156,3 +156,12 @@ it("shows a short note without buttons on the other cards of a stopped task", as
   expect(await screen.findByText("Задание стоит: нет материала с 13.10 10:00 (Резка)")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+it("shows the trial-period caption from counted_since next to the period", async () => {
+  serve(() => json({
+    by: "reason", date_from: "2026-12-01", date_to: "2026-12-13", counted_since: "2026-12-04", total_seconds: 0, total_count: 0,
+    work_seconds: 0, rows: [], entries: [],
+  }));
+  render(<DowntimeReport close={() => undefined} />);
+  expect(await screen.findByText("Учёт с 04.12.2026 — пробный период не учитывается")).toBeInTheDocument();
+});
