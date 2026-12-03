@@ -2188,3 +2188,23 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     env["stub"].drive()
     refused = post(env, "/sessions", {"step_mhz": 4.0}, expect=409)
     assert "больше 4001" in str(refused["detail"]), refused
+
+
+def test_adhoc_choices_unify_series_case(env, monkeypatch):
+    """«FAKRA» и «Fakra» в БД.КОАКС — одна серия в списке выбора; одиночные серии не меняются."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = [{"coaxArticle": "F-1", "coaxType": "FAKRA"}, {"coaxArticle": "F-2", "coaxType": "Fakra"},
+            {"coaxArticle": "F-3", "coaxType": "FAKRA"}, {"coaxArticle": "S-1", "coaxType": "Sma"},
+            {"coaxArticle": "S-2", "coaxType": "SMA"}, {"coaxArticle": "M-1", "coaxType": "Mini"}]
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    body = env["admin"].get(URL + "/adhoc/choices").json()
+    assert {c["article"]: c["series"] for c in body["connectors"]} == {
+        "F-1": "FAKRA", "F-2": "FAKRA", "F-3": "FAKRA", "S-1": "SMA", "S-2": "SMA", "M-1": "Mini"}
+
+
+def test_canonical_series_prefers_most_common_then_uppercase():
+    from app.workflows.series_names import canonical_series
+
+    assert canonical_series(["Fakra", "Fakra", "FAKRA"]) == {"Fakra": "Fakra", "FAKRA": "Fakra"}
+    assert canonical_series(["Sma", "SMA"]) == {"Sma": "SMA", "SMA": "SMA"}
