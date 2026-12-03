@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBoard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
+import { buildBoard, foldedByDefault, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
@@ -43,7 +43,8 @@ describe("карточка без сроков и прогнозов (владе
     expect(production).not.toHaveProperty("due");
     expect(production).not.toHaveProperty("forecast");
     expect(production.group).toBe("work");
-    expect(production.brief).toBe("КБ1 · не сдано");
+    expect(production.stage).toBe("В работе");
+    expect(production.kbRows.map((kb) => [kb.index, kb.name, kb.qty])).toEqual([["КБ1", "Жгут", "в работе"]]);
     expect(production.action).toBeNull();
     expect(production.extra).toEqual([{ id: "accept", label: "Принять досрочно…" }]);
     expect(matchesFilter(production, { ...NO_FILTER, query: "591" })).toBe(true);
@@ -56,7 +57,7 @@ describe("карточка без сроков и прогнозов (владе
     expect(card.group).toBe("handed");
     expect(card.kbRows.map((kb) => [kb.index, kb.qty, kb.pill?.text])).toEqual([["КБ3", "цех сдал 40 из 100", "ждёт приёмки"], ["КБ7", "цех сдал все 12", "ждёт приёмки"]]);
     expect(card.more).toBe("ещё 1 КБ в работе, цех их пока не сдавал");
-    expect(card.kbCount).toBe(2);
+    expect(card.kbCount).toBe(3);
     expect(card.action).toEqual({ id: "accept", label: "Принять 2 КБ…" });
     const [one] = buildBoard({ rows: [row({ delivered: "12" })], shipments: [], addressees: [], rights: warehouse, now });
     expect(one.action).toEqual({ id: "accept", label: "Принять КБ1…" });
@@ -66,6 +67,65 @@ describe("карточка без сроков и прогнозов (владе
   it("«В ожидании» — как раньше, отдельной карточкой", () => {
     const [card] = buildBoard({ rows: [row({ stage: "Новый", project_stage: "Новый", launched: "0", delivered: "0", remaining: "40" })], shipments: [], addressees: [], rights: warehouse, now });
     expect(card.group).toBe("waiting");
+    expect(card.stage).toBe("Новый");
+    expect(card.kbRows.map((kb) => [kb.index, kb.name, kb.qty])).toEqual([["КБ1", "Жгут", "не начато"]]);
+  });
+});
+
+describe("группы колонки «Производство» — наши этапы КБ", () => {
+  const board = (rows: IntakeRow[], rights: BoardRights = warehouse) => buildBoard({ rows, shipments: [], addressees: [], rights, now });
+  const stage = (word: string) => ({ stage: word, project_stage: word });
+
+  it("проект с КБ на разных этапах — по карточке в каждой группе, только со своими КБ; группы ближе к складу — выше", () => {
+    const cards = board([
+      row({ item_index: "КБ1", ...stage("Готово"), delivered: "40", remaining: "40" }), row({ item_index: "КБ2", ...stage("В работе") }),
+      row({ item_index: "КБ3", ...stage("Новый"), launched: "0" }), row({ item_index: "КБ4", ...stage("ОТК пройден"), delivered: "40", remaining: "40" }),
+      row({ item_index: "КБ5", ...stage("В работе") }),
+    ]);
+    const groups = productionGroups(cards);
+    expect(groups.map((group) => group.stage)).toEqual(["ОТК пройден", "Готово", "В работе", "Новый"]);
+    expect(groups.map((group) => group.cards.map((card) => card.kbs.map((kb) => kb.item_index)))).toEqual([[["КБ4"]], [["КБ1"]], [["КБ2", "КБ5"]], [["КБ3"]]]);
+    expect(cards.map((card) => card.id)).toHaveLength(new Set(cards.map((card) => card.id)).size);
+  });
+
+  it("свёрнуты по умолчанию «Новый» и неизвестные слова; «В работе» и дальше открыты", () => {
+    expect(["Новый", "Без этапа", "Что-то иное"].map(foldedByDefault)).toEqual([true, true, true]);
+    expect(["В работе", "Готово", "ОТК", "ОТК пройден"].map(foldedByDefault)).toEqual([false, false, false, false]);
+  });
+
+  it("«Принять» — действие, а не группа: сданное цехом принимается с любого этапа, остальные КБ этапа — строкой «ещё N»", () => {
+    const [work] = board([row({ ...stage("В работе"), delivered: "12" }), row({ item_index: "КБ2", ...stage("В работе") })]);
+    expect(work.action).toEqual({ id: "accept", label: "Принять КБ1…" });
+    expect(work.kbRows.map((kb) => [kb.index, kb.name, kb.qty, kb.pill?.text])).toEqual([["КБ1", "Жгут", "цех сдал 12 из 40", "ждёт приёмки"]]);
+    expect(work.more).toBe("ещё 1 КБ в работе, цех их пока не сдавал");
+    // «Готово» и дальше: цех закончил, принимается всё, что осталось.
+    const [otk] = board([row({ ...stage("ОТК"), item_index: "КБ1" }), row({ item_index: "КБ2", ...stage("ОТК") })]);
+    expect(otk.stage).toBe("ОТК");
+    expect(otk.action).toEqual({ id: "accept", label: "Принять 2 КБ…" });
+    expect(otk.kbRows.map((kb) => kb.qty)).toEqual(["цех сдал все 40", "цех сдал все 40"]);
+    expect(board([row({ ...stage("Готово") })], manager)[0].action).toBeNull();
+  });
+
+  it("без сданного: до трёх строк «КБ · название · статус» и «ещё N КБ»", () => {
+    const [card] = board(["КБ1", "КБ2", "КБ3", "КБ4", "КБ5"].map((item_index) => row({ item_index, name: `Сборка ${item_index}` })));
+    expect(card.kbRows.map((kb) => [kb.index, kb.name, kb.qty])).toEqual([["КБ1", "Сборка КБ1", "в работе"], ["КБ2", "Сборка КБ2", "в работе"], ["КБ3", "Сборка КБ3", "в работе"]]);
+    expect(card.more).toBe("ещё 2 КБ");
+    expect(card.kbCount).toBe(5);
+  });
+
+  it("названия сборок — в «Принято» и в отправках; у одной КБ отгруженной — «КБ3 · название», подсказка — полные имена", () => {
+    const [accepted] = board([row({ needed: "5", launched: "5", accepted: "5", remaining: "0", name: "Кабельная сборка КЖДГ.685691.001" })]);
+    expect(accepted.column).toBe("accepted");
+    expect(accepted.kbRows[0].name).toBe("Кабельная сборка КЖДГ.685691.001");
+    const [packed] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship()] });
+    expect(packed.kbRows[0].name).toBe("Жгут");
+    const shipped = { status: "Отгружена", shipped_at: "2026-11-08" } as const;
+    const [one] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [ship(shipped)] });
+    expect(one.kbShort).toBe("КБ3 · Жгут");
+    const two = ship({ ...shipped, lines: [ship().lines[0], { ...ship().lines[0], id: "l2", item_index: "КБ4", name: "Кабель длинного названия сборки" }] });
+    const [many] = buildBoard({ rows: [], addressees: [], rights: warehouse, now, shipments: [two] });
+    expect(many.kbShort).toBe("КБ3, КБ4");
+    expect(many.kbLine).toBe("КБ3 Жгут, КБ4 Кабель длинного названия сборки");
   });
 });
 

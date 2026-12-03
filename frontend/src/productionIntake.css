@@ -250,6 +250,9 @@
 .kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
 .kb-list td { padding: 0; white-space: nowrap; }
 .kb-list td.kb { min-width: 36px; font-weight: 600; }
+.kb-list td.nm { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
+.kb-list td.nm::before { content: "· "; color: var(--muted-foreground); }
+.board-card-kb .kb-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .kb-list td.n { text-align: right; }
 .kb-list td.st { margin-left: auto; text-align: right; }
 .board-group-text { min-width: 0; text-align: left; line-height: 1.35; }
