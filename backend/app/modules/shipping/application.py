@@ -25,8 +25,8 @@ from app.shared.notifications import (
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
-    ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
-    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted,
+    ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
+    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, boxes_with_added, upd_identity, upd_text,
 )
 
 
@@ -62,6 +62,11 @@ class FinishedGoodsRepository(Protocol):
     def in_shipments(self, good_ids: Sequence[UUID]) -> set[UUID]: ...
     def in_journal(self, good_ids: Sequence[UUID]) -> set[UUID]: ...
     def remove(self, good_id: UUID) -> None: ...
+    def lock(self, good_id: UUID) -> int | None: ...
+    def lock_stock_lot(self, lot_id: UUID) -> StockLot | None: ...
+    def assign_stock_lot(self, lot: StockLot) -> None: ...
+    def add_lot_transfer(self, transfer: LotTransfer) -> None: ...
+    def transfers(self, good_ids: Sequence[UUID]) -> dict[UUID, tuple[LotTransfer, ...]]: ...
 
 
 class ShipmentRepository(Protocol):
@@ -73,8 +78,11 @@ class ShipmentRepository(Protocol):
     def add(self, shipment: Shipment) -> None: ...
     def open_for_project(self, project: str) -> Sequence[Shipment]: ...
     def created_details(self, shipment_id: UUID) -> dict | None: ...
+    def event_details(self, event_id: UUID) -> dict | None: ...
+    def pack_raises(self, shipment_id: UUID) -> list[list[str]]: ...
     def packers(self, shipment_id: UUID) -> list[tuple[UUID, str]]: ...
     def taken_from_acts(self, act_ids: Sequence[UUID]) -> dict[UUID, Decimal]: ...
+    def taken_from_transfers(self, transfer_ids: Sequence[UUID]) -> dict[UUID, Decimal]: ...
 
 
 class ProjectAddresseeRepository(Protocol):
@@ -210,6 +218,15 @@ class RequestedGood:
 
 
 @dataclass(frozen=True)
+class StockLotRequest:
+    """Взять в КБ заявки штуки партии запаса без заказа (0233): передача в той же транзакции, что и заявка."""
+
+    lot_id: UUID
+    good_id: UUID
+    quantity: Decimal
+
+
+@dataclass(frozen=True)
 class CreateShipmentCommand:
     """Empty inputs resolve KB/project defaults once; new shipments keep that snapshot."""
 
@@ -236,6 +253,10 @@ class CreateShipmentCommand:
     grant_pack: bool = False
     # Project packing historically used the project number when no receiver/customer was known.
     receiver_fallback: str = ""
+    # Запас без заказа в КБ заявки (владелец 02.12.2026): передаётся до набора, набор берёт его первым.
+    stock_lots: tuple[StockLotRequest, ...] = ()
+    # Ключ повтора «Заявки на отгрузку»: повтор — та же заявка без второй передачи, другое тело — отказ.
+    idempotency_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -645,9 +666,53 @@ def _resolve_destinations(lines, uow: UnitOfWork, own: dict | None = None, custo
     return resolved[0]
 
 
+# Заявка с ключом повтора получает id из ключа: первичный ключ сам не даст завести её дважды.
+CREATE_SHIPMENT_NAMESPACE = uuid5(NAMESPACE_URL, "erp-next:shipping:create-shipment")
+
+
+def create_shipment_id(idempotency_key: str) -> UUID:
+    return uuid5(CREATE_SHIPMENT_NAMESPACE, idempotency_key)
+
+
+def create_shipment_fingerprint(command: CreateShipmentCommand) -> str:
+    """Отпечаток тела заявки: тот же ключ с другим телом — отказ, а не чужой результат."""
+    def text(value) -> str | None:
+        if value is None:
+            return None
+        return value.value if hasattr(value, "value") else (value.isoformat() if hasattr(value, "isoformat") else str(value))
+    body = {
+        "actor": str(command.actor.id),
+        **{key: text(getattr(command, key)) for key in (
+            "customer", "receiver", "shipping_point", "contact", "phone", "terms", "carrier", "deadline", "upd_type",
+            "upd_number", "upd_date", "upd_url", "note", "receiver_fallback")},
+        "no_docs": command.no_docs, "grant_pack": command.grant_pack,
+        "lines": [[str(line.good_id), _plain(line.quantity), line.grn.strip()] for line in command.lines],
+        "stock_lots": [[str(item.lot_id), str(item.good_id), _plain(item.quantity)] for item in command.stock_lots],
+    }
+    return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def create_shipment(command: CreateShipmentCommand, uow: UnitOfWork) -> Shipment:
+    """«Заявка на отгрузку». С ключом повтора — заявка с id из ключа: повтор с тем же телом отдаёт её же (запас второй
+    раз не передаётся), с другим — отказ. Заявка с запасом без заказа без ключа не заводится."""
+    key = str(command.idempotency_key or "").strip()
+    if command.stock_lots and not key:
+        raise ShippingValidationError("Не передан ключ повтора (Idempotency-Key)")
     with uow:
-        shipment = _create_shipment(command, uow)
+        if not key:
+            shipment = _create_shipment(command, uow)
+            uow.commit()
+            return shipment
+        shipment_id, fingerprint = create_shipment_id(key), create_shipment_fingerprint(command)
+        goods = [uow.goods.get(line.good_id) for line in command.lines]
+        uow.lock_projects([good.project for good in goods if good is not None])
+        existing = uow.shipments.get(shipment_id)
+        if existing is not None:
+            if (uow.shipments.created_details(shipment_id) or {}).get("fingerprint") != fingerprint:
+                raise ConcurrentShippingUpdate("Этот ключ повтора уже использован для другой заявки — обновите страницу")
+            return existing
+        shipment = _create_shipment(command, uow, shipment_id=shipment_id,
+                                    details={"idempotency_key": key, "fingerprint": fingerprint})
         uow.commit()
         return shipment
 
@@ -659,6 +724,9 @@ def _create_shipment(
     if len({line.good_id for line in command.lines}) != len(command.lines):
         raise ShippingValidationError("Позиция готовой продукции указана дважды")
     found = [uow.goods.get(line.good_id) for line in command.lines]
+    if command.stock_lots and len({normalize_project_number(good.project) for good in found if good is not None}) > 1:
+        raise ShippingValidationError(
+            "Заявка с запасом без заказа — только по одному проекту: разделите КБ разных проектов на отдельные заявки")
     uow.lock_projects([good.project for good in found if good is not None])
     lines = []
     for requested in command.lines:
@@ -698,6 +766,7 @@ def _create_shipment(
         manager_id=command.actor.id, inherited=frozenset(), id=shipment_id, delivery_snapshot_at=command.now,
     )
     uow.shipments.add(shipment)
+    transferred = _transfer_stock_lots(shipment, command.stock_lots, command.actor, command.now, uow)
     if shipment.upd_url:
         _notify_upd(shipment, command.now, uow)
     raised = _raise_for_request(shipment, command.actor, command.now, uow) if command.grant_pack else []
@@ -705,6 +774,7 @@ def _create_shipment(
         "number": shipment.number, "inherited": sorted(address.inherited), **(details or {}),
         # Насколько отправка менеджера подняла лимиты упаковки [[проект, КБ, штук]] — отмена отдаёт неиспользованное.
         **({"pack_raised": raised} if raised else {}),
+        **({"stock_lots": transferred} if transferred else {}),
     }, uow)
     # Shipment.gs shipRequestCreate_: набор сразу при заведении, затем PL/DN → «Упакована»;
     # noDocs → остаётся «Собрана». Цех ещё ничего не сдал — заявка «Новая» и ждёт.
@@ -714,6 +784,89 @@ def _create_shipment(
     if taken and not command.no_docs:
         shipment = _pack(shipment, command.actor, command.now, uow)
     return shipment
+
+
+STOCK_LOT_TRANSFERRED = "shipping.stock_lot_transferred"
+
+
+def _transfer_stock_lots(
+    shipment: Shipment, requests: Sequence[StockLotRequest], actor: Actor, now: datetime, uow: UnitOfWork,
+) -> list[dict]:
+    """Запас без заказа в КБ заявки — в транзакции её заведения, до набора (владелец 02.12.2026). На каждую партию:
+    партия под блокировкой (перечитана, версия сверяется при записи), свободно ≥ q, тот же артикул, что у КБ (ключ
+    сравнения), принято КБ + q ≤ заказано; затем передано из партии += q, КБ принято и «из запаса» += q ходом «transfer»,
+    строка передачи с этой заявкой и событие журнала. Любой отказ — ничего не записано (откат всей заявки)."""
+    if not requests:
+        return []
+    from app.workflows.article_key import comparison_code_key
+
+    if len({(item.lot_id, item.good_id) for item in requests}) != len(requests):
+        raise ShippingValidationError("Партия запаса указана для одной КБ дважды")
+    lines = {line.finished_good_id: line for line in shipment.lines}
+    wanted: dict[UUID, Decimal] = {}
+    for item in requests:
+        amount = Decimal(item.quantity)
+        if not amount.is_finite() or amount <= 0:
+            raise ShippingValidationError("Количество из запаса должно быть больше нуля")
+        if amount.as_tuple().exponent < -6:
+            raise ShippingValidationError("Количество из запаса: не более 6 знаков после запятой")
+        line = lines.get(item.good_id)
+        if line is None:
+            raise ShippingValidationError("Запас без заказа можно взять только в КБ этой заявки")
+        wanted[item.good_id] = wanted.get(item.good_id, Decimal("0")) + amount
+    for good_id, amount in wanted.items():
+        line = lines[good_id]
+        if amount > line.requested:
+            raise ShippingValidationError(
+                f"{line.project} {line.item_index}: из запаса {_plain(amount)} {line.unit} — больше, чем в заявке "
+                f"({_plain(line.requested)})")
+    lots: dict[UUID, StockLot] = {}
+    for lot_id in sorted({item.lot_id for item in requests}, key=str):
+        lot = uow.goods.lock_stock_lot(lot_id)
+        if lot is None:
+            raise KeyError(f"Партия запаса ГП не найдена: {lot_id}")
+        if lot.quality_state not in (None, "RELEASED", "NOT_REQUIRED"):
+            raise ShippingValidationError(f"Партия {lot.grn}: нет решения о годности — в заявку не берётся")
+        lots[lot_id] = lot
+    goods: dict[UUID, FinishedGood] = {}
+    for good_id in sorted(wanted, key=str):
+        if uow.goods.lock(good_id) is None:
+            raise KeyError(f"Finished good not found: {good_id}")
+        goods[good_id] = uow.goods.get(good_id)
+    written: list[dict] = []
+    for item in requests:
+        lot, good = lots[item.lot_id], goods[item.good_id]
+        article = kb_lot_article(good.article, good.project, good.item_index)
+        if (comparison_code_key(lot.article) or lot.article.strip().casefold()) != (
+                comparison_code_key(article) or article.strip().casefold()):
+            raise ShippingValidationError(
+                f"Партия {lot.grn}: артикул {lot.article} не совпадает с артикулом {good.project} {good.item_index} "
+                f"({article})")
+        if lot.unit.strip().casefold() != good.unit.strip().casefold():
+            raise ShippingValidationError(
+                f"Партия {lot.grn}: единица «{lot.unit}» не совпадает с единицей {good.project} {good.item_index} "
+                f"«{good.unit}»")
+        amount = Decimal(item.quantity)
+        lots[item.lot_id] = lot = lot.assign(amount)
+        uow.goods.assign_stock_lot(lot)
+        goods[item.good_id] = updated = good.transfer_in(amount)
+        seed = uuid5(shipment.id, f"stock-lot:{lot.id}:{good.id}")
+        moves = uow.goods.add(updated, _context(actor, now, shipment_id=shipment.id, id_seed=seed))
+        move = next(move for move in moves if move.kind is MoveKind.TRANSFER)
+        transfer = LotTransfer(
+            id=uuid5(seed, "transfer"), lot_id=lot.id, finished_good_id=good.id, move_id=move.id, quantity=amount,
+            shipment_id=shipment.id, actor=actor.name, actor_id=actor.id, created_at=now, grn=lot.grn,
+        )
+        uow.goods.add_lot_transfer(transfer)
+        details = {
+            "transfer_id": str(transfer.id), "lot_id": str(lot.id), "grn": lot.grn, "good_id": str(good.id),
+            "project": good.project, "item_index": good.item_index, "quantity": _plain(amount),
+            "shipment_id": str(shipment.id), "shipment": shipment.number,
+        }
+        uow.audit.add(AuditEvent(id=uuid5(seed, "audit"), aggregate_id=lot.id, event_type=STOCK_LOT_TRANSFERRED,
+                                 actor=actor, occurred_at=now, details=details))
+        written.append({key: details[key] for key in ("lot_id", "grn", "good_id", "quantity")})
+    return written
 
 
 def _card_upd(card: ProjectAddressee | None, upd_type: UpdType | None, uow: UnitOfWork) -> str:
@@ -886,13 +1039,16 @@ def _raise_for_request(shipment: Shipment, actor: Actor, now: datetime, uow: Uni
 def _return_raised(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> None:
     """Отмена отправки менеджера отдаёт поднятое ею и не использованное: лимит КБ — минус её прибавка, но не ниже
     «израсходовано после возврата набранного + обещано другими активными отправками». Зовётся до возврата на склад."""
-    raised = (uow.shipments.created_details(shipment.id) or {}).get("pack_raised") or []
+    # Подъёмы при заведении, при упаковке в эту отправку и пришедшие с объединённой — одной суммой на КБ.
+    raised: dict[tuple[str, str], Decimal] = {}
+    for project, item_index, amount in uow.shipments.pack_raises(shipment.id):
+        raised[(project, item_index)] = raised.get((project, item_index), Decimal("0")) + Decimal(amount)
     back: dict[tuple[str, str], Decimal] = {}
     for line in shipment.lines:
         key = (normalize_project_number(line.project), line.item_index)
         back[key] = back.get(key, Decimal("0")) + line.picked
     grants: dict[str, list[tuple[PackPermission, PackPermission]]] = {}
-    for project, item_index, amount in raised:
+    for (project, item_index), amount in raised.items():
         current = uow.pack_permissions.get(project, item_index)
         if current is None:
             continue
@@ -906,12 +1062,20 @@ def _return_raised(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfW
         _record_pack_permissions(project, changes, actor, now, uow, shipment=shipment)
 
 
-def _good_lots(goods: dict[UUID, FinishedGood], chosen: dict[UUID, str], uow: UnitOfWork) -> dict[UUID, GoodLots]:
+def _good_lots(
+    goods: dict[UUID, FinishedGood], chosen: dict[UUID, str], uow: UnitOfWork, shipment_id: UUID | None = None,
+) -> dict[UUID, GoodLots]:
     """Свободные штуки актов приёмки каждой КБ (владелец 06.11.2026): акт за вычетом откатов в производство и взятого
     строками отправок; порядок FIFO — дата акта, затем номер. Остаток сверх актов — на первый ГРН КБ. ГРН, выбранный
-    явно (`chosen`: КБ → ГРН), оставляет только свой акт."""
+    явно (`chosen`: КБ → ГРН), оставляет только свой акт (или передачу запаса с этим ГРН).
+
+    Передачи запаса без заказа в КБ (0233) — такие же партии под ГРН партии запаса: свободно = передано − взятое
+    строками. Переданные для этой заявки (`shipment_id`) идут первыми, остальные (например, от отменённой заявки) —
+    после актов."""
     acts = uow.goods.acts(list(goods))
+    transfers = uow.goods.transfers(list(goods))
     taken = uow.shipments.taken_from_acts([act.id for items in acts.values() for act in items])
+    taken_moved = uow.shipments.taken_from_transfers([item.id for items in transfers.values() for item in items])
     stock: dict[UUID, GoodLots] = {}
     for good_id, good in goods.items():
         ordered = sorted(acts.get(good_id, ()), key=lambda act: (act.received_at, act.created_at, act.grn))
@@ -919,38 +1083,51 @@ def _good_lots(goods: dict[UUID, FinishedGood], chosen: dict[UUID, str], uow: Un
             ActStock(act.id, act.grn, max(act.net - taken.get(act.id, Decimal("0")), Decimal("0")))
             for act in ordered if act.released
         )
+        moved = [ActStock(None, item.grn, max(item.quantity - taken_moved.get(item.id, Decimal("0")), Decimal("0")), item.id)
+                 for item in transfers.get(good_id, ())]
+        own = tuple(entry for entry, item in zip(moved, transfers.get(good_id, ()))
+                    if shipment_id is not None and item.shipment_id == shipment_id)
+        rest = tuple(entry for entry in moved if entry not in own)
+        moved_free = sum((entry.free for entry in moved), Decimal("0"))
+        pool = (*own, *entries, *rest)
         first = next((entry for entry in entries if entry.grn == good.grn), entries[0] if entries else None)
         fallback = first or ActStock(None, good.grn or "", Decimal("0"))
         wanted = str(chosen.get(good_id) or "").strip()
         if wanted:
-            entry = next((entry for entry in entries if entry.grn.casefold() == wanted.casefold()), None)
-            if entry is None:
+            matching = [entry for entry in pool if entry.grn.casefold() == wanted.casefold()]
+            if not matching:
                 raise ShippingValidationError(f"{good.item_index}: ГРН {wanted} — не акт приёмки этой КБ")
-            if entry.free <= 0:
+            entry = next((entry for entry in matching if entry.free > 0), None)
+            if entry is None:
                 raise ShippingValidationError(f"{good.item_index}: по ГРН {wanted} свободных штук нет")
             stock[good_id] = GoodLots(acts=(entry,), fallback=entry, available=entry.free)
         else:
             available = None
             if any(act.grn_contract_version for act in ordered):
-                available = sum((entry.free for entry in entries), Decimal("0"))
+                available = sum((entry.free for entry in entries), Decimal("0")) + moved_free
                 # Only historical stock may have units predating the acceptance-act register.
                 if good.grn_contract_version is None:
                     represented = sum((max(act.net - taken.get(act.id, Decimal("0")), Decimal("0"))
-                                       for act in ordered), Decimal("0"))
+                                       for act in ordered), Decimal("0")) + moved_free
                     available += max(good.remaining - represented, Decimal("0"))
                     fallback = ActStock(None, good.grn or "", Decimal("0"))
-            stock[good_id] = GoodLots(acts=entries, fallback=fallback, available=available)
+            elif moved and not ordered and not good.grn:
+                # КБ только из запаса: кроме передач брать не из чего.
+                available = moved_free
+            stock[good_id] = GoodLots(acts=pool, fallback=fallback, available=available)
     return stock
 
 
 def _pick(
     shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork, chosen: dict[UUID, str] | None = None,
+    only: dict[UUID, Decimal] | None = None,
 ) -> tuple[Shipment, dict[UUID, Decimal]]:
     """Набор недобранного из склада ГП. Лимит упаковки КБ проверяется только по тому, что набирается сейчас
     (min(остаток ГП, недобрано)): заявка вперёд производства ничего не набирает и лимита не требует; набор сверх
     лимита — отказ. Отправка менеджера поднимает лимит при заведении (`_raise_for_request`), не здесь.
     Штуки берутся из актов приёмки КБ по FIFO (`_good_lots`) в том же наборе; `chosen` — КБ → ГРН акта, выбранный явно:
-    набор этой КБ — только из него и не больше его свободных штук (лимит сверяется с этим же количеством)."""
+    набор этой КБ — только из него и не больше его свободных штук (лимит сверяется с этим же количеством).
+    `only` — КБ → сколько набрать сейчас (упаковка в существующую отправку): остальное недобранное отправки не трогается."""
     chosen = {good_id: grn for good_id, grn in (chosen or {}).items() if str(grn or "").strip()}
     uow.lock_projects([line.project for line in shipment.lines])
     # Lock and refresh stock before taking immutable goods/lot snapshots; a correction may have
@@ -969,13 +1146,22 @@ def _pick(
         )), Decimal("0"))
         for good_id, good in typed.items()
     }
-    stock = _good_lots(typed, chosen, uow)
+    if only is not None:
+        taking = {good_id: min(amount, max(Decimal(only.get(good_id, 0)), Decimal("0"))) for good_id, amount in taking.items()}
+    stock = _good_lots(typed, chosen, uow, shipment.id)
     for good_id, lots in stock.items():
         if lots.available is not None:
             taking[good_id] = min(taking[good_id], lots.available)
     for good_id in chosen:
         if good_id in stock:
             taking[good_id] = min(taking[good_id], stock[good_id].fallback.free)
+    # Сколько реально достанется строкам: вторую передачу той же партии в строку набор не берёт (`GoodLots.take`),
+    # поэтому лимит упаковки сверяется с пробным набором, а не со свободным по КБ.
+    _, reachable = shipment.pick(dict(taking), dict(stock)) if any(taking.values()) else (shipment, {})
+    for good_id, grn in chosen.items():
+        if taking.get(good_id, Decimal("0")) > reachable.get(good_id, Decimal("0")):
+            raise ShippingValidationError(f"ГРН {grn} уже в этой строке из другой передачи — наберите отдельной отправкой")
+    taking = {good_id: reachable.get(good_id, Decimal("0")) for good_id in taking}
     keys = {good_id: (normalize_project_number(good.project), good.item_index) for good_id, good in typed.items()}
     picking: dict[tuple[str, str], Decimal] = {}
     for good_id, key in keys.items():
@@ -1623,6 +1809,9 @@ class ProjectShipCommand:
     as_manager: bool
     actor: Actor
     now: datetime
+    # «Куда упаковать» (владелец 03.12.2026): открытая отправка проекта с той же доставкой и её версия; пусто — новая.
+    shipment_id: UUID | None = None
+    shipment_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1630,6 +1819,11 @@ class ProjectShipResult:
     shipment: Shipment
     why: str
     replayed: bool = False
+    # Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: состав изменился, их перепечатывают.
+    added: bool = False
+    reissued: bool = False
+    # У отправки уже был УПД (№, файл или «без УПД»): его состав теперь должен включать и новые КБ.
+    warning: str = ""
 
 
 # Отправка «Отгрузить» получает id из ключа повтора: первичный ключ сам не даст завести её дважды.
@@ -1656,6 +1850,8 @@ def project_ship_fingerprint(command: ProjectShipCommand) -> str:
             command.upd_file.file_name, command.upd_file.content_type, sha256(command.upd_file.content).hexdigest(),
         ],
         "ship": command.ship, "as_manager": command.as_manager,
+        # Цель — только когда выбрана: отпечатки прежних запросов не меняются.
+        **({"into": [str(command.shipment_id), command.shipment_version]} if command.shipment_id is not None else {}),
     }
     return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -1681,15 +1877,37 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
         _check_upd_file(command.upd_file.content)
     if not command.as_manager and command.addressee_fields:
         raise ShippingPermissionError("Карточку проекта заполняет менеджер (раздел «Отгрузка»)")
+    into = command.shipment_id
+    if into is not None and (command.ship or command.upd_file is not None or str(command.upd_number or "").strip()
+                             or command.deadline is not None):
+        raise ShippingValidationError(
+            "В существующую отправку только упаковывают: срок, УПД и отгрузка вносятся в её данные")
+    if into is not None and command.shipment_version is None:
+        raise ShippingValidationError("Не передана версия отправки, в которую упаковывают")
     fingerprint = project_ship_fingerprint(command)
     shipment_id = project_ship_id(key)
     with uow:
-        uow.lock_projects([project])
+        if into is None:
+            uow.lock_projects([project])
+        else:
+            # Отправка может быть общей для нескольких проектов: все её проекты блокируются вместе.
+            found = uow.shipments.get(into)
+            if found is None:
+                raise KeyError(f"Shipment not found: {into}")
+            uow.lock_projects([project, *(line.project for line in found.lines)])
         existing = uow.shipments.get(shipment_id)
-        if existing is not None:
-            if (uow.shipments.created_details(shipment_id) or {}).get("fingerprint") != fingerprint:
+        added = uow.shipments.event_details(pack_into_event_id(key))
+        if existing is not None or added is not None:
+            details = uow.shipments.created_details(shipment_id) if existing is not None else added
+            if (details or {}).get("fingerprint") != fingerprint:
                 raise ConcurrentShippingUpdate("Этот ключ повтора уже использован для другой отгрузки — обновите страницу")
-            return _replayed(existing)
+            if existing is not None:
+                return _replayed(existing)
+            target = uow.shipments.get(UUID(added["shipment_id"]))
+            if target is None:
+                raise KeyError(f"Shipment not found: {added['shipment_id']}")
+            return replace(_replayed(target), added=True, reissued=bool(added.get("reissue")),
+                           warning=str(added.get("warning") or ""))
 
         # Всё проверяется до первой записи: версия КБ, проект, остаток, версия карточки.
         if not command.lines:
@@ -1722,6 +1940,10 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
                 actor=command.actor, now=command.now,
             ), uow)
         customer = next((good.customer for good in uow.goods.for_project(project) if good.customer), "")
+        if into is not None:
+            result = _pack_into(command, project, tuple(requested), customer, key, fingerprint, uow)
+            uow.commit()
+            return result
         # New consignments freeze the resolved KB/project destination at creation.
         shipment = _create_shipment(CreateShipmentCommand(
             customer=customer, receiver="", receiver_fallback=project,
@@ -1745,6 +1967,139 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             shipment, why = shipped.shipment, shipped.why
         uow.commit()
         return ProjectShipResult(shipment=shipment, why=why)
+
+
+PIECES_ADDED = "shipping.pieces_added"
+MERGED_IN = "shipping.merged_in"
+MERGED_AWAY = "shipping.merged"
+
+
+def pack_into_event_id(idempotency_key: str) -> UUID:
+    """Событие «упаковано в отправку» получает id из ключа повтора: первичный ключ журнала не даст записать его дважды."""
+    return uuid5(PROJECT_SHIP_NAMESPACE, f"pack-into:{idempotency_key}")
+
+
+def _pack_into(
+    command: ProjectShipCommand, project: str, requested: tuple[RequestedGood, ...], customer: str, key: str,
+    fingerprint: str, uow: UnitOfWork,
+) -> ProjectShipResult:
+    """Упаковка в открытую отправку проекта (владелец 03.12.2026: «одним лотом отправляем — так не должно быть»
+    [двух PL]). Без фиксации; вызывающий уже заблокировал проекты отправки, проверил КБ, остатки и карточку.
+
+    Строки добавляются (или растёт «Заказано» строки той же КБ), набирается ровно выбранное по тем же правилам, что у
+    новой отправки (лимит упаковки поднимается отправкой редактора, акты по FIFO или выбранный ГРН); не хватило — отказ
+    всей операции. Затем «Упакована» с прежними номерами PL/DN (нет — выдаются), новые штуки — новым местом в конец
+    мест, событие журнала с ключом повтора. PL/DN печатаются из текущей отправки, поэтому перепечатанные уже содержат
+    добавленное (`reissued`)."""
+    target = _packing_shipment(command.shipment_id, command.shipment_version, uow, validate_delivery=True)
+    label = target.pl_number or target.label
+    if not any(normalize_project_number(line.project) == normalize_project_number(project) for line in target.lines):
+        raise ShippingValidationError(f"{label} — отправка другого проекта: упакуйте новой отправкой")
+    if target.status not in ACTIVE_SHIPMENT_STATUSES:
+        raise ShippingValidationError(f"{label}: отправка {target.status.value.lower()} — упакуйте новой отправкой")
+    goods: list[tuple[FinishedGood, Decimal]] = []
+    for item in requested:
+        good = uow.goods.get(item.good_id)
+        if good is None:
+            raise KeyError(f"Finished good not found: {item.good_id}")
+        goods.append((good, Decimal(item.quantity)))
+    delivery = _resolve_destinations([ShipmentLine.create(good, quantity) for good, quantity in goods], uow, {},
+                                     customer, receiver_fallback=project)
+    grown = target.add_pieces(goods, delivery)
+    uow.shipments.add(grown)
+    raised = _raise_for_request(grown, command.actor, command.now, uow)
+    picked, taken = _pick(grown, command.actor, command.now, uow, {item.good_id: item.grn for item in requested},
+                          only={good.id: quantity for good, quantity in goods})
+    for good, quantity in goods:
+        got = taken.get(good.id, Decimal("0"))
+        if got != quantity:
+            raise ShippingValidationError(
+                f"{good.item_index}: свободно к упаковке только {_plain(got)} {good.unit} из {_plain(quantity)} — "
+                "уменьшите количество")
+    # Перевыпускается только то, что было: DN — если он у отправки был (без PL отправку упаковывают с PL, как новую).
+    packed = _pack(picked, command.actor, command.now, uow, with_dn=bool(target.dn_number))
+    added: dict[str, Decimal] = {}
+    for good, quantity in goods:
+        added[good.item_index] = added.get(good.item_index, Decimal("0")) + quantity
+    shipment = packed.lay_out(boxes_with_added(target, added), packed.tk_note)
+    uow.shipments.add(shipment)
+    reissued = bool(target.pl_number or target.dn_number)
+    warning = (f"Проверьте {upd_text(target)} — в нём должны быть и новые КБ ({', '.join(added)})"
+               if upd_identity(target) != ("", "", False) else "")
+    uow.audit.add(AuditEvent(
+        id=pack_into_event_id(key), aggregate_id=target.id, event_type=PIECES_ADDED, actor=command.actor,
+        occurred_at=command.now, details={
+            "idempotency_key": key, "fingerprint": fingerprint, "project": project, "shipment_id": str(target.id),
+            "lines": [[str(good.id), good.item_index, _plain(quantity)] for good, quantity in goods],
+            "goods": [str(good.id) for good, _ in goods], **({"warning": warning} if warning else {}),
+            "status_before": target.status.value, "pl": shipment.pl_number, "dn": shipment.dn_number,
+            "reissue": reissued, "places": len(shipment.boxes), **({"pack_raised": raised} if raised else {}),
+        },
+    ))
+    return ProjectShipResult(shipment=shipment, why="", added=True, reissued=reissued, warning=warning)
+
+
+@dataclass(frozen=True)
+class MergeShipmentsCommand(ShipmentCommand):
+    """«Объединить с PL…»: отправка `shipment_id` переходит в `into_id`; версии обеих — с экрана."""
+    into_id: UUID
+    into_version: int
+
+
+def _picked_by_good(shipments: Sequence[Shipment]) -> dict[UUID, Decimal]:
+    totals: dict[UUID, Decimal] = {}
+    for shipment in shipments:
+        for line in shipment.lines:
+            totals[line.finished_good_id] = totals.get(line.finished_good_id, Decimal("0")) + line.picked
+    return {good_id: amount for good_id, amount in totals.items() if amount}
+
+
+def _lots_by_source(shipments: Sequence[Shipment]) -> dict[tuple, Decimal]:
+    totals: dict[tuple, Decimal] = {}
+    for shipment in shipments:
+        for line in shipment.lines:
+            for lot in line.lots:
+                key = (line.finished_good_id, lot.grn, lot.act_id, lot.transfer_id)
+                totals[key] = totals.get(key, Decimal("0")) + lot.quantity
+    return totals
+
+
+def merge_shipments(command: MergeShipmentsCommand, uow: UnitOfWork) -> Shipment:
+    """Объединение двух открытых отправок одного проекта с одной доставкой (владелец 03.12.2026): строки, партии ГРН и
+    места переходят в `into_id`, исходная — «Отменена» с пометкой «Объединена с …». Склад ГП не двигается: штуки остаются
+    упакованными, набранное каждой КБ и штуки каждой партии по двум отправкам до и после равны (сверяется перед
+    записью). Подъём лимита упаковки исходной переходит к итоговой (вернётся при её отмене)."""
+    with uow:
+        source, target = uow.shipments.get(command.shipment_id), uow.shipments.get(command.into_id)
+        if source is None:
+            raise KeyError(f"Shipment not found: {command.shipment_id}")
+        if target is None:
+            raise KeyError(f"Shipment not found: {command.into_id}")
+        uow.lock_projects([line.project for line in (*source.lines, *target.lines)])
+        source = _shipment(command.shipment_id, command.expected_version, uow)
+        target = _shipment(command.into_id, command.into_version, uow)
+        projects = {normalize_project_number(line.project) for line in source.lines}
+        if not projects or projects != {normalize_project_number(line.project) for line in target.lines}:
+            raise ShippingValidationError("Объединить можно только отправки одного проекта")
+        merged, emptied = target.absorb(source)
+        if _picked_by_good((merged, emptied)) != _picked_by_good((source, target)) \
+                or _lots_by_source((merged, emptied)) != _lots_by_source((source, target)):
+            raise ShippingValidationError("Объединение изменило бы набранное — отменено")
+        raised = uow.shipments.pack_raises(source.id)
+        uow.shipments.add(emptied)
+        uow.shipments.add(merged)
+        moved = [[line.item_index, _plain(line.picked)] for line in source.lines if line.picked > 0]
+        _audit(merged.id, MERGED_IN, command.actor, command.now, {
+            "from": source.pl_number or source.number, "from_id": str(source.id), "lines": moved,
+            "goods": sorted({str(line.finished_good_id) for line in source.lines if line.picked > 0}),
+            "pl": merged.pl_number, "dn": merged.dn_number, "reissue": bool(merged.pl_number or merged.dn_number),
+            **({"pack_raised": raised} if raised else {}),
+        }, uow)
+        _audit(source.id, MERGED_AWAY, command.actor, command.now, {
+            "into": merged.pl_number or merged.number, "into_id": str(merged.id), "lines": moved,
+        }, uow)
+        uow.commit()
+        return merged
 
 
 def close_shipment(command: ShipmentCommand, uow: UnitOfWork) -> Shipment:

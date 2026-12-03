@@ -18,14 +18,14 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker, validat
 
 from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository,
-    check_read_version, note_written_version, track_read_versions,
+    StockVersionConflict, check_read_version, note_written_version, track_read_versions,
 )
 from app.shared.project_number import normalize_project_number
 from app.shared.advisory_lock import lock_key, lock_project_run
 from .customers_infrastructure import SqlAlchemyCustomerDirectory
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ADDRESSEE_PLAN_FIELDS, ADDRESSEE_REQUISITE_FIELDS, AcceptanceAct, BoxItem, DeliveryTerms, FinishedGood, GoodMove, GoodsState, MOVE_ROUTES, MoveContext, ItemAddressee,
-    LineLot, LotOrigin, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
+    LineLot, LotOrigin, LotTransfer, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
     StockLot, StoredFile, UpdType, acceptance_act, balance_moves, roll_back_acts,
 )
 
@@ -413,6 +413,9 @@ class FinishedGoodsStockLotRow(Base):
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
+track_read_versions(FinishedGoodsStockLotRow)
+
+
 class FinishedGoodsLotTransferRow(Base):
     """Передача штук партии запаса в КБ (0233), только дополняется: ход «transfer» журнала КБ (`move_id`, один на
     передачу), без акта и нового ГРН — штуки КБ остаются под ГРН партии."""
@@ -675,6 +678,52 @@ class SqlAlchemyFinishedGoodsRepository:
         if free_only:
             query = query.where(FinishedGoodsStockLotRow.assigned < FinishedGoodsStockLotRow.quantity)
         return [(_stock_lot(row), project or "", item_index or "") for row, project, item_index in self.session.execute(query)]
+    def lock_stock_lot(self, lot_id: UUID) -> StockLot | None:
+        """Партия запаса под блокировкой записи до конца транзакции (PostgreSQL: SELECT … FOR UPDATE), перечитанная из
+        базы: две заявки за одной партией идут по очереди, вторая видит уже переданное первой."""
+        row = self.session.scalar(select(FinishedGoodsStockLotRow).where(FinishedGoodsStockLotRow.id == lot_id)
+                                  .with_for_update().execution_options(populate_existing=True))
+        if row is None:
+            return None
+        return _stock_lot(row)
+    def assign_stock_lot(self, lot: StockLot) -> None:
+        """Передано из партии (`assigned`) и версия — сверка версии, прочитанной этой транзакцией (`lock_stock_lot`),
+        и UPDATE … WHERE version = прежняя; остальные поля партии не меняются."""
+        row = self.session.get(FinishedGoodsStockLotRow, lot.id)
+        if row is None:
+            raise ShippingValidationError("Партия запаса ГП не найдена")
+        check_read_version(self.session, row, lot.version)
+        if lot.version != row.version + 1:
+            # Снимок партии не из этой версии: записать его — затереть чужую передачу.
+            raise StockVersionConflict(
+                f"finished_goods_stock_lots {lot.id}: сейчас версия {row.version}, записывается {lot.version}")
+        row.assigned = lot.assigned
+        row.version = lot.version
+        note_written_version(self.session, row)
+    def add_lot_transfer(self, transfer: LotTransfer) -> None:
+        """Передача — только вставка (журнал передач не правится)."""
+        self.session.add(FinishedGoodsLotTransferRow(
+            id=transfer.id, lot_id=transfer.lot_id, finished_good_id=transfer.finished_good_id, move_id=transfer.move_id,
+            quantity=transfer.quantity, shipment_id=transfer.shipment_id, actor=transfer.actor,
+            actor_id=transfer.actor_id, created_at=transfer.created_at,
+        ))
+    def transfers(self, good_ids) -> dict[UUID, tuple[LotTransfer, ...]]:
+        """Передачи запаса в каждую КБ, старые первыми, с ГРН партии."""
+        ids = list(good_ids)
+        if not ids:
+            return {}
+        found: dict[UUID, list[LotTransfer]] = {}
+        for row, grn in self.session.execute(select(FinishedGoodsLotTransferRow, FinishedGoodsStockLotRow.grn).join(
+            FinishedGoodsStockLotRow, FinishedGoodsStockLotRow.id == FinishedGoodsLotTransferRow.lot_id,
+        ).where(FinishedGoodsLotTransferRow.finished_good_id.in_(ids)).order_by(
+            FinishedGoodsLotTransferRow.created_at, FinishedGoodsLotTransferRow.id,
+        )):
+            found.setdefault(row.finished_good_id, []).append(LotTransfer(
+                id=row.id, lot_id=row.lot_id, finished_good_id=row.finished_good_id, move_id=row.move_id,
+                quantity=Decimal(row.quantity), shipment_id=row.shipment_id, actor=row.actor, actor_id=row.actor_id,
+                created_at=row.created_at, grn=grn,
+            ))
+        return {good_id: tuple(items) for good_id, items in found.items()}
     def surplus_totals(self, good_ids) -> dict[UUID, Decimal]:
         """Σ штук излишка, принятого партиями запаса сверх заказа каждой КБ (входит в предел приёмки из производства)."""
         ids = list(good_ids)
@@ -726,7 +775,7 @@ class SqlAlchemyShipmentRepository:
             for lot in self.session.scalars(select(ShipmentLineLotRow).where(
                 ShipmentLineLotRow.line_id.in_(line_ids),
             ).order_by(ShipmentLineLotRow.line_id, ShipmentLineLotRow.position)):
-                found.setdefault(lot.line_id, []).append(LineLot(lot.grn, Decimal(lot.quantity), lot.act_id))
+                found.setdefault(lot.line_id, []).append(LineLot(lot.grn, Decimal(lot.quantity), lot.act_id, lot.transfer_id))
         return {line_id: tuple(items) for line_id, items in found.items()}
     def taken_from_acts(self, act_ids) -> dict[UUID, Decimal]:
         """Σ штук, взятых строками отправок из каждого акта (набрано, упаковано, уехало — пока строку не вернули)."""
@@ -736,6 +785,14 @@ class SqlAlchemyShipmentRepository:
         return {act_id: Decimal(total or 0) for act_id, total in self.session.execute(select(
             ShipmentLineLotRow.act_id, func.sum(ShipmentLineLotRow.quantity),
         ).where(ShipmentLineLotRow.act_id.in_(ids)).group_by(ShipmentLineLotRow.act_id))}
+    def taken_from_transfers(self, transfer_ids) -> dict[UUID, Decimal]:
+        """Σ штук, взятых строками отправок из каждой передачи запаса в КБ (пока строку не вернули)."""
+        ids = list(transfer_ids)
+        if not ids:
+            return {}
+        return {transfer_id: Decimal(total or 0) for transfer_id, total in self.session.execute(select(
+            ShipmentLineLotRow.transfer_id, func.sum(ShipmentLineLotRow.quantity),
+        ).where(ShipmentLineLotRow.transfer_id.in_(ids)).group_by(ShipmentLineLotRow.transfer_id))}
     def _domain(self, row: ShipmentRow) -> Shipment:
         lines = list(self.session.scalars(select(ShipmentLineRow).where(ShipmentLineRow.shipment_id == row.id).order_by(ShipmentLineRow.position)))
         lots = self._lots([line.id for line in lines])
@@ -804,6 +861,18 @@ class SqlAlchemyShipmentRepository:
             AuditEventRow.aggregate_id == shipment_id, AuditEventRow.event_type == "shipping.created",
         ).order_by(AuditEventRow.occurred_at).limit(1))
         return dict(details) if isinstance(details, dict) else None
+    def event_details(self, event_id: UUID) -> dict | None:
+        """Подробности события журнала по его id (упаковка в отправку: id из ключа повтора)."""
+        details = self.session.scalar(select(AuditEventRow.details).where(AuditEventRow.id == event_id))
+        return dict(details) if isinstance(details, dict) else None
+    def pack_raises(self, shipment_id: UUID) -> list[list[str]]:
+        """На сколько отправка подняла лимиты упаковки [[проект, КБ, штук]]: при заведении, упаковкой в неё и пришедшее
+        с объединённой с ней отправкой — отмена отдаёт неиспользованное."""
+        rows = self.session.scalars(select(AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == shipment_id,
+            AuditEventRow.event_type.in_(("shipping.created", "shipping.pieces_added", "shipping.merged_in")),
+        ).order_by(AuditEventRow.occurred_at, AuditEventRow.id))
+        return [list(item) for details in rows if isinstance(details, dict) for item in details.get("pack_raised") or []]
     def packers(self, shipment_id: UUID) -> list[tuple[UUID, str]]:
         """Кто упаковал, новые первыми: сначала те, кто раскладывал по коробам («shipping.boxes_laid_out»), затем кто
         сформировал PL/DN («shipping.packed»). Имя — из карточки сотрудника на момент действия (actor_name журнала)."""
@@ -880,6 +949,7 @@ class SqlAlchemyShipmentRepository:
         for position, lot in enumerate(line.lots):
             self.session.add(ShipmentLineLotRow(
                 id=uuid4(), line_id=line.id, act_id=lot.act_id, position=position, grn=lot.grn, quantity=lot.quantity,
+                transfer_id=lot.transfer_id,
             ))
 
 
