@@ -163,7 +163,10 @@ const bySection = (a: string, b: string): number => {
   return 0;
 };
 
+/** «СТО ФРАК-001-2026, разд. 4.1» или, у совмещённой операции, «СТО ФРАК-001-2026, разд. 4.1; СТО ФРАК-003-2026, разд. 5.2». */
 function stoSectionText(model: TdPrintModel, op: Op): string {
+  const standards = op.sto?.standards ?? [];
+  if (standards.length) return standards.map((item) => `${text(item.designation)}, разд. ${text(item.section)}`).join("; ");
   return `${stoName(model)}, разд. ${op.sto?.section ? text(op.sto.section) : "4"}`;
 }
 
@@ -313,10 +316,18 @@ function vtdSheets(docs: Doc[], model: TdPrintModel, ownCount: number, ops: Op[]
   const refCols: Col[] = [{ h: "№", mm: 12 }, { h: "Обозначение", mm: 55 }, { h: "Наименование документа", mm: 105 }, { h: "Пункты, на которые даны ссылки", mm: 88 }];
   const stoSections = [...new Set(ops.flatMap((op) => (op.sto?.section ? text(op.sto.section).split(/,\s*/) : [])))].sort(bySection);
   const revision = text(model.sto?.revision);
+  // Каждый СТО, названный в данных, — своей строкой (СТО-001 и СТО-003); данных нет — прежняя одна строка.
+  const stoRefs: TRow[] = (model.sto?.standards?.length ? model.sto.standards : [{
+    designation: stoName(model), revision, title: text(model.sto?.title) || "Типовые дефекты и критерии приёмки",
+    sections: stoSections,
+  }]).map((item, index) => ({
+    cells: [String(index + 1), `${text(item.designation)}${text(item.revision) ? `, ред. ${text(item.revision)}` : ""}`, text(item.title),
+      item.sections.length ? `разд. ${[...item.sections].sort(bySection).join(", ")}` : "—"],
+  }));
   const refs: TRow[] = [
-    { cells: ["1", `${stoName(model)}${revision ? `, ред. ${revision}` : ""}`, text(model.sto?.title) || "Типовые дефекты и критерии приёмки", stoSections.length ? `разд. ${stoSections.join(", ")}` : "—"] },
+    ...stoRefs,
     ...mergeNorms(ops.map((op) => op.norms)).map((entry, index): TRow => ({
-      cells: [String(index + 2), entry.doc, entry.subject || "Документ, на который даны ссылки в ТД", `п. ${entry.items.join(", ")}`],
+      cells: [String(index + 1 + stoRefs.length), entry.doc, entry.subject || "Документ, на который даны ссылки в ТД", `п. ${entry.items.join(", ")}`],
     })),
   ];
   // Таблица ссылок идёт под ведомостью, если помещается на последнем листе, иначе — на следующих.

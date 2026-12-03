@@ -23,7 +23,7 @@ from app.modules.production.launchable import stage_name
 from app.modules.production.traceability import InstrumentKind
 from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement, VswrVerdict, list_vswr_for_task
 from app.modules.techcards.etk_builder import VSWR_METHOD, vswr_in_sample
-from app.modules.techcards.td_sto import sto_defects, sto_reference, sto_section_defects
+from app.modules.techcards.td_sto import section_designation, sto_defects, sto_reference, sto_section_defects
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 
@@ -40,6 +40,8 @@ _VISUAL_METHOD = re.compile(r"визуально|лупа", re.IGNORECASE)
 _DIMENSION_METHOD = re.compile(r"штангенциркул|ШЦ-?I\b|линейк|рулетк|микрометр", re.IGNORECASE)
 _CONTINUITY_METHOD = re.compile(r"тестер", re.IGNORECASE)
 _VSWR_METHOD = re.compile(r"ВАЦ", re.IGNORECASE)
+VSWR_SECTION = "5.8"  # СТО ФРАК-003-2026: электрические параметры (ВАЦ) — КСВН, затухание
+ELECTRIC_SECTION = "4.13"  # СТО ФРАК-001-2026: электроконтроль (обрыв/КЗ, сопротивление, изоляция)
 # Измерительный инструмент из метода СТО или текста шага ЭТК → как узнать его в реестре СИ.
 _TOOLS: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
     ("Штангенциркуль", re.compile(r"штангенциркул|ШЦ-?I\b", re.IGNORECASE), re.compile(r"штангенциркул|ШЦ", re.IGNORECASE)),
@@ -102,8 +104,13 @@ def _methods(rows: list[dict[str, str]], method: re.Pattern[str]) -> list[str]:
 
 
 def _sto_ref(sections: list[str]) -> str:
-    sto = sto_reference()["designation"]
-    return f"{sto}, разд. {', '.join(sections)}" if sections else sto
+    """«СТО ФРАК-001-2026, разд. 4.1, 4.2; СТО ФРАК-003-2026, разд. 5.5»: каждый раздел — под своим стандартом."""
+    if not sections:
+        return str(sto_reference()["designation"])
+    grouped: dict[str, list[str]] = {}
+    for section in sections:
+        grouped.setdefault(section_designation(section), []).append(section)
+    return "; ".join(f"{designation}, разд. {', '.join(parts)}" for designation, parts in grouped.items())
 
 
 def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[str, Any],
@@ -193,9 +200,14 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
         shown = _norm_result(norm)
         context.update(control=control, basis=shown["basis"], source=shown["source"],
                        loss_norm=loss_norm_result(norm))
-        # КСВН и затухание вне нормы (СТО 4.8) — причины брака любой коаксиальной сборки, даже без операций раздела 4.8.
+        # КСВН и затухание вне нормы (СТО-003, разд. 5.8) — причины брака любой коаксиальной сборки, даже без операций
+        # раздела 5.8; метод измерения — СТО ФРАК-002-2026.
         known = {row["code"] for row in defects}
-        defects += [row for row in sto_section_defects("4.8") if _VSWR_METHOD.search(row["method"]) and row["code"] not in known]
+        defects += [row for row in sto_section_defects(VSWR_SECTION) if _VSWR_METHOD.search(row["method"]) and row["code"] not in known]
+    if steps["continuity"] or _sections(defects, _CONTINUITY_METHOD):
+        # Есть прозвонка/проверка изоляции — причины брака даёт и СТО-001, разд. 4.13 «Электроконтроль».
+        known = {row["code"] for row in defects}
+        defects += [row for row in sto_section_defects(ELECTRIC_SECTION) if row["code"] not in known]
 
     checks: list[dict[str, Any]] = []
     visual = _sections(defects, _VISUAL_METHOD)
@@ -209,7 +221,7 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
     if vswr is not None or steps["vswr"]:
         none = vswr is not None and vswr["mode"] == "none"
         checks.append({"kind": "vswr", "title": CHECK_TITLES["vswr"], "required": not none,
-                       "method": f"{VSWR_METHOD}; {_sto_ref(_sections(defects, _VSWR_METHOD) or ['4.8'])}",
+                       "method": f"{_sto_ref(_sections(defects, _VSWR_METHOD) or [VSWR_SECTION])}; метод — {VSWR_METHOD}",
                        "tools": ["ВАЦ (S11, S22)"], "items": steps["vswr"]})
     continuity = _sections(defects, _CONTINUITY_METHOD)
     if steps["continuity"] or continuity:
@@ -260,7 +272,7 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
         "instruments": picked,
         "missing_instruments": missing,
         "vswr": vswr,
-        "defects": [{"code": row["code"], "section": row["section"], "defect": row["defect"],
+        "defects": [{"code": row["code"], "section": row["section"], "designation": row["designation"], "defect": row["defect"],
                      "criterion": row["criterion"], "class": row["class"]} for row in defects],
-        "sto": sto_reference(),
+        "sto": sto_reference([str(operation.get("code") or "") for operation in operations]),
     }, context

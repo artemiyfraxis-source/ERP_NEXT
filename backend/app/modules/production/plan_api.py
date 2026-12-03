@@ -24,6 +24,7 @@ from app.workflows import project_kitset as stage_flow
 from app.workflows import stage_cascade
 from app.workflows.production_plan import build_production_plan
 
+from .api import production_read_uow_factory
 from .application import UnitOfWork
 from .domain import ProductionValidationError
 from .plan import (
@@ -173,7 +174,7 @@ def _processed(outputs) -> dict[UUID, Decimal]:
 def production_plan(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     today: Annotated[date, Depends(moscow_today)],
-    production_uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
+    production_uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
     shipping_uow_factory: Annotated[Callable[[], ShippingUnitOfWork] | None, Depends(shipping_factory)],
@@ -321,7 +322,7 @@ def _stage_state(project: str, kb: str, uow_factory, techcards_uow_factory, fulf
 @router.get("/stage-preview")
 def stage_preview(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
     shipping_uow_factory: Annotated[Callable[[], ShippingUnitOfWork] | None, Depends(shipping_factory)],
@@ -346,7 +347,7 @@ def kb_progress(
     kb: Annotated[str, Query(min_length=1, max_length=64)],
 ) -> dict:
     try:
-        state = _stage_state(project, kb, production_factory(request), techcards_factory(request), fulfillment_factory(request), shipping_factory(request))
+        state = _stage_state(project, kb, production_read_uow_factory(request), techcards_factory(request), fulfillment_factory(request), shipping_factory(request))
         return stage_flow.preview_project_kb_progress(state, kb)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

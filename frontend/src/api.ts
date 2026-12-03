@@ -1553,7 +1553,7 @@ export interface QcPlan {
     norm_status: "ok" | "undefined"; norm_reason: string;
     units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
   } | null;
-  defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
+  defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
 }
 export interface VswrSerialRow {
@@ -1642,6 +1642,8 @@ export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "u
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
+  /** Можно перевыпустить: у пользователя право ОТК на правку, последняя версия архива — по нынешнему замеру. */
+  reissuable?: boolean;
 }
 export interface PassportProjectCard {
   project: string; customer: string | null; items: number; passports: number;
@@ -1650,7 +1652,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -4586,6 +4588,10 @@ export const productionApi = {
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
   /** PDF паспорта качества (архив 0226 после «Годно»). */
   vswrPassportPdfUrl: (taskId: string, position: number) => `/api/production/vswr/tasks/${taskId}/serials/${position}/passport.pdf`,
+  /** «Перевыпустить»: новая версия выданного паспорта по тому же замеру; прежние остаются в архиве. Адрес — из `pdf_url`. */
+  reissuePassport: (pdfUrl: string, reason: string) =>
+    api<{ old_version: number; new_version: number; file_name: string }>(
+      pdfUrl.replace(/\/(batch-)?passport\.pdf$/, "/$1passport/reissue"), { method: "POST", body: JSON.stringify({ reason }) }),
   passportProjects: () => api<{ projects: PassportProject[] }>("/api/production/passports"),
   passportProject: (project: string) =>
     api<PassportProjectCard>(`/api/production/passports/project?project=${encodeURIComponent(project)}`),
@@ -6191,7 +6197,7 @@ export const setTdIssueStatus = (id: string, version: number, to: "signing" | "d
   api<TdIssue>(`${tdPath(id)}/status`, tdPost({ version, to }));
 export const getTdNormcontrol = (id: string) => api<{ findings: TdFinding[] }>(`${tdPath(id)}/normcontrol`);
 export const getTdPrintModel = (id: string) => api<TdPrintModel>(`${tdPath(id)}/print`);
-export const getSto = () => api<Sto>("/api/techcards/sto");
+export const getSto = (doc?: string) => api<Sto>(doc ? `/api/techcards/sto?doc=${encodeURIComponent(doc)}` : "/api/techcards/sto");
 
 /** Замечания нормоконтроля из отказа 422 (смена статуса заблокирована); пусто, если отказ другой. */
 export function tdFindingsOf(reason: unknown): TdFinding[] {
