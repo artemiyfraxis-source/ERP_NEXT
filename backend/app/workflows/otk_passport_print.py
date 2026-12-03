@@ -284,12 +284,17 @@ def print_after_accept(task, position: int, key: str, actor: Actor, now: datetim
     return "printed" if job else "print_off"
 
 
+def _box_payload(payload: dict) -> tuple[UUID, UUID, Actor]:
+    """(коробка, задание, кто принял) из сообщения; испорченное сообщение — KeyError/TypeError/ValueError."""
+    actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
+                  department=str(payload.get("actor_department") or ""))
+    return UUID(payload["box_id"]), UUID(payload["task_id"]), actor
+
+
 def print_box_after_accept(payload: dict, now: datetime, factory, techcards, refs, warehouse) -> str:
     """Коробка принята ОТК партией: паспорта её принятых изделий — на принтер ОТК одним заданием (по 50 листов), если
     там включено «сразу». → printed:<N> | print_off | no_printer | nothing | print_failed."""
-    box_id, task_id = UUID(payload["box_id"]), UUID(payload["task_id"])
-    actor = Actor(id=UUID(payload["actor_id"]), name=str(payload.get("actor_name") or ""),
-                  department=str(payload.get("actor_department") or ""))
+    box_id, task_id, actor = _box_payload(payload)
     from .batch_passport import is_batch_task, print_batch_when_complete
 
     with factory() as uow:
@@ -313,6 +318,9 @@ def print_box_after_accept(payload: dict, now: datetime, factory, techcards, ref
             pdf, _title = passport_pdf_of(factory, techcards, refs, task, serial.position, issued_by=actor.name, now=now)
         except HTTPException as error:
             log.warning("Паспорт %s №%s не собран: %s", task.number, serial.position, error.detail)
+            continue
+        except Exception:  # noqa: BLE001 — одно изделие не должно ронять паспорта всей коробки
+            log.exception("Паспорт %s №%s не собран для печати коробки", task.number, serial.position)
             continue
         pdfs.append(pdf)
     if not pdfs:
@@ -344,16 +352,17 @@ def dispatch_next_box_accepted(now: datetime, sessions: sessionmaker[Session]):
     if message is None:
         return None
     try:
-        result = print_box_after_accept(dict(message.payload), now, lambda: SqlAlchemyProductionUnitOfWork(sessions),
-                                        lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
-                                        lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions),
-                                        lambda: SqlAlchemyWarehouseUnitOfWork(sessions))
+        _box_payload(dict(message.payload))
     except (KeyError, TypeError, ValueError) as error:  # испорченное сообщение — не повторять
         with sessions() as session:
             SqlAlchemyOutboxRepository(session).mark_failed(
                 message.id, now, f"Некорректное сообщение приёмки коробки: {error}", max_attempts=1)
             session.commit()
         return message.id
+    result = print_box_after_accept(dict(message.payload), now, lambda: SqlAlchemyProductionUnitOfWork(sessions),
+                                    lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+                                    lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions),
+                                    lambda: SqlAlchemyWarehouseUnitOfWork(sessions))
     log.info("Коробка %s принята ОТК: паспорта — %s", message.payload.get("box_id"), result)
     with sessions() as session:
         SqlAlchemyOutboxRepository(session).mark_published(message.id, now)

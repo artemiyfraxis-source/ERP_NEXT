@@ -248,13 +248,20 @@ class RegisterItem:
     measured_at: datetime | None
     document: PassportDocument | None
     status: str = ""             # состояние изделия («Принято ОТК», «Сдано на ГП», …)
+    item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
     """Изделия заданий, у которых есть замер КСВН, принятое ОТК изделие или выданный паспорт (все позиции таких
     заданий); `project` — один проект. Три запроса без PDF и файлов замеров."""
-    from .infrastructure import ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow
-    from .traceability import SerialStatus
+    from .infrastructure import (
+        ProductionQcReviewRow,
+        ProductionSerialRow,
+        ProductionTaskRow,
+        ProductionVswrMeasurementRow,
+    )
+    from .qc_items import ReviewState
+    from .traceability import DefectDisposition, SerialStatus
 
     measured = select(ProductionSerialRow.task_id).join(
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
@@ -262,9 +269,13 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionPassportDocumentRow, ProductionPassportDocumentRow.serial_id == ProductionSerialRow.id)
     accepted = select(ProductionSerialRow.task_id).where(ProductionSerialRow.status.in_(
         (SerialStatus.QC_ACCEPTED.value, SerialStatus.FINISHED_GOODS.value)))
+    # Принятое по изделию (паспорт печатается сразу после «Годен»), даже если коробка ещё не принята.
+    reviewed = select(ProductionSerialRow.task_id).join(
+        ProductionQcReviewRow, ProductionQcReviewRow.serial_id == ProductionSerialRow.id).where(
+        ProductionQcReviewRow.state == ReviewState.ACCEPTED.value)
     query = (select(ProductionSerialRow, ProductionTaskRow)
              .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
-             .where(ProductionSerialRow.task_id.in_(measured.union(archived, accepted).scalar_subquery()))
+             .where(ProductionSerialRow.task_id.in_(measured.union(archived, accepted, reviewed).scalar_subquery()))
              .order_by(ProductionTaskRow.project, ProductionTaskRow.item, ProductionSerialRow.position))
     if project is not None:
         query = query.where(ProductionTaskRow.project == project)
@@ -281,6 +292,15 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                 # Готовность — худшее из КСВН и затухания (0226).
                 latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
+    last_review: dict[UUID, tuple[int, bool]] = {}
+    for start in range(0, len(ids), 500):
+        for serial_id, attempt, state, disposition in session.execute(select(
+                ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt, ProductionQcReviewRow.state,
+                ProductionQcReviewRow.disposition,
+        ).where(ProductionQcReviewRow.serial_id.in_(ids[start:start + 500]))):
+            if serial_id not in last_review or attempt > last_review[serial_id][0]:
+                last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or (
+                    state == ReviewState.REJECTED.value and disposition == DefectDisposition.USE_AS_IS.value))
     return [RegisterItem(
         task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
         # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
@@ -288,5 +308,5 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         position=serial.position, factory_number=serial.factory_number,
         verdict=latest[serial.id][1] if serial.id in latest else None,
         measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
-        status=serial.status,
+        status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False))[1],
     ) for serial, task in pairs]
