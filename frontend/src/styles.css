@@ -4308,7 +4308,7 @@ tr.wt-off td { background: color-mix(in srgb, var(--muted-foreground) 7%, var(--
 .kit-meta .kit-calc-link { color: var(--primary); text-decoration: none; }
 .kit-meta .kit-calc-link:hover { text-decoration: underline; }
 .kit-links { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.kit-links .link-button { font-size: inherit; }
+.kit-links .link-button { font-size: inherit; line-height: inherit; padding: 0; }   /* без 8px сверху из .link-button: в одну линию с «Расчёт» и «Папка» */
 .kit-kd-list { position: relative; }
 .kit-kd-list summary { cursor: pointer; color: var(--primary); list-style: none; }
 .kit-kd-list summary::-webkit-details-marker { display: none; }

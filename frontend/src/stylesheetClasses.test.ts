@@ -30,3 +30,10 @@ describe("component stylesheets", () => {
     expect(clashes).toEqual([]);
   });
 });
+
+describe("project card links row", () => {
+  it("«Подтянуть КД» sits on the same line as «Расчёт» / «Папка»: no top padding from .link-button", () => {
+    const css = readFileSync(`${SRC}/styles.css`, "utf8") as string;
+    expect(css).toMatch(/\.kit-links \.link-button \{[^}]*padding: 0;/);
+  });
+});
