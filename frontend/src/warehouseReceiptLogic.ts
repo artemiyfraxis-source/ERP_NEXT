@@ -53,6 +53,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   rule?: WarehouseReceiptRule | null;
   ruleApplied?: boolean;
   beforeRule?: Pick<ReceiptLine, "article" | "manufacturer" | "unit" | "quantity">;
+  /** the «Принять» check that set `error`: its cells are marked instead of the whole row (none — a header field) */
+  problem?: LineProblem;
   /** cells filled by the article lookup and not touched since — shown muted */
   auto: LineKey[];
   /** cells filled from the УПД scan (our name, type, maker) that the article lookup may still replace — shown muted */
@@ -80,10 +82,10 @@ export const GRID_COLUMNS: Array<{ key: LineKey; label: string; required: boolea
   { key: "article", label: "Артикул", required: true },
   { key: "quantity", label: "Кол-во", required: true },
   { key: "unit", label: "Ед.", required: false },
-  { key: "item_type", label: "Тип", required: false },
+  { key: "item_type", label: "Тип", required: true },
   { key: "manufacturer", label: "Производитель", required: false },
   { key: "series", label: "Партия поставщика", required: false },
-  { key: "name", label: "Наименование", required: false },
+  { key: "name", label: "Наименование", required: true },
   { key: "purpose", label: "Назначение", required: false },
   { key: "expiry_date", label: "Срок годности", required: false },
   { key: "datasheet", label: "Datasheet", required: false },
@@ -148,6 +150,50 @@ export function withTrailingBlank(lines: ReceiptLine[]): ReceiptLine[] {
   const last = kept[kept.length - 1];
   if ((!last || !isEmptyLine(last)) && kept.length < RECEIPT_LIMIT) kept.push(emptyLine());
   return kept.length === lines.length && kept.every((line, index) => line === lines[index]) ? lines : kept;
+}
+
+const typeKey = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+/** «—» in «№ УПД»: the delivery came without a УПД, no scan is asked for. */
+const NO_UPD = new Set(["—", "–", "-"]);
+
+/** The type as the list spells it, or null when it is not in the list (case and extra spaces do not matter). */
+export function listedType(value: string, choices: string[]): string | null {
+  const key = typeKey(value);
+  return key ? choices.find((choice) => typeKey(choice) === key) ?? null : null;
+}
+
+export type LineProblem = { text: string; cells: LineKey[] };
+
+/** What the server refuses on «Принять» (receipts_application.check_line), said before the dialog: a bought production
+ *  material (PPM) needs the delivery's № УПД (or «—») and, with a number, its scan; every line needs «Тип» from the
+ *  list (when the list is loaded) and «Наименование». Null — nothing missing. */
+export function lineProblem(line: ReceiptLine, choices: string[], header: ReceiptHeader, scanFile: string): LineProblem | null {
+  if (line.grn_category === "PPM") {
+    const upd = header.upd_number.trim();
+    if (!upd) return { text: "Укажите № УПД поставки или «—», если УПД нет", cells: [] };
+    if (!NO_UPD.has(upd) && !scanFile.trim()) return { text: "Приложите скан или файл УПД поставки", cells: [] };
+  }
+  const missing = (["item_type", "name"] as const).filter((key) => !line[key].trim());
+  if (missing.length) return { text: `Укажите ${missing.map((key) => (key === "name" ? "наименование" : "тип")).join(" и ")}`, cells: [...missing] };
+  // no list loaded (a failed request): the server still checks the type
+  if (choices.length && !listedType(line.item_type, choices)) {
+    return { text: `Тип «${line.item_type.trim()}» не из списка: выберите тип из списка`, cells: ["item_type"] };
+  }
+  return null;
+}
+
+/** A cell shows the row's error: every cell, or only the cells of the «Принять» check that set it. */
+export function cellBad(line: ReceiptLine, key: LineKey): boolean {
+  if (!line.error) return false;
+  return line.problem?.text === line.error ? line.problem.cells.includes(key) : true;
+}
+
+/** The article cell holds a name, not a code: it repeats «Наименование», or has a lower-case Russian word
+ *  («Разъём SMA», «Кабель RG-58»). Upper-case marks like «МГТФ 0,12» or «ПВ-3» stay codes. A warning only. */
+export function articleLooksLikeName(line: ReceiptLine): boolean {
+  const article = typeKey(line.article);
+  if (!article) return false;
+  return article === typeKey(line.name) || /[а-яё]{4,}/.test(line.article);
 }
 
 /** A row can be accepted: article and a quantity above zero. */

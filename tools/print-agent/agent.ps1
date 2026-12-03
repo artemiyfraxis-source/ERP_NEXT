@@ -54,7 +54,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.14.1'
+$script:AgentVersion = '2.14.3'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3426,7 +3426,7 @@ function ConvertTo-S2Artifact {
             ([double]$value).ToString('G17', [Globalization.CultureInfo]::InvariantCulture)
         }
         [void]$text.AppendLine($row -join ' ')
-        if ($text.Length -gt 2MB) { throw 'ВАЦ: файл больше 2 МиБ' }
+        if ($text.Length -gt 6MB) { throw 'ВАЦ: файл больше 6 МиБ' }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text.ToString())
     $extension = if ($traces.Count -eq 4) { 's2p' } else { 's1p' }
@@ -4997,6 +4997,12 @@ function Get-VnaWorkerLimitSec {
     if ([string]$Command.op -ceq 'apply_screen' -and $Command.args -and $Command.args.deembed -and
         @($Command.args.deembed.ports | Where-Object { $null -ne $_ }).Count) { return 120 }
     if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
+    # 2.14.3 (СТО ФРАК-002-2026 ред. 3, прил. А.2): калибровка и развёртка КБ на своей полосе (до максимума ВАЦ) дольше —
+    # ERP присылает срок сеанса `limit_s` (120 с × точки / 4001); без него, меньше 120 или больше часа — 120 с.
+    $limit = 0
+    if ($null -ne $Command.limit_s -and [int]::TryParse([string]$Command.limit_s, [ref]$limit) -and $limit -gt 120 -and $limit -le 3600) {
+        return $limit
+    }
     return 120
 }
 function Get-VnaTimeoutMessage {

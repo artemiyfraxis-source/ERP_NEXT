@@ -868,3 +868,14 @@ def test_a_loss_above_the_norm_makes_the_item_fail_everywhere(production_api):  
     _as({"quality": "view"})
     items = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"]
     assert items[0]["status"] == "rejected" and items[0]["pdf_url"] == ""
+
+
+def test_a_file_up_to_six_mib_passes_the_body_limit_and_a_larger_one_is_refused_by_size(production_api):
+    """0234: the measurement file is up to 6 МиБ; its base64 (~8 МиБ, two ends ~16 МиБ) passes the request body limit
+    (17 МиБ) — an oversized file gets the readable 422 «больше 6 МБ», never a bare 413."""
+    client, _ = production_api
+    _, task, instrument = _setup(client)
+    fits = client.post("/api/production/vswr", json=_body(task, instrument, b"1;1\n" * (11 * 1024 * 1024 // 8)))
+    assert fits.status_code != 413 and "больше 6 МБ" not in fits.text, fits.text[:200]
+    over = client.post("/api/production/vswr", json=_body(task, instrument, b"1;1\n" * (13 * 1024 * 1024 // 8)))
+    assert over.status_code == 422 and "больше 6 МБ" in over.json()["detail"], over.text[:200]
