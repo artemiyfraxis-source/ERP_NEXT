@@ -23,9 +23,9 @@ from .api import EtkCards, etk_cards, operation_grade_reference, techcards_uow_f
 from .application import UnitOfWork
 from .td_issues import (
     TdIssue, TdIssueError, TdIssueNotFound, change_rows, create_issue, edit_issue, move_issue, normcontrol,
-    parse_input, print_card, resnapshot_issue, sto_sections, with_signers, with_td_ops,
+    parse_input, print_card, resnapshot_issue, sto_reference_of, sto_sections, with_signers, with_td_ops,
 )
-from .td_sto import sto, sto_reference
+from .td_sto import sto
 
 router = APIRouter(prefix="/api", tags=["Комплект ТД"])
 
@@ -207,11 +207,15 @@ def td_issue_print(
         "card": print_card(issue.snapshot),
         "sto_sections": sto_sections(issue.snapshot),
         "changes": change_rows(issues),
-        "sto": sto_reference(),
+        "sto": sto_reference_of(issue.snapshot),
     }
 
 
 @router.get("/techcards/sto", dependencies=[Depends(techcards_view_principal)])
-def td_sto() -> dict[str, Any]:
-    """СТО ФРАК-001-2026 как есть (backend/data/sto-frak-001-2026.json)."""
-    return sto()
+def td_sto(doc: str | None = None) -> dict[str, Any]:
+    """СТО как есть: без параметра — СТО ФРАК-001-2026 (backend/data/sto-frak-001-2026.json); `?doc=003` — СТО ФРАК-003-2026
+    (коаксиальные сборки), `?doc=001` — явно первое."""
+    try:
+        return sto(doc)
+    except KeyError:
+        raise HTTPException(404, f"Нет стандарта «{doc}»: есть 001 и 003") from None

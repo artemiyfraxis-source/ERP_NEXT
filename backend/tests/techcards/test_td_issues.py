@@ -105,7 +105,9 @@ def test_open_issue_freezes_the_card_and_names_the_documents(td):
         "10::A::": {"profession": "Монтажник радиоэлектронной аппаратуры и приборов", "grade": "", "source": "по умолчанию"},
         "20::B::": {"profession": "Монтажник радиоэлектронной аппаратуры и приборов", "grade": "", "source": "по умолчанию"},
     }
-    assert printed["sto"] == {"designation": "СТО ФРАК-001-2026", "revision": "4", "title": "Жгуты и кабельные сборки. Типовые дефекты и критерии приёмки"}
+    assert {key: printed["sto"][key] for key in ("designation", "revision", "title")} == {
+        "designation": "СТО ФРАК-001-2026", "revision": "4", "title": "Жгуты и кабельные сборки. Типовые дефекты и критерии приёмки"}
+    assert [(item["designation"], item["sections"]) for item in printed["sto"]["standards"]] == [("СТО ФРАК-001-2026", [])]
     assert set(printed["sto_sections"]) == {"10::A::", "20::B::"}
     assert printed["changes"] == []
     listed = client.get(f"/api/techcards/projects/{card['id']}/td-issues").json()
@@ -319,6 +321,10 @@ def test_sto_endpoint_returns_the_standard(td):
     body = client.get("/api/techcards/sto").json()
 
     assert body["designation"] == "СТО ФРАК-001-2026" and [section["code"] for section in body["sections"]][:2] == ["4.1", "4.2"]
+    assert client.get("/api/techcards/sto?doc=001").json() == body
+    coax = client.get("/api/techcards/sto?doc=003").json()
+    assert coax["designation"] == "СТО ФРАК-003-2026" and [section["code"] for section in coax["sections"]][:2] == ["5.1", "5.2"]
+    assert client.get("/api/techcards/sto?doc=999").status_code == 404
 
 
 # ── ограничения таблицы ──────────────────────────────────────────────────────
