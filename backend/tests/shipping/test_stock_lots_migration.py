@@ -63,7 +63,8 @@ def database(seeded_before, tmp_path, monkeypatch) -> Path:
 
 def test_upgrade_keeps_every_row_and_the_new_counts_are_zero(database):
     before = _with_engine(database, take_snapshot)
-    command.upgrade(_config(database), AFTER)
+    # До головы цепочки: compare сверяет ревизию с последней миграцией, а после 0233 их становится больше.
+    command.upgrade(_config(database), "head")
     after = _with_engine(database, take_snapshot)
     assert compare(before, after) == []
     assert all(after["counts"][key] == 0 for key in NEW_COUNTS)
