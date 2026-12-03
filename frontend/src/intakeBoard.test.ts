@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBoard, foldedByDefault, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
+import { acceptable, buildBoard, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
@@ -89,8 +89,29 @@ describe("группы колонки «Производство» — наши 
   });
 
   it("свёрнуты по умолчанию «Новый» и неизвестные слова; «В работе» и дальше открыты", () => {
-    expect(["Новый", "Без этапа", "Что-то иное"].map(foldedByDefault)).toEqual([true, true, true]);
-    expect(["В работе", "Готово", "ОТК", "ОТК пройден"].map(foldedByDefault)).toEqual([false, false, false, false]);
+    expect(["Новый", "Без этапа", "Что-то иное"].map((word) => foldedByDefault(word))).toEqual([true, true, true]);
+    expect(["В работе", "Готово", "ОТК", "ОТК пройден"].map((word) => foldedByDefault(word))).toEqual([false, false, false, false]);
+  });
+
+  it("не начатая КБ того же этапа не принимается, в том числе досрочно; группа со сданным открыта, свёрнутая — «ждёт приёмки N КБ»", () => {
+    const [card] = board([row({ ...stage("Новый"), launched: "0", delivered: "5" }), row({ item_index: "КБ2", ...stage("Новый"), launched: "0" })]);
+    expect(card.started.map((kb) => kb.item_index)).toEqual(["КБ1"]);
+    expect(acceptable(card, (kb) => kb.item_index === "КБ1" ? 5 : 0).map((kb) => kb.item_index)).toEqual(["КБ1"]);
+    const [idle] = board([row({ ...stage("Новый"), launched: "0" })]);
+    expect(idle.started).toEqual([]);
+    expect(acceptable(idle, () => 0)).toEqual([]);
+    expect(idle.extra).toEqual([]);
+    expect(foldedByDefault("Новый", [idle])).toBe(true);
+    expect(foldedByDefault("Новый", [card])).toBe(false);
+    expect(handedCount([card, idle])).toBe(1);
+  });
+
+  it("открытая карточка после перехода КБ на другой этап находится заново: те же КБ, иначе тот же проект", () => {
+    const before = board([row({ ...stage("В работе") }), row({ item_index: "КБ2", ...stage("В работе") })])[0];
+    const after = board([row({ ...stage("Готово"), delivered: "40", remaining: "40" }), row({ item_index: "КБ2", ...stage("В работе") })]);
+    expect(refindCard(after, before)?.kbs.map((kb) => kb.item_index)).toEqual(["КБ1"]);
+    expect(refindCard(after.filter((card) => card.stage === "В работе"), before)?.id).toBe("p:591К.3:В работе");
+    expect(refindCard(board([]), before)).toBeNull();
   });
 
   it("«Принять» — действие, а не группа: сданное цехом принимается с любого этапа, остальные КБ этапа — строкой «ещё N»", () => {

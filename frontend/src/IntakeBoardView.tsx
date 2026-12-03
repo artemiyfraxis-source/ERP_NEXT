@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { COLUMNS, foldedByDefault, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
+import { COLUMNS, foldedByDefault, handedCount, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
 import { plural } from "./format";
 import { StatusChip } from "./StatusChip";
 
@@ -128,9 +128,9 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
   const [filter, setFilter] = useState<BoardFilter>({ ...NO_FILTER, ...initial });
   const [folded, setFolded] = useState(loadFolded);
   const set = (patch: Partial<BoardFilter>) => setFilter((current) => ({ ...current, ...patch }));
-  const isFolded = (stage: string) => folded[stage] ?? foldedByDefault(stage);
-  const toggleGroup = (stage: string) => setFolded((current) => {
-    const next = { ...current, [stage]: !isFolded(stage) };
+  const isFolded = (stage: string, own: BoardCard[]) => folded[stage] ?? foldedByDefault(stage, own);
+  const toggleGroup = (stage: string, own: BoardCard[]) => setFolded((current) => {
+    const next = { ...current, [stage]: !isFolded(stage, own) };
     try { window.localStorage.setItem(FOLD_KEY, JSON.stringify(next)); } catch { /* память браузера недоступна */ }
     return next;
   });
@@ -163,10 +163,10 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
           {columnTools(column, list)}
           <div className="board-column-body">
             {column === "production" ? (list.length ? productionGroups(list).map(({ stage, cards: own }) => {
-              const open = !isFolded(stage);
+              const open = !isFolded(stage, own); const waitingKbs = handedCount(own);
               return <div key={stage} className="board-group">
-                <button type="button" className="board-group-head" aria-expanded={open} onClick={() => toggleGroup(stage)}>
-                  <span aria-hidden="true">{open ? "▾" : "▸"}</span><span className="board-group-text"><StatusChip status={stage}>{stage}</StatusChip> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ</span></button>
+                <button type="button" className="board-group-head" aria-expanded={open} onClick={() => toggleGroup(stage, own)}>
+                  <span aria-hidden="true">{open ? "▾" : "▸"}</span><span className="board-group-text"><StatusChip status={stage}>{stage}</StatusChip> · {own.length} {plural(own.length, ["проект", "проекта", "проектов"])} · {kbCount(own)} КБ{!open && waitingKbs > 0 && ` · ждёт приёмки ${waitingKbs} КБ`}</span></button>
                 {open && <Cards cards={own} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty="" />}
               </div>;
             }) : <div className="board-empty muted">{filtered ? "Ничего не найдено." : EMPTY.production}</div>) : <>

@@ -23,8 +23,18 @@ export type ProductionGroup = "handed" | "work" | "waiting";
 /** Этапы КБ в порядке их хода, как в `ProjectStatus` (владелец 03.12: группы колонки «Производство» — наши статусы). */
 const STAGE_ORDER = ["Новый", "В работе", "Готово", "ОТК", "ОТК пройден", "Принято складом", "Упаковано", "Отгружено"];
 const stageOrder = (stage: string) => STAGE_ORDER.indexOf(stage);
-/** «Новый» и всё, чего нет в списке этапов, свёрнуто: до «В работе» цеху ещё нечего сдавать. */
-export const foldedByDefault = (stage: string) => stageOrder(stage) < stageOrder("В работе");
+/** «Новый» и всё, чего нет в списке этапов, свёрнуто: до «В работе» цеху ещё нечего сдавать. Группа, где есть сданное цехом и не принятое
+ *  складом, открыта всегда по умолчанию — иначе приёмка спрятана. */
+export const foldedByDefault = (stage: string, cards: BoardCard[] = []) => stageOrder(stage) < stageOrder("В работе") && !cards.some((card) => card.group === "handed");
+/** Сколько КБ группы ждут приёмки — для заголовка свёрнутой группы. */
+export const handedCount = (cards: BoardCard[]) => cards.reduce((sum, card) => sum + (card.group === "handed" ? card.kbRows.length : 0), 0);
+/** Карточка, открытая в окне, пропала после перезагрузки (КБ ушли на другой этап, id другой): тот же проект с теми же КБ, иначе тот же проект. */
+export function refindCard(cards: BoardCard[], previous: BoardCard): BoardCard | null {
+  if (previous.shipment || !previous.id.startsWith("p:")) return null;
+  const same = cards.filter((card) => !card.shipment && card.project === previous.project);
+  const had = new Set(previous.kbs.map((kb) => kb.item_index));
+  return same.find((card) => card.kbs.some((kb) => had.has(kb.item_index))) ?? same.find((card) => card.column === previous.column) ?? same[0] ?? null;
+}
 /** Группы колонки «Производство»: по этапу, ближние к складу первыми (ОТК пройден, ОТК, Готово, В работе, Новый), неизвестные слова — в конце. */
 export function productionGroups(cards: BoardCard[]): Array<{ stage: string; cards: BoardCard[] }> {
   const byStage = new Map<string, BoardCard[]>();
@@ -52,6 +62,8 @@ export interface BoardCard {
   group?: ProductionGroup;
   /** Этап КБ карточки производства («Готово», «В работе»…): по нему группы колонки; у остальных карточек пусто. */
   stage: string;
+  /** КБ карточки производства, до которых цех дошёл (в работе или сдано): только их можно принять, в том числе досрочно. */
+  started: IntakeRow[];
   project: string;
   customer: string;
   /** КБ карточки: для проекта — строки приёмки; для отправки — пусто (строки в `shipment.lines`). */
@@ -275,7 +287,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
   for (const [project, kbs] of byProject) {
     const customer = kbs[0].customer;
     const piecesOf = (kb: IntakeRow) => board.pieces.get(kbKey(kb))!;
-    const base = { stage: "", project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
+    const base = { stage: "", started: [] as IntakeRow[], project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
     // Карточка — проект на этапе КБ: КБ проекта на разных этапах расходятся по своим группам. Приёмка — действие карточки, не группа:
     // всё, что цех сдал и склад не принял, остаётся строкой «цех сдал … · ждёт приёмки» и кнопкой «Принять» на любом этапе.
     const inShop = kbs.filter((kb) => { const own = piecesOf(kb); return own.production > 0 || own.ready > 0 || own.waiting > 0; });
@@ -287,7 +299,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       const working = members.some((kb) => piecesOf(kb).production > 0);
       const idle = (kb: IntakeRow) => piecesOf(kb).production > 0 ? "в работе" : "не начато";
       const restRow = (kb: IntakeRow): KbRow => ({ index: kb.item_index, name: kb.name, qty: idle(kb), grns: [], pill: null });
-      const common = { ...base, id: `p:${project}:${stage}`, column: "production" as const, stage, kbs: members, kbLine: kbSummary(members), kbShort: kbCompact(members), kbCount: members.length,
+      const common = { ...base, id: `p:${project}:${stage}`, column: "production" as const, stage, started: members.filter((kb) => piecesOf(kb).production > 0 || piecesOf(kb).ready > 0), kbs: members, kbLine: kbSummary(members), kbShort: kbCompact(members), kbCount: members.length,
         blocker: null, deadline: nextDeadline(members), search: projectSearch(members) };
       if (handedKbs.length) {
         const pill: Pill = { text: "ждёт приёмки", tone: "info" };
@@ -427,5 +439,5 @@ export function acceptPlan(kbs: IntakeRow[], piecesReady: (kb: IntakeRow) => num
 /** КБ карточки, которые можно принять: сданные цехом, а если таких нет — все, что ещё можно принять досрочно. */
 export function acceptable(card: BoardCard, piecesReady: (kb: IntakeRow) => number): IntakeRow[] {
   const ready = card.kbs.filter((kb) => piecesReady(kb) > 0);
-  return ready.length ? ready : card.kbs.filter((kb) => num(kb.remaining) > 0);
+  return ready.length ? ready : card.started.filter((kb) => num(kb.remaining) > 0);
 }
