@@ -27,7 +27,7 @@ from .application import (
     ItemAddresseeChange, set_item_addressees,
     AttachCardUpdCommand, AttachUpdCommand, attach_upd_file, store_card_upd_file, UPD_FILE_URL_PREFIX, upd_file_url,
     ConcurrentShippingUpdate, CreateShipmentCommand, DropProjectCommand, EditHeadCommand, HistoryCorrectionCommand,
-    IssueDocumentCommand, LayOutCommand, PickCommand, PackPermissionChange, SetPackPermissionsCommand, set_pack_permissions, PackProjectCommand, ProjectShipCommand, ProjectShipLine, QueueProjectCommand, RegisterGoodCommand,
+    IssueDocumentCommand, LayOutCommand, MergeShipmentsCommand, merge_shipments, PickCommand, PackPermissionChange, SetPackPermissionsCommand, set_pack_permissions, PackProjectCommand, ProjectShipCommand, ProjectShipLine, QueueProjectCommand, RegisterGoodCommand,
     RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
     close_shipment, correct_shipment_history, create_shipment, drop_project, edit_shipment_head, issue_document, lay_out_shipment, mark_shipped, pack_project,
@@ -339,6 +339,16 @@ class ProjectShipPayload(BaseModel):
     documents: ProjectShipDocumentsPayload = Field(default_factory=ProjectShipDocumentsPayload)
     upd_file: UpdUploadPayload | None = None
     ship: bool = False
+    # «Куда упаковать» (владелец 03.12.2026): открытая отправка проекта и её версия; без них — новая отправка.
+    shipment_id: UUID | None = None
+    shipment_version: int | None = Field(default=None, ge=1)
+
+
+class MergePayload(VersionPayload):
+    """«Объединить с PL…»: `version` — объединяемой отправки, `into_version` — той, в которую она переходит."""
+
+    into_id: UUID
+    into_version: int = Field(ge=1)
 
 
 def shipping_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
@@ -743,12 +753,14 @@ def ship_project_goods(
         addressee_version=payload.addressee_version, addressee_fields=fields,
         deadline=payload.documents.deadline, upd_number=payload.documents.upd_number, upd_date=payload.documents.upd_date,
         upd_file=upload, ship=payload.ship, as_manager=section_allowed(principal, ("shipping",), "edit"),
-        actor=principal.actor, now=now,
+        actor=principal.actor, now=now, shipment_id=payload.shipment_id, shipment_version=payload.shipment_version,
     ), uow_factory()))
     status = result.shipment.status.value
     return {
         "shipment": _shipment_result(result.shipment), "shipped": status in {"Отгружена", "Закрыта"},
         "closed": status == "Закрыта", "why": result.why, "replayed": result.replayed,
+        # Упаковано в существующую отправку; `reissued` — её PL/DN уже были: перепечатать с новым составом.
+        "added": result.added, "reissued": result.reissued,
     }
 
 
@@ -1053,6 +1065,16 @@ def close(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Princ
 @router.post("/shipments/{shipment_id}/cancel")
 def cancel(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_manager_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: cancel_shipment(_command(shipment_id, payload, principal, now), uow_factory()))
+    return {"shipment": _shipment_result(shipment)}
+
+
+@router.post("/shipments/{shipment_id}/merge")
+def merge(shipment_id: UUID, payload: MergePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+    """«Объединить с PL…»: всё из `shipment_id` переходит в `into_id`, она — «Отменена»; ответ — итоговая отправка."""
+    shipment = _run(lambda: merge_shipments(MergeShipmentsCommand(
+        shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
+        into_id=payload.into_id, into_version=payload.into_version,
+    ), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 

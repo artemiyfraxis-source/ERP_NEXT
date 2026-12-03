@@ -4718,6 +4718,10 @@ export const shippingApi = {
   boxes: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/boxes`, {
     method: "PUT", body: JSON.stringify(payload),
   }),
+  /** «Объединить с PL…»: всё из `shipmentId` (строки, партии ГРН, места) переходит в `intoId`, она — «Отменена». */
+  merge: (shipmentId: string, version: number, intoId: string, intoVersion: number) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${encodeURIComponent(shipmentId)}/merge`, {
+    method: "POST", body: JSON.stringify({ version, into_id: intoId, into_version: intoVersion }),
+  }),
   /** «Сформировать» PL или DN отдельно: PL упаковывает (без DN), DN выдаёт номер без смены статуса. */
   issueDocument: (shipmentId: string, version: number, document: "pl" | "dn") => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/issue-document`, {
     method: "POST", body: JSON.stringify({ version, document }),
@@ -4787,7 +4791,12 @@ export const shippingApi = {
     documents?: { upd_number: string; upd_date: string | null; deadline: string | null };
     upd_file?: { file_name: string; content_type: string; content_base64: string };
     ship: boolean;
-  }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean }>("/api/shipping/project-ship", {
+    /** «Куда упаковать»: открытая отправка проекта с той же доставкой и её версия; без них — новая отправка. */
+    shipment_id?: string;
+    shipment_version?: number;
+  }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean;
+    /** Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: перепечатать с новым составом. */
+    added?: boolean; reissued?: boolean }>("/api/shipping/project-ship", {
     method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload),
   }),
   /** «Из производства»: что цех сдал, а склад ещё не принял, и что ещё в производстве. */

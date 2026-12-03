@@ -993,6 +993,34 @@ def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tupl
     return tuple(merged.values())
 
 
+def lots_cover_picked(line: ShipmentLine) -> bool:
+    """Партии строки покрывают набранное ровно (0173): только такие строки можно складывать при объединении."""
+    return sum((lot.quantity for lot in line.lots), Decimal("0")) == line.picked
+
+
+# Поля доставки, которые сверяются при упаковке в существующую отправку и объединении отправок (владелец 03.12.2026).
+DELIVERY_FIELD_LABELS = {
+    "receiver": "организация", "shipping_point": "адрес", "contact": "получатель", "phone": "телефон",
+    "terms": "способ доставки", "carrier": "ТК", "upd_type": "тип УПД",
+}
+
+
+def _delivery_key(value: object) -> str:
+    """Значение поля для сравнения: перечисление — его значение, регистр и лишние пробелы не важны; пусто — ""."""
+    text = str(getattr(value, "value", value) or "")
+    return " ".join(text.split()).casefold()
+
+
+def delivery_conflicts(ours: Mapping[str, object], theirs: Mapping[str, object]) -> tuple[str, ...]:
+    """Поля доставки, где внесено с обеих сторон и по-разному. Пустое с одной стороны — не расхождение: штуки уходят
+    по внесённому (владелец 03.12.2026: «одним лотом отправляем»); «—» — внесённое значение («данных нет»)."""
+    return tuple(
+        label for key, label in DELIVERY_FIELD_LABELS.items()
+        if _delivery_key(ours.get(key)) and _delivery_key(theirs.get(key))
+        and _delivery_key(ours.get(key)) != _delivery_key(theirs.get(key))
+    )
+
+
 @dataclass(frozen=True)
 class ShipmentLine:
     id: UUID
@@ -1399,6 +1427,114 @@ class Shipment:
             lines.append(replace(line, picked=Decimal("0"), grn=None, lots=()))
         return replace(self, status=ShipmentStatus.CANCELLED, lines=tuple(lines), version=self.version + 1), released
 
+    def delivery(self) -> dict[str, object]:
+        """Данные доставки отправки — те же поля, что у карточки проекта и доставки КБ."""
+        return {key: getattr(self, key) for key in ADDRESSEE_CARD_FIELDS}
+
+    def _delivery_filled(self, values: Mapping[str, object]) -> Shipment:
+        """Пустые поля доставки — из `values`; внесённое не меняется. Взятое больше не идёт за карточкой проекта."""
+        taken: dict[str, object] = {}
+        for key in ADDRESSEE_CARD_FIELDS:
+            value = values.get(key)
+            if _delivery_key(getattr(self, key)) or not _delivery_key(value):
+                continue
+            if key == "terms":
+                value = DeliveryTerms(getattr(value, "value", value))
+            elif key == "upd_type":
+                value = UpdType(getattr(value, "value", value))
+            else:
+                value = str(value).strip()
+            taken[key] = value
+        return replace(self, **taken, inherited=self.inherited - taken.keys()) if taken else self
+
+    def add_pieces(self, goods: Sequence[tuple[FinishedGood, Decimal]], delivery: Mapping[str, object]) -> Shipment:
+        """«Упаковать в эту отправку» (владелец 03.12.2026, «одним лотом отправляем»): КБ, которой в отправке нет, —
+        новой строкой; у имеющейся «Заказано» растёт только на то, что сверх её недобранного. Доставка КБ (`delivery`)
+        не должна расходиться с отправкой; её пустые поля берутся из доставки КБ. Упакованная на время набора —
+        «Собрана» с прежними номерами PL/DN; набор и упаковку делает вызывающий."""
+        if self.status not in {ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED}:
+            raise ShippingValidationError("Добавить можно только в неотгруженную отправку")
+        if not goods:
+            raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
+        if len({good.id for good, _ in goods}) != len(goods):
+            raise ShippingValidationError("Позиция готовой продукции указана дважды")
+        clashes = delivery_conflicts(self.delivery(), delivery)
+        if clashes:
+            raise ShippingValidationError(
+                f"У {self.pl_number or self.label} другие данные доставки ({', '.join(clashes)}), чем у выбранных КБ — "
+                "упакуйте новой отправкой или исправьте данные отправки")
+        lines = list(self.lines)
+        for good, quantity in goods:
+            amount = _positive(quantity, "Количество")
+            own = [at for at, line in enumerate(lines) if line.finished_good_id == good.id]
+            if not own:
+                lines.append(ShipmentLine.create(good, amount))
+                continue
+            short = sum((lines[at].shortage for at in own), Decimal("0"))
+            if amount > short:
+                first = lines[own[0]]
+                lines[own[0]] = replace(first, requested=first.requested + amount - short)
+        status = ShipmentStatus.ASSEMBLED if self.status == ShipmentStatus.PACKED else self.status
+        return replace(self._delivery_filled(delivery), lines=tuple(lines), status=status, version=self.version + 1)
+
+    def absorb(self, other: Shipment) -> tuple[Shipment, Shipment]:
+        """«Объединить» (владелец 03.12.2026): строки, партии ГРН и места `other` переходят сюда, `other` — «Отменена» с
+        пометкой «объединена с …». Штуки не возвращаются на склад и не набираются заново: набранное каждой КБ по двум
+        отправкам до и после одно и то же. Строка той же КБ складывается с имеющейся, если партии сходятся (тот же ГРН —
+        тот же источник), иначе переходит отдельной строкой. Данные доставки и документы не должны расходиться;
+        пустое здесь берётся из `other`."""
+        active = {ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED}
+        if self.id == other.id:
+            raise ShippingValidationError("Отправку нельзя объединить саму с собой")
+        if self.status not in active or other.status not in active:
+            raise ShippingValidationError("Объединить можно только неотгруженные отправки")
+        clashes = list(delivery_conflicts(self.delivery(), other.delivery()))
+        for key, label in (("upd_number", "№ УПД"), ("upd_url", "файл УПД"), ("track_number", "трек-номер")):
+            ours, theirs = _delivery_key(getattr(self, key)), _delivery_key(getattr(other, key))
+            if ours and theirs and ours != theirs:
+                clashes.append(label)
+        if clashes:
+            raise ShippingValidationError(
+                f"{self.pl_number or self.label} и {other.pl_number or other.label}: разные данные ({', '.join(clashes)}) — "
+                "объединить нельзя")
+        lines = list(self.lines)
+        for line in other.lines:
+            at = None
+            if lots_cover_picked(line):
+                for position, held in enumerate(lines):
+                    if held.finished_good_id != line.finished_good_id or not lots_cover_picked(held):
+                        continue
+                    try:
+                        merge_lots(held.lots, line.lots)
+                    except ShippingValidationError:
+                        continue
+                    at = position
+                    break
+            if at is None:
+                lines.append(replace(line, id=uuid4()))
+                continue
+            held = lines[at]
+            lots = merge_lots(held.lots, line.lots)
+            lines[at] = replace(held, requested=held.requested + line.requested, picked=held.picked + line.picked,
+                                lots=lots, grn=(lots[0].grn if lots else held.grn) or None)
+        # Упакованное физически лежит в своих местах: места `other` (без раскладки — всё её набранное одним местом)
+        # идут после своих.
+        ours, theirs = _layout(self), _layout(other)
+        boxes = (*ours, *(replace(box, place=len(ours) + number) for number, box in enumerate(theirs, start=1)))
+        picked = any(line.picked > 0 for line in lines)
+        status = self.status if self.status != ShipmentStatus.NEW or not picked else ShipmentStatus.ASSEMBLED
+        documents = {key: getattr(other, key) for key in ("upd_number", "upd_date", "upd_url", "track_number", "tk_note")
+                     if not str(getattr(self, key) or "").strip() and str(getattr(other, key) or "").strip()}
+        merged = replace(self._delivery_filled(other.delivery()), **documents, lines=tuple(lines), boxes=tuple(boxes),
+                         status=status, deadline=self.deadline or other.deadline, version=self.version + 1)
+        mark = f"Объединена с {self.pl_number or self.label}"
+        emptied = replace(
+            other, status=ShipmentStatus.CANCELLED, boxes=(), version=other.version + 1,
+            lines=tuple(replace(line, picked=Decimal("0"), grn=None, lots=()) for line in other.lines),
+            note="\n".join(part for part in (other.note, mark) if part),
+        )
+        return merged, emptied
+
 
 # Пустое в данных отправки: пробелы и прочерки («-», «—», «–», «_», «.») — как незаполненное поле (владелец 06.11.2026).
 _PLACEHOLDER = re.compile(r"[\s\-\u2010-\u2015\u2212_.]*")
@@ -1644,6 +1780,22 @@ def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBo
 def default_boxes(packed: list[PackedItem]) -> tuple[ShipmentBox, ...]:
     """Раскладки нет — один короб со всем упакованным (`shipBuildDocs_`)."""
     return (ShipmentBox(place=1, items=tuple(BoxItem(item.item_index, item.quantity) for item in packed)),)
+
+
+def _layout(shipment: Shipment) -> tuple[ShipmentBox, ...]:
+    """Места отправки как на печати: своя раскладка, иначе всё набранное одним местом; ничего не набрано — мест нет."""
+    if shipment.boxes:
+        return shipment.boxes
+    packed = packed_by_index(shipment.lines)
+    return default_boxes(packed) if packed else ()
+
+
+def boxes_with_added(before: Shipment, added: Mapping[str, Decimal]) -> tuple[ShipmentBox, ...]:
+    """Упаковка в существующую отправку: добавленные штуки (КБ → штук) — новым местом в конец; прежние места как были
+    (раскладки не было — прежнее набранное одним местом). Места потом правятся «Перевыпустить PL/DN»."""
+    items = tuple(BoxItem(index, _round2(quantity)) for index, quantity in added.items() if quantity > 0)
+    held = _layout(before)
+    return (*held, ShipmentBox(place=len(held) + 1, items=items)) if items else held
 
 
 def total_gross(boxes: tuple[ShipmentBox, ...]) -> str:

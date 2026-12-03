@@ -861,6 +861,18 @@ class SqlAlchemyShipmentRepository:
             AuditEventRow.aggregate_id == shipment_id, AuditEventRow.event_type == "shipping.created",
         ).order_by(AuditEventRow.occurred_at).limit(1))
         return dict(details) if isinstance(details, dict) else None
+    def event_details(self, event_id: UUID) -> dict | None:
+        """Подробности события журнала по его id (упаковка в отправку: id из ключа повтора)."""
+        details = self.session.scalar(select(AuditEventRow.details).where(AuditEventRow.id == event_id))
+        return dict(details) if isinstance(details, dict) else None
+    def pack_raises(self, shipment_id: UUID) -> list[list[str]]:
+        """На сколько отправка подняла лимиты упаковки [[проект, КБ, штук]]: при заведении, упаковкой в неё и пришедшее
+        с объединённой с ней отправкой — отмена отдаёт неиспользованное."""
+        rows = self.session.scalars(select(AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == shipment_id,
+            AuditEventRow.event_type.in_(("shipping.created", "shipping.pieces_added", "shipping.merged_in")),
+        ).order_by(AuditEventRow.occurred_at, AuditEventRow.id))
+        return [list(item) for details in rows if isinstance(details, dict) for item in details.get("pack_raised") or []]
     def packers(self, shipment_id: UUID) -> list[tuple[UUID, str]]:
         """Кто упаковал, новые первыми: сначала те, кто раскладывал по коробам («shipping.boxes_laid_out»), затем кто
         сформировал PL/DN («shipping.packed»). Имя — из карточки сотрудника на момент действия (actor_name журнала)."""
