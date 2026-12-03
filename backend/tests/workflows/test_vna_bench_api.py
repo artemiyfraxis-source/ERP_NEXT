@@ -1,6 +1,7 @@
 """«ВАЦ — рабочее место» end to end: the S5 screen's API against a stub protocol-v2 agent (S3 + S4)."""
 
 import base64
+import hashlib
 from pathlib import Path
 import re
 from datetime import datetime, timedelta
@@ -22,6 +23,8 @@ from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
+from app.modules.production.vna_deembed import swapped
+from app.modules.production.vna_dsp import TRACES, TwoPort, read_touchstone, remove_fixture_chains, write_touchstone
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository
 from app.modules.production.vna_screens import screen as bench_screen
 from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
@@ -49,8 +52,8 @@ def port(series="3.5mm", male=True, maximum=26.5):
     return RfInterface(series, "вилка" if male else "розетка", "штырь" if male else "гнездо", 50, maximum, True, "Паспорт")
 
 
-def control_heartbeat(agent, *, protocol=2, ops=OPS):
-    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version="2.10.0", vna=dict(name=NAME, ready=True),
+def control_heartbeat(agent, *, protocol=2, ops=OPS, version="2.14.0"):
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version, vna=dict(name=NAME, ready=True),
                 vna_control=dict(version=protocol, methods=["acm"], **({"ops": ops} if protocol == 2 else {})))
     response = TestClient(app).post(HEARTBEAT, json=data, headers=agent)
     assert response.status_code == 200, response.text
@@ -88,7 +91,8 @@ def agent_lease_rule() -> tuple[set[str], set[str]]:
 
 
 class Agent:
-    """A stub of agent 2.10.0: answers every op with a valid receipt; the test sets what is connected."""
+    """A stub of agent 2.14.0: answers every op with a valid receipt; the test sets what is connected. With adapters on the
+    item it downloads their networks from ERP and returns the sweep S2VNA de-embeds (`s2vna_skew` spoils its S11)."""
 
     def __init__(self, env):
         self.env, self.dut_vswr, self.temps, self.acm_serial = env, 1.02, dict(TEMPS), ACM_SERIAL
@@ -98,6 +102,9 @@ class Agent:
         self.errors = {}
         self.lost_correction = ()   # traces whose device_status correction is not «Кор»
         self.corrupt = 0   # the next N sweeps come back unreadable: refused, nothing counted, the same connection again
+        self.s2vna_skew = 0.0
+        self.downloads = []
+        self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
 
     def sweep(self, profile):
         if self.corrupt:
@@ -146,12 +153,22 @@ class Agent:
                           screen_hash=None)
         elif op == "apply_screen":
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
+            if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
+                result.update(deembed_hash=args["deembed"]["hash"])
+            elif "deembed" in args:
+                result.update(deembed_warning=self.deembed_fails)
         elif op == "capture":
             traces = args["profile"]["traces"]
             result.update(profile=args["profile"], correction={t: "COR" for t in traces}, temperatures=self.temps,
                           screen_hash=args["screen_hash"], artifacts=[dict(
                               file_name="trace.s2p", traces=traces,
-                              content_base64=base64.b64encode(self.sweep(args["profile"])).decode())])
+                              content_base64=base64.b64encode(raw := self.sweep(args["profile"])).decode())])
+            if args.get("deembed") and self.deembed_fails:
+                result.update(deembed_warning=self.deembed_fails)
+            elif args.get("deembed"):
+                result.update(deembed_hash=args["deembed"]["hash"], deembedded=dict(
+                    file_name="s2vna-deembedded.s2p", traces=traces,
+                    content_base64=base64.b64encode(self.s2vna(command, raw)).decode()))
         elif op == "store_memory":
             result.update(screen_hash=args["screen_hash"], memorized=args["traces"])
         elif op == "read_kit":
@@ -164,6 +181,27 @@ class Agent:
             result.update(restored=True)
         return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                     expected_step=command["expected_step"], result=result)
+
+    def network(self, command, sha256):
+        response = TestClient(app).get(f"/api/stock/vna/sessions/{command['session_id']}/deembed/{sha256}",
+                                       headers={**self.env["agent"], "X-Agent-Machine-Id": "pc-1"})
+        assert response.status_code == 200, response.text
+        assert hashlib.sha256(response.content).hexdigest() == sha256
+        self.downloads.append(sha256)
+        return read_touchstone(response.content, "port.s2p")
+
+    def s2vna(self, command, raw: bytes) -> bytes:
+        """S2VNA's fixture simulator: each port network's port 1 faces its VNA port; points above the files stay raw."""
+        data = read_touchstone(raw, "raw.s2p")
+        networks = {p["port"]: self.network(command, p["sha256"]) for p in command["args"]["deembed"]["ports"]}
+        count = min(len(n.frequencies) for n in networks.values())
+        f = data.frequencies[:count]
+        head = TwoPort.from_traces(f, {t: data.trace(t)[:count] for t in TRACES})
+        on = {p: TwoPort.from_traces(f, {t: n.trace(t)[:count] for t in TRACES}) for p, n in networks.items()}
+        done = remove_fixture_chains(head, [on[1]] if 1 in on else [], [swapped(on[2])] if 2 in on else [])
+        traces = {t: list(done.trace(t)) + list(data.trace(t)[count:]) for t in TRACES}
+        traces["S11"] = [v * (1 + self.s2vna_skew) for v in traces["S11"]]
+        return write_touchstone(TwoPort.from_traces(data.frequencies, traces)).encode()
 
     def poll(self):
         response = TestClient(app).post(CLAIM, json=dict(machine_id="pc-1", kinds=["vna_control"],
@@ -323,7 +361,8 @@ def test_target_list_reuses_rf_registry_and_excludes_vna_acm_and_non_rf(env):
     assert S2_INSTRUMENT not in {row["instrument_id"] for row in rows.values()}
     assert rows["СИ.035"] == dict(kind="instrument", instrument_id=str(env["ids"]["dut"]), number="СИ.035",
                                   name="Переход коаксиальный ADP1A 3,5 мм", serial_number="N8B035",
-                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None)
+                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None,
+                                  role="adapter", series="3.5mm")
 
 
 # The list belongs to the bench: same right as the bench state (ОТК edit, the contract gate production_quality).
@@ -1147,8 +1186,13 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
     body = response.json()
     assert body["cables"] == ["RG-174", "RG-316"]
     assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
-    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA-male",
-                                     "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    # Owner 02.12.2026: series → article with columns — the series and the kind read from «Тип/Серия», the maker, and the
+    # cable types the connector is made for (no cable cards here: the wire names are their own types).
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA",
+                                     "gender": "вилка", "angle": "прямой", "mount": "на кабель", "maker": "",
+                                     "wires": ["RG-174", "RG-316"], "cable_types": ["RG-174", "RG-316"], "generic": False,
+                                     "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    assert body["cable_types"] == [{"type": "RG-174", "generic": None, "cards": []}, {"type": "RG-316", "generic": None, "cards": []}]
     norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
                                      "length_mm": 150})
     assert norm["status"] == "ok" and norm["vswrMax"] == 1.85 and norm["bandMhz"] == [1.0, 6000.0]
@@ -1170,8 +1214,6 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [1.0, 6000.0]   # «ОТК — переход» from 1 МГц (изм. 1)
     assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
-    unknown = post(env, session_path(view, "/plan"), {"target": {**target, "connector_a": "SMA-X"}})
-    assert unknown["refusal"]["code"] == "no_norm"
     env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
     measure(env, state(env), target)
     env["stub"].drive()
@@ -1198,6 +1240,87 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
     assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+
+
+def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env, monkeypatch):
+    """Норма КСВН сборки не определена (владелец 03.12.2026): замер не отклоняется — ВАЦ пишет развёртку и пик, вердикт
+    «норма не определена — решает контролёр», «Принять» / «Брак» — как у «на границе»."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"]
+    env["stub"].dut_vswr = 1.6
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and not item["verdict"]["final"]
+    assert item["verdict"]["decision_needed"] and item["verdict"]["worst_vswr"] is not None and item["trace"]
+    assert item["verdict"]["reason"] == "Норма КСВН не определена — решает контролёр"
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 409
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "accept"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"]
+    assert "норма КСВН не определена" in item["verdict"]["reason"]
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    assert response.json()["verdict"] == "pass"
+    assert response.json()["norm"]["status"] == "undefined" and response.json()["norm"]["vswr_max"] is None
+
+
+def _no_norm_measured(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    env["stub"].dut_vswr = 1.6
+    measure(env, view, target)
+    env["stub"].drive()
+    return state(env)["session"]["items"][-1]
+
+
+def test_adhoc_without_norm_reject_is_final_and_a_second_decision_is_refused(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    view = state(env)
+    decision = session_path(view, f"/items/{item['id']}/decision")
+    post(env, decision, {"version": view["session"]["version"], "decision": "reject"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    assert item["verdict"]["reason"].startswith("Решение контролёра: брак — норма КСВН не определена")
+    view = state(env)
+    response = post(env, decision, {"version": view["session"]["version"], "decision": "accept"}, expect=409)
+    assert response["detail"]["code"] == "stale"
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "fail"
+
+
+def test_adhoc_not_judged_without_the_no_norm_mark_stays_final(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).one()
+        row.result = {key: value for key, value in row.result.items() if key != "no_norm"}
+        session.commit()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and item["verdict"]["final"]
+    assert not item["verdict"]["decision_needed"]
+
+
+def test_adhoc_unknown_connector_has_no_norm_but_is_still_planned_or_refused_for_its_adapter(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-X", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None or plan["refusal"]["code"] != "no_norm"
+    if plan["refusal"] is None:
+        assert plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"] and "SMA-X" in plan["no_norm_reason"]
 
 
 def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_it_first(env, monkeypatch):
@@ -1273,8 +1396,44 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert item["verdict"]["code"] == "pass" and abs(item["verdict"]["worst_vswr"] - 1.2) < 0.01
     assert item["plan"]["adapters"][0]["characterized"]
     assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
-    monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
+    # Owner 02.12.2026: S2VNA removes the adapter on its screen too, and its result is checked against ERP's.
+    assert env["stub"].downloads and item["verdict"]["instrument_check"]["status"] == "ok"
+    assert item["verdict"]["instrument_check"]["line"].startswith("Сверка с поправкой ВАЦ: расхождение КСВН ≤ 0,000")
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        screens = [s for s in row.steps if s["op"] == "apply_screen" and s["args"].get("deembed")]
+        assert screens[-1]["args"]["deembed"]["ports"][0]["port"] == 1   # side А of the item, adapter on port 1
+        foreign = TestClient(app).get(f"/api/stock/vna/sessions/{row.id}/deembed/"
+                                      f"{screens[-1]['args']['deembed']['ports'][0]['sha256']}",
+                                      headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
+        assert foreign.status_code in (403, 409)
+    monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
     assert "1 сочленений, контроль — каждые 1" in refusal()
+    monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1000)
+    env["stub"].s2vna_skew = 0.05                        # the instrument disagrees: ERP still judges, the line warns
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"]["status"] == "warn"
+    assert "проверьте переход на порту 1" in item["verdict"]["instrument_check"]["line"]
+    # Review #1112: S2VNA did not take the network — the item is measured and judged by ERP all the same.
+    env["stub"].s2vna_skew, env["stub"].deembed_fails = 0.0, "S2VNA не принял файл поправки порта 1"
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"] == dict(
+        status="error", line="Сверка с поправкой ВАЦ не выполнена: S2VNA не принял файл поправки порта 1")
+    # An agent before 2.14.0 gets no networks at all: ERP-only correction as before, nothing to cross-check.
+    env["stub"].deembed_fails = ""
+    control_heartbeat(env["agent"], version="2.13.8")
+    downloads = len(env["stub"].downloads)
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["instrument_check"] is None
+    assert len(env["stub"].downloads) == downloads
 
 
 def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
@@ -1677,51 +1836,46 @@ def test_an_adapter_file_that_misses_the_band_never_blocks_the_assembly(env, mon
     assert matings(env, adapter_id) == 2
 
 
-def _band_from_10_mhz(plan_data):
-    """The КБ norm band 10–6000 МГц: inside the old 10 МГц grid of `_si_grid_session` (the adapter files are on it)."""
-    plan_data["profile"]["band_mhz"] = [10.0, 6000.0]
-    plan_data["profile"]["limit_line"] = {**plan_data["profile"]["limit_line"], "band_mhz": [10.0, 6000.0]}
-
-
-def _si_grid_session(env):
-    """A session opened without a КБ and calibrated on the СИ grid as at the bench on 01.12.2026: 10 МГц – 18 ГГц,
-    1601 points (the grid of СИ.034/СИ.035 files)."""
+def _si_grid_session(env, start_hz=None):
+    """A session opened without a КБ and calibrated on the СИ grid «ОТК — переход» (СТО ред. 3, прил. А.1): 1 МГц –
+    18 ГГц, 2001 points, step 9,0 МГц; `start_hz` — an older grid (10 МГц, 1601 points, as on 01.12.2026)."""
     post(env, "/sessions")
-    with env["sessions"]() as session:
-        row = session.scalar(select(VnaSessionRow))
-        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6, "points": 1601}}
-        session.commit()
+    if start_hz is not None:
+        with env["sessions"]() as session:
+            row = session.scalar(select(VnaSessionRow))
+            row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": start_hz, "points": 1601}}
+            session.commit()
     env["stub"].drive()
     return calibrate_from_waiting(env, state(env))
 
 
 def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, monkeypatch):
-    """СТО ред. 2 изм. 1 (owner 01.12.2026): no new session for a КБ when the calibrated СИ grid covers its whole band
-    and the grid step meets А.2; the adapter removed on the very same grid (no interpolation). Owner 03.12.2026 (Р-3):
-    no «from 10 МГц» floor and no «не измерялось» part — judged over the whole ETK band."""
+    """СТО ред. 3 (owner 01.12.2026, Р-3): no new session for a КБ when the calibrated СИ grid covers its whole band
+    (from 1 МГц — no «от 10 МГц» floor) and the grid step meets А.2; the adapter removed on the session grid (its
+    10 МГц file interpolated and held 10→1 МГц)."""
     from app.modules.production.infrastructure import ProductionVswrMeasurementRow
 
     task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
-    plan_data["profile"]["target_step_mhz"] = 20.0   # a short КБ: А.2 allows 20 МГц, the grid steps 11,24 МГц
-    _band_from_10_mhz(plan_data)
+    plan_data["profile"]["target_step_mhz"] = 20.0   # a short КБ: А.2 allows 20 МГц, the grid steps 9,0 МГц
     view = _si_grid_session(env)
     target = dict(kind="assembly", task_id=str(task_id), position=1)
     plan = post(env, session_path(view, "/plan"), {"target": target})
-    assert plan["refusal"] is None and plan["band_mhz"] == [10.0, 6000.0], plan
-    assert "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"] and "не измерялось" not in plan["connection_hint"]
+    assert plan["refusal"] is None and plan["band_mhz"] == [1.0, 6000.0], plan
+    assert "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"]
+    assert "не измерялось" not in plan["connection_hint"]
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and not item["verdict"]["reason"], item
+    assert item["verdict"]["code"] == "pass" and "не измерялось" not in (item["verdict"]["reason"] or ""), item
     # The КБ's own screen went onto S2VNA before its sweep (owner 01.12.2026: not the adapter screen): the КБ norm line
-    # from 10 МГц to the band top, scaled 1,00…norm + 0,30.
+    # over its whole band, scaled 1,00…norm + 0,30.
     def applied():
         with env["sessions"]() as session:
             return [s["args"]["screen"] for s in session.scalar(select(VnaSessionRow.steps)) if s["op"] == "apply_screen"][-1]
     screen = applied()
     swr = [t for t in screen["traces"] if t["format"] == "SWR"]
     assert screen["title"] == "КСВН сборки ≤ 1,5 по ЭТК"
-    assert {(l["start_hz"], l["stop_hz"], l["start_value"]) for t in swr for l in t["limits"]} == {(10e6, 6000e6, 1.5)}
+    assert {(l["start_hz"], l["stop_hz"], l["start_value"]) for t in swr for l in t["limits"]} == {(1e6, 6000e6, 1.5)}
     assert {(t["scale"]["rlev"], t["scale"]["pdiv"]) for t in swr} == {(1.0, 0.08)}   # 1,00…1,80
     # Back to a СИ item: its own adapter screen is applied again (its norm, not the КБ's).
     measure(env, state(env))
@@ -1731,31 +1885,31 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
     assert all(l["start_value"] != 1.5 for t in screen["traces"] for l in t["limits"])
     with env["sessions"]() as session:
         record = session.scalar(select(ProductionVswrMeasurementRow))
-        assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (10.0, 6000.0)
-        assert not record.verdict_reason and "bandNote" not in record.norm
+        assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (1.0, 6000.0)
+        assert "bandNote" not in record.norm
         settings = record.file_meta["capture_settings"]
         assert "band_note" not in settings and settings["deembedding"] == "T-matrix"
-        assert [(a["inventory_number"], a["correction"], a["evidence"]) for a in settings["adapters"]] == [
-            ("СИ.020", True, "точки файла без пересчёта")]
+        assert [(a["inventory_number"], a["correction"]) for a in settings["adapters"]] == [("СИ.020", True)]
+        assert "удержание 10→1 МГц" in settings["adapters"][0]["evidence"]
     assert matings(env, adapter_id) == 2
 
 
-@pytest.mark.parametrize("change,message", [
-    (dict(target_step_mhz=10.49), "Шаг калибровки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
-    (dict(target_step_mhz=20.0, band_mhz=[10.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
-    # Owner 03.12.2026 (Р-3): a grid from 10 МГц no longer serves a band from 1 МГц — the КБ gets its own calibration.
-    (dict(target_step_mhz=20.0, band_mhz=[1.0, 6000.0]), "не покрывает полосу нормы КБ от 1 до 6000 МГц"),
+@pytest.mark.parametrize("change,message,start_hz", [
+    (dict(target_step_mhz=8.5), "Шаг калибровки сеанса 8,9995 МГц крупнее шага по прил. А.2 для этой КБ 8,5 МГц", None),
+    (dict(target_step_mhz=20.0, band_mhz=[1.0, 18500.0]), "не покрывает полосу нормы КБ от 1 до 18500 МГц", None),
+    # Р-3: no «от 10 МГц» floor — a grid from 10 МГц does not serve a КБ normed from 1 МГц.
+    (dict(target_step_mhz=20.0), "Калибровка сеанса 10–18000 МГц не покрывает полосу нормы КБ от 1 до 6000 МГц", 10e6),
 ])
-def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message):
+def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message,
+                                                                                    start_hz):
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
-    _band_from_10_mhz(plan_data)
     plan_data["profile"].update(change)
-    view = _si_grid_session(env)
+    view = _si_grid_session(env, start_hz)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"] and message in plan["refusal"]["message"], plan
     # Owner 02.12.2026: «другая калибровка» — the bench offers it; a too coarse step says which step it needs.
     assert plan["refusal"]["code"] == "other_calibration"
-    assert plan.get("grid_step_mhz") == change["target_step_mhz"] if "band_mhz" not in change else plan.get("grid_step_mhz") is None
+    assert plan.get("grid_step_mhz") == (change["target_step_mhz"] if "Шаг" in message else None)
 
 
 def test_a_lost_screen_answer_is_retried_and_keeps_the_calibration(env):
@@ -1848,7 +2002,6 @@ def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monk
     1,00…norm + 0,30, then a СИ's adapter screen — screen only, no sweep; nothing when uncalibrated or already shown."""
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 20.0
-    _band_from_10_mhz(plan_data)
 
     def steps():
         with env["sessions"]() as session:
@@ -1884,10 +2037,6 @@ def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monk
 
 
 def _si_grid_session_calibrate(env):
-    with env["sessions"]() as session:
-        row = session.scalar(select(VnaSessionRow))
-        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "start_hz": 10e6}}
-        session.commit()
     return calibrate_from_waiting(env, state(env))
 
 
@@ -2074,7 +2223,10 @@ def test_a_chosen_adapter_with_its_sides_the_other_way_round_is_turned_and_corre
     with env["sessions"]() as session:
         default = session.scalar(select(VnaSessionRow)).snapshot["assembly"]["adapters"][0]
     assert planned == ("СИ.021", not default["reversed"], True)
-    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    verdict = state(env)["session"]["items"][0]["verdict"]
+    assert verdict["code"] == "pass"
+    # Owner 02.12.2026: the turned adapter is turned in the network S2VNA gets as well — the cross-check agrees.
+    assert verdict["instrument_check"]["status"] == "ok", verdict["instrument_check"]
 
 
 def test_a_chosen_adapter_with_an_expired_file_stays_in_the_assembly_without_correction(env, monkeypatch):
@@ -2094,14 +2246,56 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     its own ETK band (no `grid_step_mhz`, the bench opens the КБ session)."""
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 4.0   # 17 999 МГц / 4 МГц → 4501 points
-    _band_from_10_mhz(plan_data)
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"]["code"] == "other_calibration" and plan.get("grid_step_mhz") is None
-    assert "больше 4001 точек" in plan["refusal"]["message"] and "на полосе этой КБ" in plan["refusal"]["message"]
+    assert "больше 4001 точек" in plan["refusal"]["message"] and "нужна калибровка на полосе этой КБ" in plan["refusal"]["message"]
     env["stub"].drive()
     view = state(env)
     post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
     env["stub"].drive()
     refused = post(env, "/sessions", {"step_mhz": 4.0}, expect=409)
     assert "больше 4001" in str(refused["detail"]), refused
+
+
+def test_a_long_kb_is_swept_on_its_own_band_with_time_outs_scaled_by_its_points(env, monkeypatch):
+    """СТО ред. 3, прил. А.2 (Р-4, owner 03.12.2026): a КБ whose А.2 step needs 9000 points on its ETK band gets a
+    9000-point session of its own (more than the full grid's 4001); the lost-answer fence and the agent's limit scale
+    by 9000 / 4001 — a long sweep is not reported as a lost answer."""
+    from app.modules.production.vna_profiles import derive_profile
+    from app.modules.production.vna_session_infrastructure import agent_limit_s, command_timeout
+
+    task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
+    norm = plan_data["profile"]["norm"]
+
+    def kb(top_mhz):   # 10,492 м, k 0,7: Δf ≈ 1 МГц → 9000 points on 1…9000 МГц
+        return derive_profile({**norm, "bandMhz": [1, top_mhz]}, length_m=10.492, velocity_factor=.7,
+                              max_points=200001, instrument_band_ghz=(.0001, 18))
+
+    plan_data["profile"] = kb(9000)
+    view = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
+    profile = view["session"]["profile"]
+    assert (profile["kind"], profile["start_mhz"], profile["stop_mhz"], profile["points"]) == ("assembly", 1.0, 9000.0, 9000)
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow).where(VnaSessionRow.state.not_in(("aborted", "recorded", "failed"))))
+        assert agent_limit_s(row) == 270 and command_timeout(row) == timedelta(seconds=180 * 9000 / 4001)
+
+
+def test_adhoc_choices_unify_series_case(env, monkeypatch):
+    """«FAKRA» и «Fakra» в БД.КОАКС — одна серия в списке выбора; одиночные серии не меняются."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = [{"coaxArticle": "F-1", "coaxType": "FAKRA"}, {"coaxArticle": "F-2", "coaxType": "Fakra"},
+            {"coaxArticle": "F-3", "coaxType": "FAKRA"}, {"coaxArticle": "S-1", "coaxType": "Sma"},
+            {"coaxArticle": "S-2", "coaxType": "SMA"}, {"coaxArticle": "M-1", "coaxType": "Mini"}]
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    body = env["admin"].get(URL + "/adhoc/choices").json()
+    assert {c["article"]: c["series"] for c in body["connectors"]} == {
+        "F-1": "FAKRA", "F-2": "FAKRA", "F-3": "FAKRA", "S-1": "SMA", "S-2": "SMA", "M-1": "Mini"}
+
+
+def test_canonical_series_prefers_most_common_then_uppercase():
+    from app.workflows.series_names import canonical_series
+
+    assert canonical_series(["Fakra", "Fakra", "FAKRA"]) == {"Fakra": "Fakra", "FAKRA": "Fakra"}
+    assert canonical_series(["Sma", "SMA"]) == {"Sma": "SMA", "SMA": "SMA"}

@@ -38,7 +38,7 @@ send reading-heavy and writing-heavy work to Codex CLI (installed globally, Chat
   | Bug that survived astra xhigh | `gpt-6-astra` | max | workspace-write |
   | Pre-ship review, ordinary slice | `gpt-6.1-sol` | high | read-only |
   | Pre-ship review: migration, stock, money, auth | `gpt-6-astra` | high | read-only |
-  | Verifier: `erp-verifier` role, runs `npm run check` on the integrated worktree | `gpt-6.1-sol` | medium | workspace-write |
+  | Verifier: `erp-verifier` role, reads CI `check` per job on the pushed head SHA | `gpt-6-luna` | low | read-only |
 
   Never `ultra`: it delegates on its own, and workers must not delegate recursively. Put the chosen model/effort
   in the dispatch record. A task spanning two rows takes the stronger one.
@@ -65,8 +65,8 @@ send reading-heavy and writing-heavy work to Codex CLI (installed globally, Chat
   At most **5 editing workers** at once (owner 17.11.2026: «комп тянет»; was 3; model time dominates; tests are short bursts). Workers run only the
   affected test files with 4 processes: `backend\.venv\Scripts\python -m pytest tests/<files> -q -n 4` (`-n 0` for
   one or two files) and `npx vitest run <files>`; every worker brief
-  forbids `npm run check`, `npm run test:backend` and `-n auto`. The full gate runs **one at a time**, only in
-  the verifier; read-only runs (search, review, plan) don't count toward the limit.
+  forbids `npm run check`, `npm run test:backend` and `-n auto`. The full gate runs in CI (section 4); a local
+  full run (to reproduce a CI failure) is one at a time; read-only runs (search, review, plan) don't count.
 
 ## Without Codex — Claude subagents keep the same process
 Codex is out when `codex exec` reports a usage/quota limit (429, «usage limit», «quota»), the owner says so, or the
@@ -92,7 +92,7 @@ verifier → one PR — only the hands do. Main never collapses into «I'll just
   | First pre-ship review of a slice (fresh, read-only, `cross-review` brief or `/code-review`) | `general-purpose` | sonnet; opus only if the diff has a migration, stock/money quantities, auth or machine register writes |
   | Re-review of a fix diff, review of a merge resolution | `general-purpose` | sonnet |
   | Merge-conflict resolution / rebase on main | `general-purpose` | sonnet; opus only when migrations conflict |
-  | Verifier (`npm run check` on the integrated worktree) | `erp-verifier` | sonnet |
+  | Verifier (CI `check` per job on the pushed head SHA) | `erp-verifier` | haiku |
 - **Sonnet is the default.** Choose opus only from a row that names it. Screens (`*.tsx`, CSS), wiring, re-reviews
   and merges stay sonnet even inside an opus feature: split the worker instead of upgrading it.
 - **Launching a worker.** `subagent_type: erp-worker` fails here: its `isolation: worktree` is refused («core.worktree
@@ -161,11 +161,11 @@ verifier → one PR — only the hands do. Main never collapses into «I'll just
   Every failed or unrun required gate blocks PASS, completion claims and shipping, including when an
   environment issue is established. Report its evidence and the unverified gate as a blocker; there is
   no environment or drift exemption. Verifier reports only and never fixes.
-- Run full `npm run check` once for the final application-code slice; repeat after content changes,
-  failures or new concerns. Identical content under a merge commit alone does not require another local
-  full run. Instruction-only slices may use skill/schema/link checks plus behavioral review; any script
-  or application-code change requires the full gate. Record tested SHA/content, counts/skips and what
-  live data, Postgres or UI checks remain unproven. Follow the applicable CI gate before any merge.
+- The full gate is CI `check` on the exact PR head SHA (owner 03.12.2026): every job SUCCESS — backend shards,
+  frontend shards, frontend-build, migrations-pg, restore-drill, `check`. No local full `npm run check` when CI
+  ran it on that SHA; run it locally only to reproduce a CI failure or when CI is down. A new head (fix or merge
+  of main) needs its own green CI. Instruction-only slices may use skill/schema/link checks plus behavioral
+  review. Record the SHA, per-job results and what live data or UI checks remain unproven.
 - Decisions the workers and the planner took go into `docs/migration/RUNLOG.md` («решено агентом —
   проверить»), one entry for the batch.
 - Main completes `.github/pull_request_template.md` and the batch RUNLOG evidence. Owner sessions have

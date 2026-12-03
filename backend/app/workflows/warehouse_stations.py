@@ -57,9 +57,11 @@ class _Clock:
     def gone(self, machine: str, present: bool, seen: datetime | None) -> bool:
         if self.now is None:
             return False
+        if not present:
+            return True  # the agent's last report said absent: moved or unplugged — no card, online or not (owner 03.12)
         moment = _aware(seen, self.now)
         if self.online.get(machine, False):
-            return not present
+            return False
         return moment is not None and moment < self.now - STALE_AFTER
 
     def expired(self, seen: datetime | None) -> bool:

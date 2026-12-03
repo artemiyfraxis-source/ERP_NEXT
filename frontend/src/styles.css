@@ -793,6 +793,7 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-registry .grid td.key { font-weight: 500; font-variant-numeric: tabular-nums slashed-zero; }
 .instrument-window { padding: 16px; margin: 0; min-width: 0; }
 .instrument-window > .page-head { justify-content: space-between; }
+.intake-window > .page-head, .ship-request > .page-head { justify-content: space-between; }   /* «Закрыть» справа, как в окне принадлежности */
 .instrument-passport { display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }
 .instrument-passport:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 @media (pointer: coarse) { .instrument-passport { min-height: 40px; } }
@@ -4308,7 +4309,7 @@ tr.wt-off td { background: color-mix(in srgb, var(--muted-foreground) 7%, var(--
 .kit-meta .kit-calc-link { color: var(--primary); text-decoration: none; }
 .kit-meta .kit-calc-link:hover { text-decoration: underline; }
 .kit-links { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-.kit-links .link-button { font-size: inherit; }
+.kit-links .link-button { font-size: inherit; line-height: inherit; padding: 0; }   /* без 8px сверху из .link-button: в одну линию с «Расчёт» и «Папка» */
 .kit-kd-list { position: relative; }
 .kit-kd-list summary { cursor: pointer; color: var(--primary); list-style: none; }
 .kit-kd-list summary::-webkit-details-marker { display: none; }

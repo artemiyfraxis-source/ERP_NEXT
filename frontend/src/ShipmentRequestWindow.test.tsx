@@ -1,0 +1,146 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
+
+const good = (id: string, index: string, ordered: string, sent: string, remaining: string, article: string) => ({
+  id, version: 1, project: "394К.10", item_index: index, customer: "АО ДИАКОН-ДС", article, name: `Сборка ${index}`, ordered, unit: "шт",
+  accepted: remaining, shipped: "0", remaining, sent, before_erp: "0", received_at: null, grn: null, note: "",
+});
+const goods = [good("g1", "КБ1", "100", "40", "60", "A1"), good("g2", "КБ2", "80", "0", "0", "A2"), good("g3", "КБ3", "40", "0", "0", "A3"),
+  { ...good("g4", "КБ1", "10", "0", "10", "B1"), project: "500К.1" },
+  { ...good("g5", "КБ1", "30", "0", "0", "C"), project: "700К.1" }, { ...good("g6", "КБ2", "30", "0", "0", "C"), project: "700К.1" }];
+const lot = (id: string, grn: string, free: string) => ({ id, grn, origin: "stock", origin_text: "на склад, без заказа", article: "A2", name: "Сборка", unit: "шт", quantity: free, free, location: "", reason: "" });
+let posts: Array<{ headers: Headers; body: Record<string, unknown> }>;
+let refusal: string | null;
+
+beforeEach(() => {
+  posts = []; refusal = null;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    if (init?.method === "POST") {
+      posts.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+      return refusal ? json({ detail: refusal }, 422) : json({ shipment: {} });
+    }
+    if (url.includes("/stock-lots")) return json({ lots: url.includes("article=C") ? [{ ...lot("c1", "FRX.26.000009", "5"), article: "C" }] : url.includes("article=A2") ? [lot("l1", "FRX.26.000032", "50"), lot("l2", "FRX.26.000031", "20")] : [] });
+    if (url.includes("/project-addressees")) return json({ addressees: [{ project: "394К.10", receiver: "ООО", contact: "Орлова М.", phone: "+7 495", shipping_point: "Москва", terms: "ДОСТАВКА ТК", carrier: "СДЭК", upd_type: "ЭДО" }] });
+    if (url.includes("/goods")) return json({ goods });
+    return json({});
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function pick(value: string) {
+  const project = await screen.findByLabelText(/Проект \/ заказчик/);
+  await waitFor(() => expect(document.querySelectorAll("#ship-request-projects option").length).toBeGreaterThan(0));
+  fireEvent.change(project, { target: { value } });
+}
+async function open(print?: (grn: string) => void) {
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} onPrintLabel={print} />);
+  await pick("394К.10");
+  await screen.findByText("Сборка КБ2");
+}
+const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+it("takes one project: the picker lists projects and the table shows only its KB, prefilled from the card", async () => {
+  await open();
+  expect(screen.queryAllByRole("row").some((row) => row.textContent?.includes("B1"))).toBe(false);
+  await waitFor(() => expect((screen.getByLabelText("Тип УПД") as HTMLSelectElement).value).toBe("ЭДО"));
+  expect((screen.getByLabelText("ТК заявки") as HTMLSelectElement).value).toBe("СДЭК");
+  expect([...screen.getByLabelText("Тип УПД").querySelectorAll("option")].map((option) => option.textContent)).toEqual(["из карточки проекта", "ЭДО", "Бумажный"]);
+});
+
+it("shows the stock-without-order block only for a shortage, defaults to min(free, shortage) and shows the shortfall summary", async () => {
+  await open();
+  expect(screen.queryByText(/Есть на складе без заказа/)).toBeNull();
+  fill("Отгрузить КБ1", "60"); fill("Отгрузить КБ2", "80");
+  await screen.findByText("FRX.26.000032");
+  expect(screen.getByText("есть на складе — упакует склад")).toBeTruthy();
+  expect(screen.getByText("на складе нет — ниже есть 70 без заказа")).toBeTruthy();
+  expect(screen.getByText("в работе в цехе")).toBeTruthy();
+  expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000032") as HTMLInputElement).value).toBe("50");
+  expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000031") as HTMLInputElement).value).toBe("20");
+  fill("Срок отгрузки", "2026-12-12");
+  await waitFor(() => expect(screen.getByLabelText("ТК заявки")).toBeTruthy());
+  expect(screen.getByText(/КБ1 60 шт · КБ2 70 из 80 шт \(со склада без заказа; 10 шт не хватает\) · срок 12\.12 · СДЭК · ЭДО/)).toBeTruthy();
+});
+
+it("sends lines with stock_lots under one Idempotency-Key, reuses it for a retry and renews it after an edit", async () => {
+  refusal = "Свободно меньше, чем запрошено";
+  await open();
+  fill("Отгрузить КБ2", "80");
+  await screen.findByText("FRX.26.000032");
+  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  await screen.findByText("Свободно меньше, чем запрошено");
+  expect(posts[0].body.lines).toEqual([{ good_id: "g2", quantity: "80" }]);
+  expect(posts[0].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }, { lot_id: "l2", good_id: "g2", quantity: "20" }]);
+  const key = posts[0].headers.get("Idempotency-Key");
+  expect(key).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].headers.get("Idempotency-Key")).toBe(key);
+  fill("Взять в КБ2 из FRX.26.000031", "10");
+  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  await waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2].headers.get("Idempotency-Key")).not.toBe(key);
+  expect(posts[2].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }, { lot_id: "l2", good_id: "g2", quantity: "10" }]);
+});
+
+it("blocks taking more than free and unchecked lots are not sent; the label link prints", async () => {
+  const print = vi.fn();
+  await open(print);
+  fill("Отгрузить КБ2", "80");
+  await screen.findByText("FRX.26.000032");
+  fill("Взять в КБ2 из FRX.26.000032", "60");
+  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+  fill("Взять в КБ2 из FRX.26.000032", "50");
+  fireEvent.click(screen.getByLabelText("Взять FRX.26.000031"));
+  fireEvent.click(screen.getByRole("button", { name: "FRX.26.000032" }));
+  expect(print).toHaveBeenCalledWith("FRX.26.000032");
+  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }]);
+});
+
+it("shares each lot's free pieces across KB rows: the second KB with the same article does not prefill the same pieces", async () => {
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} />);
+  await pick("700К.1");
+  await screen.findByText("Сборка КБ2");
+  fill("Отгрузить КБ1", "5"); fill("Отгрузить КБ2", "5");
+  await waitFor(() => expect(screen.getAllByText("FRX.26.000009")).toHaveLength(2));
+  expect((screen.getByLabelText("Взять в КБ1 из FRX.26.000009") as HTMLInputElement).value).toBe("5");
+  const second = screen.getAllByLabelText("Взять FRX.26.000009")[1] as HTMLInputElement;
+  expect(second.checked).toBe(false);
+  fireEvent.click(second);
+  fill("Взять в КБ2 из FRX.26.000009", "3");
+  expect(screen.getByText("свободно только 0")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("treats an emptied lot input as zero with a visible hint", async () => {
+  await open();
+  fill("Отгрузить КБ2", "80");
+  await screen.findByText("FRX.26.000032");
+  fill("Взять в КБ2 из FRX.26.000032", "");
+  expect(screen.getByText("впишите количество или снимите галочку")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("does not overwrite a header field edited before the project card arrived", async () => {
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} />);
+  await pick("394К.10");
+  fireEvent.change(screen.getByPlaceholderText("ФИО, кому передать груз"), { target: { value: "Иванов" } });
+  await waitFor(() => expect((screen.getByLabelText("Тип УПД") as HTMLSelectElement).value).toBe("ЭДО"));
+  expect((screen.getByPlaceholderText("ФИО, кому передать груз") as HTMLInputElement).value).toBe("Иванов");
+  expect((screen.getByPlaceholderText("как в документах") as HTMLInputElement).value).toBe("ООО");
+});
+
+it("refuses «Доставка ТК» without a carrier inline and sends nothing", async () => {
+  await open();
+  await waitFor(() => expect((screen.getByLabelText("ТК заявки") as HTMLSelectElement).value).toBe("СДЭК"));
+  fireEvent.change(screen.getByLabelText("ТК заявки"), { target: { value: "" } });
+  fill("Отгрузить КБ1", "10");
+  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  expect(await screen.findByText("выберите ТК")).toBeTruthy();
+  expect(posts).toHaveLength(0);
+});

@@ -305,6 +305,17 @@ def test_surplus_already_lotted_is_not_offered_again():
     assert (row.surplus, row.remaining) == (Decimal(2), 0)
 
 
+def test_pieces_transferred_from_stock_are_not_counted_as_taken_from_the_shop():
+    kb = KbProduction(
+        key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(10), delivered=Decimal(10),
+        tasks=(TaskShare("ПЗ-1", "Выполнено", "", 10, Decimal(10)),),
+    )
+    # Принято 10: 6 от цеха и 4 из запаса без заказа (0233) — цех сдал 10, принять можно ещё 4 (они уйдут излишком).
+    good = replace(_good("КБ1", 10, accepted=10), transferred=Decimal(4))
+    facts = IntakeFacts(projects=(PlanProjectSnapshot(project="720К.1"),), goods=(good,), production={kb.key: kb})
+    assert intake_rows(facts)[0].remaining == 4
+
+
 def test_kb_without_a_known_run_stays_and_natural_order():
     facts = IntakeFacts(
         projects=(PlanProjectSnapshot(project="721К.1"),),

@@ -277,13 +277,18 @@ class FromProductionRow:
     surplus: Decimal = ZERO
 
     @property
+    def from_shop(self) -> Decimal:
+        """Принято в КБ от цеха — без переданного из запаса без заказа (0233), как предел приёмки `handed_over`."""
+        return self.accepted - (self.good.transferred if self.good is not None else ZERO)
+
+    @property
     def remaining(self) -> Decimal:
         """Сдано цехом, склад ещё не принял (ни в КБ, ни излишком) — можно принять сейчас."""
-        return max(self.delivered - self.accepted - self.surplus, ZERO)
+        return max(self.delivered - self.from_shop - self.surplus, ZERO)
 
     @property
     def in_production(self) -> Decimal:
-        return max(self.needed - self.accepted, ZERO)
+        return max(self.needed - self.from_shop, ZERO)
 
 
 def from_production_rows(production: Mapping[str, KbProduction], goods: Iterable[FinishedGood],
