@@ -57,23 +57,29 @@ def test_plan_lists_etk_checks_with_the_sto_method_instruments_progress_and_defe
     plan = response.json()
     assert plan["task"]["project"] == "591K.3" and plan["etk"]["revision"] is not None
     checks = {check["kind"]: check for check in plan["checks"]}
-    # Коаксиал переехал в СТО-003, 4.4.5 в 001 пуст — прозвонки (тестер цепей) в плане пока нет; T2 restores.
-    assert list(checks) == ["visual", "dimensions", "vswr"]
-    assert checks["visual"]["tools"] == ["Лупа 4×", "Визуально", "Лупа изм. 10×", "Лупа 10×"]  # T2 restores: коаксиальные строки (штангенциркуль, лупа) ушли в СТО-003
-    assert "Линейка" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
+    # Прозвонка — из СТО-003 (пайка и сборка коаксиала: «тестер цепей»), шага «Контроль» о ней в ЭТК нет.
+    assert list(checks) == ["visual", "dimensions", "vswr", "continuity"] and checks["continuity"]["items"] == []
+    assert checks["visual"]["tools"] == ["Лупа 4×", "Визуально", "Лупа изм. 10×", "Лупа 10×"]
+    assert "ШЦ-I" in checks["dimensions"]["tools"] and "Линейка" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
         {tool.casefold() for tool in checks["dimensions"]["tools"]})
     assert checks["dimensions"]["items"] == [{"operation": "1. Резка кабеля", "text": "Длина отрезка по ЭТК", "tolerance": "500 ± 5 мм"}]
     assert checks["visual"]["items"][0]["operation"] == "2. Пайка центрального контакта"
-    assert checks["visual"]["method"].startswith("СТО ФРАК-001-2026, разд. ")
-    assert checks["vswr"]["method"].startswith("СТО ФРАК-002-2026") and checks["vswr"]["required"] is True
+    assert checks["visual"]["method"].startswith("СТО ФРАК-001-2026, разд. ") and "СТО ФРАК-003-2026, разд. 5.1, 5.2, 5.5" in checks["visual"]["method"]
+    assert checks["vswr"]["method"] == "СТО ФРАК-003-2026, разд. 5.8; метод — СТО ФРАК-002-2026" and checks["vswr"]["required"] is True
+    # Прозвонка: строки пайки коаксиала (СТО-003, 5.5) и электроконтроль СТО-001, 4.13 — причины брака, раз прозвонка есть.
+    assert checks["continuity"]["method"] == "СТО ФРАК-003-2026, разд. 5.5; СТО ФРАК-001-2026, разд. 4.13"
+    assert plan["sto"]["designation"] == "СТО ФРАК-001-2026" and [item["designation"] for item in plan["sto"]["standards"]] == [
+        "СТО ФРАК-001-2026", "СТО ФРАК-003-2026"]
     vswr = plan["vswr"]
     assert (vswr["total"], vswr["measured"], vswr["failed"], vswr["max_vswr"], vswr["norm_vswr_max"]) == (4, 1, 1, 1.42, 1.35)
     assert vswr["units"][0]["position"] == 1 and vswr["units"][0]["verdict"] == "fail"
     codes = [row["code"] for row in plan["defects"]]
-    assert any(code.startswith("4.1.") for code in codes) and len(codes) == len(set(codes))
+    assert "5.8.1" in codes and "4.13.1" in codes and any(code.startswith("4.1.") for code in codes) and len(codes) == len(set(codes))
+    assert not any(code in codes for code in ("4.8.16", "4.4.5.1"))
     # ВАЦ — тот, которым мерили; штангенциркуля в реестре нет — так и сказано, а не подставлено чужое СИ.
     assert [(item["inventory_number"], item["purpose"]) for item in plan["instruments"]] == [("ВАЦ-01", "КСВН")]
-    assert plan["missing_instruments"] == [{"tool": "Линейка", "purpose": "Размеры"}]  # T2 restores «Штангенциркуль» и «Тестер цепей»
+    assert plan["missing_instruments"] == [{"tool": "Штангенциркуль", "purpose": "Размеры"},
+                                           {"tool": "Тестер цепей", "purpose": "Прозвонка"}]
 
 
 def test_plan_picks_a_registered_caliper_and_skips_vswr_when_the_etk_turns_it_off(production_api):  # noqa: F811
@@ -89,8 +95,8 @@ def test_plan_picks_a_registered_caliper_and_skips_vswr_when_the_etk_turns_it_of
 
     vswr_check = next(check for check in plan["checks"] if check["kind"] == "vswr")
     assert vswr_check["required"] is False and plan["vswr"]["total"] == 0
-    assert plan["instruments"] == []  # T2 restores: штангенциркуль СИ-020 подбирался по методу коаксиальных строк
-    assert plan["missing_instruments"] == [{"tool": "Линейка", "purpose": "Размеры"}]  # T2 restores «Тестер цепей / Прозвонка»
+    assert [(item["inventory_number"], item["purpose"]) for item in plan["instruments"]] == [("СИ-020", "Размеры")]
+    assert plan["missing_instruments"] == [{"tool": "Тестер цепей", "purpose": "Прозвонка"}]
 
 
 def test_plan_of_a_task_without_etk_operations_has_no_checks_to_invent(production_api):  # noqa: F811

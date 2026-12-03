@@ -109,7 +109,7 @@ def image_size(content: bytes) -> tuple[str, int, int]:
 def check_code(sto_code: str) -> str:
     code = str(sto_code or "").strip()
     if code not in sto_row_codes():
-        raise StdFigureError(f"Строки СТО «{code}» нет в СТО ФРАК-001-2026")
+        raise StdFigureError(f"Строки СТО «{code}» нет в СТО ФРАК-001-2026 и СТО ФРАК-003-2026")
     return code
 
 

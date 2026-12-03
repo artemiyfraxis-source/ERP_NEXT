@@ -134,6 +134,7 @@ def test_payload_covers_every_template_and_the_ten_new_codes():
 def test_payload_defects_cite_rev3_rows_of_the_operation_section():
     rows = _sto_rows()  # ред. 4; строки ред. 3, слитые в ред. 4, — в retired_codes
     wrong = []
+    moved = sto()["moved_codes"]  # шаблоны цитируют коды ред. 4; коаксиальные строки с 03.12 — в СТО-003 под новыми кодами
     for item in PAYLOAD:
         text = item["record"]["defects"]
         head = text.split("\n", 1)[0]
@@ -145,7 +146,7 @@ def test_payload_defects_cite_rev3_rows_of_the_operation_section():
         for code, name in cited:
             if REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in _sto_r4()["retired_codes"]):
                 wrong.append(f"{item['code']}: {code} {name}")
-            elif "+" not in item["code"] and not code.startswith(allowed):
+            elif "+" not in item["code"] and not any(part.startswith("5.") for part in sections) and not (code.startswith(allowed) or moved.get(code, "").startswith(allowed)):
                 wrong.append(f"{item['code']}: {code} вне раздела {sections}")
     assert wrong == []
 

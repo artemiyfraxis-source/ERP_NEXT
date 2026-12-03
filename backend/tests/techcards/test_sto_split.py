@@ -76,7 +76,7 @@ def test_003_has_the_header_sections_and_empty_actions():
     assert doc001["revision"] == "4"
 
 
-def test_readers_of_001_do_not_see_the_moved_rows():
+def test_readers_see_both_standards_but_never_the_moved_old_codes():
     assert sto_row_codes().isdisjoint(code_map)
-    assert sto_row_codes() == set(d001)
+    assert sto_row_codes() == set(d001) | set(d003)
     assert all(row["code"] not in code_map for row in sto_defects(["CUT_WIRE", "STRIP_COAX", "PRS_SLEEVE_coax", "INS_housing_COAX"]))
