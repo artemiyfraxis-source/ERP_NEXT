@@ -798,9 +798,11 @@ def serial_passport_reissue(
     from .item_passport import serial_passport as passport_of
 
     task = _task(uow_factory, task_id)
-    passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
+    if serial is None:
+        raise HTTPException(status_code=404, detail="Изделия с таким номером нет")
+    passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     try:
         return reissue_pdf(uow_factory, serial.id, passport, actor=principal.actor, reason=payload.reason, now=now,
                            task=task)

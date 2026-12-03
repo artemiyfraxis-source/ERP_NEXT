@@ -88,34 +88,38 @@ it("prints the archived PDF through a frame, without an edit right", async () =>
   frame?.remove();
 });
 
-it("reissues an archived passport with a required reason and reloads the card; a refusal is shown", async () => {
+it("reissues through a window with a required reason and reloads; shows the button only when reissuable; a refusal is shown", async () => {
   const posts: Array<{ path: string; body: string }> = [];
+  const card: PassportProjectCard = { ...CARD, kbs: [{ ...CARD.kbs[0], items: [
+    { ...CARD.kbs[0].items[0], reissuable: true },
+    { ...CARD.kbs[0].items[0], factory_number: "FRX.591К.3.КБ1.9", reissuable: false },   // выдан, но версия не по нынешнему замеру / нет права
+  ] }] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (init?.method === "POST") {
       posts.push({ path, body: String(init.body) });
       return posts.length === 1 ? json({ old_version: 1, new_version: 2, file_name: "x.pdf" }) : json({ detail: "Паспорта в архиве нет" }, 409);
     }
-    return answer(path);
+    return path.startsWith("/api/production/passports/project") ? json(card) : answer(path);
   });
-  const prompt = vi.spyOn(window, "prompt");
   render(<ProductionPassports />);
   fireEvent.click(await screen.findByText("591К.3"));
-  const dialog = await screen.findByRole("dialog");
-  const issued = (await within(dialog).findByText("FRX.591К.3.КБ1.1")).closest("tr")!;
-  // Только у выданного паспорта.
-  const ready = within(dialog).getByText("FRX.591К.3.КБ1.2").closest("tr")!;
-  expect(within(ready).queryByRole("button", { name: /Перевыпустить/ })).toBeNull();
-  prompt.mockReturnValueOnce("   ");
+  const list = await screen.findByRole("dialog", { name: "Паспорта — проект 591К.3" });
+  const issued = (await within(list).findByText("FRX.591К.3.КБ1.1")).closest("tr")!;
+  expect(within(within(list).getByText("FRX.591К.3.КБ1.9").closest("tr")!).queryByRole("button", { name: /Перевыпустить/ })).toBeNull();
   fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
-  expect(posts).toHaveLength(0);   // без причины запроса нет
-  prompt.mockReturnValueOnce("Графики вне полосы");
-  fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
+  const window1 = await screen.findByRole("dialog", { name: "Перевыпуск паспорта FRX.591К.3.КБ1.1" });
+  expect(within(window1).getByRole("button", { name: "Перевыпустить" })).toBeDisabled();   // без причины нельзя
+  fireEvent.change(within(window1).getByLabelText("Причина перевыпуска"), { target: { value: "Графики вне полосы" } });
+  fireEvent.click(within(window1).getByRole("button", { name: "Перевыпустить" }));
   await vi.waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({ path: "/api/production/vswr/tasks/t1/serials/1/passport/reissue", body: JSON.stringify({ reason: "Графики вне полосы" }) });
-  prompt.mockReturnValueOnce("Ещё раз");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: /Перевыпуск паспорта/ })).toBeNull());
   fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Паспорта в архиве нет");
+  const again = await screen.findByRole("dialog", { name: "Перевыпуск паспорта FRX.591К.3.КБ1.1" });
+  fireEvent.change(within(again).getByLabelText("Причина перевыпуска"), { target: { value: "Ещё раз" } });
+  fireEvent.click(within(again).getByRole("button", { name: "Перевыпустить" }));
+  expect(await within(again).findByRole("alert")).toHaveTextContent("Паспорта в архиве нет");
 });
 
 it("says what to do when there are no passports and shows a failure", async () => {

@@ -156,9 +156,11 @@ class SqlAlchemyPassportDocumentRepository:
                 ProductionPassportDocumentRow.basis_key == basis_key,
                 ProductionPassportDocumentRow.basis_key.startswith(basis_key + REISSUE, autoescape=True)))) or 0
         previous = last[0]
+        newest = self.session.scalar(select(func.max(ProductionPassportDocumentRow.version)).where(
+            ProductionPassportDocumentRow.serial_id == serial_id)) or 0   # как `issue`: max по изделию, не по основанию
         row = ProductionPassportDocumentRow(
             id=uuid4(), serial_id=serial_id, measurement_id=previous.measurement_id,
-            basis_key=f"{basis_key}{REISSUE}{count + 1}", version=previous.version + 1,
+            basis_key=f"{basis_key}{REISSUE}{count + 1}", version=newest + 1,
             factory_number=previous.factory_number, file_name=previous.file_name, pdf=pdf,
             sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
         self.session.add(row)
@@ -309,7 +311,7 @@ class SqlAlchemyBatchPassportDocumentRepository:
                      if doc.basis_key == basis_key or doc.basis_key.startswith(basis_key + REISSUE)])
         row = ProductionBatchPassportDocumentRow(
             id=uuid4(), task_id=task_id, number=previous.number, basis_key=f"{basis_key}{REISSUE}{count + 1}",
-            version=previous.version + 1, quantity=previous.quantity, first_factory_number=previous.first_factory_number,
+            version=max(doc.version for doc in self.versions(task_id)) + 1, quantity=previous.quantity, first_factory_number=previous.first_factory_number,
             last_factory_number=previous.last_factory_number, file_name=previous.file_name, pdf=pdf,
             sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
         self.session.add(row)
@@ -332,6 +334,7 @@ class RegisterItem:
     verdict: str | None          # вердикт последнего замера; None — не измерено
     measured_at: datetime | None
     document: PassportDocument | None
+    measurement_id: UUID | None = None   # id последнего замера (основание паспорта сборки)
     status: str = ""             # состояние изделия («Принято ОТК», «Сдано на ГП», …)
     item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
     conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
@@ -370,15 +373,17 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     pairs = session.execute(query).all()
     ids = [serial.id for serial, _task in pairs]
     latest: dict[UUID, tuple[int, str, datetime]] = {}
+    latest_id: dict[UUID, UUID] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, verdict, loss, at in session.execute(select(
+        for serial_id, attempt, verdict, loss, at, measurement_id in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
                 ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
-                ProductionVswrMeasurementRow.measured_at,
+                ProductionVswrMeasurementRow.measured_at, ProductionVswrMeasurementRow.id,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in latest or attempt > latest[serial_id][0]:
                 # Готовность — худшее из КСВН и затухания (0226).
                 latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
+                latest_id[serial_id] = measurement_id
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}
     for start in range(0, len(ids), 500):
@@ -396,6 +401,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         position=serial.position, factory_number=serial.factory_number,
         verdict=latest[serial.id][1] if serial.id in latest else None,
         measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
+        measurement_id=latest_id.get(serial.id),
         status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
         conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
     ) for serial, task in pairs]

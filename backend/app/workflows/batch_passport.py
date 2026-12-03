@@ -378,6 +378,7 @@ def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
             "pdf_url": f"/api/production/qc/tasks/{task.id}/batch-passport.pdf" if accepted else "",
             "numbers": numbers_text(numbers), "first": numbers[0] if numbers else None,
             "issued_version": archived[-1].version if archived else None,
+            "issued_quantity": archived[-1].quantity if archived else None,
             "issued_at": archived[-1].issued_at.isoformat() if archived else None}
 
 

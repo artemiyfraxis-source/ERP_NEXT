@@ -76,13 +76,9 @@ export function PassportProjectView({ project, close }: { project: string; close
     if (item.status === "ready") window.setTimeout(() => void load(), 1500);
   }
 
-  async function reissue(item: { pdf_url: string }, name: string) {
-    const reason = window.prompt(`Перевыпустить паспорт ${name} новой версией по тому же замеру. Прежняя версия останется в архиве. Причина:`, "")?.trim();
-    if (!reason) return;
-    setError("");
-    try { await productionApi.reissuePassport(item.pdf_url, reason); await load(); }
-    catch (failure) { setError(failureText(failure, "Паспорт не перевыпущен")); }
-  }
+  const [reissuing, setReissuing] = useState<{ pdf_url: string; name: string } | null>(null);
+
+  async function reissue(item: { pdf_url: string }, name: string) { setReissuing({ pdf_url: item.pdf_url, name }); }
 
   return <section className="panel passport-card">
     <div className="passport-window-head">
@@ -92,7 +88,36 @@ export function PassportProjectView({ project, close }: { project: string; close
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !card && <p className="empty">Загрузка…</p>}
     {card && <PassportProjectBody card={card} print={print} reissue={reissue} />}
+    {reissuing && <ReissueWindow target={reissuing} close={() => setReissuing(null)} done={() => { setReissuing(null); void load(); }} />}
   </section>;
+}
+
+/** «Перевыпустить» в окне (правило «правка — окнами»): причина обязательна, прежняя версия остаётся в архиве. */
+function ReissueWindow({ target, close, done }: { target: { pdf_url: string; name: string }; close: () => void; done: () => void }) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    setBusy(true); setError("");
+    try { await productionApi.reissuePassport(target.pdf_url, reason.trim()); done(); }
+    catch (failure) { setError(failureText(failure, "Паспорт не перевыпущен")); setBusy(false); }
+  }
+
+  return <PageWindow label={`Перевыпуск паспорта ${target.name}`} width={520} close={close}>
+    <form className="panel" onSubmit={(event) => { event.preventDefault(); if (reason.trim() && !busy) void submit(); }}>
+      <h2>Перевыпуск паспорта {target.name}</h2>
+      <p className="muted">Новая версия по тому же замеру, PDF строится заново. Прежняя версия остаётся в архиве.</p>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      <label>Причина перевыпуска
+        <textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={3} maxLength={1000} required autoFocus />
+      </label>
+      <div className="form-actions">
+        <button type="submit" disabled={busy || !reason.trim()}>Перевыпустить</button>
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+      </div>
+    </form>
+  </PageWindow>;
 }
 
 /** Паспорт на партию: одна строка на задание — номер «ПС.….П1», сколько изделий принято, диапазон заводских номеров. */
@@ -110,7 +135,7 @@ function PassportBatchTable({ batches, print, reissue }: { batches: PassportBatc
         {batch.public_url && <a className="link-button" href={batch.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
         <a className="link-button" href={batch.pdf_url} target="_blank" rel="noopener">PDF</a>
         <button type="button" className="link-button" aria-label={`Печать ${batch.number}`} onClick={() => print(batch)}>Печать</button>
-        {batch.status === "issued" && <button type="button" className="link-button" aria-label={`Перевыпустить ${batch.number}`} onClick={() => void reissue(batch, batch.number)}>Перевыпустить</button>}
+        {batch.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${batch.number}`} onClick={() => void reissue(batch, batch.number)}>Перевыпустить</button>}
       </span> : <span className="muted">{batch.reason}</span>}</td>
     </tr>)}</tbody>
   </table>;
@@ -137,7 +162,7 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
             {item.public_url && <a className="link-button" href={item.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
             <a className="link-button" href={item.pdf_url} target="_blank" rel="noopener">PDF</a>
             <button type="button" className="link-button" onClick={() => print(item)}>Печать</button>
-            {item.status === "issued" && <button type="button" className="link-button" aria-label={`Перевыпустить ${item.factory_number ?? ""}`} onClick={() => void reissue(item, item.factory_number ?? "")}>Перевыпустить</button>}
+            {item.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${item.factory_number ?? ""}`} onClick={() => void reissue(item, item.factory_number ?? "")}>Перевыпустить</button>}
           </span> : <span className="muted">{item.reason}</span>}</td>
         </tr>)}</tbody>
       </table>}

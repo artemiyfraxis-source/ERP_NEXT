@@ -1642,6 +1642,8 @@ export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "u
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
+  /** Можно перевыпустить: у пользователя право ОТК на правку, последняя версия архива — по нынешнему замеру. */
+  reissuable?: boolean;
 }
 export interface PassportProjectCard {
   project: string; customer: string | null; items: number; passports: number;
@@ -1650,7 +1652,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
