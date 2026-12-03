@@ -329,16 +329,30 @@ def _operation_label(op: Mapping[str, Any]) -> str:
     return f"{place} «{name}»" if name else place
 
 
+def _same_moment(stored: object, uploaded: datetime) -> bool:
+    """A recorded upload time against the sketch's: by value, not by text. Two aware times compare as instants (UTC);
+    when either lost its zone (SQLite), as the wall-clock time both were written in."""
+    try:
+        recorded = datetime.fromisoformat(str(stored))
+    except ValueError:
+        return False
+    if recorded.tzinfo is not None and uploaded.tzinfo is not None:
+        return recorded == uploaded
+    return recorded.replace(tzinfo=None) == uploaded.replace(tzinfo=None)
+
+
 def stale_manual_content(
     previous: Mapping[str, Any] | None, document: Mapping[str, Any], overrides: Mapping[str, Any] | None,
-    manual_keys: Sequence[str] = (), sketches: Sequence[OperationSketch] = (),
+    manual_keys: Sequence[str] = (), sketches: Sequence[OperationSketch] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """(overrides, conflicts): the hand edits and sketches of `document` whose assembly sizes changed since they were
     saved. The content stays; each gets a `dimension_changed` conflict. A piece without a record was made for (or last
     checked on) `previous`; once its sizes change, the sizes it was made for are recorded in the overrides —
-    `operations[key].base_dimensions`, `sketch_dimensions[sketch key]` ({dimensions, uploaded_at}) — so the flag stays
-    through later rebuilds until the technologist saves the instruction again (a new edit entry has no record) or
-    uploads the sketch again (another `uploaded_at`). The record goes when the sizes are back."""
+    `operations[key].base_dimensions` (an entry of its own for an edit known only by `manual_operation_keys`),
+    `sketch_dimensions[sketch key]` ({dimensions, uploaded_at}) — so the flag stays through later rebuilds until the
+    technologist saves the instruction again (a new edit entry has no record) or uploads the sketch again (another
+    `uploaded_at`). The record goes when the sizes are back. `sketches` — the card's sketches as they are now (a
+    removed one loses its record); None — not known here, the sketch records stay as they are."""
     before, now = assembly_dimensions(previous), assembly_dimensions(document)
     result = deepcopy(dict(overrides or {}))
     by_key = {}
@@ -355,31 +369,41 @@ def stale_manual_content(
             conflicts.append({"kind": DIMENSION_CHANGED, "operation_key": key,
                               "message": f"{change[0]} — проверьте {what}: {_operation_label(by_key[key])} ({change[1]})"})
 
-    edits = result.get("operations") if isinstance(result.get("operations"), dict) else {}
+    original = result["operations"] if isinstance(result.get("operations"), dict) else {}
+    edits = dict(original)
     for key in dict.fromkeys([*edits, *manual_keys]):
         edit = edits.get(key)
         stored = edit.get("base_dimensions") if isinstance(edit, dict) else None
         base = stored if isinstance(stored, Mapping) else before
-        if isinstance(edit, dict):
-            if dimension_change(base, now) is not None:
-                edit["base_dimensions"] = dict(base)
-            else:
-                edit.pop("base_dimensions", None)
-        flag(base, resolved_operation_key(key, document), "инструкцию")
-    saved = result.get("sketch_dimensions") if isinstance(result.get("sketch_dimensions"), Mapping) else {}
-    records: dict[str, Any] = {}
-    for sketch in sketches:
-        uploaded = sketch.uploaded_at.isoformat()
-        entry = saved.get(sketch.operation_key)
-        base = (entry["dimensions"] if isinstance(entry, Mapping) and entry.get("uploaded_at") == uploaded
-                and isinstance(entry.get("dimensions"), Mapping) else before)
         if dimension_change(base, now) is not None:
-            records[sketch.operation_key] = {"dimensions": dict(base), "uploaded_at": uploaded}
-        flag(base, resolved_operation_key(sketch.operation_key, document), "эскиз")
-    if records:
-        result["sketch_dimensions"] = records
-    elif sketches:
-        result.pop("sketch_dimensions", None)
+            # A legacy edit lives only in the document (`manual_operation_keys`): its record needs an entry of its own.
+            edits[key] = {**(edit if isinstance(edit, dict) else {}), "base_dimensions": dict(base)}
+        elif isinstance(edit, dict):
+            rest = {name: value for name, value in edit.items() if name != "base_dimensions"}
+            if rest:
+                edits[key] = rest
+            else:
+                edits.pop(key)
+        flag(base, resolved_operation_key(key, document), "инструкцию")
+    if edits != original:
+        if edits:
+            result["operations"] = edits
+        else:
+            result.pop("operations", None)
+    if sketches is not None:
+        saved = result.get("sketch_dimensions") if isinstance(result.get("sketch_dimensions"), Mapping) else {}
+        records: dict[str, Any] = {}
+        for sketch in sketches:
+            entry = saved.get(sketch.operation_key)
+            base = (entry["dimensions"] if isinstance(entry, Mapping) and _same_moment(entry.get("uploaded_at"), sketch.uploaded_at)
+                    and isinstance(entry.get("dimensions"), Mapping) else before)
+            if dimension_change(base, now) is not None:
+                records[sketch.operation_key] = {"dimensions": dict(base), "uploaded_at": sketch.uploaded_at.isoformat()}
+            flag(base, resolved_operation_key(sketch.operation_key, document), "эскиз")
+        if records:
+            result["sketch_dimensions"] = records
+        else:
+            result.pop("sketch_dimensions", None)
     return (result if result or overrides is not None else None), conflicts
 
 

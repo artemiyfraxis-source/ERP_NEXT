@@ -38,7 +38,7 @@ def test_operation_sketch_is_stored_replaced_and_deleted(project_techcards_api):
     assert picture.status_code == 200 and picture.content == PNG
     assert picture.headers["content-type"] == "image/png"
 
-    assert client.delete(f"{base}/{key}").json() == {"deleted": 1}
+    assert client.delete(f"{base}/{key}").json() == {"deleted": 1, "card_version": card["version"]}
     assert client.get(base).json()["items"] == []
     assert client.get(f"{base}/{key}").status_code == 404
 

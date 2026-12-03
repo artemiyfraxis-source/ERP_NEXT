@@ -291,11 +291,25 @@ def _with_size_check(uow: UnitOfWork, previous: dict[str, Any] | None, card: Pro
     """A rebuild keeps the hand edits and sketches; one saved for other assembly sizes (the cable length changed in the
     config) is flagged in the card's review note — «Длина изменилась — проверьте инструкцию» — instead of passing as
     still valid. The sizes each piece was saved for stay in the overrides until it is saved again."""
-    sketches = getattr(uow.techcards, "sketches", lambda _card_id: ())(card.id)
+    listed = getattr(uow.techcards, "sketches", None)
+    sketches = listed(card.id) if listed is not None else None
     overrides, stale = stale_manual_content(previous, card.document or {}, card.overrides, card.manual_operation_keys,
                                             sketches)
     return replace(card, overrides=overrides,
                    review_note=with_review_messages(card.review_note, [item["message"] for item in stale]))
+
+
+def recheck_sketch_sizes(uow: UnitOfWork, card: ProjectTechcard, now: datetime) -> ProjectTechcard:
+    """After a sketch upload or removal (in the same unit of work): a sketch uploaded again is checked on the current
+    document, a removed one loses its size record — the review note says so at once. Only `overrides` and
+    `review_note` change, under the usual version bump; nothing to change — nothing is saved, the version stays."""
+    checked = _with_size_check(uow, card.document, card)
+    if checked.overrides == card.overrides and checked.review_note == card.review_note:
+        return card
+    updated = replace(card, overrides=checked.overrides, review_note=checked.review_note,
+                      version=card.version + 1, updated_at=now)
+    uow.techcards.save(updated)
+    return updated
 
 
 def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:

@@ -187,8 +187,10 @@ def _effective_overrides(card: ProjectTechcard) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 — an operation without a key cannot carry an edit
             continue
     for key in card.manual_operation_keys:
-        if key in by_key and key not in edits:
-            edits[key] = {"operation": by_key[key],
+        known = edits.get(key)
+        if key in by_key and not (isinstance(known, Mapping) and isinstance(known.get("operation"), Mapping)):
+            # An entry without the operation holds only the sizes it was made for (project_cards.stale_manual_content).
+            edits[key] = {**(known if isinstance(known, Mapping) else {}), "operation": by_key[key],
                           "base_template_version": versions.get(str(by_key[key].get("template_id") or "").strip(), "")}
     if edits:
         overrides["operations"] = edits
@@ -225,14 +227,15 @@ def _journal_reason(ctx: Context, changes: list[dict[str, str]], soft: list[dict
 
 def evaluate(
     card: ProjectTechcard, ctx: Context, *, rename_reason: str | None = None,
-    saved_sketch_keys: Sequence[str] = (), saved_sketches: Sequence[OperationSketch] = (),
+    saved_sketch_keys: Sequence[str] = (), saved_sketches: Sequence[OperationSketch] | None = None,
 ) -> tuple[ProjectTechcard | None, TechcardRevision | None, CardResult]:
     """(the card to save or None, the revision to add or None, the result). Pure: nothing is written here.
     `rename_reason` — a deliberate rename of operations: when the document differs only in operation titles (which
     `document_diff` ignores), those titles alone make the revision, journaled with this reason. `saved_sketches` — the
-    card's sketches (their keys join `saved_sketch_keys`), checked for a changed assembly size too."""
+    card's sketches (their keys join `saved_sketch_keys`), checked for a changed assembly size too; None — not given,
+    their size records stay as they are."""
     label = _label(card)
-    saved_sketch_keys = tuple(dict.fromkeys([*saved_sketch_keys, *(sketch.operation_key for sketch in saved_sketches)]))
+    saved_sketch_keys = tuple(dict.fromkeys([*saved_sketch_keys, *(sketch.operation_key for sketch in saved_sketches or ())]))
     overrides = _effective_overrides(card)
     document, conflicts = etk_derive.derive(
         card.inputs, overrides, lambda config: with_technology(config, refs=ctx.refs)[0], ctx.templates,

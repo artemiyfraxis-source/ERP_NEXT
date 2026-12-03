@@ -36,6 +36,7 @@ from app.workflows.item_names import ReferenceNames, reference_records
 from app.workflows.warehouse_article import infer_article_identity
 
 from .application import (
+    recheck_sketch_sizes,
     ChangeProjectTechcardCommand,
     AutoBuildProjectTechcardCommand,
     CreateProjectTechcardCommand,
@@ -946,6 +947,13 @@ def operation_sketch(
     return file_response(content, sketch.file_name)
 
 
+def _commit_sketch_check(uow, card: ProjectTechcard, now: datetime) -> int:
+    """Commit the sketch change with the card's size flags rechecked; the card's version after it."""
+    version = recheck_sketch_sizes(uow, card, now).version
+    uow.commit()
+    return version
+
+
 @router.put("/techcards/projects/{card_id}/sketches/{operation_key:path}")
 def put_operation_sketch(
     card_id: UUID,
@@ -978,8 +986,9 @@ def put_operation_sketch(
             content_type=content_type, size=len(content), uploaded_by=principal.actor.name, uploaded_at=now,
         )
         uow.techcards.put_sketch(card_id, sketch, content)
-        uow.commit()
-    return _sketch_result(sketch)
+        # A sketch uploaded again for a changed length leaves the review note at once (card version moves only then).
+        version = _run(lambda: _commit_sketch_check(uow, card, now))
+    return {**_sketch_result(sketch), "card_version": version}
 
 
 @router.delete("/techcards/projects/{card_id}/sketches/{operation_key:path}")
@@ -987,13 +996,14 @@ def delete_operation_sketch(
     card_id: UUID,
     operation_key: str,
     _principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
-        _card_or_404(uow, card_id)
+        card = _card_or_404(uow, card_id)
         deleted = uow.techcards.delete_sketch(card_id, operation_key)
-        uow.commit()
-    return {"deleted": deleted}
+        version = _run(lambda: _commit_sketch_check(uow, card, now))
+    return {"deleted": deleted, "card_version": version}
 
 
 @router.get("/techcards/connector-families", dependencies=[Depends(tctemplates_view_principal)])
