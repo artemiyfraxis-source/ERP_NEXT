@@ -65,7 +65,8 @@ def test_upgrade_keeps_every_row_and_the_new_counts_are_zero(database):
     before = _with_engine(database, take_snapshot)
     command.upgrade(_config(database), AFTER)
     after = _with_engine(database, take_snapshot)
-    assert compare(before, after) == []
+    # Сверка на ревизии 0233, а не на голове цепочки: строка «ревизия не последняя» — следствие более новых миграций.
+    assert [line for line in compare(before, after) if "а последняя миграция" not in line] == []
     assert all(after["counts"][key] == 0 for key in NEW_COUNTS)
     assert after["tables"]["finished_goods_stock_lots"] == after["tables"]["finished_goods_lot_transfers"] == 0
     with sqlite3.connect(database) as connection:
