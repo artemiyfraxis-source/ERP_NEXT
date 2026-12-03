@@ -7,15 +7,17 @@ Protocol v3 uses native exact-grid, raw partial-channel receipts; physical compa
 
 from __future__ import annotations
 
-import math
 import base64
+import hashlib
+import math
 from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, field_validator, model_validator
 
-from .vna_sessions import (ARGS, OPS, RESULTS, CaptureArgs, Captured, Digest, EmptyArgs, Profile, Result,
-                           StrictModel, Trace, fingerprint, validate_result)
+from .vna_deembed import DEEMBED_FILE, deembed_hash
+from .vna_sessions import (ARGS, ARTIFACT_LIMIT, OPS, RESULTS, Artifact, CaptureArgs, Captured, Digest, EmptyArgs,
+                           Profile, Result, StrictModel, Trace, fingerprint, validate_result)
 
 PROTOCOL_VERSIONS = (1, 2, 3)
 V2_OPS = ("device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit")
@@ -102,9 +104,46 @@ def screen_hash(screen: Screen) -> str:
     return fingerprint(screen.model_dump(mode="json"))
 
 
+class DeembedAdapter(StrictModel):
+    """One stand adapter of a port network (from the VNA port toward the item) — ERP's provenance, the agent ignores it."""
+
+    instrument_id: str = Field(min_length=1, max_length=64)
+    file_id: str = Field(min_length=1, max_length=64)
+    sha256: Digest
+    reversed: bool
+
+
+class DeembedPort(StrictModel):
+    """The network S2VNA de-embeds on one VNA port, its port 1 toward that VNA port. The agent downloads the .s2p by its
+    SHA-256 from ERP (GET /api/stock/vna/sessions/{session}/deembed/{sha256}) and keeps it under a path of its own."""
+
+    port: Literal[1, 2]
+    sha256: Digest
+    size: int = Field(ge=1, le=ARTIFACT_LIMIT, strict=True)
+    adapters: list[DeembedAdapter] = Field(min_length=1, max_length=4)
+
+
+class Deembed(StrictModel):
+    """De-embedding of the stand adapters on S2VNA (owner 02.12.2026): `ports` empty — the fixture simulator off."""
+
+    ports: list[DeembedPort] = Field(max_length=2)
+    hash: Digest
+    top_hz: Hz
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if len({p.port for p in self.ports}) != len(self.ports):
+            raise ValueError("Поправка на переходы: порт повторяется")
+        if self.hash != deembed_hash([p.model_dump() for p in self.ports]):
+            raise ValueError("Отпечаток поправки на переходы не совпадает с её описанием")
+        return self
+
+
 class ApplyScreenArgs(StrictModel):
     screen: Screen
     screen_hash: Digest
+    # None — the de-embedding on S2VNA stays as it is (a view, the bend screen); set — exactly this one (item start).
+    deembed: Deembed | None = None
 
     @model_validator(mode="after")
     def hash_matches(self):
@@ -141,6 +180,9 @@ class ReleaseArgs(StrictModel):
 
 class CaptureArgsV2(CaptureArgs):
     screen_hash: Digest
+    # The de-embedding S2VNA holds for this item: the agent sweeps raw (fixture simulator off) for ERP, then with it on
+    # and returns that too for the cross-check. None — no adapters to remove on the instrument.
+    deembed: Deembed | None = None
 
 
 class Temperatures(StrictModel):
@@ -176,6 +218,8 @@ class DeviceStatus(Result):
 class ScreenApplied(Result):
     screen: Screen
     screen_hash: Digest
+    deembed_hash: Digest | None = None   # agent ≥ 2.14.0: the de-embedding it set on S2VNA (None — not set)
+    deembed_warning: str | None = Field(default=None, max_length=500)   # why S2VNA was left without it
 
 
 class AcmConfidence(Result):
@@ -240,6 +284,9 @@ class KitRead(Result):
 class CapturedV2(Captured):
     temperatures: Temperatures
     screen_hash: Digest
+    deembed_hash: Digest | None = None
+    deembedded: Artifact | None = None   # the same sweep de-embedded by S2VNA (fixture simulator on), never judged
+    deembed_warning: str | None = Field(default=None, max_length=500)
 
 
 ARGS_V2 = {**ARGS, "capture": CaptureArgsV2, "device_status": EmptyArgs, "apply_screen": ApplyScreenArgs,
@@ -254,7 +301,27 @@ def command_args(protocol: int, op: str, raw: dict) -> dict:
     table = {1: ARGS, 2: ARGS_V2, 3: ARGS_V3}.get(protocol)
     if table is None or op not in table:
         raise ValueError(f"Операция {op!r} не входит в протокол vna_control версии {protocol}")
-    return table[op].model_validate(raw).model_dump(mode="json")
+    args = table[op].model_validate(raw).model_dump(mode="json")
+    if protocol == 2 and args.get("deembed", ...) is None:
+        args.pop("deembed")   # no de-embedding asked: the args stay as before 2.14.0
+    return args
+
+
+def _deembedded(args: dict, result: CapturedV2) -> Artifact | None:
+    """The instrument's de-embedded sweep: required exactly when the capture asked for de-embedding on S2VNA."""
+    wanted = args.get("deembed")
+    if not wanted or not wanted["ports"]:
+        if result.deembed_hash is not None or result.deembedded is not None:
+            raise ValueError("Поправка на переходы в S2VNA не запрашивалась")
+        return None
+    data = result.deembedded
+    if result.deembed_hash is None and data is None:
+        return None   # S2VNA could not de-embed (the agent says why): ERP judges the raw sweep as always
+    if result.deembed_hash != wanted["hash"] or data is None:
+        raise ValueError("Нет развёртки с поправкой ВАЦ на переходы стенда или поправка не та")
+    if data.file_name != DEEMBED_FILE or sorted(data.traces) != sorted(args["profile"]["traces"]):
+        raise ValueError("Развёртка с поправкой ВАЦ неполная")
+    return data
 
 
 def _near(actual: float, expected: float) -> bool:
@@ -273,15 +340,29 @@ def validate_result_v2(op: str, args: dict, serial: str, raw: dict):
     if op == "capture":
         if result.screen_hash != args["screen_hash"]:
             raise ValueError("Экран ВАЦ изменён после настройки из ERP")
-        base_args = {k: v for k, v in args.items() if k != "screen_hash"}
-        base_raw = {k: v for k, v in raw.items() if k not in ("temperatures", "screen_hash")}
+        base_args = {k: v for k, v in args.items() if k not in ("screen_hash", "deembed")}
+        base_raw = {k: v for k, v in raw.items()
+                    if k not in ("temperatures", "screen_hash", "deembed_hash", "deembedded", "deembed_warning")}
         saved, artifacts = validate_result("capture", base_args, serial, base_raw)
         saved.update(temperatures=result.temperatures.model_dump(mode="json"), screen_hash=result.screen_hash)
+        deembedded = _deembedded(args, result)
+        if result.deembed_warning:
+            saved["deembed_warning"] = result.deembed_warning
+        if deembedded is not None:
+            content = deembedded.content()
+            artifacts.append((deembedded, content))
+            saved.update(deembed_hash=result.deembed_hash, deembedded=dict(
+                file_name=deembedded.file_name, traces=deembedded.traces, sha256=hashlib.sha256(content).hexdigest()))
         return saved, artifacts
     if op == "apply_screen":
         requested = ApplyScreenArgs.model_validate(args)
         if result.screen != requested.screen or result.screen_hash != requested.screen_hash:
             raise ValueError("Прочитанный экран ВАЦ не совпадает с заданным")
+        wanted = requested.deembed
+        # The instrument's de-embedding is extra (ERP's own is the result): when the agent could not set it, it says
+        # so (None + `deembed_warning`) and the item goes on without it; an echo can only name what was asked.
+        if result.deembed_hash is not None and (wanted is None or result.deembed_hash != wanted.hash):
+            raise ValueError("S2VNA подтвердил не ту поправку на переходы стенда")
     elif op == "acm_confidence":
         profile = Profile.model_validate(args["profile"])
         if result.module_serial != args["module_serial"]:

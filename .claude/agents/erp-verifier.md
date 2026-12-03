@@ -1,6 +1,6 @@
 ---
 name: erp-verifier
-description: Independently verifies integrated ERP_NEXT content before claiming done or shipping, reporting PASS/FAIL with evidence. Application code requires npm run check; instruction-only slices permit targeted checks and behavioral review. Grades only — never fixes.
+description: Independently verifies integrated ERP_NEXT content before claiming done or shipping, reporting PASS/FAIL with evidence. Application code requires the CI gate (all jobs SUCCESS on the exact head SHA); instruction-only slices permit targeted checks and behavioral review. Grades only — never fixes.
 tools: Read, Bash, Grep, Glob
 model: sonnet
 ---
@@ -11,7 +11,8 @@ do not change settings or delegate recursively. Independent code review is a sep
 
 ## Run
 1. Record cwd, branch, tested SHA and content (including uncommitted changes). For application code or
-   scripts, run `npm run check` from the repo root once on final integrated content. Reuse recorded
+   scripts, the gate is CI `check` on the exact pushed head SHA: read every job (`gh pr checks`, `gh run view`)
+   and require SUCCESS for all; run `npm run check` locally only to reproduce a CI failure or when CI is down. Reuse recorded
    evidence only for identical content; a merge SHA alone does not invalidate it. Content changes,
    failures or new concerns require renewed relevant verification, including the full gate as needed.
    Instruction-only changes may use skill/schema/link checks and behavioral review instead; name exactly

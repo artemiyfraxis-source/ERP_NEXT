@@ -19,11 +19,13 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
 - `SOURCE.json` files are frozen provenance records: no pins, no `sync:*`.
 
 ## Commands
-- `npm run check` (repo root) — THE gate (architecture tests + backend pytest + frontend tests + build), once for
-  the final integrated application-code slice. Repeat after content changes, failures or a new concern, not just
-  a new merge SHA with identical content. Instruction-only changes may use skill/schema/link checks and behavioral
-  review; this exception does not cover scripts or application code. Parts: `npm run test:backend`,
-  `npm run test:frontend`. Merge only when CI `check` is SUCCESS (never truncate its result before a merge).
+- THE gate is CI `check` on the exact PR head SHA (owner 03.12.2026: «делай как считаешь нужным» — the local full
+  run duplicated CI at twice the wall time and blocked the PC). CI runs the same suite as `npm run check`
+  (architecture + backend pytest in 4 shards + frontend vitest in 3 shards + build + PG migrations + restore drill);
+  every job must be SUCCESS for that SHA — read each job, never truncate. Locally: workers run affected tests, main
+  runs targeted tests; run the full local `npm run check` only to reproduce a CI failure or when CI can't run.
+  Instruction-only changes may use skill/schema/link checks and behavioral review. Parts: `npm test`,
+  `npm run test:backend`, `npm run test:frontend`.
 - Local preview and venv — see RULES.md «Testing»; schema only via Alembic.
 
 ## How to work — decide yourself, don't ask
@@ -32,8 +34,8 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
 - **Orchestrator (local VS Code / Desktop):** `.claude/skills/orchestrate/SKILL.md` is the shared workflow and model
   policy; Codex enters through `.agents/skills/erp-orchestrate/SKILL.md`. Main keeps decisions and the task queue,
   assigns exclusive files and an exact base in each worker worktree, and integrates branch by branch. Workers run
-  affected tests before committing; an independent code reviewer and `erp-verifier` gate integrated content before
-  claiming done or shipping. Main owns domain decisions, the migration chain and one coherent slice per PR.
+  affected tests before committing; an independent code reviewer and the CI gate (read by `erp-verifier` or main, per
+  job, on the exact head SHA) gate integrated content before claiming done or shipping. Main owns domain decisions, the migration chain and one coherent slice per PR.
 - **Delegate proportionally:** tiny fixes go directly; parallel agents only for independent work worth the context
   cost and within available concurrency. Role cards reference the shared policy; no recursive worker delegation.
 - **Depth:** think hard on domain invariants, migrations and anything that moves stock or money; go quick on wiring,
@@ -52,8 +54,7 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
   isolation flags in `orchestrate`), `claude -p "<task>"` from Codex — or leave the item in a local, gitignored
   `TASKS.md` for the other session.
 - Cross-review: after a feature or a hard refactor the author runs the `cross-review` skill, so the other agent
-  reviews `git diff` for bugs, invariants, security and architecture. It adds to, never replaces, `npm run check`
-  and `erp-verifier`.
+  reviews `git diff` for bugs, invariants, security and architecture. It adds to, never replaces, the CI gate.
 
 ## Project memory
 `.claude/knowledge/memory/` (in git; `MEMORY.md` is the index — read only the relevant note). `autoMemoryDirectory`
