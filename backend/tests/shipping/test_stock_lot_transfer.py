@@ -441,3 +441,39 @@ def test_unit_mismatch_is_refused(shop, client):
                        [{"lot_id": str(lot.id), "good_id": str(good.id), "quantity": "1"}])
     assert refused.status_code == 422 and "единица" in refused.json()["detail"]
     _nothing_written(sessions)
+
+
+def _second_transfer_case(factory, permission: int):
+    """S1 передала 5 шт партии в КБ и отменена; лимит упаковки КБ — `permission`; S2 передаёт ещё 3 и просит 8."""
+    from app.modules.shipping.domain import PackPermission
+    good = _register(factory)
+    lot = _lot(factory, 10)
+    with factory() as uow:
+        uow.pack_permissions.add(PackPermission(PROJECT, "КБ2").change(Decimal(permission), Decimal(0), "Менеджер", NOW))
+        uow.commit()
+    first = create_shipment(replace(_command([RequestedGood(good.id, Decimal(5))],
+                                             [StockLotRequest(lot.id, good.id, Decimal(5))], key="s1"), grant_pack=False),
+                            factory())
+    cancel_shipment(ShipmentCommand(shipment_id=first.id, expected_version=first.version, actor=MANAGER, now=NOW), factory())
+    second = create_shipment(replace(_command([RequestedGood(good.id, Decimal(8))],
+                                              [StockLotRequest(lot.id, good.id, Decimal(3))], key="s2"), grant_pack=False),
+                             factory())
+    return good, lot, second
+
+
+def test_packing_limit_is_checked_on_what_the_pick_can_really_take(shop):
+    engine, _sessions, factory = shop
+    # Лимит 5 < 8 свободных по КБ, но в строку идут только 3 своей передачи — набор не отказывает.
+    _good, _lot_row, second = _second_transfer_case(factory, permission=5)
+    assert (second.lines[0].picked, second.lines[0].shortage) == (Decimal(3), Decimal(5))
+    _clean(engine)
+
+
+def test_chosen_grn_of_another_transfer_of_the_same_lot_is_refused(shop):
+    from app.modules.shipping.application import PickCommand, pick_shipment
+    engine, _sessions, factory = shop
+    _good, lot, second = _second_transfer_case(factory, permission=10)
+    with pytest.raises(ShippingValidationError, match="из другой передачи"):
+        pick_shipment(PickCommand(shipment_id=second.id, expected_version=second.version, actor=MANAGER, now=NOW,
+                                  grns={second.lines[0].id: lot.grn}), factory())
+    _clean(engine)
