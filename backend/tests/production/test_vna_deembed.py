@@ -145,11 +145,14 @@ def receipt(args, **extra):
     return dict(serial="1", screen=args["screen"], screen_hash=args["screen_hash"], **extra)
 
 
-def test_apply_screen_receipt_must_confirm_the_de_embedding():
+def test_apply_screen_receipt_confirms_the_de_embedding_or_says_why_not():
     asked = screen_args(spec())
-    with pytest.raises(ValueError, match="обновите агент ERP"):
-        validate_result_v2("apply_screen", asked, "1", receipt(asked))   # an agent before 2.14.0
     validate_result_v2("apply_screen", asked, "1", receipt(asked, deembed_hash=spec()["hash"]))
+    # S2VNA did not take it (file not accepted, download failed): the item goes on, ERP-only correction.
+    saved, _ = validate_result_v2("apply_screen", asked, "1", receipt(asked, deembed_warning="файл не принят"))
+    assert saved["deembed_hash"] is None and saved["deembed_warning"] == "файл не принят"
+    with pytest.raises(ValueError, match="не ту поправку"):
+        validate_result_v2("apply_screen", asked, "1", receipt(asked, deembed_hash="0" * 64))
     off = screen_args(bench.deembed_off(PROFILE))
     validate_result_v2("apply_screen", off, "1", receipt(off))   # nothing to remove: an old agent is fine
     validate_result_v2("apply_screen", off, "1", receipt(off, deembed_hash=off["deembed"]["hash"]))
@@ -168,8 +171,11 @@ def test_capture_keeps_the_instrument_sweep_beside_the_raw_one():
     args = bench.capture_step(Profile.model_validate(profile), "e" * 64, "Развёртка", {}, deembed=spec())["args"]
     base = dict(serial="1", profile=args["profile"], correction={t: "COR" for t in profile["traces"]},
                 temperatures=dict(vna_c=[30.0]), screen_hash="e" * 64, artifacts=[artifact("measurement.s2p")])
+    # S2VNA could not de-embed: the raw sweep alone is accepted, with the reason.
+    saved, artifacts = validate_result_v2("capture", args, "1", {**base, "deembed_warning": "поправка не включена"})
+    assert len(artifacts) == 1 and saved["deembed_warning"] == "поправка не включена"
     with pytest.raises(ValueError, match="Нет развёртки с поправкой ВАЦ"):
-        validate_result_v2("capture", args, "1", base)
+        validate_result_v2("capture", args, "1", {**base, "deembed_hash": spec()["hash"]})
     saved, artifacts = validate_result_v2("capture", args, "1", {**base, "deembed_hash": spec()["hash"],
                                                                   "deembedded": artifact(DEEMBED_FILE)})
     assert [a.file_name for a, _ in artifacts] == ["measurement.s2p", DEEMBED_FILE]
@@ -183,14 +189,34 @@ def test_capture_keeps_the_instrument_sweep_beside_the_raw_one():
         validate_result_v2("capture", plain, "1", {**base, "deembed_hash": spec()["hash"], "deembedded": artifact(DEEMBED_FILE)})
 
 
-def test_last_de_embedding_is_gone_after_a_calibration_or_a_profile():
-    on = bench.screen_step(bench.Screen.model_validate(dict(split=1, traces=[dict(param="S11", format="SWR", scale="auto")])),
-                           deembed=spec())
-    view = bench.screen_step(bench.Screen.model_validate(dict(split=1, traces=[dict(param="S21", format="MLOG", scale="auto")])))
-    assert bench.last_deembed([on, view])["hash"] == spec()["hash"]
-    calibration = dict(op="begin_calibration", args={}, human=False, label="", item=None)
-    assert bench.last_deembed([on, calibration]) is None
-    assert bench.last_deembed([on, dict(calibration, op="apply_profile")]) is None
-    off = bench.screen_step(bench.Screen.model_validate(dict(split=1, traces=[dict(param="S11", format="SWR", scale="auto")])),
-                            deembed=bench.deembed_off(PROFILE))
-    assert bench.last_deembed([on, off]) is None
+def command(op, args=None, status="done", result=None):
+    return dict(op=op, args=args or {}, status=status, result=result or {})
+
+
+def test_the_held_de_embedding_follows_the_agents_receipts():
+    on = command("apply_screen", dict(deembed=spec()), result=dict(deembed_hash=spec()["hash"]))
+    view = command("apply_screen", {})
+    assert bench.held_deembed([on, view])["hash"] == spec()["hash"]
+    assert bench.held_deembed([on, command("begin_calibration")]) is None
+    assert bench.held_deembed([on, command("apply_profile")]) is None
+    off = command("apply_screen", dict(deembed=bench.deembed_off(PROFILE)))
+    assert bench.held_deembed([on, off]) is None
+    # Not taken by S2VNA, or the screen failed: nothing held — the repeat sets it again.
+    assert bench.held_deembed([command("apply_screen", dict(deembed=spec()), result=dict(deembed_warning="нет"))]) is None
+    assert bench.held_deembed([command("apply_screen", dict(deembed=spec()), status="failed")]) is None
+
+
+def test_noise_between_the_two_sweeps_is_averaged_out_but_a_band_shift_is_not():
+    reference = network(0.05, 0.05, 0.9, 0.1)
+    def vswr_offset(steps):
+        s11 = []
+        for value, step in zip(reference.s11, steps):
+            target = vswr(value) + step
+            s11.append(cmath.rect((target - 1) / (target + 1), cmath.phase(value)))
+        return TwoPort(GRID, s11, reference.s21, reference.s12, reference.s22)
+    spike = [0.0] * len(GRID)
+    spike[7] = 0.012                      # one noisy point: 0,012 / 5 after averaging
+    assert cross_check(reference, vswr_offset(spike), GRID[-1])["status"] == "ok"
+    shift = [0.0] * 6 + [0.012] * 12      # a wrong file over a band
+    check = cross_check(reference, vswr_offset(shift), GRID[-1])
+    assert check["status"] == "warn" and check["vswr_delta"] == pytest.approx(0.012, abs=1e-9)

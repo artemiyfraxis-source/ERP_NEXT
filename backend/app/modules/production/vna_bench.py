@@ -246,15 +246,19 @@ def last_screen(steps: list[dict]) -> Screen | None:
 DEEMBED_RESET_OPS = ("apply_profile", "begin_calibration")
 
 
-def last_deembed(steps: list[dict]) -> dict | None:
-    """The de-embedding S2VNA holds after these steps (None — none): the last one an apply_screen set, unless a profile
-    write or a calibration came after it."""
-    for found in reversed(steps):
-        if found["op"] in DEEMBED_RESET_OPS:
-            return None
-        if found["op"] == "apply_screen" and "deembed" in found["args"]:
-            return found["args"]["deembed"] if found["args"]["deembed"]["ports"] else None
-    return None
+def held_deembed(commands) -> dict | None:
+    """The de-embedding S2VNA really holds after these commands (session order; dicts with op, args, status, result):
+    the last apply_screen the agent confirmed it for — not one it could not set — unless a profile write or a
+    calibration came after it. None — none (a later item or repeat sets it again)."""
+    held = None
+    for command in commands:
+        if command["op"] in DEEMBED_RESET_OPS:
+            held = None
+        elif command["op"] == "apply_screen" and "deembed" in command["args"]:
+            wanted = command["args"]["deembed"]
+            confirmed = command["status"] == "done" and (command["result"] or {}).get("deembed_hash") == wanted["hash"]
+            held = wanted if confirmed and wanted["ports"] else None
+    return held
 
 
 def release_step(hash_: str | None) -> dict:

@@ -24,6 +24,7 @@ from .vna_sessions import fingerprint
 # the same points, so a healthy pair differs by rounding only; the S2VNA repeatability alone is ≤ 0,001 КСВН (16.11).
 VSWR_TOLERANCE = 0.005
 LOSS_TOLERANCE_DB = 0.02
+SMOOTH_POINTS = 5   # the difference of two sweeps is averaged over this many neighbouring points (review #1112)
 # The instrument's de-embedded sweep beside the raw artifact of the same capture command (never judged).
 DEEMBED_FILE = "s2vna-deembedded.s2p"
 PORT_OF_TRACE = {"S11": 1, "S22": 2}
@@ -82,32 +83,49 @@ def network_file(network: TwoPort, port: int, adapters: Sequence[str]) -> bytes:
 
 def cross_check(reference: TwoPort, instrument: TwoPort, top_hz: float) -> dict:
     """The largest |ΔVSWR| (S11, S22) and |Δ dB| (S21, S12) between ERP's and S2VNA's de-embedded sweeps up to the
-    item's upper frequency, with where it is; «ok» within VSWR_TOLERANCE and LOSS_TOLERANCE_DB."""
+    item's upper frequency, with where it is; «ok» within VSWR_TOLERANCE and LOSS_TOLERANCE_DB.
+
+    The two come from two sweeps taken one after the other (S2VNA's help does not say that toggling the fixture
+    simulator recomputes held data), so the trace noise is in the difference too: it is averaged over SMOOTH_POINTS
+    neighbouring points before the maximum. A wrong file or orientation shifts the difference over a whole band and
+    survives the averaging; sweep-to-sweep noise (≤ 0,001 КСВН, 16.11) does not reach the limits."""
     points = [i for i, f in enumerate(reference.frequencies) if f <= top_hz or same_frequency(f, top_hz)]
     if not points or len(instrument.frequencies) < len(points):
         raise VnaDataError("Сверка с поправкой ВАЦ: нет общих точек частоты.")
-    worst = {"vswr": (0.0, reference.frequencies[points[0]], "S11"), "loss": (0.0, reference.frequencies[points[0]], "S21")}
     for index in points:
-        frequency = reference.frequencies[index]
-        if not same_frequency(frequency, instrument.frequencies[index]):
+        if not same_frequency(reference.frequencies[index], instrument.frequencies[index]):
             raise VnaDataError("Сверка с поправкой ВАЦ: сетка частот прибора не совпадает с замером.")
-        for kind, traces, measure in (("vswr", ("S11", "S22"), vswr), ("loss", ("S21", "S12"), db)):
-            for name in traces:
-                delta = _delta(measure(reference.trace(name)[index]), measure(instrument.trace(name)[index]))
-                if delta > worst[kind][0]:
-                    worst[kind] = (delta, frequency, name)
+    worst = {}
+    for kind, traces, measure in (("vswr", ("S11", "S22"), vswr), ("loss", ("S21", "S12"), db)):
+        worst[kind] = (0.0, reference.frequencies[points[0]], traces[0])
+        for name in traces:
+            signed = [_signed(measure(instrument.trace(name)[i]), measure(reference.trace(name)[i])) for i in points]
+            for position, delta in enumerate(_smoothed(signed)):
+                if abs(delta) > worst[kind][0]:
+                    worst[kind] = (abs(delta), reference.frequencies[points[position]], name)
     (dv, fv, tv), (dl, fl, tl) = worst["vswr"], worst["loss"]
     status = "ok" if dv <= VSWR_TOLERANCE and dl <= LOSS_TOLERANCE_DB else "warn"
     check = dict(status=status, vswr_delta=_json(dv), vswr_ghz=fv / 1e9, vswr_trace=tv, loss_delta_db=_json(dl),
-                 loss_ghz=fl / 1e9, loss_trace=tl, vswr_tolerance=VSWR_TOLERANCE, loss_tolerance_db=LOSS_TOLERANCE_DB)
+                 loss_ghz=fl / 1e9, loss_trace=tl, vswr_tolerance=VSWR_TOLERANCE, loss_tolerance_db=LOSS_TOLERANCE_DB,
+                 smoothed_points=SMOOTH_POINTS)
     check["line"] = check_line(check)
     return check
 
 
-def _delta(a: float, b: float) -> float:
+def _signed(a: float, b: float) -> float:
     if a == b:   # both infinite (a full reflection / no transmission) count as the same
         return 0.0
-    return math.inf if math.isinf(a) or math.isinf(b) else abs(a - b)
+    return math.inf if math.isinf(a) or math.isinf(b) else a - b
+
+
+def _smoothed(values: list[float]) -> list[float]:
+    """Centred moving average over SMOOTH_POINTS (fewer at the band edges); an infinite point stays infinite."""
+    half = SMOOTH_POINTS // 2
+    out = []
+    for index in range(len(values)):
+        window = values[max(0, index - half):index + half + 1]
+        out.append(math.inf if any(math.isinf(v) for v in window) else sum(window) / len(window))
+    return out
 
 
 def _json(value: float) -> float | None:

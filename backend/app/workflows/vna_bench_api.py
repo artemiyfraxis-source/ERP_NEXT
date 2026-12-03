@@ -25,6 +25,7 @@ from heapq import nlargest
 from types import SimpleNamespace
 import hashlib
 import json
+import logging
 import re
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
@@ -97,6 +98,7 @@ ITEMS = ("instrument", "assembly", "adhoc")
 # "flex" stays only to show the bend checks already made (history, an old open session); it is no longer started.
 CHECKS = {"flex": "flex", "weekly": "control_standard", "monthly": "kit_standards"}
 CHECK_NAMES = {v: k for k, v in CHECKS.items()}
+LOG = logging.getLogger(__name__)
 JUDGE_ERRORS = (ProductionValidationError, VnaDataError, ValueError, KeyError)
 VERDICT_CODES = {"pass": "pass", "border": "border", "fail": "fail", "not_judged": "not_assessed"}
 OP_LABELS = {"prepare": "сохранение настроек оператора", "apply_profile": "профиль стимула",
@@ -1754,12 +1756,32 @@ def _item_top_hz(row, meta: dict) -> float:
     return float(meta.get("fmax_hz") or (band[1] * 1e6 if band else _profile(row).stop_hz))
 
 
+# The first agent that loads the adapter networks into S2VNA; an older one keeps ERP-only correction (review #1112).
+DEEMBED_AGENT = (2, 14, 0)
+
+
+def _agent_deembeds(uow, row) -> bool:
+    agent = uow.session.get(ScanAgentRow, row.machine_id) if row.machine_id else None
+    try:
+        return tuple(int(part) for part in (agent.version if agent else "").split(".")[:3]) >= DEEMBED_AGENT
+    except ValueError:
+        return False
+
+
+def _held_deembed(uow, row) -> dict | None:
+    """The de-embedding S2VNA holds now, by the agent's receipts (bench.held_deembed)."""
+    commands = uow.session.scalars(select(VnaCommandRow).where(VnaCommandRow.session_id == row.id)
+                                   .order_by(VnaCommandRow.created_at, VnaCommandRow.expected_version)).all()
+    return bench.held_deembed(dict(op=c.op, args=c.args, status=c.status, result=c.result) for c in commands)
+
+
 def _deembed_spec(uow, row, meta: dict) -> dict:
     """What S2VNA removes for this item (vna_bench_protocol.Deembed): one network per port with adapters; none — off.
-    A network ERP cannot build for the instrument leaves S2VNA uncorrected: ERP's own result is unaffected."""
+    A network ERP cannot build for the instrument, or an agent before 2.14.0, leaves S2VNA uncorrected: ERP's own
+    result is unaffected."""
     profile, adapters = _profile(row), _item_adapters(row, meta)
     top = min(_item_top_hz(row, meta), profile.stop_hz)
-    if not adapters:
+    if not adapters or not _agent_deembeds(uow, row):
         return bench.deembed_off(profile)
     try:
         networks = _port_networks(uow, row, adapters, top)
@@ -1801,8 +1823,11 @@ def _instrument_check(uow, repository, row, command) -> dict | None:
     """The cross-check of a sweep (owner 02.12.2026): ERP's own de-embedding of the raw sweep vs S2VNA's; the item is
     judged by ERP's either way. None — nothing was removed on the instrument (or an agent before 2.14.0)."""
     spec = command.args.get("deembed")
-    if not spec or not spec["ports"] or not (command.result or {}).get("deembedded"):
+    if not spec or not spec["ports"]:
         return None
+    if not (command.result or {}).get("deembedded"):
+        reason = (command.result or {}).get("deembed_warning") or "поправка в S2VNA не включена"
+        return dict(status="error", line=f"Сверка с поправкой ВАЦ не выполнена: {reason}")
     try:
         raw = repository.artifact(command.id)
         stored = repository.artifact(command.id, DEEMBED_FILE)
@@ -2460,7 +2485,7 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         # The item's adapters come off on S2VNA already while it is being connected (owner 02.12.2026).
         deembed = _deembed_spec(uow, row, meta)
         if (screen_hash(screen) == bench.last_screen_hash(row.steps)
-                and (bench.last_deembed(row.steps) or {}).get("hash") == (deembed["hash"] if deembed["ports"] else None)):
+                and (_held_deembed(uow, row) or {}).get("hash") == (deembed["hash"] if deembed["ports"] else None)):
             return
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
         repository.append(row, [bench.screen_step(screen, dict(kind="view", preview=True,
@@ -2575,7 +2600,7 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
         hash_ = bench.last_screen_hash(row.steps)
         steps = [bench.step("device_status", item=head)]
         # The item's de-embedding on S2VNA again when a calibration (or another item's view) switched it off meanwhile.
-        deembed, holding = _deembed_spec(uow, row, meta), bench.last_deembed(row.steps)
+        deembed, holding = _deembed_spec(uow, row, meta), _held_deembed(uow, row)
         if (holding or {}).get("hash") != (deembed["hash"] if deembed["ports"] else None) and bench.last_screen(row.steps):
             steps.append(bench.screen_step(bench.last_screen(row.steps), head, deembed))
             holding = deembed if deembed["ports"] else None
@@ -3076,10 +3101,16 @@ def _calibration_ref(row) -> dict:
 def _add(repository, row, command, artifact_id, item, verdict, result, now, **values):
     if item["kind"] != "load":
         result = {**result, "calibration": _calibration_ref(row)}
-    # Only the adapter files are read (uow.session): `_add` has the session of the row, not the unit of work.
-    if command.op == "capture" and (check := _instrument_check(SimpleNamespace(session=object_session(row)), repository,
-                                                               row, command)):
-        result = {**result, "instrument_check": check}
+    if command.op == "capture":
+        # Only the adapter files are read (uow.session): `_add` has the session of the row, not the unit of work. The
+        # cross-check never stands in the way of recording ERP's own verdict (review #1112).
+        try:
+            check = _instrument_check(SimpleNamespace(session=object_session(row)), repository, row, command)
+        except Exception as error:   # noqa: BLE001 — anything: the verdict is recorded regardless
+            LOG.exception("VNA cross-check failed for command %s", command.id)
+            check = dict(status="error", line=f"Сверка с поправкой ВАЦ не выполнена: {type(error).__name__}")
+        if check:
+            result = {**result, "instrument_check": check}
     return repository.add_item(row, command, artifact_id, item, verdict, result, now, **values)
 
 

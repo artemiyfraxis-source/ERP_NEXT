@@ -436,7 +436,9 @@ class VnaSessionRepository:
                 evidence=dict(serial=row.instrument_serial, traces=artifact.traces,
                               orientation=command.args["orientation"], profile=command.args["profile"],
                               port_to_end=command.args["port_to_end"],
-                              correction=saved["correction"]), created_at=now))
+                              correction=saved["correction"],
+                              # S2VNA's de-embedded copy beside the raw sweep (agent ≥ 2.14.0): never judged.
+                              **({"deembedded": True} if artifact.file_name == DEEMBED_FILE else {})), created_at=now))
         self.session.flush()
         if error:
             return None

@@ -52,8 +52,8 @@ def port(series="3.5mm", male=True, maximum=26.5):
     return RfInterface(series, "вилка" if male else "розетка", "штырь" if male else "гнездо", 50, maximum, True, "Паспорт")
 
 
-def control_heartbeat(agent, *, protocol=2, ops=OPS):
-    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version="2.10.0", vna=dict(name=NAME, ready=True),
+def control_heartbeat(agent, *, protocol=2, ops=OPS, version="2.14.0"):
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version, vna=dict(name=NAME, ready=True),
                 vna_control=dict(version=protocol, methods=["acm"], **({"ops": ops} if protocol == 2 else {})))
     response = TestClient(app).post(HEARTBEAT, json=data, headers=agent)
     assert response.status_code == 200, response.text
@@ -104,6 +104,7 @@ class Agent:
         self.corrupt = 0   # the next N sweeps come back unreadable: refused, nothing counted, the same connection again
         self.s2vna_skew = 0.0
         self.downloads = []
+        self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
 
     def sweep(self, profile):
         if self.corrupt:
@@ -152,15 +153,19 @@ class Agent:
                           screen_hash=None)
         elif op == "apply_screen":
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
-            if "deembed" in args:
+            if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
                 result.update(deembed_hash=args["deembed"]["hash"])
+            elif "deembed" in args:
+                result.update(deembed_warning=self.deembed_fails)
         elif op == "capture":
             traces = args["profile"]["traces"]
             result.update(profile=args["profile"], correction={t: "COR" for t in traces}, temperatures=self.temps,
                           screen_hash=args["screen_hash"], artifacts=[dict(
                               file_name="trace.s2p", traces=traces,
                               content_base64=base64.b64encode(raw := self.sweep(args["profile"])).decode())])
-            if args.get("deembed"):
+            if args.get("deembed") and self.deembed_fails:
+                result.update(deembed_warning=self.deembed_fails)
+            elif args.get("deembed"):
                 result.update(deembed_hash=args["deembed"]["hash"], deembedded=dict(
                     file_name="s2vna-deembedded.s2p", traces=traces,
                     content_base64=base64.b64encode(self.s2vna(command, raw)).decode()))
@@ -1327,6 +1332,23 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert item["verdict"]["code"] == "pass"
     assert item["verdict"]["instrument_check"]["status"] == "warn"
     assert "проверьте переход на порту 1" in item["verdict"]["instrument_check"]["line"]
+    # Review #1112: S2VNA did not take the network — the item is measured and judged by ERP all the same.
+    env["stub"].s2vna_skew, env["stub"].deembed_fails = 0.0, "S2VNA не принял файл поправки порта 1"
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"] == dict(
+        status="error", line="Сверка с поправкой ВАЦ не выполнена: S2VNA не принял файл поправки порта 1")
+    # An agent before 2.14.0 gets no networks at all: ERP-only correction as before, nothing to cross-check.
+    env["stub"].deembed_fails = ""
+    control_heartbeat(env["agent"], version="2.13.8")
+    downloads = len(env["stub"].downloads)
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["instrument_check"] is None
+    assert len(env["stub"].downloads) == downloads
 
 
 def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():

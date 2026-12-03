@@ -218,7 +218,8 @@ class DeviceStatus(Result):
 class ScreenApplied(Result):
     screen: Screen
     screen_hash: Digest
-    deembed_hash: Digest | None = None   # agent ≥ 2.14.0: the de-embedding it set on S2VNA
+    deembed_hash: Digest | None = None   # agent ≥ 2.14.0: the de-embedding it set on S2VNA (None — not set)
+    deembed_warning: str | None = Field(default=None, max_length=500)   # why S2VNA was left without it
 
 
 class AcmConfidence(Result):
@@ -285,6 +286,7 @@ class CapturedV2(Captured):
     screen_hash: Digest
     deembed_hash: Digest | None = None
     deembedded: Artifact | None = None   # the same sweep de-embedded by S2VNA (fixture simulator on), never judged
+    deembed_warning: str | None = Field(default=None, max_length=500)
 
 
 ARGS_V2 = {**ARGS, "capture": CaptureArgsV2, "device_status": EmptyArgs, "apply_screen": ApplyScreenArgs,
@@ -313,6 +315,8 @@ def _deembedded(args: dict, result: CapturedV2) -> Artifact | None:
             raise ValueError("Поправка на переходы в S2VNA не запрашивалась")
         return None
     data = result.deembedded
+    if result.deembed_hash is None and data is None:
+        return None   # S2VNA could not de-embed (the agent says why): ERP judges the raw sweep as always
     if result.deembed_hash != wanted["hash"] or data is None:
         raise ValueError("Нет развёртки с поправкой ВАЦ на переходы стенда или поправка не та")
     if data.file_name != DEEMBED_FILE or sorted(data.traces) != sorted(args["profile"]["traces"]):
@@ -337,10 +341,13 @@ def validate_result_v2(op: str, args: dict, serial: str, raw: dict):
         if result.screen_hash != args["screen_hash"]:
             raise ValueError("Экран ВАЦ изменён после настройки из ERP")
         base_args = {k: v for k, v in args.items() if k not in ("screen_hash", "deembed")}
-        base_raw = {k: v for k, v in raw.items() if k not in ("temperatures", "screen_hash", "deembed_hash", "deembedded")}
+        base_raw = {k: v for k, v in raw.items()
+                    if k not in ("temperatures", "screen_hash", "deembed_hash", "deembedded", "deembed_warning")}
         saved, artifacts = validate_result("capture", base_args, serial, base_raw)
         saved.update(temperatures=result.temperatures.model_dump(mode="json"), screen_hash=result.screen_hash)
         deembedded = _deembedded(args, result)
+        if result.deembed_warning:
+            saved["deembed_warning"] = result.deembed_warning
         if deembedded is not None:
             content = deembedded.content()
             artifacts.append((deembedded, content))
@@ -352,10 +359,10 @@ def validate_result_v2(op: str, args: dict, serial: str, raw: dict):
         if result.screen != requested.screen or result.screen_hash != requested.screen_hash:
             raise ValueError("Прочитанный экран ВАЦ не совпадает с заданным")
         wanted = requested.deembed
-        # An agent before 2.14.0 echoes nothing: harmless when nothing is to be removed on the instrument.
-        if (wanted is None and result.deembed_hash is not None) or (wanted is not None and result.deembed_hash not in (
-                (wanted.hash,) if wanted.ports else (wanted.hash, None))):
-            raise ValueError("S2VNA не подтвердил поправку на переходы стенда — обновите агент ERP на ПК ВАЦ (2.14.0)")
+        # The instrument's de-embedding is extra (ERP's own is the result): when the agent could not set it, it says
+        # so (None + `deembed_warning`) and the item goes on without it; an echo can only name what was asked.
+        if result.deembed_hash is not None and (wanted is None or result.deembed_hash != wanted.hash):
+            raise ValueError("S2VNA подтвердил не ту поправку на переходы стенда")
     elif op == "acm_confidence":
         profile = Profile.model_validate(args["profile"])
         if result.module_serial != args["module_serial"]:
