@@ -276,6 +276,51 @@
      "temp_c": null,
      "source": "https://ezform.com/products/coaxial-cables/mil-dtl-17/m17-133-rg405/",
      "basis": "typical (EZ, по M17/133); EZ Form, таблица Attenuation"
+    },
+    {
+     "freq_mhz": 500,
+     "value": 15,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf",
+     "basis": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 22,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf",
+     "basis": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
+    },
+    {
+     "freq_mhz": 5000,
+     "value": 50,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf",
+     "basis": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
+    },
+    {
+     "freq_mhz": 10000,
+     "value": 80,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf",
+     "basis": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
+    },
+    {
+     "freq_mhz": 20000,
+     "value": 130,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf",
+     "basis": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -301,7 +346,8 @@
     "shielding_db": ">165 (EZ); 120 до 20 ГГц (H+S)",
     "voltage_max_v": "1500 В RMS непрерывно, 5000 В RMS испыт. (EZ, H+S)",
     "max_power_w": "CW (EZ): 180 Вт @0.5, 54 @5, 35 @10, 24 @18 ГГц; H+S P=130/√f",
-    "mechanical": "радиус 3.18 мм статический (H+S) / 3.175 (EZ) / 4.27 (Smiths); EZ −40…+125; вес EZ 22.8 г/м"
+    "mechanical": "радиус 3.18 мм статический (H+S) / 3.175 (EZ) / 4.27 (Smiths); EZ −40…+125; вес EZ 22.8 г/м",
+    "structural_return_loss": "MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405, Figure «Structural return loss» (минимум): ≥28 дБ на 500 МГц; ≥23 дБ на 5000 МГц; ≥15 дБ на 20000 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "f_c ≈ 61 ГГц, поэтому span 65 ГГц невозможен — потолок 60 ГГц (1.85 мм). Разъём 3.5 мм паспортно до 26.5 ГГц, без высших мод примерно до 33–34 ГГц; выше 32 ГГц с ним не тестировать. С 2.92 мм штатно до 40 ГГц. Маркер 60 ГГц вместо 65.",
    "sources": [
@@ -340,6 +386,12 @@
      "was": 5.05,
      "now": 5.28,
      "why": "H+S формула; владелец на 5–7 % ниже выше 26 ГГц"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/133F w/Amendment 1 (10.04.2015), M17/133-RG405 (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss133.pdf"
     }
    ],
    "confidence": "высокая",
@@ -594,6 +646,60 @@
      "temp_c": null,
      "source": "https://ezform.com/products/coaxial-cables/mil-dtl-17/m17-130-rg402/",
      "basis": "typical (EZ, по M17/130); EZ Form, таблица Attenuation"
+    },
+    {
+     "freq_mhz": 500,
+     "value": 8,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 12,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 21,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
+    },
+    {
+     "freq_mhz": 5000,
+     "value": 29,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
+    },
+    {
+     "freq_mhz": 10000,
+     "value": 45,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
+    },
+    {
+     "freq_mhz": 20000,
+     "value": 70,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf",
+     "basis": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -619,7 +725,8 @@
     "shielding_db": ">165 (EZ); 120 до 18 ГГц (H+S); >100 (Smiths)",
     "voltage_max_v": "1900 В RMS непрерывно, 5000 В RMS испыт.",
     "max_power_w": "CW при 20 °C (EZ): 600 Вт @0.5, 180 @5, 120 @10, 83 @18 ГГц",
-    "mechanical": "радиус 6.35 мм (EZ, H+S) / 8.13 (Smiths); EZ −40…+125; EZ 51.2 г/м"
+    "mechanical": "радиус 6.35 мм (EZ, H+S) / 8.13 (Smiths); EZ −40…+125; EZ 51.2 г/м",
+    "structural_return_loss": "MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402), Figure «Structural return loss» (минимум): ≥30 дБ на 500 МГц; ≥23 дБ на 5000 МГц; ≥21 дБ на 18000 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "f_c ≈ 34 ГГц: выше 34 ГГц возникает мода TE11, измерение бессмысленно; разъём 2.92 мм не расширяет диапазон кабеля. Экранирование: производители дают 120 дБ (H+S) / >100 дБ (Smiths); «>110 дБ на Sub-6» владельца как отдельная цифра не подтверждена.",
    "sources": [
@@ -646,6 +753,12 @@
      "was": "1.38 @10, 1.95 @18, 2.85 @32 ГГц",
      "now": "1.43, 2.10, 3.11",
      "why": "H+S формула; владелец занижен на 3–8 % от 10 ГГц"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/130F w/Amendment 4 (09.04.2026), линия 1 (M17/130-RG402) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss130.pdf"
     }
    ],
    "confidence": "высокая",
@@ -868,6 +981,69 @@
      "temp_c": null,
      "source": "https://marmon-ad.com/products/wire-cable/rf-cable/m17-series/m17-60-rg142",
      "basis": "таблица Attenuation"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 3,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 4.4,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 9.3,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 15.3,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 29.3,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 8000,
+     "value": 57.8,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
+    },
+    {
+     "freq_mhz": 12400,
+     "value": 85.4,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf",
+     "basis": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -891,7 +1067,8 @@
     "impedance_ohm": "50 ±2",
     "shielding_db": "−80 (Marmon)",
     "voltage_max_v": "1400 В RMS непрерывно (MIL); Marmon 1900 В (основа не указана)",
-    "max_power_w": "источники расходятся: 395–650 Вт @1 ГГц (Pasternack/Allied/Belden, сниппеты) — не внесено"
+    "max_power_w": "источники расходятся: 395–650 Вт @1 ГГц (Pasternack/Allied/Belden, сниппеты) — не внесено",
+    "structural_return_loss": "MIL-DTL-17/60D w/Amendment 1 (12.10.2006), Figure «Structural return loss» (минимум): ≥25,5 дБ на 50 МГц; ≥23,8 дБ на 100 МГц; ≥23,1 дБ на 400 МГц; ≥22 дБ на 1000 МГц; ≥20 дБ на 2000 МГц; ≥20 дБ на 3000 МГц; ≥20 дБ на 8000 МГц; ≥20 дБ на 12400 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "Рабочий предел 12.4 ГГц задан спецификацией MIL (потери/стабильность), а не модой TE11 (f_c ≈ 34 ГГц). Диапазон −55…+200 °C. SMA сам по себе до 18 ГГц — ограничение 12.4 ГГц идёт от кабеля. Утверждение «у RG-400 КСВН на 1–2 % хуже» источниками не подтверждено.",
    "sources": [
@@ -928,6 +1105,12 @@
      "was": "0.38 @1 ГГц, 1.65 @10, 1.95 @12.4",
      "now": "0.450, 1.969, 2.293",
      "why": "Marmon typical; у владельца маркер 1 ГГц вместо 1575 МГц"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/60D w/Amendment 1 (12.10.2006) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss60am1.pdf"
     }
    ],
    "confidence": "средняя",
@@ -1150,6 +1333,69 @@
      "temp_c": null,
      "source": "https://marmon-ad.com/products/wire-cable/rf-cable/m17-series/m17-128-rg400",
      "basis": "таблица Attenuation"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 3.2,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 4.5,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 10.5,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 17,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 38,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 10000,
+     "value": 78,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
+    },
+    {
+     "freq_mhz": 12400,
+     "value": 90,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf",
+     "basis": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -1171,7 +1417,8 @@
    "param_notes": {
     "impedance_ohm": "50 ±2",
     "shielding_db": "−80 (Marmon)",
-    "voltage_max_v": "1900 В (Marmon, основа не указана)"
+    "voltage_max_v": "1900 В (Marmon, основа не указана)",
+    "structural_return_loss": "MIL-DTL-17/128B w/Amendment 2 (25.02.2005), Figure «Structural return loss» (минимум): ≥25,5 дБ на 50 МГц; ≥23,8 дБ на 400 МГц; ≥22 дБ на 1000 МГц; ≥20 дБ на 2000 МГц; ≥17 дБ на 3000 МГц; ≥17 дБ на 8000 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "Отдельная запись: у владельца значения RG-142 переиспользованы. Витая жила — гибче, затухание близко к RG-142 (на 10 ГГц даже чуть ниже по Marmon). «КСВН на 1–2 % хуже» — не подтверждено.",
    "sources": [
@@ -1190,6 +1437,12 @@
      "was": "≈14",
      "now": "34.2 (calc)",
      "why": "по геометрии"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/128B w/Amendment 2 (25.02.2005) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss128.pdf"
     }
    ],
    "confidence": "средняя",
@@ -1366,6 +1619,51 @@
      "temp_c": null,
      "source": "https://marmon-ad.com/products/wire-cable/rf-cable/m17-series/m17-113-rg316",
      "basis": "таблица Attenuation"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 7.5,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf",
+     "basis": "MIL-DTL-17/113D (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 11,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf",
+     "basis": "MIL-DTL-17/113D (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 21,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf",
+     "basis": "MIL-DTL-17/113D (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 38,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf",
+     "basis": "MIL-DTL-17/113D (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 58,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf",
+     "basis": "MIL-DTL-17/113D (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -1392,7 +1690,8 @@
     "shielding_db": "38 (H+S, до 1 ГГц)",
     "voltage_max_v": "1200 В (Marmon/AWC, RMS/peak не указано); H+S ≤1.5 кВ RMS",
     "max_power_w": "AWC: 93 Вт @3 ГГц",
-    "mechanical": "static 12.7 (Marmon) / 15 (H+S); dynamic 25 (H+S)"
+    "mechanical": "static 12.7 (Marmon) / 15 (H+S); dynamic 25 (H+S)",
+    "structural_return_loss": "MIL-DTL-17/113D (19.06.2015), Figure «Structural return loss» (минимум): ≥30 дБ на 50 МГц; ≥30 дБ на 100 МГц; ≥23 дБ на 400 МГц; ≥21 дБ на 1000 МГц; ≥17 дБ на 3000 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "Паспортный предел 3 ГГц; «до 6 ГГц при L < 30 см» источниками не подтверждено. Одинарная оплётка: экранирование ~38 дБ (H+S), выше 3 ГГц излучает. Разъёмы SMA/MCX/SMB сами работают выше (18/6/4 ГГц) — предел 3 ГГц идёт от кабеля. Владелец завышает затухание на 12–17 %.",
    "sources": [
@@ -1429,6 +1728,12 @@
      "was": "1.65 @2.45, 1.90 @3 ГГц",
      "now": "1.42, 1.60",
      "why": "Marmon typical"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/113D (19.06.2015) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss113.pdf"
     }
    ],
    "confidence": "средняя",
@@ -1861,6 +2166,51 @@
      "temp_c": null,
      "source": "https://dam-media.lapp.com/ (Lapp RG-178 B/U, 2170002)",
      "basis": "таблица затухания Lapp"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 11.6,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf",
+     "basis": "MIL-DTL-17/93H (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 16,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf",
+     "basis": "MIL-DTL-17/93H (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 33,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf",
+     "basis": "MIL-DTL-17/93H (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 52,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf",
+     "basis": "MIL-DTL-17/93H (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 94,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf",
+     "basis": "MIL-DTL-17/93H (19.06.2015), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -1887,7 +2237,8 @@
     "shielding_db": "≥40 до 1 ГГц (H+S)",
     "voltage_max_v": "1000 В (Marmon); Lapp 0.75 кВ RMS / 1 кВ пик ВЧ",
     "max_power_w": "Pasternack (сниппет)",
-    "mechanical": "dynamic 18 (многократно) / 27 (H+S); H+S 8.4 г/м"
+    "mechanical": "dynamic 18 (многократно) / 27 (H+S); H+S 8.4 г/м",
+    "structural_return_loss": "MIL-DTL-17/93H (19.06.2015), Figure «Structural return loss» (минимум): ≥26 дБ на 50 МГц; ≥25 дБ на 100 МГц; ≥22 дБ на 400 МГц; ≥19 дБ на 1000 МГц; ≥14 дБ на 3000 МГц. Требование типа, не документ изготовителя кабеля цеха — в норму КСВН (вариант б) не входит без решения владельца"
    },
    "notes_ru": "Паспортный предел 3 ГГц; рабочий span 2.5 ГГц — разумное сужение. На 5.8 ГГц данных нет (кабель не нормирован); экстраполяция формулы H+S даёт ~4.4 дБ/м, а не «почти 5». При длине свыше 20 см затухание (~2.5 дБ/м на 2.4 ГГц) скрывает дефекты дальнего разъёма. Разъёмы SMA/MMCX/U.FL сами работают выше — предел от кабеля.",
    "sources": [
@@ -1919,6 +2270,12 @@
      "was": "SMA/MMCX/U.FL до 3",
      "now": "18/6/6 (разъёмы); 3 — кабель",
      "why": "пределы разъёмов"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/93H (19.06.2015) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss93.pdf"
     }
    ],
    "confidence": "высокая",
@@ -4104,6 +4461,42 @@
      "temp_c": null,
      "source": "https://belden.com/en/products/cable/coax-triax-cable/50-ohm-coax-cable/8262",
      "basis": "таблица Attenuation"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 4,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf",
+     "basis": "MIL-DTL-17/28C w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 6.5,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf",
+     "basis": "MIL-DTL-17/28C w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 17,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf",
+     "basis": "MIL-DTL-17/28C w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 28,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf",
+     "basis": "MIL-DTL-17/28C w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2024id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -4156,6 +4549,12 @@
      "was": "BNC/TNC/N/SMA до 1.5",
      "now": "BNC 4, TNC 11, N 11, SMA 18 (разъёмы)",
      "why": "пределы разъёмов"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/28C w/Amendment 1 (13.04.2010) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss28.pdf"
     }
    ],
    "confidence": "высокая",
@@ -4579,6 +4978,42 @@
      "temp_c": null,
      "source": "https://assets.rs-online.com/v1698679479/Datasheets/cf0db0b902c064b814b01cdd01f567c3.pdf",
      "basis": "таблица Attenuation"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 6.5,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf",
+     "basis": "MIL-DTL-17/119G w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf"
+    },
+    {
+     "freq_mhz": 100,
+     "value": 10,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf",
+     "basis": "MIL-DTL-17/119G w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 25,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf",
+     "basis": "MIL-DTL-17/119G w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 45,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf",
+     "basis": "MIL-DTL-17/119G w/Amendment 1 (13.04.2010), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -4630,6 +5065,12 @@
      "was": "до 1",
      "now": "18 / 4 / 4 (разъёмы)",
      "why": "пределы разъёмов"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/119G w/Amendment 1 (13.04.2010) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss119.pdf"
     }
    ],
    "confidence": "высокая",
@@ -4801,6 +5242,51 @@
      "temp_c": 20,
      "source": "https://www.prysmian.com/sites/www.prysmian.com/files/media/documents/hf29e.pdf",
      "basis": "таблица затухания"
+    },
+    {
+     "freq_mhz": 50,
+     "value": 4.8,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf",
+     "basis": "MIL-DTL-17/84C (31.10.2014), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
+    },
+    {
+     "freq_mhz": 400,
+     "value": 12,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf",
+     "basis": "MIL-DTL-17/84C (31.10.2014), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
+    },
+    {
+     "freq_mhz": 1000,
+     "value": 21,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf",
+     "basis": "MIL-DTL-17/84C (31.10.2014), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
+    },
+    {
+     "freq_mhz": 5000,
+     "value": 55,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf",
+     "basis": "MIL-DTL-17/84C (31.10.2014), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
+    },
+    {
+     "freq_mhz": 12400,
+     "value": 92,
+     "unit": "dB/100ft",
+     "kind": "max",
+     "temp_c": 25,
+     "source": "https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf",
+     "basis": "MIL-DTL-17/84C (31.10.2014), Figure 2 «Maximum attenuation» (+25 °C, уровень моря) — требование типа по стандарту конструкции карточки; копия https://web.archive.org/web/2025id_/https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
     }
    ],
    "attenuation_temp_c": null,
@@ -4825,7 +5311,8 @@
     "impedance_ohm": "50 ±2",
     "voltage_max_v": "1.4 кВ RMS рабочее, 5.0 кВ RMS испыт. (Prysmian)",
     "max_power_w": "Prysmian, 25 °C: 350 Вт @50 МГц, 86 @400, 32 @3000, 22 @5800",
-    "mechanical": "5×D без нагрузки / 10×D с нагрузкой (Prysmian); монтаж −15…+55 °C"
+    "mechanical": "5×D без нагрузки / 10×D с нагрузкой (Prysmian); монтаж −15…+55 °C",
+    "return_loss_note": "Prysmian (Draka) HF29E RG 223 v1.0 19.08.20: «Return loss (dB) several peaks are allowed» ≥27 на 100 МГц, ≥23,5 на 1 ГГц, ≥21,5 на 2 ГГц, ≥21 на 4–5 ГГц, ≥20 на 10 ГГц — справочно: карточка типа, а вариант (б) нормы берёт RL только у карточки изготовителя кабеля цеха (ревью #1124)"
    },
    "notes_ru": "Двойная посеребрённая оплётка (96 % каждая); экранирование в дБ производители не публикуют («>85 дБ» не подтверждено). PE не ограничивает кабель частотой 3 ГГц: паспорт до 12.4 ГГц, затухание опубликовано до 5.8 ГГц (1.21 дБ/м). Span 3 ГГц — выбор цеха, можно расширить до 5.8 ГГц с N/TNC/SMA.",
    "sources": [
@@ -4856,6 +5343,12 @@
      "was": 0.95,
      "now": 0.831,
      "why": "Prysmian; владелец выше на ~14 %"
+    },
+    {
+     "field": "attenuation (max)",
+     "was": "нет",
+     "now": "по MIL-DTL-17/84C (31.10.2014) (Figure 2)",
+     "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
     }
    ],
    "confidence": "высокая",
@@ -5969,6 +6462,561 @@
    ],
    "confidence": "высокая",
    "verified": true
+  },
+  {
+   "name": "RG-213",
+   "family": "MIL-DTL-17/74 (M17/74-RG213), ПЭ сплошной, общий стандарт типа",
+   "construction": {
+    "core": {
+     "material": "медь витая",
+     "d_mm": 2.26
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 7.24
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 10.29
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 1.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 100,
+     "max": 2.3,
+     "typical": 2.0,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    },
+    {
+     "freq_mhz": 400,
+     "max": 4.8,
+     "typical": 4.2,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    },
+    {
+     "freq_mhz": 1000,
+     "max": 9.0,
+     "typical": 7.1,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 1,
+   "max_operating_note": "1 ГГц — «M17 Max Freq. 1000 MHz» в таблице Times (п. «Maximum Frequency listed in Table is as specified by MIL-C-17»); MIL-DTL-17H Supplement 1: M17/74-RG213 — 1 GHz; https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 66,
+    "capacitance_pf_m": 101.1,
+    "voltage_max_v": 5000,
+    "max_power_w": 320,
+    "max_power_at_mhz": 400,
+    "temp_min_c": -40,
+    "temp_max_c": 85,
+    "weight_g_m": 165
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2",
+    "capacitance_pf_m": "30,8 пФ/фут",
+    "voltage_max_v": "5000 В rms (Max Oper. Voltage)",
+    "max_power_w": "M17Max Power 400 MHz",
+    "weight_g_m": "0,111 lb/ft (0,165 кг/м)"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: RG-213 по MIL-DTL-17/74 (M17/74-RG213). Затухание — предельное по слэш-листу (max) из каталога Times Microwave Systems, перепечатывающего MIL-C-17; рядом typical. Выше 1 ГГц стандарт тип не нормирует. Несвипованный вариант M17/163-00001 — до 400 МГц. открыто 02.12.2026. Конструкция по стандарту — жила: медь голая, 7 проволок 0,0296\" (BC 7/.0296\"); изоляция: ПЭ сплошной; экран: оплётка медная; оболочка: оболочка ПВХ (PVC-IIA).",
+   "sources": [
+    "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+    "https://everyspec.com/MIL-SPECS/MIL-SPECS-MIL-DTL/MIL-DTL-17H_SUPPLEMENT-1_4217/"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "LMR-100",
+   "family": "Times Microwave LMR-100A (стандарт серии задаёт изготовитель), ПЭ сплошной",
+   "construction": {
+    "core": {
+     "material": "сталь омеднённая сплошная",
+     "d_mm": 0.46
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 1.52
+    },
+    "shield": {
+     "d_mm": 2.11,
+     "type": "фольга алюминиевая + оплётка медь лужёная"
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 2.79
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 5.8,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 30,
+     "typical": 3.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 50,
+     "typical": 5.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 150,
+     "typical": 8.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 220,
+     "typical": 10.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 450,
+     "typical": 15.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 900,
+     "typical": 22.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 1500,
+     "typical": 30.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 1800,
+     "typical": 33.2,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 2000,
+     "typical": 35.2,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 2500,
+     "typical": 39.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 5800,
+     "typical": 64.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    }
+   ],
+   "attenuation_temp_c": 25,
+   "fc_ghz": 90,
+   "fc_note": "Cutoff Frequency 90 GHz (Times)",
+   "max_operating_ghz": 5.8,
+   "max_operating_note": "Times рабочий предел не пишет; 5,8 ГГц — верхняя точка таблицы затухания Times (консервативно; Fairview для LMR-100A-PVC пишет 8 ГГц); https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 66,
+    "capacitance_pf_m": 101.1,
+    "shielding_db": 90,
+    "voltage_max_v": 500,
+    "max_power_w": 230,
+    "max_power_at_mhz": 30,
+    "bend_static_mm": 6.4,
+    "bend_dynamic_mm": 25.4,
+    "temp_min_c": -40,
+    "temp_max_c": 85,
+    "weight_g_m": 14
+   },
+   "param_notes": {
+    "shielding_db": ">90",
+    "voltage_max_v": "500 В DC (Voltage Withstand); Jacket Spark 2000 В rms",
+    "max_power_w": "Avg. Power 0,230 кВт @30 МГц; 39 Вт @900 МГц; 13 Вт @5,8 ГГц (+40 °C)",
+    "bend_static_mm": "монтаж 0,25\"",
+    "bend_dynamic_mm": "многократный 1\""
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: серия LMR принадлежит Times Microwave, её даташит и есть стандарт типа; LMR-100 сейчас выпускается как LMR-100A. Times даёт только typical-затухание (max не публикует) — значения typical. открыто 02.12.2026. Конструкция по стандарту — жила: сталь омеднённая сплошная (BCCS); изоляция: ПЭ сплошной; экран: лента алюминиевая (1,65 мм) + оплётка медь лужёная; оболочка: оболочка ПВХ / FRPE (по исполнению).",
+   "sources": [
+    "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf"
+   ],
+   "confidence": "средняя"
+  },
+  {
+   "name": "РК50-4-11",
+   "family": "ГОСТ 11326.3-79, ПЭ сплошной, две оплётки",
+   "construction": {
+    "core": {
+     "material": "медь сплошная",
+     "d_mm": 1.37
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 4.6
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПЭ",
+     "d_mm": 7.8
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 10.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 3000,
+     "max": 1.15,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7963.pdf",
+     "basis": "ГОСТ 11326.3-79 п. 1.2.2: при приёмке и поставке при 3 ГГц — 1,15 дБ/м (для эксплуатации на 3 ГГц нормы нет)"
+    },
+    {
+     "freq_mhz": 10000,
+     "max": 5.3,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7963.pdf",
+     "basis": "ГОСТ 11326.3-79 п. 1.2.2: на период эксплуатации и хранения при 10 ГГц — 5,3 дБ/м (при приёмке — 3,0 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 10,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 10 ГГц — верхняя частота нормы затухания (п. 1.2.2) и графика справочного приложения; https://files.stroyinf.ru/Data/79/7963.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 65.8,
+    "capacitance_pf_m": 100,
+    "bend_static_mm": 50,
+    "weight_g_m": 97.2
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50,0 ±3,5 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,52 (справочное приложение) → 100/1,52",
+    "bend_static_mm": "при монтаже при 5 °C и выше — 50 мм, ниже 5 °C — 100 мм",
+    "weight_g_m": "расчётная масса 97,2 кг/км",
+    "jacket": "наружный диаметр 7,80 ±0,25 мм (до 01.01.91 — 9,6 ±0,6)"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-4-11 по ГОСТ 11326.3-79 (с изм. 1–3). Затухание — нормы «не более»: на 10 ГГц взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: медная проволока; изоляция: ПЭ низкой плотности сплошной; экран: две оплётки из медных проволок 0,15 мм, плотность 88–92 %; оболочка: светостабилизированный ПЭ низкой плотности.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/79/7963.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "РК50-2-11",
+   "family": "ГОСТ 11326.1-79, ПЭ сплошной, одна оплётка",
+   "construction": {
+    "core": {
+     "material": "медь сплошная",
+     "d_mm": 0.67
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 2.2
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПЭ",
+     "d_mm": 3.7
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 3.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 200,
+     "max": 0.3,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/80/8003.pdf",
+     "basis": "ГОСТ 11326.1-79 п. 1.2.2: при приёмке и поставке при 0,2 ГГц — 0,30 дБ/м"
+    },
+    {
+     "freq_mhz": 3000,
+     "max": 2.5,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/80/8003.pdf",
+     "basis": "ГОСТ 11326.1-79 п. 1.2.2: на период эксплуатации и хранения при 3 ГГц — 2,5 дБ/м (при приёмке — 1,60 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 3,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 3 ГГц — верхняя частота нормы затухания (п. 1.2.2); https://files.stroyinf.ru/Data/80/8003.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 65.8,
+    "capacitance_pf_m": 100,
+    "weight_g_m": 16.4
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50 ±4 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,52 (справочное приложение) → 100/1,52",
+    "weight_g_m": "расчётная масса 16,4 кг/км",
+    "jacket": "наружный диаметр 3,7 ±0,2 мм"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-2-11 по ГОСТ 11326.1-79 (с изм. 1–3). На 3 ГГц взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: медная проволока; изоляция: ПЭ низкой плотности сплошной; экран: оплётка из медных проволок 0,10 мм, плотность 88–92 %; оболочка: светостабилизированный ПЭ низкой плотности.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/80/8003.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "РК50-1,5-21",
+   "family": "ГОСТ 11326.73-79, фторопласт-4, посеребрённая оплётка",
+   "construction": {
+    "core": {
+     "material": "бронза посеребрённая витая",
+     "d_mm": 0.54
+    },
+    "dielectric": {
+     "material": "ПТФЭ сплошной",
+     "d_mm": 1.5
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь посеребрённая"
+    },
+    "jacket": {
+     "material": "оболочка ФЭП",
+     "d_mm": 2.4
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 3.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 3000,
+     "max": 2.0,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7924.pdf",
+     "basis": "ГОСТ 11326.73-79 п. 1.2.2: при 3 ГГц на период эксплуатации и хранения — 2,0 дБ/м (при приёмке — 1,5 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 3,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 3 ГГц — единственная частота нормы затухания (п. 1.2.2); https://files.stroyinf.ru/Data/79/7924.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 69.4,
+    "capacitance_pf_m": 96,
+    "weight_g_m": 15.0
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50 ±6 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,44 (справочное приложение) → 100/1,44",
+    "weight_g_m": "расчётная масса 15,0 кг/км",
+    "jacket": "наружный диаметр 2,40 +0,20/−0,15 мм"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-1,5-21 по ГОСТ 11326.73-79 (с изм. 1–3). Норма затухания только на 3 ГГц; взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: 7 посеребрённых проволок БрХЦрК 0,18 мм; изоляция: фторопласт-4 сплошной; экран: оплётка из посеребрённых медных проволок 0,08 мм, плотность 85–92 %; оболочка: фторопласт-4МБ.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/79/7924.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "RTK 031",
+   "family": "автомобильный кабель FAKRA 50 Ом Ø3,2 (TFC 302 / Dacar 302 класс); карточка типа по паспорту Caleb Cable RTK 031 — изготовитель кабеля цеха (поставщик SH-Link) неизвестен",
+   "construction": {
+    "core": {
+     "material": "медь витая"
+    },
+    "dielectric": {
+     "material": "ПЭ вспененный",
+     "d_mm": 2.1
+    },
+    "shield": {
+     "type": "фольга алюминиевая + оплётка медь лужёная"
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 3.2
+    }
+   },
+   "vna_span": {
+    "from_mhz": 10,
+    "narrowing": [],
+    "note": "рабочая частота в паспорте не указана — полосу сборки задают разъёмы (FAKRA DC–6 ГГц); затухание опубликовано до 3 ГГц, выше — расчёт a·√f + b·f"
+   },
+   "attenuation_temp_c": null,
+   "attenuation": [
+    {
+     "freq_mhz": 800,
+     "value": 437,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 900,
+     "value": 453,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 1500,
+     "value": 605,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 1900,
+     "value": 684,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 2300,
+     "value": 757,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 2500,
+     "value": 797,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    },
+    {
+     "freq_mhz": 3000,
+     "value": 881,
+     "unit": "dB/km",
+     "kind": "nominal",
+     "temp_c": null,
+     "source": "https://www.calebcable.com/File/automotive/RTK%20031.pdf",
+     "basis": "паспорт Caleb Cable RTK 031, «Std. attenuation (dB/km)»"
+    }
+   ],
+   "max_operating_note": "не публикуется; затухание в паспорте Caleb до 3000 МГц (5800 МГц — «--»)",
+   "params": {
+    "impedance_ohm": 50,
+    "capacitance_pf_m": 85,
+    "temp_min_c": -40,
+    "temp_max_c": 105
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2",
+    "capacitance_pf_m": "85 ±4 нФ/км при 1 кГц",
+    "dc_resistance": "жила не более 48 Ом/км",
+    "fire": "IEC 60332-1, IEC 60332-3",
+    "return_loss_db": "не публикуется (паспорт Caleb)",
+    "construction": "паспорт Caleb: жила BC 7 × 0,27; изоляция FPE Ø2,1; внешний проводник 1 — фольга Al-PET-Al (>100 %); внешний проводник 2 — оплётка медь лужёная 0,1 × 16 × 7; оболочка ПВХ Ø3,2 ±0,1"
+   },
+   "notes_ru": "Кабель 708К. (поставщик SH-Link, изготовитель не указан). Карточка типа по единственному найденному паспорту изготовителя RTK 031 — Caleb Cable; возвратные потери, Vp и рабочая частота не публикуются. Достоверность средняя: паспорт изготовителя типа открыт 03.12.2026, изготовитель кабеля цеха другой или неизвестен.",
+   "sources": [
+    "https://www.calebcable.com/File/automotive/RTK%20031.pdf"
+   ],
+   "confidence": "средняя",
+   "verified": true,
+   "changed": [
+    {
+     "field": "card",
+     "was": "нет",
+     "now": "заведена",
+     "why": "03.12.2026, карточка заведена по паспорту Caleb RTK 031 (сверка #1086); https://www.calebcable.com/File/automotive/RTK%20031.pdf"
+    }
+   ]
   }
  ]
 }

@@ -428,3 +428,64 @@ def test_the_track_shows_tasks_as_their_own_section(erp):
     close_project_task(CloseProjectTaskCommand(tasks(erp)[0].id, MASTER, at(21)), erp.operations())
     entries = project_track("708K.4", tasks=erp.operations)
     assert [(item.module, item.status) for item in entries] == [("Задачи", "Закрыта")]
+
+
+def _pack_into(erp, good, shipment, now, key):
+    from app.modules.shipping.application import ProjectShipCommand, ProjectShipLine, ship_project
+    with erp.shipping() as uow:
+        good, shipment = uow.goods.get(good.id), uow.shipments.get(shipment.id)
+    return ship_project(ProjectShipCommand(
+        idempotency_key=key, project=PROJECT, lines=(ProjectShipLine(good.id, good.version, Decimal("1")),),
+        addressee_version=0, addressee_fields={}, deadline=None, upd_number="", upd_date=None, upd_file=None,
+        ship=False, as_manager=True, actor=ACTOR, now=now, shipment_id=shipment.id, shipment_version=shipment.version,
+    ), erp.shipping()).shipment
+
+
+def _merge(erp, source, into, now):
+    from app.modules.shipping.application import MergeShipmentsCommand, merge_shipments
+    with erp.shipping() as uow:
+        source, into = uow.shipments.get(source.id), uow.shipments.get(into.id)
+    return merge_shipments(MergeShipmentsCommand(
+        shipment_id=source.id, expected_version=source.version, actor=ACTOR, now=now,
+        into_id=into.id, into_version=into.version,
+    ), erp.shipping())
+
+
+def test_503k7_packing_into_the_open_shipment_closes_the_new_task(erp):
+    """503К.7 (владелец 03.12.2026): КБ2 упакована вчера, КБ1 принята сегодня и упакована в ту же отправку."""
+    first, second = register(erp, "КБ1"), register(erp, "КБ2")
+    accept(erp, second, now=at(24))
+    run(erp)
+    open_shipment = ship(erp, second, now=at(25))
+    assert close_followed_up(at(25, 11), erp.sessions) == 1
+    accept(erp, first, now=at(27))
+    run(erp)
+    assert close_followed_up(at(27, 11), erp.sessions) == 0
+
+    _pack_into(erp, first, open_shipment, at(28), "kb1-into")
+
+    assert close_followed_up(at(28, 11), erp.sessions) == 1
+    assert all(not task.is_open for task in tasks(erp))
+
+
+def test_a_newer_shipment_merged_away_still_counts_but_an_old_one_merged_in_does_not(erp):
+    first, second = register(erp, "КБ1"), register(erp, "КБ2")
+    accept(erp, first, now=at(23))
+    accept(erp, second, now=at(24))
+    run(erp)
+    early = ship(erp, first, now=at(24, 12))  # КБ1 упакована до своей новой задачи
+    old = ship(erp, second, now=at(25))
+    close_followed_up(at(25, 11), erp.sessions)
+    accept(erp, first, now=at(27))
+    run(erp)
+    # Новая отправка КБ1 после задачи — и сразу объединена в старую, до прохода арбитра.
+    newer = ship(erp, first, now=at(28))
+    _merge(erp, newer, old, at(28, 12))
+    assert close_followed_up(at(28, 13), erp.sessions) == 1
+
+    accept(erp, first, now=at(29))
+    run(erp)
+    # Объединение старой упаковки КБ1 (до задачи) само ничего не упаковывает — задача открыта.
+    _merge(erp, early, old, at(29, 12))
+    assert close_followed_up(at(29, 13), erp.sessions) == 0
+    assert [task.status.value for task in tasks(erp) if task.item_index == "КБ1"].count("open") == 1

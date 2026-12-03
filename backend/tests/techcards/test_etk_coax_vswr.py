@@ -20,7 +20,9 @@ ROWS = (
     {"coaxArticle": "SMA-C316F", "coaxWire": "RG-316", "КСВ": "≤1,41", "Частота до, ГГц": "18"},
 )
 CABLE = card_from_seed({"name": "RG-316", "max_operating_ghz": 3, "attenuation": [
-    {"freq_mhz": 100, "value": "0,2", "unit": "dB/m"}, {"freq_mhz": 1000, "value": "0,6325", "unit": "dB/m"}]}, 0)
+    {"freq_mhz": 100, "value": "0,2", "unit": "dB/m"}, {"freq_mhz": 1000, "value": "0,6325", "unit": "dB/m"},
+    # to 3 GHz: the band may not run past 2 × the table (review #1124); 0,2·√30 — the √f the old test extrapolated
+    {"freq_mhz": 3000, "value": "1,0954", "unit": "dB/m"}]}, 0)
 
 
 def _config() -> dict:

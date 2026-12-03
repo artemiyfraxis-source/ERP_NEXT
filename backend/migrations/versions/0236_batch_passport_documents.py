@@ -16,8 +16,8 @@ UNIQUE (задание, основание) и (задание, версия); �
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0235_batch_passport_documents"
-down_revision = "0234_item_passport_basis"
+revision = "0236_batch_passport_documents"
+down_revision = "0235_item_passport_basis"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
@@ -25,7 +25,7 @@ DESTRUCTIVE = False
 TABLE = "production_batch_passport_documents"
 TRIGGER = "trg_production_batch_passport_immutable"
 FUNCTION = "production_batch_passport_immutable"
-MESSAGE = "Выданный паспорт на партию не меняется (0235)"
+MESSAGE = "Выданный паспорт на партию не меняется (0236)"
 
 
 def upgrade() -> None:
@@ -73,7 +73,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     count = op.get_bind().execute(sa.text(f"SELECT count(*) FROM {TABLE}")).scalar_one()
     if count:
-        raise RuntimeError(f"{TABLE}: в архиве {count} выданных паспортов на партию (0235) — это документы заказчиков; "
+        raise RuntimeError(f"{TABLE}: в архиве {count} выданных паспортов на партию (0236) — это документы заказчиков; "
                            "откат их потерял бы")
     if op.get_bind().dialect.name == "postgresql":
         op.execute(f"DROP TRIGGER IF EXISTS {TRIGGER} ON {TABLE}")

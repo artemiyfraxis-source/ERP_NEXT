@@ -220,6 +220,18 @@ class FinishedGood:
             raise ShippingValidationError("Откатить приёмку можно только принятое в ERP и не упакованное")
         return replace(self, accepted=self.accepted - amount, version=self.version + 1)
 
+    def transfer_in(self, quantity: Decimal) -> FinishedGood:
+        """Штуки из запаса без заказа (0233) — в принятое КБ заявки ходом «transfer»: не больше, чем заказу ещё нужно
+        (`ordered − accepted`), — КБ сверх заказа не заполняется."""
+        amount = _positive(quantity, "Количество из запаса")
+        if self.accepted + amount > self.ordered:
+            left = max(self.ordered - self.accepted, Decimal("0"))
+            raise ShippingValidationError(
+                f"{self.project} {self.item_index}: заказано {_plain(self.ordered)} {self.unit}, уже принято "
+                f"{_plain(self.accepted)} — из запаса можно взять не больше {_plain(left)}")
+        return replace(self, accepted=self.accepted + amount, transferred=self.transferred + amount,
+                       version=self.version + 1)
+
     @property
     def register(self) -> GoodsRegister:
         return GoodsRegister(
@@ -607,6 +619,31 @@ class StockLot:
         """Ещё не передано в КБ заявок."""
         return self.quantity - self.assigned
 
+    def assign(self, quantity: Decimal) -> StockLot:
+        """Передать штуки партии в КБ заявки: не больше свободного (CHECK `assigned <= quantity` — страховка)."""
+        amount = _positive(quantity, "Количество из запаса")
+        if amount > self.free:
+            raise ShippingValidationError(
+                f"Партия {self.grn}: свободно {_plain(self.free)} {self.unit}, запрошено {_plain(amount)}")
+        return replace(self, assigned=self.assigned + amount, version=self.version + 1)
+
+
+@dataclass(frozen=True)
+class LotTransfer:
+    """Передача штук партии запаса в КБ (0233): ход «transfer» КБ (`move_id`) без акта; штуки КБ остаются под ГРН
+    партии (`grn`, читается из партии). `shipment_id` — заявка, для которой передали."""
+
+    id: UUID
+    lot_id: UUID
+    finished_good_id: UUID
+    move_id: UUID
+    quantity: Decimal
+    shipment_id: UUID | None
+    actor: str
+    actor_id: UUID
+    created_at: datetime
+    grn: str = ""
+
 
 ADDRESSEE_CONTACT_FIELDS =("shipping_point", "contact", "phone")
 ADDRESSEE_CARD_FIELDS = ("receiver", "shipping_point", "contact", "phone", "terms", "carrier", "upd_type")
@@ -881,16 +918,27 @@ class LineLot:
     grn: str
     quantity: Decimal
     act_id: UUID | None = None
+    # Штуки из передачи запаса без заказа в КБ (0233) — под ГРН партии запаса; тогда `act_id` пуст.
+    transfer_id: UUID | None = None
+
+    @property
+    def source(self) -> tuple[UUID | None, UUID | None]:
+        return self.act_id, self.transfer_id
 
 
 @dataclass(frozen=True)
 class ActStock:
     """Свободные штуки акта приёмки ГП: принято актом (за вычетом откатов в производство) минус взятое строками
-    отправок. Свободное не уходит ниже нуля."""
+    отправок. Свободное не уходит ниже нуля. С `transfer_id` — штуки передачи запаса в КБ (ГРН партии запаса)."""
 
     act_id: UUID | None
     grn: str
     free: Decimal
+    transfer_id: UUID | None = None
+
+    @property
+    def source(self) -> tuple[UUID | None, UUID | None]:
+        return self.act_id, self.transfer_id
 
 
 @dataclass(frozen=True)
@@ -902,32 +950,99 @@ class GoodLots:
     fallback: ActStock
     available: Decimal | None = None
 
-    def take(self, quantity: Decimal) -> tuple[tuple[LineLot, ...], GoodLots]:
+    def take(self, quantity: Decimal, held: tuple[LineLot, ...] = ()) -> tuple[tuple[LineLot, ...], GoodLots]:
+        """`held` — партии, уже стоящие в строке. В строке один ГРН — одна партия (UNIQUE строка+ГРН): вторая передача
+        той же партии запаса в эту строку не берётся, недобранное остаётся недобором строки (Σ взятого может быть меньше
+        `quantity`). Исторический остаток КБ без акта под её же ГРН сливается с актом этого ГРН, как раньше."""
         left = Decimal(quantity)
         if self.available is not None and left > self.available:
             raise ShippingValidationError("Нельзя набрать больше освобождённого остатка актов")
+        sources = {lot.grn: lot.source for lot in held}
         lots: list[LineLot] = []
         acts = []
+        skipped = False
         for act in self.acts:
             take = min(left, max(act.free, Decimal("0")))
+            if take > 0 and act.grn in sources and _clash(sources[act.grn], act.source):
+                skipped, take = True, Decimal("0")
             if take > 0:
-                lots.append(LineLot(act.grn, take, act.act_id))
+                sources.setdefault(act.grn, act.source)
+                lots.append(LineLot(act.grn, take, act.act_id, act.transfer_id))
                 left -= take
                 act = replace(act, free=act.free - take)
             acts.append(act)
-        if left > 0:
-            lots.append(LineLot(self.fallback.grn, left, self.fallback.act_id))
+        fallback = self.fallback
+        if left > 0 and not skipped and not (fallback.grn in sources and _clash(sources[fallback.grn], fallback.source)):
+            lots.append(LineLot(fallback.grn, left, fallback.act_id, fallback.transfer_id))
+            left = Decimal("0")
+        got = Decimal(quantity) - left
         return merge_lots((), tuple(lots)), replace(self, acts=tuple(acts),
-            available=self.available - quantity if self.available is not None else None)
+            available=self.available - got if self.available is not None else None)
+
+
+def _clash(held: tuple[UUID | None, UUID | None], added: tuple[UUID | None, UUID | None]) -> bool:
+    """Тот же ГРН из другого источника нельзя слить, только когда в деле передача запаса (штуки потеряли бы свою
+    передачу); акт и исторический остаток КБ под её ГРН (без акта) сливаются в партию акта, как до 0233."""
+    return held != added and (held[1] is not None or added[1] is not None)
 
 
 def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tuple[LineLot, ...]:
-    """Партии строки после добора: тот же ГРН складывается, новые — в конец."""
+    """Партии строки после добора: тот же ГРН складывается (источник — у первой), новые — в конец. Тот же ГРН из другой
+    передачи запаса слить нельзя (`_clash`) — штуки потеряли бы свою передачу."""
     merged: dict[str, LineLot] = {lot.grn: lot for lot in current}
     for lot in added:
         held = merged.get(lot.grn)
+        if held is not None and _clash(held.source, lot.source):
+            raise ShippingValidationError(f"ГРН {lot.grn}: в строке уже есть штуки этой партии из другого источника")
         merged[lot.grn] = replace(held, quantity=held.quantity + lot.quantity) if held else lot
     return tuple(merged.values())
+
+
+def upd_identity(shipment: Shipment) -> tuple[str, str, bool]:
+    """Чем отправка закрыта по УПД: документ, разрешение «без УПД» (пусто/нет — ничем). Документ с № — это № и дата:
+    один УПД, загруженный файлом в каждую отправку дважды (503К.7, 03.12.2026), — тот же УПД, копии файла не в счёт.
+    Без № документ узнаётся только по файлу."""
+    number = _delivery_key(shipment.upd_number)
+    if number:
+        return number, shipment.upd_date.isoformat() if shipment.upd_date else "", shipment.no_upd_approved_at is not None
+    return "", _delivery_key(shipment.upd_url), shipment.no_upd_approved_at is not None
+
+
+def upd_text(shipment: Shipment) -> str:
+    """«УПД № 599» / «файл УПД» / «разрешение «без УПД»» / «нет УПД» — для отказов и предупреждений."""
+    if shipment.upd_number.strip():
+        return f"УПД № {shipment.upd_number.strip()}"
+    if shipment.upd_url.strip():
+        return "файл УПД"
+    return "разрешение «без УПД»" if shipment.no_upd_approved_at is not None else "нет УПД"
+
+
+def lots_cover_picked(line: ShipmentLine) -> bool:
+    """Партии строки покрывают набранное ровно (0173): только такие строки можно складывать при объединении."""
+    return sum((lot.quantity for lot in line.lots), Decimal("0")) == line.picked
+
+
+# Поля доставки, которые сверяются при упаковке в существующую отправку и объединении отправок (владелец 03.12.2026).
+DELIVERY_FIELD_LABELS = {
+    "receiver": "организация", "shipping_point": "адрес", "contact": "получатель", "phone": "телефон",
+    "terms": "способ доставки", "carrier": "ТК", "upd_type": "тип УПД",
+}
+
+
+def _delivery_key(value: object) -> str:
+    """Значение поля для сравнения: перечисление — его значение, регистр и лишние пробелы не важны; пусто — ""."""
+    text = str(getattr(value, "value", value) or "")
+    return " ".join(text.split()).casefold()
+
+
+def delivery_conflicts(ours: Mapping[str, object], theirs: Mapping[str, object]) -> tuple[str, ...]:
+    """Поля доставки, где внесено с обеих сторон и по-разному. Пустое с одной стороны — не расхождение: штуки уходят
+    по внесённому (владелец 03.12.2026: «одним лотом отправляем»); «—» — внесённое значение («данных нет»)."""
+    return tuple(
+        label for key, label in DELIVERY_FIELD_LABELS.items()
+        if _delivery_key(ours.get(key)) and _delivery_key(theirs.get(key))
+        and _delivery_key(ours.get(key)) != _delivery_key(theirs.get(key))
+    )
 
 
 @dataclass(frozen=True)
@@ -1067,11 +1182,18 @@ class Shipment:
             if amount <= 0:
                 updated.append(line)
                 continue
-            taken[line.finished_good_id] = taken.get(line.finished_good_id, Decimal("0")) + amount
             source = stock.get(line.finished_good_id)
             if not isinstance(source, GoodLots):
                 source = GoodLots(acts=(), fallback=ActStock(None, str(source or ""), Decimal("0")))
-            added, stock[line.finished_good_id] = source.take(amount)
+            added, stock[line.finished_good_id] = source.take(amount, line.lots)
+            # Взять удалось меньше (вторая передача той же партии в строку не идёт) — остальное остаётся недобором.
+            got = sum((lot.quantity for lot in added), Decimal("0"))
+            available[line.finished_good_id] += amount - got
+            amount = got
+            if amount <= 0:
+                updated.append(line)
+                continue
+            taken[line.finished_good_id] = taken.get(line.finished_good_id, Decimal("0")) + amount
             lots = merge_lots(line.lots, added)
             updated.append(replace(line, picked=line.picked + amount, lots=lots, grn=lots[0].grn or None))
         if not taken:
@@ -1336,6 +1458,129 @@ class Shipment:
             lines.append(replace(line, picked=Decimal("0"), grn=None, lots=()))
         return replace(self, status=ShipmentStatus.CANCELLED, lines=tuple(lines), version=self.version + 1), released
 
+    def delivery(self) -> dict[str, object]:
+        """Данные доставки отправки — те же поля, что у карточки проекта и доставки КБ."""
+        return {key: getattr(self, key) for key in ADDRESSEE_CARD_FIELDS}
+
+    def _delivery_filled(self, values: Mapping[str, object]) -> Shipment:
+        """Пустые поля доставки — из `values`; внесённое не меняется. Взятое больше не идёт за карточкой проекта."""
+        taken: dict[str, object] = {}
+        for key in ADDRESSEE_CARD_FIELDS:
+            value = values.get(key)
+            if _delivery_key(getattr(self, key)) or not _delivery_key(value):
+                continue
+            if key == "terms":
+                value = DeliveryTerms(getattr(value, "value", value))
+            elif key == "upd_type":
+                value = UpdType(getattr(value, "value", value))
+            else:
+                value = str(value).strip()
+            taken[key] = value
+        return replace(self, **taken, inherited=self.inherited - taken.keys()) if taken else self
+
+    def add_pieces(self, goods: Sequence[tuple[FinishedGood, Decimal]], delivery: Mapping[str, object]) -> Shipment:
+        """«Упаковать в эту отправку» (владелец 03.12.2026, «одним лотом отправляем»): КБ, которой в отправке нет, —
+        новой строкой; у имеющейся «Заказано» растёт только на то, что сверх её недобранного. Доставка КБ (`delivery`)
+        не должна расходиться с отправкой; её пустые поля берутся из доставки КБ. Упакованная на время набора —
+        «Собрана» с прежними номерами PL/DN; набор и упаковку делает вызывающий."""
+        if self.status not in {ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED}:
+            raise ShippingValidationError("Добавить можно только в неотгруженную отправку")
+        if not goods:
+            raise ShippingValidationError("Не выбрано ни одной позиции с количеством")
+        if len({good.id for good, _ in goods}) != len(goods):
+            raise ShippingValidationError("Позиция готовой продукции указана дважды")
+        clashes = delivery_conflicts(self.delivery(), delivery)
+        if clashes:
+            raise ShippingValidationError(
+                f"У {self.pl_number or self.label} другие данные доставки ({', '.join(clashes)}), чем у выбранных КБ — "
+                "упакуйте новой отправкой или исправьте данные отправки")
+        lines = list(self.lines)
+        for good, quantity in goods:
+            amount = _positive(quantity, "Количество")
+            own = [at for at, line in enumerate(lines) if line.finished_good_id == good.id]
+            if not own:
+                lines.append(ShipmentLine.create(good, amount))
+                continue
+            short = sum((lines[at].shortage for at in own), Decimal("0"))
+            if amount > short:
+                first = lines[own[0]]
+                lines[own[0]] = replace(first, requested=first.requested + amount - short)
+        status = ShipmentStatus.ASSEMBLED if self.status == ShipmentStatus.PACKED else self.status
+        return replace(self._delivery_filled(delivery), lines=tuple(lines), status=status, version=self.version + 1)
+
+    def absorb(self, other: Shipment) -> tuple[Shipment, Shipment]:
+        """«Объединить» (владелец 03.12.2026): строки, партии ГРН и места `other` переходят сюда, `other` — «Отменена» с
+        пометкой «объединена с …». Штуки не возвращаются на склад и не набираются заново: набранное каждой КБ по двум
+        отправкам до и после одно и то же. Строка той же КБ складывается с имеющейся, если партии сходятся (тот же ГРН —
+        тот же источник), иначе переходит отдельной строкой. Данные доставки и документы не должны расходиться;
+        пустое здесь берётся из `other`."""
+        active = {ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED}
+        if self.id == other.id:
+            raise ShippingValidationError("Отправку нельзя объединить саму с собой")
+        if self.status not in active or other.status not in active:
+            raise ShippingValidationError("Объединить можно только неотгруженные отправки")
+        # УПД перечисляет состав отправки (решение 03.12.2026): объединять можно, только когда УПД (№, файл, разрешение
+        # «без УПД») одинаковы с обеих сторон или нет ни у одной; УПД исходной в итоговую не переносится.
+        if upd_identity(self) != upd_identity(other):
+            ours, theirs = (self, other) if upd_identity(self) != ("", "", False) else (other, self)
+            if upd_identity(theirs) == ("", "", False):
+                raise ShippingValidationError(
+                    f"У {ours.pl_number or ours.label} есть {upd_text(ours)}, у {theirs.pl_number or theirs.label} нет — "
+                    "объединение изменит состав УПД; сначала приведите УПД к одному")
+            raise ShippingValidationError(
+                f"У {self.pl_number or self.label} {upd_text(self)}, у {other.pl_number or other.label} {upd_text(other)} — "
+                "объединение изменит состав УПД; сначала приведите УПД к одному")
+        clashes = list(delivery_conflicts(self.delivery(), other.delivery()))
+        ours, theirs = _delivery_key(self.track_number), _delivery_key(other.track_number)
+        if ours and theirs and ours != theirs:
+            clashes.append("трек-номер")
+        if clashes:
+            raise ShippingValidationError(
+                f"{self.pl_number or self.label} и {other.pl_number or other.label}: разные данные ({', '.join(clashes)}) — "
+                "объединить нельзя")
+        lines = list(self.lines)
+        for line in other.lines:
+            at = None
+            if lots_cover_picked(line):
+                for position, held in enumerate(lines):
+                    if held.finished_good_id != line.finished_good_id or not lots_cover_picked(held):
+                        continue
+                    try:
+                        merge_lots(held.lots, line.lots)
+                    except ShippingValidationError:
+                        continue
+                    at = position
+                    break
+            if at is None:
+                lines.append(replace(line, id=uuid4()))
+                continue
+            held = lines[at]
+            lots = merge_lots(held.lots, line.lots)
+            lines[at] = replace(held, requested=held.requested + line.requested, picked=held.picked + line.picked,
+                                lots=lots, grn=(lots[0].grn if lots else held.grn) or None)
+        # Упакованное физически лежит в своих местах: места `other` (без раскладки — всё её набранное одним местом)
+        # идут после своих.
+        ours, theirs = _layout(self), _layout(other)
+        boxes = (*ours, *(replace(box, place=len(ours) + number) for number, box in enumerate(theirs, start=1)))
+        picked = any(line.picked > 0 for line in lines)
+        status = self.status if self.status != ShipmentStatus.NEW or not picked else ShipmentStatus.ASSEMBLED
+        documents = {key: getattr(other, key) for key in ("track_number", "tk_note")
+                     if not str(getattr(self, key) or "").strip() and str(getattr(other, key) or "").strip()}
+        if not self.manager.strip():
+            documents.update(manager=other.manager, manager_id=other.manager_id)
+        note = self.note
+        if other.note.strip():
+            note = "\n".join(part for part in (self.note, f"из {other.pl_number or other.label}: {other.note.strip()}") if part)
+        merged = replace(self._delivery_filled(other.delivery()), **documents, lines=tuple(lines), boxes=tuple(boxes),
+                         status=status, deadline=self.deadline or other.deadline, note=note, version=self.version + 1)
+        mark = f"Объединена с {self.pl_number or self.label}"
+        emptied = replace(
+            other, status=ShipmentStatus.CANCELLED, boxes=(), version=other.version + 1,
+            lines=tuple(replace(line, picked=Decimal("0"), grn=None, lots=()) for line in other.lines),
+            note="\n".join(part for part in (other.note, mark) if part),
+        )
+        return merged, emptied
+
 
 # Пустое в данных отправки: пробелы и прочерки («-», «—», «–», «_», «.») — как незаполненное поле (владелец 06.11.2026).
 _PLACEHOLDER = re.compile(r"[\s\-\u2010-\u2015\u2212_.]*")
@@ -1581,6 +1826,22 @@ def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBo
 def default_boxes(packed: list[PackedItem]) -> tuple[ShipmentBox, ...]:
     """Раскладки нет — один короб со всем упакованным (`shipBuildDocs_`)."""
     return (ShipmentBox(place=1, items=tuple(BoxItem(item.item_index, item.quantity) for item in packed)),)
+
+
+def _layout(shipment: Shipment) -> tuple[ShipmentBox, ...]:
+    """Места отправки как на печати: своя раскладка, иначе всё набранное одним местом; ничего не набрано — мест нет."""
+    if shipment.boxes:
+        return shipment.boxes
+    packed = packed_by_index(shipment.lines)
+    return default_boxes(packed) if packed else ()
+
+
+def boxes_with_added(before: Shipment, added: Mapping[str, Decimal]) -> tuple[ShipmentBox, ...]:
+    """Упаковка в существующую отправку: добавленные штуки (КБ → штук) — новым местом в конец; прежние места как были
+    (раскладки не было — прежнее набранное одним местом). Места потом правятся «Перевыпустить PL/DN»."""
+    items = tuple(BoxItem(index, _round2(quantity)) for index, quantity in added.items() if quantity > 0)
+    held = _layout(before)
+    return (*held, ShipmentBox(place=len(held) + 1, items=items)) if items else held
 
 
 def total_gross(boxes: tuple[ShipmentBox, ...]) -> str:

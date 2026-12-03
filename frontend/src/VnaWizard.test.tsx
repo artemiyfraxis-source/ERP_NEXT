@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./api";
 import { VnaBench } from "./VnaBench";
 import { otkProfileLine } from "./VnaConfigurator";
-import { nextSerial } from "./VnaWizard";
+import { VerdictBoard, nextSerial } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* Рабочее место ВАЦ без шагов (владелец 02.12.2026): сеанс → «Что меряем» сверху → одна главная кнопка по состоянию
@@ -69,6 +69,30 @@ const border = (decision: boolean): VnaBenchItem => ({
 const passedItem = (target: VnaBenchTarget = kb): VnaBenchItem => ({ ...border(false), target, connections: [border(false).connections[0]],
   verdict: { code: "pass", worst_vswr: 1.31, worst_mhz: 4890, norm_vswr: 1.45, uncertainty: 0.03, reason: "Соответствует норме ЭТК", final: true } });
 
+/** Choices for «Своя сборка» as the server gives them (02.12.2026): kinds of connectors, cable types with the type card. */
+const ADHOC_CHOICES = {
+  connectors: [
+    { article: "SMA-male (общий стандарт)", name: "", series: "SMA", gender: "вилка", angle: "прямой", mount: "на кабель", maker: "общий стандарт",
+      wires: [], cable_types: [], generic: true, vswr_text: "", vswr: null, max_ghz: 12.4 },
+    { article: "SMA-C316P", name: "Вилка SMA", series: "SMA", gender: "вилка", angle: "прямой", mount: "на кабель", maker: "RUICHI",
+      wires: ["RG-316"], cable_types: ["RG-316"], generic: false, vswr_text: "1,35", vswr: 1.35, max_ghz: 6 },
+    { article: "SMA-C174P", name: "Вилка SMA", series: "SMA", gender: "вилка", angle: "прямой", mount: "на кабель", maker: "RUICHI",
+      wires: ["RG-174"], cable_types: ["RG-174"], generic: false, vswr_text: "1,35", vswr: 1.35, max_ghz: 6 },
+  ], cables: ["RG-174", "RG-316"], maker_cables: ["RG-316 Baltic Signal BS3036"],
+  cable_types: [{ type: "RG-174", generic: "RG-174", cards: [] },
+    { type: "RG-316", generic: "RG-316", cards: [{ name: "RG-316 Baltic Signal BS3036", maker: "Baltic Signal", article: "BS3036" }] }],
+};
+
+/** Opens a picker and chooses the row whose text matches. */
+function pick(button: HTMLElement, row: string | RegExp) {
+  fireEvent.click(button);
+  const list = screen.getByRole("listbox");
+  const option = within(list).getAllByRole("option").find((item) => typeof row === "string"
+    ? item.textContent?.startsWith(row) : row.test(item.textContent ?? ""));
+  if (!option) throw new Error(`нет строки ${String(row)}`);
+  fireEvent.mouseDown(option);
+}
+
 it("finds the next unmeasured item and words the ETK profile in one line", () => {
   expect(nextSerial(overview.serials, 3)?.position).toBe(4);
   expect(nextSerial(overview.serials, 4)?.position).toBe(3);
@@ -124,35 +148,28 @@ it("preselects «Из ОТК» from the ОТК link with the profile by the ETK 
   expect(screen.getByRole("button", { name: "Откалибровать АКМ" })).toBeInTheDocument();
 });
 
-it("builds an own assembly in one row: maker cables first, the norm line, picked without a button, then «Измерить»", async () => {
+it("builds an own assembly with the two-step pickers: the norm line, picked without a button, then «Измерить»", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
-  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({
-    connectors: [
-      { article: "SMA-C174P", name: "Вилка SMA", series: "SMA", wires: ["RG-174"], vswr_text: "1,35", vswr: 1.35, max_ghz: 6 },
-      { article: "SMA-C316F", name: "Розетка SMA", series: "SMA", wires: ["RG-316"], vswr_text: "≤1,35", vswr: 1.35, max_ghz: 6 },
-    ], cables: ["RG-174", "RG-316", "RG-58 C/U, Baltic Signal BS1889"], maker_cables: ["RG-58 C/U, Baltic Signal BS1889"] });
+  vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue(ADHOC_CHOICES);
   const norm = vi.spyOn(vnaBenchApi, "adhocNorm").mockResolvedValue({ status: "ok", reason: "", vswrMax: 1.85, bandMhz: [1, 6000],
     s21Db: 0.3, lengthM: 0.15, cable: { name: "RG-316", lossDbM: 2 }, ends: [
-      { side: "A", article: "SMA-C174P", vswrText: "1,35", vswr: 1.35, maxGhz: 6 },
-      { side: "B", article: "SMA-C316F", vswrText: "≤1,35", vswr: 1.35, maxGhz: 6 }] });
-  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 6000], norm_vswr: 1.85,
-    connection_hint: "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P) — к порту 1, сторона Б (SMA-C316F) — к порту 2" });
+      { side: "A", article: "SMA-C316P", vswrText: "1,35", vswr: 1.35, maxGhz: 6 },
+      { side: "B", article: "SMA-C316P", vswrText: "1,35", vswr: 1.35, maxGhz: 6 }] });
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 6000], norm_vswr: 1.85 });
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Своя сборка" }));
-  const cable = await screen.findByLabelText("Кабель");
-  expect([...document.querySelectorAll("#vna-adhoc-cables option")].map((option) => option.getAttribute("value"))[0])
-    .toBe("RG-58 C/U, Baltic Signal BS1889");
-  fireEvent.change(cable, { target: { value: "RG-316" } });
-  fireEvent.change(screen.getByLabelText(/Разъём А/), { target: { value: "SMA-C174P" } });
-  expect(screen.getByText("Вилка SMA · КСВ 1,35 · до 6 ГГц")).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText(/Разъём Б/), { target: { value: "SMA-C316F" } });
+  expect(document.querySelector("datalist")).toBeNull();   // no raw browser list (owner 02.12.2026)
+  pick(await screen.findByRole("button", { name: /^Тип кабеля/ }), "RG-316");
+  pick(screen.getByRole("button", { name: /^Изготовитель кабеля/ }), /Изготовитель неизвестен — общий стандарт RG-316/);
+  pick(screen.getByRole("button", { name: /^Серия разъёма А/ }), "SMA");   // the one SMA plug for RG-316 is preselected
+  expect(screen.getByRole("button", { name: /^Разъём А: SMA-C316P/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "как А" }));
   expect(screen.getByText("Укажите длину сборки, мм")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Длина, мм"), { target: { value: "150" } });
   expect(await screen.findByText("КСВН ≤ 1,85 · 1 МГц–6 ГГц")).toBeInTheDocument();
-  expect(norm).toHaveBeenCalledWith({ connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 });
-  const adhoc = { kind: "adhoc", connector_a: "SMA-C174P", connector_b: "SMA-C316F", cable: "RG-316", length_mm: 150 };
-  await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", adhoc));
-  expect(screen.queryByRole("button", { name: "К замеру" })).not.toBeInTheDocument();
+  expect(norm).toHaveBeenCalledWith({ connector_a: "SMA-C316P", connector_b: "SMA-C316P", cable: "RG-316", length_mm: 150 });
+  await waitFor(() => expect(planned).toHaveBeenCalledWith("s1", { kind: "adhoc", connector_a: "SMA-C316P", connector_b: "SMA-C316P",
+    cable: "RG-316", length_mm: 150 }));
   expect(await screen.findByRole("button", { name: "Измерить" })).toBeEnabled();
 });
 
@@ -171,16 +188,23 @@ it("on «на границе» asks to re-measure first; a second «на гра�
 
   read.mockResolvedValue(state({ session: session({ items: [border(true)] }) }));
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-  const decide = vi.spyOn(vnaBenchApi, "decide").mockResolvedValue(state({ session: session({ items: [{ ...border(true),
-    verdict: { ...border(true).verdict!, code: "pass", final: true, decision_needed: false, reason: "Решение контролёра: принято" } }] }) }));
+  const decided = state({ session: session({ items: [{ ...border(true),
+    verdict: { ...border(true).verdict!, code: "pass", final: true, decision_needed: false, reason: "Решение контролёра: принято" } }] }) });
+  // Deterministic in the full run (#1101): after the decision every later read (a poll, a late preview) is the decided state.
+  const decide = vi.spyOn(vnaBenchApi, "decide").mockImplementation(async () => { read.mockResolvedValue(decided); return decided; });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("Перемер тоже на границе допуска — решите: принять или брак.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Перемерить" })).not.toBeInTheDocument();
+  // The item's screen goes onto the VNA first (preview); the decision waits until that action is over.
+  await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Принять" })).toBeEnabled());
   expect(screen.getByRole("button", { name: "Брак" })).toBeEnabled();
-  fireEvent.click(screen.getByRole("button", { name: "Принять" }));
-  expect(confirm).toHaveBeenCalledOnce();
-  await waitFor(() => expect(decide).toHaveBeenCalledWith("s1", "i1", 7, "accept"));
-  expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
+  await waitFor(() => {
+    if (!decide.mock.calls.length) fireEvent.click(screen.getByRole("button", { name: "Принять" }));
+    expect(decide).toHaveBeenCalledWith("s1", "i1", 7, "accept");
+  });
+  expect(confirm).toHaveBeenCalled();
+  expect(await screen.findByText("ГОДЕН", {}, { timeout: 3000 })).toBeInTheDocument();
   const action = screen.getByRole("region", { name: "Действие" });
   expect(await within(action).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
   expect(within(action).getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
@@ -260,7 +284,7 @@ it("opens the methodology page from the action row", async () => {
   // Тот же текст СТО ФРАК-002-2026, что «ОТК → Методики» (владелец 02.12.2026): оглавление и «Печать / PDF».
   const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
   expect(await within(sto).findByRole("navigation", { name: "Оглавление" })).toBeInTheDocument();
-  expect(within(sto).getByRole("heading", { level: 2, name: "13. Обработка результатов и критерии" })).toBeInTheDocument();
+  expect(within(sto).getByRole("heading", { level: 2, name: "13 Обработка результатов измерений и критерии соответствия" })).toBeInTheDocument();
   expect(within(sto).getByRole("button", { name: "Печать / PDF" })).toBeEnabled();
   fireEvent.click(within(sto).getByRole("button", { name: "Кратко: шаги на стенде" }));
   const page = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });
@@ -322,4 +346,19 @@ it("offers only the items of the OTK sample (in_sample) as the next to measure",
   const serials = [1, 2, 3, 4].map((position) => ({ ...overview.serials[0], position, serial_id: `s${position}`, latest: null, in_sample: position === 1 || position === 4 }));
   expect(nextSerial(serials, 1)?.position).toBe(4);
   expect(nextSerial(serials, 4)?.position).toBe(1);
+});
+
+it("shows the cross-check of the S2VNA adapter correction under the verdict: calm when it agrees, a warning when not", () => {
+  const agrees = "Сверка с поправкой ВАЦ: расхождение КСВН ≤ 0,002 (на 12,4 ГГц), затухания ≤ 0,01 дБ (на 15,0 ГГц) — сходится";
+  const item = passedItem();
+  const { rerender } = render(<VerdictBoard item={{ ...item, verdict: { ...item.verdict!, instrument_check: { status: "ok", line: agrees } } }}
+    plan={plan} running={false} />);
+  expect(screen.getByText(agrees).className).not.toContain("tone-warn");
+  const off = "Сверка с поправкой ВАЦ не сходится: расходится КСВН S22 на 0,012 (на 7,3 ГГц, допуск 0,005) — проверьте переход на порту 2";
+  rerender(<VerdictBoard item={{ ...item, verdict: { ...item.verdict!, instrument_check: { status: "warn", line: off } } }}
+    plan={plan} running={false} />);
+  expect(screen.getByText(off).className).toContain("tone-warn");
+  expect(screen.getByText("ГОДЕН")).toBeTruthy();   // the verdict stays ERP's
+  rerender(<VerdictBoard item={item} plan={plan} running={false} />);
+  expect(screen.queryByText(/Сверка с поправкой ВАЦ/)).toBeNull();
 });

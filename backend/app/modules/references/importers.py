@@ -915,6 +915,8 @@ COAX_CARD_COLUMNS = (
     "Наименование", "Ссылка", "Примечание", "Источник данных", "Артикул поставщика",
     # owner 01.12.2026: the connector's VSWR by band from the maker's sheet (or an analog's), `coax_vswr_bands`
     "КСВН по полосам", "КСВН по полосам, источник",
+    # 03.12.2026: the connector's insertion loss from its maker's document (`coax_vswr.insertion_loss_spec`)
+    "Вносимые потери", "Вносимые потери, источник",
 )
 
 # БД.ТЕР columns a load may bring before any row has them: the note on where a terminal's L− came from (owner

@@ -1,4 +1,4 @@
-"""0235_batch_passport_documents: архив паспортов на партию — ограничения, UNIQUE, запрет UPDATE, откат."""
+"""0236_batch_passport_documents: архив паспортов на партию — ограничения, UNIQUE, запрет UPDATE, откат."""
 
 import hashlib
 import sqlite3
@@ -11,8 +11,8 @@ import pytest
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_box_luhn_migration import _config
 
-PARENT = "0234_item_passport_basis"
-REVISION = "0235_batch_passport_documents"
+PARENT = "0235_item_passport_basis"
+REVISION = "0236_batch_passport_documents"
 PDF = b"%PDF-1.3 batch passport"
 
 
@@ -76,7 +76,7 @@ def test_down_refuses_while_a_batch_passport_is_archived_and_up_down_up_works_wh
     with sqlite3.connect(path) as db:
         _insert(db)
         db.commit()
-    with pytest.raises(RuntimeError, match="0235"):
+    with pytest.raises(RuntimeError, match="0236"):
         command.downgrade(config, PARENT)
     with sqlite3.connect(path) as db:
         db.execute("DELETE FROM production_batch_passport_documents")   # триггер запрещает только UPDATE

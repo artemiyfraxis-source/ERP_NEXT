@@ -15,8 +15,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0234_item_passport_basis"
-down_revision = "0233_finished_stock_lots"
+revision = "0235_item_passport_basis"
+down_revision = "0234_vna_file_limit"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
@@ -50,6 +50,6 @@ def downgrade() -> None:
     issued = op.get_bind().execute(sa.text(
         f"SELECT count(*) FROM {TABLE} WHERE basis_key LIKE 'review:%' OR basis_key LIKE 'box:%'")).scalar_one()
     if issued:
-        raise RuntimeError(f"{TABLE}: {issued} паспортов изделий без замера КСВН (0234) — это выданные документы; "
+        raise RuntimeError(f"{TABLE}: {issued} паспортов изделий без замера КСВН (0235) — это выданные документы; "
                            "откат их потерял бы")
     _replace(NARROW)

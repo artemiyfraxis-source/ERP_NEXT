@@ -35,14 +35,14 @@ router = APIRouter(prefix="/api/production/qc", tags=["production"])
 CHECK_TITLES = {"visual": "Внешний осмотр", "dimensions": "Размеры", "vswr": "КСВН", "continuity": "Прозвонка"}
 _VSWR = re.compile(r"КСВН|S11|S22", re.IGNORECASE)
 _CONTINUITY = re.compile(r"прозвон|целостност|обрыв|замыкан|тестер|сопротивлени[ея] (?:цеп|изоляц)", re.IGNORECASE)
-_DIMENSIONS = re.compile(r"\d\s*мм\b|±|длин|размер|штангенциркул|рулетк|линейк|микрометр|высот[аы] обжима", re.IGNORECASE)
+_DIMENSIONS = re.compile(r"\d\s*мм\b|±|длин|размер|штангенциркул|ШЦ-?I\b|рулетк|линейк|микрометр|высот[аы] обжима", re.IGNORECASE)
 _VISUAL_METHOD = re.compile(r"визуально|лупа", re.IGNORECASE)
-_DIMENSION_METHOD = re.compile(r"штангенциркул|линейк|рулетк|микрометр", re.IGNORECASE)
+_DIMENSION_METHOD = re.compile(r"штангенциркул|ШЦ-?I\b|линейк|рулетк|микрометр", re.IGNORECASE)
 _CONTINUITY_METHOD = re.compile(r"тестер", re.IGNORECASE)
 _VSWR_METHOD = re.compile(r"ВАЦ", re.IGNORECASE)
 # Измерительный инструмент из метода СТО или текста шага ЭТК → как узнать его в реестре СИ.
 _TOOLS: tuple[tuple[str, re.Pattern[str], re.Pattern[str]], ...] = (
-    ("Штангенциркуль", re.compile(r"штангенциркул", re.IGNORECASE), re.compile(r"штангенциркул|ШЦ", re.IGNORECASE)),
+    ("Штангенциркуль", re.compile(r"штангенциркул|ШЦ-?I\b", re.IGNORECASE), re.compile(r"штангенциркул|ШЦ", re.IGNORECASE)),
     ("Микрометр", re.compile(r"микрометр", re.IGNORECASE), re.compile(r"микрометр", re.IGNORECASE)),
     ("Линейка", re.compile(r"линейк", re.IGNORECASE), re.compile(r"линейк", re.IGNORECASE)),
     ("Рулетка", re.compile(r"рулетк", re.IGNORECASE), re.compile(r"рулетк", re.IGNORECASE)),
@@ -91,8 +91,11 @@ def _methods(rows: list[dict[str, str]], method: re.Pattern[str]) -> list[str]:
     """Методы контроля СТО одного вида, без уточнений в скобках и без повторов: «Визуально», «Лупа 4×»."""
     found: dict[str, str] = {}
     for row in rows:
-        for part in re.split(r"[;/,]", row["method"]):
+        # СТО ред. 4 пишет сокращённо: «ШЦ-I», «Лупа изм. 10×» (= ЛИ-3-10×, та же «Лупа 10×»), «0,001 мм» — запятая в числе не делит.
+        for part in re.split(r"[;/]|,(?!\d)", row["method"]):
             part = re.sub(r"\s*\([^)]*\)", "", part).strip()
+            part = re.sub(r"^(лупа)\s+изм\.\s*", r"\1 ", part, flags=re.IGNORECASE)
+            part = re.sub(r"^ШЦ-?I\b", "Штангенциркуль", part)
             if part and method.search(part):
                 found.setdefault(part.casefold(), part[:1].upper() + part[1:])
     return list(found.values())

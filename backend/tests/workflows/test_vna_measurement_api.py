@@ -12,7 +12,7 @@ from app.main import app
 from app.modules.production.infrastructure import (ProductionInstrumentRow, ProductionOperationRow,
     ProductionTaskRow, SqlAlchemyProductionUnitOfWork)
 from app.modules.production.rf_infrastructure import RfRepository
-from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaSessionRepository
+from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaSessionRepository, VnaSessionRow
 from app.modules.warehouse import scan_jobs
 from app.workflows import vna_measurement_api as api
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
@@ -223,6 +223,44 @@ def test_lost_ack_and_restore_failure_keep_lease_until_explicit_recovery(env):
     assert send(env, restore, payload).status_code == 200
     assert get_view(env, view)["state"] == "recovery_required"
     assert create(env).status_code == 409
+
+
+def test_a_long_profile_scales_the_lost_answer_fence_and_tells_the_agent(env):
+    """СТО ред. 3, прил. А.2 (Р-4): a КБ profile of 9000 points takes longer to calibrate and sweep — the command
+    carries `limit_s` 270 (120 с × 9000 / 4001) for the agent and the server waits 180 × 9000 / 4001 ≈ 405 с before
+    calling the answer lost; a profile up to 4001 points keeps 120 / 180 с and no `limit_s`."""
+    from types import SimpleNamespace
+
+    from app.modules.production.vna_session_infrastructure import agent_limit_s, command_timeout
+
+    small = SimpleNamespace(snapshot={"profile": {"points": 4001}})
+    assert agent_limit_s(small) is None and command_timeout(small) == timedelta(seconds=180)
+    assert agent_limit_s(SimpleNamespace(snapshot={})) is None
+    view = start(env)
+    with env[3]() as session:
+        row = session.get(VnaSessionRow, UUID(view["id"]))
+        row.snapshot = {**row.snapshot, "profile": {**row.snapshot["profile"], "points": 9000}}
+        session.commit()
+    command = poll(env).json()["job"]
+    assert command["limit_s"] == 270
+    env[2].now += timedelta(seconds=181)
+    assert get_view(env, view)["state"] != "recovery_required"
+    env[2].now += timedelta(seconds=405 - 181)
+    assert get_view(env, view)["state"] == "recovery_required"
+
+
+def test_a_vna_result_at_the_vna_maximum_fits_the_request_body_limit():
+    """СТО-002 ред. 3, прил. А.2 (Р-4): a КБ is swept on the VNA's maximum — 20001 points on four traces is a .s2p of
+    ~4,5 MB, ~6 MB in base64; the file limit is 6 МиБ (0234) and the VNA command result path accepts the handler's 9 МиБ."""
+    from app.modules.production.vna_sessions import ARTIFACT_LIMIT
+    from app.modules.production.vswr import VSWR_FILE_LIMIT
+
+    assert ARTIFACT_LIMIT == VSWR_FILE_LIMIT == 6 * 1024 * 1024 and 20001 * (32 + 48 * 4) + 4096 <= ARTIFACT_LIMIT
+    from app.shared.http_limits import RequestBodyLimitMiddleware
+
+    limits = next(dict(m.kwargs["path_limits"]) for m in app.user_middleware if m.cls is RequestBodyLimitMiddleware)
+    path = "/api/stock/vna/commands/00000000-0000-0000-0000-000000000001/result"
+    assert next(value for prefix, value in limits.items() if path.startswith(prefix)) == 9 * 1024 * 1024
 
 
 def test_human_wait_does_not_expire(env):

@@ -5,7 +5,7 @@
 N / без проверки» (`otk_sample.OtkState.sampled`), получает один паспорт на партию вместо паспортов изделий: «Паспорт»
 по изделию, его PDF, печать и электронный паспорт по QR изделия показывают паспорт его партии.
 
-- Номер «ПС.<проект>.<КБ>.П<n>»: n закрепляется первой выдачей (архив 0235) — наибольший уже выданный n того же
+- Номер «ПС.<проект>.<КБ>.П<n>»: n закрепляется первой выдачей (архив 0236) — наибольший уже выданный n того же
   проекта и изделия + 1, под замком задания и проекта; номер первой выдачи UNIQUE, гонка — следующий номер. До первой
   выдачи JSON и экраны показывают номер, который будет выдан.
 - Содержание — тот же лист, что паспорт изделия (`passport_sheet.py`): шапка «Паспорт на партию» с номером и QR
@@ -589,7 +589,7 @@ def batch_passport(task_id: UUID, _principal: Annotated[Principal, Depends(passp
 @router.get("/tasks/{task_id}/batch-passport.pdf")
 def batch_passport_pdf_route(task_id: UUID, principal: Annotated[Principal, Depends(passport_print_principal)], now: Now,
                              factory: Factory, techcards: Techcards, refs: Refs, download: bool = False) -> Response:
-    """PDF паспорта на партию: первая выдача кладёт его в архив (0235), дальше — те же байты до нового основания."""
+    """PDF паспорта на партию: первая выдача кладёт его в архив (0236), дальше — те же байты до нового основания."""
     task = _task(factory, task_id)
     if not is_batch_task(techcards, task):
         raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
