@@ -49,16 +49,27 @@ def parse_number(value: object) -> float | None:
     return float(found.group().replace(",", ".")) if found else None
 
 
-_LIMIT = re.compile(r"(?:[≤<]|не\s+более)\s*(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+# A number in a КСВ cell with what stands before and after it: «≤» / «<» / «не более» before — a limit; a unit after
+# (ГГц, МГц, дБ…) — a frequency or a loss, never a VSWR («КСВН ≤1,25 при f ≤ 6 ГГц»).
+_VSWR_TOKEN = re.compile(r"((?:[≤<]|не\s+более)\s*)?(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)(\s*(?:ГГц|МГц|кГц|Гц|GHz|MHz|kHz|Hz|дБ|dB|%))?",
+                         re.IGNORECASE)
+VSWR_CEILING = 3.0  # a connector VSWR is never ≥ 3; such a number in the cell is a frequency or a count
 
 
 def parse_vswr(value: object) -> float | None:
-    """КСВ of a connector from the БД.КОАКС cell; a value below 1 is not a VSWR — None. A cell with limits by band
-    («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the worst of its limits, never the first (the best) band
-    (audit 01.12.2026: 708К. got 1,07 instead of 1,22); one limit or none — its first number, as before."""
-    limits = [float(found.replace(",", ".")) for found in _LIMIT.findall(str(value or ""))]
-    number = max(limits) if limits else parse_number(value)
-    return number if number is not None and number >= 1 else None
+    """КСВ of a connector from the БД.КОАКС cell, or None. Numbers followed by a unit (ГГц, МГц, дБ…) and numbers outside
+    1 ≤ КСВ < 3 are not a VSWR. A cell with limits by band («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the
+    worst of its limits, never the first (the best) band (audit 01.12.2026: 708К. got 1,07 instead of 1,22); no limit —
+    its first such number, as before."""
+    limits, plain = [], []
+    for prefix, number, unit in _VSWR_TOKEN.findall(str(value or "")):
+        if unit.strip():
+            continue
+        (limits if prefix else plain).append(float(number.replace(",", ".")))
+    limits = [number for number in limits if 1 <= number < VSWR_CEILING]
+    if limits:
+        return max(limits)
+    return plain[0] if plain and 1 <= plain[0] < VSWR_CEILING else None
 
 
 def parse_max_ghz(value: object) -> float | None:
@@ -357,10 +368,17 @@ def vswr_norm(
     steps_of = {end["article"]: connector_bands(rows, end["article"]) for end in found}
     for end in found:
         # Rule А (owner 01.12.2026): the connector's КСВН at the top of the norm band, from its step list.
-        step = vswr_at(steps_of[end["article"]], band_to / 1000 if band_to is not None else None)
+        steps = steps_of[end["article"]]
+        step = vswr_at(steps, band_to / 1000 if band_to is not None else None)
         if step is not None:
             end["vswr"] = step[1]
             end["vswrBand"] = {"toGhz": step[0], "vswr": step[1]}
+        elif steps:
+            # The band reaches above the connector's last step («Частота до» raised by its own page above the steps of
+            # an analog, N-111L: steps to 8 ГГц, frequency 11): the worse of its steps and its single «КСВ», never
+            # the looser single value alone (review #1124).
+            worst = max(vswr for _top, vswr in steps)
+            end["vswr"] = max(worst, end["vswr"]) if end["vswr"] is not None else worst
     length = parse_number(length_mm)
     length_m = round(length / 1000, 4) if length else None
     loss_top = loss_db_m(curve, band_to) if band_to is not None else None

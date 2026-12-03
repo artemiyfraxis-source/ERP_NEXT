@@ -133,7 +133,24 @@ def main(argv: list[str] | None = None) -> int:
     print(f"КСВН по полосам ({mode}): разъёмов в файле {bands['connectors']}, строк записано {len(bands['written'])}"
           + "".join(f"\n  — оставлено: {line}" for line in bands["kept"])
           + "".join(f"\n  — нет в БД.КОАКС: {article}" for article in bands["missing"]))
+    print(corrections_summary(corrections, mode))
     return 0
+
+
+def corrections_summary(report: dict, mode: str) -> str:
+    """«Исправления по документам изготовителей»: per correction of the file — rows written, already corrected, kept
+    with another value, reverted by the owner (the journal shows the correction), or no such row."""
+    lines = [f"Исправления по документам изготовителей ({mode}): исправлений в файле {report['corrections']}, "
+             f"ячеек записано {len(report['written'])}, оставлено {len(report['kept'])}, строк нет {len(report['missing'])}"]
+    base_label = {"coax": "БД.КОАКС", "cab_coax": "Коаксиальные кабели"}
+    for item in report["entries"]:
+        found = [f"записано {item['written']}"] if item["written"] else []
+        found += [f"уже исправлено {item['already']}"] if item["already"] else []
+        found += [f"старое значение другое {item['differs']}"] if item["differs"] else []
+        found += [f"владелец вернул {item['reverted']}"] if item["reverted"] else []
+        lines.append(f"  — {base_label[item['base']]}, {item['label']}: " + (", ".join(found) or "строки нет"))
+    lines += [f"     оставлено: {line}" for line in report["kept"]]
+    return "\n".join(lines)
 
 
 def names_summary(report: dict, mode: str) -> str:

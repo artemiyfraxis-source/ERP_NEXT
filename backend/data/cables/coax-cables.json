@@ -5305,15 +5305,14 @@
     "bend_dynamic_mm": 54,
     "temp_min_c": -40,
     "temp_max_c": 85,
-    "weight_g_m": 56.4,
-    "return_loss_db": 20
+    "weight_g_m": 56.4
    },
    "param_notes": {
     "impedance_ohm": "50 ±2",
     "voltage_max_v": "1.4 кВ RMS рабочее, 5.0 кВ RMS испыт. (Prysmian)",
     "max_power_w": "Prysmian, 25 °C: 350 Вт @50 МГц, 86 @400, 32 @3000, 22 @5800",
     "mechanical": "5×D без нагрузки / 10×D с нагрузкой (Prysmian); монтаж −15…+55 °C",
-    "return_loss_db": "Prysmian (Draka) HF29E RG 223 v1.0 19.08.20: «Return loss (dB) several peaks are allowed» ≥27 на 100 МГц, ≥23,5 на 1 ГГц, ≥21,5 на 2 ГГц, ≥21 на 4–5 ГГц, ≥20 на 10 ГГц — в карточке наименьшее, 20 дБ (выше 10 ГГц не нормировано)"
+    "return_loss_note": "Prysmian (Draka) HF29E RG 223 v1.0 19.08.20: «Return loss (dB) several peaks are allowed» ≥27 на 100 МГц, ≥23,5 на 1 ГГц, ≥21,5 на 2 ГГц, ≥21 на 4–5 ГГц, ≥20 на 10 ГГц — справочно: карточка типа, а вариант (б) нормы берёт RL только у карточки изготовителя кабеля цеха (ревью #1124)"
    },
    "notes_ru": "Двойная посеребрённая оплётка (96 % каждая); экранирование в дБ производители не публикуют («>85 дБ» не подтверждено). PE не ограничивает кабель частотой 3 ГГц: паспорт до 12.4 ГГц, затухание опубликовано до 5.8 ГГц (1.21 дБ/м). Span 3 ГГц — выбор цеха, можно расширить до 5.8 ГГц с N/TNC/SMA.",
    "sources": [
@@ -5350,12 +5349,6 @@
      "was": "нет",
      "now": "по MIL-DTL-17/84C (31.10.2014) (Figure 2)",
      "why": "03.12.2026, норма затухания сборки берёт максимум; https://landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss84.pdf"
-    },
-    {
-     "field": "return_loss_db",
-     "was": "нет",
-     "now": "20",
-     "why": "03.12.2026, паспорт Prysmian HF29E: ≥20 дБ до 10 ГГц; https://www.prysmian.com/sites/www.prysmian.com/files/media/documents/hf29e.pdf"
     }
    ],
    "confidence": "высокая",

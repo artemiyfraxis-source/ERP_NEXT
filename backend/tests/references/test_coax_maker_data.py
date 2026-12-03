@@ -17,6 +17,7 @@ from app.modules.references.coax_vswr import (
 from app.modules.references.coax_vswr_bands import seed_changes, seed_entries
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.load_cables import BANDS_FILE, CORRECTIONS_FILE, DEFAULT_FILE, read_seed
+from app.modules.references.load_cables import corrections_summary
 from app.modules.references.load_mirror import ACTOR, BUNDLED_MIRROR, load_mirror
 from tests.references.test_load_mirror import sessions, uow  # noqa: F401  (fixtures)
 
@@ -30,6 +31,16 @@ def test_a_stepped_vswr_cell_reads_as_its_worst_band_not_its_first():
     assert parse_vswr("≤1,3 (прямой; ориентир — Радиолаб, серия N, 0–11 ГГц)") == 1.3
     assert parse_vswr("КСВН не более 1,2") == 1.2
     assert parse_vswr("1.35") == 1.35 and parse_vswr("0,5") is None and parse_vswr("") is None
+
+
+def test_frequencies_and_losses_in_a_vswr_cell_are_not_a_vswr():
+    """Review #1124: «КСВН ≤1,25 при f ≤ 6 ГГц» gave 6,0 — a number followed by a unit is a frequency or a loss, and a
+    connector VSWR is never ≥ 3."""
+    assert parse_vswr("КСВН ≤1,25 при f ≤ 6 ГГц") == 1.25
+    assert parse_vswr("КСВН ≤ 1,3 до 18 ГГц, вносимые потери ≤ 0,1 дБ") == 1.3
+    assert parse_vswr("VSWR < 1.35 (DC - 6 GHz); RL ≥ 20 dB") == 1.35
+    assert parse_vswr("f ≤ 6") is None and parse_vswr("6 ГГц") is None and parse_vswr("≤ 3,5") is None
+    assert parse_vswr("12,4") is None  # a frequency cell pasted into «КСВ»
 
 
 def test_insertion_loss_spec_formula_and_steps():
@@ -88,7 +99,7 @@ def test_the_committed_cards_carry_mil_maxima_and_the_new_type_cards():
     # a return loss only where a maker's document gives it (MIL SRL stays a note — owner's decision)
     with_rl = {name for name, card in cards.items() if card.params.get("return_loss_db") is not None}
     assert with_rl == {"RG-58 C/U", "RG-58 A/U Baltic Signal BS1872", "5D-FB CCA PVC Baltic Signal BS1896",
-                       "8D-FB CCA PVC Baltic Signal BS1919", "RG-316 Baltic Signal BS3036", "RG-223"}
+                       "8D-FB CCA PVC Baltic Signal BS1919", "RG-316 Baltic Signal BS3036"}
     assert "structural_return_loss" in cards["RG-316"].param_notes
 
 
@@ -173,10 +184,61 @@ def test_corrections_are_written_once_and_a_mirror_reload_keeps_them(uow):  # no
     again = apply_reference_corrections(document, ACTOR, NOW, uow)
     assert dry["written"] == first["written"] and len(first["written"]) == 2
     assert len(first["kept"]) == 1 and "Наружный диаметр" in first["kept"][0]
-    assert first["missing"] == ["НЕТ-ТАКОГО (КСВ)"] and again["written"] == []
+    assert first["missing"] == ["НЕТ-ТАКОГО — КСВ «» → «1,2»"] and again["written"] == []
     load_mirror(BUNDLED_MIRROR, uow, dry_run=False, now=NOW)
     with uow:
         rg316 = next(record for record in uow.tech_operations.list(tab=TechOperationTab.CAB_COAX, query="RG316", limit=50)
                      if record.fields.get("Марка") == "RG316")
     assert rg316.edited_in_erp and rg316.fields["Частота до, ГГц"] == "6"
     assert "03.12.2026: Частота до, ГГц «» → «6» — Baltic Signal BS3036" in rg316.fields["Источник данных"]
+
+
+def test_above_the_last_step_the_connector_keeps_the_worse_of_its_steps_and_its_single_vswr():
+    """Review #1124: N-111L — steps to 8 ГГц (АМЭЛ analog ≤1,53), «Частота до» 11 by its own page; a band up to 11 ГГц
+    must not fall back to a looser single «КСВ» above the steps."""
+    rows = [{"Артикул": "N-111L", "КСВ": "≤1,3", "Частота до, ГГц": "11",
+             "КСВН по полосам": '[{"to_ghz": 8, "vswr": 1.53}]'},
+            {"Артикул": "N-231L", "КСВ": "≤1,6", "Частота до, ГГц": "11",
+             "КСВН по полосам": '[{"to_ghz": 8, "vswr": 1.53}]'}]
+    norm = vswr_norm([("A", "N-111L"), ("B", "N-231L")], rows, None, "", 500)
+    assert norm["bandMhz"] == [1.0, 11000.0]
+    assert [end["vswr"] for end in norm["ends"]] == [1.53, 1.6]
+    assert all("vswrBand" not in end for end in norm["ends"])
+    inside = vswr_norm([("A", "N-111L"), ("B", "N-231L")], [{**row, "Частота до, ГГц": "8"} for row in rows], None, "", 500)
+    assert [end["vswr"] for end in inside["ends"]] == [1.53, 1.53]
+
+
+def test_a_cable_name_matches_by_the_generators_cable_key():
+    """Review #1124: the corrections file says «RG-316», the mirror and prod rows say «RG316»."""
+    entries = correction_entries({"corrections": [
+        {"base": "cab_coax", "match": {"Марка": "RG-316"}, "field": "Частота до, ГГц", "old": "3", "new": "6",
+         "source": "BS3036"}]})
+    for spelling in ("RG316", "rg 316", "RG-316"):
+        assert correction_changes({"Марка": spelling, "Частота до, ГГц": "3"}, entries, "cab_coax", "x")[0]
+    assert correction_changes({"Марка": "RG316-D", "Частота до, ГГц": "3"}, entries, "cab_coax", "x") == ({}, [])
+
+
+def test_a_correction_the_owner_took_back_is_not_written_again():
+    entries = correction_entries({"corrections": [
+        {"base": "coax", "match": {"Артикул": "N-111L"}, "field": "Частота до, ГГц", "old": "8", "new": "11",
+         "source": "страница изготовителя"}]})
+    first, _kept = correction_changes({"Артикул": "N-111L", "Частота до, ГГц": "8"}, entries, "coax", "03.12.2026")
+    reverted = {"Артикул": "N-111L", **first, "Частота до, ГГц": "8"}  # the owner put 8 back, the journal stays
+    assert correction_changes(reverted, entries, "coax", "04.12.2026") == ({}, [])
+
+
+# The bundled mirror (28.09.2026) spells the cables «RG316», «RG402»… and has no «Частота до» yet: every correction finds
+# its row by the cable key; only N-231L came to БД.КОАКС later (12.10, gsm-repiteri).
+MIRROR_FOUND = {"N-111L", "SMA-C58P", "TNC-C58J", "RG-316", "5D-FB", "8D-FB", "RG-58 C/U", "RG-402", "RG-405", "RG-142",
+                "RG-174"}
+
+
+def test_the_committed_corrections_find_their_rows_in_the_bundled_mirror(uow):  # noqa: F811
+    load_mirror(BUNDLED_MIRROR, uow, dry_run=False, now=NOW)
+    report = apply_reference_corrections(read_seed(CORRECTIONS_FILE), ACTOR, NOW, uow, dry_run=True)
+    found = {item["label"].split(" — ")[0] for item in report["entries"]
+             if any(item[key] for key in ("written", "already", "differs", "reverted"))}
+    assert found == MIRROR_FOUND
+    text = corrections_summary(report, "проверка")
+    assert text.startswith("Исправления по документам изготовителей (проверка): исправлений в файле 12")
+    assert "Коаксиальные кабели, RG-316 — Частота до, ГГц «3» → «6»:" in text

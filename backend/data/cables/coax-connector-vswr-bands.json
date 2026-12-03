@@ -44,8 +44,8 @@
    "bands": [{"to_ghz": 1, "vswr": 1.11}, {"to_ghz": 3, "vswr": 1.13}, {"to_ghz": 6, "vswr": 1.33}],
    "basis": "maker",
    "source": "изготовитель: Rosenberger Technical Data Sheet 59K25H-1M4A4 «Return loss ≥26 dB DC–1 GHz, ≥24 dB DC–3 GHz, ≥17 dB DC–6 GHz» https://products.rosenberger.com/_ocassets/db/59K25H-1M4A4.pdf (выписка 25.10.2026); КСВН = (1+10^(−RL/20))/(1−10^(−RL/20))",
-   "insertion_loss": {"steps": [{"to_ghz": 1, "db": 0.1}]},
-   "insertion_loss_source": "изготовитель: Rosenberger Technical Data Sheet 59K25H-1M4A4 «Insertion loss 0.1 dB @ 1 GHz» (одна точка; выше 1 ГГц изготовитель потерь не нормирует) https://products.rosenberger.com/_ocassets/db/59K25H-1M4A4.pdf; открыто 03.12.2026"
+   "insertion_loss": {"sqrt_k": 0.1, "to_ghz": 6},
+   "insertion_loss_source": "изготовитель: Rosenberger Technical Data Sheet 59K25H-1M4A4 «Insertion loss 0.1 dB @ 1 GHz», «Frequency DC to 6 GHz» https://products.rosenberger.com/_ocassets/db/59K25H-1M4A4.pdf; одна точка — взята формула 0,1·√f(ГГц) (на 1 ГГц равна паспорту; та же, что у 59K13O того же ряда FAKRA-HF), решение ревью #1124; открыто 03.12.2026"
   },
   {
    "article": "AMK11D-1M4Z5-Z",
