@@ -893,6 +893,7 @@ export function manualConfig(state: ManualState, base: Record<string, unknown>):
     };
   });
   return {
+    ...(base.otkControl ? { otkControl: base.otkControl } : {}),
     ...state.extra, mode: MANUAL_MODE, assemblyIndex: base.assemblyIndex, assemblyName: base.assemblyName, partQty: base.partQty, ops,
     route: { ...route, blocks }, ...(state.kdDropped?.length ? { kdDropped: [...state.kdDropped] } : {}),
     ...(state.kdVersion ? { kdHarnessVersion: state.kdVersion } : {}),

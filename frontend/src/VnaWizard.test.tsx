@@ -317,3 +317,9 @@ it("explains a plan refusal from the registry in plain words next to the main bu
   expect(await within(action).findByText(/Нет доступного подтверждённого АКМ.*Проверьте карточку АКМ в реестре СИ/)).toBeInTheDocument();
   expect(within(action).getByRole("button", { name: "Измерить" })).toBeDisabled();
 });
+
+it("offers only the items of the OTK sample (in_sample) as the next to measure", () => {
+  const serials = [1, 2, 3, 4].map((position) => ({ ...overview.serials[0], position, serial_id: `s${position}`, latest: null, in_sample: position === 1 || position === 4 }));
+  expect(nextSerial(serials, 1)?.position).toBe(4);
+  expect(nextSerial(serials, 4)?.position).toBe(1);
+});

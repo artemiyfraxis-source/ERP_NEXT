@@ -95,3 +95,22 @@ it("says what to do when there are no passports and shows a failure", async () =
   render(<ProductionPassports />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Раздел закрыт");
 });
+
+it("a КБ with a batch passport shows one batch row with number, quantity, factory numbers, status and actions", async () => {
+  const batchCard: PassportProjectCard = { ...CARD, kbs: [{ item: "КБ2", name: "Партия", items: [], batches: [
+    { task_id: "t2", item: "КБ2", name: "Партия", number: "ПС.591К.3.КБ2.П1", quantity: 500, task_quantity: 500, numbers: "FRX.591К.3.КБ2.1 – FRX.591К.3.КБ2.500",
+      status: "ready", reason: "", version: null, issued_at: null, pdf_url: "/api/production/qc/tasks/t2/batch-passport.pdf", public_url: "https://erp.example/p/x" },
+  ] }] };
+  serve((path) => path.startsWith("/api/production/passports/project") ? json(batchCard) : answer(path));
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog", { name: "Паспорта — проект 591К.3" });
+  const table = await within(dialog).findByRole("table", { name: "Паспорта на партию" });
+  const row = within(table).getByText("ПС.591К.3.КБ2.П1").closest("tr")!;
+  expect(row).toHaveTextContent("500 из 500 шт");
+  expect(row).toHaveTextContent("FRX.591К.3.КБ2.1 – FRX.591К.3.КБ2.500");
+  expect(row).toHaveTextContent("Готов к выдаче");
+  expect(within(row).getByRole("link", { name: "PDF" })).toHaveAttribute("href", "/api/production/qc/tasks/t2/batch-passport.pdf");
+  expect(within(row).getByRole("button", { name: "Печать ПС.591К.3.КБ2.П1" })).toBeInTheDocument();
+  expect(within(row).getByRole("link", { name: "Открыть" })).toBeInTheDocument();
+});
