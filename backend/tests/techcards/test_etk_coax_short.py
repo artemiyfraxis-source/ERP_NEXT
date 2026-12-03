@@ -210,7 +210,7 @@ def test_vswr_resolves_band_limit_and_coverage_without_provenance(norm, toleranc
 
 
 def test_short_vswr_measures_both_ends_after_warm_up_with_numeric_torques():
-    """СТО ФРАК-001-2026, 4.8.16 «с двух концов»; СТО ФРАК-002-2026: прогрев 40 мин, полная двухпортовая калибровка,
+    """СТО ФРАК-003-2026, 5.8.1 «с двух концов»; СТО ФРАК-002-2026: прогрев 40 мин, полная двухпортовая калибровка,
     моменты затяжки по прил. Б. Однопорт с нагрузкой — только запасной, по согласованию ОТК."""
     vswr = next(op for op in _build(deepcopy(BATCH["КБ3"]))["operations"] if op["type"] == "coaxVswr")
     steps = vswr["card"]["steps"]

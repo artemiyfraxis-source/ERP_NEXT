@@ -1553,7 +1553,7 @@ export interface QcPlan {
     norm_status: "ok" | "undefined"; norm_reason: string;
     units: Array<{ position: number; serial_number: string; factory_number?: string | null; verdict: "pass" | "fail"; verdict_name: string; max_vswr: number | null; instrument_id: string }>;
   } | null;
-  defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
+  defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
 }
 export interface VswrSerialRow {
@@ -6179,7 +6179,7 @@ export const setTdIssueStatus = (id: string, version: number, to: "signing" | "d
   api<TdIssue>(`${tdPath(id)}/status`, tdPost({ version, to }));
 export const getTdNormcontrol = (id: string) => api<{ findings: TdFinding[] }>(`${tdPath(id)}/normcontrol`);
 export const getTdPrintModel = (id: string) => api<TdPrintModel>(`${tdPath(id)}/print`);
-export const getSto = () => api<Sto>("/api/techcards/sto");
+export const getSto = (doc?: string) => api<Sto>(doc ? `/api/techcards/sto?doc=${encodeURIComponent(doc)}` : "/api/techcards/sto");
 
 /** Замечания нормоконтроля из отказа 422 (смена статуса заблокирована); пусто, если отказ другой. */
 export function tdFindingsOf(reason: unknown): TdFinding[] {

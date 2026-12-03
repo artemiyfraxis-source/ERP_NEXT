@@ -19,6 +19,7 @@ COPY backend/tests/techcards/generator_713k4_config.json /src/backend/tests/tech
 # СТО ФРАК-002-2026 — «Полный текст СТО» в «Методике проверки» ВАЦ (VnaMethod.tsx, импорт ?raw).
 COPY docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md /src/docs/quality/СТО-ФРАК-002-2026-методика-КСВН.md
 COPY docs/quality/СТО-ФРАК-001-2026-типовые-дефекты.md /src/docs/quality/СТО-ФРАК-001-2026-типовые-дефекты.md
+COPY docs/quality/СТО-ФРАК-003-2026-коаксиальные-сборки.md /src/docs/quality/СТО-ФРАК-003-2026-коаксиальные-сборки.md
 COPY docs/quality/pdf/ /src/docs/quality/pdf/
 # Cap the V8 heap so the tsc/vite build stays predictable on a small host instead of being OOM-killed.
 ENV NODE_OPTIONS=--max-old-space-size=6144

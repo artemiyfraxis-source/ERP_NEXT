@@ -57,20 +57,30 @@ def test_plan_lists_etk_checks_with_the_sto_method_instruments_progress_and_defe
     plan = response.json()
     assert plan["task"]["project"] == "591K.3" and plan["etk"]["revision"] is not None
     checks = {check["kind"]: check for check in plan["checks"]}
-    # Прозвонка — из СТО 4.4.5 (экран коаксиала проверяют тестером цепей), шага «Контроль» о ней в ЭТК нет.
+    # Прозвонка — из СТО-003 (пайка и сборка коаксиала: «тестер цепей»), шага «Контроль» о ней в ЭТК нет.
     assert list(checks) == ["visual", "dimensions", "vswr", "continuity"] and checks["continuity"]["items"] == []
     assert checks["visual"]["tools"] == ["Лупа 4×", "Визуально", "Лупа 10×"]
-    assert "Штангенциркуль" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
+    assert "Штангенциркуль" in checks["dimensions"]["tools"] and "Линейка" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
         {tool.casefold() for tool in checks["dimensions"]["tools"]})
     assert checks["dimensions"]["items"] == [{"operation": "1. Резка кабеля", "text": "Длина отрезка по ЭТК", "tolerance": "500 ± 5 мм"}]
     assert checks["visual"]["items"][0]["operation"] == "2. Пайка центрального контакта"
-    assert checks["visual"]["method"].startswith("СТО ФРАК-001-2026, разд. ")
-    assert checks["vswr"]["method"].startswith("СТО ФРАК-002-2026") and checks["vswr"]["required"] is True
+    assert checks["visual"]["method"].startswith("СТО ФРАК-001-2026, разд. ") and "СТО ФРАК-003-2026, разд. 5.1, 5.2, 5.5" in checks["visual"]["method"]
+    assert checks["vswr"]["method"] == "СТО ФРАК-003-2026, разд. 5.8; метод — СТО ФРАК-002-2026" and checks["vswr"]["required"] is True
+    # Прозвонка: строки пайки коаксиала (СТО-003, 5.5) и электроконтроль СТО-001, 4.13 — причины брака, раз прозвонка есть.
+    assert checks["continuity"]["method"] == "СТО ФРАК-003-2026, разд. 5.5; СТО ФРАК-001-2026, разд. 4.13"
+    assert plan["sto"]["designation"] == "СТО ФРАК-001-2026" and [item["designation"] for item in plan["sto"]["standards"]] == [
+        "СТО ФРАК-001-2026", "СТО ФРАК-003-2026"]
     vswr = plan["vswr"]
     assert (vswr["total"], vswr["measured"], vswr["failed"], vswr["max_vswr"], vswr["norm_vswr_max"]) == (4, 1, 1, 1.42, 1.35)
     assert vswr["units"][0]["position"] == 1 and vswr["units"][0]["verdict"] == "fail"
     codes = [row["code"] for row in plan["defects"]]
-    assert "4.8.16" in codes and any(code.startswith("4.1.") for code in codes) and len(codes) == len(set(codes))
+    assert "5.8.1" in codes and "4.13.1" in codes and any(code.startswith("4.1.") for code in codes) and len(codes) == len(set(codes))
+    assert not any(code in codes for code in ("4.8.16", "4.4.5.1"))
+    # Обозначение стандарта и раздел остаются на каждой строке дефектов: 5.x — СТО-003, 4.x — СТО-001.
+    assert all(row["designation"] == ("СТО ФРАК-003-2026" if row["code"].startswith("5.") else "СТО ФРАК-001-2026")
+               for row in plan["defects"])
+    assert {row["code"]: row["designation"] for row in plan["defects"]}["5.8.1"] == "СТО ФРАК-003-2026"
+    assert any(row["code"].startswith("4.1.") and row["designation"] == "СТО ФРАК-001-2026" and row["section"] for row in plan["defects"])
     # ВАЦ — тот, которым мерили; штангенциркуля в реестре нет — так и сказано, а не подставлено чужое СИ.
     assert [(item["inventory_number"], item["purpose"]) for item in plan["instruments"]] == [("ВАЦ-01", "КСВН")]
     assert plan["missing_instruments"] == [{"tool": "Штангенциркуль", "purpose": "Размеры"},

@@ -111,8 +111,8 @@ const richPlan: QcPlan = {
       { position: 5, serial_number: "ПЗ-0001-0005", verdict: "fail", verdict_name: "Не годно", max_vswr: 1.42, instrument_id: "vna" },
     ] },
   defects: [
-    { code: "4.1.17", section: "4.1", defect: "Длина вне допуска", criterion: "Длина не по КД", class: "Значительный" },
-    { code: "4.8.16", section: "4.8", defect: "КСВН вне нормы", criterion: "КСВН сборки больше нормы КД", class: "Критический" },
+    { code: "4.1.17", section: "4.1", designation: "СТО ФРАК-001-2026", defect: "Длина вне допуска", criterion: "Длина не по КД", class: "Значительный" },
+    { code: "5.8.1", section: "5.8", designation: "СТО ФРАК-003-2026", defect: "КСВН вне нормы", criterion: "КСВН сборки больше нормы КД", class: "Критический" },
   ],
 };
 
@@ -374,13 +374,13 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   expect(within(dialog).getByText(/Годные и брак вместе — 5 шт, сейчас 4/)).toBeInTheDocument();
   expect(within(dialog).getByText("В коробке 5 шт · не распределено 1")).toBeInTheDocument();
   decide(dialog, "4", "1");
-  const reason = within(dialog).getByLabelText(/Причина брака \(СТО ФРАК-001-2026\)/);
-  expect(within(reason).getByRole("group", { name: "Раздел 4.8" })).toBeInTheDocument();
-  fireEvent.change(reason, { target: { value: "4.8.16" } });
+  const reason = within(dialog).getByLabelText(/Причина брака \(СТО ФРАК-001-2026, СТО ФРАК-003-2026\)/);
+  expect(within(reason).getByRole("group", { name: "СТО ФРАК-003-2026, раздел 5.8" })).toBeInTheDocument();
+  fireEvent.change(reason, { target: { value: "5.8.1" } });
   expect(within(dialog).getByLabelText("Описание брака")).toHaveValue("КСВН сборки больше нормы КД");
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 4, брак 1" }));
-  await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "4.8.16 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
+  await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
