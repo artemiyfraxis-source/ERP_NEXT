@@ -401,7 +401,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       ...(column === "to_ship" && index === 0 ? { note: [delivery, shipment.upd_number ? `УПД № ${shipment.upd_number}` : ""].filter(Boolean).join(" · ") } : {}),
     }));
     cards.push({
-      id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], shipment,
+      id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], stage: "", started: [], shipment,
       kbLine: kbFull(kbs), kbShort: shipmentKbShort(kbs), closed, kbCount: new Set(shipment.lines.filter((line) => num(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size,
       kbRows, more: "", brief, todo, shipReady, blocker, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
       code: column === "accepted" ? "" : shipment.pl_number, search: [shipmentSearch(shipment).join(" "), shipment.customer, shipmentTitle(shipment)].join(" "),

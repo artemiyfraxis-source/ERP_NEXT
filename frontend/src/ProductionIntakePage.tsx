@@ -139,7 +139,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const cards = useMemo(() => buildBoard({ rows, shipments, addressees, rights: { canManage, canWarehouse, canDispatch } }),
     [rows, shipments, addressees, canManage, canWarehouse, canDispatch]);
   const head = useMemo(() => Object.fromEntries(board.rows.map((row) => [row.project, row] as const).reverse()), [board]);
-  const open = card ? cards.find((item) => item.id === card.id) ?? refindCard(cards, card) : null;
+  // Открытая карточка проекта живёт под id «p:<проект>:<этап>»: КБ сменила этап после перезагрузки — ищем ту же карточку заново.
+  const lastOpen = useRef<BoardCard | null>(null);
+  const open = card ? cards.find((item) => item.id === card.id) ?? (lastOpen.current ? refindCard(cards, lastOpen.current) : null) : null;
+  useEffect(() => { lastOpen.current = open; if (open && card && open.id !== card.id) setCard({ id: open.id, focus: card.focus }); }, [open, card]);
   useEffect(() => {
     if (!loaded || !linkedShipment.current) return;
     linkedShipment.current = null;
