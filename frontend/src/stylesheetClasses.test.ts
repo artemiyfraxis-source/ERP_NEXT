@@ -30,3 +30,10 @@ describe("component stylesheets", () => {
     expect(clashes).toEqual([]);
   });
 });
+
+describe("page-window headers", () => {
+  it("push «Закрыть» to the right in the intake/pack/ship windows (PackWindow, FinishedStockIntakeWindow)", () => {
+    const css = readFileSync(`${SRC}/styles.css`, "utf8") as string;
+    expect(css).toMatch(/\.intake-window > \.page-head,\s*\.ship-request > \.page-head \{ justify-content: space-between;/);
+  });
+});
