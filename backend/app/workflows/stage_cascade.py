@@ -34,7 +34,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -59,6 +59,12 @@ from app.modules.production.infrastructure import (
     ProductionWorkSessionRow,
     SqlAlchemyPlanEventRepository,
     SqlAlchemyPlanProjectRepository,
+    ReadOnlyProductionUnitOfWork,
+    SqlAlchemyProductionReadUnitOfWork,
+    _read_only_transaction,
+    _refuse_flush,
+    _refuse_locks,
+    _writable_again,
     SqlAlchemyProductionRepository,
 )
 from app.modules.production.plan import (
@@ -462,6 +468,10 @@ class SqlAlchemyStageCascadeUnitOfWork:
                 self.session.rollback()
                 self.session.close()
                 raise
+        self._bind_repositories()
+        return self
+
+    def _bind_repositories(self) -> None:
         self.plan_events = SqlAlchemyPlanEventRepository(self.session)
         self.plan_projects = SqlAlchemyPlanProjectRepository(self.session)
         self.production = SqlAlchemyProductionRepository(self.session, self.resources)
@@ -470,7 +480,6 @@ class SqlAlchemyStageCascadeUnitOfWork:
         self.kit_reserves = SqlAlchemyKitReserveRepository(self.session)
         self.goods = SqlAlchemyFinishedGoodsRepository(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
-        return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if self.session is None:
@@ -539,15 +548,56 @@ class SqlAlchemyStageCascadeUnitOfWork:
         self.committed = True
 
 
+class SqlAlchemyStageCascadeReadUnitOfWork(SqlAlchemyStageCascadeUnitOfWork):
+    """The cascade facts for GET previews (stage-preview, kb-progress): no production-resources lock, no BEGIN
+    IMMEDIATE — the same read-only session rules as SqlAlchemyProductionReadUnitOfWork (PostgreSQL READ ONLY
+    snapshot, SQLite query_only, flush/commit/row locks refused). Built without a resource factory."""
+
+    def __init__(self, session_factory: Callable[[], Session]):
+        super().__init__(session_factory, None)
+
+    def __enter__(self) -> SqlAlchemyStageCascadeReadUnitOfWork:
+        self.committed = False
+        session = self.session = self.session_factory()
+        try:
+            engine = session.get_bind().engine
+            if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
+                event.listen(engine.pool, "checkin", _writable_again)
+            event.listen(session, "after_begin", _read_only_transaction)
+            event.listen(session, "before_flush", _refuse_flush)
+            event.listen(session, "do_orm_execute", _refuse_locks)
+            session.connection()
+        except Exception:
+            session.close()
+            raise
+        self.resources = None
+        self._bind_repositories()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        if self.session is None:
+            return
+        try:
+            self.session.rollback()
+        finally:
+            self.session.close()
+
+    def commit(self) -> None:
+        raise ReadOnlyProductionUnitOfWork("Чтение этапов не фиксирует изменений — нужна пишущая единица работы")
+
+
 def cascade_uow_factory(production_uow_factory) -> Callable[[], SqlAlchemyStageCascadeUnitOfWork] | None:
     """The shared-session unit of work over the same database as the production module; None when production is
-    not a SQLAlchemy unit of work (then a stage change writes journal rows only, as before)."""
+    not a SQLAlchemy unit of work (then a stage change writes journal rows only, as before). A READ production unit
+    of work (a GET preview) gets the read-only cascade: it never takes the production write lock."""
     if production_uow_factory is None:
         return None
     production = production_uow_factory()
     sessions = getattr(production, "session_factory", None)
     if not callable(sessions):
         return None
+    if isinstance(production, SqlAlchemyProductionReadUnitOfWork):
+        return lambda: SqlAlchemyStageCascadeReadUnitOfWork(sessions)
     return lambda: SqlAlchemyStageCascadeUnitOfWork(sessions, getattr(production, "resource_factory", None))
 
 

@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
-                                                   SqlAlchemyProductionUnitOfWork)
+                                                   SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork)
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
@@ -240,6 +240,10 @@ def env(capture, monkeypatch):  # noqa: F811
     admin, agent, clock, sessions = capture
     control_heartbeat(agent)
     monkeypatch.setattr(app.state, "production_uow_factory", lambda: SqlAlchemyProductionUnitOfWork(sessions), raising=False)
+    # The bench GETs (state, history, targets, passport) read through the read-only unit of work: any write, flush or
+    # row lock on their path raises here instead of being swallowed.
+    monkeypatch.setattr(app.state, "production_read_uow_factory", lambda: SqlAlchemyProductionReadUnitOfWork(sessions),
+                        raising=False)
     ids = dict(acm=uuid4(), cable1=uuid4(), cable2=uuid4(), dut=uuid4(), standard=uuid4(), kit=uuid4())
     vna = UUID(S2_INSTRUMENT)
     with sessions() as session:
@@ -1588,6 +1592,28 @@ def test_a_bench_session_idle_for_twelve_hours_frees_the_instrument(env):
         assert session.scalar(select(VnaSessionRow.state)) == "aborted"
     assert post(env, "/sessions")["session"]["status"] == "open"
 
+
+
+def test_bench_gets_never_open_the_writing_unit_of_work_unless_a_recovery_is_due(env, monkeypatch):
+    """The 2 s poll of /state, the journal, the target list and a passport read on the read-only unit of work: the
+    writer (production write lock) opens only for a session that really is due for recovery."""
+    calibrate(env)
+    opened = []
+    real = app.state.production_uow_factory
+    monkeypatch.setattr(app.state, "production_uow_factory", lambda: opened.append(1) or real())
+    for _ in range(3):
+        assert state(env)["session"] is not None
+    for tail in ("/history", "/targets"):
+        response = env["admin"].get(URL + tail)
+        assert response.status_code == 200, response.text
+    assert opened == []
+    env["clock"].now += timedelta(hours=12, minutes=1)
+    control_heartbeat(env["agent"])
+    assert state(env)["session"] is None   # the idle session was closed by the lazy watchdog, on the writer
+    assert opened
+    opened.clear()
+    assert state(env)["session"] is None
+    assert opened == []
 
 
 def run_monthly(env, check_id, standard_for=lambda kind: kind, stop=None):
