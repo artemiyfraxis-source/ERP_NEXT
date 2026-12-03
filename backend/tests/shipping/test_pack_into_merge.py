@@ -311,3 +311,25 @@ def test_merge_keeps_stock_transfer_lots_with_their_source(shop, client):
     assert line["picked"] == "5"
     assert sorted((lot_["quantity"], lot_["transfer_id"] is not None) for lot_ in line["lots"]) == [("2", False), ("3", True)]
     _clean(engine)
+
+
+def test_merge_allows_the_same_upd_uploaded_twice_as_two_files(env):
+    """503К.7 (03.12.2026): УПД № 599 от одной даты загружен в обе отправки отдельными файлами — это один УПД,
+    объединение разрешено, у итоговой остаётся её файл; другой № или другая дата — отказ."""
+    client, sessions = env
+    first = _upd(client, _first_pack(client), "599")
+    second = _upd(client, _ship(client, _body([(_goods(client)["КБ1"], "2")], addressee_version=1), key="b").json()["shipment"], "599")
+    with sessions() as session:
+        from app.modules.shipping.infrastructure import ShipmentRow
+        for shipment_id, url in ((first["id"], "/api/shipping/files/a"), (second["id"], "/api/shipping/files/b")):
+            from uuid import UUID
+            session.get(ShipmentRow, UUID(shipment_id)).upd_url = url
+        session.commit()
+    listed = {item["id"]: item for item in client.get("/api/shipping/shipments").json()["shipments"]}
+    target, source = listed[first["id"]], listed[second["id"]]
+    assert target["upd_url"] != source["upd_url"]
+    merged = client.post(f"/api/shipping/shipments/{source['id']}/merge", json={
+        "version": source["version"], "into_id": target["id"], "into_version": target["version"]})
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["shipment"]["upd_url"] == target["upd_url"]
+    _integrity_zero(sessions)

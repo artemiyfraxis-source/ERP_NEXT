@@ -999,8 +999,13 @@ def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tupl
 
 
 def upd_identity(shipment: Shipment) -> tuple[str, str, bool]:
-    """Чем отправка закрыта по УПД: №, файл, разрешение «без УПД» (пусто/нет — ничем)."""
-    return _delivery_key(shipment.upd_number), _delivery_key(shipment.upd_url), shipment.no_upd_approved_at is not None
+    """Чем отправка закрыта по УПД: документ, разрешение «без УПД» (пусто/нет — ничем). Документ с № — это № и дата:
+    один УПД, загруженный файлом в каждую отправку дважды (503К.7, 03.12.2026), — тот же УПД, копии файла не в счёт.
+    Без № документ узнаётся только по файлу."""
+    number = _delivery_key(shipment.upd_number)
+    if number:
+        return number, shipment.upd_date.isoformat() if shipment.upd_date else "", shipment.no_upd_approved_at is not None
+    return "", _delivery_key(shipment.upd_url), shipment.no_upd_approved_at is not None
 
 
 def upd_text(shipment: Shipment) -> str:

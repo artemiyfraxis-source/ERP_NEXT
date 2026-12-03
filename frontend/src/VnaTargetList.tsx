@@ -9,6 +9,9 @@ import "./VnaTargetList.css";
 const columns: DataColumn<VnaBenchInstrumentTarget>[] = [
   { key: "number", title: "Номер СИ", value: (row) => row.number, width: 112,
     render: (row) => <span className="vna-target-number">{row.number}</span> },
+  // Owner 02.12.2026: identical adapters (СИ.006/007, СИ.014/015…) differ only by the maker's serial.
+  { key: "serial", title: "Зав. №", value: (row) => row.serial_number ?? "", width: 120,
+    render: (row) => <span className="vna-target-serial">{row.serial_number || "—"}</span> },
   { key: "name", title: "Наименование", value: (row) => row.name, grow: true, wrap: true },
   { key: "interfaces", title: "Разъёмы", value: (row) => row.interfaces_text || "—", wrap: true, minWidth: 200 },
   { key: "measured", title: "Последний замер", value: (row) => row.last_measured_at ?? "", width: 148, align: "right",
@@ -31,13 +34,15 @@ export function VnaTargetList({ sessionId, query, visible, onPick }: {
     return () => { live = false; };
   }, [sessionId, attempt, visible]);
 
+  // Adapters first, by connector series (owner 02.12.2026), then measuring kits and the rest; inside a group — never
+  // measured first, then the oldest measurement, then the natural inventory number (as before).
   const filtered = useMemo(() => searchRows(rows ?? [],
-    (row) => [row.number, row.name, row.interfaces_text, row.serial_number], query).sort((a, b) => {
-      if (!a.last_measured_at && b.last_measured_at) return -1;
-      if (a.last_measured_at && !b.last_measured_at) return 1;
-      return (a.last_measured_at && b.last_measured_at ? Date.parse(a.last_measured_at) - Date.parse(b.last_measured_at) : 0)
-        || a.number.localeCompare(b.number, "ru", { numeric: true });
-    }), [rows, query]);
+    (row) => [row.number, row.name, row.interfaces_text, row.serial_number], query).sort((a, b) =>
+      Number(a.role !== undefined && a.role !== "adapter") - Number(b.role !== undefined && b.role !== "adapter")
+      || (a.role === "adapter" && b.role === "adapter" ? (a.series ?? "").localeCompare(b.series ?? "", "ru") : 0)
+      || Number(Boolean(a.last_measured_at)) - Number(Boolean(b.last_measured_at))
+      || (a.last_measured_at && b.last_measured_at ? Date.parse(a.last_measured_at) - Date.parse(b.last_measured_at) : 0)
+      || a.number.localeCompare(b.number, "ru", { numeric: true })), [rows, query]);
 
   if (!visible) return null;
   return <section className="vna-target-list" aria-label="СИ для замера">

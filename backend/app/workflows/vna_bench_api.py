@@ -72,8 +72,8 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
-from app.modules.references.coax_vswr import (STATUS_OK, assembly_loss_norm, cable_card, connector_cells, measured_loss_norm,
-                                                 vswr_norm)
+from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
+                                              cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -1817,8 +1817,10 @@ def targets(_principal: Person, factory: Factory):
                 continue
             if not ports and rf.role == "unknown":
                 continue
+            # Owner 02.12.2026: the list groups adapters by their connector series, measuring kits and the rest after.
             result.append(dict(kind="instrument", instrument_id=str(card.id), number=card.inventory_number,
-                               name=card.name, serial_number=card.serial_number or None,
+                               name=card.name, serial_number=card.serial_number or None, role=rf.role,
+                               series=" / ".join(sorted({p.series for p in ports if getattr(p, "series", "")})),
                                interfaces_text=connector_line(card.name, card.serial_number or "", rf), last_measured_at=None))
         ids = [UUID(entry["instrument_id"]) for entry in result]
         item = VnaBenchItemRow
@@ -2720,6 +2722,7 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
             wire = _field(fields, "coaxWire", "Провод")
             entry = connectors.setdefault(article.casefold(), dict(article=article, name=_field(fields, "Наименование"),
                                                                    series=_field(fields, "coaxType", "Тип/Серия", "Серия"),
+                                                                   maker=_field(fields, "coaxMfr", "Производитель"),
                                                                    wires=[]))
             if not entry["name"]:
                 entry["name"] = _field(fields, "Наименование")
@@ -2730,11 +2733,18 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
         result = []
         for entry in connectors.values():
             text, value, max_ghz = connector_cells(rows, entry["article"])
-            result.append({**entry, "wires": sorted(entry["wires"]), "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
+            # Owner 02.12.2026: the picker goes series → article with clear columns (вилка/розетка, прямой/угловой, на
+            # кабель/на панель, изготовитель, под какой кабель); the cable types the connector is made for put the
+            # connectors fitting the chosen cable first. «Общий стандарт» — the series' generic card, no maker.
+            kinds = sorted({cable_type_name(cards, wire) for wire in entry["wires"]}, key=str.casefold)
+            result.append({**entry, **connector_kind(entry["series"]), "wires": sorted(entry["wires"]),
+                           "cable_types": kinds, "generic": entry["maker"] == GENERIC_MAKER,
+                           "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
         result.sort(key=lambda entry: entry["article"].casefold())
         # Maker cards first in the picker (owner 02.12.2026: «RG-58 C/U, Baltic Signal BS1889» — the cable the shop buys).
         makers = sorted((card.name for card in cards if card.name and card.is_maker_card), key=str.casefold)
-        return {"connectors": result, "cables": sorted(cables, key=str.casefold), "maker_cables": makers}
+        return {"connectors": result, "cables": sorted(cables, key=str.casefold), "maker_cables": makers,
+                "cable_types": cable_types(cards, cables)}
 
 
 @router.post(PREFIX + "/adhoc/norm")

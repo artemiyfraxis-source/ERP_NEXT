@@ -101,3 +101,22 @@ it.each([{}, { targets: null }, { targets: "СИ.035" }, null])("shows the empty
     render(<VnaTargetList {...props} />);
     expect(await screen.findByText("Нет СИ с ВЧ-разъёмами — заведите СИ в реестре")).toBeInTheDocument();
   });
+
+it("shows the maker's serial after the number, finds by it and lists adapters by series before the kits", async () => {
+  // Owner 02.12.2026: identical adapters (СИ.006/007) differ only by the serial; adapters by series, kits after.
+  vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [
+    { ...row("СИ.005"), serial_number: null, role: "solt_kit", series: "N", interfaces_text: "Комплект мер N" },
+    { ...row("СИ.007"), serial_number: "N1C766", role: "adapter", series: "3.5mm" },
+    { ...row("СИ.014"), serial_number: "B-322.1", role: "adapter", series: "BNC" },
+    { ...row("СИ.006"), serial_number: "N1C765", role: "adapter", series: "3.5mm" },
+  ] });
+  const { rerender } = render(<VnaTargetList {...props} />);
+  await screen.findByText("СИ.006");
+  const header = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
+  expect(header.slice(0, 2)).toEqual(["Номер СИ", "Зав. №"]);
+  const rows = screen.getAllByRole("row").slice(1).map((entry) => within(entry).getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent));
+  expect(rows).toEqual([["СИ.006", "N1C765"], ["СИ.007", "N1C766"], ["СИ.014", "B-322.1"], ["СИ.005", "—"]]);
+  rerender(<VnaTargetList {...props} query="n1c766" />);
+  expect(screen.getByText("СИ.007")).toBeInTheDocument();
+  expect(screen.queryByText("СИ.006")).not.toBeInTheDocument();
+});

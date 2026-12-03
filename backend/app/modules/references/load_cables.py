@@ -16,6 +16,8 @@
    `variant` — предложение, в названии которого материалы: «5D-FB CCA PE AL PE» — другой кабель, своя строка БД.ПРОВ).
    Генератор ЭТК и каталог редактора жгута находят по любому из них те же D1–D3. Имя, которое уже у другого кабеля
    или которое в файле у двух кабелей, не загружается — печатается с причиной; марка без карточки — тоже.
+5. Разъёмы «общий стандарт» (серия и пол, изготовитель неизвестен) из `backend/data/cables/coax-connectors-generic.json`
+   (владелец 02.12.2026): недостающая строка БД.КОАКС создаётся, у имеющейся дописываются только пустые полосы КСВН.
 4. «КСВН по полосам» разъёмов БД.КОАКС из `backend/data/cables/coax-connector-vswr-bands.json` (`--bands путь`,
    владелец 01.12.2026): пустая ячейка строки артикула (и кабеля, если он указан) получает полосы и источник, тот же
    текст не трогается, другой — остаётся и печатается.
@@ -53,7 +55,8 @@ from uuid import UUID
 from app.shared.identity import Actor
 
 from .application import (
-    apply_coax_vocabulary, fill_connector_vswr_bands, import_coax_cards, import_coax_names, structure_hookups,
+    apply_coax_vocabulary, fill_connector_vswr_bands, import_coax_cards, import_coax_names, load_generic_connectors,
+    structure_hookups,
 )
 from .domain import ReferenceValidationError
 from .importers import ImportReport, import_hookups
@@ -64,6 +67,7 @@ HOOKUPS_FILE = DEFAULT_FILE.with_name("hookup-wires.json")
 ARTICLES_FILE = DEFAULT_FILE.with_name("coax-articles.json")
 VOCABULARY_FILE = DEFAULT_FILE.with_name("coax-vocabulary.json")
 BANDS_FILE = DEFAULT_FILE.with_name("coax-connector-vswr-bands.json")
+GENERIC_FILE = DEFAULT_FILE.with_name("coax-connectors-generic.json")
 
 
 def read_seed(path: Path = DEFAULT_FILE) -> dict:
@@ -114,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         # A dry run wrote no cards: the names are planned over the cards the base has now.
         names = import_coax_names(read_seed(args.articles), ACTOR, now, factory(), dry_run=args.dry_run)
         bands = fill_connector_vswr_bands(read_seed(args.bands), ACTOR, now, factory(), dry_run=args.dry_run)
+        generic = load_generic_connectors(read_seed(GENERIC_FILE), ACTOR, now, factory(), dry_run=args.dry_run)
     except (OSError, ValueError, ReferenceValidationError) as error:
         print(f"Структурная база кабелей не загружена: {error}", file=sys.stderr)
         return 1
@@ -125,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"КСВН по полосам ({mode}): разъёмов в файле {bands['connectors']}, строк записано {len(bands['written'])}"
           + "".join(f"\n  — оставлено: {line}" for line in bands["kept"])
           + "".join(f"\n  — нет в БД.КОАКС: {article}" for article in bands["missing"]))
+    print(f"Разъёмы «общий стандарт» ({mode}): в файле {generic['connectors']}, создано {len(generic['created'])}, "
+          f"дописаны полосы {len(generic['filled'])}")
     return 0
 
 

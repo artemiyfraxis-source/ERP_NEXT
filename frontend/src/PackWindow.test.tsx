@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { PackWindow } from "./PackWindow";
+import { mergeTargets, PackWindow } from "./PackWindow";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -241,4 +241,15 @@ it("step 4 merges a shipment into another open one of the project with the same 
   const merge = calls.find((call) => call.url.endsWith("/merge"))!;
   expect(merge.url).toContain("/shipments/p2/merge");
   expect(merge.body).toEqual({ version: 3, into_id: "p1", into_version: 5 });
+});
+
+it("merge: one УПД (№ and date) uploaded as two files is the same УПД; another date is not (503К.7, 03.12)", () => {
+  const upd = { upd_type: "БУМАГА", upd_number: "599", upd_date: "2026-12-02" };
+  const one = openPl("a", "PL503К.7-1", "2026-12-02", { ...upd, upd_url: "/api/shipping/files/a" });
+  const two = openPl("b", "PL503К.7-2", "2026-12-03", { ...upd, upd_url: "/api/shipping/files/b" });
+  expect(mergeTargets(two, [one, two]).map((item) => item.id)).toEqual(["a"]);
+  const later = openPl("c", "PL503К.7-3", "2026-12-03", { ...upd, upd_date: "2026-12-03", upd_url: "/api/shipping/files/c" });
+  expect(mergeTargets(later, [one, later])).toEqual([]);
+  const none = openPl("d", "PL503К.7-4", "2026-12-03");
+  expect(mergeTargets(none, [one, none])).toEqual([]);
 });
