@@ -19,7 +19,8 @@ import { PackWindow } from "./PackWindow";
 import { PrintSetupButton } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
-import { CreateShipmentWindow, JournalWindow, useDocLink } from "./ShipmentJournal";
+import { JournalWindow, useDocLink } from "./ShipmentJournal";
+import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { ShipWindow } from "./ShipWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
@@ -355,7 +356,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {header === "customers" && <CustomersWindow close={() => setHeader(null)} />}
     {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <CreateShipmentWindow reload={reload} close={() => setHeader(null)} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}

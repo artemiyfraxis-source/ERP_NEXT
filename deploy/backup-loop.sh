@@ -7,7 +7,9 @@
 # Daytime dumps (owner, 10.10.2026: lose at most 3 hours of shop work, copies stay on the server): at every hour of
 # BACKUP_INTRADAY_HOURS (9 12 15 18 21) into /backups/intraday, the newest KEEP_INTRADAY (15, about three days) kept;
 # no weekly/monthly copies from them. An empty BACKUP_INTRADAY_HOURS turns them off.
-#   --now                 one daily dump right away (erp.sh backup-now).
+#   --now                 one daily dump right away (into daily/, rotated with the nightly ones).
+#   --manual              erp.sh backup-now: a dump into /backups/manual, own rotation (KEEP_MANUAL, 5) — manual dumps never
+#                         evict the daily ones (23.11.2026: seven manual dumps pushed out every older daily copy).
 #   --pre-update <name>   the dump update.sh takes before every update: /backups/pre-update/erp_<name>.dump + .sha256,
 #                         own rotation (KEEP_PRE_UPDATE, 10) — the daily ones are untouched. An existing name is refused.
 #                         update.sh pipes THIS file into the backup container (bash -s), so the mode works even while the
@@ -29,7 +31,7 @@ set -u
 root=${BACKUP_ROOT:-/backups}
 KEEP_DAILY=${KEEP_DAILY:-7}; KEEP_WEEKLY=${KEEP_WEEKLY:-0}; KEEP_MONTHLY=${KEEP_MONTHLY:-0}
 KEEP_PRE_UPDATE=${KEEP_PRE_UPDATE:-10}; KEEP_PRE_RESTORE=${KEEP_PRE_RESTORE:-10}
-KEEP_INTRADAY=${KEEP_INTRADAY:-15}
+KEEP_INTRADAY=${KEEP_INTRADAY:-15}; KEEP_MANUAL=${KEEP_MANUAL:-5}
 INTRADAY_HOURS=${BACKUP_INTRADAY_HOURS-9 12 15 18 21}
 MAX_AGE_HOURS=${BACKUP_MAX_AGE_HOURS:-26}
 MIN_FREE_MB=${BACKUP_MIN_FREE_MB:-1024}
@@ -95,7 +97,7 @@ space_ok() {  # dir → 0 when free space there ≥ max(MIN_FREE_MB, 2 × the ne
   local need_kb newest size avail_kb
   need_kb=$((MIN_FREE_MB * 1024))
   # shellcheck disable=SC2012  # our own names
-  newest=$(ls -1t "$root"/daily/*.dump "$root"/intraday/*.dump "$root"/pre-update/*.dump 2>/dev/null | head -1)
+  newest=$(ls -1t "$root"/daily/*.dump "$root"/manual/*.dump "$root"/intraday/*.dump "$root"/pre-update/*.dump 2>/dev/null | head -1)
   if [ -n "$newest" ]; then
     size=$(stat -c %s "$newest" 2>/dev/null || wc -c < "$newest")
     [ $(( (size / 1024 + 1) * 2 )) -gt "$need_kb" ] && need_kb=$(( (size / 1024 + 1) * 2 ))
@@ -201,6 +203,25 @@ intraday() {
   return "$code"
 }
 
+manual_locked() {
+  if ! write_dump "$root/manual" "erp_$(date +%Y-%m-%d_%H%M%S)" 0; then
+    write_status false manual "$reason" 1; log "MANUAL BACKUP FAILED: $reason" >&2
+    return 1
+  fi
+  keep_newest "$root/manual" "$KEEP_MANUAL"
+  write_status true manual ok 0
+  log "manual backup ok: $made ($(du -h "$made" | cut -f1))"
+}
+manual() {
+  local code=0
+  locked manual_locked || code=$?
+  if [ "$code" = 75 ]; then
+    reason="занято (восстановление или другая копия) дольше $LOCK_WAIT с"
+    write_status false manual "$reason" 75; log "MANUAL BACKUP FAILED: $reason" >&2
+  fi
+  return "$code"
+}
+
 next_at() {  # hour → epoch of its next occurrence after now ($now)
   local t
   t=$(date -d "today $1:00" +%s)
@@ -250,6 +271,7 @@ health() {
 
 case "${1:-}" in
   --now) daily; exit ;;
+  --manual) manual; exit ;;
   --pre-update) named pre-update "$root/pre-update" "$KEEP_PRE_UPDATE" "${2:-}"; exit ;;
   --pre-restore) named pre-restore "$root/pre-restore" "$KEEP_PRE_RESTORE" "${2:-}" "${3:-}"; exit ;;
   --health) health; exit ;;
