@@ -75,7 +75,7 @@ def test_003_rows_equal_the_revision_4_rows_except_the_code():
 
 
 def test_003_has_the_header_sections_and_empty_actions():
-    assert (doc003["designation"], doc003["revision"], doc003["date"]) == ("СТО ФРАК-003-2026", "1", "")
+    assert (doc003["designation"], doc003["revision"], doc003["date"]) == ("СТО ФРАК-003-2026", "1", doc001["date"])
     assert doc003["title"] == "Кабельные сборки коаксиальные. Типовые дефекты и критерии приёмки"
     assert [section["code"] for section in doc003["sections"]] == [f"5.{n}" for n in range(1, 9)]
     assert doc003["actions"] == []
