@@ -316,16 +316,17 @@ def _row_height(pdf: FraxisPdf, cells: Sequence[str], *, bold: bool = False) -> 
     return lines * CHECKLIST_LINE + 1.2
 
 
-def checklist_table(pdf: FraxisPdf, rows: Sequence[Mapping[str, Any]]) -> None:
+def checklist_table(pdf: FraxisPdf, rows: Sequence[Mapping[str, Any]],
+                    headings: Sequence[str] = CHECKLIST_HEADINGS) -> None:
     """Таблица результатов чек-листа ОТК: «Проверка — Норма / критерий — Результат — Средство контроля»; результат —
     флажками «☑ Годно ☐ Не годно», как строки КСВН (флажки рисуются линиями: в шрифте их может не быть). Шапка
-    повторяется на новом листе."""
+    повторяется на новом листе. `headings` — свои подписи столбцов (паспорт на партию: «Заводской №» первым)."""
     if not rows:
         return
     widths = _widths(pdf)
 
     def heading() -> None:
-        _row(pdf, CHECKLIST_HEADINGS, widths, None, bold=True)
+        _row(pdf, tuple(headings), widths, None, bold=True)
 
     heading()
     for row in rows:

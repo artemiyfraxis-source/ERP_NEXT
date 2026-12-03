@@ -37,6 +37,10 @@ export interface QcBoardItem {
 /** Ход замеров КСВН задания (бывший обзор «Замеры КСВН»): контроль ЭТК, «померено N из M», брак, норма. */
 export interface QcVswrProgress { mode: "all" | "sample" | "none"; every: number | null; total: number; measured: number; failed: number; norm_vswr_max: number | null }
 
+/** «Контроль ОТК» ЭТК (03.12): все / 1 шт. на партию / 1 из N / без проверки; `escalated` — выборка не прошла, контроль сплошной. */
+export interface QcOtkControl { mode: "all" | "batch" | "sample" | "none"; every: number | null; text: string; escalated: boolean; escalation_reason: string }
+export interface QcBatchPassport { number: string; available: boolean; quantity: number; pdf_url: string }
+
 export interface QcBoardGroup {
   key: string;
   column: QcColumn;
@@ -44,6 +48,8 @@ export interface QcBoardGroup {
   task: QcTaskRef | null;
   /** «КСВН каждое · паспорт» — что требует ЭТК. */
   control: string;
+  /** «ОТК 1 из 50» / «сплошной — выборка не прошла»; уже включён в `control`. */
+  otk?: string;
   handed_at: string | null;
   vswr: QcVswrProgress | null;
   items: QcBoardItem[];
@@ -88,6 +94,13 @@ export interface QcItemCard {
     passport_available?: boolean;
     blocked: string;
     state_label: string;
+    /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */
+    otk_sample?: boolean;
+    accepted_by_sample?: boolean;
+    /** ЭТК велит мерить КСВН изделия (коаксиальная сборка, КСВН «каждое» или в образце КСВН), а годного замера
+     *  и решения «использовать как есть» нет: без замера не принять и паспорт не выдать. */
+    vswr_missing?: boolean;
+    otk_control?: QcOtkControl;
   };
   checks: QcItemCheck[];
   vswr: QcVswr | null;
@@ -122,11 +135,16 @@ export interface QcTaskCard {
   task: QcTaskRef;
   etk: { item_index: string; product_name: string; revision: number | null; current_revision: number | null };
   control: string;
+  otk_control?: QcOtkControl;
+  /** Сданные изделия, которые «Принять по выборке» примет разом. */
+  can_accept_batch?: boolean;
+  accept_batch_count?: number;
+  batch_passport?: QcBatchPassport | null;
   handed_at: string | null;
   items_mode: boolean;
   norm: { vswr_max: number | null; band_mhz: [number | null, number | null] | null; status: string; reason: string; basis: string | null; source: string | null } | null;
   vswr: QcVswrProgress | null;
-  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; vswr: QcVswr | null; passport_available?: boolean }>;
+  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; otk_sample?: boolean; sample_of?: string | null; accepted_by_sample?: boolean; vswr: QcVswr | null; passport_available?: boolean }>;
   without_numbers: number;
   measurements: Array<QcVswr & { serial_id: string; number: string }>;
 }
@@ -160,6 +178,11 @@ export const qualityApi = {
   passportQueue: () => api<PassportQueue>("/api/production/vswr/passports/queue"),
   printTaskPassports: (taskId: string, key: string) =>
     api<{ jobs: PassportPrintJob[]; items: string[] }>(`/api/production/vswr/tasks/${taskId}/passports/print`, json({ idempotency_key: key })),
+  /** «Принять по выборке» / «Принять партию без проверки»: одно действие на задание, версия — с экрана. */
+  acceptBatch: (taskId: string, version?: number) =>
+    api<{ accepted: number; serial_ids: string[]; passport: string }>(`/api/production/qc/tasks/${taskId}/accept-batch`, json({ version })),
+  printBatchPassport: (taskId: string, key: string) =>
+    api<{ job: PassportPrintJob }>(`/api/production/qc/tasks/${taskId}/batch-passport/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
     api<{ disposition: QcDisposition; box_id: string | null }>(`/api/production/qc/items/${serialId}/disposition`,
       json({ version, disposition, act_reference: actReference })),

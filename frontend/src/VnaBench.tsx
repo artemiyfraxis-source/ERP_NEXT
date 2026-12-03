@@ -1070,7 +1070,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     {session && <button type="button" className="secondary small" onClick={() => setMethodOpen(true)}>Методика проверки</button>}
   </div>;
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.every((serial) => serial.latest);
+    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
     if (decisionNeeded) return <>
@@ -1223,6 +1223,13 @@ function ConnectionChip({ item, connection }: { item: VnaBenchItem; connection: 
   return <Chip status={connection.status} />;
 }
 
+/** Разброс повторных подключений: наибольший минус наименьший из худших КСВН; только при двух и более измеренных. */
+export function vswrSpread(item: VnaBenchItem): number | null {
+  const values = item.connections.filter((connection) => (connection.status === "passed" || connection.status === "failed") && connection.max_vswr !== null)
+    .map((connection) => connection.max_vswr as number);
+  return values.length > 1 ? Math.max(...values) - Math.min(...values) : null;
+}
+
 function verdictNumbers(verdict: VnaBenchVerdict, item: VnaBenchItem): string {
   const parts: string[] = [];
   if (verdict.worst_vswr !== null) parts.push(`наибольший КСВН ${vswr(verdict.worst_vswr)}${verdict.worst_mhz !== null ? ` на ${formatNumber(verdict.worst_mhz, { digits: 0 })} МГц` : ""}`);
@@ -1230,6 +1237,8 @@ function verdictNumbers(verdict: VnaBenchVerdict, item: VnaBenchItem): string {
   if (verdict.uncertainty !== null) parts.push(`U ${num(verdict.uncertainty, 3)}`);
   const measured = item.connections.filter((connection) => connection.status === "passed" || connection.status === "failed").length;
   if (measured > 1) parts.push(`худшее из ${measured} подключений`);
+  const spread = vswrSpread(item);
+  if (spread !== null) parts.push(`разброс ${formatNumber(spread, { digits: 4, minDigits: 4 })}`);
   return parts.join(" · ");
 }
 
@@ -1252,15 +1261,20 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
     }
   }
 
+  // Repeats that print alike at 3 decimals («1,061» ×3) get a 4th: the operator sees they are real, distinct sweeps.
+  const spread = vswrSpread(item);
+  const fine = spread !== null && spread < 0.001;
   return <div className="vna-bench-result">
     {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
     {verdict?.instrument_check && <p><InstrumentCheckLine check={verdict.instrument_check} /></p>}
     {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
-      <thead><tr><th scope="col">Подключение</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Состояние</th></tr></thead>
+      <thead><tr><th scope="col">№</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Итог</th></tr></thead>
       <tbody>{item.connections.filter((connection) => !verdict?.decision_needed || connection.status !== "pending").map((connection) => <tr key={connection.no}>
-        <td>{connectionName(item, connection.no)}</td><td className="num">{vswr(connection.max_vswr)}</td>
+        <td>{connectionName(item, connection.no)}</td><td className="num">{fine
+          ? (connection.max_vswr == null ? "—" : formatNumber(connection.max_vswr, { digits: 4, minDigits: 4 }))
+          : vswr(connection.max_vswr)}</td>
         <td className="num">{connection.max_mhz != null ? formatNumber(connection.max_mhz, { digits: 0 }) : "—"}</td>
         <td>{connection.status === "pending" ? <span className="muted-text">не измерено</span> : <ConnectionChip item={item} connection={connection} />}</td>
       </tr>)}</tbody>

@@ -38,6 +38,10 @@ def passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> bytes:
     `item_passport_pdf`."""
     if passport.get("kind") == ITEM:
         return item_passport_pdf(passport, public_url=public_url)
+    if passport.get("kind") == "batch":
+        from app.workflows.batch_passport import batch_passport_pdf
+
+        return batch_passport_pdf(passport, public_url=public_url)
     return coax_passport_pdf(passport, public_url=public_url)
 
 
@@ -57,7 +61,9 @@ def item_basis(passport: Mapping[str, Any]) -> str | None:
 
 def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | None:
     """(основание, id замера) паспорта с решением «Годно»; иначе None — выдавать в архив нечего."""
-    if passport.get("kind") == ITEM:
+    acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else {}
+    if passport.get("kind") == ITEM or acceptance.get("concession"):
+        # Паспорт изделия — по приёмке ОТК; сборка «использовать как есть» — по решению о несоответствии, не по замеру.
         key = item_basis(passport)
         return (key, None) if key else None
     check = next((item for item in passport.get("checks") or () if item.get("kind") == "vswr"), None)
@@ -112,6 +118,15 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
     """(PDF, из архива ли). Уже выданный паспорт — из архива, те же байты. Выдаётся в архив (первая печать после
     решения ОТК) только паспорт годного изделия с заводским номером, принятого ОТК; иначе — лист, построенный заново,
     без записи. `archive=False` (электронный паспорт без входа) — только читает архив, не пишет."""
+    if passport.get("kind") == "batch":
+        # Паспорт на партию — свой архив (0236, `batch_passport.issued_batch_pdf`), не архив паспортов изделий.
+        from types import SimpleNamespace
+
+        from app.workflows.batch_passport import issued_batch_pdf
+
+        task = SimpleNamespace(id=UUID(str((passport.get("product") or {}).get("task_id"))))
+        content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now, archive=archive)
+        return content, document is not None
     factory_number = str((passport.get("product") or {}).get("factory_number") or "")
     basis = passport_basis(passport)
     url = item_passport_url(factory_number) if factory_number else ""
