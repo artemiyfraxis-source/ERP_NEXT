@@ -5,8 +5,9 @@
 N / без проверки» (`otk_sample.OtkState.sampled`), получает один паспорт на партию вместо паспортов изделий: «Паспорт»
 по изделию, его PDF, печать и электронный паспорт по QR изделия показывают паспорт его партии.
 
-- Номер «ПС.<проект>.<КБ>.П<n>»: n — порядковый номер задания среди заданий того же проекта и изделия (по созданию),
-  закрепляется первой выдачей (архив 0235).
+- Номер «ПС.<проект>.<КБ>.П<n>»: n закрепляется первой выдачей (архив 0235) — наибольший уже выданный n того же
+  проекта и изделия + 1, под замком задания и проекта; номер первой выдачи UNIQUE, гонка — следующий номер. До первой
+  выдачи JSON и экраны показывают номер, который будет выдан.
 - Содержание — тот же лист, что паспорт изделия (`passport_sheet.py`): шапка «Паспорт на партию» с номером и QR
   (электронный паспорт первого принятого изделия); раздел 1 — наименование, обозначение, количество в партии
   (принятые ОТК), заводские номера, заказ, получатель, ЭТК, комплект поставки; раздел 2 — технические данные ЭТК;
@@ -16,7 +17,8 @@ N / без проверки» (`otk_sample.OtkState.sampled`), получает 
 - Выдаётся, когда принято хоть одно изделие; архив — `production_batch_passport_documents` (основание — отпечаток
   принятых изделий и вердиктов образцов: новое — новая версия).
 - Печать: `POST …/batch-passport/print` и сразу, когда решено последнее изделие задания (`print_batch_when_complete`,
-  ключ «batch:<задание>:<версия>», если на принтере ОТК включено «сразу»).
+  ключ «batch:<задание>:<версия>» от одного системного заказчика печати — UNIQUE очереди печати пропускает одно
+  задание на версию, кто бы ни закрыл партию; если на принтере ОТК включено «сразу»).
 
 API (`/api/production/qc`): `GET /tasks/{id}/batch-passport` (JSON: number, quantity, numbers, control, …,
 `available`, `pdf_url`, `public_url`), `GET /tasks/{id}/batch-passport.pdf`, `POST /tasks/{id}/batch-passport/print`.
@@ -34,15 +36,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.infrastructure import ProductionTaskRow
-from app.modules.production.qc_items import accepted_by_sample, latest_reviews, task_complete
+from app.modules.production.qc_items import _aware, accepted_by_sample, latest_reviews, task_complete
 from app.modules.production.traceability import SerialStatus, default_designation, factory_project
-from app.modules.production.vswr import VswrVerdict
+from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from app.shared.clock import moscow_now
 from app.shared.fraxis_document import COMPANY, FraxisPdf
 from app.shared.http_auth import Principal
@@ -100,6 +100,9 @@ BATCH_ACCEPTANCE_TEXT = (
 BATCH_ACCEPTED = ("По результатам приёмки ОТК подтверждает соответствие изделий партии требованиям чертежа и "
                   "согласованным техническим характеристикам.")
 BATCH_PENDING = "Приёмка ОТК партии не проведена — документ паспортом не является."
+# Заказчик автоматической печати паспорта на партию: ключ «batch:<задание>:<версия>» — один на всех (UNIQUE очереди
+# печати по заказчику и ключу), поэтому две одновременные «последние» приёмки печатают паспорт один раз.
+AUTO_PRINT_REQUESTER = UUID("00000000-0000-0000-0000-0000000ba7c4")
 
 
 # --- номер и номера ----------------------------------------------------------------------------------------------
@@ -145,12 +148,12 @@ def numbers_text(numbers: Sequence[str]) -> str:
     return f"{next(iter(prefixes))}.: {', '.join(parts)}"
 
 
-def task_seq(uow, task) -> int:
-    """Порядковый номер задания среди заданий того же проекта и изделия — по созданию, затем по номеру."""
-    ids = list(uow.session.scalars(select(ProductionTaskRow.id).where(
-        ProductionTaskRow.project == task.project, ProductionTaskRow.item == task.item,
-    ).order_by(ProductionTaskRow.created_at, ProductionTaskRow.number)))
-    return ids.index(task.id) + 1 if task.id in ids else len(ids) + 1
+def task_number(uow, task, archived: Sequence[Any], first_factory_number: str) -> str:
+    """Номер паспорта на партию задания: выданный (первой выдачей) или тот, что будет выдан сейчас — наибольший выданный
+    n проекта и изделия + 1."""
+    if archived:
+        return archived[0].number
+    return batch_number(task, first_factory_number, uow.batch_passport_documents.next_seq(task.project, task.item))
 
 
 def batch_number(task, first_factory_number: str, seq: int) -> str:
@@ -199,6 +202,23 @@ def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment is not None else None
 
 
+def accepted_measurement(review, measurements: Sequence[VswrMeasurement]) -> VswrMeasurement | None:
+    """Замер, по которому принято изделие: из строки КСВН его принявшей попытки ОТК (`vswr_measurement_id`); без неё —
+    последний замер не позже решения. Перемер после приёмки паспорт не меняет."""
+    if review is None:
+        return None
+    own = [item for item in measurements if item.serial_id == review.serial_id]
+    ids = {check.vswr_measurement_id for check in review.checks if check.kind == "vswr" and check.vswr_measurement_id}
+    chosen = [item for item in own if item.id in ids]
+    if chosen:
+        return max(chosen, key=lambda item: item.attempt)
+    if review.decided_at is None:
+        return None
+    decided = _aware(review.decided_at)
+    before = [item for item in own if _aware(item.measured_at) <= decided]
+    return max(before, key=lambda item: item.attempt) if before else None
+
+
 def basis_key(accepted: Sequence[tuple[Any, Any]], measured: Sequence[Any]) -> str:
     """Основание паспорта на партию: принятые изделия (их попытка ОТК или статус) и вердикты замеров образцов."""
     fingerprint = json.dumps([
@@ -224,14 +244,12 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         instruments = {item_id: uow.instruments.get(item_id) for item_id in ids}
         head = otk_head(uow)
         archived = uow.batch_passport_documents.versions(task.id)
-        seq = task_seq(uow, task)
-    last_measurement: dict[UUID, Any] = {}
-    for item in measurements:   # позиция, попытка — последняя перекрывает
-        last_measurement[item.serial_id] = item
-    accepted = [(serial, latest.get(serial.id)) for serial in serials if _accepted(serial, latest.get(serial.id))]
+        accepted = [(serial, latest.get(serial.id)) for serial in serials if _accepted(serial, latest.get(serial.id))]
+        first = accepted[0][0] if accepted else (serials[0] if serials else None)
+        first_number = (first.factory_number if first is not None else "") or ""
+        number_text = task_number(uow, task, archived, first_number)
     numbers = [serial.factory_number for serial, _review in accepted if serial.factory_number]
-    first = accepted[0][0] if accepted else (serials[0] if serials else None)
-    first_number = (first.factory_number if first is not None else "") or ""
+    used: dict[UUID, VswrMeasurement] = {}
     rows: list[dict[str, Any]] = []
     inspected: list[dict[str, Any]] = []
     samples: list[Any] = []
@@ -248,10 +266,11 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             tool = tool or " ".join(str(check.tools or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
-        measurement = last_measurement.get(serial.id)
+        measurement = accepted_measurement(review, measurements)
         if measurement is not None:
             own += _vswr_rows(label, measurement, instruments)
             samples.append(serial)
+            used[serial.id] = measurement
         rows += own
         inspected.append({"factory_number": serial.factory_number, "position": serial.position,
                           "decided_at": _iso(_local(review.decided_at)), "inspector": review.inspector_name,
@@ -271,9 +290,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             charts.append({"factory_number": serial.factory_number, "check": sampled["checks"][0],
                            "norm": sampled["norm"]})
     made, made_source = made_on(task, last)
-    number_text = archived[0].number if archived else batch_number(task, first_number, seq)
     quantity = len(accepted)
-    measured = [last_measurement[serial.id] for serial in samples]
+    measured = [used[serial.id] for serial in samples]
     return {
         "kind": BATCH,
         "number": number_text,
@@ -319,7 +337,7 @@ def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any])
     archived = uow.batch_passport_documents.versions(task.id)
     first = next((serial.factory_number for serial in accepted if serial.factory_number), "") or next(
         (serial.factory_number for serial in sorted(serials, key=lambda serial: serial.position) if serial.factory_number), "")
-    number_text = archived[0].number if archived else batch_number(task, first or "", task_seq(uow, task))
+    number_text = task_number(uow, task, archived, first or "")
     numbers = [serial.factory_number for serial in accepted if serial.factory_number]
     return {"number": number_text, "available": bool(accepted), "quantity": len(accepted),
             "pdf_url": f"/api/production/qc/tasks/{task.id}/batch-passport.pdf" if accepted else "",
@@ -463,11 +481,16 @@ def issued_batch_pdf(uow_factory, task, passport: Mapping[str, Any], *, issued_b
     content = batch_passport_pdf(passport, public_url=public_url(passport))
     if not archive or not key or not available(passport) or not numbers.get("first"):
         return content, None
-    for _attempt in range(2):
+    for _attempt in range(2):   # гонка за номер первой выдачи — второй раз со следующим номером
         try:
             with uow_factory() as uow:
+                uow.production.lock(task.id)   # замок задания и его проекта: номер считается по выданным
+                number_text = task_number(uow, task, uow.batch_passport_documents.versions(task.id), numbers["first"])
+                if number_text != passport.get("number"):
+                    passport = {**passport, "number": number_text}
+                    content = batch_passport_pdf(passport, public_url=public_url(passport))
                 document, stored = uow.batch_passport_documents.issue(
-                    task_id=task.id, number=str(passport["number"]), basis_key=key, quantity=int(passport["quantity"]),
+                    task_id=task.id, number=number_text, basis_key=key, quantity=int(passport["quantity"]),
                     first_factory_number=numbers["first"], last_factory_number=numbers["last"],
                     file_name=file_name(passport), pdf=content, issued_at=now, issued_by=issued_by.strip() or "ERP")
                 uow.commit()
@@ -487,7 +510,7 @@ def batch_pdf_of(uow_factory, techcards_factory, refs_factory, task, *, issued_b
     if not available(passport):
         raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
     content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now, archive=archive)
-    return content, file_name(passport), document
+    return content, document.file_name if document is not None else file_name(passport), document
 
 
 def is_batch_task(techcards_factory, task) -> bool:
@@ -530,8 +553,12 @@ def print_batch_when_complete(task, actor: Actor, now: datetime, factory, techca
         # Один раз на версию паспорта, кто бы ни закрыл задание (решение, кнопка, сообщение о приёмке коробки).
         if document_print.job_with_key(warehouse(), key) is not None:
             return "printed"
-        job = document_print.enqueue_passport(warehouse, pdf=content, title=file_name(passport), actor=actor, now=now,
-                                              key=key, automatic=True)
+        # Один заказчик на все автоматические печати партии: одновременный двойник упрётся в UNIQUE очереди печати и
+        # получит то же задание печати.
+        requester = Actor(id=AUTO_PRINT_REQUESTER, name=actor.name, department=actor.department)
+        title = document.file_name if document is not None else file_name(passport)
+        job = document_print.enqueue_passport(warehouse, pdf=content, title=title, actor=requester,
+                                              now=now, key=key, automatic=True)
     except (HTTPException, WarehouseValidationError, document_print.PrintJobClosed) as error:
         log.warning("Паспорт на партию %s не отправлен на печать: %s", task.number, getattr(error, "detail", error))
         return "print_failed"

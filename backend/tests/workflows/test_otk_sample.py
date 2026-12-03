@@ -243,7 +243,7 @@ def test_sample_one_of_three_inspects_samples_accepts_the_rest_and_prints_one_ba
     assert len(_batch_archive()) == 2   # электронный паспорт без входа архив не пишет
 
 
-def test_one_per_batch_accepts_everything_after_the_first_and_numbers_tasks_in_order(production_api):  # noqa: F811
+def test_one_per_batch_accepts_everything_after_the_first(production_api):  # noqa: F811
     client, _ = production_api
     _as(QUALITY)
     card_etk = _harness({"mode": "batch"}, index="КБ6")
@@ -253,7 +253,8 @@ def test_one_per_batch_accepts_everything_after_the_first_and_numbers_tasks_in_o
     card = _task_card(client, task)
     assert [item["otk_sample"] for item in card["items"]] == [True, False, False]
     first = _item(card, 1)["factory_number"]
-    assert card["batch_passport"]["number"].endswith(".П2")   # второе задание КБ
+    # Номер ещё не выдан ни одному заданию КБ — оба показывают тот, что будет выдан первым.
+    assert card["batch_passport"]["number"].endswith(".П1")
     assert _task_card(client, earlier)["batch_passport"]["number"].endswith(".П1")
     assert _accept(client, _item(card, 1), (_caliper(client), _multimeter(client)))["accepted_by_sample"] == 2
     card = _task_card(client, task)
@@ -267,6 +268,10 @@ def test_one_per_batch_accepts_everything_after_the_first_and_numbers_tasks_in_o
     assert statuses == {1: "Принято ОТК", 2: "Принято ОТК", 3: "Принято ОТК"}
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
     assert passport["control"]["line"] == "выборочный, 1 шт. на партию (ГОСТ Р ИСО 2859-1)"
+    # Первая выдача закрепляет П1 за этим заданием; более раннее задание теперь получит П2.
+    assert client.get(passport["pdf_url"]).status_code == 200
+    assert _task_card(client, task)["batch_passport"]["number"].endswith(".П1")
+    assert _task_card(client, earlier)["batch_passport"]["number"].endswith(".П2")
 
 
 def test_none_mode_is_accepted_by_a_click_without_measurements(production_api):  # noqa: F811
@@ -340,7 +345,7 @@ def test_vswr_is_measured_only_on_otk_samples_until_a_sample_fails(production_ap
     assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
     bench = client.get(f"/api/production/vswr/tasks/{task['id']}").json()
     assert [serial["in_sample"] for serial in bench["serials"]] == [True, True, True, True]
-    assert bench["otk_control"]["escalated"] is True and "КСВН образца не годен" in bench["otk_control"]["escalation_reason"]
+    assert bench["otk_control"]["escalated"] is True and "КСВН не годен" in bench["otk_control"]["escalation_reason"]
     again = _card(client, _item(card, 2)["serial_id"])
     assert next(check for check in again["checks"] if check["kind"] == "vswr")["required"] is True
 
@@ -401,3 +406,168 @@ def test_an_automatic_vswr_acceptance_of_a_sample_accepts_its_group_and_prints_t
     assert [(item["state"], item["accepted_by_sample"]) for item in card["items"]] == [("accepted", False), ("accepted", True)]
     [job] = _jobs(sessions)
     assert job.source == "passport" and job.title == f"Паспорт {card['batch_passport']['number']}.pdf"
+
+
+# --- номер паспорта на партию, основание, печать -------------------------------------------------------------------
+
+
+def _accepted_task(client, card_etk, key, tools, minutes):
+    task = _launch(client, card_etk, key=key, quantity=1)
+    _hand(task, 1, minutes=minutes)
+    _accept(client, _item(_task_card(client, task), 1), tools)
+    return task
+
+
+def _issue(client, task):
+    response = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport.pdf")
+    assert response.status_code == 200, response.text
+    return response
+
+
+def _delete_task(task):
+    from app.modules.production.infrastructure import ProductionTaskRow
+
+    with app.state.production_uow_factory() as uow:
+        uow.session.delete(uow.session.get(ProductionTaskRow, UUID(task["id"])))
+        uow.commit()
+
+
+def test_a_batch_passport_number_is_fixed_at_first_issue_unique_and_not_shifted_by_a_deleted_task(production_api,  # noqa: F811
+                                                                                                    monkeypatch):
+    from app.modules.production.passport_documents import SqlAlchemyBatchPassportDocumentRepository as Repository
+
+    client, _ = production_api
+    _as(QUALITY)
+    card_etk = _harness({"mode": "batch"}, index="КБ7")
+    gone = _launch(client, card_etk, key="otk-number-0", quantity=1)   # самое раннее задание — его удалят
+    tools = (_caliper(client), _multimeter(client))
+    earlier = _accepted_task(client, card_etk, "otk-number-1", tools, 1)
+    later = _accepted_task(client, card_etk, "otk-number-2", tools, 2)
+    racing = _accepted_task(client, card_etk, "otk-number-3", tools, 3)
+    numbers = {name: _task_card(client, task)["batch_passport"]["number"] for name, task in
+               (("gone", gone), ("earlier", earlier), ("later", later))}
+    assert {number.rsplit(".", 1)[-1] for number in numbers.values()} == {"П1"}   # ещё ничего не выдано
+    base = numbers["later"].removesuffix("П1")
+
+    _issue(client, later)                                  # выдан первым — П1, хотя создан позже
+    _delete_task(gone)
+    _issue(client, earlier)                                # max(выданных) + 1 — удаление задания номер не сдвигает
+    assert [(row[0], row[1]) for row in _batch_archive()] == [(base + "П1", 1), (base + "П2", 1)]
+    assert _task_card(client, later)["batch_passport"]["number"] == base + "П1"
+    assert _task_card(client, earlier)["batch_passport"]["number"] == base + "П2"
+
+    # Гонка: номер посчитан по устаревшему архиву (П1 уже занят) — UNIQUE отказывает, вторая попытка берёт следующий,
+    # и лист перестроен под выданный номер.
+    real, calls = Repository.next_seq, []
+
+    def stale(self, project, item):
+        calls.append(item)
+        return 1 if len(calls) <= 2 else real(self, project, item)
+
+    monkeypatch.setattr(Repository, "next_seq", stale)
+    content = _issue(client, racing).content
+    assert len(calls) == 3
+    issued = sorted(row[0] for row in _batch_archive())
+    assert issued == [base + "П1", base + "П2", base + "П3"] and len(set(issued)) == 3
+    assert base + "П3" in _text(content) and base + "П1" not in _text(content)
+
+
+def test_a_failed_measurement_of_any_item_escalates_unless_a_re_measure_in_the_same_attempt_passes(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    card_etk = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}},
+                                            "otkControl": {"mode": "sample", "every": 3}}, index="КБ11")
+    task = _launch(client, card_etk, key="otk-vswr-remeasure", quantity=3)
+    analyser = _instrument(client)
+
+    def escalated():
+        return client.get(f"/api/production/vswr/tasks/{task['id']}").json()["otk_control"]
+
+    # Переподключение на стенде: негодный замер образца, затем годный перемер до решения ОТК — выборка не сорвана.
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
+    assert escalated()["escalated"] is True
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1-2.csv")).status_code == 200
+    assert escalated()["escalated"] is False
+    # Последний замер изделия вне выборки негоден — сплошной контроль (не только образцы).
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2, name="sn2.csv")).status_code == 200
+    control = escalated()
+    assert control["escalated"] is True and "КСВН не годен" in control["escalation_reason"]
+    second = _item(_task_card(client, task), 2)["factory_number"]
+    assert second in control["escalation_reason"]
+
+
+def test_escalation_and_coverable_rules_on_plain_values():
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.production.qc_items import ReviewState, coverable, escalation, failed_latest
+    from app.modules.production.vswr import VswrVerdict
+
+    one, two = (SimpleNamespace(id=uuid4(), position=p, factory_number=f"FRX.1.КБ1.{p}") for p in (1, 2))
+
+    def measured(serial, attempt, outcome, minutes, verdict=None):
+        return SimpleNamespace(serial_id=serial.id, attempt=attempt, outcome=outcome, verdict=verdict or outcome,
+                               measured_at=NOW + timedelta(minutes=minutes))
+
+    fail, good = VswrVerdict.FAIL, VswrVerdict.PASS
+    # FAIL → PASS без решения ОТК между ними — перекрыт; FAIL, затем «На доработку», затем PASS — сплошной контроль.
+    assert escalation("sample", 2, [one, two], [], [measured(one, 1, fail, 0), measured(one, 2, good, 1)]).escalated is False
+    rework = SimpleNamespace(serial_id=one.id, state=ReviewState.REWORK, decided_at=NOW + timedelta(seconds=30))
+    found = escalation("sample", 2, [one, two], [rework], [measured(one, 1, fail, 0), measured(one, 2, good, 1)])
+    assert found.escalated and found.at == NOW   # самое раннее: негодный замер раньше решения
+    # Затухание негодно при годном КСВН — тоже сплошной контроль, у изделия вне выборки тоже.
+    loss = escalation("sample", 2, [one, two], [], [measured(two, 1, fail, 0, verdict=good)])
+    assert loss.escalated and "FRX.1.КБ1.2: затухание не годен" in loss.reason
+    assert escalation("all", None, [one, two], [], [measured(two, 1, fail, 0)]).escalated is False
+    assert failed_latest([measured(one, 1, fail, 0), measured(one, 2, good, 1), measured(two, 1, fail, 2)]) == {two.id}
+    # Изделие с негодным последним замером по выборке не принимается, даже если образец «Годен».
+    sample_review = SimpleNamespace(state=ReviewState.ACCEPTED, reason="")
+    queue = SimpleNamespace(waiting=[two], latest={one.id: sample_review})
+    assert [item.serial for item in coverable("batch", None, queue, [one, two], escalation("batch", None, [], [], []))] == [two]
+    assert coverable("batch", None, queue, [one, two], escalation("batch", None, [], [], []), {two.id}) == []
+
+
+def test_a_re_measure_after_acceptance_keeps_the_batch_passport_version(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    card_etk = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}},
+                                            "otkControl": {"mode": "batch"}}, index="КБ12")
+    task = _launch(client, card_etk, key="otk-vswr-basis", quantity=2)
+    _hand(task, 2)
+    analyser, caliper = _instrument(client), _caliper(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    sample = _item(_task_card(client, task), 1)
+    version = _pass_manual_checks(client, sample["serial_id"], caliper)
+    assert _decide(client, sample["serial_id"], version, "accept").status_code == 200
+    before = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    _issue(client, task)
+    # Перемер принятого образца (годный) — основание паспорта не меняется: новой версии и новой печати нет.
+    again = client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1-again.csv"))
+    assert again.status_code == 200, again.text
+    after = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert after["basis_key"] == before["basis_key"]
+    _issue(client, task)
+    assert [row[1] for row in _batch_archive()] == [1]
+
+
+def test_the_automatic_batch_print_goes_out_once_even_when_two_closers_race(otk, monkeypatch):  # noqa: F811
+    from app.modules.warehouse import document_print
+
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "none"}, index="КБ13"), key="otk-print-race", quantity=1)
+    _hand(task, 1)
+    assert _accept_batch(client, task).json()["passport"] == "printed"
+    assert len(_jobs(sessions)) == 1
+    # Оба «последних» закрывших прошли проверку «уже напечатано» одновременно: UNIQUE очереди печати по системному
+    # заказчику и ключу пропускает одно задание, кто бы ни закрыл партию.
+    monkeypatch.setattr(document_print, "job_with_key", lambda *_args: None)
+    with app.state.production_uow_factory() as uow:
+        loaded = uow.production.get(UUID(task["id"]))
+    for name in ("ОТК-1", "ОТК-2"):
+        actor = Actor(id=UUID(int=len(name) + ord(name[-1])), name=name, department="ОТК")
+        assert print_batch_when_complete(loaded, actor, NOW, app.state.production_uow_factory,
+                                         app.state.techcards_uow_factory, None, warehouse) == "printed"
+    assert len(_jobs(sessions)) == 1

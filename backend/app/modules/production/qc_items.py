@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Collection, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.clock import MOSCOW
@@ -505,7 +505,8 @@ def rework_done(serial_id: UUID, actor: Actor, now: datetime, uow, *, checklist:
 # «без проверки» (`none`) — изделия принимает ОТК кнопкой по ЭТК, без измерений. Изделие вне выборки, сданное в ОТК,
 # принимается «по выборке», когда его образец «Годен» и задание не переведено на сплошной контроль.
 # Сплошной контроль (практика ГОСТ Р ИСО 2859-1): «На доработку» или «Брак» ОТК любому изделию задания или негодный
-# замер КСВН образца — дальше каждое ещё не принятое изделие проверяется само. Признак не хранится: он выводится из
+# замер (КСВН или затухание) любого изделия задания — дальше каждое ещё не принятое изделие проверяется само. Негодный
+# замер, после которого то же изделие перемерено годно до решения ОТК (переподключение на стенде), не в счёт. Признак не хранится: он выводится из
 # попыток ОТК и замеров; принятые раньше изделия остаются принятыми.
 
 SAMPLE_MODES = frozenset({"batch", "sample", "none"})
@@ -529,10 +530,6 @@ def covering_sample(mode: str, every: int | None, position: int) -> int | None:
     return position
 
 
-def is_sample(mode: str, every: int | None, position: int) -> bool:
-    return mode not in ("none",) and covering_sample(mode, every, position) == position
-
-
 @dataclass(frozen=True)
 class Escalation:
     escalated: bool
@@ -544,10 +541,35 @@ class Escalation:
 NOT_ESCALATED = Escalation(False)
 
 
+def _superseded(failed: VswrMeasurement, measurements: Sequence[VswrMeasurement], reviews: Sequence[QcReview]) -> bool:
+    """Негодный замер перекрыт: позже то же изделие перемерено годно, и между замерами ОТК его не решало (та же попытка
+    ОТК — переподключение на стенде, а не доработка)."""
+    start = _aware(failed.measured_at)
+    for later in measurements:
+        if later.serial_id != failed.serial_id or later.attempt <= failed.attempt or later.outcome is not VswrVerdict.PASS:
+            continue
+        end = _aware(later.measured_at)
+        if not any(review.serial_id == failed.serial_id and review.decided_at is not None
+                   and start < _aware(review.decided_at) <= end for review in reviews):
+            return True
+    return False
+
+
+def failed_latest(measurements: Sequence[VswrMeasurement]) -> set[UUID]:
+    """Изделия, последний замер которых негоден (КСВН или затухание): их по выборке не принимают."""
+    latest: dict[UUID, VswrMeasurement] = {}
+    for measurement in measurements:
+        current = latest.get(measurement.serial_id)
+        if current is None or measurement.attempt > current.attempt:
+            latest[measurement.serial_id] = measurement
+    return {serial_id for serial_id, item in latest.items() if item.outcome is VswrVerdict.FAIL}
+
+
 def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], reviews: Sequence[QcReview],
-               failed_measurements: Sequence[VswrMeasurement]) -> Escalation:
+               measurements: Sequence[VswrMeasurement]) -> Escalation:
     """Переведено ли задание на сплошной контроль: самое раннее «На доработку» / «Брак» ОТК по любому изделию задания
-    или негодный замер КСВН образца; «каждое изделие» — не бывает. `failed_measurements` — замеры задания с итогом FAIL."""
+    или негодный замер (КСВН или затухание) любого изделия, не перекрытый годным перемером в той же попытке ОТК;
+    «каждое изделие» — не бывает. `measurements` — все замеры задания."""
     if mode not in SAMPLE_MODES:
         return NOT_ESCALATED
     by_id = {serial.id: serial for serial in serials}
@@ -558,12 +580,13 @@ def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], revi
             continue
         number = serial.factory_number or f"№ {serial.position}"
         found.append((review.decided_at, f"{number}: «{DECISION_NAMES[review.state]}» ОТК", serial.id))
-    for measurement in failed_measurements:
+    for measurement in measurements:
         serial = by_id.get(measurement.serial_id)
-        if serial is None or not is_sample(mode, every, serial.position):
+        if serial is None or measurement.outcome is not VswrVerdict.FAIL or _superseded(measurement, measurements, reviews):
             continue
         number = serial.factory_number or f"№ {serial.position}"
-        found.append((measurement.measured_at, f"{number}: КСВН образца не годен", serial.id))
+        what = "КСВН" if measurement.verdict is VswrVerdict.FAIL else "затухание"
+        found.append((measurement.measured_at, f"{number}: {what} не годен", serial.id))
     if not found:
         return NOT_ESCALATED
     at, text, serial_id = min(found, key=lambda item: _aware(item[0]))
@@ -576,8 +599,8 @@ def task_escalation(uow, task_id: UUID, mode: str, every: int | None) -> Escalat
     """`escalation` по данным задания из базы (изделия, попытки ОТК, замеры КСВН)."""
     if mode not in SAMPLE_MODES:
         return NOT_ESCALATED
-    failed = [item for item in uow.vswr.list_for_task(task_id) if item.outcome is VswrVerdict.FAIL]
-    return escalation(mode, every, list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)), failed)
+    return escalation(mode, every, list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)),
+                      list(uow.vswr.list_for_task(task_id)))
 
 
 def accepted_by_sample(review: QcReview | None) -> bool:
@@ -593,14 +616,17 @@ class CoveredItem:
 
 
 def coverable(mode: str, every: int | None, queue: TaskQueue, serials: Sequence[SerialUnit],
-              escalated: Escalation) -> list[CoveredItem]:
+              escalated: Escalation, failed: Collection[UUID] = ()) -> list[CoveredItem]:
     """Сданные в ОТК изделия без попыток, которые сейчас можно принять по выборке: образец «Годен» (1 на партию,
-    1 из N) или режим «без проверки»; задание на сплошном контроле — ни одного."""
+    1 из N) или режим «без проверки»; задание на сплошном контроле — ни одного; изделие, чей последний замер негоден
+    (`failed`, `failed_latest`), — никогда."""
     if mode not in SAMPLE_MODES or escalated.escalated:
         return []
     by_position = {serial.position: serial for serial in serials}
     found = []
     for serial in queue.waiting:
+        if serial.id in failed:
+            continue
         if mode == "none":
             found.append(CoveredItem(serial, None))
             continue
@@ -650,10 +676,12 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
             raise ConcurrentProductionUpdate("Задание изменилось — обновите карточку")
         _check_norm_revision(task, command.etk_revision)
         serials = list(uow.serials.list_for_task(task.id))
-        escalated = task_escalation(uow, task.id, command.mode, command.every)
+        measurements = list(uow.vswr.list_for_task(task.id))
+        escalated = escalation(command.mode, command.every, serials, list(uow.qc_reviews.for_task(task.id)), measurements)
         if escalated.escalated and command.strict:
             raise ProductionValidationError(f"{escalated.reason} — каждое изделие проверяется по чек-листу")
-        covered = coverable(command.mode, command.every, _queue(uow, task), serials, escalated)
+        covered = coverable(command.mode, command.every, _queue(uow, task), serials, escalated,
+                            failed_latest(measurements))
         if not covered:
             if command.strict:
                 raise ProductionValidationError("Принимать по выборке нечего: нет сданных изделий с годным образцом")

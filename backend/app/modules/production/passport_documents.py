@@ -14,9 +14,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import re
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, Uuid, func, select
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+    select,
+    text,
+)
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
@@ -127,8 +141,13 @@ class SqlAlchemyPassportDocumentRepository:
 #
 # Задание с «Контролем ОТК» 1 шт. на партию, 1 из N или без проверки получает один паспорт на партию вместо паспортов
 # изделий. Строка — задание, основание (`basis_key` «batch:» + отпечаток принятых изделий и вердиктов образцов), версия,
-# номер «ПС.<проект>.<КБ>.П<n>» (n закрепляется первой выдачей), количество и первый / последний заводской номер
-# партии. Как и паспорт изделия: только добавить и прочитать; UPDATE запрещён триггером миграции.
+# номер «ПС.<проект>.<КБ>.П<n>» (n закрепляется первой выдачей: наибольший выданный n того же проекта и изделия + 1;
+# номер первой выдачи UNIQUE — двух заданий с одним номером не бывает), количество и первый / последний заводской
+# номер партии. Как и паспорт изделия: только добавить и прочитать; UPDATE запрещён триггером миграции.
+BATCH_FIRST_ISSUE = "version = 1"
+
+
+_BATCH_SEQ = re.compile(r"\.П(\d+)$")
 
 
 class ProductionBatchPassportDocumentRow(Base):
@@ -136,6 +155,8 @@ class ProductionBatchPassportDocumentRow(Base):
     __table_args__ = (
         UniqueConstraint("task_id", "basis_key", name="uq_production_batch_passport_basis"),
         UniqueConstraint("task_id", "version", name="uq_production_batch_passport_version"),
+        Index("uq_production_batch_passport_number", "number", unique=True,
+              sqlite_where=text(BATCH_FIRST_ISSUE), postgresql_where=text(BATCH_FIRST_ISSUE)),
         CheckConstraint("version >= 1", name="ck_production_batch_passport_version"),
         CheckConstraint("number LIKE 'ПС.%'", name="ck_production_batch_passport_number"),
         CheckConstraint("basis_key LIKE 'batch:_%'", name="ck_production_batch_passport_basis"),
@@ -213,11 +234,24 @@ class SqlAlchemyBatchPassportDocumentRepository:
                 result[row.task_id] = _batch(row)
         return result
 
+    def next_seq(self, project: str, item: str) -> int:
+        """n следующего паспорта на партию проекта и изделия: наибольший уже выданный n + 1 (первый — 1). Удалённые или
+        ещё не выданные задания номера не сдвигают."""
+        from .infrastructure import ProductionTaskRow
+
+        numbers = self.session.scalars(select(ProductionBatchPassportDocumentRow.number).join(
+            ProductionTaskRow, ProductionTaskRow.id == ProductionBatchPassportDocumentRow.task_id).where(
+            ProductionTaskRow.project == project, ProductionTaskRow.item == item,
+            ProductionBatchPassportDocumentRow.version == 1))
+        seqs = [int(found.group(1)) for found in (_BATCH_SEQ.search(number) for number in numbers) if found]
+        return max(seqs, default=0) + 1
+
     def issue(self, *, task_id: UUID, number: str, basis_key: str, quantity: int, first_factory_number: str,
               last_factory_number: str, file_name: str, pdf: bytes, issued_at: datetime,
               issued_by: str) -> tuple[BatchPassportDocument, bytes]:
         """Положить паспорт на партию в архив; основание уже выдано — вернуть выданный. Номер — первой выдачи
-        задания (n закрепляется). Гонка — IntegrityError по UNIQUE, вызывающий читает выданный заново."""
+        задания (n закрепляется). Гонка — IntegrityError по UNIQUE (основание, версия или номер первой выдачи):
+        вызывающий читает выданный заново или берёт следующий номер."""
         existing = self.find(task_id, basis_key)
         if existing is not None:
             return existing

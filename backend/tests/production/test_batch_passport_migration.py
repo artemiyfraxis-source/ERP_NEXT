@@ -55,12 +55,20 @@ def test_the_archive_holds_issued_batch_passports_and_refuses_bad_or_changed_row
                     {"basis": "batch:u", "version": 9, "pdf": b""}, {"basis": "batch:t", "version": 10, "task_id": uuid4().hex}):
             with pytest.raises(sqlite3.IntegrityError):
                 _insert(db, **bad)
+        # Номер первой выдачи — один на задание: другое задание с тем же номером не выдаётся, со своим — выдаётся.
+        other = db.execute("SELECT id FROM production_tasks ORDER BY id LIMIT 1 OFFSET 1").fetchone()[0]
+        first_task = db.execute("SELECT task_id FROM production_batch_passport_documents LIMIT 1").fetchone()[0]
+        assert other != first_task
+        with pytest.raises(sqlite3.IntegrityError, match="number"):
+            _insert(db, basis="batch:s", task_id=other)
+        _insert(db, basis="batch:s", task_id=other, number="ПС.591К.3.КБ1.П2")
         db.commit()
         with pytest.raises(sqlite3.IntegrityError, match="не меняется"):
             db.execute("UPDATE production_batch_passport_documents SET issued_by = 'другой'")
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'index' "
-                          "AND name = 'ix_production_batch_passport_documents_task_id'").fetchone() == (1,)
+        for index in ("ix_production_batch_passport_documents_task_id", "uq_production_batch_passport_number"):
+            assert db.execute("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+                              (index,)).fetchone() == (1,)
 
 
 def test_down_refuses_while_a_batch_passport_is_archived_and_up_down_up_works_when_empty(database):

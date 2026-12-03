@@ -41,6 +41,7 @@ from app.modules.production.qc_items import (
     NotTaskMember,
     accepted_by_sample,
     coverable,
+    failed_latest,
     rework_done,
     task_queue,
     vswr_since,
@@ -404,7 +405,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
     in_queue = {serial.id for serial in (*queue.reviewed, *queue.waiting)}
     control = context.get("control") if context["coax"] else None
     by_position = {serial.position: serial for serial in serials}
-    covered = coverable(otk.mode, otk.every, queue, serials, otk.escalation) if otk.sampled else []
+    covered = coverable(otk.mode, otk.every, queue, serials, otk.escalation, failed_latest(measurements)) if otk.sampled else []
     latest_measurement: dict[UUID, VswrMeasurement] = {}
     for measurement in measurements:
         latest_measurement[measurement.serial_id] = measurement

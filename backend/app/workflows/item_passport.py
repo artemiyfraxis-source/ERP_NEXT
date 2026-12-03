@@ -379,8 +379,8 @@ def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position
 
         if not passport_available(passport):
             raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
-        content, _document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)
-        return content, file_name(passport)
+        content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)
+        return content, document.file_name if document is not None else file_name(passport)
     if not passport_available(passport):
         measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none"
         raise HTTPException(status_code=409, detail=NO_MEASUREMENT if measured else NOT_ACCEPTED)

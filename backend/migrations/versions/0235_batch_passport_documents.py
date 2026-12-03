@@ -6,7 +6,8 @@
 изделий 0226: строка — задание (`task_id`, FK RESTRICT), основание (`basis_key` «batch:» + отпечаток принятых изделий
 и вердиктов образцов), версия (новое основание — новая версия, прежняя остаётся), номер «ПС.<проект>.<КБ>.П<n>»
 (закрепляется первой выдачей), количество в партии и первый / последний заводской номер; PDF 1 байт … 20 МБ с SHA-256.
-UNIQUE (задание, основание) и (задание, версия); UPDATE запрещён триггером (PostgreSQL и SQLite).
+UNIQUE (задание, основание) и (задание, версия); номер первой выдачи (версия 1) UNIQUE — n = наибольший выданный n
+проекта и изделия + 1, двух заданий с одним номером не бывает; UPDATE запрещён триггером (PostgreSQL и SQLite).
 
 Новая пустая таблица, данные не меняются; не DESTRUCTIVE. Откат отказывает, пока в архиве есть паспорта на партию —
 это выданные заказчикам документы.
@@ -58,6 +59,8 @@ def upgrade() -> None:
         sa.CheckConstraint("length(trim(issued_by)) > 0", name="ck_production_batch_passport_issued_by"),
     )
     op.create_index("ix_production_batch_passport_documents_task_id", TABLE, ["task_id"])
+    op.create_index("uq_production_batch_passport_number", TABLE, ["number"], unique=True,
+                    sqlite_where=sa.text("version = 1"), postgresql_where=sa.text("version = 1"))
     if op.get_bind().dialect.name == "postgresql":
         op.execute(f"""
             CREATE FUNCTION {FUNCTION}() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -77,5 +80,6 @@ def downgrade() -> None:
         op.execute(f"DROP FUNCTION IF EXISTS {FUNCTION}()")
     else:
         op.execute(f"DROP TRIGGER IF EXISTS {TRIGGER}")
+    op.drop_index("uq_production_batch_passport_number", table_name=TABLE)
     op.drop_index("ix_production_batch_passport_documents_task_id", table_name=TABLE)
     op.drop_table(TABLE)
