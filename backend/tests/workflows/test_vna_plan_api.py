@@ -345,3 +345,25 @@ def test_calibration_kits_are_read_from_both_plan_shapes():
     assert _calibration_kit_ids(dict(calibration_connections=[dict(kit_id=str(a)), dict(kit_id=str(b)), dict(kit_id=str(a))])) == [a, b]
     assert _calibration_kit_ids(dict(calibration_connections=[])) == []
     assert _calibration_kit_ids({}) == []
+
+
+def test_permanent_port_adapters_of_the_vna_card_move_the_plane_and_stay_out_of_the_stand_adapters(production_api, monkeypatch):
+    client, _ = production_api
+    params = _plan_setup(client, monkeypatch)
+    # The fixture cable ends in 3.5 mm female; give the ports a 3.5 mm male outer plane through СИ.006/СИ.007.
+    for number in ("СИ.006", "СИ.007"):
+        item = create(client, number=number, name=f"{number} ADP1A-35M-35F", kind="Принадлежность",
+                      parent_id=params["instrument_id"], status="Действует", verification_number=None,
+                      verified_at=None, verification_due=None)
+        payload = asdict(replace(propose_details(number, "ADP1A-35M-35F"), confirmed=True,
+                                 interfaces=tuple(replace(p, f_confirmed=True, f_source="Паспорт") for p in propose_details(number, "ADP1A-35M-35F").interfaces),
+                                 source="Паспорт"))
+        assert client.put(_rf_url(item), json=payload).status_code == 200
+    plan = client.get("/api/production/vna-plan", params=params).json()
+    # SMA DUT can no longer mate the precision end directly and the fixture has no СИ.008 + SMA adapter
+    assert plan["status"] == "blocked", plan
+    for item in client.get("/api/production/instruments").json()["instruments"]:
+        if item["inventory_number"] in ("СИ.006", "СИ.007"):
+            assert client.patch(f"/api/production/instruments/{item['id']}", json={"version": item["version"], "status": "Не используется"}).status_code == 200
+    plan = client.get("/api/production/vna-plan", params=params).json()
+    assert plan["status"] == "ready", plan  # retired adapters: the old cable-end behaviour
