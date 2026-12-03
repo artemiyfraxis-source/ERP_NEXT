@@ -102,3 +102,15 @@ to flag, not to add silently. Enrich from these first; fill only empty cells, wr
   25.10). Без источника: SMA-C316F (у АМЭЛ только RG-316S/RG-316D — другой кабель), 901-9610-3 Amphenol (КСВН на
   странице нет), разъёмы ГСМ под 5D-FB/8D-FB (N-111/5D, T-112/5D, T-112/8D, T-212/5D, T-A112/5D, RP-SMA 5D-FB — у
   ГСМ/Baltic Signal КСВН нет, у АМЭЛ нет деталей под 5D/8D-FB), Molex 73403-6270.
+- 03.12.2026 — данные изготовителей по сверке #1086 (отчёт docs/data/coax-maker-data-2026-12-03.md). Открыто:
+  MIL-DTL-17 slash sheets с DLA `landandmaritimeapps.dla.mil/Downloads/MilSpec/Docs/MIL-DTL-17/dtl17ss<N>.pdf` (напрямую
+  302, копии Web Archive `2024id_`/`2025id_`) — Figure 2 max attenuation (в карточки типа), Figure 3 SRL (примечанием);
+  M17/152-00001 не называет RG-316D — не применён. Caleb RTK 031 `calebcable.com/File/automotive/RTK%20031.pdf`
+  (затухание 800–3000 МГц, без RL). Times LMR-100A `rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf` (typical, без RL и
+  частоты). Rosenberger `products.rosenberger.com/_ocassets/db/<PN>.pdf` — Insertion loss ≤ 0.1·√f (59K13O, AMK11D-Y),
+  0.1 dB @ 1 GHz (59K25H). Amphenol RF серия SMA (Web Archive `2025id_` страницы `amphenolrf.com/rf-connectors/sma-connectors.html`):
+  VSWR M39012 straight RG-174/316 1.15+.02f до 12,4 ГГц, IL .06√f. RUICHI листы серий: SMA 18 ГГц
+  `ruichi.ru/media/feed/documents/0a/0a3965b2b1d9ac1c98e113880b3f3516.pdf`, TNC 11 ГГц `…/62/622563c9b8bd5d72c0d668aea68d6ecf.pdf`
+  (старая ссылка листа SMA — 404). Промэлектроника 481202 — это RP-SMA-C58J (не SMA-C58J). Prysmian HF29E RG 223 —
+  Return loss ≥27…≥20 дБ до 10 ГГц. Не открылись: molex.com (PS-89675-331), amphenolrf.com напрямую (403), JIS C 3501.
+  Крокс на всех страницах разъёмов — одна фраза «КСВ<2 до 6 ГГц» (не спецификация артикула, не записано).

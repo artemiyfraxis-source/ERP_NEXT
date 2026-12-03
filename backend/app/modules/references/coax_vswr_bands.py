@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Mapping, Sequence
 
-from .coax_vswr import vswr_bands
+from .coax_vswr import INSERTION_LOSS_COLUMN, INSERTION_LOSS_SOURCE_COLUMN, insertion_loss_spec, vswr_bands
 
 VSWR_BANDS_COLUMN = "КСВН по полосам"
 VSWR_BANDS_SOURCE_COLUMN = "КСВН по полосам, источник"
@@ -81,9 +81,10 @@ def _folded(value: object) -> str:
 # --- the seed file `backend/data/cables/coax-connector-vswr-bands.json` ---
 
 def seed_entries(document: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """{"connectors": [{article, cables?: [..], bands: [{to_ghz, vswr}], source}]} → checked entries {article, cables
-    (folded; empty — every row of the article), text, source}. Refused: no article, no source, steps the cell would not
-    read back (КСВН < 1, f ≤ 0, f twice), an article twice for the same cable."""
+    """{"connectors": [{article, cables?: [..], bands: [{to_ghz, vswr}], source, insertion_loss?, insertion_loss_source?}]}
+    → checked entries {article, cables (folded; empty — every row of the article), text, source, loss: {text, source} |
+    None}. Refused: no article, no source, steps the cell would not read back (КСВН < 1, f ≤ 0, f twice), an article
+    twice for the same cable, insertion loss that does not read (`coax_vswr.insertion_loss_spec`) or has no source."""
     entries: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for position, item in enumerate(document.get("connectors") or []):
@@ -103,25 +104,44 @@ def seed_entries(document: Mapping[str, Any]) -> list[dict[str, Any]]:
             if (_folded(article), cable) in seen:
                 raise ValueError(f"{where}: повторяется в файле")
             seen.add((_folded(article), cable))
-        entries.append({"article": article, "cables": cables, "text": bands_text(bands), "source": source})
+        loss = None
+        if item.get("insertion_loss") is not None:
+            loss = insertion_loss_spec(item["insertion_loss"])
+            loss_source = " ".join(str(item.get("insertion_loss_source") or "").split())
+            if loss is None:
+                raise ValueError(f"{where}: вносимые потери не читаются — нужно {{sqrt_k, to_ghz}} или {{steps: [{{to_ghz, db}}]}}")
+            if not loss_source:
+                raise ValueError(f"{where}: у вносимых потерь нет источника")
+            loss = {"text": json.dumps(loss), "source": loss_source}
+        entries.append({"article": article, "cables": cables, "text": bands_text(bands), "source": source, "loss": loss})
     return entries
 
 
 def seed_changes(fields: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], str]:
-    """What the seed writes into one БД.КОАКС row: ({column: value}, problem). Only an empty cell is filled; the same
-    steps — nothing (the source too, when it is there); other steps — kept, with the problem named (the owner's or a
-    later document's value stays)."""
+    """What the seed writes into one БД.КОАКС row: ({column: value}, problem). «КСВН по полосам» and «Вносимые потери»
+    (when the file gives them) each: only an empty cell is filled; the same value — nothing (the source too, when it is
+    there); another value — kept, with the problem named (the owner's or a later document's value stays)."""
     article = _folded(fields.get("coaxArticle") or fields.get("Артикул"))
     cable = _folded(fields.get("coaxWire") or fields.get("Провод"))
     entry = next((item for item in entries
                   if _folded(item["article"]) == article and (not item["cables"] or cable in item["cables"])), None)
     if entry is None:
         return {}, ""
-    current = fields.get(VSWR_BANDS_COLUMN)
-    if current in (None, "", []):
-        return {VSWR_BANDS_COLUMN: entry["text"], VSWR_BANDS_SOURCE_COLUMN: entry["source"]}, ""
-    if parse_vswr_bands(current) == parse_vswr_bands(entry["text"]):
-        return ({VSWR_BANDS_SOURCE_COLUMN: entry["source"]}
-                if not str(fields.get(VSWR_BANDS_SOURCE_COLUMN) or "").strip() else {}), ""
-    return {}, (f"{fields.get('Артикул')} ({fields.get('Провод') or '—'}): в ячейке «{current}», "
-                f"в файле «{entry['text']}» — оставлено")
+    changes: dict[str, str] = {}
+    problems: list[str] = []
+    where = f"{fields.get('Артикул')} ({fields.get('Провод') or '—'})"
+    for column, source_column, value, source, same in (
+            (VSWR_BANDS_COLUMN, VSWR_BANDS_SOURCE_COLUMN, entry["text"], entry["source"],
+             lambda current, text: parse_vswr_bands(current) == parse_vswr_bands(text)),
+            *(((INSERTION_LOSS_COLUMN, INSERTION_LOSS_SOURCE_COLUMN, entry["loss"]["text"], entry["loss"]["source"],
+                lambda current, text: insertion_loss_spec(current) == insertion_loss_spec(text)),)
+              if entry.get("loss") else ())):
+        current = fields.get(column)
+        if current in (None, "", []):
+            changes.update({column: value, source_column: source})
+        elif same(current, value):
+            if not str(fields.get(source_column) or "").strip():
+                changes[source_column] = source
+        else:
+            problems.append(f"{where}: «{column}» в ячейке «{current}», в файле «{value}» — оставлено")
+    return changes, "; ".join(problems)

@@ -18,7 +18,10 @@
    или которое в файле у двух кабелей, не загружается — печатается с причиной; марка без карточки — тоже.
 4. «КСВН по полосам» разъёмов БД.КОАКС из `backend/data/cables/coax-connector-vswr-bands.json` (`--bands путь`,
    владелец 01.12.2026): пустая ячейка строки артикула (и кабеля, если он указан) получает полосы и источник, тот же
-   текст не трогается, другой — остаётся и печатается.
+   текст не трогается, другой — остаётся и печатается. Так же — «Вносимые потери» разъёма, если файл их даёт.
+5. Исправления ячеек БД.КОАКС и «Коаксиальных кабелей» по документу изготовителя из
+   `backend/data/cables/coax-reference-corrections.json` (`--corrections путь`, `coax_corrections`): ячейка со старым
+   значением получает новое и строку журнала в «Источник данных», с новым — не трогается, с другим — печатается.
 Второй запуск с теми же файлами ничего не меняет.
 
 Формат файла: {"verified": bool, "cables": [{name, construction{core,dielectric,shield,jacket: {material, d_mm}},
@@ -53,7 +56,8 @@ from uuid import UUID
 from app.shared.identity import Actor
 
 from .application import (
-    apply_coax_vocabulary, fill_connector_vswr_bands, import_coax_cards, import_coax_names, structure_hookups,
+    apply_coax_vocabulary, apply_reference_corrections, fill_connector_vswr_bands, import_coax_cards, import_coax_names,
+    structure_hookups,
 )
 from .domain import ReferenceValidationError
 from .importers import ImportReport, import_hookups
@@ -64,6 +68,7 @@ HOOKUPS_FILE = DEFAULT_FILE.with_name("hookup-wires.json")
 ARTICLES_FILE = DEFAULT_FILE.with_name("coax-articles.json")
 VOCABULARY_FILE = DEFAULT_FILE.with_name("coax-vocabulary.json")
 BANDS_FILE = DEFAULT_FILE.with_name("coax-connector-vswr-bands.json")
+CORRECTIONS_FILE = DEFAULT_FILE.with_name("coax-reference-corrections.json")
 
 
 def read_seed(path: Path = DEFAULT_FILE) -> dict:
@@ -79,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fill-empty", action="store_true", help="с --hookups: писать только в пустые ячейки")
     parser.add_argument("--articles", type=Path, default=ARTICLES_FILE, help=f"полные названия и артикулы, по умолчанию {ARTICLES_FILE.name}")
     parser.add_argument("--bands", type=Path, default=BANDS_FILE, help=f"КСВН по полосам разъёмов, по умолчанию {BANDS_FILE.name}")
+    parser.add_argument("--corrections", type=Path, default=CORRECTIONS_FILE,
+                        help=f"исправления ячеек по документу изготовителя, по умолчанию {CORRECTIONS_FILE.name}")
     parser.add_argument("--coax-vocabulary", action="store_true",
                         help=f"один раз: ячейки коаксиальных строк БД.ПРОВ словами {VOCABULARY_FILE.name}")
     args = parser.parse_args(argv)
@@ -114,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         # A dry run wrote no cards: the names are planned over the cards the base has now.
         names = import_coax_names(read_seed(args.articles), ACTOR, now, factory(), dry_run=args.dry_run)
         bands = fill_connector_vswr_bands(read_seed(args.bands), ACTOR, now, factory(), dry_run=args.dry_run)
+        corrections = apply_reference_corrections(read_seed(args.corrections), ACTOR, now, factory(), dry_run=args.dry_run)
     except (OSError, ValueError, ReferenceValidationError) as error:
         print(f"Структурная база кабелей не загружена: {error}", file=sys.stderr)
         return 1

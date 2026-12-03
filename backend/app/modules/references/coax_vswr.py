@@ -49,9 +49,15 @@ def parse_number(value: object) -> float | None:
     return float(found.group().replace(",", ".")) if found else None
 
 
+_LIMIT = re.compile(r"(?:[≤<]|не\s+более)\s*(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+
+
 def parse_vswr(value: object) -> float | None:
-    """КСВ of a connector from the БД.КОАКС cell; a value below 1 is not a VSWR — None."""
-    number = parse_number(value)
+    """КСВ of a connector from the БД.КОАКС cell; a value below 1 is not a VSWR — None. A cell with limits by band
+    («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the worst of its limits, never the first (the best) band
+    (audit 01.12.2026: 708К. got 1,07 instead of 1,22); one limit or none — its first number, as before."""
+    limits = [float(found.replace(",", ".")) for found in _LIMIT.findall(str(value or ""))]
+    number = max(limits) if limits else parse_number(value)
     return number if number is not None and number >= 1 else None
 
 
@@ -81,7 +87,13 @@ def norm_step(vswr: float) -> float:
 def attenuation_curve(points: Iterable[CoaxAttenuation], *, worst: bool = False) -> tuple[tuple[float, float], ...]:
     """(МГц, дБ/м) by frequency; several points of one frequency (nominal / typical / max, two sources) — the smallest:
     less loss gives the stricter VSWR norm. `worst` — the largest (the maker's maximum): the loss norm of the assembly
-    is a limit, not a typical value."""
+    is a limit, not a typical value. A card with both tables (nominal / typical and «max», e.g. a type card with the
+    MIL-DTL-17 maximum) gives each norm its own table: the VSWR norm the nominal / typical one, the loss norm the
+    maximum one — never a curve zig-zagging between the two; a card with one kind only uses it for both."""
+    points = tuple(points)
+    kinds = {getattr(point, "kind", "nominal") for point in points}
+    if "max" in kinds and len(kinds) > 1:
+        points = tuple(point for point in points if (getattr(point, "kind", "nominal") == "max") == worst)
     curve: dict[float, float] = {}
     pick = max if worst else min
     for point in points:
@@ -320,8 +332,9 @@ def vswr_norm(
     """The norm of an assembly with connectors `ends` [("A", article), ("B", article)] on the cable `card` (None —
     no card of its own: no loss) of `length_mm`. Returns the ETK contract `coaxVswrNorm`:
     {status, reason, vswrMax, normAtMhz?, bandMhz: [from, to|None], s21Db, lengthM, cable: {name, lossDbM,
-    returnLossDb?, article?}, ends: [{side, article, vswrText, vswr, maxGhz, vswrBand?}]} — `vswrBand` {toGhz, vswr}: the
-    step of the connector's «КСВН по полосам» at the band top that gave `vswr` (none — the single «КСВ»); `normAtMhz` —
+    returnLossDb?, article?}, ends: [{side, article, vswrText, vswr, maxGhz, vswrBand?, insertionLoss?}]} —
+    `vswrBand` {toGhz, vswr}: the step of the connector's «КСВН по полосам» at the band top that gave `vswr` (none — the
+    single «КСВ»); `insertionLoss` — its maker's «Вносимые потери» (`insertion_loss_spec`); `normAtMhz` —
     the frequency of the smallest N(f) (variant (б) only); `returnLossDb` — the cable card's RL (none — the rule as
     before).
     `wire_rows` — БД.ПРОВ rows: the cable's «Частота до, ГГц» (`cable_max_ghz`); `family` —
@@ -331,6 +344,10 @@ def vswr_norm(
     for side, article in ends:
         text, vswr, max_ghz = connector_cells(rows, article)
         found.append({"side": side, "article": article, "vswrText": text, "vswr": vswr, "maxGhz": max_ghz})
+        loss_spec = connector_loss_spec(rows, article)
+        if loss_spec is not None:
+            # The maker's «Вносимые потери» of the connector: the loss norm (`assembly_loss_norm`) reads it.
+            found[-1]["insertionLoss"] = loss_spec
     curve = attenuation_curve(card.attenuation) if card is not None else ()
     limits = [end["maxGhz"] for end in found if end["maxGhz"] is not None]
     cable_ghz = cable_max_ghz(wire_rows, card, cable_name, None if card is not None else family)
@@ -489,22 +506,75 @@ def with_customer_norm(components: Mapping[str, Any], customer: Mapping[str, Any
 
 # --- Норма вносимых потерь (владелец 01.12.2026: «так же по затуханию») ---------------------------------------------
 
-# Разъём без своей нормы потерь в БД.КОАКС (поля потерь у разъёмов нет): 0,1·√f (ГГц) дБ на разъём — типовая обжимная
-# SMA на RG-58 (владелец 02.12.2026; до этого — предел MIL-PRF-39012 для SMA 0,06·√f, его оставляют переходам SMA,
+# Разъём без своей нормы потерь в БД.КОАКС (пустые «Вносимые потери» или частота выше нормированной): 0,1·√f (ГГц) дБ
+# на разъём — типовая обжимная SMA на RG-58 (владелец 02.12.2026; до этого — предел MIL-PRF-39012 для SMA 0,06·√f, его оставляют переходам SMA,
 # `rf-norms.json`, MIL-PRF-55339).
 CONNECTOR_LOSS_K = 0.1
 CONNECTOR_LOSS_SOURCE = "типовая обжимная SMA на RG-58: 0,1·√f дБ на разъём"
 LOSS_NORM_STEP = 0.1
 
 
+# «Вносимые потери» of a БД.КОАКС connector from its maker's document (03.12.2026): JSON — a formula
+# {"sqrt_k": 0.1, "to_ghz": 6} (≤ k·√f(ГГц) дБ up to to_ghz; Rosenberger, Amphenol SMA series) or steps
+# {"steps": [{"to_ghz": 1, "db": 0.1}]} (≤ db up to to_ghz). Outside what the maker rates — the default above.
+INSERTION_LOSS_COLUMN = "Вносимые потери"
+INSERTION_LOSS_SOURCE_COLUMN = "Вносимые потери, источник"
+
+
+def insertion_loss_spec(value: object) -> dict[str, Any] | None:
+    """The connector's insertion-loss spec from its cell (dict or JSON text), checked: {"sqrt_k", "to_ghz"} or
+    {"steps": [{"to_ghz", "db"}, …] ascending} — the form the ETK norm carries; anything else — None."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else None
+        except ValueError:
+            return None
+    if not isinstance(value, Mapping):
+        return None
+    top = parse_max_ghz(value.get("to_ghz"))
+    k = parse_number(value.get("sqrt_k"))
+    if k is not None and k > 0 and top is not None:
+        return {"sqrt_k": k, "to_ghz": top}
+    steps: dict[float, float] = {}
+    for item in value.get("steps") or ():
+        if isinstance(item, Mapping):
+            step_top, loss = parse_max_ghz(item.get("to_ghz")), parse_number(item.get("db"))
+            if step_top is not None and loss is not None and loss > 0:
+                steps[step_top] = max(loss, steps.get(step_top, loss))
+    return {"steps": [{"to_ghz": top, "db": loss} for top, loss in sorted(steps.items())]} if steps else None
+
+
+def connector_loss_spec(rows: Iterable[Mapping[str, Any]], article: str) -> dict[str, Any] | None:
+    """The insertion-loss spec of a connector from its БД.КОАКС rows (the cell of the first row of the article that
+    has a readable one)."""
+    key = _folded(article)
+    for fields in rows:
+        if key and _folded(fields.get("coaxArticle") or fields.get("Артикул")) == key:
+            spec = insertion_loss_spec(fields.get(INSERTION_LOSS_COLUMN))
+            if spec is not None:
+                return spec
+    return None
+
+
+def connector_loss_db(spec: Mapping[str, Any] | None, freq_ghz: float) -> float | None:
+    """The connector's loss, dB, at a frequency by its maker's spec; not rated there (or no spec) — None."""
+    if not spec or freq_ghz <= 0:
+        return None
+    if "sqrt_k" in spec:
+        return float(spec["sqrt_k"]) * math.sqrt(freq_ghz) if freq_ghz <= float(spec["to_ghz"]) + 1e-9 else None
+    return next((float(step["db"]) for step in spec.get("steps") or () if float(step["to_ghz"]) >= freq_ghz - 1e-9), None)
+
+
 def insertion_loss_norm(
     cable_db_m: float | None, length_m: float | None, top_mhz: float | None, connectors: int = 2, *,
     connector_k: float = CONNECTOR_LOSS_K, customer_db: float | None = None,
+    connector_specs: Sequence[Mapping[str, Any] | None] = (),
 ) -> dict[str, Any]:
     """Insertion-loss norm of an assembly «по комплектующим», like its VSWR norm: the maker's cable attenuation at the top
-    of the band × length + each connector's loss k·√f(GHz) at that frequency, rounded UP to 0,1 dB (a good assembly is
-    never above the written norm). A customer / КД norm (`customer_db`) overrides. Returns {status, reason, lossMaxDb,
-    cableDb, connectorDb, topMhz, source}; no cable loss, length or band top — "undefined" with the reason."""
+    of the band × length + each connector's loss at that frequency — its maker's «Вносимые потери» (`connector_specs`,
+    one per end) where it rates that frequency, else k·√f(GHz) — rounded UP to 0,1 dB (a good assembly is never above
+    the written norm). A customer / КД norm (`customer_db`) overrides. Returns {status, reason, lossMaxDb, cableDb,
+    connectorDb, topMhz, source}; no cable loss, length or band top — "undefined" with the reason."""
     result: dict[str, Any] = {"status": STATUS_UNDEFINED, "reason": "", "lossMaxDb": None, "cableDb": None,
                               "connectorDb": None, "topMhz": top_mhz, "source": "components"}
     if customer_db is not None and customer_db > 0:
@@ -516,7 +586,10 @@ def insertion_loss_norm(
         result["reason"] = "нет данных: " + ", ".join(missing)
         return result
     cable = float(cable_db_m) * float(length_m)
-    connector = connectors * connector_k * math.sqrt(float(top_mhz) / 1000)
+    top_ghz = float(top_mhz) / 1000
+    specs = list(connector_specs)[:connectors] + [None] * max(0, connectors - len(connector_specs))
+    connector = sum(next((loss for loss in (connector_loss_db(spec, top_ghz),) if loss is not None),
+                         connector_k * math.sqrt(top_ghz)) for spec in specs)
     total = math.ceil((cable + connector) / LOSS_NORM_STEP - 1e-9) * LOSS_NORM_STEP
     result.update(status=STATUS_OK, lossMaxDb=round(total, 1), cableDb=round(cable, 3), connectorDb=round(connector, 3))
     return result
@@ -548,7 +621,8 @@ def assembly_loss_norm(norm: Mapping[str, Any], top_mhz: float | None = None) ->
         cable_loss = parse_number(cable.get("lossDbM"))
         top = _band_top(components_of(norm).get("bandMhz")) or top
     return insertion_loss_norm(cable_loss, parse_number(norm.get("lengthM")), top, len(ends) or 2,
-                               customer_db=parse_number(customer.get("lossMaxDb")))
+                               customer_db=parse_number(customer.get("lossMaxDb")),
+                               connector_specs=[insertion_loss_spec(end.get("insertionLoss")) for end in ends])
 
 
 def measured_loss_norm(norm: Mapping[str, Any], band_to_mhz: object = None) -> Decimal | None:

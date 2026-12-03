@@ -70,9 +70,16 @@ def test_interpolation_is_log_log_and_sqrt_beyond_one_point():
     assert loss_db_m(curve, 4000) == pytest.approx(1.265, rel=1e-3)
     assert loss_db_m(((100.0, 0.2),), 400) == pytest.approx(0.4)
     assert loss_db_m((), 400) is None
-    # Two kinds at one frequency — the smaller loss (the stricter norm).
-    two = card_from_seed({"name": "RG-316", "attenuation": [{"freq_mhz": 100, "nominal": "0,3", "max": "0,2", "unit": "dB/m"}]}, 0)
-    assert len(two.attenuation) == 2 and attenuation_curve(two.attenuation) == ((100.0, 0.2),)
+    # Two kinds at one frequency (03.12.2026): the VSWR norm reads the nominal table, the loss norm the maximum one.
+    two = card_from_seed({"name": "RG-316", "attenuation": [{"freq_mhz": 100, "nominal": "0,3", "max": "0,4", "unit": "dB/m"}]}, 0)
+    assert len(two.attenuation) == 2 and attenuation_curve(two.attenuation) == ((100.0, 0.3),)
+    assert attenuation_curve(two.attenuation, worst=True) == ((100.0, 0.4),)
+    # One kind at one frequency from two sources — the smaller loss for the VSWR norm, the larger for the loss norm.
+    sources = card_from_seed({"name": "RG-316", "attenuation": [
+        {"freq_mhz": 100, "value": "0,3", "unit": "dB/m", "source": "a"},
+        {"freq_mhz": 100, "value": "0,2", "unit": "dB/m", "source": "b"}]}, 0)
+    assert attenuation_curve(sources.attenuation) == ((100.0, 0.2),)
+    assert attenuation_curve(sources.attenuation, worst=True) == ((100.0, 0.3),)
 
 
 def test_band_upper_edge_is_the_lowest_limit_and_s21_is_taken_there():
@@ -383,10 +390,11 @@ def test_831k_kb1_and_kb2_on_bs1889_with_sma_c58p():
         assert norm["cable"]["returnLossDb"] == 20.0 and norm["cable"]["article"] == "BS1889"
 
 
-def test_only_the_baltic_signal_maker_cards_carry_a_return_loss():
+def test_only_cards_whose_maker_publishes_a_return_loss_carry_one():
     cards = [card_from_seed(item, index) for index, item in enumerate(SEED_CABLES)]
-    with_rl = {card.article: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
-    assert with_rl == dict.fromkeys(("BS1889", "BS1872", "BS1896", "BS1919", "BS3036"), 20.0)
+    with_rl = {card.article or card.name: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
+    # + RG-223 (03.12.2026): Prysmian HF29E «Return loss ≥ 20 dB» to 10 GHz — the type card's maker document
+    assert with_rl == dict.fromkeys(("BS1889", "BS1872", "BS1896", "BS1919", "BS3036", "RG-223"), 20.0)
 
 
 def test_every_assembly_without_rl_keeps_the_old_norm():

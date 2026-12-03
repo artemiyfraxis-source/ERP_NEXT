@@ -1,0 +1,182 @@
+"""Данные изготовителей коаксиальных кабелей и разъёмов (03.12.2026, сверка #1086): ступенчатый «КСВ» читается по
+худшей полосе, у разъёма — вносимые потери изготовителя, затухание max не смешивается с номинальным, ячейки
+исправляются по документу изготовителя со старым значением в журнале."""
+
+from datetime import datetime, timezone
+import math
+
+import pytest
+
+from app.modules.references.application import apply_reference_corrections
+from app.modules.references.cable_structure import card_from_seed, cards_from_seed
+from app.modules.references.coax_corrections import correction_changes, correction_entries
+from app.modules.references.coax_vswr import (
+    CONNECTOR_LOSS_K, assembly_loss_norm, attenuation_curve, connector_loss_db, insertion_loss_norm,
+    insertion_loss_spec, parse_vswr, vswr_norm,
+)
+from app.modules.references.coax_vswr_bands import seed_changes, seed_entries
+from app.modules.references.domain import TechOperationTab
+from app.modules.references.load_cables import BANDS_FILE, CORRECTIONS_FILE, DEFAULT_FILE, read_seed
+from app.modules.references.load_mirror import ACTOR, BUNDLED_MIRROR, load_mirror
+from tests.references.test_load_mirror import sessions, uow  # noqa: F401  (fixtures)
+
+NOW = datetime(2026, 12, 3, 9, 0, tzinfo=timezone.utc)
+
+
+def test_a_stepped_vswr_cell_reads_as_its_worst_band_not_its_first():
+    assert parse_vswr("≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)") == 1.22
+    assert parse_vswr("≤1,12 (0–3 ГГц); ≤1,22 (3–6 ГГц); ≤1,43 (6–12 ГГц); ≤1,67 (12–15 ГГц)") == 1.67
+    assert parse_vswr("≤1,51 до 18 ГГц (1,15 + 0,02·f; ориентир — Радиолаб, серия SMA)") == 1.51
+    assert parse_vswr("≤1,3 (прямой; ориентир — Радиолаб, серия N, 0–11 ГГц)") == 1.3
+    assert parse_vswr("КСВН не более 1,2") == 1.2
+    assert parse_vswr("1.35") == 1.35 and parse_vswr("0,5") is None and parse_vswr("") is None
+
+
+def test_insertion_loss_spec_formula_and_steps():
+    rosenberger = insertion_loss_spec('{"sqrt_k": 0.1, "to_ghz": 6}')
+    assert rosenberger == {"sqrt_k": 0.1, "to_ghz": 6.0}
+    assert connector_loss_db(rosenberger, 4) == pytest.approx(0.2)
+    assert connector_loss_db(rosenberger, 7) is None  # not rated above 6 GHz
+    point = insertion_loss_spec({"steps": [{"to_ghz": 1, "db": 0.1}]})
+    assert point == {"steps": [{"to_ghz": 1.0, "db": 0.1}]}
+    assert connector_loss_db(point, 0.5) == 0.1 and connector_loss_db(point, 2) is None
+    assert insertion_loss_spec("не JSON") is None and insertion_loss_spec({"sqrt_k": 0.1}) is None
+    assert connector_loss_db(None, 1) is None
+
+
+def test_the_loss_norm_takes_each_connectors_own_loss_where_rated_else_the_default():
+    default = insertion_loss_norm(1.0, 1.0, 4000)
+    assert default["connectorDb"] == pytest.approx(2 * CONNECTOR_LOSS_K * 2, abs=1e-3)
+    amphenol = {"sqrt_k": 0.06, "to_ghz": 12.4}
+    mixed = insertion_loss_norm(1.0, 1.0, 4000, connector_specs=[amphenol, None])
+    assert mixed["connectorDb"] == pytest.approx(0.06 * 2 + 0.1 * 2, abs=1e-3)
+    beyond = insertion_loss_norm(1.0, 1.0, 4000, connector_specs=[{"steps": [{"to_ghz": 1, "db": 0.1}]}, amphenol])
+    assert beyond["connectorDb"] == pytest.approx(0.1 * 2 + 0.06 * 2, abs=1e-3)  # 1 GHz step does not rate 4 GHz
+    assert beyond["lossMaxDb"] == 1.4
+
+
+def test_the_vswr_norm_carries_the_connectors_loss_and_the_loss_norm_reads_it():
+    rows = [{"Артикул": "59K13O-1M4A4", "Провод": "RTK 031", "КСВ": "1,2", "Частота до, ГГц": "6",
+             "Вносимые потери": '{"sqrt_k": 0.1, "to_ghz": 6}'},
+            {"Артикул": "901-9610-3", "Провод": "LMR-100", "КСВ": "1,3", "Частота до, ГГц": "12,4"}]
+    card = card_from_seed({"name": "XYZ", "attenuation": [{"freq_mhz": 1000, "value": "0,5", "unit": "dB/m"},
+                                                          {"freq_mhz": 6000, "value": "1,4", "unit": "dB/m"}]}, 0)
+    norm = vswr_norm([("A", "59k13o-1m4a4"), ("B", "901-9610-3")], rows, card, "XYZ", 1000)
+    assert norm["ends"][0]["insertionLoss"] == {"sqrt_k": 0.1, "to_ghz": 6.0}
+    assert "insertionLoss" not in norm["ends"][1]
+    loss = assembly_loss_norm(norm, 6000)
+    assert loss["connectorDb"] == pytest.approx(0.1 * math.sqrt(6) * 2, abs=1e-3)
+
+
+def test_nominal_and_max_tables_stay_apart():
+    card = card_from_seed({"name": "RG-316", "attenuation": [
+        {"freq_mhz": 100, "value": "0,25", "unit": "dB/m", "kind": "nominal"},
+        {"freq_mhz": 1000, "value": "0,86", "unit": "dB/m", "kind": "nominal"},
+        {"freq_mhz": 50, "value": "7,5", "unit": "dB/100ft", "kind": "max"},
+        {"freq_mhz": 3000, "value": "58", "unit": "dB/100ft", "kind": "max"}]}, 0)
+    assert [freq for freq, _loss in attenuation_curve(card.attenuation)] == [100.0, 1000.0]
+    assert [freq for freq, _loss in attenuation_curve(card.attenuation, worst=True)] == [50.0, 3000.0]
+
+
+def test_the_committed_cards_carry_mil_maxima_and_the_new_type_cards():
+    cards = {card.name: card for card in cards_from_seed(read_seed(DEFAULT_FILE))}
+    rg316 = attenuation_curve(cards["RG-316"].attenuation, worst=True)
+    assert rg316[-1] == (3000.0, pytest.approx(58 / 30.48, abs=1e-4))  # MIL-DTL-17/113D: 58 dB/100 ft at 3 GHz
+    assert {point.kind for point in cards["RTK 031"].attenuation} == {"nominal"}
+    assert attenuation_curve(cards["RTK 031"].attenuation)[-1] == (3000.0, 0.881)
+    assert cards["LMR-100"].params["velocity_pct"] == 66 and len(cards["LMR-100"].attenuation) == 11
+    # a return loss only where a maker's document gives it (MIL SRL stays a note — owner's decision)
+    with_rl = {name for name, card in cards.items() if card.params.get("return_loss_db") is not None}
+    assert with_rl == {"RG-58 C/U", "RG-58 A/U Baltic Signal BS1872", "5D-FB CCA PVC Baltic Signal BS1896",
+                       "8D-FB CCA PVC Baltic Signal BS1919", "RG-316 Baltic Signal BS3036", "RG-223"}
+    assert "structural_return_loss" in cards["RG-316"].param_notes
+
+
+def test_the_bands_seed_fills_an_empty_loss_cell_and_keeps_another():
+    entries = seed_entries({"connectors": [{"article": "59K13O-1M4A4", "bands": [{"to_ghz": 6, "vswr": 1.22}],
+                                            "source": "Rosenberger", "insertion_loss": {"sqrt_k": 0.1, "to_ghz": 6},
+                                            "insertion_loss_source": "Rosenberger IL"}]})
+    bands = '[{"to_ghz": 6, "vswr": 1.22}]'
+    changes, problem = seed_changes({"Артикул": "59K13O-1M4A4", "КСВН по полосам": bands,
+                                     "КСВН по полосам, источник": "x"}, entries)
+    assert problem == "" and changes == {"Вносимые потери": '{"sqrt_k": 0.1, "to_ghz": 6.0}',
+                                         "Вносимые потери, источник": "Rosenberger IL"}
+    same, problem = seed_changes({"Артикул": "59K13O-1M4A4", "КСВН по полосам": bands, "КСВН по полосам, источник": "x",
+                                  **changes}, entries)
+    assert same == {} and problem == ""
+    kept, problem = seed_changes({"Артикул": "59K13O-1M4A4", "КСВН по полосам": bands, "КСВН по полосам, источник": "x",
+                                  "Вносимые потери": '{"sqrt_k": 0.2, "to_ghz": 6}'}, entries)
+    assert kept == {} and "Вносимые потери" in problem and "оставлено" in problem
+    with pytest.raises(ValueError, match="вносимые потери не читаются"):
+        seed_entries({"connectors": [{"article": "X", "bands": [{"to_ghz": 6, "vswr": 1.2}], "source": "s",
+                                      "insertion_loss": {"k": 1}, "insertion_loss_source": "s"}]})
+    with pytest.raises(ValueError, match="нет источника"):
+        seed_entries({"connectors": [{"article": "X", "bands": [{"to_ghz": 6, "vswr": 1.2}], "source": "s",
+                                      "insertion_loss": {"sqrt_k": 0.1, "to_ghz": 6}}]})
+
+
+def test_the_committed_bands_file_gives_the_makers_losses_and_the_amphenol_sma_series():
+    entries = {entry["article"]: entry for entry in seed_entries(read_seed(BANDS_FILE))}
+    assert insertion_loss_spec(entries["59K13O-1M4A4"]["loss"]["text"]) == {"sqrt_k": 0.1, "to_ghz": 6.0}
+    assert insertion_loss_spec(entries["901-9610-3"]["loss"]["text"]) == {"sqrt_k": 0.06, "to_ghz": 12.4}
+    steps = read_seed(BANDS_FILE)["connectors"][-1]["bands"]
+    assert all(step["vswr"] == round(1.15 + 0.02 * step["to_ghz"], 3) for step in steps)  # Amphenol 1.15 + .02 f
+    assert steps[-1] == {"to_ghz": 12.4, "vswr": 1.398}
+
+
+def test_a_correction_overwrites_only_the_old_value_and_journals_it():
+    entries = correction_entries({"corrections": [
+        {"base": "coax", "match": {"Артикул": "N-111L"}, "field": "Частота до, ГГц", "old": "8", "new": "11",
+         "source": "страница изготовителя"}]})
+    changes, kept = correction_changes({"Артикул": "n-111l", "Частота до, ГГц": "8", "Источник данных": "ГСМ"},
+                                       entries, "coax", "03.12.2026")
+    assert kept == [] and changes == {"Частота до, ГГц": "11",
+                                      "Источник данных": "ГСМ; 03.12.2026: Частота до, ГГц «8» → «11» — страница изготовителя"}
+    assert correction_changes({"Артикул": "N-111L", "Частота до, ГГц": "11"}, entries, "coax", "x") == ({}, [])
+    assert correction_changes({"Артикул": "N-111L", "Частота до, ГГц": "8,0"}, entries, "coax", "x")[0]["Частота до, ГГц"] == "11"
+    other, kept = correction_changes({"Артикул": "N-111L", "Частота до, ГГц": "9"}, entries, "coax", "x")
+    assert other == {} and "оставлено" in kept[0]
+    assert correction_changes({"Артикул": "N-111L", "Частота до, ГГц": "8"}, entries, "cab_coax", "x") == ({}, [])
+
+
+@pytest.mark.parametrize("item, message", [
+    ({"base": "x", "match": {"Артикул": "A"}, "field": "f", "old": "1", "new": "2", "source": "s"}, "база"),
+    ({"base": "coax", "match": {}, "field": "f", "old": "1", "new": "2", "source": "s"}, "match"),
+    ({"base": "coax", "match": {"Артикул": "A"}, "field": "f", "old": "1", "new": "1,0", "source": "s"}, "равно"),
+    ({"base": "coax", "match": {"Артикул": "A"}, "field": "f", "old": "1", "new": "2", "source": ""}, "источника"),
+])
+def test_a_bad_correction_is_refused(item, message):
+    with pytest.raises(ValueError, match=message):
+        correction_entries({"corrections": [item]})
+
+
+def test_the_committed_corrections_file_is_valid():
+    entries = correction_entries(read_seed(CORRECTIONS_FILE))
+    assert {(entry["base"], entry["field"]) for entry in entries} == {("coax", "Частота до, ГГц"),
+                                                                      ("cab_coax", "Частота до, ГГц")}
+    assert all("http" in entry["source"] for entry in entries)
+
+
+def test_corrections_are_written_once_and_a_mirror_reload_keeps_them(uow):  # noqa: F811
+    load_mirror(BUNDLED_MIRROR, uow, dry_run=False, now=NOW)
+    document = {"corrections": [
+        {"base": "coax", "match": {"Артикул": "BNC-C58P"}, "field": "Частота до, ГГц", "old": "", "new": "4",
+         "source": "RUICHI BNC"},
+        {"base": "cab_coax", "match": {"Марка": "RG316"}, "field": "Частота до, ГГц", "old": "", "new": "6",
+         "source": "Baltic Signal BS3036"},
+        {"base": "cab_coax", "match": {"Марка": "RG316"}, "field": "Наружный диаметр, мм", "old": "9", "new": "2,5",
+         "source": "x"},
+        {"base": "coax", "match": {"Артикул": "НЕТ-ТАКОГО"}, "field": "КСВ", "old": "", "new": "1,2", "source": "x"},
+    ]}
+    dry = apply_reference_corrections(document, ACTOR, NOW, uow, dry_run=True)
+    first = apply_reference_corrections(document, ACTOR, NOW, uow)
+    again = apply_reference_corrections(document, ACTOR, NOW, uow)
+    assert dry["written"] == first["written"] and len(first["written"]) == 2
+    assert len(first["kept"]) == 1 and "Наружный диаметр" in first["kept"][0]
+    assert first["missing"] == ["НЕТ-ТАКОГО (КСВ)"] and again["written"] == []
+    load_mirror(BUNDLED_MIRROR, uow, dry_run=False, now=NOW)
+    with uow:
+        rg316 = next(record for record in uow.tech_operations.list(tab=TechOperationTab.CAB_COAX, query="RG316", limit=50)
+                     if record.fields.get("Марка") == "RG316")
+    assert rg316.edited_in_erp and rg316.fields["Частота до, ГГц"] == "6"
+    assert "03.12.2026: Частота до, ГГц «» → «6» — Baltic Signal BS3036" in rg316.fields["Источник данных"]
