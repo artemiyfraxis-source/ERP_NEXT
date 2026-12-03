@@ -109,6 +109,9 @@ ITEM_ACCEPTANCE_TEXT = (
 )
 ITEM_ACCEPTED_RESULT = ("По результатам приёмки ОТК подтверждает соответствие изделия требованиям чертежа и "
                         "согласованным техническим характеристикам.")
+CONCESSION_RESULT = ("Изделие допущено к поставке по решению о несоответствии № {number} (основание: {act}) — "
+                     "«использовать как есть»; соответствие требованиям чертежа в части отмеченных проверок не "
+                     "подтверждается.")
 ITEM_PENDING_RESULT = "Приёмка ОТК не завершена — документ паспортом не является."
 
 
@@ -417,8 +420,27 @@ def item_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[str, st
     return rows
 
 
+def concession_of(passport: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Решение о несоответствии «использовать как есть» из приёмки изделия (`acceptance.concession`) — иначе None."""
+    acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else {}
+    concession = acceptance.get("concession")
+    return concession if isinstance(concession, Mapping) and concession else None
+
+
+def concession_text(concession: Mapping[str, Any]) -> str:
+    return CONCESSION_RESULT.format(number=concession.get("defect_number") or DASH,
+                                    act=concession.get("act_reference") or DASH)
+
+
 def item_accepted(passport: Mapping[str, Any]) -> bool:
     return bool(passport.get("acceptance"))
+
+
+def item_result_text(passport: Mapping[str, Any]) -> str:
+    concession = concession_of(passport)
+    if concession is not None:
+        return concession_text(concession)
+    return ITEM_ACCEPTED_RESULT if item_accepted(passport) else ITEM_PENDING_RESULT
 
 
 def item_acceptance_text(passport: Mapping[str, Any], factory: str) -> str:
@@ -426,7 +448,7 @@ def item_acceptance_text(passport: Mapping[str, Any], factory: str) -> str:
     name = " ".join(str(product.get("name") or etk.get("product_name") or "").split()) or DASH
     return ITEM_ACCEPTANCE_TEXT.format(
         company=COMPANY, name=f"«{name}»" if name != DASH else name, designation=product_designation(factory) or DASH,
-        factory=factory or "не выдан", result=ITEM_ACCEPTED_RESULT if item_accepted(passport) else ITEM_PENDING_RESULT)
+        factory=factory or "не выдан", result=item_result_text(passport))
 
 
 def item_decision_date(passport: Mapping[str, Any]) -> str:

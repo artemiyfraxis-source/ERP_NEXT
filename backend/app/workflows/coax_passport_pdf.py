@@ -34,6 +34,8 @@ from app.workflows.passport_sheet import (  # noqa: F401 — общий лист
     STAMP_COLOR,
     VERDICT_OPTIONS,
     acceptance_fields,
+    concession_of,
+    concession_text,
     approval_of,
     checklist_table,
     day,
@@ -77,9 +79,11 @@ def acceptance_text(passport: Mapping[str, Any], factory: str, accepted: bool) -
     product, etk = passport.get("product") or {}, passport.get("etk") or {}
     name = assembly_name(product.get("name") or etk.get("product_name") or "") or DASH
     length = _length_mm(product.get("length_m")) if product.get("length_m") is not None else ""
+    concession = concession_of(passport)
+    result = concession_text(concession) if concession is not None else ACCEPTED_RESULT if accepted else REJECTED_RESULT
     return ACCEPTANCE_TEXT.format(company=COMPANY, name=name, length=f" длиной {length}{NBSP}мм" if length else "",
                                   designation=product_designation(factory) or DASH, factory=factory or "не выдан",
-                                  result=ACCEPTED_RESULT if accepted else REJECTED_RESULT)
+                                  result=result)
 
 
 # --- значения ------------------------------------------------------------------------------------------------------

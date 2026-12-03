@@ -11,10 +11,10 @@ import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 
 const STATUS_TEXT: Record<PassportItem["status"], string> = {
-  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: "На границе", unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК",
+  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: "На границе", unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК", accepted_open_box: "Принято, коробка не закрыта",
 };
 const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" | "neutral" | "warning"> = {
-  issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral",
+  issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral", accepted_open_box: "info",
 };
 
 const projectColumns: DataColumn<PassportProject>[] = [

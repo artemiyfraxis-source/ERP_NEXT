@@ -26,7 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.production.qc_items import QcReview, latest_reviews
+from app.modules.production.qc_items import QcReview, ReviewState, latest_reviews
 from app.shared.clock import MOSCOW
 from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
@@ -122,9 +122,16 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
         if review is not None and review.final and review.accepted_outcome and serial.status.value != "Брак":
             instruments = {check.instrument_id: uow.instruments.get(check.instrument_id)
                            for check in review.checks if check.instrument_id}
-            return {"mode": "items", "review_id": str(review.id), "attempt": review.attempt,
-                    "decided_at": _iso(_local(review.decided_at)), "inspector": _text(review.inspector_name),
-                    "checklist": review_rows(review, instruments)}
+            result = {"mode": "items", "review_id": str(review.id), "attempt": review.attempt,
+                      "decided_at": _iso(_local(review.decided_at)), "inspector": _text(review.inspector_name),
+                      "checklist": review_rows(review, instruments)}
+            if review.state is ReviewState.REJECTED:
+                # «Использовать как есть»: изделие допущено решением о несоответствии, а не соответствием чертежу.
+                result["concession"] = {"defect_number": _text(review.defect_number),
+                                        "act_reference": _text(review.act_reference),
+                                        "disposed_by": _text(review.disposed_by),
+                                        "disposed_at": _iso(_local(review.disposed_at))}
+            return result
         if serial.status.value not in OTK_ACCEPTED or serial.current_box_id is None:
             return None
         inspection = uow.qc.by_box(serial.current_box_id)
@@ -252,7 +259,8 @@ def technical_groups(document: Mapping[str, Any], name: str, *, serial_on_item: 
 
 
 def item_passport_data(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime, *,
-                       coax: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                       coax: Mapping[str, Any] | None = None,
+                       acceptance: dict[str, Any] | None = None) -> dict[str, Any]:
     """JSON паспорта любого изделия задания по позиции (`kind: "item"`) — общий для экрана, PDF и электронного паспорта."""
     from .qc_items_api import _serial_on_item
 
@@ -261,7 +269,8 @@ def item_passport_data(uow_factory, techcards_factory, refs_factory, task, posit
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
     document, etk, _current = _task_etk(techcards_factory, task)
-    acceptance = acceptance_of(uow_factory, techcards_factory, refs_factory, task, serial, now)
+    if acceptance is None:  # диспетчер мог уже посчитать приёмку (чек-лист партии строится дорого) — второй раз не считаем
+        acceptance = acceptance_of(uow_factory, techcards_factory, refs_factory, task, serial, now)
     checklist = list((acceptance or {}).pop("checklist", ()) or ())
     decided = datetime.fromisoformat(acceptance["decided_at"]) if acceptance and acceptance.get("decided_at") else None
     approval = None
@@ -324,7 +333,8 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
             passport["acceptance"] = acceptance
         return passport
     # Сборка принята ОТК без замера («Контроль КСВН: не проверять», приёмка партией) — паспорт изделия с данными сборки.
-    return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, coax=passport)
+    return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, coax=passport,
+                              acceptance=acceptance)
 
 
 def passport_available(passport: Mapping[str, Any]) -> bool:

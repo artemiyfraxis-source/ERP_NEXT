@@ -30,6 +30,8 @@ const CARD: PassportProjectCard = {
       measured_on: "2026-12-01", public_url: "", pdf_url: "" },
     { factory_number: "FRX.591К.3.КБ1.4", status: "unmeasured", reason: "не измерено", issued_at: null, version: null,
       measured_on: null, public_url: "", pdf_url: "" },
+    { factory_number: "FRX.591К.3.КБ1.5", status: "accepted_open_box", reason: "Принято, коробка не закрыта", issued_at: null,
+      version: null, measured_on: null, public_url: "", pdf_url: "/api/production/vswr/tasks/t1/serials/5/passport.pdf" },
   ] }],
 };
 
@@ -70,6 +72,7 @@ it("opens the project card: КБ, items by factory number, passport state, open 
   const unmeasured = within(dialog).getByText("FRX.591К.3.КБ1.4").closest("tr")!;
   expect(unmeasured).toHaveTextContent("не измерено");
   expect(within(unmeasured).queryByRole("button", { name: "Печать" })).toBeNull();
+  expect(within(dialog).getByText("FRX.591К.3.КБ1.5").closest("tr")).toHaveTextContent("Принято, коробка не закрыта");
   expect(dialog.textContent).not.toContain("ПЗ-");
 });
 

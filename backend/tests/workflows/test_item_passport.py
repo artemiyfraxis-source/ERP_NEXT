@@ -3,6 +3,7 @@
 «review:» / «box:», печать на принтер ОТК, реестр «Паспорта» и электронный паспорт по QR."""
 
 from io import BytesIO
+from uuid import uuid4
 
 import pytest
 from pypdf import PdfReader
@@ -285,3 +286,90 @@ def test_technical_data_take_only_what_the_etk_has():
                                         {"label": "Провод", "value": "ПВ-3 0,5 — 4 × 120 мм"}]
     assert rows["Маркировка"] == [{"label": "Заводской номер", "value": "на этикетке изделия"},
                                   {"label": "Метка", "value": "ВНИМАНИЕ"}]
+
+
+def test_a_concession_item_prints_the_decision_not_the_conformity_and_the_public_page_says_so(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness_card(index="КБ5"), key="item-passport-5", quantity=1)
+    _hand(task, 1)
+    caliper, multimeter = _caliper(client), _multimeter(client)
+    [serial_id] = [item["serial_id"] for item in _items(_board(client), "waiting")]
+    factory = _passport(client, task)["product"]["factory_number"]
+    version = _pass_checks(client, serial_id, caliper, multimeter, factory)
+    visual = next(check for check in _card(client, serial_id)["checks"] if check["kind"] == "visual")
+    failed = client.post(f"/api/production/qc/items/{serial_id}/checks/{visual['position']}",
+                         json={"version": version, "result": "fail"})
+    assert failed.status_code == 200, failed.text
+    rejected = _decide(client, serial_id, failed.json()["version"], "reject", defect_character="4.1 Внешний вид",
+                       defect_description="Царапина изоляции")
+    assert rejected.status_code == 200, rejected.text
+    number = rejected.json()["defect_number"]
+    _as({"production": "edit"}, name="Мастер")
+    review_version = _items(_board(client), "rejected")[0]["review_version"]
+    disposed = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
+        "version": review_version, "disposition": "Использовать как есть", "act_reference": "Акт 03.12-07"})
+    assert disposed.status_code == 200, disposed.text
+
+    passport = _passport(client, task)
+    assert passport["acceptance"]["concession"]["defect_number"] == number
+    assert passport["acceptance"]["concession"]["act_reference"] == "Акт 03.12-07"
+    assert "fail" in {row["result"] for row in passport["checklist"]}
+    text = _text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content)
+    assert f"допущено к поставке по решению о несоответствии № {number} (основание: Акт 03.12-07)" in text
+    assert "соответствие требованиям чертежа в части отмеченных проверок не подтверждается" in text
+    assert "подтверждает соответствие изделия" not in text and "Не годно" in text
+    app.dependency_overrides.pop(authenticated_principal, None)
+    html = client.get(item_passport_path(factory, public_settings())).text
+    assert "Принято по решению о несоответствии" in html and "Годно — принято ОТК" not in html and number not in html
+
+
+def test_one_bad_serial_does_not_drop_the_whole_box_and_a_poison_message_is_marked_failed(otk, monkeypatch):  # noqa: F811
+    from app.workflows import otk_passport_print as printing
+
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    task = _launch(client, _harness_card(marks=False, index="КБ4"), key="item-passport-6", quantity=3)
+    box = _hand(task, 3)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 3, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []}).status_code == 200
+    real = printing.passport_pdf_of
+
+    def flaky(factory, techcards, refs, task, position, **kwargs):
+        if position == 2:
+            raise RuntimeError("сбой сборки листа")
+        return real(factory, techcards, refs, task, position, **kwargs)
+
+    monkeypatch.setattr(printing, "passport_pdf_of", flaky)
+    assert dispatch_next_box_accepted(NOW, sessions) is not None
+    [job] = _jobs(sessions)
+    assert job.pages == 4   # паспорта 1 и 3 по два листа; изделие 2 пропущено
+    with sessions() as session:
+        [message] = session.scalars(select(OutboxMessageRow).where(OutboxMessageRow.topic == QC_BOX_ACCEPTED_TOPIC))
+        assert message.published_at is not None
+        session.add(OutboxMessageRow(id=uuid4(), topic=QC_BOX_ACCEPTED_TOPIC, idempotency_key="poison-1",
+                                     payload={"task_id": "bad"}, created_at=NOW))
+        session.commit()
+    assert dispatch_next_box_accepted(NOW, sessions) is not None and len(_jobs(sessions)) == 1
+    with sessions() as session:
+        poison = session.scalar(select(OutboxMessageRow).where(OutboxMessageRow.idempotency_key == "poison-1"))
+        assert poison.published_at is None and poison.last_error and "Некорректное" in poison.last_error
+
+
+def test_an_item_accepted_per_item_with_an_open_box_is_listed_as_accepted_with_the_box_open(otk):  # noqa: F811
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    task = _launch(client, _harness_card(index="КБ3"), key="item-passport-7", quantity=2)
+    _hand(task, 2)
+    caliper, multimeter = _caliper(client), _multimeter(client)
+    first = _items(_board(client), "waiting")[0]["serial_id"]
+    factory = _card(client, first)["item"].get("factory_number") or _passport(client, task)["product"]["factory_number"]
+    version = _pass_checks(client, first, caliper, multimeter, factory)
+    assert _decide(client, first, version, "accept").status_code == 200
+    _as({"quality": "view"})
+    [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
+    assert [(item["status"], item["reason"], bool(item["pdf_url"])) for item in kb["items"]] == [
+        ("accepted_open_box", "Принято, коробка не закрыта", True), ("not_accepted", "не принято ОТК", False)]

@@ -24,8 +24,9 @@ from app.modules.production.passport_documents import RegisterItem, passport_reg
 from app.modules.techcards.etk_builder import vswr_in_sample
 from app.shared.http_auth import Principal
 from app.shared.public_url import item_passport_url
+from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import OTK_ACCEPTED
-from app.workflows.coax_vswr_api import NORM_KEY, _customer, _task_etk, coax_config, etk_control, passport_print_principal
+from app.workflows.coax_vswr_api import NORM_KEY, _task_etk, coax_config, etk_control, passport_print_principal
 
 router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
@@ -33,23 +34,41 @@ passports_principal = passport_print_principal   # один вход: просм
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
 NOT_ACCEPTED = "not_accepted"   # изделие без замера КСВН ещё не принято ОТК (паспорт — после приёмки)
 BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
-REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
+ACCEPTED_OPEN_BOX = "accepted_open_box"   # принято по изделию, коробка ещё не принята: паспорт уже напечатан
+PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
+REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан"}
 
 
+def _needs_control(item: RegisterItem) -> bool:
+    """Контроль КСВН из ЭТК нужен лишь изделию, статус которого от него зависит (`_status`): без номера, архива, замера
+    и приёмки ОТК. У остальных статус не зависит от ЭТК — открывать её не нужно."""
+    return (bool(item.factory_number) and item.document is None and item.verdict is None and item.status not in OTK_ACCEPTED
+            and not item.item_accepted)
+
+
 def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any] | None]:
-    """«Контроль КСВН» задания из его ЭТК (выборка «1 из N» даёт паспорт изделиям вне выборки); ЭТК не коаксиальной
-    сборки — None: КСВН не меряется, паспорт — по приёмке ОТК."""
-    controls = {}
+    """«Контроль КСВН» заданий, у которых он влияет на статус (выборка «1 из N» даёт паспорт изделиям вне выборки); ЭТК
+    не коаксиальной сборки — None: КСВН не меряется, паспорт — по приёмке ОТК. ЭТК читается один раз на (карточка,
+    ревизия); у остальных заданий — None (в `_status` не используется)."""
+    needed = {item.task_id for item in items if _needs_control(item)}
+    controls: dict[Any, dict[str, Any] | None] = {}
+    by_etk: dict[Any, dict[str, Any] | None] = {}
     for item in items:
         if item.task_id in controls:
             continue
-        task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
-                               project=item.project, item=item.item)
-        document, _etk, _current = _task_etk(techcards_factory, task)
-        norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
-        coax = coax_config(document) is not None or bool(norm)
-        controls[item.task_id] = etk_control(document, norm) if coax else None
+        if item.task_id not in needed:
+            controls[item.task_id] = None
+            continue
+        key = (item.techcard_id, item.techcard_revision) if item.techcard_id else (item.project, item.item, item.techcard_revision)
+        if key not in by_etk:
+            task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
+                                   project=item.project, item=item.item)
+            document, _etk, _current = _task_etk(techcards_factory, task)
+            norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
+            coax = coax_config(document) is not None or bool(norm)
+            by_etk[key] = etk_control(document, norm) if coax else None
+        controls[item.task_id] = by_etk[key]
     return controls
 
 
@@ -71,6 +90,8 @@ def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[Reg
         return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
     if item.status in OTK_ACCEPTED:
         return READY
+    if item.item_accepted:
+        return ACCEPTED_OPEN_BOX
     if control is not None and control.get("mode") != "none":
         return UNMEASURED
     return NOT_ACCEPTED
@@ -87,6 +108,18 @@ def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterIt
         sample = [unit for unit in by_task[item.task_id] if control is not None and vswr_in_sample(control, unit.position)]
         result.append((item, _status(item, control, sample)))
     return result
+
+
+def _customers(uow_factory) -> Callable[[str], str | None]:
+    """Заказчик проекта из списка проектов плана — список читается один раз на запрос (как `coax_vswr_api._customer`:
+    первый подходящий проект с непустым заказчиком); не задан — None."""
+    with uow_factory() as uow:
+        known: dict[str, str] = {}
+        for plan in uow.plan_projects.list():
+            customer = str(plan.customer or "").strip()
+            if customer:
+                known.setdefault(normalize_project_number(plan.project), customer)
+    return lambda project: known.get(normalize_project_number(project))
 
 
 def _day(value: datetime | None) -> str | None:
@@ -116,12 +149,13 @@ def passport_projects(
     by_project: dict[str, list[RegisterItem]] = defaultdict(list)
     for item in items:
         by_project[item.project].append(item)
+    customer_of = _customers(uow_factory)
     projects = []
     for project, group in by_project.items():
         rows = _rows(techcards_factory, group)
         projects.append({
-            "project": project, "customer": _customer(uow_factory, project),
-            "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+            "project": project, "customer": customer_of(project),
+            "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status in rows),
             "issued": sum(status == ISSUED for _item, status in rows), "last_date": _last(rows),
         })
     projects.sort(key=lambda row: (row["last_date"] or "", row["project"]), reverse=True)
@@ -141,10 +175,11 @@ def passport_project(
     if not items:
         raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН, приёмкой ОТК или паспортом")
     rows = _rows(techcards_factory, items)
+    customer_of = _customers(uow_factory)
     kbs: dict[str, dict[str, Any]] = {}
     for item, status in sorted(rows, key=lambda pair: (pair[0].item, _k(pair[0]))):
         kb = kbs.setdefault(item.item, {"item": item.item, "name": item.name, "items": []})
-        has_pdf = status in (ISSUED, READY)
+        has_pdf = status in PASSPORT_STATUSES
         kb["items"].append({
             "factory_number": item.factory_number, "status": status, "reason": REASONS.get(status, ""),
             "issued_at": item.document.issued_at.isoformat() if item.document else None,
@@ -154,7 +189,7 @@ def passport_project(
             "pdf_url": f"/api/production/vswr/tasks/{item.task_id}/serials/{item.position}/passport.pdf" if has_pdf else "",
         })
     return {
-        "project": project, "customer": _customer(uow_factory, project),
-        "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+        "project": project, "customer": customer_of(project),
+        "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status in rows),
         "kbs": list(kbs.values()),
     }

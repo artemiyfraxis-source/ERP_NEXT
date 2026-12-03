@@ -13,9 +13,6 @@
 Любое другое изделие, принятое ОТК (владелец 03.12.2026; `item_passport.py`, `kind: "item"`), — своя страница:
 изделие, заказ, заказчик, заводской №, технические данные из ЭТК, результаты чек-листа ОТК, дата решения и «Скачать
 PDF»; без номера коробки, фамилий и внутренних id.
-Любое другое изделие, принятое ОТК (владелец 03.12.2026; `item_passport.py`, `kind: "item"`), — своя страница:
-изделие, заказ, заказчик, заводской №, технические данные из ЭТК, результаты чек-листа ОТК, дата решения и «Скачать
-PDF»; без номера коробки, фамилий и внутренних id.
 """
 
 from __future__ import annotations
@@ -116,6 +113,8 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
     acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else None
     accepted = bool(acceptance)
     batch = bool(acceptance and acceptance.get("mode") == "batch")
+    conceded = bool(acceptance and acceptance.get("concession"))
+    decision = "Принято по решению о несоответствии" if conceded else "Годно — принято ОТК" + (" партией" if batch else "")
     return {
         "kind": ITEM,
         "factory_number": product.get("factory_number") or "",
@@ -123,7 +122,7 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
         "order": certificate.get("order_number") or product.get("project") or "",
         "customer": certificate.get("customer") or "",
         "made_on": certificate.get("made_on") or "",
-        "decision": ("Годно — принято ОТК" + (" партией" if batch else "")) if accepted else "",
+        "decision": decision if accepted else "",
         "date": day(passport.get("inspected_at")) if accepted else "",
         "passed": accepted,
         "technical": [{"title": str(group.get("title") or ""),
