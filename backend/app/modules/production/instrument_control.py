@@ -92,18 +92,25 @@ class ControlDue:
 
     @property
     def label_line(self) -> str:
-        """The printed label's full line — static rule, no live count: «следующий контроль: 16.11.2027 или 100 сочленений»."""
+        """The printed label's long line: «следующий контроль: 16.11.2027 или через 87 сочленений»; the count is what
+        is left at the print, so the operator sees both limits (owner 02.12.2026)."""
         if self.overdue:
             return "контроль просрочен"
         due = f"{_date(self.due_on)} или " if self.due_on else ""
-        return f"следующий контроль: {due}{RECHECK_MATINGS} сочленений"
+        return f"следующий контроль: {due}через {self._left_on_label} сочленений"
+
+    @property
+    def _left_on_label(self) -> int:
+        return RECHECK_MATINGS if self.matings_left is None else self.matings_left
 
     @property
     def short(self) -> str:
-        """The label's: «Контроль 16.11.2027 / 100 сочл.» or «КОНТРОЛЬ ПРОСРОЧЕН»."""
+        """The label's one-line next control by both limits: «Контроль: до 02.12.2027 или через 100 сочл.»
+        (the matings left at the print) or «КОНТРОЛЬ ПРОСРОЧЕН». It fits the 58 mm label's bottom line on its own."""
         if self.overdue:
             return "КОНТРОЛЬ ПРОСРОЧЕН"
-        return " ".join(filter(None, ("Контроль", _date(self.due_on) if self.due_on else "", f"/ {RECHECK_MATINGS} сочл.")))
+        date_part = f"до {_date(self.due_on)} или " if self.due_on else ""
+        return f"Контроль: {date_part}через {self._left_on_label} сочл."
 
 
 def control_due(measured_on: date, matings_since: int | None, today: date) -> ControlDue:
