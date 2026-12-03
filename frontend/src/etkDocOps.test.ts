@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { etkOpNote, etkPfPinRows, etkTitle, navSub, wireSection } from "./etkDocOps";
+import { etkOpNote, etkPfPinRows, etkTitle, navSub, reviewNoteText, wireSection } from "./etkDocOps";
+
+describe("пометка «Нужна проверка технолога»", () => {
+  it("начало пометки не повторяет заголовок плашки", () => {
+    expect(reviewNoteText("нужна проверка технолога: Длина изменилась — проверьте инструкцию: операция 1 «Резка»"))
+      .toBe("Длина изменилась — проверьте инструкцию: операция 1 «Резка»");
+    expect(reviewNoteText("Проверить шаг 3")).toBe("Проверить шаг 3");
+  });
+});
 
 describe("название операции ЭТК", () => {
   it("название из одного кода карты не показывается, берётся категория по коду", () => {
