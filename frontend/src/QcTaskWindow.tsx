@@ -91,6 +91,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
     setError("");
     // По изделиям — паспорт принятого изделия на принтер ОТК через ERP; партия — печать браузера, как раньше.
     if (card.items_mode && item.state === "accepted") return printPassports([item]);
+    // Изделие без замера КСВН (жгут, провод, сборка «КСВН не проверять») — PDF паспорта из архива ERP.
+    if (!measures) { window.open(productionApi.vswrPassportPdfUrl(card.task.id, item.position), "_blank", "noopener"); return; }
     try { printCoaxPassport(await productionApi.vswrPassport(card.task.id, item.position)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
   }
@@ -213,7 +215,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
                 <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
               </span>}
-              {passportReady(item) && canPrint && measures && <button type="button" className="secondary small"
+              {(measures ? passportReady(item) : Boolean(item.passport_available)) && canPrint && <button type="button" className="secondary small"
                 aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
               {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
                 aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}

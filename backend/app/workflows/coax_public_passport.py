@@ -10,6 +10,9 @@
 Внутренних id, номера задания «ПЗ-…», инвентарных номеров, фамилий, других изделий и цен на странице нет; в PDF — ФИО
 контролёра и начальника ОТК (подписи приёмки, решение владельца 01.12.2026). Запрос без входа архив не пишет: PDF —
 из архива, иначе собранный заново. Вид — как у PL / DN (`fraxis_document`).
+Любое другое изделие, принятое ОТК (владелец 03.12.2026; `item_passport.py`, `kind: "item"`), — своя страница:
+изделие, заказ, заказчик, заводской №, технические данные из ЭТК, результаты чек-листа ОТК, дата решения и «Скачать
+PDF»; без номера коробки, фамилий и внутренних id.
 """
 
 from __future__ import annotations
@@ -30,12 +33,12 @@ from app.shared.clock import moscow_now
 from app.shared.fraxis_document import LOGO, REQUISITES
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
 from app.shared.public_url import item_passport_path, public_settings, verify_item_passport_token
-from app.workflows.coax_passport_archive import accepted_by_otk, issued_pdf
+from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, issued_pdf
 from app.workflows.coax_passport_pdf import (
-    decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
+    day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     vswr_series,
 )
-from app.workflows.coax_vswr_api import passport_data
+from app.workflows.item_passport import serial_passport
 
 router = APIRouter(tags=["public-passports"])
 
@@ -99,8 +102,42 @@ def logo_data_uri() -> str:
 # --- проекция --------------------------------------------------------------------------------------------------------
 
 
+RESULT_TEXT = {"pass": "Годно", "fail": "Не годно"}
+
+
+def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
+    """Паспорт изделия без замера КСВН: изделие, технические данные ЭТК, чек-лист ОТК и решение; без номера коробки,
+    фамилий и внутренних id."""
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    certificate = passport.get("certificate") or {}
+    acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else None
+    accepted = bool(acceptance)
+    batch = bool(acceptance and acceptance.get("mode") == "batch")
+    conceded = bool(acceptance and acceptance.get("concession"))
+    decision = "Принято по решению о несоответствии" if conceded else "Годно — принято ОТК" + (" партией" if batch else "")
+    return {
+        "kind": ITEM,
+        "factory_number": product.get("factory_number") or "",
+        "name": product.get("name") or etk.get("product_name") or "",
+        "order": certificate.get("order_number") or product.get("project") or "",
+        "customer": certificate.get("customer") or "",
+        "made_on": certificate.get("made_on") or "",
+        "decision": decision if accepted else "",
+        "date": day(passport.get("inspected_at")) if accepted else "",
+        "passed": accepted,
+        "technical": [{"title": str(group.get("title") or ""),
+                       "rows": [(str(row.get("label") or ""), str(row.get("value") or "")) for row in group.get("rows") or ()]}
+                      for group in passport.get("technical") or ()],
+        "checklist": [(str(row.get("title") or ""), str(row.get("criterion") or ""),
+                       RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
+        "downloadable": accepted and accepted_by_otk(passport),
+    }
+
+
 def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
     """Только то, что видит владелец изделия: без id, номера задания, позиции, инвентарных номеров и фамилий."""
+    if passport.get("kind") == ITEM:
+        return public_any_item(passport)
     product, etk = passport.get("product") or {}, passport.get("etk") or {}
     certificate = passport.get("certificate") or {}
     norm = passport.get("norm") or {}
@@ -204,6 +241,42 @@ def _rows(rows) -> str:
     return "".join(f'<tr><th scope="row">{escape(label)}</th><td>{escape(value)}</td></tr>' for label, value in rows if value)
 
 
+def _vswr_body(view: Mapping[str, Any]) -> list[str]:
+    """Приёмка сборки по замеру: решение, дата и СИ; КСВН — норма, измерено, полоса и график."""
+    if view["decision"]:
+        parts = [f'<p class="verdict">{escape(view["decision"])}</p>',
+                 '<table class="fields"><tbody>',
+                 _rows((("Дата решения", view["date"]), ("Средство измерений", view["instrument"]))),
+                 '</tbody></table>']
+    else:
+        parts = ['<p class="pending">Приёмка ОТК не проведена: замера КСВН изделия ещё нет.</p>']
+    parts += ['<h2>КСВН</h2><table class="values"><thead><tr><th>Параметр</th><th>Норма</th><th>Измерено</th></tr></thead><tbody>',
+              f'<tr><td>КСВН</td><td>{escape(view["norm"])}</td><td>{escape(view["measured"] or "—")}</td></tr>']
+    if view["band"] or view["measured_band"]:
+        parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(view["measured_band"])}</td></tr>')
+    parts += ['</tbody></table>', _svg(view["series"], view["norm_max"])]
+    return parts
+
+
+def _item_body(view: Mapping[str, Any]) -> list[str]:
+    """Приёмка изделия без замера КСВН: решение и дата, технические данные ЭТК, результаты чек-листа ОТК."""
+    if not view["decision"]:
+        return ['<p class="pending">Приёмка ОТК не проведена: паспорт выдаётся после приёмки изделия ОТК.</p>']
+    parts = [f'<p class="verdict">{escape(view["decision"])}</p>', '<table class="fields"><tbody>',
+             _rows((("Дата решения", view["date"]),)), '</tbody></table>']
+    for group in view["technical"]:
+        if group["rows"]:
+            parts += [f'<h2>{escape(group["title"])}</h2><table class="fields"><tbody>', _rows(group["rows"]),
+                      '</tbody></table>']
+    if view["checklist"]:
+        parts.append('<h2>Проверки ОТК</h2><table class="values"><thead><tr><th>Проверка</th><th>Норма / критерий</th>'
+                     '<th>Результат</th></tr></thead><tbody>')
+        parts += [f'<tr><td>{escape(title)}</td><td>{escape(criterion)}</td><td>{escape(result)}</td></tr>'
+                  for title, criterion, result in view["checklist"]]
+        parts.append('</tbody></table>')
+    return parts
+
+
 def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
     title = f"Паспорт {document_designation(view['factory_number'])}"
     requisites = "<br>".join(escape(line) for line in REQUISITES)
@@ -223,18 +296,7 @@ def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
         '</tbody></table>',
         '<h2>Приёмка ОТК</h2>',
     ]
-    if view["decision"]:
-        parts += [f'<p class="verdict">{escape(view["decision"])}</p>',
-                  '<table class="fields"><tbody>',
-                  _rows((("Дата решения", view["date"]), ("Средство измерений", view["instrument"]))),
-                  '</tbody></table>']
-    else:
-        parts.append('<p class="pending">Приёмка ОТК не проведена: замера КСВН изделия ещё нет.</p>')
-    parts += ['<h2>КСВН</h2><table class="values"><thead><tr><th>Параметр</th><th>Норма</th><th>Измерено</th></tr></thead><tbody>',
-              f'<tr><td>КСВН</td><td>{escape(view["norm"])}</td><td>{escape(view["measured"] or "—")}</td></tr>']
-    if view["band"] or view["measured_band"]:
-        parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(view["measured_band"])}</td></tr>')
-    parts += ['</tbody></table>', _svg(view["series"], view["norm_max"])]
+    parts += _item_body(view) if view.get("kind") == ITEM else _vswr_body(view)
     if view.get("downloadable"):
         parts.append(f'<div class="actions"><a class="download" href="{escape(pdf_path, quote=True)}">Скачать PDF</a></div>')
     parts.append('<footer>ООО «ЗЭП «ФРАКСИС» · Паспорт качества — документ ОТК изготовителя. '
@@ -295,8 +357,8 @@ def _view(locator: str, request: Request) -> Response:
             techcards = getattr(state, "techcards_uow_factory", None)
             refs = getattr(state, "references_uow_factory", None)
             now = moscow_now()
-            passport = passport_data(factory, techcards if callable(techcards) else None, refs if callable(refs) else None,
-                                     task, serial.position, now)
+            passport = serial_passport(factory, techcards if callable(techcards) else None,
+                                       refs if callable(refs) else None, task, serial.position, now)
             view = public_item_passport(passport)
             if pdf:
                 if not view["downloadable"]:

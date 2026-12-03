@@ -84,6 +84,8 @@ export interface QcItemCard {
     handed_at: string | null;
     status: string;
     can_check: boolean;
+    /** Паспорт изделия есть (принято ОТК или у сборки — после замера КСВН). */
+    passport_available?: boolean;
     blocked: string;
     state_label: string;
   };
@@ -124,7 +126,7 @@ export interface QcTaskCard {
   items_mode: boolean;
   norm: { vswr_max: number | null; band_mhz: [number | null, number | null] | null; status: string; reason: string; basis: string | null; source: string | null } | null;
   vswr: QcVswrProgress | null;
-  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; vswr: QcVswr | null }>;
+  items: Array<QcBoardItem & { in_qc: boolean; in_sample: boolean; vswr: QcVswr | null; passport_available?: boolean }>;
   without_numbers: number;
   measurements: Array<QcVswr & { serial_id: string; number: string }>;
 }

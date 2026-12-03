@@ -7,6 +7,10 @@
 партии (отпечаток её последних результатов). Новый замер — новое основание, новая версия; прежняя остаётся в архиве.
 До приёмки ОТК и у негодного изделия лист строится заново и паспортом не считается.
 
+Паспорт любого другого изделия, принятого ОТК (владелец 03.12.2026: «всё, что сделали, должно получить номер и типа
+паспорт»; `item_passport.py`, `kind: "item"`): основание — принятая попытка ОТК изделия («review:<id>», ОТК по изделиям)
+или коробка ОТК, которой изделие принято партией («box:<id>»); замера у такого паспорта нет (0235).
+
 Напечатанный и электронный PDF несут ФИО контролёра и начальника ОТК (подписи приёмки по ГОСТ Р 2.610-2019) — решение
 владельца 01.12.2026; на странице электронного паспорта фамилий нет.
 """
@@ -24,10 +28,38 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared.public_url import item_passport_url
 from app.workflows.coax_passport_pdf import coax_passport_pdf, document_designation
+from app.workflows.passport_sheet import item_passport_pdf
+
+ITEM = "item"   # `kind` паспорта любого изделия, принятого ОТК (без замера КСВН)
+
+
+def passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> bytes:
+    """Лист паспорта по его JSON: коаксиальная сборка с замером — `coax_passport_pdf`, любое другое изделие —
+    `item_passport_pdf`."""
+    if passport.get("kind") == ITEM:
+        return item_passport_pdf(passport, public_url=public_url)
+    return coax_passport_pdf(passport, public_url=public_url)
+
+
+def item_basis(passport: Mapping[str, Any]) -> str | None:
+    """Основание паспорта изделия без замера: «review:<id>» — принятая попытка ОТК изделия, «box:<id>» — коробка ОТК,
+    принявшая изделие партией; не принято — None."""
+    acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else None
+    if not acceptance:
+        return None
+    if acceptance.get("mode") == "items" and acceptance.get("review_id"):
+        return f"review:{acceptance['review_id']}"
+    box = acceptance.get("box") if isinstance(acceptance.get("box"), Mapping) else {}
+    if acceptance.get("mode") == "batch" and box.get("id"):
+        return f"box:{box['id']}"
+    return None
 
 
 def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | None:
     """(основание, id замера) паспорта с решением «Годно»; иначе None — выдавать в архив нечего."""
+    if passport.get("kind") == ITEM:
+        key = item_basis(passport)
+        return (key, None) if key else None
     check = next((item for item in passport.get("checks") or () if item.get("kind") == "vswr"), None)
     if check is not None:
         measurement = check.get("measurement") or {}
@@ -47,6 +79,8 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
     """Почему паспорта нет: «номер не выдан», «не измерено», «не принято ОТК»; паспорт есть — пусто."""
     if not factory_number:
         return "номер не выдан"
+    if passport is not None and passport.get("kind") == ITEM:
+        return "" if passport_basis(passport) is not None else "не принято ОТК"
     if passport is None:
         return "не измерено"
     sample = passport.get("vswr_sample") or {}
@@ -82,13 +116,13 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
     basis = passport_basis(passport)
     url = item_passport_url(factory_number) if factory_number else ""
     if basis is None or not factory_number:
-        return coax_passport_pdf(passport, public_url=url), False
+        return passport_pdf(passport, public_url=url), False
     key, measurement_id = basis
     with uow_factory() as uow:
         found = uow.passport_documents.find(serial_id, key)
     if found is not None:
         return found[1], True
-    content = coax_passport_pdf(passport, public_url=url)
+    content = passport_pdf(passport, public_url=url)
     if not archive or not accepted_by_otk(passport):
         return content, False
     for _attempt in range(2):
