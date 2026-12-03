@@ -8,7 +8,7 @@ purpose, a default is active, the split and version bounds. Callers own the tran
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, Index, Integer, String, UniqueConstraint, Uuid,
@@ -17,7 +17,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
 from .domain import ProductionValidationError
-from .vna_screens import NAME_MAX, NOTE_MAX, PURPOSES, ScreenDef, presets
+from .vna_screens import (LEGACY_ASSEMBLY_SPLIT, NAME_MAX, NOTE_MAX, PURPOSES, ScreenDef, definition, legacy_assembly_traces,
+                          presets)
 
 SCREEN_CHECKS = {
     "ck_vna_screens_purpose": "purpose IN (" + ",".join(repr(p) for p in PURPOSES) + ")",
@@ -68,6 +69,10 @@ def snapshot(row: VnaScreenRow) -> dict:
                 note=row.note, is_default=row.is_default, active=row.active, version=row.version)
 
 
+def stored_dict(row: VnaScreenRow) -> dict:
+    return dict(name=row.name, purpose=row.purpose, split=row.split, markers_hz=row.markers_hz, note=row.note)
+
+
 def stored(spec: ScreenDef) -> dict:
     data = spec.model_dump(mode="json")
     return dict(name=data["name"], purpose=data["purpose"], split=data["split"], traces=data["traces"],
@@ -95,11 +100,30 @@ class VnaScreenRepository:
         the code preset; a filled table without a default for the purpose is an error, never a silent preset."""
         row = self.session.scalar(select(VnaScreenRow).where(VnaScreenRow.purpose == purpose,
                                                              VnaScreenRow.is_default.is_(True)))
+        if row is not None and purpose == "assembly" and self.upgrade_assembly_default(row, datetime.now(timezone.utc)):
+            self.session.refresh(row)
         if row is not None:
             return definition_of(row)
         if self.session.scalar(select(VnaScreenRow.id).limit(1)) is None:
             return presets()[purpose]
         raise ProductionValidationError(f"Нет основного экрана для назначения «{purpose}» — назначьте его в «Экраны»")
+
+    def upgrade_assembly_default(self, row: VnaScreenRow, now) -> bool:
+        """Owner 02.12.2026: the default assembly screen is the adapter's four graphs. A stored default whose graphs and
+        layout still equal the old three-graph seed gets the new ones (version + 1, CAS); anything the owner edited stays.
+        Idempotent: after the upgrade the row no longer equals the old default. True when it wrote."""
+        if row.purpose != "assembly" or not row.is_default or row.split != LEGACY_ASSEMBLY_SPLIT:
+            return False
+        if ScreenDef.model_validate({**stored_dict(row), "traces": row.traces}).model_dump(mode="json")["traces"] \
+                != legacy_assembly_traces():
+            return False
+        new = stored(definition("assembly"))
+        changed = self.session.execute(update(VnaScreenRow).where(
+            VnaScreenRow.id == row.id, VnaScreenRow.version == row.version).values(
+            split=new["split"], traces=new["traces"], version=row.version + 1, updated_by=None,
+            updated_by_name="обновление экрана по умолчанию", updated_at=now))
+        self.session.flush()
+        return changed.rowcount == 1
 
     def ensure_seeded(self, now) -> bool:
         """An empty table (a database built without 0207, e.g. the test schema) gets the six code presets as the

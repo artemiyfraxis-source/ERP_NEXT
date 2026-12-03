@@ -7,7 +7,8 @@ import type { DispatchShipment } from "./productionIntakeApi";
 import { recentShipment } from "./intakeStages";
 import { compareShipments } from "./shipmentOrder";
 import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
-import { DASH, DashButton, MANAGER_GAPS, attachUpdFile, UPD_TYPES, WAREHOUSE_GAPS, gapCodes, updLabel } from "./ShipmentData";
+import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
+import { shipmentGapCells } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
 
 /* «Данные отправок» (владелец 02.12.2026): одна строка — одна отправка, одна ячейка — одно значение. Чего не хватает —
@@ -99,21 +100,21 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
 }
 
 interface Field {
-  key: string; title: string; draft: DraftKey; code?: string; kind: CellKind;
+  key: string; title: string; draft: DraftKey; kind: CellKind;
   options?: ReadonlyArray<readonly [string, string]>; dash?: string;
 }
 const FIELDS: Field[] = [
-  { key: "receiver", title: "Организация", draft: "receiver", code: "receiver", kind: "text", dash: DASH },
+  { key: "receiver", title: "Организация", draft: "receiver", kind: "text", dash: DASH },
   { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH },
-  { key: "phone", title: "Телефон", draft: "phone", code: "phone", kind: "tel", dash: DASH },
-  { key: "shipping_point", title: "Адрес доставки", draft: "shipping_point", code: "shipping_point", kind: "text", dash: DASH },
-  { key: "terms", title: "Способ доставки", draft: "terms", code: "terms", kind: "select", options: TERMS_OPTIONS },
-  { key: "carrier", title: "ТК", draft: "carrier", code: "carrier", kind: "select", options: CARRIER_OPTIONS },
-  { key: "upd_type", title: "Тип УПД", draft: "upd_type", code: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
-  { key: "upd_url", title: "Файл УПД", draft: "upd_url", code: "upd_file", kind: "file" },
-  { key: "upd_number", title: "№ УПД", draft: "upd_number", code: "upd_number", kind: "text" },
+  { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH },
+  { key: "shipping_point", title: "Адрес доставки", draft: "shipping_point", kind: "text", dash: DASH },
+  { key: "terms", title: "Способ доставки", draft: "terms", kind: "select", options: TERMS_OPTIONS },
+  { key: "carrier", title: "ТК", draft: "carrier", kind: "select", options: CARRIER_OPTIONS },
+  { key: "upd_type", title: "Тип УПД", draft: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
+  { key: "upd_url", title: "Файл УПД", draft: "upd_url", kind: "file" },
+  { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text" },
   { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
-  { key: "track_number", title: "Трек-номер", draft: "track_number", code: "track_number", kind: "text", dash: DASH },
+  { key: "track_number", title: "Трек-номер", draft: "track_number", kind: "text", dash: DASH },
 ];
 
 const SHOWN = ["Собрана", "Упакована", "Отгружена"];
@@ -125,7 +126,6 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   onOpen?: (shipment: DispatchShipment) => void;
 }) {
   const canEdit = rights.canManage || rights.canWarehouse;
-  const mineSet = useMemo(() => new Set<string>([...(rights.canManage ? MANAGER_GAPS : []), ...(rights.canWarehouse ? WAREHOUSE_GAPS : [])]), [rights.canManage, rights.canWarehouse]);
   const [query, setQuery] = useState("");
   const [mine, setMine] = useState(canEdit);
   const [all, setAll] = useState(false);
@@ -144,20 +144,21 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     return shipments.map(fresh).filter((shipment) => {
       if (shipment.status === "Закрыта" ? !all : !(shipment.status === "Отгружена" ? all || recentShipment(shipment) : SHOWN.includes(shipment.status))) return false;
-      if (mine && canEdit && !kept[shipment.id] && !gapCodes(shipment).some((code) => mineSet.has(code))) return false;
+      if (mine && canEdit && !kept[shipment.id] && !shipmentGapCells(shipment).some((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse))) return false;
       if (!words.length) return true;
       const haystack = [shipment.lines.map((line) => line.project).join(" "), shipment.pl_number, shipment.dn_number, shipment.number, shipment.upd_number,
         shipment.receiver, shipment.contact, shipment.customer].join(" ").toLowerCase();
       return words.every((word) => haystack.includes(word));
     }).sort(compareShipments);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shipments, local, kept, query, mine, all, canEdit, mineSet]);
+  }, [shipments, local, kept, query, mine, all, canEdit, rights.canManage, rights.canWarehouse]);
 
   /** Что правится в ячейке: ключ шапки или документов, плюс правила показа (самовывоз, БЕЗ УПД, трек). */
   const cellState = (shipment: DispatchShipment, field: Field) => {
     const keys = editableKeys(shipment, canEdit);
     const pickup = shipment.terms === "САМОВЫВОЗ" || isPickup(shipment.carrier);
     const noUpd = shipment.upd_type === "БЕЗ УПД";
+    const gap = shipmentGapCells(shipment).some((item) => item.field === field.key);
     let editable = keys.has(field.draft);
     let hidden = "";
     if (field.key === "shipping_point" && pickup) hidden = "—";
@@ -165,8 +166,9 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     if (["upd_url", "upd_number", "upd_date"].includes(field.key) && (noUpd || !shipment.upd_type)) hidden = "—";
     if (field.key === "upd_url" && shipment.upd_type === "ЭДО" && !shipment.upd_url) hidden = "—";
     if (field.key === "track_number" && !needsTrack(shipment) && !shipment.track_number.trim()) hidden = "не нужен";
+    // Пробел, который просит доска, не прячется правилами показа: ячейка и доска говорят одно.
+    if (gap) hidden = "";
     if (hidden) editable = false;
-    const gap = Boolean(field.code) && gapCodes(shipment).includes(field.code!) && !hidden;
     return { editable, hidden, gap };
   };
   const targets = useMemo(() => rows.flatMap((shipment) => FIELDS.filter((field) => {
@@ -217,7 +219,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
       : field.key === "upd_url" ? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
     if (field.key === "upd_url") return shipment.upd_url
       ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${shipmentTitle(shipment)}`}>Открыть файл</a> : <span className="muted">—</span>;
-    if (!value.trim()) return <span className="muted">—</span>;
+    if (!filledText(value, field.key !== "upd_number")) return <span className="muted">—</span>;
     const auto = fromFile[shipment.id] && (field.key === "upd_number" || field.key === "upd_date");
     return <span className="sd-text" title={value}>{value}{auto && <small className="sd-auto">из файла</small>}</span>;
   };
@@ -227,8 +229,8 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     if (state.hidden) return <td key={field.key}><span className="muted">{state.hidden}</span></td>;
     const name = `${field.title} ${shipmentTitle(shipment)}`;
     const value = field.key === "upd_type" ? shipment.upd_type ?? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
-    const filled = field.kind === "file" ? Boolean(shipment.upd_url) : Boolean(value.trim());
-    if (state.gap && !state.editable) return <td key={field.key} className="gap-cell gap-cell-off" title="Эту ячейку на этом этапе здесь не правят">не внесено</td>;
+    const filled = field.kind === "file" ? Boolean(shipment.upd_url) : filledText(value, field.key !== "upd_number");
+    if (state.gap && !state.editable) return <td key={field.key} className="gap-cell gap-cell-off" title="Эту ячейку на этом этапе здесь не правят">{field.kind === "file" ? "загрузить" : "внести"}</td>;
     if (!state.editable || (field.kind === "file" && filled)) return <td key={field.key}>{plain(shipment, field)}</td>;
     const open = editing?.id === shipment.id && editing.field === field.key;
     const options = field.key === "upd_type" && shipment.upd_type === "БЕЗ УПД" ? [...UPD_OPTIONS, ["БЕЗ УПД", "Без УПД"] as const] : field.options;

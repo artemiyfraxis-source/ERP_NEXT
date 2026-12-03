@@ -45,11 +45,18 @@ def test_seed_is_the_code_presets_and_draws_the_same_screens(migrated):
             rows = session.query(VnaScreenRow).all()
             assert len(rows) == 6 and all(r.is_default and r.active and r.version == 1 for r in rows)
             stored = {r.purpose: definition_of(r) for r in rows}
-            assert {p: d.model_dump(mode="json") for p, d in stored.items()} == {
-                p: d.model_dump(mode="json") for p, d in presets().items()}
+            # The seed is frozen: its assembly screen is the old three graphs; the first read of the default upgrades it
+            # (02.12.2026, four graphs like the adapter) because the row is still equal to the old default.
+            assert [t.param for t in stored["assembly"].traces] == ["S11", "S21", "S22"] and stored["assembly"].split == 5
+            assert {p: d.model_dump(mode="json") for p, d in stored.items() if p != "assembly"} == {
+                p: d.model_dump(mode="json") for p, d in presets().items() if p != "assembly"}
             for key, purpose in PRESET_PURPOSE.items():
-                assert drawn(stored[purpose], key) == GOLDEN[key], key   # byte for byte: the same screen_hash
-                assert VnaScreenRepository(session).default(purpose) == stored[purpose]
+                if purpose != "assembly":
+                    assert drawn(stored[purpose], key) == GOLDEN[key], key   # byte for byte: the same screen_hash
+                assert VnaScreenRepository(session).default(purpose) == (
+                    presets()[purpose] if purpose == "assembly" else stored[purpose])
+            assembly = next(r for r in rows if r.purpose == "assembly")
+            assert assembly.version == 2 and drawn(VnaScreenRepository(session).default("assembly"), "assembly") == GOLDEN["assembly"]
     finally:
         engine.dispose()
 

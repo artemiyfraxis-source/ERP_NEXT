@@ -192,6 +192,25 @@ export function splitGaps(gaps: string[]): Todo {
 }
 const NO_TODO: Todo = { manager: [], warehouse: [] };
 
+/** Единственный источник пробелов отправки для доски и таблицы «Данные отправок»: «Упакована» (не готова к отгрузке) — слова сервера
+ *  (`missing_data` + `missing_ship`, без DN); «Отгружена» — правила закрытия; остальные стадии пробелов не показывают. */
+export function stageGapWords(shipment: DispatchShipment): string[] {
+  if (shipment.status === "Отгружена") return closingGaps(shipment);
+  if (shipment.status === "Упакована" && !shipment.ready_to_ship) return shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap));
+  return [];
+}
+/** Слово пробела → ключ ячейки таблицы «Данные отправок»; без ячейки (разрешение, дата отгрузки) — пусто. */
+const GAP_CELL: Record<string, string> = {
+  "условия доставки": "terms", "способ доставки": "terms", "организация": "receiver", "телефон получателя": "phone", "телефон": "phone",
+  "перевозчик": "carrier", "адрес доставки": "shipping_point", "адрес": "shipping_point", "тип УПД": "upd_type", "№ УПД": "upd_number",
+  "файл УПД": "upd_url", "трек-номер": "track_number",
+};
+export interface GapCell { field: string | null; role: Role; word: string }
+/** Пробелы отправки по ячейкам и ролям — и доска, и таблица читают только это. */
+export function shipmentGapCells(shipment: DispatchShipment): GapCell[] {
+  return stageGapWords(shipment).map((word) => ({ word, field: GAP_CELL[word] ?? null, role: WAREHOUSE_GAPS.has(word) ? "warehouse" as const : "manager" as const }));
+}
+
 export interface TodoBlock { role: Role; title: string; items: string[] }
 export interface TodoView { blocks: TodoBlock[]; waiting: string[]; ready: boolean }
 const ROLE_WAITING: Record<Role, string> = { manager: "ждём менеджера", warehouse: "ждём склад" };
@@ -311,7 +330,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       }
     } else if (column === "packed") {
       blocker = shipmentBlocker(shipment);
-      const gaps = shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap));
+      const gaps = stageGapWords(shipment);
       const split = splitGaps(gaps);
       const docs = !shipment.pl_number ? ["сформировать PL"] : !shipment.dn_number ? ["сформировать DN"] : [];
       todo = { manager: split.manager, warehouse: [...docs, ...split.warehouse] };
@@ -331,7 +350,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       else if (rights.canManage) action = { id: "ship", label: "Отгрузить", disabled: true, note: "отгружает склад" };
     } else if (!closed) {
       blocker = closingBlocker(shipment);
-      const missing = closingGaps(shipment);
+      const missing = stageGapWords(shipment);
       todo = splitGaps(missing);
       brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
       const candidates: Array<[Role, CardAction]> = [];
