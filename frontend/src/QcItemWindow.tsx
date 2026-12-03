@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { ApiError, productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { formatDay, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
-import { QcRejectWindow } from "./QcRejectWindow";
+import { QcRejectWindow, vswrDefectCode } from "./QcRejectWindow";
 import { qualityApi, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
 import { VswrUploadWindow } from "./VswrSection";
 import { useCanPrint } from "./rights";
@@ -178,7 +178,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   }, [flow, card]);
 
   const vswrPrefill = card?.vswr && card.vswr.verdict === "fail" ? {
-    code: "4.8.16",
+    code: vswrDefectCode(card.defects),
     description: `КСВН ${num(card.vswr.max_vswr)} при ${num(card.vswr.max_vswr_mhz, 0)} МГц > ${num(card.vswr.norm_vswr_max) || "нормы"}`,
   } : undefined;
   const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);

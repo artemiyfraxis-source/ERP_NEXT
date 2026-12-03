@@ -35,7 +35,7 @@ from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from .td_grades import BY_DEFAULT, operation_grade
-from .td_sto import outside_sto, sto_norms, sto_section
+from .td_sto import outside_sto, sto_norms, sto_reference, sto_section
 
 STATUS_LABELS = {"draft": "проект", "signing": "на подписи", "active": "действует", "annulled": "аннулирован"}
 LITERAS = ("", "П", "О", "О1", "О2", "О3", "О4", "О5", "А", "Б", "И")
@@ -437,13 +437,20 @@ def print_card(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 
 def sto_sections(snapshot: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
-    """operation_key → {section, title, norms}: раздел СТО и его нормативные требования (ГОСТ + пункты) для ОК и МК."""
+    """operation_key → {section, title, designation, standards, norms}: разделы СТО (по стандартам: `standards` —
+    [{designation, section, title}]; `section`/`title` — все разделы через запятую) и нормативные требования
+    (ГОСТ + пункты) для ОК и МК."""
     out: dict[str, dict[str, Any] | None] = {}
     for item in snapshot_operations(snapshot):
         code = _text(item.get("code"))
         found = sto_section(code)
         out[operation_key_of(item)] = {**found, "norms": sto_norms(code)} if found else None
     return out
+
+
+def sto_reference_of(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Ссылка на стандарты, по которым нормируются операции выпуска: обозначение, редакция и применённые разделы."""
+    return sto_reference([_text(item.get("code")) for item in snapshot_operations(snapshot)])
 
 
 def change_rows(issues: list[TdIssue]) -> list[dict[str, Any]]:

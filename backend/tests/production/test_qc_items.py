@@ -30,7 +30,7 @@ VISUAL = {"kind": "visual", "title": "Внешний осмотр", "method": "�
           "items": [{"operation": "2. Пайка", "text": "Галтель ровная", "tolerance": ""}]}
 DIMENSIONS = {"kind": "dimensions", "title": "Размеры", "method": "СТО ФРАК-001-2026, разд. 4.1", "tools": ["Рулетка"],
               "items": [{"operation": "1. Резка", "text": "Длина отрезка", "tolerance": "500 ± 5 мм"}]}
-CONTINUITY = {"kind": "continuity", "title": "Прозвонка", "method": "СТО ФРАК-001-2026, разд. 4.4.5", "tools": [],
+CONTINUITY = {"kind": "continuity", "title": "Прозвонка", "method": "СТО ФРАК-003-2026, разд. 5.5", "tools": [],
               "items": []}
 VSWR = {"mode": "all", "every": None, "norm_vswr_max": 1.99, "band_mhz": [1, 12400], "norm_status": "ok", "norm_reason": "",
         "basis": "по комплектующим: SMA-C58P ≤ 1,398 ×2", "source": "components"}
@@ -192,11 +192,14 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
     caliper = _caliper(client)
     analyser = _instrument(client)
     first, second = (item["serial_id"] for item in _items(_board(client), "waiting"))
+    defects = _card(client, first)["defects"]
+    assert {row["code"]: row["designation"] for row in defects}["5.8.1"] == "СТО ФРАК-003-2026"
+    assert any(row["designation"] == "СТО ФРАК-001-2026" and row["code"].startswith("4.") for row in defects)
 
     # Брак второго изделия: номер брака, колонка «Брак — решение»; партией коробку уже не принять.
     version = _pass_manual_checks(client, second, caliper)
     assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2)).status_code == 200
-    rejected = _decide(client, second, version, "reject", defect_character="4.8.16 КСВН вне нормы",
+    rejected = _decide(client, second, version, "reject", defect_character="5.8.1 КСВН вне нормы",
                        defect_description="КСВН 1,42 > 1,35")
     assert rejected.status_code == 200 and rejected.json()["defect_number"].startswith("Б-")
     item_number = rejected.json()["defect_number"]
@@ -233,7 +236,7 @@ def test_accept_needs_every_required_check_and_a_passing_vswr_then_the_box_is_de
     with app.state.production_uow_factory() as uow:
         inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
         assert (inspection.accepted, inspection.rejected) == (1, 1)
-        assert inspection.defect_number == item_number and "4.8.16" in inspection.defect_character
+        assert inspection.defect_number == item_number and "5.8.1" in inspection.defect_character
         decision = uow.session.scalar(select(ProductionQcDecisionRow).where(ProductionQcDecisionRow.inspection_id == inspection.id))
         assert (decision.disposition, decision.decided_by, decision.act_reference) == ("Списание", "Мастер", "Акт 22.09-01")
         statuses = {str(row.id): (row.status, row.current_box_id) for row in uow.session.scalars(select(ProductionSerialRow))}

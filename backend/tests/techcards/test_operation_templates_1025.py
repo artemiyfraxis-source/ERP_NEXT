@@ -49,6 +49,11 @@ def _script():
 REV3_NAMES = json.loads((Path(__file__).with_name("sto_rev3_defect_names.json")).read_text(encoding="utf-8"))
 
 
+def _sto_r4() -> dict:
+    """СТО ФРАК-001-2026 ред. 4 до выделения коаксиала в СТО ФРАК-003-2026: тексты шаблонов цитируют его строки."""
+    return json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "sto-frak-001-2026-r4.json").read_text(encoding="utf-8"))
+
+
 def _sto_rows() -> dict[str, dict]:
     found: dict[str, dict] = {}
 
@@ -57,7 +62,7 @@ def _sto_rows() -> dict[str, dict]:
             for row in item.get("rows") or []:
                 found[row["code"]] = row
             walk(item.get("subsections") or [])
-    walk(sto()["sections"])
+    walk(_sto_r4()["sections"])
     return found
 
 
@@ -96,7 +101,7 @@ def test_new_codes_map_to_sto_sections_and_cite_its_rows():
         allowed = tuple(part + "." for section in sections
                         for part in (("4.4.2", "4.4.3") if section == "4.4" else (section,)))
         for code, name in re.findall(r"(?:^|; )(\d+\.\d+\.\d+(?:\.\d+)?) ([^;\n]+?)(?=;|\.\n|\.$)", text, re.M):
-            if (REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in sto()["retired_codes"])
+            if (REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in _sto_r4()["retired_codes"])
                     or not code.startswith(allowed)):
                 wrong.append(f"{item['code']}: {code} {name}")
     assert wrong == []
