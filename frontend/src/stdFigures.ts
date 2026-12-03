@@ -3,7 +3,7 @@
 // цеховой печати; в комплект ТД заказчику — только `customerFigures` (ГОСТ).
 import { techcardsApi, type StdFigure } from "./api";
 import { stoRowCode } from "./etkDefectArt";
-import { STO_CODE_MAP } from "./etkStoCodeMap";
+import { STO_CODE_MAP, STO_MERGED_CODES } from "./etkStoCodeMap";
 
 const esc = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -47,7 +47,7 @@ export function resetStdFigures(): void {
  *  с прежним кодом коаксиальной строки («4.8.3 …») находит рисунки под новым кодом СТО-003 («5.6.3»). */
 export function figuresForDefect(index: StdFigureIndex | null, name: string): readonly StdFigure[] {
   const code = stoRowCode(name);
-  return (code && (index?.get(code) ?? index?.get(STO_CODE_MAP[code] ?? ""))) || [];
+  return (code && (index?.get(code) ?? index?.get(STO_CODE_MAP[code] ?? STO_MERGED_CODES[code] ?? ""))) || [];
 }
 
 /** Только то, что можно отдать заказчику (комплект ТД): рисунки ГОСТ. Комплект берёт рисунки только через этот фильтр. */

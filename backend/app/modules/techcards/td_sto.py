@@ -7,6 +7,7 @@
 ищется по правилам сверху вниз, первое совпадение решает; частные правила стоят выше общих префиксов:
 - коаксиал — СТО-003: INS_housing_COAX*, PRS_CAP_COAX → 5.6; SDR_COAX* → 5.5; PRS_MHF* → 5.4; PRS_SLEEVE_coax → 5.3;
   CUT_COAX* → 001 4.1 + 003 5.1; STRIP_COAX* → 001 4.2 + 003 5.2; INS_SLEEVE_coax → 001 4.5 + 003 5.7
+  FAKRA/HFM: PRS_ и PRS_PIN_coax → 001 4.3 + 003 5.3; STRIP_ → 4.2 + 5.2; SDR_ → 4.4 + 5.5; INS_ → 5.6
   (совмещённые «+strip»/«+crimp» коаксиала добавляют и 5.2/5.3);
 - 4.4 «Лужение и пайка» — по подразделам: SDR_tin → 4.4.1, SDR_W_W → 4.4.4, прочая пайка → 4.4
   (общие дефекты 4.4.2 и особенности разъёмов 4.4.3 печатаются вместе);
@@ -48,6 +49,10 @@ _RULES: tuple[tuple[re.Pattern[str], tuple[tuple[str, str], ...]], ...] = tuple(
     (r"(?i)^CUT_COAX", ((STO_001, "4.1"), (STO_003, "5.1"))),
     (r"(?i)^STRIP_COAX", ((STO_001, "4.2"), (STO_003, "5.2"))),
     (r"(?i)^INS_SLEEVE_COAX$", ((STO_001, "4.5"), (STO_003, "5.7"))),
+    (r"(?i)^(PRS_(FAKRA|HFM)_|PRS_PIN_coax$)", ((STO_001, "4.3"), (STO_003, "5.3"))),
+    (r"(?i)^STRIP_(FAKRA|HFM)", ((STO_001, "4.2"), (STO_003, "5.2"))),
+    (r"(?i)^SDR_(FAKRA|HFM)", ((STO_001, "4.4"), (STO_003, "5.5"))),
+    (r"(?i)^INS_(FAKRA|HFM)_", ((STO_003, "5.6"),)),
     (r"^SDR_tin$", "4.4.1"),
     (r"^SDR_W_W$", "4.4.4"),
     (r"^SDR_", "4.4"),
@@ -203,7 +208,7 @@ def sto_norms(code: str) -> list[dict[str, str]]:
     return [{"doc": entry["doc"], "clauses": "п. " + ", ".join(entry["items"]), "subject": entry["subject"]} for entry in merged.values()]
 
 
-_COAX_OP = re.compile(r"(?i)COAX")
+_COAX_OP = re.compile(r"(?i)(COAX|FAKRA|HFM)")
 # (раздел 001, шаблон «+…» в коде, раздел 003 для коаксиала)
 _COMBINED = (
     ("4.2", re.compile(r"\+\d*strip", re.IGNORECASE), "5.2"),

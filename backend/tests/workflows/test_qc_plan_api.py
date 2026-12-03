@@ -76,6 +76,11 @@ def test_plan_lists_etk_checks_with_the_sto_method_instruments_progress_and_defe
     codes = [row["code"] for row in plan["defects"]]
     assert "5.8.1" in codes and "4.13.1" in codes and any(code.startswith("4.1.") for code in codes) and len(codes) == len(set(codes))
     assert not any(code in codes for code in ("4.8.16", "4.4.5.1"))
+    # Обозначение стандарта и раздел остаются на каждой строке дефектов: 5.x — СТО-003, 4.x — СТО-001.
+    assert all(row["designation"] == ("СТО ФРАК-003-2026" if row["code"].startswith("5.") else "СТО ФРАК-001-2026")
+               for row in plan["defects"])
+    assert {row["code"]: row["designation"] for row in plan["defects"]}["5.8.1"] == "СТО ФРАК-003-2026"
+    assert any(row["code"].startswith("4.1.") and row["designation"] == "СТО ФРАК-001-2026" and row["section"] for row in plan["defects"])
     # ВАЦ — тот, которым мерили; штангенциркуля в реестре нет — так и сказано, а не подставлено чужое СИ.
     assert [(item["inventory_number"], item["purpose"]) for item in plan["instruments"]] == [("ВАЦ-01", "КСВН")]
     assert plan["missing_instruments"] == [{"tool": "Штангенциркуль", "purpose": "Размеры"},

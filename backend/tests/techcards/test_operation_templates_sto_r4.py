@@ -90,7 +90,9 @@ def test_frozen_rows_are_the_sto_files_of_this_release():
 def test_coax_operations_follow_the_td_sto_mapping():
     expected = {"INS_housing_COAX": "5.6", "INS_housing_COAX_clamp": "5.6", "PRS_CAP_COAX": "5.6", "SDR_COAX_pin": "5.5",
                 "SDR_COAX_housing": "5.5", "PRS_MHF_LK": "5.4", "PRS_SLEEVE_coax": "5.3", "CUT_COAX+1strip": "5.1",
-                "STRIP_COAX_auto": "5.2", "INS_SLEEVE_coax": "5.7"}
+                "STRIP_COAX_auto": "5.2", "INS_SLEEVE_coax": "5.7",
+                "PRS_FAKRA_ST_PIN": "5.3", "PRS_HFM_SHIELD": "5.3", "PRS_PIN_coax": "5.3", "STRIP_FAKRA_RA": "5.2",
+                "STRIP_HFM": "5.2", "SDR_FAKRA_BH_PIN": "5.5", "INS_FAKRA_ST_SEAL": "5.6", "INS_HFM_PREP": "5.6"}
     assert {code: SCRIPT.coax_section(code) for code in expected} == expected
     assert not any(SCRIPT.is_coax(code) for code in ("CUT_WIRE+1crimp", "INS_CAP", "HEAT_TYT_short", "CTRL_VSWR_coax"))
 
@@ -125,7 +127,23 @@ def test_a_persons_wording_keeps_its_text_under_the_new_code_and_is_flagged():
     assert len(notes.check) == 1 and "ручная правка — проверить" in notes.check[0] and "4.1.6 → 5.1.2" in notes.check[0]
     # a wire card drops the coax row copied with its whole 001 section — nothing to check there
     wire, wire_notes = _rewrite(text, "CUT_WIRE_auto")
-    assert "СТО ФРАК-003" not in wire and "4.1.6" not in wire and wire_notes.check == []
+    assert "СТО ФРАК-003" not in wire and "4.1.6" not in wire
+    # ...but a person's own wording of that row is never dropped silently: it goes to the «check» list
+    assert len(wire_notes.check) == 1 and "4.1.6" in wire_notes.check[0] and "ручная правка — проверить" in wire_notes.check[0]
+    ours = text.replace("Распушение оплётки (лупа ×4)", SCRIPT.load_codes().rev4["4.1.6"])
+    assert _rewrite(ours, "CUT_WIRE_auto")[1].check == []
+
+
+def test_a_coax_card_left_with_free_text_only_keeps_a_parsable_001_header():
+    name = SCRIPT.load_codes().rev4["4.1.6"]
+    text = ("ТИПОВЫЕ ДЕФЕКТЫ — по СТО ФРАК-001-2026, ред. 3, разд. 4.1 «Резка»:\n1. Значительные — не допускаются:\n"
+            f"4.1.6 {name}\nДополнительно: проверять длину по ЭТК.")
+    first, _ = _rewrite(text, "CUT_COAX_auto")
+    header = first.split("\n")[0]
+    assert header == "ТИПОВЫЕ ДЕФЕКТЫ — по СТО ФРАК-001-2026, разд. 4.1 «Резка»:" and not header.endswith(", :")
+    assert "Дополнительно: проверять длину по ЭТК." in first and "по СТО ФРАК-003-2026, разд. 5.1" in first
+    second, notes = _rewrite(first, "CUT_COAX_auto")
+    assert second == first and (notes.remapped, notes.dropped, notes.check) == (0, 0, [])
 
 
 def test_free_text_references_follow_the_code_and_lose_the_revision():
@@ -335,7 +353,10 @@ def test_coax_operations_of_the_script_match_the_td_sto_rules():
     def script_section(code: str) -> str | None:
         return next((section for pattern, section in SCRIPT.COAX_OPERATIONS if pattern.search(code)), None)
 
-    for code in RECORDS:
+    families = ("PRS_FAKRA_BH_SHIELD", "PRS_FAKRA_RA_CAP", "PRS_FAKRA_ST_PIN", "PRS_HFM_PIN", "PRS_HFM_SUPPORT", "PRS_PIN_coax",
+                "STRIP_FAKRA_BH", "STRIP_FAKRA_RA", "STRIP_FAKRA_ST", "STRIP_HFM", "SDR_FAKRA_BH_PIN",
+                "INS_FAKRA_BH_CONTACT", "INS_FAKRA_RA_HOUSING", "INS_FAKRA_ST_PREP", "INS_HFM_CONTACT", "INS_HFM_HOUSING")
+    for code in (*RECORDS, *families):
         base = [section for section in _section_codes(code) if section.startswith("5.")]
         expected = script_section(code)
         assert (base[0] if base else None) == expected, code

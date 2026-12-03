@@ -17,6 +17,11 @@ from app.workflows.qc_plan_api import _sto_ref
     ("PRS_MHF", "5.4"), ("PRS_MHF_LK", "5.4"), ("PRS_SLEEVE_coax", "5.3"),
     ("CUT_COAX_auto", "4.1, 5.1"), ("STRIP_COAX_hand", "4.2, 5.2"), ("STRIP_COAX_auto", "4.2, 5.2"),
     ("INS_SLEEVE_coax", "4.5, 5.7"), ("CUT_COAX+1strip", "4.1, 5.1, 4.2, 5.2"),
+    # FAKRA / HFM / контакт коаксиала — коаксиальная работа: общий раздел 001 и раздел 003.
+    ("PRS_FAKRA_ST_PIN", "4.3, 5.3"), ("PRS_FAKRA_RA_SHIELD", "4.3, 5.3"), ("PRS_HFM_SUPPORT", "4.3, 5.3"),
+    ("PRS_PIN_coax", "4.3, 5.3"), ("STRIP_FAKRA_BH", "4.2, 5.2"), ("STRIP_HFM", "4.2, 5.2"),
+    ("SDR_FAKRA_BH_PIN", "4.4, 5.5"), ("INS_FAKRA_ST_HOUSING", "5.6"), ("INS_HFM_CONTACT", "5.6"),
+    ("INS_FAKRA_RA_PREP", "5.6"),
     # Не коаксиал — как было, в СТО-001.
     ("CUT_WIRE", "4.1"), ("PRS_TERMINAL_auto", "4.3"), ("INS_housing_GX", "4.7"), ("SDR_tin", "4.4.1"), ("INS_SLEEVE_x", "4.5"),
 ])

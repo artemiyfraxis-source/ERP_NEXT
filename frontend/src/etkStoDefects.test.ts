@@ -5,14 +5,14 @@ import { describe, expect, it } from "vitest";
 import { defectsDraft, serializeDefects } from "./etkDefectEdit";
 import { DEFECT_SCENES, defectArt, defectSceneArt, defectSceneId } from "./etkDefectArt";
 import { parseDefects, STO_ROW } from "./etkOperation";
-import { STO_CODE_MAP } from "./etkStoCodeMap";
+import { STO_CODE_MAP, STO_MERGED_CODES } from "./etkStoCodeMap";
 import { STO_SCENES } from "./etkStoScenes";
 import { figuresForDefect, indexStdFigures } from "./stdFigures";
 import type { StdFigure } from "./api";
 
 declare const process: { cwd(): string };
 
-type Sto = { sections: StoNode[]; moved_codes?: Record<string, string>; code_map?: Record<string, string> };
+type Sto = { retired_codes?: Record<string, string>; sections: StoNode[]; moved_codes?: Record<string, string>; code_map?: Record<string, string> };
 type StoNode = { rows?: Array<{ code: string; defect: string }>; subsections?: StoNode[] };
 type Template = { code: string; record: { defects: string } };
 
@@ -199,6 +199,13 @@ describe("СТО ФРАК-003-2026: заголовок, коды и закреп
   it("keeps the old→new code table equal to code_map of the JSON", () => {
     expect(STO_CODE_MAP).toEqual(sto003.code_map);
     expect(Object.keys(STO_CODE_MAP)).toHaveLength(58);
+  });
+
+  it("maps merged rev. 3 codes to their rev. 4 target for the standard figures", () => {
+    const merged = Object.fromEntries(Object.entries(sto.retired_codes ?? {}).filter(([, target]) => target));
+    expect(STO_MERGED_CODES).toEqual(merged);
+    const figure = { id: "f2", sto_code: "4.4.2.8", position: 1, role: "defect", caption: "IPC", sha256: "b".repeat(64) } as unknown as StdFigure;
+    expect(figuresForDefect(indexStdFigures([figure]), "4.4.2.9 Оголённая жила между изоляцией и пайкой")).toEqual([figure]);
   });
 
   it("a pinned ETK with old coax codes still gets its scene and its standard figures (moved to new codes)", () => {

@@ -72,6 +72,8 @@ COAX_OPERATIONS = (
     (re.compile(r"^INS_housing_COAX"), "5.6"), (re.compile(r"^PRS_CAP_COAX$"), "5.6"),
     (re.compile(r"^SDR_COAX"), "5.5"), (re.compile(r"^PRS_MHF"), "5.4"), (re.compile(r"^PRS_SLEEVE_coax$"), "5.3"),
     (re.compile(r"^CUT_COAX"), "5.1"), (re.compile(r"^STRIP_COAX"), "5.2"), (re.compile(r"^INS_SLEEVE_coax$"), "5.7"),
+    (re.compile(r"^(PRS_(FAKRA|HFM)_|PRS_PIN_coax$)", re.I), "5.3"), (re.compile(r"^STRIP_(FAKRA|HFM)", re.I), "5.2"),
+    (re.compile(r"^SDR_(FAKRA|HFM)", re.I), "5.5"), (re.compile(r"^INS_(FAKRA|HFM)_", re.I), "5.6"),
 )
 
 CODE = r"\d+\.\d+\.\d+(?:\.\d+)?"
@@ -268,6 +270,9 @@ def rewrite_defects(text: str, operation: str, codes: Codes, notes: Notes) -> st
                         continue
                     if doc == STO3 and block["doc"] == STO1 and not coax:
                         notes.dropped += 1  # a coax row copied into a non-coax card with its whole 001 section
+                        if not codes.ours(code, name):  # a person's line is never dropped silently
+                            notes.check.append(f"дефекты: {code} {name} — строка перенесена в СТО ФРАК-003-2026 и убрана "
+                                               "из не-коаксиальной карты; ручная правка — проверить")
                         continue
                     if (doc, new) in seen:
                         notes.dropped += 1
@@ -338,6 +343,8 @@ def _sections(block, items, codes: Codes) -> str:
         found = sorted({codes.section_of(doc, code) for code in items} - {None},
                        key=lambda value: [int(part) for part in value.split(".")])
         kept = [(section, codes.sections[doc][section]) for section in found]
+    if not kept:  # only free text is left: keep the header as written (it carries no «ред. N»), so a rerun parses it
+        return block["raw"]
     return "; ".join(f"разд. {section} «{title}»" for section, title in kept)
 
 
