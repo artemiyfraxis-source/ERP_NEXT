@@ -68,6 +68,14 @@ const scenarios = {
     trace, verdict: { code: "border", worst_vswr: 1.065, worst_mhz: 17200, norm_vswr: 1.06, uncertainty: 0.012, reason: "Норма < результат ≤ норма + U — повтор по СТО 12.4", final: false },
     refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null,
   }] }) },
+  // СИ, три подключения подряд: КСВН отличается только в 4–5 знаке — три «1,061» рядом, рядом показан разброс.
+  series: { device, calibration: validCal, due, session: session({ items: [{
+    id: "i1", version: 4, target, plan: { ...plan, norm_vswr: 1.08 }, connections_total: 3,
+    connections: [{ no: 1, status: "passed", max_vswr: 1.061472, max_mhz: 17200, measured_at: at("15:00") },
+      { no: 2, status: "passed", max_vswr: 1.061318, max_mhz: 17200, measured_at: at("15:03") }, { no: 3, status: "passed", max_vswr: 1.061313, max_mhz: 17200, measured_at: at("15:06") }],
+    trace, verdict: { code: "pass", worst_vswr: 1.061472, worst_mhz: 17200, norm_vswr: 1.08, uncertainty: 0.012, reason: null, final: true },
+    refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null,
+  }] }) },
   kb: { device, calibration: validCal, due, session: null },
   screens: { device, calibration: validCal, due, session: session({ view_screen_id: "sc-wide" }) },
   "screen-edit": { device, calibration: validCal, due, session: session({ view_screen_id: "sc-wide" }) },
@@ -92,10 +100,12 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   const page = await context.newPage();
 
   // «off»: без сервера рабочего места вкладки нет.
-  await page.goto(`${BASE}/?section=quality`, { waitUntil: "networkidle" });
-  await page.getByRole("tab", { name: "Средства измерения" }).waitFor();
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: path.join(OUT, `vna-bench-off-${vp.tag}.png`) });
+  if (!process.env.VNA_SCENARIOS) {
+    await page.goto(`${BASE}/?section=quality`, { waitUntil: "networkidle" });
+    await page.getByRole("tab", { name: "Средства измерения" }).waitFor();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT, `vna-bench-off-${vp.tag}.png`) });
+  }
 
   let scenario = "idle";
   await page.route("**/api/production/vna-bench/**", (route) => {
@@ -108,7 +118,8 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   for (const name of names) {
     scenario = name;
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
-    await page.locator(".analyser-card .vna-bench-head").waitFor();
+    await page.locator(".analyser-card .vna-bench").first().waitFor({ timeout: 15000 }).catch(async (error) => { await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}-fail.png`) }); throw error; });
+    if (name === "series") await page.getByRole("table", { name: "Подключения" }).waitFor();
     if (name === "border" || name === "kb") {
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();
