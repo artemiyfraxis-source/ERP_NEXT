@@ -11,7 +11,7 @@ import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import {
-  GRID_COLUMNS, LABELS_MAX, RECEIPT_LIMIT, applyHints, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell,
+  GRID_COLUMNS, LABELS_MAX, RECEIPT_LIMIT, applyHints, articleLooksLikeName, cellBad, lineProblem, listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary,
   lineTitle, mergeHeader, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine,
@@ -176,6 +176,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   const setHead = (key: HeaderKey, value: string) => {
     setHeader((current) => ({ ...current, [key]: value, ...(key === "supplier" ? { supplier_inn: "" } : {}) }));
+    // the № УПД a refused line waited for is being typed: its error and the red field go
+    if (key === "upd_number") {
+      setLines((current) => current.map((line) => (line.error && line.problem?.text === line.error && !line.problem.cells.length
+        ? { ...line, error: "", problem: undefined } : line)));
+    }
     if (key === "supplier" || key === "supplier_inn") {
       setLines((current) => current.map((line) => {
         if (!line.learning || line.accepted) return line;
@@ -554,8 +559,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       "aria-label": `${label}, строка ${row + 1}`,
       // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only.
       title: key === "name" && line.upd_name ? `По УПД: ${line.upd_name}` : undefined,
-      "aria-invalid": line.error ? true : undefined,
-      className: [line.error ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
+      "aria-invalid": cellBad(line, key) ? true : undefined,
+      className: [cellBad(line, key) ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
       onKeyDown: (event: KeyboardEvent) => onKeyDown(event, row, key),
       onPaste: (event: ClipboardEvent) => onPaste(event, row, key),
     };
@@ -564,7 +569,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (key === "article") {
       return <SuggestInput {...common} options={[...knownArticles.keys()]} describe={(option) => knownArticles.get(option) ?? ""} minLength={2} value={value} onChange={set} onBlur={() => splitArticle(row)} />;
     }
-    if (key === "item_type") return <SuggestInput {...common} options={typeChoices} value={value} onChange={set} />;
+    if (key === "item_type") {
+      const unlisted = typeChoices.length > 0 && Boolean(value.trim()) && !listedType(value, typeChoices);
+      return <SuggestInput {...common} {...(unlisted ? { "aria-invalid": true, className: "rg-bad", title: "Тип не из списка: выберите из подсказки" } : {})}
+        options={typeChoices} value={value} onChange={set} onBlur={() => { const listed = listedType(value, typeChoices); if (listed && listed !== value) set(listed); }} />;
+    }
     if (key === "expiry_date") return !line.article.trim() ? null : <input {...common} type="date" value={value} onChange={(event) => set(event.target.value)} />;
     return <input
       {...common}
@@ -575,9 +584,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     />;
   }
 
+  // a line refused on «Принять» for the delivery's УПД: the field it waits for is marked
+  const updWanted = lines.some((line) => Boolean(line.error) && line.problem?.text === line.error && line.problem.cells.length === 0);
   const headerField = (key: HeaderKey, label: string, type = "text") => (
     <label>{label}
-      <input type={type} value={header[key]} placeholder={key === "purpose" ? DEFAULT_PURPOSE : undefined} onChange={(event) => setHead(key, event.target.value)} />
+      <input type={type} value={header[key]} {...(key === "upd_number" && updWanted ? { "aria-invalid": true, className: "rg-bad" } : {})} placeholder={key === "purpose" ? DEFAULT_PURPOSE : key === "upd_number" ? "или «—», если нет" : undefined} onChange={(event) => setHead(key, event.target.value)} />
     </label>
   );
   const colSpan = GRID_COLUMNS.length + 2;
@@ -609,7 +620,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           {headerField("invoice_date", "Дата счёта", "date")}
           {headerField("prd_number", "№ ПРД")}
           {headerField("prd_date", "Дата ПРД", "date")}
-          {headerField("upd_number", "№ УПД")}
+          {headerField("upd_number", "№ УПД *")}
           {headerField("upd_date", "Дата УПД", "date")}
           {headerField("purpose", "Назначение")}
           <div className="wr-scan" style={{ flexWrap: "wrap", minWidth: 0 }}>
@@ -679,12 +690,20 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                           ? <span className="wr-accepted">✓ Принято</span>
                           : !isBlankLine(line) && <>
                             <button type="button" className="rg-link wr-accept-btn" disabled={!canAccept(line) || accepting !== null || checkingRules.has(line.acceptance_id ?? "")} aria-label={`Принять строку ${row + 1}`}
-                              onClick={() => { const message=grnError(line); if(message)patchLine(row,current=>({...current,error:message}));else setAccepting(row); }}>Принять</button>
+                              onClick={() => {
+                                const message = grnError(line);
+                                const problem = message ? null : lineProblem(line, typeChoices, header, scanFile);
+                                if (message || problem) patchLine(row, (current) => ({ ...current, error: message || problem!.text, problem: problem ?? undefined }));
+                                else setAccepting(row);
+                              }}>Принять</button>
                             <button type="button" className="rg-link" aria-label={`Убрать строку ${row + 1}`}
                               onClick={() => setLines((current) => withTrailingBlank(current.filter((_, index) => index !== row)))}>Убрать</button>
                           </>}
                       </td>
                     </tr>
+                    {!done && articleLooksLikeName(line) && <tr className="wr-note-row"><td colSpan={colSpan}>
+                      <span className="warning-inline">Артикул похож на наименование: в «Артикул» — код изготовителя, название — в «Наименование»</span>
+                    </td></tr>}
                     {!done && !isBlankLine(line) && <tr className="wr-grn-row"><td colSpan={colSpan}>
                       <GrnFields value={line} disabled={accepting !== null} onChange={next => patchLine(row, current => ({...current, ...next, error:""}))}/>
                       {line.error && !line.learning && <p className="error-banner" role="alert">{line.error}</p>}
