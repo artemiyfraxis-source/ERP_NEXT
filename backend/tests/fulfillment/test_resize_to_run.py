@@ -66,6 +66,18 @@ def test_growth_adds_a_waiting_line_under_the_position_and_reopens_a_complete_ki
     assert grown.shortfall == "Корпус (ГРН не выбран): −80; Провод (ГРН не выбран): −120"
 
 
+def test_growth_takes_the_bound_lines_unit_so_an_unbound_position_folds_into_one_line():
+    """Prod 115К.5, 03.12: the lot is in pieces, the kitset says metres — the added line follows the lot."""
+    cable = line("Кабель витой, длина 3м", "10")
+    request = kit(cable).bind_line(cable.id, LOT, Decimal("10"), "шт")
+
+    grown = request.resized((need("Кабель витой, длина 3м", "90", "м"),))
+
+    assert [(item.requirement, item.unit) for item in grown.lines if item.waiting] == [(Decimal("80"), "шт")]
+    unbound = grown.unbind_line(cable.id)
+    assert [(item.requirement, item.unit) for item in unbound.lines] == [(Decimal("90"), "шт")]
+
+
 def test_growth_adds_to_a_waiting_line_and_a_new_request_stays_new():
     housing = line("Корпус", "10")
     grown = kit(housing).resized((need("Корпус", "25"),))
