@@ -405,7 +405,14 @@ function PackedTable({ shipments, rights, busy, mutate, reload, openData }: {
 export function mergeTargets(shipment: DispatchShipment, all: DispatchShipment[]): DispatchShipment[] {
   if (!OPEN.includes(shipment.status)) return [];
   return all.filter((other) => other.id !== shipment.id && OPEN.includes(other.status) && projectsOf(other) === projectsOf(shipment)
-    && deliveryConflicts(shipment, other, [...DELIVERY_FIELDS, "upd_number", "upd_url", "track_number"]).length === 0);
+    && updKey(shipment) === updKey(other) && deliveryConflicts(shipment, other, [...DELIVERY_FIELDS, "track_number"]).length === 0);
+}
+/** Тот же УПД, что считает сервер (`upd_identity`): с № — № и дата (файл, загруженный в обе отправки дважды, не в счёт),
+ *  без № — файл; плюс разрешение «без УПД». Объединять можно только при одном и том же УПД или без УПД у обеих. */
+function updKey(shipment: DispatchShipment): string {
+  const number = cmp(shipment.upd_number);
+  const approved = Boolean((shipment as DispatchShipment & { no_upd_approved_at?: string | null }).no_upd_approved_at);
+  return number ? `${number}|${shipment.upd_date ?? ""}|${approved}` : `|${cmp(shipment.upd_url)}|${approved}`;
 }
 
 function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, mergeInto }: {

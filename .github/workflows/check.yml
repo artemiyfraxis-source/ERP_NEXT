@@ -53,9 +53,15 @@ jobs:
           ERP_TEST_SHARD: ${{ matrix.shard }}/4
         run: npm run test:backend
 
+  # Frontend tests in 3 parallel shards (vitest --shard) plus the build as its own job: the single frontend job was the
+  # longest one (~10 min) once the backend was sharded. (fsModuleCache measured 03.12: no gain — transform is ~2 %.)
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,20 +71,37 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
-      - name: Frontend tests and build
-        run: npm run test:frontend
+      - name: Frontend tests (shard ${{ matrix.shard }}/3)
+        working-directory: frontend
+        run: npx vitest run --shard=${{ matrix.shard }}/3
 
-  # The gate: green only when both halves are green (a failed or cancelled half turns it red, not skipped).
+  frontend-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Typecheck and build (app + tcgen)
+        working-directory: frontend
+        run: npm run build && npm run build:tcgen
+
+  # The gate: green only when backend, frontend tests and the build are green (a failed or cancelled half turns it red, not skipped).
   check:
     if: always()
-    needs: [backend, frontend]
+    needs: [backend, frontend, frontend-build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Backend and frontend green
         run: |
-          echo "backend: ${{ needs.backend.result }}, frontend: ${{ needs.frontend.result }}"
-          test "${{ needs.backend.result }}" = success && test "${{ needs.frontend.result }}" = success
+          echo "backend: ${{ needs.backend.result }}, frontend: ${{ needs.frontend.result }}, build: ${{ needs.frontend-build.result }}"
+          test "${{ needs.backend.result }}" = success && test "${{ needs.frontend.result }}" = success && test "${{ needs.frontend-build.result }}" = success
 
   # Migrations on the production engine (PostgreSQL 16), which the SQLite tests above never touch: an empty database
   # up to head; the last migration over rows seeded at head-1, with an integrity snapshot before and after
