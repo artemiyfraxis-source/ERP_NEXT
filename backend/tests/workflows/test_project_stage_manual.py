@@ -439,10 +439,10 @@ def _task(factory, kb: str, number: str, *, working: bool = False) -> Production
     return task
 
 
-def _state(factory, sessions, kb: str = ""):
+def _state(factory, sessions, kb: str = "", value: str = ""):
     return flow.load_project_stage_state(
         PROJECT, production=factory, fulfillment=lambda: SqlAlchemyFulfillmentUnitOfWork(sessions),
-        item_indexes=KBS, kb=kb,
+        item_indexes=KBS, kb=kb, value=value,
     )
 
 
@@ -451,7 +451,7 @@ def _move(factory, sessions, value: str, *, kb: str = "", token: str = "", reaso
     return flow.change_project_stage(flow.ChangeProjectStageCommand(
         project=PROJECT, value=value, kb=kb, reason=reason, actor=ACTOR, now=NOW, preview_token=token,
         confirm_cancel=confirm, confirm_not_ready=confirm_not_ready,
-    ), _state(factory, sessions, kb), factory)
+    ), _state(factory, sessions, kb, value), factory)
 
 
 def _work(sessions, task: ProductionTask, *, good: str = "12", serial: int = 0, corrected_to: str | None = None,
@@ -600,7 +600,7 @@ def test_forward_to_qc_cancels_idle_running_tasks_and_keeps_the_one_being_worked
     other_kb = _task(factory, "КБ2", "П-3")
 
     # Порог заданий цеха — «ОТК» (производство закончено); ниже — test_stage_ladder.
-    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "ОТК", "КБ1")
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1", "ОТК"), "ОТК", "КБ1")
     [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
     assert [(item["kind"], item["label"], item["qty"]) for item in kb1["close"]] == [("task", "Задание П-1 · Жгут", "10")]
     assert kb1["keep"] == [{"kind": "task", "label": "Задание П-2 · Жгут",
@@ -723,7 +723,7 @@ def test_to_qc_a_task_with_work_done_stays_and_an_idle_one_is_still_cancelled(pr
     worked = _task(factory, "КБ1", "П-2")
     _work(sessions, worked, good="12")
 
-    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "ОТК", "КБ1")
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1", "ОТК"), "ОТК", "КБ1")
     [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
     assert [(item["label"], item["worked"]) for item in kb1["close"]] == [("Задание П-1 · Жгут", False)]
     assert kb1["keep"] == [{"kind": "task", "label": "Задание П-2 · Жгут",
@@ -966,7 +966,7 @@ def test_a_manual_stage_does_not_go_below_the_warehouse_fact():
 
 
 def _qc_preview(factory, sessions):
-    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1"), "ОТК", "КБ1")
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ1", "ОТК"), "ОТК", "КБ1")
     [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
     return preview, kb1
 
@@ -1059,3 +1059,43 @@ def test_one_409_carries_both_lists_when_both_confirmations_are_missing():
     assert [item["work"] for item in detail["tasks"]] == ["коробки: 1"]
     assert [item["text"] for item in detail["not_ready"]] == ["сделано 4 из 10, в коробках 0"]
     assert "Не всё сделано: КБ1" in detail["message"] and "Будут отменены задания" in detail["message"]
+
+
+def test_the_run_of_the_kb_not_the_launched_tasks_is_the_planned_quantity():
+    # Тираж КБ 100, запущено одно задание на 60, оно сделано и в коробках: до тиража далеко — предупреждение.
+    plan = plan_stage_change(
+        (KitStageNow(item_index="КБ1", status="Готово", manual=True, auto_status="Новый"),), "ОТК", "КБ1",
+    )
+    row = stage_cascade.KbReadiness(PROJECT, "КБ1", "Жгут", Decimal(60), Decimal(60), Decimal(60))
+    facts = stage_cascade.CascadeFacts(readiness=(row,))
+
+    assert stage_cascade.plan_cascade(PROJECT, plan, facts).not_ready == ()  # тиража нет — по запущенному
+    runs = {kit_stage_key(PROJECT, "КБ1"): 100}
+    [warned] = stage_cascade.plan_cascade(PROJECT, plan, facts, runs=runs).not_ready
+    assert warned.text() == "сделано 60 из 100, в коробках 60"
+    assert stage_cascade.plan_cascade(PROJECT, plan, replace(facts, readiness=None), runs=runs).not_ready == ()  # не читали
+
+
+def test_a_kb_without_any_task_is_not_ready_for_qc(production):
+    factory, sessions = production
+    _task(factory, "КБ1", "П-1")
+
+    preview = flow.preview_project_stage(_state(factory, sessions, "КБ2", "ОТК"), "ОТК", "КБ2")
+
+    assert [(item["item_index"], item["text"]) for item in preview["not_ready"]] == [("КБ2", "сделано 0 из 0, в коробках 0")]
+    with pytest.raises(stage_cascade.WorkedTasksConflict) as refused:
+        _move(factory, sessions, "ОТК", kb="КБ2", token=preview["preview_token"])
+    assert refused.value.code == "not_ready"
+
+
+def test_confirm_not_ready_without_a_preview_token_is_refused(production):
+    factory, sessions = production
+    _work(sessions, _task(factory, "КБ1", "П-1"), good="4")
+    before = _world(sessions)
+
+    with pytest.raises(StageChangeConflict) as refused:
+        _move(factory, sessions, "ОТК", kb="КБ1", confirm_not_ready=True)
+
+    assert not isinstance(refused.value, stage_cascade.WorkedTasksConflict)
+    assert "обновите предпросмотр" in str(refused.value)
+    assert _world(sessions) == before and _rows(sessions) == []

@@ -64,7 +64,7 @@ function notReadyRows(preview: StagePreview | null, conflict: StageWorkedConflic
 
 function NotReadyPart({ rows }: { rows: StageNotReadyItem[] }) {
   return <table className="stage-dialog-kbs stage-dialog-ready" aria-label="КБ, не готовые к ОТК">
-    <thead><tr><th>КБ</th><th>Изделие</th><th className="num">Сделано</th><th className="num">Тираж</th><th className="num">В коробках</th></tr></thead>
+    <thead><tr><th>КБ</th><th>Изделие</th><th className="num" title="Годные последней операции">Сделано (посл. операция)</th><th className="num">Тираж</th><th className="num">В коробках</th></tr></thead>
     <tbody>{rows.map((row) => <tr key={row.item_index}>
       <th scope="row">{row.label || row.item_index}</th><td>{row.name || "—"}</td>
       <td className="num">{row.made}</td><td className="num">{row.planned}</td><td className="num">{row.boxed}</td>

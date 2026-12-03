@@ -253,6 +253,7 @@ describe("StageChangeDialog — перевод в «ОТК», когда не в
   it("lists the КБ one value per column and sends confirm_not_ready only after the box is ticked", async () => {
     const apply = qc(preview({ not_ready: [row], preview_token: "tok-1" }));
     const block = await screen.findByRole("alert", { name: "КБ, не готовые к ОТК" });
+    expect(block).toHaveTextContent("Сделано (посл. операция)");
     const cells = Array.from(block.querySelectorAll("tbody td, tbody th")).map((cell) => cell.textContent);
     expect(cells).toEqual(["КБ1", "Жгут", "4", "10", "0"]);
     const submit = screen.getByRole("button", { name: "Сменить этап" });

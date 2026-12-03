@@ -306,14 +306,15 @@ def _known_projects(uow_factory, techcards_uow_factory) -> list[str]:
     return known_projects
 
 
-def _stage_state(project: str, kb: str, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory):
+def _stage_state(project: str, kb: str, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory,
+                 value: str = ""):
     if normalize_project_number(project) not in {
         normalize_project_number(item) for item in _known_projects(uow_factory, techcards_uow_factory)
     }:
         raise ProductionValidationError("Проект не найден в реестре.")
     return stage_flow.load_project_stage_state(
         project, production=uow_factory, techcards=techcards_uow_factory,
-        fulfillment=fulfillment_uow_factory, shipping=shipping_uow_factory, kb=kb,
+        fulfillment=fulfillment_uow_factory, shipping=shipping_uow_factory, kb=kb, value=value,
     )
 
 
@@ -331,7 +332,7 @@ def stage_preview(
     """Предпросмотр ручной смены этапа с «Производственного плана» — тот же ответ, что у карточки проекта: по КБ что
     закроется (`close`) и что останется с причиной (`keep`), итоги, `preview_token` для записи."""
     try:
-        state = _stage_state(project, kb, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory)
+        state = _stage_state(project, kb, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory, value)
         return stage_flow.preview_project_stage(state, value, kb)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -385,7 +386,7 @@ def save_plan_event(
         try:
             state = _stage_state(
                 payload.project, payload.item_index, uow_factory, techcards_uow_factory,
-                fulfillment_uow_factory, shipping_uow_factory,
+                fulfillment_uow_factory, shipping_uow_factory, payload.value,
             )
             change = stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
                 project=payload.project, value=payload.value, kb=payload.item_index,

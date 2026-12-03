@@ -843,11 +843,21 @@ def test_a_stage_that_cancels_a_worked_task_is_409_with_the_list_until_confirmed
         assert refused.status_code == 409, refused.text
         detail = refused.json()["detail"]
         assert detail["code"] == "not_ready" and detail["preview_token"]
-        assert [item["text"] for item in detail["not_ready"]] == ["сделано 0 из 10, в коробках 4"]
-        assert detail["message"].startswith("Не всё сделано: КБ1 — сделано 0 из 10, в коробках 4.")
+        # Весь проект (без КБ) перечисляет и КБ без заданий: тираж 4, ничего не сделано и не в коробках.
+        rows = [item["text"] for item in detail["not_ready"]]
+        assert rows[0] == "сделано 0 из 10, в коробках 4" and set(rows[1:]) <= {"сделано 0 из 4, в коробках 0"}
+        assert detail["message"].startswith("Не всё сделано: КБ1 — сделано 0 из 10, в коробках 4")
     assert _task_status(task) == "Запущено"
+    # Подтверждение без токена предпросмотра не принимается; с токеном из предпросмотра «ОТК» проходит.
+    no_token = client.post("/api/techcards/kitsets/708К.4/marks", json={
+        "kb": "КБ1", "kind": "stage", "value": "ОТК", "confirm_not_ready": True,
+    })
+    assert no_token.status_code == 409 and "обновите предпросмотр" in no_token.json()["detail"], no_token.text
+    qc_preview = client.get("/api/techcards/kitsets/708К.4/status/preview", params={"value": "ОТК", "kb": "КБ1"}).json()
+    assert [item["text"] for item in qc_preview["not_ready"]] == ["сделано 0 из 10, в коробках 4"]
     to_qc = client.post("/api/techcards/kitsets/708К.4/marks", json={
         "kb": "КБ1", "kind": "stage", "value": "ОТК", "confirm_not_ready": True,
+        "preview_token": qc_preview["preview_token"],
     })
     assert to_qc.status_code == 200, to_qc.text
     assert [item["label"] for item in to_qc.json()["change"]["keep"] if item["kind"] == "task"] == ["Задание ПЗ-0083 · Жгут"]

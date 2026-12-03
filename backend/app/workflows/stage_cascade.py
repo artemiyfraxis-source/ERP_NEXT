@@ -90,8 +90,8 @@ from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepositor
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository
 from app.shared.persistence import SqlAlchemyAuditRepository
-from app.workflows.finished_goods import shop_delivered, task_delivered
-from app.workflows.production_plan import _final_pieces
+from app.workflows.finished_goods import read_delivered
+from app.workflows.production_plan import final_pieces
 from app.shared.project_number import project_from_purpose
 
 WORK_STAGE = "В работе"
@@ -102,6 +102,7 @@ MADE_STAGE = "Готово"
 QC_STAGE = "ОТК"
 TASK_TO_QC = "Изделия идут в ОТК — задание остаётся"
 CASCADE_CONFLICT = "Этапы проекта или связанные задания изменились — обновите и повторите"
+NEEDS_PREVIEW = "Подтверждение без предпросмотра не принимается — обновите предпросмотр и повторите"
 BACK_NOTE = "Назад ничего не открывается"
 # Why an open kit request stays (owner 17.11.2026): below «Готово» the kit is still needed for the work; from «Готово»
 # a kit with anything picked is not thrown away by a stage pick.
@@ -194,7 +195,8 @@ class CascadeFacts:
     # Work already done per task (only tasks with any): such a task is not cancelled silently.
     work: Mapping[UUID, TaskWork] = field(default_factory=dict)
     # Made / boxed per КБ of the project (live tasks): the «ОТК» move warns about the not ready ones.
-    readiness: tuple[KbReadiness, ...] = ()
+    # None — not read (only a move to «ОТК» reads it): no not-ready check then.
+    readiness: tuple[KbReadiness, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -334,8 +336,12 @@ def kit_picked(request: FulfillmentRequest) -> bool:
     )
 
 
-def plan_cascade(project: str, plan: StagePlan, facts: CascadeFacts, reason: str = "") -> StageCascade:
-    """What the planned move closes and keeps, per КБ moved forward. Pure: the preview and the apply share it."""
+def plan_cascade(
+    project: str, plan: StagePlan, facts: CascadeFacts, reason: str = "", runs: Mapping[str, int] | None = None,
+) -> StageCascade:
+    """What the planned move closes and keeps, per КБ moved forward. Pure: the preview and the apply share it.
+    ``runs`` — the КБ runs (`kit_stage_key` → pieces): the «Тираж» a move to «ОТК» compares the made quantity with
+    (none — the sum of the launched tasks)."""
     if plan.direction in (STAGE_BACK, STAGE_AUTO):
         return StageCascade(note=BACK_NOTE)
     if plan.direction != STAGE_FORWARD:
@@ -412,15 +418,32 @@ def plan_cascade(project: str, plan: StagePlan, facts: CascadeFacts, reason: str
                 keep.append(KeepItem(
                     KEEP_GOODS, label, f"Отгружено {_quantity(good.sent, good.unit)} — отгрузки остаются, переносу не мешают.",
                 ))
-        not_ready = tuple(
-            item for item in facts.readiness
-            if change.to_stage == QC_STAGE and item.not_ready and owns(item.project, item.item_index)
-        )
+        not_ready = (_not_ready(project, change.item_index, facts, runs or {})
+                     if change.to_stage == QC_STAGE and facts.readiness is not None else ())
         kbs.append(KbCascade(
             change.item_index, change.to_stage, skip_reason(reason, change.from_stage, change.to_stage),
             tuple(close), tuple(keep), not_ready,
         ))
     return StageCascade(tuple(kbs))
+
+
+def _not_ready(
+    project: str, item_index: str, facts: CascadeFacts, runs: Mapping[str, int],
+) -> tuple[KbReadiness, ...]:
+    """The КБ of a move to «ОТК» that are not made or not in boxes. Planned = the КБ run (else the launched sum); a КБ
+    with no production task at all is listed with nothing made and nothing in boxes."""
+    canon, kb = normalize_project_number(project), item_index_key(item_index)
+    rows = [
+        item for item in facts.readiness or ()
+        if normalize_project_number(item.project) == canon and (not item_index or item_index_key(item.item_index) == kb)
+    ]
+    if not rows:
+        rows = [KbReadiness(canon, item_index, "", Decimal(0), Decimal(0), Decimal(0))]
+    rows = [
+        replace(item, planned=Decimal(runs.get(kit_stage_key(item.project, item.item_index)) or item.planned))
+        for item in rows
+    ]
+    return tuple(item for item in rows if item.not_ready)
 
 
 def cascade_token(project: str, sequence: int, plan: StagePlan, cascade: StageCascade) -> str:
@@ -602,29 +625,17 @@ class SqlAlchemyStageCascadeUnitOfWork:
 
     def readiness(self, tasks: Iterable[ProductionTask]) -> tuple[KbReadiness, ...]:
         """Made and boxed per КБ over the live tasks. Made — `finished_goods.read_delivered` (the final operation's good
-        output, a site's deliveries, a done task counts in full); boxed — `production_plan._final_pieces`: pieces in
+        output, a site's deliveries, a done task counts in full); boxed — `production_plan.final_pieces`: pieces in
         final-operation boxes the ОТК intake sees (handed in by the fitter or already inspected)."""
         live = [task for task in tasks if task.status is not ProductionStatus.CANCELLED]
         if not live or self.session is None:
             return ()
-        by_site = self.deliveries.totals([task.id for task in live if task.handed_to])
-        finals: dict[UUID, UUID] = {}
-        for task in live:
-            if not task.handed_to:
-                try:
-                    finals[task.id] = task.final_operation.id
-                except ProductionValidationError:
-                    continue
-        final_good: dict[UUID, Decimal] = {}
-        for output in self.outputs.active_for_tasks(tuple(finals)):
-            if finals.get(output.task_id) == output.operation_id:
-                final_good[output.task_id] = final_good.get(output.task_id, Decimal(0)) + Decimal(output.good_quantity)
-        made = shop_delivered(live, by_site, final_good)
-        boxes = [box for task in live if task.id in finals for box in self.boxes.list(task_id=task.id, limit=10_000)]
+        made = read_delivered(self, live)
+        boxes = self.boxes.for_tasks(task.id for task in live if not task.handed_to)
         inspected = frozenset(self.session.scalars(select(ProductionQcInspectionRow.box_id).where(
             ProductionQcInspectionRow.box_id.in_([box.id for box in boxes]))) if boxes else ())
-        pieces = _final_pieces({task.id: task for task in live}, boxes,
-                               lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
+        pieces = final_pieces({task.id: task for task in live}, boxes,
+                              lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
         boxed: dict[str, Decimal] = {}
         for task in live:
             if task.id in pieces:
@@ -662,9 +673,10 @@ def cascade_uow_factory(production_uow_factory) -> Callable[[], SqlAlchemyStageC
     return lambda: SqlAlchemyStageCascadeUnitOfWork(sessions, getattr(production, "resource_factory", None))
 
 
-def read_cascade_facts(uow, project: str, *, names: Iterable[str] = ()) -> CascadeFacts:
+def read_cascade_facts(uow, project: str, *, names: Iterable[str] = (), with_readiness: bool = False) -> CascadeFacts:
     """The project's running tasks (which of them are being worked on, what was already done on them), kit requests,
-    active techcard reserves and finished goods. ``names`` — other spellings of the project its techcard reserves may be stored under."""
+    active techcard reserves and finished goods. ``names`` — other spellings of the project its techcard reserves may be stored under.
+    ``with_readiness`` — also what is made and boxed per КБ (only a move to «ОТК» needs it)."""
     canon = normalize_project_number(project)
     tasks = tuple(task for task in uow.production.for_project(canon) if task.status is ProductionStatus.RUNNING)
     reserves: dict[UUID, KitReserve] = {}
@@ -682,26 +694,28 @@ def read_cascade_facts(uow, project: str, *, names: Iterable[str] = ()) -> Casca
         reserves=tuple(reserves.values()),
         goods=tuple(uow.goods.for_project(canon)),
         # The project's tasks of every status (a done task is made too), not only the running ones.
-        readiness=uow.readiness(uow.production.for_project(canon)),
+        readiness=uow.readiness(uow.production.for_project(canon)) if with_readiness else None,
     )
 
 
-def load_cascade_facts(factory, project: str) -> CascadeFacts | None:
+def load_cascade_facts(factory, project: str, *, with_readiness: bool = False) -> CascadeFacts | None:
     if factory is None:
         return None
     with factory() as uow:
-        return read_cascade_facts(uow, project)
+        return read_cascade_facts(uow, project, with_readiness=with_readiness)
 
 
 def apply_stage_change(
     command: ChangeStageCommand, uow: SqlAlchemyStageCascadeUnitOfWork, *, preview_token: str = "",
-    confirm_cancel: bool = False, confirm_not_ready: bool = False,
+    confirm_cancel: bool = False, confirm_not_ready: bool = False, runs: Mapping[str, int] | None = None,
 ) -> tuple[tuple, StageCascade]:
     """Writes the stage rows and closes what the move skips, in ONE transaction. A stale ``preview_token`` (or a
     journal that moved since ``command.expected_sequence``) refuses everything with `StageChangeConflict`; tasks with
     work done to be cancelled without ``confirm_cancel`` — with `WorkedTasksConflict` (the list); a change with
     nothing left to do (a repeated apply) writes nothing and is not refused; a move to «ОТК» with КБ not made or not in
-    boxes without ``confirm_not_ready`` — with the list (409 `not_ready`). → (journal rows, what closed)."""
+    boxes without ``confirm_not_ready`` — with the list (409 `not_ready`); ``confirm_not_ready`` without a ``preview_token``
+    is refused too (the person confirms what the preview showed). ``runs`` — the КБ runs for «Тираж». → (journal rows,
+    what closed)."""
     plan = command.plan
     if not plan.changes and not str(command.reopen_from or "").strip():
         return change_stage(command, uow), StageCascade(note=BACK_NOTE if plan.direction in (STAGE_BACK, STAGE_AUTO) else "")
@@ -711,11 +725,14 @@ def apply_stage_change(
         sequence = uow.plan_events.last_sequence(project)
         if command.expected_sequence is not None and sequence != command.expected_sequence:
             raise StageChangeConflict(CASCADE_CONFLICT)
-        facts = read_cascade_facts(uow, command.project)
-        cascade = plan_cascade(project, plan, facts, command.reason)
+        to_qc = plan.direction == STAGE_FORWARD and any(change.to_stage == QC_STAGE for change in plan.changes)
+        facts = read_cascade_facts(uow, command.project, with_readiness=to_qc)
+        cascade = plan_cascade(project, plan, facts, command.reason, runs)
         token = cascade_token(project, sequence, plan, cascade)
         if preview_token and token != preview_token:
             raise StageChangeConflict(CASCADE_CONFLICT)
+        if confirm_not_ready and not preview_token:
+            raise StageChangeConflict(NEEDS_PREVIEW)
         needs_cancel, needs_ready = bool(cascade.worked) and not confirm_cancel, bool(cascade.not_ready) and not confirm_not_ready
         if needs_cancel or needs_ready:
             raise WorkedTasksConflict(facts.tasks, cascade, token, worked=needs_cancel, not_ready=needs_ready)
