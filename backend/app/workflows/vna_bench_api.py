@@ -1732,8 +1732,7 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
             if not adapter["correction"]:
                 blocked = card.inventory_number
                 if adapter["gamma_bound"] is None:
-                    raise Refusal("adapter_uncharacterized", f"{what}: нет ни файла, ни нормы — вклад перехода в КСВН "
-                                                             "не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
+                    raise Refusal("adapter_uncharacterized", f"{what}: {_unbounded_text(adapter)}")
     return adapters
 
 
@@ -1793,9 +1792,24 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         limits = [value for value in limits if value is not None]
         if limits:
             bounds.append(("норма", _gamma(max(limits))))
-    if bounds:
+    # Review #1140: a point of the band that neither the file nor the norm covers (a norm stops at its to_ghz) leaves
+    # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band.
+    span = (data.frequencies[0] - 1, data.frequencies[-1] + 1) if data is not None and data.frequencies else None
+    gaps = [f for f in grid if low_hz - 1 <= f <= high_hz + 1 and not (span and span[0] <= f <= span[1])
+            and (norm is None or norm.limit(f / 1e9) is None)]
+    if gaps:
+        adapter["gamma_gap_ghz"] = round(gaps[0] / 1e9, 3)
+    elif bounds:
         source, gamma = max(bounds, key=lambda pair: pair[1])
         adapter.update(gamma_bound=round(gamma, 6), gamma_source=source)
+
+
+def _unbounded_text(adapter: dict) -> str:
+    """Why an uncorrected adapter's contribution cannot be bounded (it is refused then, СТО 12.5.2)."""
+    gap = adapter.get("gamma_gap_ghz")
+    head = ("ни файл, ни норма не покрывают полосу изделия (от " + number_text(gap, 3) + " ГГц)" if gap is not None
+            else "нет ни файла, ни нормы")
+    return f"{head} — вклад перехода в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)"
 
 
 def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
@@ -1822,10 +1836,10 @@ def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
             if not entry["correction"]:
                 blocked = card.inventory_number
             fresh.append(entry)
-    unbounded = [a["inventory_number"] for a in fresh if not a["correction"] and a.get("gamma_bound") is None]
+    unbounded = [a for a in fresh if not a["correction"] and a.get("gamma_bound") is None]
     if unbounded:
-        raise Refusal("adapter_uncharacterized", f"Переход {', '.join(unbounded)}: нет ни файла, ни нормы — вклад перехода "
-                                                 "в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
+        raise Refusal("adapter_uncharacterized", "; ".join(f"Переход {a['inventory_number']}: {_unbounded_text(a)}"
+                                                           for a in unbounded))
     return {**assembly, "adapters": fresh}
 
 
@@ -2496,8 +2510,7 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
         _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None,
                        row.snapshot.get("vna_model") or bench.VNA_MODEL)
         if not entry["correction"] and entry.get("gamma_bound") is None:
-            raise Refusal("adapter_uncharacterized", f"Переход {card.inventory_number}: нет ни файла, ни нормы — вклад "
-                                                     "перехода в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
+            raise Refusal("adapter_uncharacterized", f"Переход {card.inventory_number}: {_unbounded_text(entry)}")
         adapters[adapters.index(planned[0])] = entry
     used = [a["instrument_id"] for a in adapters]
     if len(used) != len(set(used)):

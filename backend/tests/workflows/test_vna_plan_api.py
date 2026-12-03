@@ -367,3 +367,20 @@ def test_permanent_port_adapters_of_the_vna_card_move_the_plane_and_stay_out_of_
             assert client.patch(f"/api/production/instruments/{item['id']}", json={"version": item["version"], "status": "Не используется"}).status_code == 200
     plan = client.get("/api/production/vna-plan", params=params).json()
     assert plan["status"] == "ready", plan  # retired adapters: the old cable-end behaviour
+
+
+def test_gamma_basis_of_an_unconfirmed_adapter_needs_the_whole_band():
+    """Review #1140: an unconfirmed adapter is planned only when its own file or its norm covers the WHOLE band."""
+    from uuid import uuid4
+
+    from app.modules.production.rf_interfaces import RfDetails, RfInterface
+    from app.modules.production.vna_planner import RfAsset
+    from app.workflows.vna_plan_api import _gamma_basis
+
+    sides = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
+    adapter = RfAsset(uuid4(), "СИ.054", RfDetails(sides, "adapter", False, norm_id="escc-3402-003-sma"))
+    assert _gamma_basis(adapter, set(), (0.001, 6)) == "норма"
+    assert _gamma_basis(adapter, set(), (0.001, 26.5)) == ""        # the norm stops at 18 ГГц
+    assert _gamma_basis(adapter, {adapter.id}, (0.001, 26.5)) == "файл"
+    bare = RfAsset(uuid4(), "СИ.030", RfDetails(sides, "adapter", False))
+    assert _gamma_basis(bare, set(), (0.001, 6)) == ""

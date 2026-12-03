@@ -2396,9 +2396,10 @@ def test_a_sma_assembly_goes_through_a_35_ff_and_a_simple_sma_adapter_both_corre
     assert item["verdict"]["code"] in ("pass", "border")
 
 
-def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_without_their_correction(env, monkeypatch):
-    """Prod 03.12.2026 (ПЗ-0084): every simple SMA adapter's maker data are unconfirmed. The plan still goes СИ.050/051
-    (3,5 F–F) + the simple adapter; the simple one is never corrected — even with a valid file — and its norm widens U."""
+def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
+    """Prod 03.12.2026 (ПЗ-0084): every simple SMA adapter's maker data are unconfirmed (no f_max). The plan goes
+    СИ.050/051 (3,5 F–F, with files) + an unconfirmed SMA m–m СИ.054/055 (no file, `norm_id`). → (task id, stand ids,
+    port adapter ids, chains)."""
     from dataclasses import replace
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
@@ -2410,8 +2411,8 @@ def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_withou
     permanent = _port_adapters(env)
     ff_details = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
     loose_ports = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
-    mm_details = RfDetails(loose_ports, "adapter", False, norm_id="escc-3402-003-sma")
-    stand = {number: _stand_card(env, number, "Переходник SMA–SMA S-311", details, thru_file=True)
+    mm_details = RfDetails(loose_ports, "adapter", False, norm_id=norm_id)
+    stand = {number: _stand_card(env, number, "Переходник SMA–SMA S-311", details, thru_file=number in ("СИ.050", "СИ.051"))
              for number, details in (("СИ.050", ff_details), ("СИ.051", ff_details), ("СИ.054", mm_details),
                                      ("СИ.055", mm_details))}
     plan_data, _ = session_plan("acm")
@@ -2425,11 +2426,10 @@ def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_withou
     for number, card_id in stand.items():
         rf = (RfDetails((plan_port("3.5mm", False),) * 2, "adapter", True, "Паспорт", 0) if number in ("СИ.050", "СИ.051")
               else mm_details)
-        assets.append(RfAsset(card_id, number, rf, 1, number=number))
+        # The plan is built as if the norm covered the band; the bench judges the norm itself.
+        assets.append(RfAsset(card_id, number, rf, 1, number=number, gamma_basis="норма"))
     chains = plan_connections(vna, (plan_port("SMA", False), plan_port("SMA", False)), assets, (0.001, 6))
     assert chains["status"] == "qualified" and not chains["problems"], chains
-    assert sorted(chains["unconfirmed_adapters"]) == sorted(str(stand[n]) for n in ("СИ.054", "СИ.055"))
-    assert any(w.startswith("Переходник СИ.054 — данные производителя не подтверждены") for w in chains["warnings"])
     task_id, operation_id = uuid4(), uuid4()
     with env["sessions"]() as session:
         session.add(ProductionTaskRow(id=task_id, number="VNA-U", source_idempotency_key="vna-u", source_fingerprint="x",
@@ -2443,15 +2443,38 @@ def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_withou
     monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
     monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
     monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
-    _, adapters, plan, item, *_ = _measure_adapter_assembly(env, task_id)
+    return task_id, stand, permanent, chains
+
+
+def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_without_their_correction(env, monkeypatch):
+    """The unconfirmed SMA adapter is never corrected; its norm (ESCC 3402/003, up to 18 ГГц) widens U in the record."""
+    task_id, stand, permanent, chains = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma")
+    assert sorted(chains["unconfirmed_adapters"]) == sorted(str(stand[n]) for n in ("СИ.054", "СИ.055"))
+    assert any(w.startswith("Переходник СИ.054 — данные производителя не подтверждены") for w in chains["warnings"])
+    _, adapters, plan, item, _, settings, _ = _measure_adapter_assembly(env, task_id)
     by_number = {a["inventory_number"]: a for a in adapters}
     assert set(by_number) == {"СИ.050", "СИ.051", "СИ.054", "СИ.055"}
     assert by_number["СИ.050"]["correction"] and by_number["СИ.051"]["correction"]
+    reason = "данные производителя не подтверждены — неопределённость расширена; предел частоты не указан"
     for number in ("СИ.054", "СИ.055"):
         simple = by_number[number]
-        assert not simple["correction"] and simple["gamma_bound"] is not None
-        assert simple["reason"] == "данные производителя не подтверждены — неопределённость расширена; предел частоты не указан"
+        assert not simple["correction"] and simple["gamma_source"] == "норма" and simple["gamma_bound"] > 0
+        assert simple["reason"] == reason
+    note = f"поправка на переход СИ.054 не внесена: {reason}"
+    assert note in settings["adapter_notes"] and note in plan["adapter_note"]
+    assert settings["uncertainty_extra"] > 0 and settings["uncertainty_extra_reason"].startswith("U расширена на ±")
+    assert "СИ.054 |Γ| ≤" in settings["uncertainty_extra_reason"] and "(норма)" in settings["uncertainty_extra_reason"]
+    assert item["verdict"]["code"] in ("pass", "border", "fail") and note in item["verdict"]["reason"]
     assert not {str(k) for k in permanent} & {a["instrument_id"] for a in adapters}
+
+
+def test_an_unconfirmed_adapter_whose_norm_misses_part_of_the_band_is_refused(env, monkeypatch):
+    """Review #1140: a norm of MIL-PRF-55339/55 starts at 0,5 ГГц (and there is no file) — it cannot bound the adapter
+    over a band from 1 МГц; the КБ session is refused instead of judging the rest of the band with no basis."""
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "mil-55339-55")
+    refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
+    assert refused["code"] == "adapter_uncharacterized"
+    assert refused["message"].startswith("Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия (от 0,001 ГГц)")
 
 
 def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, monkeypatch):

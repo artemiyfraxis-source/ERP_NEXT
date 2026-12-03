@@ -26,6 +26,9 @@ class RfAsset:
     characterization_file_id: UUID | None = None
     parent_id: UUID | None = None
     number: str = ""
+    # Adapters with unconfirmed maker data only: what bounds their |Γ| over the whole band — "файл" (own measurement),
+    # "норма" (assigned norm) or "" (nothing: never planned). Set by the caller, which knows files and norms.
+    gamma_basis: str = ""
 
 
 @dataclass(frozen=True)
@@ -46,13 +49,15 @@ def _covers(asset, band):
                     and p.f_max_ghz >= band[1] for p in rf.interfaces))
 
 
-def _unconfirmed_adapter(asset, band):
+def _unconfirmed_adapter(asset, band, *, unbased=False):
     """An adapter whose RF data are not confirmed (prod 03.12.2026: every simple SMA/N/TNC/BNC adapter) but whose known
-    data do not contradict the band: 50 Ом, any KNOWN f_max/f_min covering it. Used only when no confirmed chain
-    exists, only after the calibration and never corrected (coordinator 03.12.2026)."""
+    data do not contradict the band: 50 Ом, any KNOWN f_max/f_min covering it, and a file or norm bounding its |Γ| over
+    the whole band (review #1140; `unbased` only to name the adapters a plan would need). Used only when no confirmed
+    chain exists, only after the calibration and never corrected (coordinator 03.12.2026)."""
     rf = asset.rf
     return (asset.available and asset.quantity >= 1 and rf.role == "adapter" and len(rf.interfaces) == 2
             and rf_data_unconfirmed(rf) and (rf.f_min_ghz is None or rf.f_min_ghz <= band[0])
+            and (unbased or asset.gamma_basis in ("файл", "норма"))
             and all(p.impedance_ohm == 50 and (p.f_max_ghz is None or p.f_max_ghz >= band[1]) for p in rf.interfaces))
 
 
@@ -198,7 +203,7 @@ def _visible(path, plane, permanent):
 
 def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     permanent=(None, None), unconfirmed=False) -> dict:
+                     permanent=(None, None), unconfirmed=False, unbased=False) -> dict:
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     def blocked(message, **extra):
         return dict(status="blocked", problems=[message], calibration_connections=[], measurement_connections=[],
@@ -211,8 +216,10 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
     fixed = {a.id for a in permanent if a is not None}
     eligible = sorted((a for a in assets if a.id != instrument.id and a.id not in fixed and _covers(a, band_ghz)), key=lambda a: (
         a.rf.role != "test_cable", a.label, str(a.id)))
+    # Among them an adapter with its own file first, then one with a norm (review #1140).
     loose = sorted((a for a in assets if unconfirmed and a.id != instrument.id and a.id not in fixed
-                    and _unconfirmed_adapter(a, band_ghz)), key=lambda a: (a.label, str(a.id)))
+                    and _unconfirmed_adapter(a, band_ghz, unbased=unbased)),
+                   key=lambda a: (a.gamma_basis != "файл", a.label, str(a.id)))
     unsure = {a.id for a in loose}
     links = _usable_links(eligible + loose)
     kits = sorted((a for a in eligible if a.rf.role in ("auto_calibration", "solt_kit")),
@@ -243,7 +250,8 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
                 cables = sum(any(leg.asset.rf.role == "test_cable" for leg in path) for path in paths)
                 adapters = sum(leg.asset.rf.role == "adapter" and leg.asset.id not in fixed for path in paths for leg in path)
                 doubtful = sum(leg.asset.id in unsure for path in paths for leg in path)
-                score = (doubtful, after > 0, method != "АКМ", -cables, adapters, after, sum(map(len, paths)))
+                normed = sum(leg.asset.id in unsure and leg.asset.gamma_basis != "файл" for path in paths for leg in path)
+                score = (doubtful, normed, after > 0, method != "АКМ", -cables, adapters, after, sum(map(len, paths)))
                 if best is None or score < best[0]:
                     best = (score, paths, planes, ends, method, standards, kit)
     if best is None:
@@ -362,6 +370,15 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     doubtful = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True, **limits)
     if doubtful["status"] != "blocked":
         return doubtful
+    # Name the unconfirmed adapters a two-port chain would need but whose |Γ| nothing bounds over the band.
+    needed = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True, unbased=True, **limits)
+    unbounded = [a for a in assets if str(a.id) in needed.get("unconfirmed_adapters", ()) and not a.gamma_basis]
+    if unbounded:
+        band = f"{band_ghz[0]:g}–{band_ghz[1]:g}".replace(".", ",")
+        names = ", ".join(a.number or a.label for a in unbounded)
+        two_port = {**two_port, "problems": [*two_port["problems"], (
+            f"Цепь возможна только через {names} — данные производителя не подтверждены, а ни файл замера, ни норма не "
+            f"покрывают полосу {band} ГГц: вклад перехода не оценить; охарактеризуйте переход (СТО п. 12.5.2)")]}
     if (len(dut) != 2 or instrument.rf.role != "vna" or len(instrument.rf.interfaces) != 2 or
             not _covers(instrument, band_ghz) or any(p.impedance_ohm != 50 or p.f_max_ghz is None or p.f_max_ghz < band_ghz[1] for p in dut)):
         return two_port
