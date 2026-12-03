@@ -1170,8 +1170,6 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [1.0, 6000.0]   # «ОТК — переход» from 1 МГц (изм. 1)
     assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
-    unknown = post(env, session_path(view, "/plan"), {"target": {**target, "connector_a": "SMA-X"}})
-    assert unknown["refusal"]["code"] == "no_norm"
     env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
     measure(env, state(env), target)
     env["stub"].drive()
@@ -1198,6 +1196,36 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
     assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+
+
+def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env, monkeypatch):
+    """Норма КСВН сборки не определена (владелец 03.12.2026): замер не отклоняется — ВАЦ пишет развёртку и пик, вердикт
+    «норма не определена — решает контролёр», «Принять» / «Брак» — как у «на границе»."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"]
+    env["stub"].dut_vswr = 1.6
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and not item["verdict"]["final"]
+    assert item["verdict"]["decision_needed"] and item["verdict"]["worst_vswr"] is not None and item["trace"]
+    assert item["verdict"]["reason"] == "Норма КСВН не определена — решает контролёр"
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 409
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "accept"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"]
+    assert "норма КСВН не определена" in item["verdict"]["reason"]
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    assert response.json()["verdict"] == "pass"
 
 
 def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_it_first(env, monkeypatch):

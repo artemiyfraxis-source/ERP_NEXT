@@ -23,6 +23,8 @@
  МФУ одной кнопкой (2.13.8, 02.12.2026): скан с карточки — цветной в наибольшем разрешении сканера до 600 dpi (WIA: наибольшее
  из разрешений, что принимает сканер; PDF больше 18 МБ — страницы ужимаются до 300 dpi); печать любого документа — SumatraPDF
  с color / monochrome из ERP, без него — движок Windows в цвете или ч/б с наибольшим разрешением принтера (до 600 dpi).
+ ВАЦ (2.13.9, 03.12.2026): owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
+ временный файл с повтором замены — «файл используется другим процессом» между потоками агента больше не роняет связь.
 #>
 [CmdletBinding()]
 param(
@@ -47,7 +49,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.8'
+$script:AgentVersion = '2.13.9'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3042,6 +3044,22 @@ function Get-VnaControlRoot {
     [void][IO.Directory]::CreateDirectory($root)
     return $root
 }
+# 2.13.9: owner.json читают и пишут разные потоки агента (цикл связи, исполнитель команд): чтение «занято другим процессом»
+# в момент замены файла. Читаем с общим доступом (чтение/запись/удаление) и повторяем при IOException; запись — во
+# временный файл и замена, тоже с повтором.
+function Invoke-VnaFileRetry {
+    param([scriptblock]$Action, [int]$Attempts = 8)
+    for ($attempt = 1; ; $attempt++) {
+        try { return (& $Action) }
+        catch {
+            $inner = $_.Exception
+            while ($inner.InnerException -and -not ($inner -is [IO.IOException] -or $inner -is [UnauthorizedAccessException])) { $inner = $inner.InnerException }
+            $transient = $inner -is [IO.IOException] -or $inner -is [UnauthorizedAccessException]
+            if (-not $transient -or $attempt -ge $Attempts) { throw }
+            Start-Sleep -Milliseconds (20 * $attempt)
+        }
+    }
+}
 function Write-VnaJson {
     param([string]$Path, $Value)
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -3051,13 +3069,25 @@ function Write-VnaJson {
         $bytes = [Text.Encoding]::UTF8.GetBytes($json)
         $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true)
     } finally { $stream.Dispose() }
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
-    else { [IO.File]::Move($tmp, $Path) }
+    try {
+        Invoke-VnaFileRetry {
+            if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+            else { [IO.File]::Move($tmp, $Path) }
+        }
+    } catch {
+        [IO.File]::Delete($tmp)
+        throw
+    }
 }
 function Read-VnaJson {
     param([string]$Path)
-    if ([IO.File]::Exists($Path)) { return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
-    return $null
+    $text = Invoke-VnaFileRetry {
+        if (-not [IO.File]::Exists($Path)) { return $null }
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { return (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+    }
+    if ($null -eq $text) { return $null }
+    return ($text | ConvertFrom-Json)
 }
 function Get-VnaDigest {
     param([string]$Text)
