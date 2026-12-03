@@ -59,7 +59,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
   const [positionsOpen, setPositionsOpen] = useState(true);
-  const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.kbs.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
+  const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(takeable.filter((kb) => piecesReady(kb) > 0).map((kb) => kb.item_index)));
   const toggle = (index: string) => setChosen((current) => { const next = new Set(current); if (!next.delete(index)) next.add(index); return next; });
   const title = shipment ? shipmentTitle(shipment) : `${card.project}${card.customer ? ` · ${card.customer}` : ""}`;
