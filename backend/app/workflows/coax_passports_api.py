@@ -23,7 +23,7 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.passport_documents import RegisterItem, passport_register
 from app.modules.production.qc_items import SAMPLE_MODES, latest_reviews, vswr_withheld
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
-from app.shared.http_auth import Principal
+from app.shared.http_auth import Principal, section_allowed
 from app.shared.public_url import item_passport_url
 from app.shared.project_number import normalize_project_number
 from app.workflows.coax_passport_archive import OTK_ACCEPTED
@@ -157,12 +157,13 @@ def _batches(uow_factory, ids: Mapping[Any, Any]) -> dict[Any, dict[str, Any]]:
             "issued_at": summary["issued_at"], "pdf_url": summary["pdf_url"],
             "public_url": item_passport_url(summary["first"]) if summary["available"] and summary["first"] else "",
             "accepted": accepted, "issued_version": summary["issued_version"],
+            "issued_quantity": summary["issued_quantity"],
         }
     return result
 
 
 def _shown(batch: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in batch.items() if key not in ("accepted", "issued_version")}
+    return {key: value for key, value in batch.items() if key not in ("accepted", "issued_version", "issued_quantity")}
 
 
 def _customers(uow_factory) -> Callable[[str], str | None]:
@@ -222,7 +223,7 @@ def passport_projects(
 @router.get("/project")
 def passport_project(
     project: Annotated[str, Query(min_length=1, max_length=255)],
-    _principal: Annotated[Principal, Depends(passports_principal)],
+    principal: Annotated[Principal, Depends(passports_principal)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
 ) -> dict:
@@ -235,12 +236,16 @@ def passport_project(
     batches = _batches(uow_factory, batch_ids)
     rows = _rows(items, controls, batches)
     customer_of = _customers(uow_factory)
+    can_edit = section_allowed(principal, ("quality",), "edit")   # «Перевыпустить» — только тем, кто вправе (ОТК, админ)
     kbs: dict[str, dict[str, Any]] = {}
     for item, status in sorted(rows, key=lambda pair: (pair[0].item, _k(pair[0]))):
         kb = kbs.setdefault(item.item, {"item": item.item, "name": item.name, "items": [], "batch": None, "batches": []})
         if item.task_id in batches:
             # Паспорт на партию: одна строка на задание вместо строк изделий (`batch` — последнее задание КБ).
             shown = _shown(batches[item.task_id])
+            # Подсказка кнопке: паспорт выдан и состав партии с выдачи не менялся (точное основание проверяет сервер).
+            shown["reissuable"] = bool(can_edit and shown["status"] == ISSUED
+                                       and batches[item.task_id]["issued_quantity"] == shown["quantity"])
             if all(entry["task_id"] != shown["task_id"] for entry in kb["batches"]):
                 kb["batches"].append(shown)
                 kb["batch"] = shown
@@ -251,6 +256,10 @@ def passport_project(
             "issued_at": item.document.issued_at.isoformat() if item.document else None,
             "version": item.document.version if item.document else None,
             "measured_on": _day(item.measured_at),
+            # «Перевыпустить»: право ОТК на правку и последняя версия архива — по нынешнему замеру изделия.
+            "reissuable": bool(can_edit and status == ISSUED and item.document is not None
+                               and item.document.measurement_id is not None
+                               and item.document.measurement_id == item.measurement_id),
             "public_url": item_passport_url(item.factory_number) if has_pdf else "",
             "pdf_url": f"/api/production/vswr/tasks/{item.task_id}/serials/{item.position}/passport.pdf" if has_pdf else "",
         })

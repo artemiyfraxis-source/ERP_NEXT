@@ -170,6 +170,115 @@ def test_a_reprint_returns_the_archived_pdf_and_a_new_measurement_adds_a_version
     assert "ООО «Другой»" in _text(third.content)
 
 
+def test_reissue_adds_a_version_for_the_same_measurement_and_the_download_serves_it(production_api):  # noqa: F811
+    from sqlalchemy import select
+
+    from app.shared.persistence import AuditEventRow
+
+    client, _ = production_api
+    task, passport, first, _instrument_ = _measured(client)
+    factory = app.state.production_uow_factory
+    base = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport"
+    measurement = passport["checks"][0]["measurement"]["id"]
+    # Причина обязательна.
+    assert client.post(base + "/reissue", json={}).status_code == 422
+    assert client.post(base + "/reissue", json={"reason": "   "}).status_code == 422
+    assert len(_archive(factory)) == 1
+    # Построитель «починили» — другой PDF; перевыпуск кладёт его версией 2 по тому же замеру.
+    from app.workflows import coax_passport_archive as archive
+    real = archive.passport_pdf
+    archive.passport_pdf = lambda data, **kwargs: real(data, **kwargs) + b" %fixed-renderer"
+    try:
+        done = client.post(base + "/reissue", json={"reason": "Графики вне полосы"})
+    finally:
+        archive.passport_pdf = real
+    assert done.status_code == 200, done.text
+    assert done.json()["old_version"] == 1 and done.json()["new_version"] == 2
+    archived = _archive(factory)
+    assert [(version, key) for version, key, *_ in archived] == [(1, measurement), (2, measurement + "#r2")]
+    assert archived[0][3] == first.content and archived[1][3] != first.content
+    served = client.get(base + ".pdf")
+    assert served.status_code == 200 and served.content == archived[1][3]
+    with factory() as uow:
+        from app.modules.production.passport_documents import ProductionPassportDocumentRow
+
+        row = uow.session.scalar(select(ProductionPassportDocumentRow).where(ProductionPassportDocumentRow.version == 2))
+        assert row.measurement_id is not None and str(row.measurement_id) == measurement
+        [event] = [(row.actor_name, row.details) for row in uow.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.passport_reissued"))]
+    assert event[0] == "Контролёр" and event[1]["reason"] == "Графики вне полосы"
+    assert (event[1]["old_version"], event[1]["new_version"]) == ("1", "2")
+    # Ещё раз — версия 3, ключ «#r3», старые остаются.
+    again = client.post(base + "/reissue", json={"reason": "Ещё раз"})
+    assert again.status_code == 200 and again.json()["new_version"] == 3
+    assert [key for _version, key, *_ in _archive(factory)] == [measurement, measurement + "#r2", measurement + "#r3"]
+    # Реестр «Паспорта» показывает последнюю версию.
+    [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
+    assert kb["items"][0]["version"] == 3 and kb["items"][0]["reissuable"] is True
+    _as({"quality": "view", "production": "edit"})   # права на правку ОТК нет — кнопки нет
+    [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
+    assert kb["items"][0]["reissuable"] is False
+
+
+def test_reissue_is_refused_without_an_archived_passport_and_for_a_wrong_role(production_api):  # noqa: F811
+    client, _ = production_api
+    task, _passport, _first, _instrument_ = _measured(client, accept=False)
+    base = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/reissue"
+    refused = client.post(base, json={"reason": "Графики"})
+    assert refused.status_code == 409 and "не принято ОТК" in refused.json()["detail"]
+    assert _archive(app.state.production_uow_factory) == []
+    _accept(task)
+    assert client.get(base.removesuffix("/reissue") + ".pdf").status_code == 200
+    _as({"quality": "view", "production": "edit"})
+    denied = client.post(base, json={"reason": "Графики"})
+    assert denied.status_code == 403 and len(_archive(app.state.production_uow_factory)) == 1
+
+
+def test_reissue_gates_conflicts_and_versions(production_api):  # noqa: F811
+    from datetime import datetime, timezone
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.production import passport_documents as module
+    from app.workflows.coax_passport_archive import CONFLICT
+
+    client, _ = production_api
+    task, passport, _first, _instrument_ = _measured(client)
+    factory = app.state.production_uow_factory
+    base = f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/reissue"
+    # Нет такого изделия — 404, а не 500.
+    assert client.post(base.replace("/serials/1/", "/serials/99/"), json={"reason": "x"}).status_code == 404
+    # Изделие больше не принято ОТК — условия первой выдачи не выполнены, перевыпуска нет.
+    _accept(task, status="В работе")
+    refused = client.post(base, json={"reason": "x"})
+    assert refused.status_code == 409 and "не принято ОТК" in refused.json()["detail"] and len(_archive(factory)) == 1
+    _accept(task)
+    # Гонка (двойной щелчок): UNIQUE на флаше — 409 «уже перевыпускается», не 500; в архиве по-прежнему одна версия.
+    real = module.SqlAlchemyPassportDocumentRepository.reissue
+
+    def racing(self, **kwargs):
+        raise IntegrityError("insert", {}, Exception("uq_production_passport_version"))
+
+    module.SqlAlchemyPassportDocumentRepository.reissue = racing
+    try:
+        raced = client.post(base, json={"reason": "x"})
+    finally:
+        module.SqlAlchemyPassportDocumentRepository.reissue = real
+    assert raced.status_code == 409 and raced.json()["detail"] == CONFLICT and len(_archive(factory)) == 1
+    # Версия — max по изделию, даже когда перевыпускаемое основание не самое новое.
+    serial_id = None
+    with factory() as uow:
+        serial_id = uow.serials.by_position(UUID(task["id"]), 1).id
+    with factory() as uow:
+        measurement = uow.passport_documents.versions(serial_id)[0].basis_key
+        uow.passport_documents.issue(serial_id=serial_id, measurement_id=None, basis_key="sample:other",
+                                     factory_number=passport["product"]["factory_number"], file_name="x.pdf",
+                                     pdf=b"%PDF-other", issued_at=datetime(2026, 12, 3, tzinfo=timezone.utc), issued_by="t")
+        old, new = uow.passport_documents.reissue(serial_id=serial_id, basis_key=measurement, pdf=b"%PDF-new",
+                                                  issued_at=datetime(2026, 12, 4, tzinfo=timezone.utc), issued_by="t")
+        assert (old.version, new.version) == (1, 3) and new.basis_key == measurement + "#r2"
+
+
 def test_a_rejected_item_is_not_archived(production_api):  # noqa: F811
     client, _ = production_api
     _task, passport, response, _instrument_ = _measured(client, content=BAD)
