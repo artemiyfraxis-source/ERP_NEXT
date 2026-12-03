@@ -53,7 +53,7 @@ from .domain import WarehouseValidationError
 from .infrastructure import StockLotRow
 from .label_jobs import LabelAgentRow, LabelJobRow, agent_status
 from .labels_api import agent_principal
-from .mfp_names import physical_groups
+from .mfp_names import is_network_port, physical_groups
 from .receipts_api import multipart_file
 from .receipts_application import as_pdf
 from .scan_agents import LIVE_FOR, ScanAgentRow
@@ -138,6 +138,7 @@ def mfp(machine_id: str, _principal: ScanPerson, now: Now, uow_factory: UowFacto
         rows = list(session.scalars(select(PrinterRow).where(PrinterRow.machine_id == machine_id,
                                                              PrinterRow.kind == "document").order_by(PrinterRow.name)))
         # Queues of one model are one аппарат (mfp_names): the vendor-driver queue prints, the others are aliases.
+        rows = [row for row in rows if not is_network_port(row.port)]  # network queues are not this PC's printers
         primary = {names[0] for names in physical_groups([(row.name, row.driver) for row in rows])}
         printers = [{"name": row.name, "driver": row.driver, "present": online and row.present and _fresh(row.last_seen, now),
                      "alias": row.name not in primary} for row in rows]

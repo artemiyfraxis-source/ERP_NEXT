@@ -11,6 +11,7 @@
   Canon's). `station = {kind: "mfp", machine_id, scanners, printers, aliases}`, the tile is named by the printer model
   («МФУ Canon iR C3326»), its state tells «Принтер виден / не найден» and «Сканер виден / не найден» apart. A scanner
   without a printer keeps its own tile («Сканер …»);
+- shows only printers attached to the PC: a document queue on a network port (IP_, TCP, WSD, http/IPP, \\server) makes no card;
 - marks as `stale: true` (the screen hides it behind «Показать отключённые») a card all of whose devices are absent:
   at once while the PC's agent is online (it reports the full list, so a missing device is gone), after 24 h unseen
   while the agent is offline. A scanner unseen over 24 h is not folded into a live МФУ."""
@@ -22,7 +23,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 
 from app.modules.warehouse.devices import DeviceRow, PrinterRow
-from app.modules.warehouse.mfp_names import model_of, physical_groups, scanner_belongs  # noqa: F401  (model_of: public)
+from app.modules.warehouse.mfp_names import is_network_port, model_of, physical_groups, scanner_belongs  # noqa: F401  (model_of: public)
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 
 LABELS_NAME = "Принтер этикеток"
@@ -78,9 +79,16 @@ def _state(printer: bool | None, scanner: bool | None) -> dict:
 
 def stations(session, rows: list[dict], now: datetime | None = None) -> list[dict]:
     clock = _Clock(session, now)
-    printers = {(machine, name): (kind, driver, present, seen) for machine, name, kind, driver, present, seen in session.execute(
-        select(PrinterRow.machine_id, PrinterRow.name, PrinterRow.kind, PrinterRow.driver, PrinterRow.present,
-               PrinterRow.last_seen))}
+    # A document queue on a network port is not a printer of this PC (owner 03.12.2026): it makes no card here.
+    network = set()
+    printers = {}
+    for machine, name, kind, driver, present, seen, port in session.execute(
+            select(PrinterRow.machine_id, PrinterRow.name, PrinterRow.kind, PrinterRow.driver, PrinterRow.present,
+                   PrinterRow.last_seen, PrinterRow.port)):
+        if kind == "document" and is_network_port(port):
+            network.add((machine, name))
+        else:
+            printers[(machine, name)] = (kind, driver, present, seen)
     queues: dict[str, list[tuple[str, str]]] = {}
     for (machine, name), (kind, driver, _present, _seen) in sorted(printers.items()):
         if kind == "document":
@@ -133,6 +141,8 @@ def stations(session, rows: list[dict], now: datetime | None = None) -> list[dic
                 row["name"] = f"{LABELS_NAME} {model_of(row['device'])}"
         elif row["kind"] == "printer" and key.startswith("printer:"):
             machine, _, name = key[len("printer:"):].partition(":")
+            if (machine, name) in network:
+                continue
             kind = printers.get((machine, name), (None,))[0]
             if kind == "document":
                 primary = primary_of[(machine, name)]

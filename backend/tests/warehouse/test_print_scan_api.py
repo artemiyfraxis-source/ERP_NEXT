@@ -570,3 +570,31 @@ def test_a_docker_gateway_is_not_shown_as_the_pcs_address():
     assert _address("", _outside_docker("172.18.0.1")) == ""
     assert _address("192.168.1.121", _outside_docker("172.18.0.1")) == "192.168.1.121"
     assert _address("", _outside_docker("192.168.1.121")) == "192.168.1.121"
+
+
+def test_only_printers_attached_to_the_pc_are_its_devices():
+    from app.modules.warehouse.mfp_names import is_network_port
+
+    for local in ("USB001", "USB002", "LPT1", "DOT4_001", "COM3", ""):
+        assert not is_network_port(local), local
+    for network in ("IP_192.168.1.75", "WSD-6f5e1c2a-0000", "TCP-192.168.1.75", "192.168.1.75", "http://192.168.1.75:631/ipp",
+                    "\\srv\canon", "ipp://srv/canon"):
+        assert is_network_port(network), network
+
+
+def test_a_canon_on_a_network_port_makes_no_card_on_that_pc(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    from app.modules.warehouse.scan_agents import ScanAgentRow
+
+    with sessions() as session:
+        session.add(ScanAgentRow(machine_id="wh", pc_name="DESKTOP-F40DLD9", first_seen=now, last_seen=now))
+        session.flush()
+        for name, port in (("Canon iR C3326 (UFR II)", "IP_192.168.1.75"), ("Canon iR C3326 WSD", "WSD-1a2b3c"),
+                           ("Canon iR C3326 UFR II", "\\srv\canon"), ("Pantum BM2300", "USB001")):
+            session.add(PrinterRow(machine_id="wh", name=name, driver=name, port=port, kind="document", present=True, last_seen=now))
+        session.commit()
+        rows = [_printer_tile("wh", name) for name in ("Canon iR C3326 (UFR II)", "Canon iR C3326 WSD", "Canon iR C3326 UFR II", "Pantum BM2300")]
+        shown = stations(session, rows, now)
+    assert [row["name"] for row in shown] == ["Принтер документов Pantum BM2300"]
+    assert shown[0]["station"]["printers"] == ["Pantum BM2300"]

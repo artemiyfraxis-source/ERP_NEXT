@@ -13,6 +13,15 @@ _GENERIC = {"color", "colour", "network", "usb", "scangear", "driver", "mfp", "�
 VENDOR_SCANNER_DRIVERS = {"scangear": "canon"}
 
 
+_NETWORK_PORT = re.compile(r"^(?:ip_|tcp|wsd|http|ipp|lpr|\\|\d{1,3}(?:\.\d{1,3}){3}|[a-z][a-z0-9+.-]*://)", re.IGNORECASE)
+
+
+def is_network_port(port: str) -> bool:
+    """A queue on a network port (IP_192.168.1.75, TCP…, WSD-…, http/IPP, \\server\share) is another аппарат reached over the
+    network, not a printer attached to this PC (owner 03.12.2026). USB001, LPT1, DOT4_001 and an unknown (empty) port are local."""
+    return bool(_NETWORK_PORT.match((port or "").strip()))
+
+
 def model_of(name: str) -> str:
     """«Pantum BM2300 Series Scanner» → «Pantum BM2300»; «Canon iR C3326 (UFR II)» → «Canon iR C3326»; «TSC MB341» stays."""
     text = _NOISE.sub(" ", name or "")
