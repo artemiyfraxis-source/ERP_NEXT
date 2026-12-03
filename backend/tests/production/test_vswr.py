@@ -143,8 +143,8 @@ def test_expired_or_unverified_instrument_is_refused(setup, pending):
 
 
 def test_bad_file_size_position_and_garbage_are_refused(setup):
-    with pytest.raises(ProductionValidationError, match="2 МБ"):
-        _record(setup, 1, [(1000, 1.1)], content=b"1;1\n" * 600_000)
+    with pytest.raises(ProductionValidationError, match="6 МБ"):   # 0234: до 6 МиБ
+        _record(setup, 1, [(1000, 1.1)], content=b"1;1\n" * 1_600_000)
     with pytest.raises(ProductionValidationError, match="с 1 по 10"):
         _record(setup, 11, [(1000, 1.1), (3000, 1.2)])
     with pytest.raises(ProductionValidationError, match="не похож на выгрузку ВАЦ"):

@@ -22,7 +22,7 @@ AGENT_LIMIT_S = 120   # the shop agent's own limit of a long op (`Get-VnaWorkerL
 
 def timeout_scale(row) -> float:
     """СТО ФРАК-002-2026 ред. 3, прил. А.2 (Р-4): calibration and sweep time grow with the points of the session's
-    profile — the base limits hold up to the full grid's 4001 points, a КБ's own band of up to 10001 scales them."""
+    profile — the base limits hold up to the full grid's 4001 points, a КБ's own band (up to the VNA's maximum, прил. А.2) scales them."""
     profile = (row.snapshot or {}).get("profile")
     points = profile.get("points") if isinstance(profile, dict) else None
     if type(points) is not int or points <= 0:
@@ -362,7 +362,7 @@ class VnaSessionRepository:
         for command in list(self.session.scalars(query)):
             row = self.get(command.session_id)
             if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
-                continue   # a long profile (А.2, up to 10001 points) has more time
+                continue   # a long profile (А.2, up to the VNA's maximum) has more time
             self.expect(row, command.expected_version, command.expected_step)
             changes = dict(snapshot=bench.arinst_invalidated(row.snapshot, "Исход команды неизвестен")) if protocol(row) == 3 else {}
             self._change(row, now, state="recovery_required", error="Ответ ВАЦ потерян; требуется остановка и восстановление", **changes)

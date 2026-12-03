@@ -452,7 +452,7 @@ def _decode(payload: RecordVswrPayload | VswrFilePayload) -> bytes:
     except (binascii.Error, ValueError) as error:
         raise HTTPException(status_code=422, detail="Файл замера передан не в base64") from error
     if len(content) > VSWR_FILE_LIMIT:
-        raise HTTPException(status_code=422, detail="Файл замера больше 2 МБ")
+        raise HTTPException(status_code=422, detail="Файл замера больше 6 МБ")
     return content
 
 

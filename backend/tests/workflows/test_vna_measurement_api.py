@@ -249,14 +249,18 @@ def test_a_long_profile_scales_the_lost_answer_fence_and_tells_the_agent(env):
     assert get_view(env, view)["state"] == "recovery_required"
 
 
-def test_a_vna_result_of_10001_points_fits_the_request_body_limit():
-    """A capture of 10001 points travels as a base64 .s2p of ~2,3 MB — over the general 1 MB body limit; the VNA
-    command result path accepts up to the handler's own 3 MiB."""
+def test_a_vna_result_at_the_vna_maximum_fits_the_request_body_limit():
+    """СТО-002 ред. 3, прил. А.2 (Р-4): a КБ is swept on the VNA's maximum — 20001 points on four traces is a .s2p of
+    ~4,5 MB, ~6 MB in base64; the file limit is 6 МиБ (0234) and the VNA command result path accepts the handler's 9 МиБ."""
+    from app.modules.production.vna_sessions import ARTIFACT_LIMIT
+    from app.modules.production.vswr import VSWR_FILE_LIMIT
+
+    assert ARTIFACT_LIMIT == VSWR_FILE_LIMIT == 6 * 1024 * 1024 and 20001 * (32 + 48 * 4) + 4096 <= ARTIFACT_LIMIT
     from app.shared.http_limits import RequestBodyLimitMiddleware
 
     limits = next(dict(m.kwargs["path_limits"]) for m in app.user_middleware if m.cls is RequestBodyLimitMiddleware)
     path = "/api/stock/vna/commands/00000000-0000-0000-0000-000000000001/result"
-    assert next(value for prefix, value in limits.items() if path.startswith(prefix)) >= 3 * 1024 * 1024
+    assert next(value for prefix, value in limits.items() if path.startswith(prefix)) == 9 * 1024 * 1024
 
 
 def test_human_wait_does_not_expire(env):

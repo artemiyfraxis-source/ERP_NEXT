@@ -2087,7 +2087,7 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"]["code"] == "other_calibration" and plan.get("grid_step_mhz") is None
-    assert "больше 4001 точек" in plan["refusal"]["message"] and "на полосе этой КБ (до 10001 точек)" in plan["refusal"]["message"]
+    assert "больше 4001 точек" in plan["refusal"]["message"] and "нужна калибровка на полосе этой КБ" in plan["refusal"]["message"]
     env["stub"].drive()
     view = state(env)
     post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
@@ -2096,30 +2096,20 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     assert "больше 4001" in str(refused["detail"]), refused
 
 
-def test_a_long_kb_is_swept_on_its_band_up_to_10001_points_and_a_longer_one_is_refused(env, monkeypatch):
-    """СТО ред. 3, прил. А.2 (Р-4): a КБ whose А.2 step needs 9000 points on its ETK band gets a 9000-point session of
-    its own (more than the full grid's 4001), the lost-answer fence and the agent's limit scaled by 9000 / 4001; one that
-    needs 12000 is refused in the owner's words — no automatic sub-bands, neither on the СИ grid nor in its own session."""
-    from app.modules.production.vna_profiles import ASSEMBLY_TOO_LONG, derive_profile
+def test_a_long_kb_is_swept_on_its_own_band_with_time_outs_scaled_by_its_points(env, monkeypatch):
+    """СТО ред. 3, прил. А.2 (Р-4, owner 03.12.2026): a КБ whose А.2 step needs 9000 points on its ETK band gets a
+    9000-point session of its own (more than the full grid's 4001); the lost-answer fence and the agent's limit scale
+    by 9000 / 4001 — a long sweep is not reported as a lost answer."""
+    from app.modules.production.vna_profiles import derive_profile
     from app.modules.production.vna_session_infrastructure import agent_limit_s, command_timeout
 
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     norm = plan_data["profile"]["norm"]
 
-    def kb(top_mhz):   # 10,492 м, k 0,7: Δf ≈ 1 МГц → 9000 / 12000 points on 1…top МГц
+    def kb(top_mhz):   # 10,492 м, k 0,7: Δf ≈ 1 МГц → 9000 points on 1…9000 МГц
         return derive_profile({**norm, "bandMhz": [1, top_mhz]}, length_m=10.492, velocity_factor=.7,
                               max_points=200001, instrument_band_ghz=(.0001, 18))
 
-    plan_data["profile"] = kb(12000)
-    refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)
-    assert ASSEMBLY_TOO_LONG in str(refused["detail"]) and "12000 точек" in str(refused["detail"]), refused
-    view = _si_grid_session(env)
-    plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
-    assert plan["refusal"] and ASSEMBLY_TOO_LONG in plan["refusal"]["message"], plan
-    env["stub"].drive()
-    view = state(env)
-    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
-    env["stub"].drive()
     plan_data["profile"] = kb(9000)
     view = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}})
     profile = view["session"]["profile"]

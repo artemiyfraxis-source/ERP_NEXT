@@ -15,9 +15,9 @@ it("follows СТО ФРАК-002-2026 ред. 3: АКМ may be unplugged, uncorre
   // 13.1.2: maker → connector-type standard → MIL-PRF-55339 → «норма не установлена».
   expect(text).toMatch(/изготовителя, иначе стандарта на тип соединителя \(ГОСТ\/ОСТ\/ТУ, IEC 61169, ESCC 3402\), иначе MIL-PRF-55339/);
   expect(text).toContain("«норма не установлена»");
-  // Р-3 / прил. А.2: the grid covers the whole band; own ETK band up to 10001 points; no «от 10 МГц».
+  // Р-3 / Р-4, прил. А.2: the grid covers the whole band; more points than the VNA gives — its maximum with a note.
   expect(text).toContain("сетка покрывает всю полосу нормы");
-  expect(text).toContain("до 10001 точки");
+  expect(text).toContain("замер идёт на максимуме ВАЦ");
   expect(text).not.toMatch(/от 10 МГц|10 МГц/);
   expect(screen.getAllByText(/^СТО (разд\.|п\.)/).length).toBeGreaterThanOrEqual(9);
 });

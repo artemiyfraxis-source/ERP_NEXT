@@ -12,6 +12,7 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
+from app.modules.production.vna_sessions import FILE_POINTS_MAX
 from app.modules.production.vna_planner import RfAsset, plan_connections
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
@@ -120,7 +121,9 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
     band = (rf.f_min_ghz, min(p.f_max_ghz for p in rf.interfaces)) if (
         rf.confirmed and rf.f_min_ghz is not None and len(rf.interfaces) == 2 and all(p.f_max_ghz is not None for p in rf.interfaces)) else None
     profile = derive_profile(norm, length_m=length, velocity_factor=float(velocity_pct) / 100 if velocity_pct else None,
-                             max_points=rf.max_points if rf.confirmed else None, instrument_band_ghz=band)
+                             # Р-4 (прил. А.2): the VNA's maximum, but no more than a sweep file ERP can store (6 МиБ).
+                             max_points=min(rf.max_points, FILE_POINTS_MAX) if rf.confirmed and rf.max_points else None,
+                             instrument_band_ghz=band)
     dut, problems = _dut_interfaces(coax, rows)
     if card is None or card.params.get("impedance_ohm") != 50:
         problems.append("Не подтверждено волновое сопротивление кабеля 50 Ом")

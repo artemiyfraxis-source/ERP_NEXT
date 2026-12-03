@@ -19,6 +19,8 @@ OPS = ("prepare", "apply_profile", "begin_calibration", "measure_standard", "acm
        "save_calibration", "capture", "abort", "restore")
 # 0234: 6 МиБ — развёртка КБ до ~28000 точек на четырёх трассах (СТО-002 ред. 3, прил. А.2: замер на максимуме ВАЦ).
 ARTIFACT_LIMIT = 6 * 1024 * 1024
+# The most points a full four-trace export fits into ARTIFACT_LIMIT (the `Profile` budget below): 28069.
+FILE_POINTS_MAX = (ARTIFACT_LIMIT - 4096) // (32 + 48 * 4)
 Port = Literal[1, 2]
 Trace = Literal["S11", "S22", "S21", "S12"]
 Method = Literal["acm", "solt2", "solt1"]

@@ -4622,7 +4622,7 @@ function Get-VnaWorkerLimitSec {
     param($Command)
     if (-not $Command) { return 8 }
     if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
-    # 2.13.9 (СТО ФРАК-002-2026 ред. 3, прил. А.2): калибровка и развёртка КБ на своей полосе до 10001 точки дольше —
+    # 2.13.9 (СТО ФРАК-002-2026 ред. 3, прил. А.2): калибровка и развёртка КБ на своей полосе (до максимума ВАЦ) дольше —
     # ERP присылает срок сеанса `limit_s` (120 с × точки / 4001); без него, меньше 120 или больше часа — 120 с.
     $limit = 0
     if ($null -ne $Command.limit_s -and [int]::TryParse([string]$Command.limit_s, [ref]$limit) -and $limit -gt 120 -and $limit -le 3600) {

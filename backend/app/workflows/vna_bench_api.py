@@ -72,7 +72,8 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
-from app.modules.references.coax_vswr import cable_card, connector_cells, measured_loss_norm, vswr_norm
+from app.modules.references.coax_vswr import (STATUS_OK, assembly_loss_norm, cable_card, connector_cells, measured_loss_norm,
+                                                 vswr_norm)
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -309,6 +310,16 @@ def _profile(row) -> Profile:
 def _planar_only(row):
     if row.snapshot.get("source") == "arinst":
         raise Refusal("commissioning_required", bench.ARINST_COMMISSIONING)
+
+
+def _screen_loss_db(norm: dict | None, top_hz: float) -> float | None:
+    """The КБ loss norm (dB) the assembly screen draws as its S21/S12 line: the same `assembly_loss_norm` the passport
+    and the verdict use, at the top of the swept band; none known — no line."""
+    if not norm:
+        return None
+    found = assembly_loss_norm(norm, top_hz / 1e6)
+    value = found.get("lossMaxDb") if found.get("status") == STATUS_OK else None
+    return float(value) if value is not None and float(value) > 0 else None
 
 
 def _screen(uow, purpose: str) -> ScreenDef:
@@ -1424,8 +1435,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             points = bench.points_for_step(payload.step_mhz)
             if points > bench.FULL_GRID_MAX_POINTS:
                 raise Refusal("points_over_limit", f"Сетке 1 МГц – 18 ГГц с таким шагом нужно {points} точек, больше "
-                                                   f"{bench.FULL_GRID_MAX_POINTS} — откройте сеанс для КБ на полосе её ЭТК "
-                                                   f"(до {bench.ASSEMBLY_MAX_POINTS} точек)")
+                                                   f"{bench.FULL_GRID_MAX_POINTS} — откройте сеанс для КБ на полосе её ЭТК")
             profile = bench.adapter_profile(points)
         else:
             plan = vna_plan(payload.assembly.task_id, operation_id, vna_id, principal, now, factory, techcards_factory,
@@ -1990,7 +2000,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if ports := _ports(target):
                 desc["ports"] = ports
             spec = _screen(uow, "assembly")
-            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"]),
+            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"],
+                                                assembly_loss_db=_screen_loss_db(norm, top)),
                                 (profile.start_hz, top), norm["vswrMax"], ADHOC_BASIS,
                                 f"{desc['name']}: сторона А ({desc['connector_a']}) — к порту 1, "
                                 f"сторона Б ({desc['connector_b']}) — к порту 2")
@@ -2065,7 +2076,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
         spec = _screen(uow, "assembly")
-        plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"]),
+        plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"],
+                                                assembly_loss_db=_screen_loss_db(assembly.get("norm"), high)),
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {_factory_numbers(uow, task.id).get(target.position) or f'№ {target.position}'}: "
                             f"сторона А — к {_through(assembly, 'left', 1)}, сторона Б — к {_through(assembly, 'right', 2)}")
@@ -2187,11 +2199,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
-    """СТО ФРАК-002-2026 ред. 3 (12.3.1, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid («ОТК — переход», 1 МГц – 18 ГГц) when that grid covers the whole norm band of the КБ and
-    its step is no coarser than the А.2 step of this КБ — no «от 10 МГц» floor (Р-3): a grid that starts above the band
-    start does not serve the КБ. Stand adapters are removed on the very same grid. Otherwise a КБ needs its own session
-    (ValueError with the reason); one that needs more than `ASSEMBLY_MAX_POINTS` even on its own band is refused."""
+    """СТО ФРАК-002-2026 ред. 3 (12.3.1, прил. А.2): a КБ is measured in a session already calibrated on the СИ grid
+    («ОТК — переход», 1 МГц – 18 ГГц) when that grid covers the whole norm band of the КБ and its step is no coarser than
+    the А.2 step of this КБ — no «от 10 МГц» floor (owner 03.12.2026, Р-3): a grid that starts above the band start does
+    not serve the КБ. Stand adapters are removed on the very same grid (their files are on it). Otherwise a КБ needs its
+    own session on its ETK band (ValueError with the reason), measured on the VNA's maximum if А.2 asks for more (Р-4)."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2213,14 +2225,11 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
         need = float(source["target_step_mhz"])
         text = (f"Шаг калибровки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
                 f"{number_text(need, 4)} МГц")
-        # Review #1093, прил. А.2 (Р-4): the full grid stops at 4001 points; a finer step than that — the КБ's own
-        # session on its ETK band, up to 10001 points; beyond that the КБ is refused (no automatic sub-bands).
+        # Review #1093: the full grid stops at 4001 points; a finer step than that — the КБ's own session on its ETK band
+        # (прил. А.2, Р-4: on the VNA's maximum when А.2 asks for more).
         if bench.points_for_step(need) > bench.FULL_GRID_MAX_POINTS:
-            too_long = [p for p in source.get("problems") or () if bench.ASSEMBLY_TOO_LONG in p]
-            if too_long:
-                raise ValueError(too_long[0])
             raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
-                                f"калибровка на полосе этой КБ (до {bench.ASSEMBLY_MAX_POINTS} точек)")
+                                "калибровка на полосе этой КБ")
         raise _GridMismatch(f"{text} — нужна калибровка на более частой сетке", need)
     through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
                and chains.get("mode") == "two_port"
@@ -2278,19 +2287,19 @@ def _gates(uow, row, now, kind):
                                             "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
 
 
-def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None]:
+def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None, float | None]:
     """What a view draws its lines from: the ETK band and VSWR norm of an assembly session, else the norm of the СИ
     measured last (cut at its upper frequency); without either a view has no norm lines."""
     profile = _profile(row)
     if assembly := row.snapshot.get("assembly"):
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
-        return None, (low, high), assembly["vswr_max"]
+        return None, (low, high), assembly["vswr_max"], _screen_loss_db(assembly.get("norm"), high)
     run = _latest_run(row, (*ITEMS, *CHECK_NAMES))
     item = None
     if run is not None and run["kind"] == "instrument":
         card, rf = _card(uow, UUID(run["instrument_id"]))
         item = item_limits(card.inventory_number, card.name, rf, stop_hz=run["fmax_hz"])
-    return item, (profile.start_hz, profile.stop_hz), None
+    return item, (profile.start_hz, profile.stop_hz), None, None
 
 
 @router.post(PREFIX + "/sessions/{session_id}/ports")
@@ -2356,8 +2365,9 @@ def show_screen(session_id: UUID, payload: ShowScreenInput, principal: Person, n
         stored = VnaScreenRepository(uow.session).get(payload.screen_id)
         if not stored.active:
             raise Refusal("invalid", f"Экран «{stored.name}» отключён — включите его в «Экраны»", 422)
-        item, band, vswr = _view_context(uow, row)
-        screen = bench.fit_screen(bench_screen(definition_of(stored), item=item, band_hz=band, assembly_vswr=vswr),
+        item, band, vswr, loss = _view_context(uow, row)
+        screen = bench.fit_screen(bench_screen(definition_of(stored), item=item, band_hz=band, assembly_vswr=vswr,
+                                                  assembly_loss_db=loss),
                                   _profile(row))
         view = dict(kind="view", screen_id=str(stored.id), name=stored.name, screen_version=stored.version)
         repository.append(row, [bench.screen_step(screen, view)], now)
