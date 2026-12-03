@@ -1,21 +1,21 @@
 import { shipmentTitle } from "./shipmentTitle";
-import { useEffect, useMemo, useState } from "react";
-import { failureText, shippingApi, type FinishedGood, type Shipment } from "./api";
-import { CarrierSelect, isPickup, needsTrack, termsFor, termsText } from "./carriers";
+import { useMemo, useState } from "react";
+import { failureText, shippingApi, type Shipment } from "./api";
+import { isPickup, needsTrack, termsText } from "./carriers";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { lineGrns } from "./dispatchPositionRows";
 import { formatDay, formatNumber, NBSP } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useCanPrint } from "./rights";
 import { Banners, ShipStatus, useMutate } from "./ShipmentCard";
-import { ShipmentDataWindow, UPD_TYPES, updLabel } from "./ShipmentData";
+import { ShipmentDataWindow, updLabel } from "./ShipmentData";
 import { orderShipmentRows, shipmentGroupKey, shipmentSequence } from "./ShipmentGroupHeader";
 import { openShippingForms } from "./shippingPrint";
 import { compareShipments, shipmentDay } from "./shipmentOrder";
 import { shipmentSearch } from "./shipmentSearch";
 
 /* Окна шапки «Приёмки с производства» (владелец 29.10.2026, экран «Отгрузка» убран): журнал отгрузок, КБ проекта в
-   готовую продукцию вручную и заявка на отгрузку заранее. */
+   готовую продукцию вручную и заявка на отгрузку заранее (своё окно — ShipmentRequestWindow.tsx). */
 
 const num = (value: string | number | null | undefined) => {
   const parsed = Number(String(value ?? "").replace(",", "."));
@@ -201,64 +201,6 @@ export function RegisterGoodWindow({ close, reload }: { close: () => void; reloa
           <input required={["project", "item_index", "name", "ordered", "unit"].includes(key)} type={key === "ordered" ? "number" : "text"} min={key === "ordered" ? "0.000001" : undefined} step={key === "ordered" ? "any" : undefined} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} /></label>)}
       </div>
       <div className="ship-actions"><span className="ship-actions-end"><button type="button" className="secondary" onClick={close}>Отмена</button><button className="primary" disabled={Boolean(busy)}>Сохранить</button></span></div>
-    </form>
-  </PageWindow>;
-}
-
-/* ---------- «+ Заявка на отгрузку»: заранее, больше чем на складе и из разных проектов ---------- */
-
-export function CreateShipmentWindow({ close, reload }: { close: () => void; reload: () => Promise<void> | void }) {
-  const blank = { customer: "", receiver: "", shipping_point: "", contact: "", phone: "", terms: "", carrier: "", deadline: "", upd_type: "" };
-  const [goods, setGoods] = useState<FinishedGood[] | null>(null);
-  const [draft, setDraft] = useState(blank);
-  const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [noDocs, setNoDocs] = useState(false);
-  const [customerTyped, setCustomerTyped] = useState(false);
-  const { busy, error, notice, mutate, setError } = useMutate(reload);
-  useEffect(() => {
-    let live = true;
-    shippingApi.goods().then((result) => { if (live) setGoods(result.goods ?? []); })
-      .catch((reason) => { if (live) { setGoods([]); setError(failureText(reason, "Не удалось загрузить готовую продукцию")); } });
-    return () => { live = false; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const list = goods ?? [];
-  const selected = list.filter((good) => num(quantities[good.id]) > 0);
-  const open = list.filter((good) => num(good.sent) < num(good.ordered));
-  // Заказчик по умолчанию — из готовой продукции выбранного проекта (сервер подставляет его так же); набранное руками важнее.
-  const customer = customerTyped ? draft.customer : selected.find((good) => good.customer)?.customer ?? "";
-  const payload = () => {
-    const body: Record<string, unknown> = { ...draft, customer, no_docs: noDocs, lines: selected.map((good) => ({ good_id: good.id, quantity: quantities[good.id] })) };
-    for (const key of ["terms", "upd_type", "deadline"]) if (!body[key]) body[key] = null;
-    return body;
-  };
-  const text = (key: keyof typeof blank, label: string, className?: string) => <label key={key} className={className}>{label}
-    <input placeholder={key === "customer" ? "по выбранному проекту" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : "из карточки проекта"} value={key === "customer" ? customer : draft[key]}
-      onChange={(event) => { if (key === "customer") setCustomerTyped(true); setDraft({ ...draft, [key]: event.target.value }); }} /></label>;
-  return <PageWindow label="Заявка на отгрузку" close={close} width={1200}>
-    <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); void mutate("shipment:new", () => shippingApi.create(payload()), "Заявка на отгрузку создана").then((saved) => { if (saved) close(); }); }}>
-      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <Banners error={error} notice={notice} />
-      <div className="ship-form">
-        {text("customer", "Заказчик")}{text("receiver", "Организация")}{text("contact", "Получатель")}{text("phone", "Телефон")}
-        {text("shipping_point", "Адрес", "ship-span2")}
-        <label>ТК<CarrierSelect label="ТК заявки" empty="из карточки проекта" value={draft.carrier} onChange={(carrier) => setDraft({ ...draft, carrier, terms: termsFor(carrier) ?? "" })} /></label>
-        <label>Условия<span className="ship-terms">{termsText(draft.terms) || "из карточки проекта"}</span></label>
-        <label>Тип УПД<select value={draft.upd_type} onChange={(event) => setDraft({ ...draft, upd_type: event.target.value })}><option value="">из карточки проекта</option>{UPD_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label>Дедлайн<input type="date" value={draft.deadline} onChange={(event) => setDraft({ ...draft, deadline: event.target.value })} /></label>
-      </div>
-      {!goods ? <div className="empty">Загрузка…</div> : <div className="table-scroll"><table className="ship-lines">
-        <thead><tr><th>Проект</th><th>КБ</th><th>Наименование</th><th className="num">В заказе</th><th className="num">На складе</th><th className="num">Заказать</th></tr></thead>
-        <tbody>{open.map((good) => <tr key={good.id}><td><strong>{good.project}</strong></td><td>{good.item_index}</td><td className="ship-name">{good.name}</td>
-          <td className="num">{good.ordered}</td><td className="num">{good.remaining}</td>
-          <td className="num"><input className="ship-qty" aria-label={`Заказать ${good.project} ${good.item_index}`} type="number" min="0" step="any" value={quantities[good.id] ?? ""} onChange={(event) => setQuantities({ ...quantities, [good.id]: event.target.value })} /></td></tr>)}</tbody>
-      </table></div>}
-      <div className="ship-actions">
-        <label className="check-inline"><input type="checkbox" checked={noDocs} onChange={(event) => setNoDocs(event.target.checked)} />Без отгрузочных документов (только набрать)</label>
-        <span className="ship-actions-end">
-          <button type="button" className="secondary" onClick={close}>Отмена</button>
-          <button className="primary" disabled={!selected.length || Boolean(busy)}>Создать заявку</button>
-        </span>
-      </div>
     </form>
   </PageWindow>;
 }
