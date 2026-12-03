@@ -37,6 +37,8 @@ def test_etk_ops_migration_adds_an_empty_column_and_old_operations_keep_working(
         assert [row[:-1] for row in connection.execute("SELECT * FROM production_operations").fetchall()] == before
     with sqlite3.connect(database_path) as connection:
         connection.execute("ALTER TABLE production_tasks ADD COLUMN qc_norm_revision INTEGER")  # норма ОТК (0228), её читает ORM
+        for column in ("finished_at DATETIME", "finished_by VARCHAR(255)", "finish_basis VARCHAR(16)"):  # закрытие (0239)
+            connection.execute(f"ALTER TABLE production_tasks ADD COLUMN {column}")
     # Текущий код читает старую операцию: без ПФ — одна операция ЭТК.
     engine = create_engine(f"sqlite+pysqlite:///{database_path.as_posix()}")
     with SqlAlchemyProductionUnitOfWork(sessionmaker(bind=engine, class_=Session)) as uow:

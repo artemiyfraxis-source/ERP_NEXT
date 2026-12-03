@@ -288,7 +288,7 @@ def test_start_replay_second_operator_and_member_started_elsewhere(assigned):
 
 def test_rejects_child_mutations_and_allows_completed_kb_status(assigned):
     from dataclasses import replace
-    from app.modules.production.domain import ProductionStatus, ProductionValidationError
+    from app.modules.production.domain import FinishBasis, ProductionStatus, ProductionValidationError
     client, operator, group = start(assigned)
     row = group["rows"][1]
     url = f"/api/production/tasks/{row['task_id']}/operations/{row['operation_id']}"
@@ -303,7 +303,10 @@ def test_rejects_child_mutations_and_allows_completed_kb_status(assigned):
     with app.state.production_uow_factory() as uow:
         task = uow.production.get(UUID(group["rows"][0]["task_id"]))
         # The ordinary close use case validates downstream output; the group guard must permit its save.
-        uow.production.add(replace(task, status=ProductionStatus.DONE))
+        uow.production.add(replace(
+            task, status=ProductionStatus.DONE, finished_at=task.created_at, finished_by="Мастер",
+            finish_basis=FinishBasis.STAGES,
+        ))
         uow.commit()
     group = groups(client)[0]
     response = action(client, operator, group, "submit", rows=quantities(group, (0, 0), (9, 0)))

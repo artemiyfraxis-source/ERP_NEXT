@@ -24,6 +24,13 @@ class ProductionStatus(str, Enum):
     DONE = "Выполнено"
 
 
+class FinishBasis(str, Enum):
+    """Почему задание «Выполнено» (владелец 03.12.2026: отгруженное задание не висит «Запущено» с опозданием)."""
+    STAGES = "stages"  # «Отметить «Выполнено»»: финальный этап цеха сдал тираж
+    DELIVERY = "delivery"  # площадка сдала весь тираж («Сдано N шт»)
+    SHIPMENT = "shipment"  # изделия задания отгружены заказчику — тираж считается сданным
+
+
 class FlowMode(str, Enum):
     """Как партия идёт по этапам задания (виды движения предметов труда)."""
     SEQUENTIAL = "sequential"  # последовательно: следующий этап берёт всю партию, когда предыдущий её закончил
@@ -484,6 +491,12 @@ class ProductionTask:
     # закреплённой только нормой приёмки (КСВН, полоса, затухание, «Контроль КСВН»). По ней ОТК, ВАЦ и паспорт судят
     # изделия; резка, состав и нормы времени остаются на `techcard_revision`. None — ОТК по закреплённой ревизии.
     qc_norm_revision: int | None = None
+    # Закрытие (миграция 0239): когда, кто и на каком основании задание стало «Выполнено». Пишутся только переходом
+    # в «Выполнено» (complete / close_by_shipment), снимаются «Вернуть в работу»; в базе CHECK — все три есть ровно у
+    # выполненного задания.
+    finished_at: datetime | None = None
+    finished_by: str | None = None
+    finish_basis: FinishBasis | None = None
 
     def __post_init__(self) -> None:
         # Задание без единого входа (маршрут без схемы, старые вызовы) идёт сегодняшней цепочкой по номерам:
@@ -668,17 +681,37 @@ class ProductionTask:
             raise ProductionValidationError(f"Задание {self.number} не отменено — возвращать нечего")
         return self._moved(ProductionStatus.CANCELLED if cancelled else ProductionStatus.RUNNING)
 
-    def complete(self, done: Decimal, required: Decimal) -> ProductionTask:
-        """«Выполнено»: сдано не меньше, чем нужно по заданию (ЖУК — «Сдано N шт», цех — годные финального этапа)."""
+    def complete(
+        self, done: Decimal, required: Decimal, *, basis: FinishBasis, at: datetime, by: str,
+    ) -> ProductionTask:
+        """«Выполнено»: сдано не меньше, чем нужно по заданию (ЖУК — «Сдано N шт», цех — годные финального этапа).
+        basis — этапы или сдача площадки; закрытие по отгрузке — `close_by_shipment` (без сверки сданного)."""
+        if basis is FinishBasis.SHIPMENT:
+            raise ProductionValidationError("Закрытие по отгрузке — отдельный переход (close_by_shipment)")
         if self.status is ProductionStatus.RUNNING and done < required:
             raise ProductionValidationError(
                 f"Задание {self.number}: сдано {_text(done)} из {_text(required)} шт — ещё не выполнено"
             )
-        return self._moved(ProductionStatus.DONE)
+        return self._finished(basis, at, by)
+
+    def close_by_shipment(self, *, at: datetime, by: str) -> ProductionTask:
+        """«Выполнено» по отгрузке: изделия задания ушли заказчику в момент `at` — тираж считается сданным, хотя этапы
+        отчитаны не полностью (пробные задания 03.12.2026). Сданное не сверяется: основание — сама отгрузка."""
+        return self._finished(FinishBasis.SHIPMENT, at, by)
+
+    def _finished(self, basis: FinishBasis, at: datetime, by: str) -> ProductionTask:
+        who = str(by or "").strip()
+        if not isinstance(at, datetime):
+            raise ProductionValidationError(f"Задание {self.number}: нужен момент закрытия")
+        if not who:
+            raise ProductionValidationError(f"Задание {self.number}: нужен тот, кто закрывает задание")
+        moved = self._moved(ProductionStatus.DONE)
+        return replace(moved, finished_at=at, finished_by=who, finish_basis=FinishBasis(basis))
 
     def reopen(self) -> ProductionTask:
-        """Выполненное задание — снова в работу (ошибочно закрыли, отменили сдачу ЖУК)."""
-        return self._moved(ProductionStatus.RUNNING)
+        """Выполненное задание — снова в работу (ошибочно закрыли, отменили сдачу ЖУК): момент, автор и основание
+        закрытия снимаются."""
+        return replace(self._moved(ProductionStatus.RUNNING), finished_at=None, finished_by=None, finish_basis=None)
 
     def with_flow(
         self,

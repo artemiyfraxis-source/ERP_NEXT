@@ -25,7 +25,7 @@ from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, O
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
-from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
+from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FinishBasis, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
     KbProgress, KB_PROGRESS_FIELDS,
@@ -79,6 +79,15 @@ from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
+# Закрытие задания (миграция 0239, её замороженная копия): «Выполнено» — с моментом, автором и основанием, любой
+# другой статус — без них. Основание: этапы, сдача площадки или отгрузка.
+TASK_FINISHED_CHECK = (
+    "(status = 'Выполнено' AND finished_at IS NOT NULL AND finished_by IS NOT NULL AND finished_by <> '' "
+    "AND finish_basis IS NOT NULL) "
+    "OR (status <> 'Выполнено' AND finished_at IS NULL AND finished_by IS NULL AND finish_basis IS NULL)"
+)
+TASK_FINISH_BASIS_CHECK = "finish_basis IS NULL OR finish_basis IN ('stages', 'delivery', 'shipment')"
+
 
 class ProductionTaskRow(Base):
     __tablename__ = "production_tasks"
@@ -100,6 +109,9 @@ class ProductionTaskRow(Base):
             "qc_norm_revision IS NULL OR (techcard_revision IS NOT NULL AND qc_norm_revision > techcard_revision)",
             name="ck_production_tasks_qc_norm_revision",
         ),
+        # Миграция 0239: момент, автор и основание закрытия есть ровно у выполненного задания.
+        CheckConstraint(TASK_FINISHED_CHECK, name="ck_production_tasks_finished"),
+        CheckConstraint(TASK_FINISH_BASIS_CHECK, name="ck_production_tasks_finish_basis"),
         # Миграция 0113: один номер запуска на КБ — два запуска одной КБ из одного состояния не создадут два задания.
         Index("ux_production_tasks_techcard_launch_seq", "techcard_id", "launch_seq", unique=True),
     )
@@ -134,6 +146,10 @@ class ProductionTaskRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Номер запуска КБ (1, 2, … по техкарте; launch_task); NULL — задание без техкарты.
     launch_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Закрытие задания (0239): когда, кто и почему стало «Выполнено»; NULL у незакрытого (CHECK выше).
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    finish_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -1035,6 +1051,8 @@ class SqlAlchemyProductionRepository:
             techcard_id=row.techcard_id, techcard_revision=row.techcard_revision, qc_norm_revision=row.qc_norm_revision,
             flow_mode=FlowMode(row.flow_mode or FlowMode.MIXED.value),
             transfer_batch=row.transfer_batch, early_quantity=row.early_quantity, team=tuple(teams.get(row.id, ())),
+            finished_at=row.finished_at, finished_by=row.finished_by,
+            finish_basis=FinishBasis(row.finish_basis) if row.finish_basis else None,
         ) for row in rows]
 
     def get(self, task_id: UUID) -> ProductionTask | None:
@@ -1227,6 +1245,9 @@ class SqlAlchemyProductionRepository:
         row.flow_mode = task.flow_mode.value
         row.transfer_batch = task.transfer_batch
         row.early_quantity = task.early_quantity
+        row.finished_at = task.finished_at
+        row.finished_by = task.finished_by
+        row.finish_basis = task.finish_basis.value if task.finish_basis else None
         try:
             self.session.flush()
         except IntegrityError as error:

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.persistence import Base
 
 from .baseline import BaselineLine, PlanBaseline, TaskFact, first_start, moment
-from .domain import ProductionTask
+from .domain import FinishBasis, ProductionStatus, ProductionTask
 from .infrastructure import ProductionOutputRow, ProductionTaskDeliveryRow, ProductionWorkTimeLogRow, SqlAlchemyOutputRepository
 from .worklog import WorkEvent
 
@@ -133,8 +133,12 @@ def _fact(task: ProductionTask, starts, cancelled, outputs, deliveries) -> TaskF
         per_product = task.operation_units(final.id, 1)
         done = good / per_product if per_product else good
         finishes = [output.finished_at for output in outputs if output.operation_id == final.id]
-    return TaskFact(
-        status=task.status, started_at=started_at,
-        finished_at=max(finishes, key=moment) if finishes else None, done_quantity=done,
-    )
+    finished_at = max(finishes, key=moment) if finishes else None
+    if task.status is ProductionStatus.DONE and task.finished_at is not None:
+        # Закрытие хранится в задании (0239): момент «Выполнено» — этапы, сдача площадки или отгрузка.
+        finished_at = task.finished_at
+        if task.finish_basis is FinishBasis.SHIPMENT:
+            # Отгружено заказчику — тираж сдан, хотя этапы отчитаны не полностью: недостачи нет.
+            done = max(done, Decimal(task.quantity))
+    return TaskFact(status=task.status, started_at=started_at, finished_at=finished_at, done_quantity=done)
 

@@ -165,7 +165,8 @@ def test_card_scope_skips_a_done_task_and_is_empty_without_setups(production_api
     assert client.get(_card_url()).json() == {"units": []}
     _setup(task, first, _unit("ОБ.027.2"))
     with app.state.production_uow_factory() as uow:
-        uow.session.get(ProductionTaskRow, task.id).status = "Выполнено"
+        row = uow.session.get(ProductionTaskRow, task.id)
+        row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", BASE, "Мастер", "stages"
         uow.commit()
 
     assert client.get(_card_url()).json() == {"units": []}
