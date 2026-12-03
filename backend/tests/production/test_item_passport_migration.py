@@ -1,4 +1,4 @@
-"""0234_item_passport_basis: паспорт любого изделия, принятого ОТК, — основание «review:…» или «box:…» без замера."""
+"""0235_item_passport_basis: паспорт любого изделия, принятого ОТК, — основание «review:…» или «box:…» без замера."""
 
 import hashlib
 import sqlite3
@@ -11,8 +11,8 @@ import pytest
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_box_luhn_migration import _config
 
-PARENT = "0233_finished_stock_lots"
-REVISION = "0234_item_passport_basis"
+PARENT = "0234_vna_file_limit"
+REVISION = "0235_item_passport_basis"
 PDF = b"%PDF-1.3 item passport"
 
 
@@ -77,7 +77,7 @@ def test_down_refuses_while_an_item_passport_is_archived_and_up_down_up_works_on
     with sqlite3.connect(path) as db:
         _insert(db, f"review:{uuid4()}")
         db.commit()
-    with pytest.raises(RuntimeError, match="0234"):
+    with pytest.raises(RuntimeError, match="0235"):
         command.downgrade(config, PARENT)
     with sqlite3.connect(path) as db:
         db.execute("DELETE FROM production_passport_documents")   # триггер 0226 запрещает только UPDATE
