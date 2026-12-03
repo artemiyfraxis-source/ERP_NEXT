@@ -840,6 +840,10 @@ def _transfer_stock_lots(
             raise ShippingValidationError(
                 f"Партия {lot.grn}: артикул {lot.article} не совпадает с артикулом {good.project} {good.item_index} "
                 f"({article})")
+        if lot.unit.strip().casefold() != good.unit.strip().casefold():
+            raise ShippingValidationError(
+                f"Партия {lot.grn}: единица «{lot.unit}» не совпадает с единицей {good.project} {good.item_index} "
+                f"«{good.unit}»")
         amount = Decimal(item.quantity)
         lots[item.lot_id] = lot = lot.assign(amount)
         uow.goods.assign_stock_lot(lot)
