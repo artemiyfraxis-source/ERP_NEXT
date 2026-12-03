@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
 
+from .api import production_read_uow_factory
 from .application import UnitOfWork
 from .baseline import TOLERANCE, Deviation, PlanBaseline, deviations, take_baseline, task_window
 from .baseline_infrastructure import SqlAlchemyBaselineRepository
@@ -92,7 +93,7 @@ def _header(baseline: PlanBaseline, outside: int) -> dict[str, Any]:
 def baseline_deviations(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         return _result(uow, SqlAlchemyBaselineRepository(uow.session), now)

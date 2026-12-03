@@ -16,7 +16,7 @@ from app.shared.http_auth import Principal, production_edit_principal, productio
 from app.shared.project_number import normalize_project_number
 
 from .api import (MachineBindingPayload, _box_result, _number, _result, closed_kbs, factory_number_warnings,
-                  production_uow_factory, techcards_uow_factory)
+                  production_read_uow_factory, production_uow_factory, techcards_uow_factory)
 from .resource_assignments import MachineBinding
 from .application import UnitOfWork
 from .autoplan_api import _handle, _techcards, references_uow_factory
@@ -156,7 +156,7 @@ def _with_equipment(body: dict, task: ProductionTask, groups: dict[UUID, Equipme
 def board(
     principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],

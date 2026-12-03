@@ -23,7 +23,7 @@ from .modules.warehouse.infrastructure import SqlAlchemyRackLayoutStore, SqlAlch
 from .modules.fulfillment.application import UnitOfWork as FulfillmentUnitOfWork
 from .modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from .modules.production.application import UnitOfWork as ProductionUnitOfWork
-from .modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from .modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
 from .modules.shipping.application import UnitOfWork as ShippingUnitOfWork
 from .modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from .modules.references.application import UnitOfWork as ReferencesUnitOfWork
@@ -150,6 +150,13 @@ def build_production_uow_factory(engine: Engine, *, resources_enabled: bool = Fa
     return lambda: SqlAlchemyProductionUnitOfWork(sessions, production_resources if resources_enabled else None)
 
 
+def build_production_read_uow_factory(engine: Engine, *, resources_enabled: bool = False) -> Callable[[], ProductionUnitOfWork]:
+    """GET screens: a read-only transaction without the production-resources lock (prod 23.11), see the UoW."""
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    from .workflows.production_resource_context import production_resources
+    return lambda: SqlAlchemyProductionReadUnitOfWork(sessions, production_resources if resources_enabled else None)
+
+
 def build_shipping_uow_factory(engine: Engine) -> Callable[[], ShippingUnitOfWork]:
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     return lambda: SqlAlchemyShippingUnitOfWork(sessions)
@@ -193,6 +200,7 @@ def configure_database(app: FastAPI, database_url: str, *, equipment_enabled: bo
     app.state.warehouse_uow_factory = build_warehouse_uow_factory(engine)
     app.state.fulfillment_uow_factory = build_fulfillment_uow_factory(engine)
     app.state.production_uow_factory = build_production_uow_factory(engine, resources_enabled=enabled)
+    app.state.production_read_uow_factory = build_production_read_uow_factory(engine, resources_enabled=enabled)
     app.state.equipment_setup_enabled = enabled
     if enabled:
         from .workflows.equipment_setup_context import equipment_setup_uow_factory

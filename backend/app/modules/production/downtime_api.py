@@ -19,7 +19,7 @@ from app.shared.http_auth import (
     production_view_principal, production_view_work_principal, section_allowed,
 )
 
-from .api import _performer, _period, production_uow_factory
+from .api import _performer, _period, production_read_uow_factory, production_uow_factory
 from .application import UnitOfWork
 from .domain import ProductionStatus, ProductionValidationError
 from .launchable import stage_name
@@ -101,7 +101,7 @@ def reasons(_principal: Annotated[Principal, Depends(downtime_view_principal)]) 
 def open_downtimes(
     _principal: Annotated[Principal, Depends(downtime_view_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     """Открытые простои цеха (их немного): карточка задания показывает свой и кнопку «Закончить простой»."""
     with uow_factory() as uow:
@@ -200,7 +200,7 @@ def stop_downtime(
 def downtime_report(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     date_from: date,
     date_to: date,
     by: str = "reason",

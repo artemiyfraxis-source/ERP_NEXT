@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from app.shared.clock import moscow_today
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .api import _period, production_uow_factory
+from .api import _period, production_read_uow_factory
 from .application import UnitOfWork
 from .infrastructure import ProductionOperationRow, ProductionOutputRow, ProductionTaskRow, ProductionWorkSessionRow, ProductionWorkTimeLogRow
 from .launchable import operation_code, stage_name
@@ -138,7 +138,7 @@ def _fact(fact: Fact) -> dict:
 @router.get("")
 def norm_fact_report(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     today: Annotated[date, Depends(moscow_today)],
     date_from: date | None = None,
     date_to: date | None = None,
