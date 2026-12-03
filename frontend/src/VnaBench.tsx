@@ -1070,7 +1070,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     {session && <button type="button" className="secondary small" onClick={() => setMethodOpen(true)}>Методика проверки</button>}
   </div>;
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.every((serial) => serial.latest);
+    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
     if (decisionNeeded) return <>

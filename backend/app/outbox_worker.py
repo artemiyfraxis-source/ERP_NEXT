@@ -58,7 +58,8 @@ from app.workflows.arrival_kits import (
     dispatch_next_lot_arrived,
 )
 from app.workflows.etk_refresh import refresh_tick
-from app.workflows.otk_passport_print import dispatch_next_vswr_passed
+from app.workflows.otk_passport_print import dispatch_next_box_accepted, dispatch_next_vswr_passed
+from app.modules.production.quality import QC_BOX_ACCEPTED_TOPIC
 from app.modules.production.vswr import VSWR_PASSED_TOPIC
 from app.workflows.kitset_names import kitset_names_tick
 from app.workflows.leave_calendar import leave_calendar_tick
@@ -170,6 +171,8 @@ def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
         _Topic(ARBITER_TOPIC, "arbiter trigger", lambda: dispatch_next_trigger(moscow_now(), sessions), (PoisonTriggerMessage,)),
         # Годный замер КСВН → приёмка ОТК по замеру и паспорт на принтер ОТК (0229).
         _Topic(VSWR_PASSED_TOPIC, "vswr passed", lambda: dispatch_next_vswr_passed(moscow_now(), sessions), ()),
+        # Коробка принята ОТК партией → паспорта её изделий на принтер ОТК (владелец 03.12.2026).
+        _Topic(QC_BOX_ACCEPTED_TOPIC, "qc box accepted", lambda: dispatch_next_box_accepted(moscow_now(), sessions), ()),
     )
 
 
