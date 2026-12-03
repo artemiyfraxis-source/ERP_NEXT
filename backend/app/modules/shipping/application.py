@@ -842,6 +842,10 @@ def _transfer_stock_lots(
             raise ShippingValidationError(
                 f"Партия {lot.grn}: артикул {lot.article} не совпадает с артикулом {good.project} {good.item_index} "
                 f"({article})")
+        if lot.unit.strip().casefold() != good.unit.strip().casefold():
+            raise ShippingValidationError(
+                f"Партия {lot.grn}: единица «{lot.unit}» не совпадает с единицей {good.project} {good.item_index} "
+                f"«{good.unit}»")
         amount = Decimal(item.quantity)
         lots[item.lot_id] = lot = lot.assign(amount)
         uow.goods.assign_stock_lot(lot)
@@ -1151,6 +1155,13 @@ def _pick(
     for good_id in chosen:
         if good_id in stock:
             taking[good_id] = min(taking[good_id], stock[good_id].fallback.free)
+    # Сколько реально достанется строкам: вторую передачу той же партии в строку набор не берёт (`GoodLots.take`),
+    # поэтому лимит упаковки сверяется с пробным набором, а не со свободным по КБ.
+    _, reachable = shipment.pick(dict(taking), dict(stock)) if any(taking.values()) else (shipment, {})
+    for good_id, grn in chosen.items():
+        if taking.get(good_id, Decimal("0")) > reachable.get(good_id, Decimal("0")):
+            raise ShippingValidationError(f"ГРН {grn} уже в этой строке из другой передачи — наберите отдельной отправкой")
+    taking = {good_id: reachable.get(good_id, Decimal("0")) for good_id in taking}
     keys = {good_id: (normalize_project_number(good.project), good.item_index) for good_id, good in typed.items()}
     picking: dict[tuple[str, str], Decimal] = {}
     for good_id, key in keys.items():
