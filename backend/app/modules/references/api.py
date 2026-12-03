@@ -20,6 +20,8 @@ from app.shared.http_auth import (
     references_maps_view_principal, references_view_principal, refuse_api_tokens,
 )
 
+from .add_rights import refuse_gauge_renames, refuse_renames, references_add_principal
+
 from .application import (
     ColumnCommand, CreateRecordCommand, EditRecordCommand, FieldEdit, ReferencePair, ReplaceMapsCommand, ReplaceSnapshotCommand, TechRecordInput,
     SetCoaxDiametersCommand, SetCoveringGroupCommand, StaleRecordError, UnitOfWork, create_record, edit_record, list_cables,
@@ -601,7 +603,7 @@ def _save_gauge(gauge_id: UUID | None, payload: GaugePayload, principal: Princip
 @router.post("/wire-gauges", status_code=201)
 def create_wire_gauge(
     payload: GaugePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -612,10 +614,13 @@ def create_wire_gauge(
 def update_wire_gauge(
     gauge_id: UUID,
     payload: GaugePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
+    with uow_factory() as uow:
+        before = next((gauge for gauge in uow.cable_structure.gauges() if gauge.id == gauge_id), None)
+    refuse_gauge_renames(principal, before, payload.awg, payload.section_mm2)
     return _save_gauge(gauge_id, payload, principal, now, uow_factory)
 
 
@@ -666,7 +671,7 @@ def _old_hookup(record_id: UUID, old: HookupValues | None, uow_factory) -> Hooku
 def save_hookup_wire(
     record_id: UUID,
     payload: HookupPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -740,7 +745,7 @@ class CableKindPayload(BaseModel):
 def move_cable(
     record_id: UUID,
     payload: CableKindPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -767,7 +772,7 @@ class DiametersPayload(BaseModel):
 @router.put("/cables/diameters")
 def save_cable_diameters(
     payload: DiametersPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -795,7 +800,7 @@ class CoveringGroupPayload(BaseModel):
 def put_covering_group(
     record_id: UUID,
     payload: CoveringGroupPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -808,10 +813,13 @@ def put_covering_group(
 def edit_tech_record(
     record_id: UUID,
     payload: RecordEditPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
+    with uow_factory() as uow:
+        current = uow.tech_operations.get(record_id)
+    refuse_renames(principal, current, ((item.field, item.value) for item in payload.edits))
     record = _run_edit(lambda: edit_record(EditRecordCommand(
         record_id=record_id,
         edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.edits),
@@ -895,7 +903,7 @@ def put_column_view(
 @router.post("/tech-operations", status_code=201)
 def create_tech_record(
     payload: RecordCreatePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -914,7 +922,7 @@ def create_tech_record(
 def move_tech_record(
     record_id: UUID,
     payload: MovePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -928,7 +936,7 @@ def move_tech_record(
 def move_terminal(
     record_id: UUID,
     payload: TerKindPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -980,7 +988,7 @@ def _tab_of(value: str | None) -> TechOperationTab | None:
 def link_stock(
     payload: StockLinkPayload,
     request: Request,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -991,6 +999,10 @@ def link_stock(
     article = read_stock_article(warehouse, payload.lot_id)
     if article is None:
         raise HTTPException(status_code=404, detail="Партия склада не найдена")
+    if payload.record_id is not None and payload.edits:
+        with uow_factory() as uow:
+            current = uow.tech_operations.get(payload.record_id)
+        refuse_renames(principal, current, ((item.field, item.value) for item in payload.edits))
     result = _run_edit(lambda: link_stock_article(LinkStockCommand(
         article=article, actor=principal.actor, now=now, record_id=payload.record_id, tab=tab,
         fields=payload.fields, edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.edits),
@@ -1032,7 +1044,7 @@ def equipment_number(
 @router.post("/tech-operations/{record_id}/duplicate", status_code=201)
 def duplicate_tech_record(
     record_id: UUID,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1097,7 +1109,7 @@ def crimp_list(
 @router.post("/tech-operations/{record_id}/crimps/terminals/{terminal_id}")
 def crimp_add_terminal(
     record_id: UUID, terminal_id: UUID,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1118,7 +1130,7 @@ def crimp_remove_terminal(
 @router.post("/tech-operations/{record_id}/crimps/targets")
 def crimp_add_target(
     record_id: UUID, payload: TargetPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1174,7 +1186,7 @@ def equipment_link_report(
 @router.put("/equipment-models/{model_id}/role", dependencies=[Depends(refuse_api_tokens("Токен API не подтверждает роль оборудования."))])
 def equipment_model_role(
     model_id: UUID, payload: RolePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1192,7 +1204,7 @@ class ScreenGroupPayload(BaseModel):
             dependencies=[Depends(refuse_api_tokens("Токен API не меняет группу оборудования на экране."))])
 def equipment_model_screen_group(
     model_id: UUID, payload: ScreenGroupPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1202,7 +1214,7 @@ def equipment_model_screen_group(
 @router.put("/tech-operations/{record_id}/serves")
 def equipment_serves(
     record_id: UUID, payload: ServesPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1214,7 +1226,7 @@ def equipment_serves(
 @router.put("/tech-operations/{record_id}/equipment-model")
 def equipment_unit_model(
     record_id: UUID, payload: UnitModelPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1240,7 +1252,7 @@ def equipment_shown(
 def equipment_shown_set(
     record_id: UUID,
     payload: ShownPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1266,7 +1278,7 @@ def equipment_setup_by(
 def equipment_setup_by_set(
     record_id: UUID,
     payload: SetupByPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:

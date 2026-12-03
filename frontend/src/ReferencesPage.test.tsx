@@ -227,6 +227,33 @@ it("edits a technology row with the old value and hides editing for non-admins",
   expect(screen.queryByRole("button", { name: "Править" })).toBeNull();
 });
 
+it("«Справочник: добавление» (наладчик): adds rows, edits cells, but the name is read-only and no columns are added", async () => {
+  let patched: unknown;
+  const record = { id: "20000000-0000-0000-0000-000000000002", tab: "ter", display_text: "МГТФ", source_sheet: "БД.ТЕР", fields: { Марка: "МГТФ", Сечение: "0,35" } };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path.startsWith("/api/references/tech-operations/") && init?.method === "PATCH") {
+      patched = JSON.parse(String(init.body));
+      return json(record);
+    }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: [record] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<ReferencesPage principal={{ ...admin, roles: ["operator"], access_level: "operator", permissions: { erpref: "view", erprefadd: "edit" } }} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Терминалы" }));
+  expect(await screen.findByRole("button", { name: "+ Запись" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
+  fireEvent.click((await screen.findAllByText("МГТФ"))[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  expect(screen.getByLabelText("Поле Марка")).toHaveAttribute("readonly");
+  fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));
+});
+
 it("offers the create form on an empty tab from the known column schema", async () => {
   let created: unknown;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

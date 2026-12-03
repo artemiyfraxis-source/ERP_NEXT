@@ -2918,6 +2918,11 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .etk-op-head .etk-conn { color: var(--muted-foreground); font-weight: 500; }
 .etk-op-head small { color: var(--muted-foreground); font-size: 12px; }
 .etk-op-head code { color: var(--fg-teal-2); font-weight: 600; }
+/* «ЭТК: правка размеров» — the setter's strip inputs in the operation header, beside the strip values. */
+.etk-op-head > .etk-sizes { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px; }
+.etk-sizes label { display: grid; gap: 2px; }
+.etk-sizes input { width: 7.5rem; font-variant-numeric: tabular-nums; }
+.etk-sizes .error-banner { flex-basis: 100%; margin: 0; }
 .etk-op .etk-chips { margin: 0; }
 .etk-op .etk-flow { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 0; gap: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .etk-op .etk-block { border-radius: 0; background: none; padding: 10px 12px; font-size: 12.5px; border-left: 1px solid var(--border); }

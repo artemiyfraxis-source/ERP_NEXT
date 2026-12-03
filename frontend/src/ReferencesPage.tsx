@@ -20,7 +20,7 @@ import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } fr
 import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { ReferenceRoundtrip } from "./ReferenceRoundtrip";
-import { EQUIPMENT_TYPES, isEquipmentTab, REFERENCE_TAB_GROUPS, referenceTabKey, type CableTab, type DbTab, type MapTab, type TabDef } from "./referenceTabs";
+import { EQUIPMENT_TYPES, isEquipmentTab, isIdentityField, REFERENCE_TAB_GROUPS, referenceRights, referenceTabKey, type CableTab, type DbTab, type MapTab, type TabDef } from "./referenceTabs";
 import {
   isMaterialTab, materialCounts, materialRows, type MaterialTab,
 } from "./materialSections";
@@ -247,8 +247,14 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   activeTechTab.current = techTab;
   const cableKind = isCableTab(tab) ? CABLE_TABS[tab] : null;
   const viewOnly = VIEW_ONLY_TABS.includes(tab);
-  // ID-3: the `erpref` section decides (PortalRef.gs portalSectionEditGuard_), not the role.
-  const canEdit = principal.permissions.erpref === "edit" && !viewOnly;
+  // ID-3: the `erpref` section decides (PortalRef.gs portalSectionEditGuard_), not the role. «Справочник: добавление»
+  // (`erprefadd`, наладчик, 20.11.2026) adds rows and edits their cells, but never renames, deletes, adds or removes
+  // columns, loads files — and the special tables (кабели, сечения, оболочки, коаксиал, оборудование) stay as for a reader.
+  const rights = referenceRights(principal.permissions);
+  const canEdit = rights.edit && !viewOnly;
+  const canRemove = rights.full && !viewOnly;
+  const addOnly = canEdit && !canRemove;
+  const cellEditable = (field: string) => canEdit && !(addOnly && isIdentityField(field));
   // Maps (Portal.gs portalSaveReferences): supplier/country — the buyer's (portalCanWork_).
   const canEditSuppliers = Boolean(maps.can_edit?.suppliers);
   const canSaveMaps = canEditSuppliers;
@@ -428,7 +434,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const ownColumns = tech.custom_columns ?? [];
   // «Удалить столбец» своих столбцов: окно подтверждения, после удаления таблица перечитывается.
   // Свои столбцы у каждой базы — «Терминалы» и «Наконечники» отдельные таблицы (владелец 28.10.2026).
-  const techRemoval = useColumnRemoval(techTab ?? "mat", canEdit, (name) => filledIn(tech.records, name), async (name) => {
+  const techRemoval = useColumnRemoval(techTab ?? "mat", canRemove, (name) => filledIn(tech.records, name), async (name) => {
     if (techTab) await loadTech(techTab);
     setError(""); setNotice(`Столбец «${name}» удалён`);
   });
@@ -473,7 +479,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       };
       if (terLike && headerKey(fieldTitle(field)) === "аппликатор") return {
         key: field, title: fieldTitle(field), value: (record) => record.fields[field] ?? "",
-        edit: canEdit ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
+        edit: cellEditable(field) ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
         // A tool code with a БД.ОБ record is a link to its card («что обжимает» lives there).
         render: (record) => {
           const text = record.fields[field] ?? "";
@@ -493,7 +499,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       // «Наконечники»: даташит — «открыть», как у кабелей (длинная ссылка не растягивает таблицу на 16").
       if (lugTab && headerKey(field).startsWith("ссылка на datasheet")) return {
         key: field, title: fieldTitle(field), value: (record) => record.fields[field] ?? "",
-        edit: canEdit ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
+        edit: cellEditable(field) ? fieldCellEdit<TechOperationRecord>(field, (record) => record) : undefined,
         render: (record) => <DatasheetLink href={record.fields[field] ?? ""} name={record.display_text} />,
       };
       const own = ownColumns.includes(field);
@@ -507,7 +513,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         // Long text (datasheet links, sources) is one line cut with «…», full text on hover: a row stays 30 px, not 66.
         render: long || narrow
           ? (record) => <span className={narrow ? "db-clip db-clip-narrow" : "db-clip"} title={record.fields[field] ?? ""}>{shown(record)}</span> : undefined,
-        edit: canEdit && inCell ? (own ? ownCellEdit<TechOperationRecord>(field, (record) => record) : fieldCellEdit<TechOperationRecord>(field, (record) => record)) : undefined,
+        edit: cellEditable(field) && inCell ? (own ? ownCellEdit<TechOperationRecord>(field, (record) => record) : fieldCellEdit<TechOperationRecord>(field, (record) => record)) : undefined,
         remove: own ? techRemoval.removeOf(field) : undefined,
         // «Группа» материалов — заголовок группы строк, колонкой не повторяется (она в «Колонках»).
         // «Наконечники»: сервер присылает только заполненные у наконечников столбцы — скрытых по умолчанию нет.
@@ -603,9 +609,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     <div hidden={stockLog}>
 
     {tab === "templates" && <TechcardsPage principal={principal} view="templates" embedded />}
-    {tab === "connectors" && <ConnectorGallery canEdit={canEdit} />}
+    {tab === "connectors" && <ConnectorGallery canEdit={canRemove} />}
     {tab === "ob_measuring" && <ReferenceInstrumentRegistry key={instrumentRevision} onCount={(count, quantity) => setInstrumentCount({ count, quantity })} />}
-    {(tab === "cov" || tab === "heat_shrink") && <CoveringsTable key={tab} tab={tab} revision={coveringRevision} canEdit={canEdit}
+    {(tab === "cov" || tab === "heat_shrink") && <CoveringsTable key={tab} tab={tab} revision={coveringRevision} canEdit={canRemove}
       onCount={(value) => setCoveringCounts((current) => ({ ...current, [tab]: value }))}
       onChanged={() => { setCoveringCounts({}); loadBases(); void loadMaterialIndex(); }} />}
 
@@ -630,7 +636,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     {techTab && <>
       {canEdit && editing && !isEquipmentTab(techTab) && <PageWindow label={editing.id === null ? "Новая запись" : "Правка записи"} width={860} close={() => setEditing(null)}><div className="panel db-edit">
         <div className="manual-stock-head"><h2>{editing.id === null ? "Новая запись" : `Правка: ${(editingRecord?.display_text ?? "").replace(/^[\s/]+|[\s/]+$/g, "")}`}</h2></div>
-        <RowForm values={editing.values} hint={terLike ? terFieldHint : undefined} onChange={(values) => setEditing({ ...editing, values })} />
+        <RowForm values={editing.values} hint={terLike ? terFieldHint : undefined} onChange={(values) => setEditing({ ...editing, values })}
+          locked={addOnly && editing.id !== null ? isIdentityField : undefined} />
         {terLike && techTab && editing.id !== null && editing.moveTo && <MoveSelect
           current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
         <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
@@ -647,7 +654,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         familyRecords={equipmentFamily}
         records={tech.records}
         operations={obOps}
-        canEdit={canEdit}
+        canEdit={canRemove}
         onEdit={startEdit}
         onCreate={startCreate}
         onChanged={() => { void loadTech(techTab); loadBases(); }}
@@ -661,19 +668,19 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           <EquipmentForm values={editing.values} isNew={editing.id === null} instrumentPassport={editingRecord?.instrument_passport} instrumentBound={Boolean(editingRecord?.instrument_id)} records={equipmentFamily} onChange={(values) => setEditing({ ...editing, values })} />
           <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
         </> : undefined}
-        toolbar={canEdit && !editing ? <><AddColumnButton tab={techTab} onAdded={() => loadTech(techTab)} /><button type="button" className="primary small" onClick={() => startCreate()}>+ Новая запись</button></> : undefined}
+        toolbar={canEdit && !editing ? <>{canRemove && <AddColumnButton tab={techTab} onAdded={() => loadTech(techTab)} />}<button type="button" className="primary small" onClick={() => startCreate()}>+ Новая запись</button></> : undefined}
       // БД.КОАКС is ordered by its cable's Ø from «Кабели и провода»: it waits for them, the rows do not jump a second later
       /> : techReady !== techKey || (coaxTab && cables === null) ? <div className="empty">Загрузка…</div> : coaxTab ? <CoaxConnectors
         records={tech.records}
         wireDiameter={wireDiameter}
-        canEdit={canEdit}
+        canEdit={canRemove}
         onEdit={startEdit}
         ownColumns={tech.custom_columns}
         removeColumn={techRemoval.removeOf}
         onEdited={() => loadTech("coax")}
         toolbar={canEdit && !editing ? <>
           <button type="button" className="secondary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button>
-          <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />
+          {canRemove && <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
         </> : undefined}
       /> : <div className="eq-split"><div className="eq-list"><DataTable
         key={tab}
@@ -700,7 +707,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         rowClassName={contactTab ? (record) => (record.id === terminal?.id ? "eq-selected" : "") : undefined}
         toolbar={<>{sortHint && <SortHint text={sortHint} />}{canEdit && !editing ? <>
           <button type="button" className="secondary small" disabled={!fieldColumns.length} onClick={() => setEditing({ id: null, values: Object.fromEntries(fieldColumns.map((key) => [key, ""])) })}>+ Запись</button>
-          {OWN_COLUMN_TABS.includes(techTab) && <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
+          {canRemove && OWN_COLUMN_TABS.includes(techTab) && <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
         </> : null}</>}
       /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={startEdit} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
@@ -795,13 +802,16 @@ function MoveSelect({ current, value, onChange }: { current: TechOperationTab; v
   </label>;
 }
 
-function RowForm({ values, hint, onChange }: {
+function RowForm({ values, hint, onChange, locked }: {
   values: Record<string, string>; hint?: (field: string) => string | undefined; onChange: (values: Record<string, string>) => void;
+  /** Cells the editor may not change here (the name / article / key for «Справочник: добавление»). */
+  locked?: (field: string) => boolean;
 }) {
   return <div className="reference-fields db-form">{Object.entries(values).map(([key, value]) => {
     const meaning = hint?.(key)?.replace(/^L[+−] — /, "");
     return <label key={key}><small>{fieldTitle(key)}{meaning && <span className="muted"> · {meaning}</span>}</small>
-    <input aria-label={`Поле ${key}`} value={value} onChange={(event) => onChange({ ...values, [key]: event.target.value })} />
+    <input aria-label={`Поле ${key}`} value={value} readOnly={locked?.(key)} title={locked?.(key) ? "Переименовывать может только редактор справочника" : undefined}
+      onChange={(event) => onChange({ ...values, [key]: event.target.value })} />
   </label>;
   })}</div>;
 }

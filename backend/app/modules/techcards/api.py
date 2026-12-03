@@ -12,19 +12,21 @@ from collections.abc import Callable, Sequence
 import base64
 import binascii
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, Security
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.shared.clock import moscow_now
 from app.shared.file_types import sniffed_type
+from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested
 from app.shared.stored_files import decode_upload, file_response
 from app.shared.http_auth import (
-    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, refuse_api_tokens, tcgen_principal, techcards_edit_principal, techcards_view_principal,
+    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, refuse_api_tokens, require_section, tcgen_principal, techcards_edit_principal, techcards_view_principal,
     tctemplates_edit_principal, tctemplates_view_principal, section_allowed,
 )
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork
@@ -834,6 +836,111 @@ def edit_project_etk_operation(
         to_template=payload.to_template,
     ), uow_factory()))
     return etk.one(card)
+
+
+# «ЭТК: правка размеров» (owner 20.11.2026, Слава): the setup technician corrects the sizes of a wire cut in the ETK and
+# nothing else of it. `etksizes` on edit (or «Техкарты проектов» on edit); the techcards router still wants a view of
+# one of its sections, so the setter also holds «Техкарты проектов» view to open the ETK at all.
+etk_sizes_principal = require_section(
+    ("techcards", "etksizes"), "edit", detail="Правка размеров ЭТК вам не открыта.",
+)
+# The size keys of the correction after a trial (production/machine_writes.py OFFSET_KEYS). The ETK holds only the
+# strip of each end (`fields.strip` lenA / lenB): length, pull-offs, cut Ø and knife back-off are the machine's or the
+# generator's — refused as the machine card's correction refuses them.
+ETK_SIZE_SIDES = {"strip_front_mm": ("a", "зачистка начала"), "strip_back_mm": ("b", "зачистка конца")}
+ETK_SIZES_ONLY_STRIP = ("В ЭТК правится только зачистка начала и конца; длину и остальное правит технолог")
+_WIRE_CUTS = ("cutWire", "cutWireStrip")  # workflows/ob019_setup.py WIRE_CUTS
+_SIZE_STEP = Decimal("0.01")
+
+
+class EtkSizesPayload(VersionPayload):
+    model_config = ConfigDict(extra="forbid")
+    length_mm: str | None = Field(default=None, max_length=20)
+    strip_front_mm: str | None = Field(default=None, max_length=20)
+    pull_front_mm: str | None = Field(default=None, max_length=20)
+    strip_back_mm: str | None = Field(default=None, max_length=20)
+    pull_back_mm: str | None = Field(default=None, max_length=20)
+    diameter_mm: str | None = Field(default=None, max_length=20)
+    knife_back_mm: str | None = Field(default=None, max_length=20)
+
+
+def _size_mm(label: str, text: str) -> Decimal:
+    try:
+        value = Decimal(text.strip().replace(",", "."))
+    except InvalidOperation as error:
+        raise HTTPException(status_code=422, detail=f"{label}: нужно число, мм") from error
+    if not value.is_finite() or value < 0 or value != value.quantize(_SIZE_STEP):
+        raise HTTPException(status_code=422, detail=f"{label}: число ≥ 0 с точностью 0,01 мм")
+    return value
+
+
+def _shown_mm(value: Decimal) -> str:
+    return f"{value:.2f}".replace(".", ",")
+
+
+@router.patch("/techcards/projects/{card_id}/operations/{operation_key}/sizes")
+def edit_project_etk_sizes(
+    card_id: UUID,
+    operation_key: str,
+    payload: EtkSizesPayload,
+    principal: Annotated[Principal, Depends(etk_sizes_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+    etk: Annotated[EtkCards, Depends(etk_cards)],
+) -> dict:
+    """The strip sizes of one wire cut, written the way the machine card's correction writes them
+    (workflows/machine_writes_api.py `_correct_etk`): the operation edit with the reason «правка наладчика: …» (an
+    issued ETK gets a new revision) and the technologist told in the same transaction (not asked)."""
+    sizes = {key: value for key, value in payload.model_dump(exclude={"version"}).items() if value not in (None, "")}
+    if not sizes:
+        raise HTTPException(status_code=422, detail="Укажите размер")
+    if any(key not in ETK_SIZE_SIDES for key in sizes):
+        raise HTTPException(status_code=422, detail=ETK_SIZES_ONLY_STRIP)
+    with uow_factory() as uow:
+        card = uow.techcards.get(card_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="Карточка проекта не найдена")
+
+    def same_key(operation: dict) -> bool:
+        try:
+            return etk_operation_key(operation) == operation_key
+        except TechcardValidationError:
+            return False
+
+    operation = next((item for item in (card.document or {}).get("operations") or [] if same_key(item)), None)
+    if operation is None:
+        raise HTTPException(status_code=404, detail="Операция ЭТК не найдена")
+    strip = (operation.get("fields") or {}).get("strip")
+    if operation.get("type") not in _WIRE_CUTS or not isinstance(strip, dict):
+        raise HTTPException(status_code=422, detail="Размеры правятся только у резки провода с разделкой")
+    strip, changes = dict(strip), []
+    for key, text in sizes.items():
+        side, label = ETK_SIZE_SIDES[key]
+        value = _size_mm(label.capitalize(), text)
+        if not strip.get(side):
+            raise HTTPException(status_code=422, detail=f"{label.capitalize()}: эта сторона провода не разделывается")
+        old = str(strip.get("len" + side.upper()) or "")
+        try:
+            unchanged = Decimal(old.replace(",", ".") or "0") == value
+        except InvalidOperation:
+            unchanged = False
+        if unchanged:
+            continue
+        strip["len" + side.upper()] = format(value.normalize(), "f")
+        changes.append(f"{label} {old or '—'} → {_shown_mm(value)} мм")
+    if not changes:
+        return etk.one(card)
+    edited = {**operation, "fields": {**operation["fields"], "strip": strip}}
+    reason = "правка наладчика: " + "; ".join(changes)
+    notice = notification_requested(
+        key=f"etk-sizes:{card.id}:{card.version + 1}", now=now, title="Правка ЭТК наладчиком",
+        body=f"{principal.actor.name}: ЭТК {card.project}, {reason}", kind="etk_setup_correction",
+        reference=str(card.id), audiences=(TECHNOLOGIST_AUDIENCE,))
+    updated = _run(lambda: edit_project_operation(EditTechcardOperationCommand(
+        card_id=card.id, expected_version=payload.version, actor=principal.actor, now=now,
+        operation_key=operation_key, operation=edited, reason=reason, notice=notice,
+    ), uow_factory()))
+    return etk.one(updated)
 
 
 @router.put("/techcards/projects/{card_id}/route")

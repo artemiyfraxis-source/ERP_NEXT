@@ -144,6 +144,24 @@ it("groups existing permission keys by navigation and lists their shared screens
   expect(within(table).getAllByRole("combobox")).toHaveLength(3 * (LEVELS.length - 1));
 });
 
+it("shows the setter's rights under their own names right after the section they narrow", async () => {
+  // The server lists them next to their sections (identity/domain.py LEVEL_SECTION_LABELS, owner 20.11.2026).
+  serve({ ...OVERVIEW, sections: [
+    { key: "projects", label: "Проекты" }, { key: "techcards", label: "Техкарты проектов" },
+    { key: "etksizes", label: "ЭТК: правка размеров" }, { key: "erpref", label: "Справочник" },
+    { key: "erprefadd", label: "Справочник: добавление (без переименования и удаления)" },
+    { key: "production", label: "Планирование и производственный план" }, { key: "eqsetup", label: "Наладка оборудования" },
+  ] });
+  render(<AccessPage viewerId="viewer-a" />);
+  await screen.findByText("ЭТК: правка размеров");
+  const rows = screen.getAllByRole("row").map((row) => row.textContent ?? "");
+  const at = (text: string) => rows.findIndex((row) => row.startsWith(text));
+  expect(at("ЭТК: правка размеров")).toBe(at("Техкарты проектов") + 1);
+  expect(at("Справочник: добавление (без переименования и удаления)")).toBe(at("База данных — справочники") + 1);
+  expect(at("Наладка оборудования")).toBeGreaterThan(at("Ресурсное планирование"));
+  expect(at("Наладка оборудования")).toBeGreaterThan(-1);
+});
+
 it("computes a level's sections as what it has with nothing stored plus the stored row", () => {
   expect(levelModes(OVERVIEW, "foreman")).toEqual({ myops: "edit", shipping_goods: "edit" });
   expect(levelModes({ ...OVERVIEW, matrix: { foreman: { requests: "view", myops: "none" } } }, "foreman"))
