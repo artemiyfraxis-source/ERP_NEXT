@@ -126,6 +126,8 @@ export interface VnaBenchPlan {
   norm_vswr: number | null;
   /** Источник нормы: «ЭТК 591К.3: КД заказчика», «по ДИ разъёмов», «ADP1A, изготовитель». */
   norm_source: string | null;
+  /** Норма КСВН не определена: замер идёт без допуска, вердикт ставит контролёр (владелец 03.12.2026). */
+  no_norm_reason?: string | null;
   /** Расширенная неопределённость U для значения нормы. */
   uncertainty: number | null;
   /** Сторона 1 → порт 1 и т. п. — что куда подключить, словами сервера. */
@@ -167,6 +169,14 @@ export interface VnaBenchVerdict {
   final: boolean;
   /** КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026). */
   decision_needed?: boolean;
+  /** Сверка поправки S2VNA на переходы стенда с расчётом ERP (владелец 02.12.2026); null — переходы не снимались. */
+  instrument_check?: VnaInstrumentCheck | null;
+}
+
+/** «Сверка с поправкой ВАЦ: … — сходится» (ok) или предупреждение с портом/трассой (warn); error — сверка не выполнена. */
+export interface VnaInstrumentCheck {
+  status: "ok" | "warn" | "error";
+  line: string;
 }
 
 export interface VnaBenchItem {

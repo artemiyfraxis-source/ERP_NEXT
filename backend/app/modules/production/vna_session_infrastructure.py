@@ -14,6 +14,7 @@ from app.shared.persistence import Base
 from . import vna_bench as bench
 from . import vna_sessions as domain
 from .vna_bench_protocol import ARINST_WIRE_OPS, OPS_V2, command_args, validate_result_v2, validate_result_v3
+from .vna_deembed import DEEMBED_FILE
 
 ACTIVE_SQL = "state NOT IN ('recorded','failed','aborted')"
 COMMAND_TIMEOUT = timedelta(seconds=180)
@@ -461,7 +462,9 @@ class VnaSessionRepository:
                 evidence=dict(serial=row.instrument_serial, traces=artifact.traces,
                               orientation=command.args["orientation"], profile=command.args["profile"],
                               port_to_end=command.args["port_to_end"],
-                              correction=saved["correction"]), created_at=now))
+                              correction=saved["correction"],
+                              # S2VNA's de-embedded copy beside the raw sweep (agent ≥ 2.14.0): never judged.
+                              **({"deembedded": True} if artifact.file_name == DEEMBED_FILE else {})), created_at=now))
         self.session.flush()
         if error:
             return None
@@ -553,8 +556,9 @@ class VnaSessionRepository:
 
     def artifact(self, command_id, file_name=None) -> VnaArtifactRow:
         query = select(VnaArtifactRow).where(VnaArtifactRow.command_id == command_id)
-        if file_name is not None:
-            query = query.where(VnaArtifactRow.file_name == file_name)
+        # Without a name: the sweep itself, never the instrument's de-embedded copy beside it (agent ≥ 2.14.0).
+        query = query.where(VnaArtifactRow.file_name == file_name if file_name is not None
+                            else VnaArtifactRow.file_name != DEEMBED_FILE)
         artifact = self.session.scalar(query)
         if artifact is None:
             raise ValueError("Замер не сохранён")

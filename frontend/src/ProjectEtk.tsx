@@ -23,7 +23,7 @@ import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatMinutes, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
-import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode } from "./etkDocOps";
+import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
@@ -497,7 +497,7 @@ const SKETCH_TYPES = "image/png,image/jpeg,image/webp,image/gif";
 /** Своя картинка эскиза к операции (владелец 30.09: «нет схемы и некуда её добавлять»): хранится в базе ERP, одна на
  *  операцию; «Загрузить» — файлом или вставкой скриншота (Ctrl+V), «Заменить», «Убрать». */
 function OperationSketchView({ cardId, operationKey, canEdit, sketch, onChanged, url }: {
-  cardId: string; operationKey: string; canEdit: boolean; sketch?: OperationSketch; onChanged: () => void; url: (key: string, at: string) => string;
+  cardId: string; operationKey: string; canEdit: boolean; sketch?: OperationSketch; onChanged: (cardVersion?: number) => void; url: (key: string, at: string) => string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -512,7 +512,7 @@ function OperationSketchView({ cardId, operationKey, canEdit, sketch, onChanged,
       setBusy(true); setError("");
       void techcardsApi.putSketch(cardId, operationKey, {
         file_name: file.name && file.name !== "image.png" ? file.name : "", content_type: file.type, content_base64: String(reader.result || ""),
-      }).then(onChanged).catch((reason) => setError(failureText(reason, "Картинка не загружена"))).finally(() => setBusy(false));
+      }).then((result) => onChanged(result.card_version)).catch((reason) => setError(failureText(reason, "Картинка не загружена"))).finally(() => setBusy(false));
     };
     reader.readAsDataURL(file);
   }
@@ -520,7 +520,7 @@ function OperationSketchView({ cardId, operationKey, canEdit, sketch, onChanged,
   async function remove() {
     if (busy || !window.confirm("Убрать картинку эскиза из этой операции?")) return;
     setBusy(true); setError("");
-    try { await techcardsApi.deleteSketch(cardId, operationKey); onChanged(); }
+    try { onChanged((await techcardsApi.deleteSketch(cardId, operationKey)).card_version); }
     catch (reason) { setError(failureText(reason, "Картинка не убрана")); }
     finally { setBusy(false); }
   }
@@ -684,7 +684,7 @@ function EtkView({ card, principal, taskIds, canEdit, canTemplate = false, onSav
   /** Карточка ПФ в окне (`EtkSheet` в виде задания) читает ту же ЭТК; задания проекта — для кнопки «Открыть задание». */
   principal?: Principal; taskIds?: Record<string, string>;
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard) => void; onRouteSaved: (updated: ProjectTechcard) => void;
-  sketches: OperationSketch[]; onSketches: () => void; sketchUrl: (key: string, at: string) => string; focus?: EtkFocus;
+  sketches: OperationSketch[]; onSketches: (cardVersion?: number) => void; sketchUrl: (key: string, at: string) => string; focus?: EtkFocus;
   task?: boolean;
 }) {
   const list = operations(card.document);
@@ -886,6 +886,11 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
   }, [card.id, card.version]);
   const loadSketches = () => void source.list().then((result) => setSketches(result?.items ?? [])).catch(() => setSketches([]));
   useEffect(loadSketches, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Новый или убранный эскиз снимает пометку «Длина изменилась — проверьте эскиз»: карта получает новую версию.
+  const sketchesChanged = (cardVersion?: number) => {
+    loadSketches();
+    if (cardVersion !== undefined && cardVersion !== card.version) void techcardsApi.get(card.id).then(onChange).catch(() => undefined);
+  };
 
   async function issue() {
     if (busy) return;
@@ -925,12 +930,12 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
     {list.length > 0 && !task && <TdIssuesPanel cardId={card.id} canEdit={canEdit} />}
-    {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {card.review_note}</div>}
+    {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {reviewNoteText(card.review_note)}</div>}
     {warnings(card.document).length > 0 && <details className="etk-warnings"><summary>Предупреждения сборки · {warnings(card.document).length}</summary>
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
     <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />
-    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={loadSketches} sketchUrl={source.url} onSaved={(updated) => {
+    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onSaved={(updated) => {
       onChange(updated);
       setNotice(`Операция сохранена${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
     }} onRouteSaved={(updated) => {

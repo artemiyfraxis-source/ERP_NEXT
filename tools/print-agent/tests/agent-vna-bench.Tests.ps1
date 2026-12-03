@@ -128,6 +128,12 @@ function Initialize-BenchDevice {
         'SENSe(1).CORRection.COLLect.ECAL.ORIentation.STATe' = $false
         'SYSTem.TEMPerature.SENSor(1)' = 31.2; 'SYSTem.COMMunicate.ECAL.TEMPerature.SENSor' = 30.9
         'DISPlay.WINDow(1).SPLit' = 4; 'DISPlay.WINDow(1).TITLe.STATe' = $false; 'DISPlay.WINDow(1).TITLe.DATA' = ''
+        # 2.14.0: the fixture simulator as the operator left it (a file of his own on port 1, everything off).
+        'CALCulate(1).FSIMulator.SENDed.DEEMbed.STATe' = $false; 'CALCulate(1).FSIMulator.SENDed.PMCircuit.STATe' = $false
+        'CALCulate(1).FSIMulator.SENDed.ZCONversion.STATe' = $false
+        'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(1).STATe' = $false; 'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).STATe' = $false
+        'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(1).USER.FILename' = 'C:\S2VNA\FixtureSim\operator.s2p'
+        'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).USER.FILename' = ''
     }
     foreach ($path in $extra.Keys) { $script:ioValues[$path] = $extra[$path] }
     for ($index = 1; $index -le 16; $index++) {
@@ -418,6 +424,20 @@ becd053b2f7cc335 becd053b2f517537
 41c1cc5f3b3cf748 41c1cc5f3b000000
 be74072478b47664 be74072478856dee
 '@
+function New-BenchDeembed {
+    # ERP's de-embedding of an item: one network file per listed port, already in the agent's folder (as after
+    # Save-VnaDeembedFiles). Text differs per port; the agent must load each byte for byte as ERP built it.
+    param([int[]]$Ports = @(1,2))
+    $entries = @()
+    foreach ($number in $Ports) {
+        $bytes = [Text.Encoding]::ASCII.GetBytes("! ERP port $number`n# HZ S RI R 50`n1000000 0.1 0 0.9 0 0.9 0 0.2 0`n")
+        $sha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+        [IO.File]::WriteAllBytes((Get-VnaDeembedPath $sha), $bytes)
+        $entries += [pscustomobject]@{ port = $number; sha256 = $sha; size = $bytes.Length
+            adapters = @([pscustomobject]@{ instrument_id = 'i'; file_id = 'f'; sha256 = ('c' * 64); reversed = ($number -eq 2) }) }
+    }
+    return [pscustomobject]@{ ports = $entries; hash = (('d' * 63) + [string]$Ports.Count); top_hz = 2e6 }
+}
 function Get-BenchSets { param([string]$Like) return @($script:ioLog | Where-Object { $_ -like "set $Like" }) }
 function New-BenchKitTable {
     # 30 kit slots; 6650F27 in slot 28 as commissioned 14.11, 7 standards plus one S2VNA type outside SOLT.
@@ -1012,5 +1032,294 @@ Describe 'ВАЦ v2: рабочее место' {
         Invoke-ScanPollOnce 'http://test' 'token' '' | Should Be 'error'
         Assert-MockCalled Start-VnaWorker -Times 1 -Exactly -Scope It
         $script:VnaControlInitialized = $false
+    }
+}
+
+Describe 'ВАЦ: файлы состояния читаются и пишутся безопасно между потоками (2.14.1)' {
+    $dir = Join-Path $benchTmp 'json-safe'
+    [void][IO.Directory]::CreateDirectory($dir)
+    It 'записывает и читает обратно, не оставляя временных файлов' {
+        $path = Join-Path $dir 'owner.json'
+        Write-VnaJson $path @{ owner = 'a'; n = 1 }
+        Write-VnaJson $path @{ owner = 'b'; n = 2 }
+        (Read-VnaJson $path).owner | Should Be 'b'
+        @(Get-ChildItem $dir -Filter 'owner.json.*.tmp').Count | Should Be 0
+    }
+    It 'читает файл, который другой поток держит открытым на запись' {
+        $path = Join-Path $dir 'held.json'
+        Write-VnaJson $path @{ owner = 'x' }
+        $held = [IO.File]::Open($path, 'Open', 'ReadWrite', 'ReadWrite, Delete')
+        try { (Read-VnaJson $path).owner | Should Be 'x' } finally { $held.Dispose() }
+    }
+    It 'повторяет чтение, пока файл на мгновение занят эксклюзивно' {
+        $path = Join-Path $dir 'busy.json'
+        Write-VnaJson $path @{ owner = 'y' }
+        $locked = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+        $release = New-Object Timers.Timer 120
+        $release.AutoReset = $false
+        $null = Register-ObjectEvent $release Elapsed -Action { $Event.MessageData.Dispose() } -MessageData $locked
+        $release.Start()
+        try { (Read-VnaJson $path).owner | Should Be 'y' } finally { $release.Dispose(); if ($locked.CanRead) { $locked.Dispose() } }
+    }
+    It 'не бросает «используется другим процессом» при параллельной записи и чтении' {
+        $path = Join-Path $dir 'race.json'
+        Write-VnaJson $path @{ owner = 'seed'; n = 0 }
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript('param($path, $retry, $write)
+            . ([scriptblock]::Create("function Invoke-VnaFileRetry {" + $retry + "}"))
+            . ([scriptblock]::Create("function Write-VnaJson {" + $write + "}"))
+            for ($i = 1; $i -le 150; $i++) { Write-VnaJson $path @{ owner = "w$i"; n = $i } }').AddArgument($path).AddArgument(${function:Invoke-VnaFileRetry}.ToString()).AddArgument(${function:Write-VnaJson}.ToString())
+        $handle = $ps.BeginInvoke()
+        $errors = 0
+        while (-not $handle.IsCompleted) {
+            try { $null = Read-VnaJson $path } catch { $errors++ }
+        }
+        $ps.EndInvoke($handle)
+        $writerErrors = $ps.Streams.Error.Count
+        $ps.Dispose()
+        $errors | Should Be 0
+        $writerErrors | Should Be 0
+        (Read-VnaJson $path).n | Should Be 150
+    }
+}
+
+Describe 'ВАЦ 2.14.0: поправка на переходы стенда в S2VNA (владелец 02.12.2026)' {
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '\config.json')
+        $script:benchApp = [pscustomobject]@{ Ready = $true; Name = 'Planar, S50180, 26030095, 26.2.2/2'; SCPI = [pscustomobject]@{} }
+        $script:profile = New-BenchProfile
+        Initialize-BenchDevice
+        Mock Invoke-S2Io { $modeValue = if ($Mode) { $Mode } else { 'get' }; Invoke-BenchFakeIo $Path $modeValue $Value }
+        Mock Invoke-S2KitFile { if ($Direction -eq 'STORe') { [IO.File]::WriteAllText($Path, 'original kit') } }
+        Mock Get-VnaWarmupMinutes { 42.5 }
+        Mock Get-VnaApplication { throw 'Tests must not open real COM' }
+        $acmStandard = [pscustomobject]@{ kind = 'ACM'; ports = @(1,2); label = 'Подключите АКМ'; kit_ports = @(2,1) }
+        $kit = [pscustomobject]@{ kit_id = '33333333-3333-3333-3333-333333333333'; method = 'acm'; registry_fingerprint = ('a' * 64)
+            standards = @($acmStandard); definition = [pscustomobject]@{ model = 'ACM2520.2'; serial = '26140008'; min_hz = 1e5; max_hz = 20e9
+                identity_fields = [pscustomobject]@{ f3 = 'Factory'; f4 = '2026-01-01'; f7 = '1601'; f8 = '3.5mm -F-'; f9 = '3.5mm -F-' } } }
+        $script:manifest = [pscustomobject]@{ instrument_serial = '26030095'; ordinary_state_verified = $true; kits = @($kit) }
+        Mock Get-VnaManifest { $script:manifest }
+        $script:beginArgs = @{ method = 'acm'; kit_id = $kit.kit_id; kit_fingerprint = $kit.registry_fingerprint; orientation = 'both'; standards = @($acmStandard) }
+        $script:captureArgs = @{ profile = $script:profile; orientation = 'both'; port_to_end = @{ '1' = 'А'; '2' = 'Б' }; screen_hash = $script:benchHash }
+        $script:fsim = 'CALCulate(1).FSIMulator'
+        $script:deem = 'CALCulate(1).FSIMulator.SENDed.DEEMbed'
+    }
+
+    It 'порты 1 и 2: свой файл на каждом порту, De-Embedding и симулятор включены, встраивание и Z выключены, эхо отпечатка' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        $result = Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed }
+        $result.deembed_hash | Should Be $deembed.hash
+        foreach ($number in 1,2) {
+            $script:ioValues["$($script:deem).PORT($number).USER.FILename"] | Should Be (Get-VnaDeembedPath $deembed.ports[$number - 1].sha256)
+            $script:ioValues["$($script:deem).PORT($number).STATe"] | Should Be $true
+        }
+        $script:ioValues["$($script:deem).STATe"] | Should Be $true
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $true
+        $script:ioValues["$($script:fsim).SENDed.PMCircuit.STATe"] | Should Be $false
+        $script:ioValues["$($script:fsim).SENDed.ZCONversion.STATe"] | Should Be $false
+        $owner = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')
+        $owner.deembed.hash | Should Be $deembed.hash
+        $owner.fsim_before."$($script:deem).PORT(1).USER.FILename" | Should Be 'C:\S2VNA\FixtureSim\operator.s2p'
+    }
+    It 'только порт 2 (переход «обратно»): ERP уже повернула сеть — агент грузит файл как есть, порт 1 выключен' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(2)
+        $path = Get-VnaDeembedPath $deembed.ports[0].sha256
+        $bytes = [IO.File]::ReadAllBytes($path)
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed })
+        $script:ioValues["$($script:deem).PORT(1).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(2).STATe"] | Should Be $true
+        $script:ioValues["$($script:deem).PORT(2).USER.FILename"] | Should Be $path
+        ([Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) | Should Be ([Convert]::ToBase64String($bytes))
+        @(Get-BenchSets "$($script:deem).PORT(1).USER.FILename").Count | Should Be 0
+    }
+    It 'без поправки: пустой список выключает поправку ERP и возвращает симулятор как было; без поля — не трогает' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(1,2)) })
+        $script:ioLog.Clear()
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        @($script:ioLog | Where-Object { $_ -like "set $($script:fsim)*" }).Count | Should Be 0
+        $off = [pscustomobject]@{ ports = @(); hash = ('e' * 64); top_hz = 2e6 }
+        $result = Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $off }
+        $result.deembed_hash | Should Be ('e' * 64)
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(1).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(1).USER.FILename"] | Should Be 'C:\S2VNA\FixtureSim\operator.s2p'
+        $owner = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')
+        ($null -eq $owner.deembed -and $null -eq $owner.fsim_before) | Should Be $true
+    }
+    It 'capture с поправкой: сырая развёртка при выключенном симуляторе, затем с поправкой — подряд в «Удержании»' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed })
+        $script:fsimAtSweep = New-Object 'Collections.Generic.List[object]'
+        $script:onSweep = { $script:fsimAtSweep.Add($script:ioValues['CALCulate(1).FSIMulator.STATe']); $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true }
+        $script:ioLog.Clear()
+        $result = Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $deembed })
+        ($script:fsimAtSweep.ToArray() -join ',') | Should Be 'False,True'
+        $result.artifacts[0].file_name | Should Be 'measurement.s2p'
+        $result.deembedded.file_name | Should Be 's2vna-deembedded.s2p'
+        $result.deembed_hash | Should Be $deembed.hash
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $true          # the live screen keeps the de-embedding
+        $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'         # the operator's mode is back
+        @($script:ioLog | Where-Object { $_ -eq 'call TRIGger.SEQuence.SINGle' }).Count | Should Be 2
+    }
+    It 'capture без поля поправки при включённой поправке ERP: сырая развёртка без симулятора, вторая не снимается' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(1)) })
+        $script:fsimAtSweep = New-Object 'Collections.Generic.List[object]'
+        $script:onSweep = { $script:fsimAtSweep.Add($script:ioValues['CALCulate(1).FSIMulator.STATe']) }
+        $result = Invoke-BenchOp capture $script:captureArgs
+        ($script:fsimAtSweep.ToArray() -join ',') | Should Be 'False'
+        ($null -eq $result.deembedded) | Should Be $true
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $true
+    }
+    It 'не та поправка или изменённая на приборе: сырая развёртка всё равно снимается, поправка выключена, причина в квитанции (#1112)' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed })
+        $other = [pscustomobject]@{ ports = $deembed.ports; hash = ('f' * 64); top_hz = 2e6 }
+        $script:ioLog.Clear()
+        $result = Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $other })
+        ($null -eq $result.deembedded -and $null -eq $result.deembed_hash) | Should Be $true
+        $result.deembed_warning | Should Match 'не включена'
+        @($script:ioLog | Where-Object { $_ -eq 'call TRIGger.SEQuence.SINGle' }).Count | Should Be 1
+        $script:ioValues["$($script:deem).PORT(2).STATe"] = $false   # the operator touched it
+        $result = Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $deembed })
+        $result.deembed_warning | Should Match 'изменена на приборе'
+        $result.artifacts[0].file_name | Should Be 'measurement.s2p'
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        (Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')).fsim_before | Should BeNullOrEmpty
+    }
+    It 'файл не скачан или S2VNA его не принял: экран ставится, поправка выключена, причина в квитанции (#1112)' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        Remove-Item -LiteralPath (Get-VnaDeembedPath $deembed.ports[1].sha256)
+        $script:VnaDeembedNote = 'файл поправки порта 2 не загружен из ERP: 404'
+        $result = Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed }
+        $result.screen_hash | Should Be $script:benchHash
+        $result.deembed_hash | Should BeNullOrEmpty
+        $result.deembed_warning | Should Match '404'
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $script:VnaDeembedNote = ''
+        $script:ioValues['CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).USER.FILename'] = ''
+        $script:ignorePath = 'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).USER.FILename'   # S2VNA keeps the old name
+        $deembed = New-BenchDeembed @(1,2)
+        $result = Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed }
+        $result.deembed_hash | Should BeNullOrEmpty
+        $result.deembed_warning | Should Match 'не принял файл поправки порта 2'
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $result = Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $deembed })
+        $result.deembed_warning | Should Match 'не включена'
+    }
+    It 'COM отказал на развёртке с поправкой: сырая развёртка в квитанции, поправка выключена, режим оператора возвращён (#1112)' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed })
+        $script:sweeps = 0
+        $script:onSweep = { $script:sweeps++; if ($script:sweeps -eq 2) { throw 'COM: нет ответа' } }
+        $result = Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $deembed })
+        $result.artifacts[0].file_name | Should Be 'measurement.s2p'
+        ($null -eq $result.deembedded) | Should Be $true
+        $result.deembed_warning | Should Match 'развёртка с поправкой S2VNA не снята'
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+    }
+    It 'COM отказал на сырой развёртке: ошибка, но поправка на живом экране и режим оператора возвращены (#1112)' {
+        Initialize-BenchCalibrated
+        $deembed = New-BenchDeembed @(1,2)
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = $deembed })
+        $script:onSweep = { throw 'COM: нет ответа' }
+        { Invoke-BenchOp capture ($script:captureArgs + @{ deembed = $deembed }) } | Should Throw 'нет ответа'
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $true
+        $script:ioValues['TRIGger.SEQuence.SOURce'] | Should Be 'INT'
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+    }
+    It 'прежний файл оператора не вернулся (удалён): завершение не блокируется, переключатели выключены (#1112)' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(1,2)) })
+        $script:failPath = 'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(1).USER.FILename'
+        $result = Invoke-BenchOp release @{ screen_hash = $script:benchHash }
+        $result.released | Should Be $true
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(1).STATe"] | Should Be $false
+        $owner = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')
+        ($null -eq $owner.fsim_before -and $null -eq $owner.deembed) | Should Be $true
+        $script:failPath = $null
+    }
+    It 'калибровка при симуляторе, включённом оператором, отклоняется; доверительный тест АКМ — без поправки ERP (#1112)' {
+        [void](Invoke-BenchOp prepare)
+        [void](Invoke-BenchOp apply_profile @{ profile = $script:profile })
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] = $true
+        { Invoke-BenchOp begin_calibration $script:beginArgs } | Should Throw
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] = $false
+        [void](Invoke-BenchOp begin_calibration $script:beginArgs)
+        [void](Invoke-BenchOp acm_calibrate @{ ports = @(1,2); kit_ports = @(2,1); module_serial = '26140008'; start_hz = 1e6; stop_hz = 2e6 })
+        [void](Invoke-BenchOp save_calibration @{ method = 'acm'; traces = $script:profile.traces })
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(1)) })
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $true
+        $script:ioLog.Clear()
+        [void](Invoke-BenchOp acm_confidence @{ profile = $script:profile; module_serial = '26140008' })
+        $script:ioLog.IndexOf("set $($script:fsim).STATe") | Should BeLessThan $script:ioLog.IndexOf('call SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire')
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+    }
+    It 'симулятор, включённый оператором без поправки ERP, отклоняет развёртку' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })
+        $script:ioValues['CALCulate(1).FSIMulator.STATe'] = $true
+        { Invoke-BenchOp capture $script:captureArgs } | Should Throw 'симулятор оснастки'
+    }
+    It 'профиль (и калибровка) выключает поправку ERP до записи; завершение сессии возвращает симулятор как было' {
+        Initialize-BenchCalibrated
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(1,2)) })
+        $script:ioLog.Clear()
+        [void](Invoke-BenchOp apply_profile @{ profile = $script:profile })
+        $script:ioLog.IndexOf("set $($script:fsim).STATe") | Should BeLessThan $script:ioLog.IndexOf('set SENSe(1).SWEep.TYPE')
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        (Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')).deembed | Should BeNullOrEmpty
+        [void](Invoke-BenchOp apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash; deembed = (New-BenchDeembed @(2)) })
+        $script:ioValues["$($script:deem).PORT(2).STATe"] | Should Be $true
+        $result = Invoke-BenchOp release @{ screen_hash = $script:benchHash }
+        $result.released | Should Be $true
+        $script:ioValues["$($script:fsim).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(2).STATe"] | Should Be $false
+        $script:ioValues["$($script:deem).PORT(1).USER.FILename"] | Should Be 'C:\S2VNA\FixtureSim\operator.s2p'
+        $script:ioValues['INITiate(1).CONTinuous'] | Should Be $true
+    }
+    It 'файлы поправки скачиваются из ERP по SHA-256 до COM; чужая сумма — отказ без файла; готовый файл не качается' {
+        $bytes = [Text.Encoding]::ASCII.GetBytes("# HZ S RI R 50`n1000000 0 0 1 0 1 0 0 0`n")
+        $sha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+        $script:served = $bytes
+        Mock Save-VnaDeembedDownload { [IO.File]::WriteAllBytes($OutFile, $script:served) }
+        $port = [pscustomobject]@{ port = 1; sha256 = $sha; size = $bytes.Length; adapters = @() }
+        $command = New-BenchEnvelope apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash
+            deembed = [pscustomobject]@{ ports = @($port); hash = ('d' * 64); top_hz = 2e6 } }
+        Save-VnaDeembedFiles 'http://erp' 'token' $command
+        Assert-MockCalled Save-VnaDeembedDownload -Times 1 -Exactly -Scope It -ParameterFilter { $Sha256 -eq $sha -and $SessionId -eq '11111111-1111-1111-1111-111111111111' }
+        [IO.File]::ReadAllBytes((Get-VnaDeembedPath $sha)).Length | Should Be $bytes.Length
+        Save-VnaDeembedFiles 'http://erp' 'token' $command
+        Assert-MockCalled Save-VnaDeembedDownload -Times 1 -Exactly -Scope It
+        $bad = [pscustomobject]@{ port = 2; sha256 = ('0' * 64); size = $bytes.Length; adapters = @() }
+        $command.args.deembed.ports = @($bad)
+        Save-VnaDeembedFiles 'http://erp' 'token' $command   # never an error: the screen goes on without it (#1112)
+        $script:VnaDeembedNote | Should Match 'контрольной сумме'
+        [IO.File]::Exists((Get-VnaDeembedPath ('0' * 64))) | Should Be $false
+        Mock Save-VnaDeembedDownload { throw 'The operation has timed out' }
+        $command.args.deembed.ports = @([pscustomobject]@{ port = 1; sha256 = ('1' * 64); size = 10; adapters = @() })
+        Save-VnaDeembedFiles 'http://erp' 'token' $command
+        $script:VnaDeembedNote | Should Match 'timed out'
+        $command.args.deembed.ports = @([pscustomobject]@{ port = 3; sha256 = $sha; size = 1; adapters = @() })
+        Save-VnaDeembedFiles 'http://erp' 'token' $command
+        $script:VnaDeembedNote | Should Not BeNullOrEmpty
+        Mock Save-VnaDeembedDownload { [IO.File]::WriteAllBytes($OutFile, $script:served) }
+        $plain = New-BenchEnvelope capture $script:captureArgs
+        Save-VnaDeembedFiles 'http://erp' 'token' $plain
+        $script:VnaDeembedNote | Should Be ''
+        (Get-VnaWorkerLimitSec $command) | Should Be 120
+        (Get-VnaWorkerLimitSec (New-BenchEnvelope apply_screen @{ screen = (New-BenchScreen); screen_hash = $script:benchHash })) | Should Be 45
     }
 }
