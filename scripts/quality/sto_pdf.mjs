@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// PDF of the company standards (СТО ФРАК-001-2026, СТО ФРАК-002-2026) from their Markdown in docs/quality, in the
+// PDF of the company standards (СТО ФРАК-001-2026, -002-2026, -003-2026) from their Markdown in docs/quality, in the
 // owner's layout: title page (organisation, «СТАНДАРТ ОРГАНИЗАЦИИ», designation, title, «Издание официальное», edition,
 // «УТВЕРЖДАЮ» with blanks), «Предисловие» on page 1, Times 11 pt justified text, ruled section headings, tables with
 // a repeated grey header, footer «СТО ФРАК-00X-2026 … Page n of N». Printed by headless Chromium (Playwright).
 //
-//   node scripts/quality/sto_pdf.mjs            — both documents
-//   node scripts/quality/sto_pdf.mjs 001        — one of them (001 | 002)
+//   node scripts/quality/sto_pdf.mjs            — all documents
+//   node scripts/quality/sto_pdf.mjs 001        — one of them (001 | 002 | 003)
 //
-// Writes docs/quality/pdf/sto-frak-001-2026.pdf and sto-frak-002-2026.pdf (ASCII names: they are Vite assets of the
+// Writes docs/quality/pdf/sto-frak-001-2026.pdf, sto-frak-002-2026.pdf and sto-frak-003-2026.pdf (ASCII names: they are Vite assets of the
 // «ОТК → Методики» screen, «Скачать PDF»). Re-run after every change of the .md files and commit the PDFs with them.
 // Markdown read: line 1 `# <designation>`, a line `Редакция N от DD.MM.YYYY.` (edition mark on the title page);
 // everything before `## Предисловие` is title-page material and is not repeated. Body: ##/###/#### headings,
@@ -47,6 +47,11 @@ const DOCUMENTS = {
       "ПЕРЕХОДЫ КОАКСИАЛЬНЫЕ И КАБЕЛЬНЫЕ СБОРКИ.",
       "Методика измерений коэффициента стоячей волны по напряжению и вносимых потерь векторным анализатором цепей",
     ],
+  },
+  "003": {
+    source: "docs/quality/СТО-ФРАК-003-2026-коаксиальные-сборки.md",
+    output: "docs/quality/pdf/sto-frak-003-2026.pdf",
+    title: ["КАБЕЛЬНЫЕ СБОРКИ КОАКСИАЛЬНЫЕ.", "Типовые дефекты и критерии приёмки"],
   },
 };
 
