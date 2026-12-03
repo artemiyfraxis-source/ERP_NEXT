@@ -106,7 +106,7 @@ it("has no link back to ОТК: the registry lives only in the database", async 
 it("opens the inventory deep link when records arrive and does not reopen after closing", async () => {
   window.history.replaceState({}, "", "/?section=references&tab=ob_measuring&si=" + encodeURIComponent(accessory.inventory_number));
   await setup([instrument, accessory]);
-  const dialog = await screen.findByRole("dialog", { name: "Вспомогательное оборудование: Переходник" });
+  const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Переходник" });
   expect(within(dialog).getByRole("link", { name: "Паспорт (PDF)" })).toHaveAttribute("href", `${base}/adapter/passport.pdf`);
   expect(within(dialog).getByRole("link", { name: "Паспорт (PDF)" })).toHaveAttribute("target", "_blank");
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));

@@ -210,7 +210,7 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
   }
 
   const newTitle = accessory ? "принадлежность" : instrumentCategoryTitles[category].toLocaleLowerCase("ru");
-  return <PageWindow label={record ? `${instrumentCategoryTitles[instrumentCategory(record)]}: ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
+  return <PageWindow label={record ? `Средство измерений: ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
     <div className="panel instrument-window" aria-busy={busy}>
       <header className="page-head"><h2>{record ? `${record.inventory_number} · ${record.name}` : `Новая запись: ${newTitle}`}</h2>
         <div className="header-actions">
