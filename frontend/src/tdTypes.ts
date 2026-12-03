@@ -91,7 +91,16 @@ export interface TdFinding {
 export interface StoNorm { doc: string; clauses: string; subject: string }
 
 /** Раздел(ы) СТО операции; `norms` — нормы этих разделов (у совмещённых кодов слиты по стандартам). */
-export interface TdStoRef { section: string; title: string; norms?: StoNorm[] }
+export interface TdStoRef {
+  section: string; title: string; norms?: StoNorm[];
+  /** Обозначения стандартов через «; » (у совмещённых операций — СТО-001 и СТО-003). */
+  designation?: string;
+  /** По стандартам: «по СТО …, разд. …» для печати. */
+  standards?: { designation: string; section: string; title: string }[];
+}
+
+/** Стандарт, на который ссылается комплект ТД, и использованные его разделы. */
+export interface TdStoStandard { designation: string; revision: string; title: string; sections: string[] }
 
 export interface TdChange {
   change_no: number;
@@ -111,7 +120,7 @@ export interface TdPrintModel {
   /** operation_key → раздел СТО типовых дефектов (null — раздел не найден). */
   sto_sections: Record<string, TdStoRef | null>;
   changes: TdChange[];
-  sto: { designation: string; revision: string; title?: string };
+  sto: { designation: string; revision: string; title?: string; standards?: TdStoStandard[] };
 }
 
 export interface StoRow { code: string; defect: string; criterion: string; class: string; method: string; action: string; basis?: string }
@@ -126,11 +135,15 @@ export interface Sto {
   revision: string;
   date: string;
   foreword?: string[];
-  intro: { scope: string[]; references: string[]; abbreviations?: { abbr: string; meaning: string }[]; classes: StoClass[]; classes_note: string };
+  intro: { scope: string[]; references: string[]; abbreviations?: { abbr: string; meaning: string }[]; classes: StoClass[]; classes_note: string;
+    /** Только СТО-003: «4 Общие требования» и «6 Порядок действий» (в СТО-001 их нет — там `actions`). */
+    general?: string[]; nonconformity?: string[] };
   sections: StoSection[];
   actions: string[];
   bibliography?: string[];
   changes: { change: string; notice: string; sections: string; date: string; signature: string }[];
+  /** Старый код → новый код (СТО-003: перенесённые коаксиальные дефекты). */
+  code_map?: Record<string, string>;
 }
 
 export interface RouteSheetOptions { serial: string; batch: string; qty: string }

@@ -1,12 +1,15 @@
-"""СТО ФРАК-001-2026 «Типовые дефекты и критерии приёмки» (backend/data/sto-frak-001-2026.json) и раздел СТО по коду
-операции ЭТК — для ссылки «Дефекты и критерии приёмки — по СТО ФРАК-001-2026, разд. 4.3» в комплекте ТД.
+"""Два стандарта типовых дефектов — СТО ФРАК-001-2026 (общие, разд. 4.x) и СТО ФРАК-003-2026 (коаксиальные сборки,
+разд. 5.x) — и раздел СТО по коду операции ЭТК — для ссылки «Дефекты и критерии приёмки — по СТО ФРАК-001-2026, разд. 4.3»
+в комплекте ТД. Коды разделов и строк двух стандартов не пересекаются (4.x.y / 5.x.y), поэтому плоские ключи однозначны;
+обозначение стандарта у раздела — `section_designation()`, у строки — поле `designation`.
 
 Код операции — код карты библиотеки (БД.ОП «Номер»: CUT_WIRE+1strip, PRS_TERMINAL_auto, INS_housing_GX …). Раздел
 ищется по правилам сверху вниз, первое совпадение решает; частные правила стоят выше общих префиксов:
-- 4.8 «Коаксиальные разъёмы» — монтаж корпуса коаксиала (INS_housing_COAX*), опрессовка крышки коаксиала
-  (PRS_CAP_COAX); пайка пинов и корпусов коаксиала —
-  4.4.5, обжим гильзы (PRS_SLEEVE_coax) — 4.3, как велит область 4.8;
-- 4.4 «Лужение и пайка» — по подразделам: SDR_tin → 4.4.1, SDR_W_W → 4.4.4, SDR_COAX_* → 4.4.5, прочая пайка → 4.4
+- коаксиал — СТО-003: INS_housing_COAX*, PRS_CAP_COAX → 5.6; SDR_COAX* → 5.5; PRS_MHF* → 5.4; PRS_SLEEVE_coax → 5.3;
+  CUT_COAX* → 001 4.1 + 003 5.1; STRIP_COAX* → 001 4.2 + 003 5.2; INS_SLEEVE_coax → 001 4.5 + 003 5.7
+  FAKRA/HFM: PRS_ и PRS_PIN_coax → 001 4.3 + 003 5.3; STRIP_ → 4.2 + 5.2; SDR_ → 4.4 + 5.5; INS_ → 5.6
+  (совмещённые «+strip»/«+crimp» коаксиала добавляют и 5.2/5.3);
+- 4.4 «Лужение и пайка» — по подразделам: SDR_tin → 4.4.1, SDR_W_W → 4.4.4, прочая пайка → 4.4
   (общие дефекты 4.4.2 и особенности разъёмов 4.4.3 печатаются вместе);
 - маркировка (INS_MARK*, INS_ПМЛ, LASER_MARK, PRINT_MARK*) → 4.6; корпуса, терминалы, фиксаторы, RJ (INS_housing*,
   INS_terminal*, INS_lock, INS_RJ*) → 4.7; стяжки и гофра (INS_стяжки, INS_гофра*), раскладка на плазе (Раскладка),
@@ -27,14 +30,31 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-STO_FILE = Path(__file__).resolve().parents[3] / "data" / "sto-frak-001-2026.json"
+DATA_DIR = Path(__file__).resolve().parents[3] / "data"
+STO_FILE = DATA_DIR / "sto-frak-001-2026.json"
+STO_001 = "СТО ФРАК-001-2026"
+STO_003 = "СТО ФРАК-003-2026"
+# Реестр стандартов: обозначение → файл; первый — основной (его отдаёт `sto()` без аргумента).
+STO_FILES: dict[str, Path] = {STO_001: STO_FILE, STO_003: DATA_DIR / "sto-frak-003-2026.json"}
 
-_RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(pattern), section) for pattern, section in (
-    (r"^INS_housing_COAX", "4.8"),
-    (r"^PRS_CAP_COAX$", "4.8"),
+# Правило: шаблон кода операции → разделы (обозначение стандарта, код раздела) по порядку; первое совпадение решает.
+_RULES: tuple[tuple[re.Pattern[str], tuple[tuple[str, str], ...]], ...] = tuple(
+    (re.compile(pattern), ((STO_001, sections),) if isinstance(sections, str) else tuple(sections))
+    for pattern, sections in (
+    (r"(?i)^INS_housing_COAX", ((STO_003, "5.6"),)),
+    (r"(?i)^PRS_CAP_COAX$", ((STO_003, "5.6"),)),
+    (r"(?i)^SDR_COAX", ((STO_003, "5.5"),)),
+    (r"(?i)^PRS_MHF", ((STO_003, "5.4"),)),
+    (r"(?i)^PRS_SLEEVE_COAX$", ((STO_003, "5.3"),)),
+    (r"(?i)^CUT_COAX", ((STO_001, "4.1"), (STO_003, "5.1"))),
+    (r"(?i)^STRIP_COAX", ((STO_001, "4.2"), (STO_003, "5.2"))),
+    (r"(?i)^INS_SLEEVE_COAX$", ((STO_001, "4.5"), (STO_003, "5.7"))),
+    (r"(?i)^(PRS_(FAKRA|HFM)_|PRS_PIN_coax$)", ((STO_001, "4.3"), (STO_003, "5.3"))),
+    (r"(?i)^STRIP_(FAKRA|HFM)", ((STO_001, "4.2"), (STO_003, "5.2"))),
+    (r"(?i)^SDR_(FAKRA|HFM)", ((STO_001, "4.4"), (STO_003, "5.5"))),
+    (r"(?i)^INS_(FAKRA|HFM)_", ((STO_003, "5.6"),)),
     (r"^SDR_tin$", "4.4.1"),
     (r"^SDR_W_W$", "4.4.4"),
-    (r"^SDR_COAX", "4.4.5"),
     (r"^SDR_", "4.4"),
     (r"^(INS_MARK|INS_ПМЛ$|LASER_MARK$|PRINT_MARK)", "4.6"),
     (r"^(INS_housing|INS_terminal|INS_lock$|INS_RJ)", "4.7"),
@@ -51,73 +71,112 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(pattern), se
 _OUTSIDE_STO = re.compile(r"^(OTK_|BOX$|BUY$)", re.IGNORECASE)
 
 
-@lru_cache(maxsize=1)
-def sto() -> dict[str, Any]:
-    """СТО как есть (читается один раз за процесс)."""
-    return json.loads(STO_FILE.read_text(encoding="utf-8"))
+def _designation(doc: str | None) -> str:
+    """Обозначение стандарта по короткому имени: «003» / «СТО ФРАК-003-2026» → «СТО ФРАК-003-2026»; None — основной."""
+    key = str(doc or "").strip()
+    if not key:
+        return STO_001
+    for designation in STO_FILES:
+        if key == designation or key == designation.split("-")[1] or designation.endswith(f"-{key}-2026"):
+            return designation
+    raise KeyError(key)
+
+
+@lru_cache(maxsize=None)
+def _load(designation: str) -> dict[str, Any]:
+    return json.loads(STO_FILES[designation].read_text(encoding="utf-8"))
+
+
+def sto(doc: str | None = None) -> dict[str, Any]:
+    """СТО как есть (читается один раз за процесс); без аргумента — СТО ФРАК-001-2026, иначе «003» / обозначение.
+    Неизвестный стандарт — KeyError."""
+    return _load(_designation(doc))
+
+
+def standards() -> list[dict[str, Any]]:
+    """Все стандарты реестра по порядку (001, 003)."""
+    return [_load(designation) for designation in STO_FILES]
+
+
+def _walk(sections: list[dict[str, Any]]):
+    for section in sections:
+        yield section
+        yield from _walk(section.get("subsections") or [])
 
 
 @lru_cache(maxsize=1)
 def _titles() -> dict[str, str]:
-    found: dict[str, str] = {}
+    return {str(section["code"]): str(section["title"]) for document in standards() for section in _walk(document["sections"])}
 
-    def walk(sections: list[dict[str, Any]]) -> None:
-        for section in sections:
-            found[str(section["code"])] = str(section["title"])
-            walk(section.get("subsections") or [])
 
-    walk(sto()["sections"])
-    return found
+@lru_cache(maxsize=1)
+def _designations() -> dict[str, str]:
+    """Код раздела → обозначение стандарта (коды 4.x и 5.x не пересекаются)."""
+    return {str(section["code"]): str(document["designation"])
+            for document in standards() for section in _walk(document["sections"])}
+
+
+def section_designation(section: str) -> str:
+    """Обозначение стандарта, которому принадлежит раздел или строка («4.3» / «4.3.14» → 001, «5.5» → 003)."""
+    code = str(section)
+    found = _designations().get(code)
+    if found is not None:
+        return found
+    parent = code.rsplit(".", 1)[0]
+    return _designations().get(parent) or (STO_003 if code.startswith("5.") else STO_001)
 
 
 @lru_cache(maxsize=1)
 def sto_row_codes() -> frozenset[str]:
-    """Коды строк СТО («4.3.14»): к ним привязаны рисунки стандартов (std_figures)."""
-    found: set[str] = set()
-
-    def walk(sections: list[dict[str, Any]]) -> None:
-        for section in sections:
-            found.update(str(row["code"]) for row in section.get("rows") or [])
-            walk(section.get("subsections") or [])
-
-    walk(sto()["sections"])
-    return frozenset(found)
+    """Коды строк обоих СТО («4.3.14», «5.5.2»): к ним привязаны рисунки стандартов (std_figures). Перенесённые и
+    упразднённые коды 001 (`moved_codes`, `retired_codes`) сюда не входят."""
+    return frozenset(str(row["code"]) for document in standards() for section in _walk(document["sections"])
+                     for row in section.get("rows") or [])
 
 
 def _section_codes(code: str) -> list[str]:
-    """Коды разделов СТО для кода операции по порядку; пусто — раздела нет."""
+    """Коды разделов СТО (обоих стандартов) для кода операции по порядку; пусто — раздела нет."""
     code = str(code or "").strip()
     if not code:
         return []
-    for pattern, section in _RULES:
+    for pattern, sections in _RULES:
         if pattern.search(code):
-            found = section
+            found = [section for _doc, section in sections]
             break
     else:
         return []
-    # Совмещённая операция «CUT_WIRE+1crimp+tin» — резка, опрессовка и лужение в одном: даём все разделы СТО.
-    return [found, *(part for part, pattern in _COMBINED if pattern.search(code) and part != found)]
+    coax = bool(_COAX_OP.search(code))
+    # Совмещённая операция «CUT_WIRE+1crimp+tin» — резка, опрессовка и лужение в одном: даём все разделы СТО;
+    # у коаксиала «+strip»/«+crimp» — ещё и разделы СТО-003.
+    for part, pattern, coax_part in _COMBINED:
+        if pattern.search(code):
+            for extra in (part, coax_part if coax else None):
+                if extra and extra not in found:
+                    found.append(extra)
+    return found
 
 
-def sto_section(code: str) -> dict[str, str] | None:
-    """{section, title} раздела СТО для кода операции; None — раздела нет."""
+def sto_section(code: str) -> dict[str, Any] | None:
+    """{section, title, designation, standards} раздела СТО для кода операции; None — раздела нет.
+
+    `section`/`title` — как раньше, через запятую; `designation` — обозначения через «; »; `standards` — по стандартам:
+    [{designation, section, title}] для печати «по СТО …, разд. …»."""
     sections = _section_codes(code)
     if not sections:
         return None
-    return {"section": ", ".join(sections), "title": "; ".join(_titles()[part] for part in sections)}
+    grouped: dict[str, list[str]] = {}
+    for part in sections:
+        grouped.setdefault(section_designation(part), []).append(part)
+    return {"section": ", ".join(sections), "title": "; ".join(_titles()[part] for part in sections),
+            "designation": "; ".join(grouped),
+            "standards": [{"designation": designation, "section": ", ".join(parts),
+                           "title": "; ".join(_titles()[part] for part in parts)} for designation, parts in grouped.items()]}
 
 
 @lru_cache(maxsize=1)
 def _section_norms() -> dict[str, list[dict[str, str]]]:
-    found: dict[str, list[dict[str, str]]] = {}
-
-    def walk(sections: list[dict[str, Any]]) -> None:
-        for section in sections:
-            found[str(section["code"])] = list(section.get("norms") or [])
-            walk(section.get("subsections") or [])
-
-    walk(sto()["sections"])
-    return found
+    return {str(section["code"]): list(section.get("norms") or [])
+            for document in standards() for section in _walk(document["sections"])}
 
 
 def _clause_items(clauses: str) -> list[str]:
@@ -149,30 +208,34 @@ def sto_norms(code: str) -> list[dict[str, str]]:
     return [{"doc": entry["doc"], "clauses": "п. " + ", ".join(entry["items"]), "subject": entry["subject"]} for entry in merged.values()]
 
 
+_COAX_OP = re.compile(r"(?i)(COAX|FAKRA|HFM)")
+# (раздел 001, шаблон «+…» в коде, раздел 003 для коаксиала)
 _COMBINED = (
-    ("4.2", re.compile(r"\+\d*strip", re.IGNORECASE)),
-    ("4.3", re.compile(r"\+\d*crimp", re.IGNORECASE)),
-    ("4.4.1", re.compile(r"\+tin\b", re.IGNORECASE)),
-    ("4.6", re.compile(r"\+\d*mark", re.IGNORECASE)),
+    ("4.2", re.compile(r"\+\d*strip", re.IGNORECASE), "5.2"),
+    ("4.3", re.compile(r"\+\d*crimp", re.IGNORECASE), "5.3"),
+    ("4.4.1", re.compile(r"\+tin\b", re.IGNORECASE), None),
+    ("4.6", re.compile(r"\+\d*mark", re.IGNORECASE), None),
 )
 
 
 @lru_cache(maxsize=1)
 def _section_rows() -> dict[str, list[dict[str, str]]]:
-    """Строки дефектов каждого раздела СТО; раздел с подразделами — строки всех подразделов по порядку."""
+    """Строки дефектов каждого раздела СТО; раздел с подразделами — строки всех подразделов по порядку.
+    Строка несёт `section` и `designation` своего стандарта."""
     found: dict[str, list[dict[str, str]]] = {}
 
-    def walk(sections: list[dict[str, Any]]) -> list[dict[str, str]]:
+    def walk(sections: list[dict[str, Any]], designation: str) -> list[dict[str, str]]:
         collected: list[dict[str, str]] = []
         for section in sections:
             rows = [{key: str(row.get(key) or "") for key in ("code", "defect", "criterion", "class", "method", "action")}
-                    | {"section": str(section["code"])} for row in section.get("rows") or []]
-            rows += walk(section.get("subsections") or [])
+                    | {"section": str(section["code"]), "designation": designation} for row in section.get("rows") or []]
+            rows += walk(section.get("subsections") or [], designation)
             found[str(section["code"])] = rows
             collected += rows
         return collected
 
-    walk(sto()["sections"])
+    for document in standards():
+        walk(document["sections"], str(document["designation"]))
     return found
 
 
@@ -191,7 +254,7 @@ def sto_defects(codes: list[str]) -> list[dict[str, str]]:
 
 
 def sto_section_defects(section: str) -> list[dict[str, str]]:
-    """Строки дефектов раздела СТО («4.8») с подразделами."""
+    """Строки дефектов раздела СТО («4.13», «5.8») с подразделами."""
     return list(_section_rows().get(section, []))
 
 
@@ -200,5 +263,24 @@ def outside_sto(code: str) -> bool:
     return bool(_OUTSIDE_STO.search(str(code or "").strip()))
 
 
-def sto_reference() -> dict[str, str]:
-    return {"designation": str(sto()["designation"]), "revision": str(sto()["revision"]), "title": str(sto()["title"])}
+def _reference(document: dict[str, Any]) -> dict[str, Any]:
+    return {"designation": str(document["designation"]), "revision": str(document["revision"]), "title": str(document["title"])}
+
+
+def sto_reference(codes: list[str] | None = None) -> dict[str, Any]:
+    """Ссылка на стандарты. Верхний уровень — СТО-001 (как раньше: designation, revision, title); `standards` — по
+    стандартам: обозначение, редакция, название и `sections` — использованные разделы. Без `codes` — все стандарты и все
+    их верхние разделы; с кодами операций — только стандарты, разделы которых эти операции применяют."""
+    if codes is None:
+        grouped = {str(document["designation"]): [str(section["code"]) for section in document["sections"]]
+                   for document in standards()}
+    else:
+        grouped = {}
+        for code in codes:
+            for section in _section_codes(code):
+                used = grouped.setdefault(section_designation(section), [])
+                if section not in used:
+                    used.append(section)
+    grouped = grouped or {STO_001: []}  # операции без разделов: печатный заголовок всё равно называет основной стандарт
+    return {**_reference(sto()), "standards": [{**_reference(sto(designation)), "sections": sections}
+                                               for designation, sections in grouped.items()]}

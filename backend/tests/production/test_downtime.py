@@ -16,6 +16,8 @@ from app.shared.persistence import AuditEventRow
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_work_time_log import _assigned_task
 
+pytestmark = pytest.mark.usefixtures("stats_from_start")
+
 FITTER = {"myops": "edit"}
 
 

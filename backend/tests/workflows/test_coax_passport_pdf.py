@@ -713,3 +713,33 @@ def test_section_3_names_the_assembly_without_its_length_and_gives_the_length_in
                            "обозначение FRX.831К.КБ2, заводской номер FRX.831К.КБ2.1, по чертежу")
     assert "ОТК подтверждает соответствие" in text
     assert "сборка требованиям не соответствует" in acceptance_text(passport, "FRX.831К.КБ2.1", False)
+
+
+def test_charts_and_peaks_stay_inside_the_measured_band():
+    """Стенд качает 23–18000 МГц, замер заявлен на 1–6000: графики, шкалы и пики — только из полосы замера."""
+    from app.workflows.coax_passport_pdf import chart_panels, coax_passport_pdf, loss_series, peak, vswr_series
+
+    passport = _v3_passport()
+    measurement = passport["checks"][0]["measurement"]
+    measurement["band_mhz"] = [1, 6000]
+
+    def stretch(name, extra):
+        trace = next(item for item in measurement["traces"] if item["name"] == name)
+        trace["trace"] = [{"mhz": 23, "value": trace["trace"][0]["value"]}, *trace["trace"],
+                          *({"mhz": mhz, "value": value} for mhz, value in extra)]
+
+    stretch("S11", [(10800, 2.02), (18000, 1.9)])
+    stretch("S21", [(10800, 10 ** (-14 / 20)), (18000, 10 ** (-12 / 20))])
+    stretch("S12", [(10800, 10 ** (-14 / 20))])
+    check = passport["checks"][0]
+    assert max(mhz for _label, points in vswr_series(check) for mhz, _value in points) <= 6000
+    assert max(mhz for _label, points in loss_series(check) for mhz, _value in points) <= 6000
+    assert peak(loss_series(check))[0] <= 6000
+    panels = chart_panels(passport)
+    assert all(mhz <= 6000 for panel in panels for mhz, _value in panel.points)
+    assert panels[2].scale.maximum <= 3.0           # шкала затухания — по значениям в полосе, не до 14 дБ
+    assert max(value for _mhz, value in panels[0].points) < 1.5
+    assert "10,80 ГГц" not in " ".join(_text(coax_passport_pdf(passport)).split())
+    # Без полосы — как раньше, все точки.
+    del measurement["band_mhz"]
+    assert max(mhz for _label, points in vswr_series(check) for mhz, _value in points) == 18000

@@ -33,6 +33,7 @@ function mount(issues: TdIssue[], findings: TdFinding[] = [], extra?: (path: str
     if (custom) return custom;
     if (path.endsWith("/normcontrol")) return json({ findings });
     if (path.endsWith("/print")) return json({ issue: issues[0], card: {}, sto_sections: {}, changes: [], sto: { designation: "СТО", revision: "1" } });
+    if (path.endsWith("/api/techcards/sto?doc=003")) return json({ designation: "СТО-003" });
     if (path.endsWith("/api/techcards/sto")) return json({ designation: "СТО" });
     if (path.endsWith("/td-issues") && method === "GET") return json(issues);
     return json(issues[0], 201);
@@ -162,6 +163,8 @@ it("print buttons call the print functions", async () => {
   await waitFor(() => expect(openTdKitPrint).toHaveBeenCalledTimes(1));
   fireEvent.click(screen.getByRole("button", { name: "Печать СТО" }));
   await waitFor(() => expect(openStoPrint).toHaveBeenCalledTimes(1));
+  // СТО-001 и СТО-003 — одним листом печати.
+  expect(vi.mocked(openStoPrint).mock.calls[0][0]).toEqual([{ designation: "СТО" }, { designation: "СТО-003" }]);
   fireEvent.click(screen.getByRole("button", { name: "Сопроводительный лист" }));
   const dialog = await screen.findByRole("dialog", { name: "Сопроводительный лист" });
   fireEvent.change(within(dialog).getByLabelText("Заводской номер"), { target: { value: "17" } });

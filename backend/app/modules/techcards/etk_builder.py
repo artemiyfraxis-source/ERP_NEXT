@@ -2167,7 +2167,7 @@ def _vswr_scope(control: Mapping[str, Any] | None) -> str:
     return ""
 
 
-# Assembly VSWR method (СТО ФРАК-002-2026, 12.3; СТО ФРАК-001-2026, 4.8.16 «с двух концов»): a two-port sweep gives
+# Assembly VSWR method (СТО ФРАК-002-2026, 12.3; СТО ФРАК-003-2026, 5.8.1 (КСВН; прежний 4.8.16) «с двух концов»): a two-port sweep gives
 # S11 from side А and S22 from side Б; a one-port check with a matched load is only the agreed fallback. Torques —
 # СТО ФРАК-002-2026, appendix Б (Planar РЭ ч. 1 п. 4.6, РЭ АКМ п. 6.2.3–6.2.4). Warm-up — РЭ ч. 1, табл. 17.
 VSWR_METHOD = "СТО ФРАК-002-2026"
