@@ -49,18 +49,21 @@ def parse_number(value: object) -> float | None:
     return float(found.group().replace(",", ".")) if found else None
 
 
-# A number in a КСВ cell with what stands before and after it: «f» / «f =» / «при» before — the frequency of a condition
-# («при f ≤ 2», «при 2»), even without its unit; «≤» / «<» / «не более» before — a limit; a unit after (ГГц, МГц, дБ, мм,
-# шт…) — a frequency, a loss, a size or a count, never a VSWR («КСВН ≤1,25 при f ≤ 6 ГГц»).
+# A number in a КСВ cell with what stands before and after it: «f» / «при» / «частоте» before, optionally with «=», «:»,
+# a comparison, «до» or «от» («при f ≤ 2», «при 2», «f>2,4», «при f до 2», «при частоте 2») — the frequency of a
+# condition, even without its unit; «≤» / «<» / «не более» before — a limit; a unit after (ГГц, G, дБ, мм, м, °C, Ом,
+# шт…) — a frequency, a loss, a size, a temperature or a count, never a VSWR («КСВН ≤1,25 при f ≤ 6 ГГц»).
 _VSWR_TOKEN = re.compile(
-    r"((?<![^\W\d_])(?:f\s*=?|при)\s*)?((?:[≤<]|не\s+более)\s*)?(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)"
-    r"(\s*(?:ГГц|МГц|кГц|Гц|GHz|MHz|kHz|Hz|дБ|dB|%|мм|mm|шт|pcs))?",
+    r"((?<![^\W\d_])(?:f|при(?:\s+f)?|частот[а-яё]*)\s*(?:[=:]|[<>≤≥]=?|до|от)?\s*)?"
+    r"((?:[≤<]|не\s+более)\s*)?(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)"
+    r"(\s*(?:ГГц|МГц|кГц|Гц|GHz|MHz|kHz|Hz|G(?![a-z])|дБ|dB|%|мм|mm|см|cm|м(?![а-яё])|m(?![a-z])|шт|pcs"
+    r"|°\s*[CС]|Ом|Ω|Вт|W(?![a-z])))?",
     re.IGNORECASE)
 VSWR_CEILING = 3.0  # a connector VSWR is never ≥ 3; such a number in the cell is a frequency or a count
 
 
 def _in_brackets(text: str) -> list[bool]:
-    """Per character: inside round brackets — a remark («(2 шт)», «(кабель 1,5 мм)»), not the cell's value."""
+    """Per character: inside round brackets — a remark («(2 шт)», «(кабель ≤ 2 м)»), not the cell's value."""
     depth, inside = 0, []
     for char in text:
         depth += char == "("
@@ -70,24 +73,27 @@ def _in_brackets(text: str) -> list[bool]:
 
 
 def parse_vswr(value: object) -> float | None:
-    """КСВ of a connector from the БД.КОАКС cell, or None. Numbers followed by a unit (ГГц, МГц, дБ, мм, шт…), numbers of
-    a condition («≤1,25 при f ≤ 2», «при 2» — review #1124) and numbers outside 1 ≤ КСВ < 3 are not a VSWR. A cell with
-    limits by band («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the worst of its limits, never the first (the
-    best) band (audit 01.12.2026: 708К. got 1,07 instead of 1,22); no limit — the worst of its plain numbers in 1…3
-    outside brackets («1,07 (0–1 ГГц); 1,22 (0–6 ГГц)» → 1,22; «0–6 ГГц: 1,25» → 1,25; «1,25 (2 шт)» → 1,25: a remark
-    in brackets is not a band value)."""
+    """КСВ of a connector from the БД.КОАКС cell, or None. Numbers followed by a unit (ГГц, дБ, мм, м, °C, шт…), numbers
+    of a condition («≤1,25 при f ≤ 2», «при 2», «при f до 2» — review #1124) and numbers outside 1 ≤ КСВ < 3 are not a
+    VSWR. Of the rest, the first non-empty group wins, the worst (max) number of it: limits outside brackets, by band
+    («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)» → 1,22, never the first band — audit 01.12.2026: 708К. got 1,07
+    instead of 1,22); plain numbers outside brackets («1,07 (0–1 ГГц); 1,22 (0–6 ГГц)» → 1,22; «0–6 ГГц: 1,25» → 1,25);
+    limits inside brackets («(≤1,25)»). A remark in brackets never beats the value outside it («1,25 (2 шт)», «1,3 (≤2)»
+    → the outside value; review #1135) — a wrong pick only ever weakens the norm, so the rule leans to the outside value."""
     text = str(value or "")
     inside = _in_brackets(text)
-    limits, plain = [], []
+    limits, plain, remarks = [], [], []
     for found in _VSWR_TOKEN.finditer(text):
         condition, prefix, number, unit = found.groups()
         if (unit or "").strip() or condition:
             continue
-        if prefix:
-            limits.append(float(number.replace(",", ".")))
-        elif not inside[found.start(3)]:
-            plain.append(float(number.replace(",", ".")))
-    for numbers in (limits, plain):
+        number = float(number.replace(",", "."))
+        if inside[found.start(3)]:
+            if prefix:
+                remarks.append(number)
+        else:
+            (limits if prefix else plain).append(number)
+    for numbers in (limits, plain, remarks):
         numbers = [number for number in numbers if 1 <= number < VSWR_CEILING]
         if numbers:
             return max(numbers)

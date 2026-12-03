@@ -41,6 +41,10 @@ def test_vswr_cell_is_free_text_with_a_decimal_comma(text, value):
     # review #1135: a count, a size or a condition next to the value is not the worst band
     ("1,25 (2 шт)", 1.25), ("1,2 (кабель 1,5 мм)", 1.2), ("1,25 при 2", 1.25), ("1,25 при F=2", 1.25),
     ("1,25 при f=2,5", 1.25), ("1,3 (4 слоя 2)", 1.3),
+    # review #1135, round 2: a limit in a remark never beats the value outside it; more units and condition forms
+    ("≤1,3 (кабель ≤ 2 м)", 1.3), ("1,3 (≤2)", 1.3), ("1,3 2 м", 1.3), ("≤1,3 при 25 °C", 1.3),
+    ("1,3 при f до 2", 1.3), ("1,3 при частоте 2", 1.3), ("1,3 f≥2", 1.3), ("1,3 f<=2", 1.3), ("1,3 при f: 2", 1.3),
+    ("1,3 f>2,4", 1.3), ("1,3 2.4G", 1.3), ("(≤1,25)", 1.25),
     # strings of the repo's connector data stay as they were
     ("≤1,398 до 12,4 ГГц (1,15 + 0,02·f; ориентир — Радиолаб, серия SMA)", 1.398), ("≤1,60", 1.6), ("1,35", 1.35),
 ])
