@@ -239,6 +239,15 @@ def requested(uow, *, actor_id: UUID, key: str | None, request: str) -> dict | N
         return _view(row)
 
 
+def job_with_key(uow, key: str) -> dict | None:
+    """The job made with this retry key by anybody (an automatic print that must go out once per event, whoever's
+    decision triggered it), or None."""
+    with uow:
+        row = _session(uow).scalar(select(DocumentPrintJobRow).where(DocumentPrintJobRow.idempotency_key == key)
+                                   .order_by(DocumentPrintJobRow.created_at).limit(1))
+        return _view(row) if row is not None else None
+
+
 def queued(uow_factory, *, actor, key: str | None, request: dict, build: Callable[[str], dict]) -> dict:
     """«Печать», «Пробная страница», «Напечатать копию» with a retry key: the job this key made already, or
     `build(fingerprint)` — the new one. A concurrent twin that wins the unique index answers its own job."""

@@ -134,10 +134,44 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def public_batch(passport: Mapping[str, Any]) -> dict[str, Any]:
+    """Изделие задания с паспортом на партию (владелец 03.12.2026): номер паспорта на партию, количество и номера
+    партии, контроль ОТК, технические данные и проверенные изделия; без фамилий, номера задания и внутренних id."""
+    product, etk = passport.get("product") or {}, passport.get("etk") or {}
+    certificate = passport.get("certificate") or {}
+    item = passport.get("item") or {}
+    accepted = bool(passport.get("quantity"))
+    in_batch = bool(item.get("in_batch"))
+    control = passport.get("control") or {}
+    return {
+        "kind": "batch",
+        "number": passport.get("number") or "",
+        "factory_number": item.get("factory_number") or product.get("factory_number") or "",
+        "name": product.get("name") or etk.get("product_name") or "",
+        "order": certificate.get("order_number") or product.get("project") or "",
+        "customer": certificate.get("customer") or "",
+        "made_on": certificate.get("made_on") or "",
+        "decision": "Годно — принято ОТК в составе партии" if in_batch else "",
+        "date": day(passport.get("inspected_at")) if accepted else "",
+        "passed": in_batch,
+        "quantity": f"{passport.get('quantity') or 0} шт.",
+        "numbers": (passport.get("numbers") or {}).get("text") or "",
+        "control": str(control.get("line") or ""),
+        "technical": [{"title": str(group.get("title") or ""),
+                       "rows": [(str(row.get("label") or ""), str(row.get("value") or "")) for row in group.get("rows") or ()]}
+                      for group in passport.get("technical") or ()],
+        "checklist": [(str(row.get("title") or ""), str(row.get("criterion") or ""),
+                       RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
+        "downloadable": accepted and in_batch,
+    }
+
+
 def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
     """Только то, что видит владелец изделия: без id, номера задания, позиции, инвентарных номеров и фамилий."""
     if passport.get("kind") == ITEM:
         return public_any_item(passport)
+    if passport.get("kind") == "batch":
+        return public_batch(passport)
     product, etk = passport.get("product") or {}, passport.get("etk") or {}
     certificate = passport.get("certificate") or {}
     norm = passport.get("norm") or {}
@@ -277,8 +311,31 @@ def _item_body(view: Mapping[str, Any]) -> list[str]:
     return parts
 
 
+def _batch_body(view: Mapping[str, Any]) -> list[str]:
+    """Изделие в паспорте на партию: решение, партия (количество, номера, контроль ОТК), данные ЭТК, проверки."""
+    if not view["decision"]:
+        return ['<p class="pending">Приёмка ОТК не проведена: паспорт на партию выдаётся после приёмки изделия ОТК.</p>']
+    parts = [f'<p class="verdict">{escape(view["decision"])}</p>', '<table class="fields"><tbody>',
+             _rows((("Дата решения", view["date"]), ("Паспорт на партию", view["number"]),
+                    ("Количество в партии", view["quantity"]), ("Заводские номера партии", view["numbers"]),
+                    ("Контроль ОТК", view["control"]))), '</tbody></table>']
+    for group in view["technical"]:
+        if group["rows"]:
+            parts += [f'<h2>{escape(group["title"])}</h2><table class="fields"><tbody>', _rows(group["rows"]),
+                      '</tbody></table>']
+    if view["checklist"]:
+        parts.append('<h2>Проверенные ОТК изделия партии</h2><table class="values"><thead><tr><th>Заводской №</th>'
+                     '<th>Проверка / норма</th><th>Результат</th></tr></thead><tbody>')
+        parts += [f'<tr><td>{escape(title)}</td><td>{escape(criterion)}</td><td>{escape(result)}</td></tr>'
+                  for title, criterion, result in view["checklist"]]
+        parts.append('</tbody></table>')
+    return parts
+
+
 def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
-    title = f"Паспорт {document_designation(view['factory_number'])}"
+    batch = view.get("kind") == "batch"
+    shown = view["number"] if batch else document_designation(view["factory_number"])
+    title = f"Паспорт {shown}"
     requisites = "<br>".join(escape(line) for line in REQUISITES)
     made = view["made_on"]
     made_text = f"{made[8:10]}.{made[5:7]}.{made[:4]}" if len(made) >= 10 else ""
@@ -287,8 +344,9 @@ def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
         '<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">',
         f'<title>{escape(title)}</title><style>{PUBLIC_STYLE}</style></head><body><main>',
         f'<header class="top"><div class="brand"><img src="{logo_data_uri()}" alt="Fraxis"><div class="requisites">{requisites}</div></div>',
-        '<div class="doc"><div class="kind">Электронный паспорт изделия<small>Quality certificate</small></div>',
-        f'<h1 class="number">{escape(document_designation(view["factory_number"]))}</h1>',
+        f'<div class="doc"><div class="kind">{"Паспорт на партию" if batch else "Электронный паспорт изделия"}'
+        f'<small>{"Batch passport" if batch else "Quality certificate"}</small></div>',
+        f'<h1 class="number">{escape(shown)}</h1>',
         f'<div class="meta">{"Дата выдачи <b>" + escape(view["date"]) + "</b>" if view["date"] else ""}</div></div></header>',
         '<h2>Изделие</h2><table class="fields"><tbody>',
         _rows((("Наименование изделия", view["name"]), ("Заводской №", view["factory_number"]),
@@ -296,7 +354,7 @@ def public_item_passport_html(view: Mapping[str, Any], *, pdf_path: str) -> str:
         '</tbody></table>',
         '<h2>Приёмка ОТК</h2>',
     ]
-    parts += _item_body(view) if view.get("kind") == ITEM else _vswr_body(view)
+    parts += (_batch_body(view) if batch else _item_body(view) if view.get("kind") == ITEM else _vswr_body(view))
     if view.get("downloadable"):
         parts.append(f'<div class="actions"><a class="download" href="{escape(pdf_path, quote=True)}">Скачать PDF</a></div>')
     parts.append('<footer>ООО «ЗЭП «ФРАКСИС» · Паспорт качества — документ ОТК изготовителя. '

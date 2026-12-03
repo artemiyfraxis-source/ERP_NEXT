@@ -167,8 +167,15 @@ def _written(writer) -> bytes:
 @router.post("/tasks/{task_id}/passports/print")
 def print_task_passports(task_id: UUID, payload: PrintInput, principal: Printer, now: Now, factory: Factory,
                          techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
-    """«Печать паспортов задания»: паспорта всех принятых ОТК изделий задания — одним PDF (по 50 листов)."""
+    """«Печать паспортов задания»: паспорта всех принятых ОТК изделий задания — одним PDF (по 50 листов); задание с
+    паспортом на партию — один паспорт на партию."""
+    from .batch_passport import batch_pdf_of, is_batch_task
+
     task = _task(factory, task_id)
+    if is_batch_task(techcards, task):
+        content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)
+        job = _queue(warehouse, content, name, principal.actor, now, f"passports:{payload.idempotency_key}:1")
+        return {"jobs": [job], "items": [name.removeprefix("Паспорт ").removesuffix(".pdf")]}
     with factory() as uow:
         serials = sorted((serial for serial in uow.serials.list_for_task(task.id) if _passed_otk(uow, serial)),
                          key=lambda serial: serial.position)
@@ -235,6 +242,17 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     except (ProductionValidationError, ConcurrentProductionUpdate) as error:
         log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
         return "not_accepted"
+    from .batch_passport import is_batch_task, print_batch_when_complete
+
+    if is_batch_task(techcards, task):
+        # Образец выборки «Годен» по замеру — сданные изделия его группы принимаются по выборке; паспорт — на партию.
+        from .otk_sample import accept_covered
+
+        try:
+            accept_covered(task, actor, now, factory, techcards, refs)
+        except (ProductionValidationError, ConcurrentProductionUpdate, KeyError) as error:
+            log.info("ОТК %s: приёмка по выборке не выполнена — %s", task.number, error)
+        return "accepted:" + print_batch_when_complete(task, actor, now, factory, techcards, refs, warehouse)
     return "accepted:" + print_after_accept(task, serial.position, f"auto:{measurement_id}", actor, now, factory,
                                             techcards, refs, warehouse)
 
@@ -242,7 +260,12 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
 def print_after_accept(task, position: int, key: str, actor: Actor, now: datetime, factory, techcards, refs,
                        warehouse) -> str:
     """Паспорт только что принятого изделия — на принтер ОТК, если там включено «сразу после замера». Сбой печати
-    приёмку не отменяет: он в журнале воркера, паспорт перепечатывают кнопкой. → printed | print_off | no_printer."""
+    приёмку не отменяет: он в журнале воркера, паспорт перепечатывают кнопкой. Задание с паспортом на партию —
+    паспорта изделий нет (`batch`). → printed | print_off | no_printer | batch."""
+    from .batch_passport import is_batch_task
+
+    if is_batch_task(techcards, task):
+        return "batch"
     chosen = document_print.passport_printer(warehouse(), now)
     if chosen is None:
         return "no_printer"
@@ -272,6 +295,13 @@ def print_box_after_accept(payload: dict, now: datetime, factory, techcards, ref
     """Коробка принята ОТК партией: паспорта её принятых изделий — на принтер ОТК одним заданием (по 50 листов), если
     там включено «сразу». → printed:<N> | print_off | no_printer | nothing | print_failed."""
     box_id, task_id, actor = _box_payload(payload)
+    from .batch_passport import is_batch_task, print_batch_when_complete
+
+    with factory() as uow:
+        task = uow.production.get(task_id)
+    if task is not None and is_batch_task(techcards, task):
+        # Паспорт на партию — когда решено последнее изделие задания; паспортов изделий коробки нет.
+        return "batch:" + print_batch_when_complete(task, actor, now, factory, techcards, refs, warehouse)
     chosen = document_print.passport_printer(warehouse(), now)
     if chosen is None:
         return "no_printer"

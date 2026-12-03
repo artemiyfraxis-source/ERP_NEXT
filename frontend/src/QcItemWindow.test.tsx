@@ -169,3 +169,35 @@ it("shows the insertion-loss norm right after the VSWR row with the measurement'
   expect(lossCriterion({ ...loss, norm_db: null, reason: "нет данных: длина сборки" })).toBe("норма не задана (нет данных: длина сборки)");
   expect(lossLine({ ...loss, verdict: null })).toBe("");
 });
+
+it("a non-sample item of a sampled batch shows «Вне выборки» instead of the checklist; accepted by sample says so", async () => {
+  const otk = { mode: "sample" as const, every: 50, text: "1 из 50", escalated: false, escalation_reason: "" };
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { otk_sample: false, otk_control: otk }));
+  const { unmount } = render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} sampleOf="FRX.831К.КБ1.1" onChanged={vi.fn()} />);
+  expect(await screen.findByText("Вне выборки — принимается по образцу FRX.831К.КБ1.1")).toBeInTheDocument();
+  expect(screen.queryByRole("table", { name: "Чек-лист ОТК изделия" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Годен" })).toBeNull();
+  // «На доработку» и «Брак» остаются: они переводят партию на сплошной контроль; замера КСВН нет.
+  expect(screen.getByRole("button", { name: "Вернуть на доработку…" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Брак…" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Снять с ВАЦ" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Загрузить файл замера" })).toBeNull();
+  unmount();
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { otk_sample: false, accepted_by_sample: true, state: "accepted", state_name: "Годен", otk_control: otk }));
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} onChanged={vi.fn()} />);
+  expect(await screen.findByText("Принято по выборке")).toBeInTheDocument();
+});
+
+it("a sample item keeps its checklist", async () => {
+  open(card({}, { otk_sample: true, otk_control: { mode: "sample", every: 50, text: "1 из 50", escalated: false, escalation_reason: "" } }));
+  expect(await screen.findByRole("table", { name: "Чек-лист ОТК изделия" })).toBeInTheDocument();
+});
+
+it("«Без проверки»: an item has no «Годен», but «На доработку» and «Брак» stay", async () => {
+  const otk = { mode: "none" as const, every: null, text: "без проверки", escalated: false, escalation_reason: "" };
+  open(card({}, { otk_sample: false, otk_control: otk }));
+  expect(await screen.findByText(/Проверка не требуется/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Годен" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Вернуть на доработку…" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Брак…" })).toBeInTheDocument();
+});

@@ -3,7 +3,7 @@
 // проекта в окне: КБ проекта, под каждой изделия по заводским номерам с состоянием паспорта и «Открыть» (электронный
 // паспорт), «PDF» (архив), «Печать». Нет паспорта — почему. Номеров заданий «ПЗ-…» нет (их нет и в ответе сервера).
 import { useEffect, useState } from "react";
-import { failureText, productionApi, type PassportItem, type PassportProject, type PassportProjectCard } from "./api";
+import { failureText, productionApi, type PassportBatch, type PassportItem, type PassportProject, type PassportProjectCard } from "./api";
 import { printPassportPdf } from "./coaxPassportPrint";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay } from "./format";
@@ -15,6 +15,10 @@ const STATUS_TEXT: Record<PassportItem["status"], string> = {
 };
 const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" | "neutral" | "warning"> = {
   issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral", accepted_open_box: "info",
+};
+
+const BATCH_STATUS: Record<PassportBatch["status"], { text: string; tone: "success" | "info" | "neutral" }> = {
+  issued: { text: "Выдан", tone: "success" }, ready: { text: "Готов к выдаче", tone: "info" }, not_accepted: { text: "Не принято ОТК", tone: "neutral" },
 };
 
 const projectColumns: DataColumn<PassportProject>[] = [
@@ -64,7 +68,7 @@ export function PassportProjectView({ project, close }: { project: string; close
 
   useEffect(() => { setCard(null); void load(); }, [project]);
 
-  function print(item: PassportItem) {
+  function print(item: { pdf_url: string; status: string }) {
     printPassportPdf(item.pdf_url);
     // Первая печать «Годно» кладёт паспорт в архив — состояние меняется на «Выдан».
     if (item.status === "ready") window.setTimeout(() => void load(), 1500);
@@ -81,7 +85,27 @@ export function PassportProjectView({ project, close }: { project: string; close
   </section>;
 }
 
-function PassportProjectBody({ card, print }: { card: PassportProjectCard; print: (item: PassportItem) => void }) {
+/** Паспорт на партию: одна строка на задание — номер «ПС.….П1», сколько изделий принято, диапазон заводских номеров. */
+function PassportBatchTable({ batches, print }: { batches: PassportBatch[]; print: (item: { pdf_url: string; status: string }) => void }) {
+  return <table className="passport-items passport-batches" aria-label="Паспорта на партию">
+    <thead><tr><th scope="col">Паспорт на партию</th><th scope="col">Принято</th><th scope="col">Заводские №</th><th scope="col">Статус</th><th scope="col">Дата</th><th scope="col" aria-label="Действия" /></tr></thead>
+    <tbody>{batches.map((batch) => <tr key={batch.task_id}>
+      <td className="fn">{batch.number}</td>
+      <td className="num">{batch.quantity} из {batch.task_quantity} шт</td>
+      <td className="fn">{batch.numbers || "—"}</td>
+      <td><StatusChip status={BATCH_STATUS[batch.status].text} tone={BATCH_STATUS[batch.status].tone} />
+        {batch.version && batch.version > 1 ? <span className="muted"> · версия {batch.version}</span> : null}</td>
+      <td className="num">{formatDay(batch.issued_at)}</td>
+      <td>{batch.pdf_url ? <span className="passport-actions">
+        {batch.public_url && <a className="link-button" href={batch.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
+        <a className="link-button" href={batch.pdf_url} target="_blank" rel="noopener">PDF</a>
+        <button type="button" className="link-button" aria-label={`Печать ${batch.number}`} onClick={() => print(batch)}>Печать</button>
+      </span> : <span className="muted">{batch.reason}</span>}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+function PassportProjectBody({ card, print }: { card: PassportProjectCard; print: (item: { pdf_url: string; status: string }) => void }) {
   return <>
     <dl className="passport-head">
       <div><dt>Проект</dt><dd>{card.project}</dd></div>
@@ -89,8 +113,9 @@ function PassportProjectBody({ card, print }: { card: PassportProjectCard; print
       <div><dt>Паспортов</dt><dd className="num">{card.passports} из {card.items}</dd></div>
     </dl>
     {card.kbs.map((kb) => <section key={kb.item} className="passport-kb" aria-label={kb.item}>
-      <h3>{kb.item}{kb.name && <span className="muted"> · {kb.name}</span>}<span className="page-count">{kb.items.length}</span></h3>
-      <table className="passport-items">
+      <h3>{kb.item}{kb.name && <span className="muted"> · {kb.name}</span>}<span className="page-count">{kb.items.length + (kb.batches?.length ?? 0)}</span></h3>
+      {kb.batches && kb.batches.length > 0 && <PassportBatchTable batches={kb.batches} print={print} />}
+      {(kb.items.length > 0 || !kb.batches?.length) && <table className="passport-items">
         <thead><tr><th scope="col">Заводской №</th><th scope="col">Паспорт</th><th scope="col">Дата</th><th scope="col" aria-label="Действия" /></tr></thead>
         <tbody>{kb.items.map((item, index) => <tr key={item.factory_number ?? `none-${index}`}>
           <td className="fn">{item.factory_number ?? "—"}</td>
@@ -103,7 +128,7 @@ function PassportProjectBody({ card, print }: { card: PassportProjectCard; print
             <button type="button" className="link-button" onClick={() => print(item)}>Печать</button>
           </span> : <span className="muted">{item.reason}</span>}</td>
         </tr>)}</tbody>
-      </table>
+      </table>}
     </section>)}
   </>;
 }
