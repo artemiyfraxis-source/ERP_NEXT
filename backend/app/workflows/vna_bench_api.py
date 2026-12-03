@@ -45,6 +45,7 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
+from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
@@ -2894,6 +2895,7 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
             result.append({**entry, **connector_kind(entry["series"]), "wires": sorted(entry["wires"]),
                            "cable_types": kinds, "generic": entry["maker"] == GENERIC_MAKER,
                            "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
+        unify_series(result)   # «FAKRA» и «Fakra» — одна серия в списке
         result.sort(key=lambda entry: entry["article"].casefold())
         # Maker cards first in the picker (owner 02.12.2026: «RG-58 C/U, Baltic Signal BS1889» — the cable the shop buys).
         makers = sorted((card.name for card in cards if card.name and card.is_maker_card), key=str.casefold)
