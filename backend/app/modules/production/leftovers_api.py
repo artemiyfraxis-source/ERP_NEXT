@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .api import production_uow_factory
+from .api import production_read_uow_factory
 from .application import UnitOfWork
 from .leftovers import Leftover, leftovers
 
@@ -39,7 +39,7 @@ def _result(item: Leftover) -> dict:
 @router.get("")
 def list_leftovers(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         every = uow.boxes.list(limit=_BOX_LIMIT)

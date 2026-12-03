@@ -351,6 +351,16 @@ def production_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
     return factory
 
 
+def production_read_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
+    """GET screens only: a read-only unit of work without the production-resources lock, so a read never queues
+    behind a writer (prod 23.11). configure_database wires it next to the writer; a test app that wires only the
+    writer reads through it. Anything that writes, flushes or locks stays on production_uow_factory."""
+    factory = getattr(request.app.state, "production_read_uow_factory", None)
+    if callable(factory):
+        return factory
+    return production_uow_factory(request)
+
+
 def techcards_uow_factory(request: Request) -> Callable[[], TechcardsUnitOfWork] | None:
     factory = getattr(request.app.state, "techcards_uow_factory", None)
     return factory if callable(factory) else None
@@ -362,9 +372,13 @@ def closed_kbs(request: Request) -> frozenset[str]:
     techcards = getattr(state, "techcards_uow_factory", None)
     if not callable(techcards):
         return frozenset()
+    production = getattr(state, "production_read_uow_factory", None)  # a pure read: no production-resources lock
+    if not callable(production):
+        production = getattr(state, "production_uow_factory", None)
     return closed_kb_keys(
-        techcards, *(getattr(state, name, None) if callable(getattr(state, name, None)) else None for name in (
-            "production_uow_factory", "fulfillment_uow_factory", "shipping_uow_factory",
+        techcards, production if callable(production) else None,
+        *(getattr(state, name, None) if callable(getattr(state, name, None)) else None for name in (
+            "fulfillment_uow_factory", "shipping_uow_factory",
         )),
     )
 
@@ -610,7 +624,7 @@ def _execution(operation):
 @router.get("/tasks")
 def tasks(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     after: UUID | None = None,
     task: UUID | None = None,
@@ -639,7 +653,7 @@ def operation_resources(
     task_id: UUID,
     operation_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     operator_ids: Annotated[list[UUID] | None, Query(max_length=100)] = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -660,7 +674,7 @@ def operation_resources(
 def traceability(
     q: Annotated[str, Query(min_length=1, max_length=128)],
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         nodes, edges = uow.genealogy.search(q)
@@ -841,7 +855,7 @@ def _remaining(task: ProductionTask, operation, viewed: UUID, outputs, result: d
 @router.get("/my")
 def my_operations(
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     operator_id: UUID | None = None,
 ) -> dict:
@@ -941,7 +955,7 @@ def available_inputs(
     task_id: UUID,
     operation_id: UUID,
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     operator_id: UUID | None = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -1175,7 +1189,7 @@ def operation_etk(
 def task_harness(
     task_id: UUID,
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
     """Сохранённый чертёж жгута позиции задания — только чтение, без истории версий; раздел «Проекты» монтажнику не
@@ -1199,7 +1213,7 @@ def operation_etk_sketches(
     task_id: UUID,
     operation_id: UUID,
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
     """Эскизы выданной ЭТК этого задания: тот же доступ, что у самой ЭТК; раздел техкарт монтажнику не нужен."""
@@ -1224,7 +1238,7 @@ def operation_etk_sketch(
     operation_id: UUID,
     operation_key: str,
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> Response:
     """Картинка эскиза: только из выданной ЭТК этого задания, ключ ищется среди её эскизов."""
@@ -1266,7 +1280,7 @@ def _input_limit(uow, session: WorkSession) -> str | None:
 @router.get("/my/execution")
 def my_execution(
     principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     operator_id: UUID | None = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -1286,7 +1300,7 @@ def my_execution(
 @router.get("/boxes")
 def boxes(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     task_id: UUID | None = None,
     q: str = "",
 ) -> dict:
@@ -1323,7 +1337,7 @@ def shipped_task_ids(uow: UnitOfWork, tasks) -> set[UUID]:
 @router.get("/finished-goods-ready")
 def finished_goods_ready(
     _principal: Annotated[Principal, Depends(shipping_warehouse_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         tasks = {task.id: task for task in uow.production.list(limit=10_000)}
@@ -1442,7 +1456,7 @@ def manual_output(
 @router.get("/work-time")
 def work_time_log(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     date_from: date,
     date_to: date,
     operator_id: UUID | None = None,
@@ -1457,7 +1471,7 @@ def work_time_log(
 @router.get("/work-time/summary")
 def work_time_summary(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     date_from: date,
     date_to: date,
     by: str = "operation_code",
@@ -1483,7 +1497,7 @@ def work_time_summary(
 def box_outputs(
     box_id: UUID,
     _principal: Annotated[Principal, Depends(production_view_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         rows = uow.outputs.active_for_box(box_id)
@@ -1528,7 +1542,7 @@ def handoff_execution_box(box_id: UUID, payload: HandoffBoxPayload, principal: A
 @router.get("/defects")
 def defects(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         rows = uow.defects.list()
@@ -1589,7 +1603,7 @@ def instrument_result(item, files=(), *, now: datetime,
 def instruments(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         rows = uow.instruments.list()
@@ -1605,7 +1619,7 @@ def instruments(
 @router.get("/instruments/next-number")
 def next_number(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         return {"inventory_number": next_instrument_number(uow.instruments)}
@@ -1678,7 +1692,7 @@ def serve_instrument_file(
     instrument_id: UUID,
     file_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> Response:
     with uow_factory() as uow:
         item = uow.instrument_files.get(instrument_id, file_id)
@@ -1746,7 +1760,7 @@ def inspect_execution_box(
 @router.get("/qc/rejections")
 def qc_rejections(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         rows = []
@@ -1800,7 +1814,7 @@ def decide_qc_rejection_route(
 def task_serials(
     task_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         task = uow.production.get(task_id)
@@ -1819,7 +1833,7 @@ def task_serials(
 @router.get("/launchable")
 def launchable(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
 ) -> dict:
@@ -1850,7 +1864,7 @@ def _ready(techcards_factory: Callable[[], TechcardsUnitOfWork], closed: frozens
 @router.get("/operators")
 def operators(
     principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         rows = uow.operators.list()
@@ -2076,7 +2090,7 @@ def apply_schedule(
 @router.get("/calendar")
 def calendar(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         holidays = uow.calendar.holidays()
@@ -2128,7 +2142,7 @@ def replace_calendar(
 @router.get("/skills")
 def skills(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)] = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -2238,7 +2252,7 @@ def task_flow(
     task_id: UUID,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
     view = _execution(lambda: flow_view(task_id, uow_factory(), now))

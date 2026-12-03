@@ -10,7 +10,7 @@ import re
 from typing import Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, delete, func, or_, select, text, update, false
+from sqlalchemy import JSON, event, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, delete, func, or_, select, text, update, false
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, relationship, sessionmaker, validates
 
@@ -2862,6 +2862,10 @@ class SqlAlchemyProductionUnitOfWork:
                 self.session.rollback()
                 self.session.close()
                 raise
+        self._bind_repositories()
+        return self
+
+    def _bind_repositories(self) -> None:
         self.production = SqlAlchemyProductionRepository(self.session, self.resources)
         self.cutting = SqlAlchemyCuttingRepository(self.session)
         self.operators = SqlAlchemyOperatorRepository(self.session)
@@ -2891,7 +2895,6 @@ class SqlAlchemyProductionUnitOfWork:
         self.audit = SqlAlchemyAuditRepository(self.session)
         # Годный замер КСВН → приёмка по замеру и паспорт (vswr.publish_passed), в той же транзакции.
         self.outbox = SqlAlchemyOutboxRepository(self.session)
-        return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if self.session is None: return
@@ -2904,3 +2907,81 @@ class SqlAlchemyProductionUnitOfWork:
             self.resources.flush()
         self.session.commit()
         self.committed = True
+
+
+class ReadOnlyProductionUnitOfWork(RuntimeError):
+    """A write, flush, commit or lock tried through the read-only production unit of work: a programming error."""
+
+
+# Row locks and advisory locks are writer business: a read that takes one queues behind writers again (prod 23.11).
+_LOCKING_SQL = re.compile(r"pg_advisory|\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b", re.IGNORECASE)
+_QUERY_ONLY = "erp_production_query_only"  # pool-record flag: this SQLite connection was switched to query_only
+
+
+def _refuse_flush(session, flush_context, instances) -> None:
+    raise ReadOnlyProductionUnitOfWork("Чтение производства не пишет: изменения в сессии только для чтения")
+
+
+def _refuse_locks(state) -> None:
+    """SQLite ignores FOR UPDATE and has no advisory locks — refuse them here so tests on SQLite catch what PostgreSQL
+    would queue on (FOR UPDATE is also refused by a READ ONLY transaction; pg_advisory_xact_lock is not)."""
+    statement = state.statement
+    if state.is_insert or state.is_update or state.is_delete:
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не пишет")
+    if getattr(statement, "_for_update_arg", None) is not None:  # select(...).with_for_update(), get(with_for_update=)
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не берёт строки под замок (FOR UPDATE)")
+    if not getattr(statement, "is_select", False) and _LOCKING_SQL.search(str(statement)):
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не берёт замки")
+
+
+def _read_only_transaction(session, transaction, connection) -> None:
+    """Every transaction of a read session: PostgreSQL — a consistent read-only snapshot as its first statement;
+    SQLite — query_only on the connection until it returns to the pool."""
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    elif connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("PRAGMA query_only = 1")
+        connection.info[_QUERY_ONLY] = True
+
+
+def _writable_again(dbapi_connection, connection_record) -> None:
+    """Pool check-in: a pooled SQLite connection must not stay read-only for the next (writing) user."""
+    if connection_record is not None and connection_record.info.pop(_QUERY_ONLY, False) and dbapi_connection is not None:
+        dbapi_connection.execute("PRAGMA query_only = 0")
+
+
+class SqlAlchemyProductionReadUnitOfWork(SqlAlchemyProductionUnitOfWork):
+    """Production reads for GET screens (VNA bench polls every 2 s; prod 23.11 a pool drained behind one lock).
+
+    No production-resources lock, no BEGIN IMMEDIATE: PostgreSQL runs a REPEATABLE READ, READ ONLY transaction (one
+    snapshot for the whole screen, refused writes and FOR UPDATE), SQLite runs with PRAGMA query_only. commit() and
+    any flush raise; exit always rolls back. `resources` stays for describing assignments — reading them takes no lock.
+    """
+
+    def __enter__(self):
+        self.committed = False
+        session = self.session = self.session_factory()
+        try:
+            engine = session.get_bind().engine
+            if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
+                event.listen(engine.pool, "checkin", _writable_again)
+            event.listen(session, "after_begin", _read_only_transaction)
+            event.listen(session, "before_flush", _refuse_flush)
+            event.listen(session, "do_orm_execute", _refuse_locks)
+            session.connection()  # begin now: the snapshot is the screen's, and SQLite is query_only before any read
+            self.resources = self.resource_factory(session) if self.resource_factory is not None else None
+        except Exception:
+            session.close()
+            raise
+        self._bind_repositories()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        if self.session is None: return
+        try:
+            self.session.rollback()
+        finally:
+            self.session.close()
+
+    def commit(self) -> None:
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не фиксирует изменений — нужна пишущая единица работы")
