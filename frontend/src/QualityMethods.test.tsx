@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { openPrintHtml } from "./print";
-import { QualityMethods, tableOfContents } from "./QualityMethods";
+import { METHOD_DOCS, QualityMethods, pdfFileName, tableOfContents } from "./QualityMethods";
 
 vi.mock("./print", async (importOriginal) => ({ ...(await importOriginal<typeof import("./print")>()), openPrintHtml: vi.fn() }));
 
@@ -12,7 +12,7 @@ it("shows СТО ФРАК-002 with a table of contents and switches to СТО Ф
   const sto2 = await screen.findByRole("region", { name: /СТО ФРАК-002-2026/ });
   const toc = await within(sto2).findByRole("navigation", { name: "Оглавление" });
   expect(within(toc).getByRole("link", { name: "Лист регистрации изменений" })).toBeInTheDocument();
-  expect(within(sto2).getByRole("heading", { level: 2, name: "12. Выполнение измерений" })).toBeInTheDocument();
+  expect(within(sto2).getByRole("heading", { level: 2, name: /^12\.? Выполнение измерений$/ })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ }));
   const sto1 = await screen.findByRole("region", { name: /СТО ФРАК-001-2026/ });
@@ -20,7 +20,7 @@ it("shows СТО ФРАК-002 with a table of contents and switches to СТО Ф
   for (const section of ["4.1 Резка", "4.3 Опрессовка (обжим) контактов и наконечников", "4.8 Коаксиальные разъёмы", "4.12 Подготовка жилы"]) {
     expect(within(toc1).getByRole("link", { name: section })).toBeInTheDocument();
   }
-  expect(within(sto1).getByRole("heading", { level: 2, name: "3. Классы дефектов" })).toBeInTheDocument();
+  expect(within(sto1).getByRole("heading", { level: 2, name: /^4\.? Типовые дефекты, признаки отбраковки и методы контроля$/ })).toBeInTheDocument();
   expect(window.location.search).toContain("doc=sto-001");
 });
 
@@ -35,6 +35,26 @@ it("prints the open document through the browser print dialog", async () => {
   expect(html).toContain("<title>СТО ФРАК-002-2026 Методика измерений КСВН и вносимых потерь</title>");
   expect(html).toContain("Лист регистрации изменений");
   expect(html).not.toContain("Оглавление");
+});
+
+it("offers the issued PDF of the open document with the edition in the file name", async () => {
+  render(<QualityMethods />);
+  const sto2 = await screen.findByRole("region", { name: /СТО ФРАК-002-2026/ });
+  await within(sto2).findByRole("navigation", { name: "Оглавление" });
+  const link = within(sto2).getByRole("link", { name: "Скачать PDF" });
+  expect(link.getAttribute("href")).toMatch(/sto-frak-002-2026.*\.pdf/);
+  expect(link.getAttribute("download")).toMatch(/^СТО ФРАК-002-2026 ред\. \d+\.pdf$/);
+
+  fireEvent.click(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ }));
+  const sto1 = await screen.findByRole("region", { name: /СТО ФРАК-001-2026/ });
+  await within(sto1).findByRole("navigation", { name: "Оглавление" });
+  expect(within(sto1).getByRole("link", { name: "Скачать PDF" }).getAttribute("href")).toMatch(/sto-frak-001-2026.*\.pdf/);
+});
+
+it("names the PDF by the edition line of the text", () => {
+  const doc = METHOD_DOCS.find((item) => item.id === "sto-001")!;
+  expect(pdfFileName(doc, "# СТО ФРАК-001-2026\n\nРедакция 4 от 03.12.2026.\n")).toBe("СТО ФРАК-001-2026 ред. 4.pdf");
+  expect(pdfFileName(doc, null)).toBe("СТО ФРАК-001-2026.pdf");
 });
 
 it("builds the table of contents from level 2 and 3 headings", () => {

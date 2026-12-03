@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,11 +30,19 @@ def _table(head: tuple[str, ...], rows: list[tuple[Any, ...]]) -> list[str]:
             *("| " + " | ".join(_cell(value) for value in row) + " |" for row in rows), ""]
 
 
+def _norms(section: dict[str, Any]) -> str:
+    """Строка «Нормативные требования» как в тексте СТО (`norms_text`, у подразделов 4.4.x пустая); без неё — из структурных `norms` (по ним печать ТД)."""
+    if "norms_text" in section:
+        return str(section["norms_text"] or "")
+    return "; ".join(f"{norm['doc']}, {norm['clauses']}" if norm.get("clauses") else str(norm["doc"])
+                     for norm in section.get("norms") or [])
+
+
 def _section(section: dict[str, Any], level: int) -> list[str]:
     lines = [f"{'#' * level} {section['code']} {section['title']}", ""]
-    norms = "; ".join(f"{norm['doc']}, {norm['clauses']}" for norm in section.get("norms") or [])
+    norms = _norms(section)
     if norms:
-        lines += [f"**Нормативные требования:** {norms}", ""]
+        lines += [f"**Нормативные требования:** {norms}.", ""]
     if section.get("scope"):
         lines += [str(section["scope"]), ""]
     rows = section.get("rows") or []
@@ -45,37 +54,61 @@ def _section(section: dict[str, Any], level: int) -> list[str]:
     return lines
 
 
+def _paragraphs(items: list[str]) -> list[str]:
+    """Абзацы раздела; перечисление «1. …», «2. …» идёт сплошным нумерованным списком."""
+    lines: list[str] = []
+    for item in items:
+        listed = bool(re.match(r"^\d+\. ", item))
+        if not (listed and lines and re.match(r"^\d+\. ", lines[-1])):
+            lines.append("") if lines else None
+        lines.append(item)
+    return [*lines, ""]
+
+
 def sto_markdown(data: dict[str, Any] | None = None) -> str:
     data = data or sto()
     intro = data["intro"]
     lines = [
         f"# {data['designation']}", "",
         f"**{data['title']}**", "",
-        f"Редакция {data['revision']} от {'.'.join(reversed(str(data['date']).split('-')))}. Текст выгружен из базы ERP "
-        "(`backend/data/sto-frak-001-2026.json`) — по ней же печатается СТО в комплекте ТД.", "",
-        "## 1. Область применения", "", *(line for paragraph in intro["scope"] for line in (paragraph, "")),
-        "## 2. Нормативные ссылки", "", *(f"- {reference}" for reference in intro["references"]), "",
-        "## 3. Классы дефектов", "",
-        *_table(("Класс", "Значение", "Для изделия по РВ"),
-                [(item["class"], item["meaning"], item["rv"]) for item in intro["classes"]]),
+        f"Редакция {data['revision']} от {'.'.join(reversed(str(data['date']).split('-')))}.", "",
+        "Текст выгружен из базы ERP (`backend/data/sto-frak-001-2026.json`) — по ней же печатается СТО в комплекте ТД.", "",
     ]
+    if data.get("foreword"):
+        lines += ["## Предисловие", "", *_paragraphs(data["foreword"])]
+    lines += ["## 1 Область применения", "", *_paragraphs(intro["scope"]),
+              "## 2 Нормативные ссылки", "", "В настоящем стандарте использованы нормативные ссылки на следующие документы:", "",
+              *(f"- {reference};" if index < len(intro["references"]) - 1 else f"- {reference}."
+                for index, reference in enumerate(intro["references"])), ""]
+    if intro.get("abbreviations"):
+        lines += ["## 3 Термины, сокращения и классификация дефектов", "", "### 3.1 Сокращения", "",
+                  *_table(("Сокращение", "Расшифровка"), [(item["abbr"], item["meaning"]) for item in intro["abbreviations"]]),
+                  "### 3.2 Классы дефектов и соответствие уровней качества", ""]
+    else:
+        lines += ["## 3 Классы дефектов", ""]
+    lines += _table(("Класс дефекта", "Определение по ГОСТ 15467-79", "Применимость для изделий по РВ"),
+                    [(item["class"], item["meaning"], item["rv"]) for item in intro["classes"]])
     if intro.get("classes_note"):
         lines += [intro["classes_note"], ""]
-    lines += ["## 4. Типовые дефекты, признаки отбраковки и методы контроля", ""]
+    lines += ["## 4 Типовые дефекты, признаки отбраковки и методы контроля", ""]
     for section in data["sections"]:
         lines += _section(section, 3)
-    lines += ["## 5. Действия при выявлении дефекта", "", *(f"{index}. {action}" for index, action in
-                                                           enumerate(data["actions"], start=1)), ""]
+    lines += ["## 5 Порядок действий при выявлении дефекта", "", *_paragraphs(data["actions"])]
+    if data.get("bibliography"):
+        lines += ["## Приложение А (справочное) Библиография", "", *_paragraphs(data["bibliography"])]
     lines += ["## Лист регистрации изменений", "",
               *_table(("Изм.", "Извещение", "Изменённые разделы", "Дата", "Подпись"),
                       [(item["change"], item["notice"], item["sections"], item["date"], item["signature"])
                        for item in data["changes"]])]
     details = data.get("changes_detail") or []
-    if details:
-        lines += ["## Содержание изменений", "",
-                  *_table(("Изм.", "Раздел", "Было", "Стало", "Причина"),
-                          [(item.get("change"), item.get("section"), item.get("was"), item.get("now"), item.get("reason"))
-                           for item in details])]
+    current = [item for item in details if str(item.get("change")).startswith("Ред.")]
+    earlier = [item for item in details if item not in current]
+    # Содержание изменений текущей редакции входит в выпуск (PDF); история прежних — только на экране ERP.
+    for title, items in (("## Содержание изменений", current), ("## История изменений редакций 1–3", earlier)):
+        if items:
+            lines += [title, "", *_table(("Изм.", "Раздел", "Было", "Стало", "Причина"),
+                                         [(item.get("change"), item.get("section"), item.get("was"), item.get("now"),
+                                           item.get("reason")) for item in items])]
     return "\n".join(lines).rstrip() + "\n"
 
 
