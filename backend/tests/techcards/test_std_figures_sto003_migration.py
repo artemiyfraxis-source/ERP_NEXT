@@ -1,4 +1,4 @@
-"""Миграция 0235: рисунки стандартов идут за строками СТО — коаксиал в СТО-003 (5.x.y), слияния СТО-001 ред. 4."""
+"""Миграция 0237: рисунки стандартов идут за строками СТО — коаксиал в СТО-003 (5.x.y), слияния СТО-001 ред. 4."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from alembic.config import Config
 from app.modules.techcards.std_figures import MAX_FIGURES_PER_CODE
 
 BACKEND = Path(__file__).resolve().parents[2]
-BEFORE, AFTER = "0234_vna_file_limit", "0235_std_figures_sto003_codes"
+BEFORE, AFTER = "0236_batch_passport_documents", "0237_std_figures_sto003_codes"
 
 
 def _config(path: Path) -> Config:
@@ -23,7 +23,7 @@ def _config(path: Path) -> Config:
 
 
 def _migration():
-    spec = importlib.util.spec_from_file_location("m0235", BACKEND / "migrations" / "versions" / f"{AFTER}.py")
+    spec = importlib.util.spec_from_file_location("m0237", BACKEND / "migrations" / "versions" / f"{AFTER}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

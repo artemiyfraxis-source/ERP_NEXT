@@ -23,8 +23,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0235_std_figures_sto003_codes"
-down_revision: str | None = "0234_vna_file_limit"
+revision: str = "0237_std_figures_sto003_codes"
+down_revision: str | None = "0236_batch_passport_documents"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -60,12 +60,12 @@ def upgrade() -> None:
     bind = op.get_bind()
     taken = bind.execute(sa.text(f"SELECT DISTINCT sto_code FROM {TABLE} WHERE sto_code LIKE '5.%' ORDER BY sto_code")).scalars().all()
     if taken:
-        raise RuntimeError(f"0235: в {TABLE} уже есть рисунки с кодами СТО-003 ({', '.join(taken)}) — перенос не сливает, разберите вручную")
+        raise RuntimeError(f"0237: в {TABLE} уже есть рисунки с кодами СТО-003 ({', '.join(taken)}) — перенос не сливает, разберите вручную")
     for source, target in MERGES:
         moving, present = _count(bind, source), _count(bind, target)
         if moving and moving + present > MAX_FIGURES_PER_CODE:
             raise RuntimeError(
-                f"0235: слияние {source} → {target} дало бы {moving + present} рисунков "
+                f"0237: слияние {source} → {target} дало бы {moving + present} рисунков "
                 f"({present} + {moving}) при лимите {MAX_FIGURES_PER_CODE}"
             )
     for old, new in MOVES.items():
@@ -82,6 +82,6 @@ def downgrade() -> None:
     bind = op.get_bind()
     clash = [old for old in MOVES if _count(bind, old)]
     if clash:
-        raise RuntimeError(f"0235: у кодов СТО-001 {', '.join(clash)} уже есть рисунки — откат переноса их бы слил")
+        raise RuntimeError(f"0237: у кодов СТО-001 {', '.join(clash)} уже есть рисунки — откат переноса их бы слил")
     for old, new in MOVES.items():
         bind.execute(sa.text(f"UPDATE {TABLE} SET sto_code = :old WHERE sto_code = :new"), {"old": old, "new": new})
