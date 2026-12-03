@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, failureText, shippingApi, type ItemAddressee, type Shipment } from "./api";
+import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryValues, type ItemAddressee, type Shipment } from "./api";
 import { CARRIERS, termsText } from "./carriers";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
@@ -24,6 +24,26 @@ const blankBox = (): BoxDraft => ({ kind: "Короб", dims: "", net: "", gross
 const WEIGHT = /^\d+([.,]\d+)?$/;
 const fmt = (value: number) => String(round2(value)).replace(".", ",");
 const placesText = (count: number) => `${count} ${plural(count, ["место", "места", "мест"])}`;
+
+const OPEN = ["Новая", "Собрана", "Упакована"];
+const cmp = (value: unknown) => String(value ?? "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+/** Как `delivery_conflicts` сервера (владелец 03.12.2026): поле расходится, только когда внесено с обеих сторон и
+ *  по-разному (регистр и лишние пробелы не важны); пустое с одной стороны — не расхождение. */
+export function deliveryConflicts(a: object, b: object, keys: readonly string[] = DELIVERY_FIELDS): string[] {
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  return keys.filter((key) => cmp(left[key]) && cmp(right[key]) && cmp(left[key]) !== cmp(right[key]));
+}
+const projectsOf = (shipment: DispatchShipment) => [...new Set(shipment.lines.map((line) => line.project.trim().toUpperCase()))].sort().join("|");
+const docName = (shipment: DispatchShipment) => shipment.pl_number || shipmentTitle(shipment);
+/** «PL503К.7-1 · упакована · КБ2» — строка выбора «Куда упаковать». */
+export function shipmentOption(shipment: DispatchShipment): string {
+  const taken = shipment.lines.filter((line) => num(line.picked) > 0);
+  const kbs = [...new Set((taken.length ? taken : shipment.lines).map((line) => line.item_index))];
+  return [docName(shipment), shipment.status.toLowerCase(), kbs.join(", ")].filter(Boolean).join(" · ");
+}
+type BoxBody = { kind: string; dims: string; net: string; gross: string; seal: string; items: Array<{ item_index: string; quantity: string }> };
+const boxBodyOf = (box: Shipment["boxes"][number]): BoxBody => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal,
+  items: box.items.map((item) => ({ item_index: item.item_index, quantity: String(item.quantity) })) });
 
 /** Поровну: целые штуки — остаток по одной в первые места; дробные — по сотым. */
 function distribute(boxes: BoxDraft[], totals: Array<{ index: string; qty: number }>): BoxDraft[] {
@@ -82,10 +102,12 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const [destinations, setDestinations] = useState<ItemAddressee[]>([]);
   const [deliveryReload, setDeliveryReload] = useState(0);
   const [refreshFailed, setRefreshFailed] = useState(false);
+  // «Куда упаковать»: null — по умолчанию (последняя открытая отправка проекта с той же доставкой), "new" — новая.
+  const [choice, setChoice] = useState<string | null>(null);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
-  const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; draft: Record<string, string | undefined> } | null>(null);
+  const [pending, setPending] = useState<{ shipment: Shipment; step: PackStep; boxBody: unknown[]; draft: Record<string, string | undefined>; docs: boolean } | null>(null);
   // Доставка КБ обновляется сама при открытии окна (кнопки «Обновить доставку КБ» больше нет).
   useEffect(() => {
     let live = true;
@@ -114,8 +136,17 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const gross = round2(boxes.reduce((sum, box) => sum + num(box.gross), 0));
   const previous = useMemo(() => shipments.filter((shipment) => shipment.boxes.length > 0 && ofProject(shipment, project)).sort(compareShipments)[0], [shipments, project]);
 
-  // Данные отправки: то, что даёт доставка выбранных КБ, поверх — набранное здесь.
-  const base = (chosenGroups[0] ?? groups[0])?.delivery;
+  // Куда упаковать (владелец 03.12.2026: «одним лотом отправляем»): открытые отправки проекта, чья доставка не
+  // расходится с доставкой КБ; по умолчанию — самая свежая из них.
+  const kbDelivery = (chosenGroups[0] ?? groups[0])?.delivery;
+  const targets = shipments.filter((shipment) => OPEN.includes(shipment.status) && ofProject(shipment, project)
+    && deliveryConflicts(shipment, kbDelivery ?? {}).length === 0)
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+  const target = choice === "new" ? null : targets.find((shipment) => shipment.id === choice) ?? targets[0] ?? null;
+  const targetPlaces = target ? target.boxes.length || (target.lines.some((line) => num(line.picked) > 0) ? 1 : 0) : 0;
+
+  // Данные отправки: то, что даёт доставка выбранных КБ (в существующую — её данные), поверх — набранное здесь.
+  const base: Partial<DeliveryValues> | undefined = target ? target as unknown as DeliveryValues : kbDelivery;
   const value = (key: DataKey): string => edits[key] ?? String(base?.[key] ?? "");
   const set = (key: DataKey, next: string) => setEdits((current) => ({ ...current, [key]: next }));
   const pickup = value("terms") === "САМОВЫВОЗ";
@@ -134,8 +165,9 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     edit(distribute(previous.boxes.map((box) => ({ ...blankBox(), kind: box.kind, dims: box.dims, net: box.net, gross: box.gross })), totals));
   };
 
-  /** Цепочка после создания отправки. Сбой не сбрасывает форму: короба и данные остаются, шаг можно повторить. */
-  const finish = async (created: Shipment, from: PackStep, boxBody: unknown[], draft: Record<string, string | undefined>): Promise<Shipment> => {
+  /** Цепочка после создания отправки. Сбой не сбрасывает форму: короба и данные остаются, шаг можно повторить.
+   *  `docs` — выдать недостающие PL/DN; в существующую отправку — нет: сервер перевыпустил только то, что у неё было. */
+  const finish = async (created: Shipment, from: PackStep, boxBody: unknown[], draft: Record<string, string | undefined>, docs = true): Promise<Shipment> => {
     let shipment = created;
     let step: PackStep = from;
     try {
@@ -147,15 +179,15 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         if (Object.keys(draft).length) shipment = await saveShipment(shipment as DispatchShipment, draft) as Shipment;
         step = "PL";
       }
-      if (step === "PL") {
+      if (step === "PL" && docs) {
         if (!shipment.pl_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "pl")).shipment;
         step = "DN";
       }
-      if (!shipment.dn_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "dn")).shipment;
+      if (docs && !shipment.dn_number) shipment = (await shippingApi.issueDocument(shipment.id, shipment.version, "dn")).shipment;
     } catch (reason) {
       const cause = (reason as { cause?: unknown }).cause ?? reason;
       await Promise.resolve(reload()).catch(() => undefined);
-      setPending({ shipment, step, boxBody, draft });
+      setPending({ shipment, step, boxBody, draft, docs });
       throw new Error(`Шаг «${step}» не выполнен: ${failureText(cause, "ошибка")}. Отправка ${shipmentTitle(shipment)} уже создана — нажмите «Повторить: ${step}» или продолжите в блоке «Упаковано, ждёт отгрузки».`);
     }
     packKey.current = crypto.randomUUID(); packSignature.current = "";
@@ -167,7 +199,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     if (!pending) return;
     const latest = shipments.find((item) => item.id === pending.shipment.id);
     const base = latest && latest.version > pending.shipment.version ? latest as Shipment : pending.shipment;
-    void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, pending.draft) }),
+    void mutate(`pack:${project}`, async () => ({ shipment: await finish(base, pending.step, pending.boxBody, pending.draft, pending.docs) }),
       (outcome) => `Упаковано: ${[project, (outcome as { shipment: Shipment }).shipment.pl_number].filter(Boolean).join(" · ")}`);
   };
 
@@ -186,13 +218,18 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
     const draft = Object.fromEntries(Object.entries(edits).filter(([, text]) => text !== undefined));
     // Ключ повтора привязан к телу запроса: тот же набор КБ и количеств — тот же ключ (повтор), иной — новый (иначе 409).
-    const signature = JSON.stringify([project, addresseeVersion ?? 0, lines]);
+    const signature = JSON.stringify([project, addresseeVersion ?? 0, lines, target?.id ?? "", target?.version ?? 0]);
     if (packSignature.current !== signature) { packKey.current = crypto.randomUUID(); packSignature.current = signature; }
+    const into = target ? { shipment_id: target.id, shipment_version: target.version } : {};
+    const typedBoxes = boxesDraft !== null;
     void mutate(`pack:${project}`, async () => {
       let shipment: Shipment;
+      let reissued = false;
+      let warning = "";
       try {
         // The server resolves all selected KBs and freezes the destination for this consignment.
-        shipment = (await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false }, packKey.current)).shipment;
+        const result = await shippingApi.projectShip({ project, addressee_version: addresseeVersion ?? 0, lines, ship: false, ...into }, packKey.current);
+        shipment = result.shipment; reissued = Boolean(result.reissued); warning = result.warning ?? "";
       } catch (reason) {
         if (reason instanceof ApiError && [409, 422].includes(reason.status)) {
           setProblem("Проверьте обновлённые остатки, разрешения и доставку; ваш ввод сохранён.");
@@ -207,10 +244,15 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         }
         throw reason;
       }
-      return { shipment: await finish(shipment, "Короба", boxBody, draft) };
+      if (!target) return { shipment: await finish(shipment, "Короба", boxBody, draft) };
+      // В существующую: сервер положил добавленное новым местом в конец; своя раскладка — прежние места + набранные здесь.
+      const placed = [...shipment.boxes.slice(0, -1).map(boxBodyOf), ...boxBody];
+      return { shipment: await finish(shipment, typedBoxes ? "Короба" : "Данные отправки", placed, draft, false), into: true, reissued, warning };
     }, (outcome) => {
-      const { shipment } = outcome as { shipment: Shipment };
-      return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
+      const { shipment, into: added, reissued, warning } = outcome as { shipment: Shipment; into?: boolean; reissued?: boolean; warning?: string };
+      if (!added) return `Упаковано: ${[project, shipment.pl_number].filter(Boolean).join(" · ")}`;
+      return `Добавлено в ${shipment.pl_number || shipmentTitle(shipment)}: ${totals.map((item) => item.index).join(", ")} · ${formatNumber(total)} шт`
+        + (reissued ? ". Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов" : "") + (warning ? `. ${warning}` : "");
     });
   };
 
@@ -263,7 +305,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     </table></div>
 
     {canEdit && <>
-      <Step no={2} title="Короба" />
+      <Step no={2} title="Короба">{target && targetPlaces > 0
+        && <span className="pw-hint">{`— в ${docName(target)} уже ${placesText(targetPlaces)}, новые добавятся следом`}</span>}</Step>
       <div className="table-scroll"><table className="pw-table">
         <thead><tr><th>Место</th><th>Вид упаковки</th><th>Габариты ШхДхВ, см</th><th className="num">Нетто, кг</th><th className="num">Брутто, кг</th><th>Пломба №</th>
           {totals.map((item) => <th key={item.index} className="num">{item.index}, шт</th>)}<th /></tr></thead>
@@ -323,13 +366,19 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
             {noUpd && <> · <span className="tone-warn">без УПД («—»)</span></>}
             {open.length > 0 && <> · <span className="tone-warn">не внесено: {open.join(", ")}</span></>}</>
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}</span>
+        {targets.length > 0 && <label className="pw-into">Куда упаковать
+          <select className="pw-t" aria-label="Куда упаковать" value={target?.id ?? "new"} disabled={Boolean(busy) || Boolean(pending)}
+            onChange={(event) => setChoice(event.target.value)}>
+            {targets.map((shipment) => <option key={shipment.id} value={shipment.id}>{shipmentOption(shipment)}</option>)}
+            <option value="new">Новая отправка</option></select></label>}
         {problem && <span className="tone-danger" role="alert">{problem}</span>}
         {refreshFailed && <button type="button" className="secondary" onClick={() => setDeliveryReload((count) => count + 1)}>Повторить загрузку доставки</button>}
         {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={retry}>{`Повторить: ${pending.step}`}</button>}
         {pending && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => setPending(null)}>Не повторять</button>}
         <button type="button" className="primary" disabled={!chosen.length || !layoutOk || Boolean(busy) || addresseeVersion === null || Boolean(pending)} onClick={pack}
           title={chosen.length && !layoutOk ? "Сначала разложите всё по коробам" : undefined}>
-          {busy === `pack:${project}` ? "Упаковываем…" : chosen.length ? `Упаковать ${formatNumber(total)} шт · ${placesText(boxes.length)}` : "Упаковать 0 шт"}</button>
+          {busy === `pack:${project}` ? "Упаковываем…" : target ? `Добавить в ${docName(target)} · ${formatNumber(total)} шт`
+            : chosen.length ? `Упаковать ${formatNumber(total)} шт · ${placesText(boxes.length)}` : "Упаковать 0 шт"}</button>
       </div>
     </>}
   </>;
@@ -345,14 +394,30 @@ function PackedTable({ shipments, rights, busy, mutate, reload, openData }: {
     <div className="table-scroll"><table className="pw-table">
       <thead><tr><th>PL</th><th>DN</th><th>КБ</th><th className="num">Кол-во</th><th className="num">Мест</th><th>Не хватает</th><th>Печать</th><th /></tr></thead>
       <tbody>{shipments.map((shipment) => <PackedRow key={`${shipment.id}:${shipment.version}`} shipment={shipment} rights={rights} busy={busy} mutate={mutate} reload={reload}
-        openData={() => openData(shipment.id)} reissue={() => setLayout(shipment.id)} />)}</tbody>
+        openData={() => openData(shipment.id)} reissue={() => setLayout(shipment.id)} mergeInto={mergeTargets(shipment, shipments)} />)}</tbody>
     </table></div>
     {layoutShipment && <BoxesEditor key={`${layoutShipment.id}:${layoutShipment.version}`} shipment={layoutShipment} busy={busy} mutate={mutate} onDone={() => setLayout(null)} />}
   </>;
 }
 
-function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue }: {
+/** С кем можно объединить (владелец 03.12.2026): другая открытая отправка тех же проектов, доставка, УПД и трек не
+ *  расходятся — те же правила, что у сервера. */
+export function mergeTargets(shipment: DispatchShipment, all: DispatchShipment[]): DispatchShipment[] {
+  if (!OPEN.includes(shipment.status)) return [];
+  return all.filter((other) => other.id !== shipment.id && OPEN.includes(other.status) && projectsOf(other) === projectsOf(shipment)
+    && updKey(shipment) === updKey(other) && deliveryConflicts(shipment, other, [...DELIVERY_FIELDS, "track_number"]).length === 0);
+}
+/** Тот же УПД, что считает сервер (`upd_identity`): с № — № и дата (файл, загруженный в обе отправки дважды, не в счёт),
+ *  без № — файл; плюс разрешение «без УПД». Объединять можно только при одном и том же УПД или без УПД у обеих. */
+function updKey(shipment: DispatchShipment): string {
+  const number = cmp(shipment.upd_number);
+  const approved = Boolean((shipment as DispatchShipment & { no_upd_approved_at?: string | null }).no_upd_approved_at);
+  return number ? `${number}|${shipment.upd_date ?? ""}|${approved}` : `|${cmp(shipment.upd_url)}|${approved}`;
+}
+
+function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, mergeInto }: {
   shipment: DispatchShipment; rights: CardRights; busy: string; mutate: Mutate; reload: () => Promise<void> | void; openData: () => void; reissue: () => void;
+  mergeInto: DispatchShipment[];
 }) {
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
   const picked = shipment.lines.filter((line) => num(line.picked) > 0);
@@ -383,6 +448,12 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue }
       void mutate(`cancel:${shipment.id}`, () => shippingApi.action(shipment.id, "cancel", shipment.version), `Возвращено на склад: ${title}`);
     }
   };
+  const merge = (into: DispatchShipment) => {
+    const other = docName(into);
+    if (!window.confirm(`Объединить ${title} с ${other}? Всё из ${title} (КБ, ГРН, места) перейдёт в ${other}, ${title} будет отменена. PL/DN и этикетки ${other} нужно будет перепечатать.`)) return;
+    void mutate(`merge:${shipment.id}`, () => shippingApi.merge(shipment.id, shipment.version, into.id, into.version),
+      `Объединено в ${other}. Перепечатайте PL, DN и этикетки коробов.`);
+  };
   return <tr className={printError ? "pw-err" : undefined}>
     <td><button type="button" className="link-button pw-pl" aria-label={`Данные отправки ${title}`} onClick={openData}>{shipment.pl_number || "без PL"}</button></td>
     <td>{shipment.dn_number || <span className="muted">—</span>}</td>
@@ -408,6 +479,7 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue }
       {(rights.canEdit || canReturn) && <details className="ship-menu"><summary className="secondary small" aria-label={`Действия ${title}`}>⋯</summary>
         <div className="ship-menu-list">
           {rights.canEdit && picked.length > 0 && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={reissue}>{shipment.pl_number ? "Перевыпустить PL/DN" : "Сформировать PL/DN"}</button>}
+          {rights.canEdit && mergeInto.map((into) => <button key={into.id} type="button" className="secondary" disabled={Boolean(busy)} onClick={() => merge(into)}>{`Объединить с ${docName(into)}`}</button>)}
           {canReturn && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={giveBack}>Вернуть на склад</button>}
         </div></details>}
     </span></td>

@@ -361,7 +361,8 @@ def test_target_list_reuses_rf_registry_and_excludes_vna_acm_and_non_rf(env):
     assert S2_INSTRUMENT not in {row["instrument_id"] for row in rows.values()}
     assert rows["СИ.035"] == dict(kind="instrument", instrument_id=str(env["ids"]["dut"]), number="СИ.035",
                                   name="Переход коаксиальный ADP1A 3,5 мм", serial_number="N8B035",
-                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None)
+                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None,
+                                  role="adapter", series="3.5mm")
 
 
 # The list belongs to the bench: same right as the bench state (ОТК edit, the contract gate production_quality).
@@ -1185,8 +1186,13 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
     body = response.json()
     assert body["cables"] == ["RG-174", "RG-316"]
     assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
-    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA-male",
-                                     "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    # Owner 02.12.2026: series → article with columns — the series and the kind read from «Тип/Серия», the maker, and the
+    # cable types the connector is made for (no cable cards here: the wire names are their own types).
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA",
+                                     "gender": "вилка", "angle": "прямой", "mount": "на кабель", "maker": "",
+                                     "wires": ["RG-174", "RG-316"], "cable_types": ["RG-174", "RG-316"], "generic": False,
+                                     "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    assert body["cable_types"] == [{"type": "RG-174", "generic": None, "cards": []}, {"type": "RG-316", "generic": None, "cards": []}]
     norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
                                      "length_mm": 150})
     assert norm["status"] == "ok" and norm["vswrMax"] == 1.85 and norm["bandMhz"] == [1.0, 6000.0]
@@ -1751,6 +1757,12 @@ def test_an_adapter_file_that_misses_the_band_never_blocks_the_assembly(env, mon
     assert matings(env, adapter_id) == 2
 
 
+def _band_from_10_mhz(plan_data):
+    """The КБ norm band 10–6000 МГц: inside the old 10 МГц grid of `_si_grid_session` (the adapter files are on it)."""
+    plan_data["profile"]["band_mhz"] = [10.0, 6000.0]
+    plan_data["profile"]["limit_line"] = {**plan_data["profile"]["limit_line"], "band_mhz": [10.0, 6000.0]}
+
+
 def _si_grid_session(env):
     """A session opened without a КБ and calibrated on the СИ grid as at the bench on 01.12.2026: 10 МГц – 18 ГГц,
     1601 points (the grid of СИ.034/СИ.035 files)."""
@@ -1764,23 +1776,23 @@ def _si_grid_session(env):
 
 
 def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, monkeypatch):
-    """СТО ред. 2 изм. 1 (owner 01.12.2026): no new session for a КБ when the calibrated СИ grid covers its band from
-    10 МГц and the grid step meets А.2; judged from 10 МГц, «1–10 МГц не измерялось» recorded, the adapter removed on
-    the very same grid (no interpolation)."""
+    """СТО ред. 2 изм. 1 (owner 01.12.2026): no new session for a КБ when the calibrated СИ grid covers its whole band
+    and the grid step meets А.2; the adapter removed on the very same grid (no interpolation). Owner 03.12.2026 (Р-3):
+    no «from 10 МГц» floor and no «не измерялось» part — judged over the whole ETK band."""
     from app.modules.production.infrastructure import ProductionVswrMeasurementRow
 
     task_id, adapter_id, content, file_name, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 20.0   # a short КБ: А.2 allows 20 МГц, the grid steps 11,24 МГц
+    _band_from_10_mhz(plan_data)
     view = _si_grid_session(env)
     target = dict(kind="assembly", task_id=str(task_id), position=1)
     plan = post(env, session_path(view, "/plan"), {"target": target})
-    note = "1–10 МГц не измерялось: вне сетки калибровки; для коаксиальной сборки не нормируется"
     assert plan["refusal"] is None and plan["band_mhz"] == [10.0, 6000.0], plan
-    assert "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"] and note in plan["connection_hint"]
+    assert "через переход СИ.020 — поправку вносит ERP" in plan["connection_hint"] and "не измерялось" not in plan["connection_hint"]
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and note in item["verdict"]["reason"], item
+    assert item["verdict"]["code"] == "pass" and not item["verdict"]["reason"], item
     # The КБ's own screen went onto S2VNA before its sweep (owner 01.12.2026: not the adapter screen): the КБ norm line
     # from 10 МГц to the band top, scaled 1,00…norm + 0,30.
     def applied():
@@ -1800,9 +1812,9 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
     with env["sessions"]() as session:
         record = session.scalar(select(ProductionVswrMeasurementRow))
         assert (float(record.band_from_mhz), float(record.band_to_mhz)) == (10.0, 6000.0)
-        assert note in record.verdict_reason and record.norm["bandNote"] == note
+        assert not record.verdict_reason and "bandNote" not in record.norm
         settings = record.file_meta["capture_settings"]
-        assert settings["band_note"] == note and settings["deembedding"] == "T-matrix"
+        assert "band_note" not in settings and settings["deembedding"] == "T-matrix"
         assert [(a["inventory_number"], a["correction"], a["evidence"]) for a in settings["adapters"]] == [
             ("СИ.020", True, "точки файла без пересчёта")]
     assert matings(env, adapter_id) == 2
@@ -1810,10 +1822,13 @@ def test_an_assembly_is_measured_in_a_session_calibrated_on_the_si_grid(env, mon
 
 @pytest.mark.parametrize("change,message", [
     (dict(target_step_mhz=10.49), "Шаг калибровки сеанса 11,2438 МГц крупнее шага по прил. А.2 для этой КБ 10,49 МГц"),
-    (dict(target_step_mhz=20.0, band_mhz=[1.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
+    (dict(target_step_mhz=20.0, band_mhz=[10.0, 18500.0]), "не покрывает полосу нормы КБ от 10 до 18500 МГц"),
+    # Owner 03.12.2026 (Р-3): a grid from 10 МГц no longer serves a band from 1 МГц — the КБ gets its own calibration.
+    (dict(target_step_mhz=20.0, band_mhz=[1.0, 6000.0]), "не покрывает полосу нормы КБ от 1 до 6000 МГц"),
 ])
 def test_an_assembly_in_a_si_grid_session_is_refused_when_the_grid_does_not_serve_it(env, monkeypatch, change, message):
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
+    _band_from_10_mhz(plan_data)
     plan_data["profile"].update(change)
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
@@ -1913,6 +1928,7 @@ def test_selecting_an_item_puts_its_screen_on_the_vna_before_measuring(env, monk
     1,00…norm + 0,30, then a СИ's adapter screen — screen only, no sweep; nothing when uncalibrated or already shown."""
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 20.0
+    _band_from_10_mhz(plan_data)
 
     def steps():
         with env["sessions"]() as session:
@@ -2161,6 +2177,7 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     its own ETK band (no `grid_step_mhz`, the bench opens the КБ session)."""
     task_id, _, _, _, plan_data = _adapter_assembly(env, monkeypatch)
     plan_data["profile"]["target_step_mhz"] = 4.0   # 17 999 МГц / 4 МГц → 4501 points
+    _band_from_10_mhz(plan_data)
     view = _si_grid_session(env)
     plan = post(env, session_path(view, "/plan"), {"target": dict(kind="assembly", task_id=str(task_id), position=1)})
     assert plan["refusal"]["code"] == "other_calibration" and plan.get("grid_step_mhz") is None

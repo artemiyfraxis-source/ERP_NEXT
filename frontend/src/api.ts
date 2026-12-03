@@ -4659,7 +4659,7 @@ export interface StockLotRequest {
   origin: "leftover" | "stock"; good_id?: string; article?: string; name?: string; unit?: string;
   quantity: string; location: string; reason: string; received_at?: string; idempotency_key: string;
 }
-export interface StockLot { id: string; grn: string; origin: string; origin_text: string; article: string; name: string; unit: string; quantity: string; location: string; reason: string }
+export interface StockLot { id: string; grn: string; origin: string; origin_text: string; article: string; name: string; unit: string; quantity: string; location: string; reason: string; project?: string; item_index?: string; assigned?: string; free?: string }
 export interface StockItemSuggestion {
   article: string; name: string; unit: string; last_project: string | null; last_item_index: string | null;
   last_customer: string | null; last_date: string | null; last_text: string;
@@ -4684,8 +4684,11 @@ export const shippingApi = {
   registerGood: (payload: Record<string, unknown>) => api<{ good: FinishedGood }>("/api/shipping/goods", {
     method: "POST", body: JSON.stringify(payload),
   }),
-  create: (payload: Record<string, unknown>) => api<{ shipment: Shipment }>("/api/shipping/shipments", {
-    method: "POST", body: JSON.stringify(payload),
+  /** Партии запаса без заказа; `article` — тот же артикул, `free` — только с непереданными штуками. */
+  stockLots: async (article: string, free = true) => (await api<{ lots?: StockLot[] }>(`/api/shipping/stock-lots?article=${encodeURIComponent(article)}${free ? "&free=1" : ""}`)).lots ?? [],
+  /** `idempotencyKey` обязателен с `stock_lots`: тот же ключ с тем же телом — та же заявка. */
+  create: (payload: Record<string, unknown>, idempotencyKey?: string) => api<{ shipment: Shipment }>("/api/shipping/shipments", {
+    method: "POST", body: JSON.stringify(payload), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
   }),
   action: (shipmentId: string, action: "pick" | "pack" | "ship" | "close" | "cancel", version: number) =>
     api<{ shipment: Shipment; closed?: boolean; why?: string }>(`/api/shipping/shipments/${shipmentId}/${action}`, {
@@ -4717,6 +4720,10 @@ export const shippingApi = {
   /** `portalShipDocs`: короба и примечания для ТК; первый раз — ещё и «Упакована» с номерами PL/DN. */
   boxes: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/boxes`, {
     method: "PUT", body: JSON.stringify(payload),
+  }),
+  /** «Объединить с PL…»: всё из `shipmentId` (строки, партии ГРН, места) переходит в `intoId`, она — «Отменена». */
+  merge: (shipmentId: string, version: number, intoId: string, intoVersion: number) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${encodeURIComponent(shipmentId)}/merge`, {
+    method: "POST", body: JSON.stringify({ version, into_id: intoId, into_version: intoVersion }),
   }),
   /** «Сформировать» PL или DN отдельно: PL упаковывает (без DN), DN выдаёт номер без смены статуса. */
   issueDocument: (shipmentId: string, version: number, document: "pl" | "dn") => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/issue-document`, {
@@ -4787,7 +4794,14 @@ export const shippingApi = {
     documents?: { upd_number: string; upd_date: string | null; deadline: string | null };
     upd_file?: { file_name: string; content_type: string; content_base64: string };
     ship: boolean;
-  }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean }>("/api/shipping/project-ship", {
+    /** «Куда упаковать»: открытая отправка проекта с той же доставкой и её версия; без них — новая отправка. */
+    shipment_id?: string;
+    shipment_version?: number;
+  }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean;
+    /** Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: перепечатать с новым составом. */
+    added?: boolean; reissued?: boolean;
+    /** У отправки уже был УПД: «Проверьте УПД № … — в нём должны быть и новые КБ». */
+    warning?: string }>("/api/shipping/project-ship", {
     method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload),
   }),
   /** «Из производства»: что цех сдал, а склад ещё не принял, и что ещё в производстве. */

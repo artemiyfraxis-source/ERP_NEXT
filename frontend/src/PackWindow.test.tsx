@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { PackWindow } from "./PackWindow";
+import { mergeTargets, PackWindow } from "./PackWindow";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -11,7 +11,7 @@ const made = { id: "s1", version: 1, number: "ОТГ-1", pl_number: "", dn_numbe
 type Call = { url: string; method: string; body: Record<string, any> };
 let calls: Call[] = [];
 
-function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boolean } = {}) {
+function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boolean; shipResult?: unknown } = {}) {
   calls = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -19,7 +19,8 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
     calls.push({ url, method: init?.method ?? "GET", body });
     if (options.failAt && url.includes(options.failAt)) return json({ detail: "сервер отказал" }, 422);
     if (url.includes("item-addressees")) return json({ items: options.items ?? [] });
-    if (url.includes("project-ship")) return json({ shipment: made, shipped: false, closed: false, why: "", replayed: false });
+    if (url.includes("project-ship")) return json(options.shipResult ?? { shipment: made, shipped: false, closed: false, why: "", replayed: false });
+    if (url.endsWith("/merge")) return json({ shipment: { ...made, id: body.into_id, version: body.into_version + 1 } });
     if (url.endsWith("/boxes")) return json({ shipment: { ...made, version: 2, status: options.packedBoxes === false ? "Собрана" : "Упакована", pl_number: options.packedBoxes === false ? "" : "PLП-1", dn_number: options.packedBoxes === false ? "" : "DNП-1" } });
     if (url.endsWith("/head") || url.endsWith("/documents")) return json({ shipment: { ...made, version: 3, ...body, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
     if (url.endsWith("/issue-document")) return json({ shipment: { ...made, version: 4, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
@@ -157,4 +158,98 @@ it("step 4 lists the packed shipments with their gaps and prints; GRN is a print
   fireEvent.click(screen.getByRole("button", { name: /^вписать: Трек-номер/ }));
   fireEvent.click(screen.getByRole("button", { name: /Нет данных: Трек-номер/ }));
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/documents") && call.body.track_number === "—")).toBe(true));
+});
+
+const delivery = { receiver: "ООО Ромашка", contact: "", phone: "+7 900", shipping_point: "Москва", terms: "ДОСТАВКА ТК", carrier: "СДЭК", upd_type: "ЭДО" };
+const openPl = (id: string, pl: string, created: string, extra = {}) => ({ ...made, id, version: 5, status: "Упакована", pl_number: pl, dn_number: pl.replace("PL", "DN"),
+  created_at: created, ...delivery, upd_number: "", upd_url: "", track_number: "", missing_data: [], missing_ship: [],
+  lines: [{ ...made.lines[0], id: `${id}-l`, item_index: "КБ2", picked: "4" }], ...extra }) as unknown as DispatchShipment;
+
+it("offers the latest open shipment with the same delivery as «Куда упаковать» and adds into it", async () => {
+  const older = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
+  const newer = openPl("p2", "PLП-2", "2026-12-02T10:00:00");
+  const elsewhere = openPl("p3", "PLП-3", "2026-12-02T11:00:00", { shipping_point: "Казань" });
+  const shipped = openPl("p4", "PLП-4", "2026-12-02T12:00:00", { status: "Отгружена" });
+  const result = { ...newer, version: 8, lines: [...newer.lines, { ...made.lines[0], picked: "5" }], boxes: [
+    { place: 1, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ2", quantity: "4" }] },
+    { place: 2, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ1", quantity: "5" }] }] };
+  stub({ items: [{ item_index: "КБ1", effective: { ...delivery, contact: "" } }], shipResult: { shipment: result, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true,
+    warning: "Проверьте УПД № 599 — в нём должны быть и новые КБ (КБ1)" } });
+  // Список — по времени заведения, новые сверху (не по дате отгрузки).
+  show([row], [older, { ...newer, deadline: "2026-11-01" } as DispatchShipment, elsewhere, shipped]);
+  const select = await screen.findByLabelText("Куда упаковать");
+  await waitFor(() => expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "PLП-2 · упакована · КБ2", "PLП-1 · упакована · КБ2", "Новая отправка"]));
+  expect(select).toHaveValue("p2");
+  fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-2 · 5 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  expect(screen.getByText("— в PLП-2 уже 1 место, новые добавятся следом")).toBeInTheDocument();
+  expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
+  fireEvent.click(add);
+  await screen.findByText(/^Добавлено в PLП-2: КБ1 · 5 шт\. Состав PL\/DN изменился.*\. Проверьте УПД № 599 — в нём должны быть и новые КБ \(КБ1\)$/);
+  const writes = calls.filter((call) => call.method !== "GET");
+  // Раскладку не трогали — места уже поставил сервер; PL и DN у отправки есть.
+  expect(writes.map((call) => call.url.replace("/api/shipping", ""))).toEqual(["/project-ship"]);
+  expect(writes[0].body).toMatchObject({ project: "П", ship: false, shipment_id: "p2", shipment_version: 5, lines: [{ good_id: "g1", quantity: "5" }] });
+});
+
+it("«Новая отправка» packs as before; an own layout keeps the earlier places of the target", async () => {
+  stub({ items: [{ item_index: "КБ1", effective: delivery }] });
+  show([row], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);
+  const select = await screen.findByLabelText("Куда упаковать");
+  fireEvent.change(select, { target: { value: "new" } });
+  await pick();
+  fireEvent.click(screen.getByRole("button", { name: "Упаковать 5 шт · 1 место" }));
+  await screen.findByText(/^Упаковано: П/);
+  const ship = calls.find((call) => call.url.includes("project-ship"))!;
+  expect(ship.body.shipment_id).toBeUndefined();
+});
+
+it("sends the target's earlier places plus the typed ones when the layout was edited", async () => {
+  const target = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
+  const result = { ...target, version: 8, boxes: [
+    { place: 1, kind: "Пакет", dims: "10х10х10", net: "1", gross: "1,2", seal: "", items: [{ item_index: "КБ2", quantity: "4" }] },
+    { place: 2, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ1", quantity: "5" }] }] };
+  stub({ items: [{ item_index: "КБ1", effective: delivery }], shipResult: { shipment: result, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true } });
+  show([row], [target]);
+  fireEvent.change(await screen.findByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 5 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  await screen.findByText(/^Добавлено в PLП-1/);
+  const boxes = calls.find((call) => call.url.endsWith("/boxes"))!;
+  expect(boxes.body).toMatchObject({ version: 8, boxes: [
+    { kind: "Пакет", dims: "10х10х10", items: [{ item_index: "КБ2", quantity: "4" }] },
+    { kind: "Короб", dims: "40х30х20", items: [{ item_index: "КБ1", quantity: "5" }] }] });
+});
+
+it("step 4 merges a shipment into another open one of the project with the same delivery", async () => {
+  stub();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const first = openPl("p1", "PLП-1", "2026-12-01T10:00:00");
+  const second = openPl("p2", "PLП-2", "2026-12-02T10:00:00", { version: 3 });
+  const elsewhere = openPl("p3", "PLП-3", "2026-12-02T11:00:00", { shipping_point: "Казань" });
+  show([], [first, second, elsewhere]);
+  // PLП-3 едет в другое место — ни ей, ни с ней объединения нет.
+  expect(screen.queryByText("Объединить с PLП-3")).not.toBeInTheDocument();
+  expect(screen.getAllByText("Объединить с PLП-1")).toHaveLength(1);
+  expect(screen.getAllByText("Объединить с PLП-2")).toHaveLength(1);
+  fireEvent.click(screen.getByText("Объединить с PLП-1"));
+  await screen.findByText("Объединено в PLП-1. Перепечатайте PL, DN и этикетки коробов.");
+  const merge = calls.find((call) => call.url.endsWith("/merge"))!;
+  expect(merge.url).toContain("/shipments/p2/merge");
+  expect(merge.body).toEqual({ version: 3, into_id: "p1", into_version: 5 });
+});
+
+it("merge: one УПД (№ and date) uploaded as two files is the same УПД; another date is not (503К.7, 03.12)", () => {
+  const upd = { upd_type: "БУМАГА", upd_number: "599", upd_date: "2026-12-02" };
+  const one = openPl("a", "PL503К.7-1", "2026-12-02", { ...upd, upd_url: "/api/shipping/files/a" });
+  const two = openPl("b", "PL503К.7-2", "2026-12-03", { ...upd, upd_url: "/api/shipping/files/b" });
+  expect(mergeTargets(two, [one, two]).map((item) => item.id)).toEqual(["a"]);
+  const later = openPl("c", "PL503К.7-3", "2026-12-03", { ...upd, upd_date: "2026-12-03", upd_url: "/api/shipping/files/c" });
+  expect(mergeTargets(later, [one, later])).toEqual([]);
+  const none = openPl("d", "PL503К.7-4", "2026-12-03");
+  expect(mergeTargets(none, [one, none])).toEqual([]);
 });
