@@ -19,12 +19,15 @@ from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
 from .traceability import (
     DefectDisposition,
+    InstrumentCategory,
     InstrumentStatus,
     InstrumentKind,
     InstrumentFile,
     InstrumentFileKind,
     MeasurementInstrument,
     ProductionBox,
+    category_fits,
+    default_category,
     QcDecision,
     QcInspection,
     SerialUnit,
@@ -108,6 +111,7 @@ class RegisterInstrumentCommand:
     notes: str = ""
     measurement_category: str = ""
     custom_fields: dict = field(default_factory=dict)
+    category: InstrumentCategory | None = None  # не задана — по виду
     source: str = "quality"
     legacy_unit_id: UUID | None = None
 
@@ -161,10 +165,23 @@ INSTRUMENT_EDITABLE = frozenset(field.name for field in fields(MeasurementInstru
 MAX_INSTRUMENT_FILE_SIZE = 20 * 1024 * 1024
 
 
-def next_instrument_number(repository: InstrumentRepository) -> str:
+def next_instrument_number(repository: InstrumentRepository,
+                           category: InstrumentCategory = InstrumentCategory.MEASURING) -> str:
+    """Своя последовательность у каждой категории (0240): «СИ.119», «ИО.001», «ВО.001». Прежние номера не меняются —
+    принадлежность «СИ.035» остаётся в последовательности СИ."""
+    prefix = InstrumentCategory(category).value
     numbers = [int(match[1]) for item in repository.list()
-               if (match := re.fullmatch(r"СИ\.([0-9]{3,})", item.inventory_number))]
-    return f"СИ.{max(numbers, default=0) + 1:03d}"
+               if (match := re.fullmatch(prefix + r"\.([0-9]{3,})", item.inventory_number))]
+    return f"{prefix}.{max(numbers, default=0) + 1:03d}"
+
+
+def next_instrument_numbers(repository: InstrumentRepository) -> dict[str, str]:
+    return {category.value: next_instrument_number(repository, category) for category in InstrumentCategory}
+
+
+def _evidence(item: MeasurementInstrument) -> str:
+    """У ИО номер и даты в полях поверки — аттестация (0240)."""
+    return "аттестации" if item.category is InstrumentCategory.TEST else "поверки"
 
 
 def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRepository) -> MeasurementInstrument:
@@ -189,6 +206,11 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         raise ProductionValidationError("Для СИ обязательны номер, наименование и тип")
     if not isinstance(item.kind, InstrumentKind) or not isinstance(item.status, InstrumentStatus):
         raise ProductionValidationError("Недопустимый вид или статус СИ")
+    if not isinstance(item.category, InstrumentCategory):
+        raise ProductionValidationError("Недопустимая категория СИ")
+    if not category_fits(item.kind, item.category):
+        raise ProductionValidationError(
+            "Категория ВО — для принадлежности и средства контроля; СИ и ИО — для средства измерений")
     if item.vna_app not in ("", "S2VNA", "Arinst VL"):
         raise ProductionValidationError("Недопустимая программа ВАЦ")
     if item.vna_app and item.kind is not InstrumentKind.MEASURING:
@@ -208,10 +230,11 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
             raise ProductionValidationError("СИ с дочерними записями нельзя сделать принадлежностью")
     elif item.status is InstrumentStatus.UNVERIFIED:
         if any(value is not None for value in evidence):
-            raise ProductionValidationError("Для неподтверждённой поверки оставьте номер и даты пустыми")
+            raise ProductionValidationError(f"Для неподтверждённой {_evidence(item)} оставьте номер и даты пустыми")
     elif item.status is InstrumentStatus.ACTIVE:
         if not item.verification_number or not item.verification_number.strip() or item.verified_at is None or item.verification_due is None:
-            raise ProductionValidationError("Для действующего СИ обязательны номер и обе даты поверки")
+            raise ProductionValidationError(
+                f"Для действующего {item.category.value} обязательны номер и обе даты {_evidence(item)}")
     verified_at, due = item.verified_at, item.verification_due
     if verified_at is not None and due is not None:
         if verified_at.tzinfo is None and due.tzinfo is not None:
@@ -219,7 +242,7 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         elif verified_at.tzinfo is not None and due.tzinfo is None:
             due = due.replace(tzinfo=verified_at.tzinfo)
         if due < verified_at:
-            raise ProductionValidationError("Дата окончания поверки раньше даты поверки")
+            raise ProductionValidationError(f"Дата окончания {_evidence(item)} раньше даты {_evidence(item)}")
     item = replace(item, verified_at=verified_at, verification_due=due,
                    verification_number=item.verification_number.strip() if item.verification_number is not None else None)
     seen = {item.id}
@@ -250,7 +273,7 @@ def instrument_snapshot(item: MeasurementInstrument) -> dict:
         value = getattr(item, attribute.name)
         if isinstance(value, (UUID, datetime)):
             value = value.isoformat() if isinstance(value, datetime) else str(value)
-        elif isinstance(value, (InstrumentKind, InstrumentStatus)):
+        elif isinstance(value, (InstrumentKind, InstrumentStatus, InstrumentCategory)):
             value = value.value
         elif isinstance(value, dict):
             value = dict(value)
@@ -285,7 +308,7 @@ def register_instrument_in_transaction(command: RegisterInstrumentCommand, uow: 
     uow.instruments.save(item)
     _audit(item.id, "production.instrument_registered", command.actor, command.now, {
         **context, "before": None, "after": instrument_snapshot(item),
-        "inventory_number": item.inventory_number, "kind": item.kind.value,
+        "inventory_number": item.inventory_number, "kind": item.kind.value, "category": item.category.value,
         "parent_id": str(item.parent_id) if item.parent_id else None,
         "quantity": item.quantity, "warehouse_grn": item.warehouse_grn,
         "warehouse_writeoff_id": str(item.warehouse_writeoff_id) if item.warehouse_writeoff_id else None,
@@ -317,6 +340,8 @@ def update_instrument_in_transaction(command: UpdateInstrumentCommand, uow: Qual
         raise ProductionValidationError(
             "Количество, вид и ГРН принадлежности со склада меняются только возвратом на склад")
     item = replace(current, **command.changes, version=current.version + 1)
+    if "category" not in command.changes and not category_fits(item.kind, item.category):
+        item = replace(item, category=default_category(item.kind))  # вид сменили без категории — категория по виду
     if (current.status is InstrumentStatus.UNVERIFIED and "status" not in command.changes
             and item.kind is InstrumentKind.MEASURING and item.verification_number
             and item.verified_at is not None and item.verification_due is not None):

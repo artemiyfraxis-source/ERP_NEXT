@@ -85,6 +85,10 @@ class PassportConclusion:
 
 _SERIAL = r"([A-Za-z0-9-]{1,32})"
 _TEMPERATURE = r"([+-]?\d{1,3}(?:\.\d{1,3})?(?:/[+-]?\d{1,3}(?:\.\d{1,3})?){0,3})"
+# Переходы цепочки — по инв. №: прежние «СИ.035» и новые записи своей категории «ВО.001» (0240).
+_CHAIN_NUMBER = r"(?:СИ|ИО|ВО)\.\d{1,6}"
+CHAIN_COMMENT = re.compile(
+    rf"Chain: (напрямую|(?:слева {_CHAIN_NUMBER})(?:, справа {_CHAIN_NUMBER})?|справа {_CHAIN_NUMBER})(?:;.*)?")
 
 
 def _public_measurement(measurement: Characterization) -> PublicMeasurement:
@@ -109,7 +113,7 @@ def _public_measurement(measurement: Characterization) -> PublicMeasurement:
         elif match := re.fullmatch(r"Температура ВАЦ: " + _TEMPERATURE + r" C; АКМ: " + _TEMPERATURE + r" C", comment):
             conditions = ("Температура ВАЦ: " + match[1].replace(".", ",") + " °C",
                           "Температура АКМ: " + match[2].replace(".", ",") + " °C")
-        elif match := re.fullmatch(r"Chain: (напрямую|(?:слева СИ\.\d{1,6})(?:, справа СИ\.\d{1,6})?|справа СИ\.\d{1,6})(?:;.*)?", comment):
+        elif match := CHAIN_COMMENT.fullmatch(comment):
             chain = match[1]
     return PublicMeasurement(measurement.measured_on, measurement.traces, instrument, calibration, conditions, chain)
 

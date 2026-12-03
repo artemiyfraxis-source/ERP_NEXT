@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError, failureText, productionApi, referencesApi, warehouseApi,
-  type InstrumentFileKind, type InstrumentInput, type InstrumentKind, type ProductionInstrument, type WarehouseLot,
+  type InstrumentCategory, type InstrumentFileKind, type InstrumentInput, type InstrumentKind, type ProductionInstrument, type WarehouseLot,
 } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatMoment, formatNumber } from "./format";
@@ -17,10 +17,25 @@ const conflictText = "Запись изменил другой пользова�
 const errorText = (reason: unknown) => reason instanceof ApiError && reason.status === 409
   ? conflictText : failureText(reason, "Не удалось сохранить запись");
 
-function initialDraft(instrument: ProductionInstrument | null, kind: InstrumentKind, parentId: string | null): InstrumentInput {
+export const instrumentCategoryTitles: Record<InstrumentCategory, string> = {
+  "СИ": "Средство измерений", "ИО": "Испытательное оборудование", "ВО": "Вспомогательное оборудование",
+};
+const categories = Object.keys(instrumentCategoryTitles) as InstrumentCategory[];
+/** Категория записи; без неё в ответе — по виду, как на сервере (средство измерений — СИ, прочее — ВО). */
+export const instrumentCategory = (item: Pick<ProductionInstrument, "kind" | "category">): InstrumentCategory =>
+  item.category ?? (item.kind === "Средство измерений" ? "СИ" : "ВО");
+/** У ИО номер и даты в полях поверки — аттестация. */
+const evidenceWords = (category: InstrumentCategory) => category === "ИО"
+  ? { title: "Аттестация", add: "Добавить аттестацию", number: "№ аттестата", done: "Аттестовано", due: "Аттестация до",
+    pending: "Аттестация не подтверждена", required: "Укажите номер аттестата и даты аттестации.", order: "Срок аттестации не может быть раньше даты аттестации." }
+  : { title: "Поверка", add: "Добавить поверку", number: "№ свидетельства о поверке", done: "Поверено", due: "Поверка до",
+    pending: "Поверка не подтверждена", required: "Укажите номер свидетельства и даты поверки.", order: "Срок поверки не может быть раньше даты поверки." };
+
+function initialDraft(instrument: ProductionInstrument | null, kind: InstrumentKind, parentId: string | null, category?: InstrumentCategory): InstrumentInput {
   return {
     inventory_number: instrument?.inventory_number ?? "", name: instrument?.name ?? "", instrument_type: instrument?.instrument_type ?? "",
     kind: instrument?.kind ?? kind, parent_id: instrument?.parent_id ?? parentId,
+    category: instrument ? instrumentCategory(instrument) : category ?? instrumentCategory({ kind }),
     vna_app: instrument?.vna_app ?? "",
     serial_number: instrument?.serial_number ?? "", manufacturer: instrument?.manufacturer ?? "", doc_designation: instrument?.doc_designation ?? "",
     quantity: Number(instrument?.quantity ?? 1), storage_location: instrument?.storage_location ?? "ОТК", warehouse_grn: instrument?.warehouse_grn ?? "",
@@ -42,11 +57,13 @@ function fileBase64(file: File): Promise<string> {
   });
 }
 
-export function InstrumentWindow({ instrument, kind, parentId, instruments, close, onChanged, onAccessory,
+export function InstrumentWindow({ instrument, kind, category: newCategory, parentId, instruments, close, onChanged, onAccessory,
   source = "production", canEditIdentity = true, canEditCustom = false, customColumns = [], referenceFields = source === "references",
 }: {
   instrument: ProductionInstrument | null;
   kind: InstrumentKind;
+  /** Категория новой записи; без неё — по виду. */
+  category?: InstrumentCategory;
   parentId: string | null;
   instruments: ProductionInstrument[];
   close: () => void;
@@ -60,7 +77,8 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
   referenceFields?: boolean;
 }) {
   const [record, setRecord] = useState(instrument);
-  const [draft, setDraft] = useState(() => initialDraft(instrument, kind, parentId));
+  const [draft, setDraft] = useState(() => initialDraft(instrument, kind, parentId, newCategory));
+  const [numbers, setNumbers] = useState<Record<InstrumentCategory, string> | null>(null);
   const [baseline, setBaseline] = useState(draft);
   const [numberLoading, setNumberLoading] = useState(!instrument);
   const [busy, setBusy] = useState(false);
@@ -87,6 +105,8 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
   const dirty = rfDirty || matingsDirty || JSON.stringify(draft) !== JSON.stringify(baseline);
   const editingIdentity = canEditIdentity && (!record || Object.entries(draft).some(([key, value]) =>
     key !== "custom_fields" && value !== baseline[key as keyof InstrumentInput]));
+  const category = instrumentCategory(draft);
+  const words = evidenceWords(category);
   const accessory = draft.kind === "Принадлежность";
   const noVerification = accessory || draft.kind === "Средство контроля";
   const showVnaApp = !accessory && (Boolean(draft.vna_app) || /ВАЦ|VNA|векторн.*анализ|анализ.*(?:векторн|цеп)/i.test(`${draft.instrument_type} ${draft.name}`));
@@ -97,10 +117,13 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
     let active = true;
     setNumberLoading(true);
     setError("");
-    productionApi.nextInstrumentNumber().then(({ inventory_number }) => {
+    productionApi.nextInstrumentNumber().then(({ inventory_number, by_category }) => {
       if (active) {
-        setDraft((current) => ({ ...current, inventory_number: current.inventory_number || inventory_number }));
-        setBaseline((current) => ({ ...current, inventory_number }));
+        // Своя последовательность у категории: «СИ.119», «ИО.001», «ВО.001».
+        const proposed = (current: InstrumentInput) => by_category?.[instrumentCategory(current)] ?? inventory_number;
+        setNumbers(by_category ?? null);
+        setDraft((current) => ({ ...current, inventory_number: current.inventory_number || proposed(current) }));
+        setBaseline((current) => ({ ...current, inventory_number: proposed(current) }));
       }
     }).catch((reason) => { if (active) setError(failureText(reason, "Не удалось получить инвентарный номер")); })
       .finally(() => { if (active) setNumberLoading(false); });
@@ -119,6 +142,14 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
     if (!busy && !rfBusy && !matingsBusy && (!dirty || window.confirm("Закрыть без сохранения изменений?"))) close();
   }
   const field = <K extends keyof InstrumentInput>(key: K, value: InstrumentInput[K]) => setDraft((current) => ({ ...current, [key]: value }));
+  // СИ и ИО — средство измерений по виду; ВО — принадлежность или средство контроля, без поверки.
+  const changeCategory = (next: InstrumentCategory) => setDraft((current) => {
+    const kind: InstrumentKind = next !== "ВО" ? "Средство измерений" : current.kind === "Средство измерений" ? "Принадлежность" : current.kind;
+    const proposed = !record && numbers && current.inventory_number === numbers[instrumentCategory(current)];
+    return { ...current, category: next, kind, inventory_number: proposed && numbers ? numbers[next] : current.inventory_number,
+      status: next === "ВО" && current.status === "Поверка не подтверждена" ? "Действует" : current.status,
+      vna_app: next === "ВО" ? "" : current.vna_app };
+  });
   const text = (key: "inventory_number" | "name" | "instrument_type" | "serial_number" | "manufacturer" | "doc_designation" | "storage_location" | "warehouse_grn" | "article" | "notes" | "measurement_category", label: string, required = false) =>
     <label>{label}<input name={key} autoComplete="off" required={required} value={draft[key]} onChange={(event) => field(key, event.target.value)} /></label>;
 
@@ -154,10 +185,10 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
       setError("Заполните инвентарный номер, наименование, тип и количество."); return;
     }
     if (editingIdentity && !noVerification && payload.status === "Действует" && (!payload.verification_number?.trim() || !payload.verified_at || !payload.verification_due)) {
-      setError("Укажите номер свидетельства и даты поверки."); return;
+      setError(words.required); return;
     }
     if (editingIdentity && payload.verified_at && payload.verification_due && payload.verification_due < payload.verified_at) {
-      setError("Срок поверки не может быть раньше даты поверки."); return;
+      setError(words.order); return;
     }
     await run(async () => {
       const changes = Object.fromEntries(Object.entries(payload).filter(([key, value]) => value !== baseline[key as keyof InstrumentInput]));
@@ -178,9 +209,10 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
     await onChanged();
   }
 
-  return <PageWindow label={record ? `Средство измерений: ${record.name}` : `Добавить: ${kind.toLocaleLowerCase("ru")}`} width={1120} close={requestClose}>
+  const newTitle = accessory ? "принадлежность" : instrumentCategoryTitles[category].toLocaleLowerCase("ru");
+  return <PageWindow label={record ? `${instrumentCategoryTitles[instrumentCategory(record)]}: ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
     <div className="panel instrument-window" aria-busy={busy}>
-      <header className="page-head"><h2>{record ? `${record.inventory_number} · ${record.name}` : `Новое: ${kind.toLocaleLowerCase("ru")}`}</h2>
+      <header className="page-head"><h2>{record ? `${record.inventory_number} · ${record.name}` : `Новая запись: ${newTitle}`}</h2>
         <div className="header-actions">
           {record && source === "production" && <a className="primary small instrument-passport" href={productionApi.instrumentPassportUrl(record.id)}
           target="_blank" rel="noopener noreferrer">Паспорт (PDF)</a>}
@@ -206,9 +238,15 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
         <fieldset disabled={busy || rfBusy || !canEditIdentity} aria-describedby={!canEditIdentity ? "instrument-identity-reason" : undefined} className="instrument-fields">
           <section><h3>Прибор</h3><div className="form-grid">
             {text("inventory_number", "Инв. №", true)}{text("name", "Наименование", true)}{text("instrument_type", "Тип", !accessory)}
-            {draft.kind !== "Принадлежность" && (!record || record.kind !== "Принадлежность") ? <label>Вид<select name="kind" value={draft.kind} onChange={(event) => field("kind", event.target.value as InstrumentKind)}>
-              <option>Средство измерений</option><option value="Средство контроля">Средство контроля — поверка не требуется</option>
-            </select></label> : <label>Вид<input name="kind" readOnly value={draft.kind} /></label>}
+            <label>Категория<select name="category" value={category} disabled={Boolean(record?.warehouse_writeoff_id)}
+              title={record?.warehouse_writeoff_id ? "Принадлежность со склада — категория ВО" : undefined}
+              onChange={(event) => changeCategory(event.target.value as InstrumentCategory)}>
+              {categories.map((value) => <option value={value} key={value}>{value} — {instrumentCategoryTitles[value].toLocaleLowerCase("ru")}</option>)}
+            </select></label>
+            {category === "ВО" && (record?.warehouse_writeoff_id ? <label>Вид<input name="kind" readOnly value={draft.kind} /></label>
+              : <label>Вид<select name="kind" value={draft.kind} onChange={(event) => field("kind", event.target.value as InstrumentKind)}>
+                <option>Принадлежность</option><option value="Средство контроля">Средство контроля — для проверки «Размеры»</option>
+              </select></label>)}
             {showVnaApp && <label>Программа ВАЦ<select name="vna_app" value={draft.vna_app ?? ""} onChange={(event) => field("vna_app", event.target.value as InstrumentInput["vna_app"])}>
               <option value="">Не указана</option><option>S2VNA</option><option>Arinst VL</option>
             </select></label>}
@@ -226,17 +264,17 @@ export function InstrumentWindow({ instrument, kind, parentId, instruments, clos
               <option value="">{accessory ? "Без прибора (общая)" : "Самостоятельный прибор"}</option>{parents.map((item) => <option value={item.id} key={item.id}>{item.inventory_number} · {item.name}</option>)}
             </select></label>
             <label>Статус<select name="status" value={draft.status} onChange={(event) => field("status", event.target.value as InstrumentInput["status"])}>
-              <option>Действует</option><option>Не используется</option>{!noVerification && <option>Поверка не подтверждена</option>}
+              <option>Действует</option><option>Не используется</option>{!noVerification && <option value="Поверка не подтверждена">{words.pending}</option>}
             </select></label>
           </div></section>
-          {!noVerification && <section><div className="instrument-verification-head"><h3>Поверка</h3>
-            {!verification && <button type="button" className="secondary small" onClick={() => { setVerification(true); field("status", "Действует"); }}>Добавить поверку</button>}
+          {!noVerification && <section><div className="instrument-verification-head"><h3>{words.title}</h3>
+            {!verification && <button type="button" className="secondary small" onClick={() => { setVerification(true); field("status", "Действует"); }}>{words.add}</button>}
           </div>
             {(draft.status !== "Поверка не подтверждена" || verification) ? <div className="form-grid">
-              <label>№ свидетельства о поверке<input ref={verificationInput} name="verification_number" autoComplete="off" value={draft.verification_number ?? ""} onChange={(event) => field("verification_number", event.target.value)} /></label>
-              <label>Поверено<input name="verified_at" type="date" value={draft.verified_at ?? ""} onChange={(event) => field("verified_at", event.target.value || null)} /></label>
-              <label>Поверка до<input name="verification_due" type="date" min={draft.verified_at ?? undefined} value={draft.verification_due ?? ""} onChange={(event) => field("verification_due", event.target.value || null)} /></label>
-            </div> : <p className="muted-text">Поверка не подтверждена</p>}
+              <label>{words.number}<input ref={verificationInput} name="verification_number" autoComplete="off" value={draft.verification_number ?? ""} onChange={(event) => field("verification_number", event.target.value)} /></label>
+              <label>{words.done}<input name="verified_at" type="date" value={draft.verified_at ?? ""} onChange={(event) => field("verified_at", event.target.value || null)} /></label>
+              <label>{words.due}<input name="verification_due" type="date" min={draft.verified_at ?? undefined} value={draft.verification_due ?? ""} onChange={(event) => field("verification_due", event.target.value || null)} /></label>
+            </div> : <p className="muted-text">{words.pending}</p>}
           </section>}
           <section><h3>Хранение</h3><div className="form-grid">{text("storage_location", "Место хранения")}{text("warehouse_grn", "ГРН")}</div></section>
           {referenceFields && <section><h3>Примечание</h3>{text("notes", "Примечание")}</section>}
