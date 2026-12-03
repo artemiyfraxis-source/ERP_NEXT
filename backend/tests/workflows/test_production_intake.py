@@ -292,6 +292,19 @@ def test_remaining_is_up_to_the_order_for_a_kb_in_work_even_when_the_shop_delive
     assert "КБ3" not in rows  # уехало всё
 
 
+def test_surplus_already_lotted_is_not_offered_again():
+    kb = KbProduction(
+        key="720К.1|КБ1", project="720К.1", item_index="КБ1", name="Жгут", run=Decimal(10), delivered=Decimal(12),
+        tasks=(TaskShare("ПЗ-1", "Выполнено", "", 10, Decimal(12)),),
+    )
+    good = _good("КБ1", 10, accepted=10)
+    facts = IntakeFacts(projects=(PlanProjectSnapshot(project="720К.1"),), goods=(good,), production={kb.key: kb})
+    assert intake_rows(facts)[0].remaining == 2  # цех сдал 12, в КБ принято 10
+    # Излишек 2 уже принят партией запаса (0232): те же штуки второй раз не предлагаются.
+    [row] = intake_rows(replace(facts, surplus={good.id: Decimal(2)}))
+    assert (row.surplus, row.remaining) == (Decimal(2), 0)
+
+
 def test_kb_without_a_known_run_stays_and_natural_order():
     facts = IntakeFacts(
         projects=(PlanProjectSnapshot(project="721К.1"),),

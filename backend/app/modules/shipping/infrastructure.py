@@ -25,8 +25,8 @@ from app.shared.advisory_lock import lock_key, lock_project_run
 from .customers_infrastructure import SqlAlchemyCustomerDirectory
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ADDRESSEE_PLAN_FIELDS, ADDRESSEE_REQUISITE_FIELDS, AcceptanceAct, BoxItem, DeliveryTerms, FinishedGood, GoodMove, GoodsState, MOVE_ROUTES, MoveContext, ItemAddressee,
-    LineLot, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError, StoredFile,
-    UpdType, acceptance_act, balance_moves, roll_back_acts,
+    LineLot, LotOrigin, MoveKind, PackPermission, ProjectAddressee, Shipment, ShipmentBox, ShipmentLine, ShipmentStatus, ShippingValidationError,
+    StockLot, StoredFile, UpdType, acceptance_act, balance_moves, roll_back_acts,
 )
 
 
@@ -35,6 +35,8 @@ FINISHED_GOODS_CHECKS = {
     "ck_finished_goods_sent_nonneg": "before_erp >= 0 AND sent >= before_erp",
     "ck_finished_goods_packed_over_sent": "shipped >= sent",
     "ck_finished_goods_accepted_over_packed": "accepted >= shipped",
+    # Переданное из запаса без заказа (0233) входит в принятое и не пересекается с отгруженным до ERP.
+    "ck_finished_goods_transferred": "transferred >= 0 AND accepted >= before_erp + transferred",
 }
 
 
@@ -86,6 +88,8 @@ class FinishedGoodRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Место хранения на складе ГП (0122): пусто — не указано.
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    # Передано в КБ из запаса без заказа (0233): часть accepted, ходы «transfer» журнала, строки lot_transfers.
+    transferred: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"), server_default="0")
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
     @validates("project")
@@ -307,6 +311,8 @@ class ShipmentLineLotRow(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="ck_shipment_line_lots_quantity"),
         UniqueConstraint("line_id", "grn", name="uq_shipment_line_lots_line_grn"),
+        # Штуки партии — либо из акта приёмки, либо из передачи запаса в КБ (0233), не из обоих.
+        CheckConstraint("act_id IS NULL OR transfer_id IS NULL", name="ck_shipment_line_lots_one_source"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -319,6 +325,136 @@ class ShipmentLineLotRow(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     grn: Mapped[str] = mapped_column(String(32), nullable=False)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    transfer_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods_lot_transfers.id", name="fk_shipment_line_lots_transfer",
+                                       ondelete="RESTRICT"), nullable=True, index=True,
+    )
+
+
+# Запас ГП без заказа (0233). Литералы — те же, что в миграции 0233_finished_stock_lots.
+GRN_CATEGORIES = "'PPM', 'PAM', 'GOS', 'SUB', 'CSM', 'FRX', 'R&D'"
+STOCK_LOT_CHECKS = {
+    "ck_finished_goods_stock_lots_version": "version >= 1",
+    "ck_finished_goods_stock_lots_origin": "origin IN ('leftover', 'stock', 'surplus')",
+    "ck_finished_goods_stock_lots_origin_good": (
+        "(origin = 'stock' AND origin_good_id IS NULL) OR (origin <> 'stock' AND origin_good_id IS NOT NULL)"),
+    "ck_finished_goods_stock_lots_article": "trim(article) <> ''",
+    "ck_finished_goods_stock_lots_name": "trim(name) <> ''",
+    "ck_finished_goods_stock_lots_unit": "trim(unit) <> ''",
+    "ck_finished_goods_stock_lots_reason": "trim(reason) <> ''",
+    "ck_finished_goods_stock_lots_actor": "trim(actor) <> ''",
+    "ck_finished_goods_stock_lots_quantity": "quantity > 0",
+    "ck_finished_goods_stock_lots_assigned": "assigned >= 0 AND assigned <= quantity",
+    "ck_finished_goods_stock_lots_grn_category": f"grn_category IN ({GRN_CATEGORIES})",
+    "ck_finished_goods_stock_lots_grn_contract": "grn_contract_version = 1",
+    "ck_finished_goods_stock_lots_grn_owner": (
+        "(grn_category = 'CSM' AND material_owner_id IS NOT NULL) OR (grn_category <> 'CSM' AND material_owner_id IS NULL)"),
+    "ck_finished_goods_stock_lots_quality": "quality_state IN ('IQH', 'QTN', 'RELEASED', 'REJECTED', 'NOT_REQUIRED')",
+    "ck_finished_goods_stock_lots_quality_version": "quality_version >= 1",
+    "ck_finished_goods_stock_lots_decision": (
+        "quality_state IN ('IQH', 'QTN') OR (quality_basis IS NOT NULL AND trim(quality_basis) <> '' "
+        "AND quality_decided_by IS NOT NULL AND quality_decided_at IS NOT NULL)"),
+}
+LOT_TRANSFER_CHECKS = {
+    "ck_finished_goods_lot_transfers_quantity": "quantity > 0",
+    "ck_finished_goods_lot_transfers_actor": "trim(actor) <> ''",
+}
+
+
+class FinishedGoodsStockLotRow(Base):
+    """Партия запаса ГП без заказа (0233): свой ГРН из реестра, «годная» с прихода. `assigned` — передано в КБ заявок
+    (Σ `finished_goods_lot_transfers`, сверяет `app.db_integrity`); CHECK не даёт передать больше партии."""
+
+    __tablename__ = "finished_goods_stock_lots"
+    __table_args__ = (
+        ForeignKeyConstraint(["grn_id", "grn_category", "grn"],
+                             ["warehouse_grn_registry.id", "warehouse_grn_registry.category", "warehouse_grn_registry.number"],
+                             name="fk_finished_goods_stock_lots_grn_identity", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["grn_id", "material_owner_id"],
+                             ["warehouse_grn_registry.id", "warehouse_grn_registry.owner_id"],
+                             name="fk_finished_goods_stock_lots_grn_owner", ondelete="RESTRICT"),
+        UniqueConstraint("grn", name="uq_finished_goods_stock_lots_grn"),
+        *(CheckConstraint(sql, name=name) for name, sql in STOCK_LOT_CHECKS.items()),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    origin: Mapped[str] = mapped_column(String(16), nullable=False)
+    origin_good_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", name="fk_finished_goods_stock_lots_origin_good",
+                                       ondelete="RESTRICT"), nullable=True, index=True)
+    article: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(512), nullable=False)
+    unit: Mapped[str] = mapped_column(String(64), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    assigned: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=Decimal("0"), server_default="0")
+    location: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+    received_at: Mapped[date] = mapped_column(Date(), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    grn: Mapped[str] = mapped_column(String(32), nullable=False)
+    grn_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("warehouse_grn_registry.id", name="fk_finished_goods_stock_lots_grn",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    grn_category: Mapped[str] = mapped_column(String(3), nullable=False)
+    grn_context: Mapped[dict] = mapped_column(JSON, nullable=False)
+    grn_contract_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    material_owner_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("warehouse_material_owners.id", name="fk_finished_goods_stock_lots_material_owner",
+                                       ondelete="RESTRICT"))
+    quality_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    quality_basis: Mapped[str | None] = mapped_column(Text)
+    quality_decided_by: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    quality_decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    quality_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    expiry_required: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+
+class FinishedGoodsLotTransferRow(Base):
+    """Передача штук партии запаса в КБ (0233), только дополняется: ход «transfer» журнала КБ (`move_id`, один на
+    передачу), без акта и нового ГРН — штуки КБ остаются под ГРН партии."""
+
+    __tablename__ = "finished_goods_lot_transfers"
+    __table_args__ = (
+        UniqueConstraint("move_id", name="uq_finished_goods_lot_transfers_move_id"),
+        *(CheckConstraint(sql, name=name) for name, sql in LOT_TRANSFER_CHECKS.items()),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    lot_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods_stock_lots.id", name="fk_finished_goods_lot_transfers_lot",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    finished_good_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", name="fk_finished_goods_lot_transfers_good",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    move_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods_moves.id", name="fk_finished_goods_lot_transfers_move",
+                                       ondelete="RESTRICT"), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    shipment_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("shipments.id", name="fk_finished_goods_lot_transfers_shipment",
+                                       ondelete="RESTRICT"), nullable=True, index=True)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+STOCK_LOT_GRN_FIELDS = ("grn_id", "grn_category", "grn_context", "grn_contract_version", "material_owner_id",
+                        "quality_state", "quality_basis", "quality_decided_by", "quality_decided_at",
+                        "quality_version", "expiry_required")
+
+
+def _stock_lot(row: FinishedGoodsStockLotRow) -> StockLot:
+    return StockLot(
+        id=row.id, version=row.version, origin=LotOrigin(row.origin), origin_good_id=row.origin_good_id,
+        article=row.article, name=row.name, unit=row.unit, quantity=Decimal(row.quantity), reason=row.reason,
+        received_at=row.received_at, actor=row.actor, actor_id=row.actor_id, created_at=row.created_at,
+        location=row.location or "", assigned=Decimal(row.assigned), grn=row.grn,
+        **{name: getattr(row, name) for name in STOCK_LOT_GRN_FIELDS},
+    )
 
 
 class ProjectAddresseeRow(Base):
@@ -371,6 +507,7 @@ def _good(row: FinishedGoodRow) -> FinishedGood:
         unit=row.unit, accepted=row.accepted, shipped=row.shipped,
         received_at=row.received_at, grn=row.grn, note=row.note, sent=row.sent, before_erp=row.before_erp,
         location=row.location or "",
+        transferred=Decimal(row.transferred if row.transferred is not None else 0),
         grn_id=row.grn_id,
         grn_category=row.grn_category,
         grn_context=row.grn_context,
@@ -427,7 +564,7 @@ class SqlAlchemyFinishedGoodsRepository:
         moves = balance_moves(before, good, move, normalize_project_number(good.project) or good.project.strip())
         if row is None:
             row = FinishedGoodRow(id=good.id); self.session.add(row)
-        for key in ("version", "project", "item_index", "customer", "article", "name", "ordered", "unit", "accepted", "shipped", "received_at", "grn", "note", "sent", "before_erp", "location", 'grn_id', 'grn_category', 'grn_context', 'grn_contract_version', 'material_owner_id', 'quality_state', 'quality_basis', 'quality_decided_by', 'quality_decided_at', 'quality_version', 'expiry_required'):
+        for key in ("version", "project", "item_index", "customer", "article", "name", "ordered", "unit", "accepted", "shipped", "received_at", "grn", "note", "sent", "before_erp", "location", "transferred", 'grn_id', 'grn_category', 'grn_context', 'grn_contract_version', 'material_owner_id', 'quality_state', 'quality_basis', 'quality_decided_by', 'quality_decided_at', 'quality_version', 'expiry_required'):
             setattr(row, key, getattr(good, key))
         for item in moves:
             self.session.add(FinishedGoodMoveRow(
@@ -500,6 +637,59 @@ class SqlAlchemyFinishedGoodsRepository:
         if not wanted:
             return None
         return self.session.scalar(select(FinishedGoodsActRow.finished_good_id).where(FinishedGoodsActRow.grn == wanted))
+    def lock(self, good_id: UUID) -> int | None:
+        """Версия строки ГП под блокировкой записи до конца транзакции (PostgreSQL: SELECT … FOR UPDATE; SQLite пишет по
+        одному); строка перечитывается из базы. None — строки нет."""
+        row = self.session.scalar(select(FinishedGoodRow).where(FinishedGoodRow.id == good_id).with_for_update()
+                                  .execution_options(populate_existing=True))
+        return row.version if row is not None else None
+    # ── Запас ГП без заказа (0233) ──
+    def prepare_stock_lot(self, lot: StockLot, project: str | None = None) -> StockLot:
+        """ГРН партии запаса из реестра в этой же транзакции (`workflows.finished_stock.allocate_stock_lot`);
+        `project` — проект КБ-источника остатка и излишка (категория FRX или R&D по нему)."""
+        from app.workflows.finished_stock import allocate_stock_lot
+        return allocate_stock_lot(self.session, lot, project)
+    def add_stock_lot(self, lot: StockLot) -> None:
+        """Новая партия запаса — только вставка: передача в КБ меняет `assigned` своей командой (T2)."""
+        if not lot.grn or lot.grn_id is None:
+            raise ShippingValidationError("Партия запаса ГП без ГРН не записывается")
+        self.session.add(FinishedGoodsStockLotRow(
+            id=lot.id, version=lot.version, origin=lot.origin.value, origin_good_id=lot.origin_good_id,
+            article=lot.article, name=lot.name, unit=lot.unit, quantity=lot.quantity, assigned=lot.assigned,
+            location=lot.location, reason=lot.reason, received_at=lot.received_at, actor=lot.actor,
+            actor_id=lot.actor_id, created_at=lot.created_at, grn=lot.grn,
+            **{name: getattr(lot, name) for name in STOCK_LOT_GRN_FIELDS},
+        ))
+    def stock_lot(self, lot_id: UUID) -> StockLot | None:
+        row = self.session.get(FinishedGoodsStockLotRow, lot_id)
+        return _stock_lot(row) if row is not None else None
+    def stock_lot_by_grn(self, grn: str) -> StockLot | None:
+        wanted = str(grn or "").strip()
+        row = self.session.scalar(select(FinishedGoodsStockLotRow).where(FinishedGoodsStockLotRow.grn == wanted)) if wanted else None
+        return _stock_lot(row) if row is not None else None
+    def stock_lots(self, *, free_only: bool = False) -> list[tuple[StockLot, str, str]]:
+        """Партии запаса со своей КБ-источником (проект, КБ — по ссылке, не хранимым текстом), старые первыми."""
+        query = select(FinishedGoodsStockLotRow, FinishedGoodRow.project, FinishedGoodRow.item_index).outerjoin(
+            FinishedGoodRow, FinishedGoodRow.id == FinishedGoodsStockLotRow.origin_good_id,
+        ).order_by(FinishedGoodsStockLotRow.received_at, FinishedGoodsStockLotRow.created_at, FinishedGoodsStockLotRow.grn)
+        if free_only:
+            query = query.where(FinishedGoodsStockLotRow.assigned < FinishedGoodsStockLotRow.quantity)
+        return [(_stock_lot(row), project or "", item_index or "") for row, project, item_index in self.session.execute(query)]
+    def surplus_totals(self, good_ids) -> dict[UUID, Decimal]:
+        """Σ штук излишка, принятого партиями запаса сверх заказа каждой КБ (входит в предел приёмки из производства)."""
+        ids = list(good_ids)
+        if not ids:
+            return {}
+        return {good_id: Decimal(total or 0) for good_id, total in self.session.execute(select(
+            FinishedGoodsStockLotRow.origin_good_id, func.sum(FinishedGoodsStockLotRow.quantity),
+        ).where(FinishedGoodsStockLotRow.origin_good_id.in_(ids), FinishedGoodsStockLotRow.origin == LotOrigin.SURPLUS.value,
+        ).group_by(FinishedGoodsStockLotRow.origin_good_id))}
+    def item_history(self) -> list[tuple[str, str, str, str, str, str, date | None]]:
+        """(артикул, наименование, ед., проект, КБ, заказчик, когда принимали) по всем КБ готовой продукции."""
+        return [tuple(row) for row in self.session.execute(select(
+            FinishedGoodRow.article, FinishedGoodRow.name, FinishedGoodRow.unit, FinishedGoodRow.project,
+            FinishedGoodRow.item_index, FinishedGoodRow.customer, FinishedGoodRow.received_at,
+        ))]
     def in_journal(self, good_ids) -> set[UUID]:
         if not good_ids: return set()
         return set(self.session.scalars(select(FinishedGoodMoveRow.finished_good_id).where(FinishedGoodMoveRow.finished_good_id.in_(list(good_ids))).distinct()))

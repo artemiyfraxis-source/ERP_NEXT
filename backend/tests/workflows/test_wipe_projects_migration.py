@@ -93,6 +93,8 @@ def database(tmp_path, monkeypatch):
         connection.execute(text("ALTER TABLE techcard_kitsets ADD COLUMN folder_url VARCHAR(1024)"))
         # 0122: место хранения ГП и план отгрузки в карточке проекта.
         connection.execute(text("ALTER TABLE finished_goods ADD COLUMN location VARCHAR(255) NOT NULL DEFAULT ''"))
+        # 0232: передано в КБ из запаса без заказа.
+        connection.execute(text("ALTER TABLE finished_goods ADD COLUMN transferred NUMERIC(18, 6) NOT NULL DEFAULT 0"))
         connection.execute(text("ALTER TABLE shipping_project_addressees ADD COLUMN plan_date DATE"))
         connection.execute(text("ALTER TABLE shipping_project_addressees ADD COLUMN note TEXT NOT NULL DEFAULT ''"))
         # 0125: бумажная УПД в данных отправки; файл УПД может принадлежать проекту.

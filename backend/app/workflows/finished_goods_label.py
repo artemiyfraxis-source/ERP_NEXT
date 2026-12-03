@@ -4,7 +4,10 @@
 здесь, как у остальных `workflows/`): берёт акт и КБ из Shipping, собирает `GrnLabelData` и ставит задание в ту же
 очередь, откуда его забирает агент печати склада. Задание — `kind="lot"`, `lot_id` = id акта (в очереди это просто
 ссылка без внешнего ключа; партий склада у ГП нет, схема не меняется). Рисуется по шаблону этикетки вида «intake»
-конструктора этикеток (владелец 23.10.2026): сохранённому для текущего формата или встроенному."""
+конструктора этикеток (владелец 23.10.2026): сохранённому для текущего формата или встроенному.
+
+Партия запаса ГП без заказа (0232) печатается тем же путём: ГРН не нашёлся у актов — ищется у партий запаса; в строке
+артикула — артикул КД партии, штук — ещё не переданные в КБ, `lot_id` задания — id партии."""
 
 from __future__ import annotations
 
@@ -18,7 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.shared.project_identity import display_grn_context
-from app.modules.shipping.infrastructure import FinishedGoodsActRow, SqlAlchemyFinishedGoodsRepository
+from app.modules.shipping.infrastructure import (
+    FinishedGoodsActRow, FinishedGoodsStockLotRow, SqlAlchemyFinishedGoodsRepository,
+)
 from app.modules.warehouse.labels.layout import GrnLabelData
 from app.modules.warehouse.labels.template import LabelContent, intake_content
 from app.modules.warehouse.labels_application import PrintResult, label_settings, print_label
@@ -52,11 +57,11 @@ def _quantity(value: Decimal) -> str:
 
 def act_label_data(sessions: Callable[[], Session], grn: str) -> ActLabel:
     """Что написано на этикетке акта: ГРН, «проект КБ» в строке артикула, наименование, штуки акта (за вычетом откатов),
-    дата приёмки, место · «ГП». KeyError — такого ГРН у актов приёмки нет."""
+    дата приёмки, место · «ГП». Не акт — партия запаса без заказа (`_lot_label`). KeyError — такого ГРН нет ни там, ни там."""
     with sessions() as session:
         row = session.scalar(select(FinishedGoodsActRow).where(FinishedGoodsActRow.grn == grn.strip()))
         if row is None:
-            raise KeyError(NOT_FOUND)
+            return _lot_label(session, grn)
         repo = SqlAlchemyFinishedGoodsRepository(session)
         good = repo.get(row.finished_good_id)
         if good is None:
@@ -72,6 +77,23 @@ def act_label_data(sessions: Callable[[], Session], grn: str) -> ActLabel:
             "quality_state": row.quality_state, "quality_basis": row.quality_basis or "",
             "context": display_grn_context(session, row.grn_context),
         } if row.grn_contract_version is not None else {})
+
+
+def _lot_label(session: Session, grn: str) -> ActLabel:
+    """Этикетка партии запаса: ГРН, артикул КД в строке артикула, наименование, свободные штуки (не переданные в КБ),
+    дата прихода, место · «ГП»; реестр ГРН (категория, качество, контекст) — как у новых актов."""
+    row = session.scalar(select(FinishedGoodsStockLotRow).where(FinishedGoodsStockLotRow.grn == grn.strip()))
+    if row is None:
+        raise KeyError(NOT_FOUND)
+    free = Decimal(row.quantity) - Decimal(row.assigned)
+    return ActLabel(row.id, GrnLabelData(
+        grn=row.grn, sku=row.article, item_name=row.name, quantity=_quantity(free), unit=row.unit,
+        manufacturer_batch="", received_on=row.received_at, place=(row.location or "").strip(), warehouse=GOODS_WAREHOUSE,
+    ), row.article, "", {
+        "category": row.grn_category, "grn_id": row.grn_id, "grn_number": row.grn,
+        "quality_state": row.quality_state, "quality_basis": row.quality_basis or "",
+        "context": display_grn_context(session, row.grn_context),
+    })
 
 
 def print_act_label(sessions: Callable[[], Session], warehouse_uow_factory: Callable[[], object], grn: str, copies: int,
