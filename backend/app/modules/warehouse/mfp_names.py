@@ -17,7 +17,7 @@ _NETWORK_PORT = re.compile(r"^(?:ip_|tcp|wsd|http|ipp|lpr|\\|\d{1,3}(?:\.\d{1,3}
 
 
 def is_network_port(port: str) -> bool:
-    """A queue on a network port (IP_192.168.1.75, TCP…, WSD-…, http/IPP, \\server\share) is another аппарат reached over the
+    """A queue on a network port (IP_192.168.1.75, TCP…, WSD-…, http/IPP, \a UNC share) is another аппарат reached over the
     network, not a printer attached to this PC (owner 03.12.2026). USB001, LPT1, DOT4_001 and an unknown (empty) port are local."""
     return bool(_NETWORK_PORT.match((port or "").strip()))
 
