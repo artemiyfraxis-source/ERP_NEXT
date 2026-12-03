@@ -95,6 +95,7 @@ from .execution import (
 from .marking_sources import serial_designation
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
+from .norm_fact import COUNTED_SINCE, counted_window
 from .worklog import SUMMARY_KEYS, WorkTimeEntry, percent, time_fact
 from .resource_assignments import MachineBinding
 from .resource_claims import ResourceConflict
@@ -1466,9 +1467,12 @@ def work_time_summary(
     if by not in SUMMARY_KEYS:
         raise HTTPException(status_code=422, detail="Сводка группируется по коду операции, исполнителю или проекту")
     since, until = _period(date_from, date_to)
-    with uow_factory() as uow:
-        rows = uow.work_log.summary(by, since=since, until=until)
-    return {"by": by, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "rows": [{
+    window = counted_window(since, until)
+    rows = []
+    if window is not None:
+        with uow_factory() as uow:
+            rows = uow.work_log.summary(by, since=window[0], until=window[1])
+    return {"by": by, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "counted_since": COUNTED_SINCE, "rows": [{
         "key": str(row["key"]), "label": row["label"], "finishes": int(row["finishes"]),
         "quantity": _number(Decimal(row["quantity"])), "actual_seconds": int(row["actual_seconds"]),
         "norm_seconds": int(row["norm_seconds"]), "percent": percent(int(row["actual_seconds"]), int(row["norm_seconds"])),
