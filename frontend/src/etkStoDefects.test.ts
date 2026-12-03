@@ -98,6 +98,10 @@ describe("рисунки по строкам СТО ФРАК-001-2026, ред. 4
     expect(defectSceneId("4.4.2.9 Оголённая жила между изоляцией и пайкой сверх нормы")).toBe("bareGapC");
     expect(defectSceneId("4.5.13 Трубка: надрывы и проколы")).toBe("tubeSlit");
     expect(defectSceneId("4.6.9 Маркер смещён, читается")).toBe("markShift");
+    // 4.4.2.8 changed meaning: an ETK text of rev. 3 keeps «изоляция в припое», the rev. 4 name gets the gap picture.
+    expect(defectSceneId("4.4.2.8 Изоляция в припое, зазор до пайки меньше нормы")).toBe("insInCup");
+    expect(defectSceneId("4.4.2.8 Изоляция в припое, зазор до пайки меньше нормы.")).toBe("insInCup");
+    expect(defectSceneId("4.4.2.8 Зазор изоляции до пайки вне нормы")).toBe("bareGapC");
     expect(rows.map((row) => row.code)).not.toContain("4.4.2.9");
   });
 

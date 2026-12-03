@@ -317,6 +317,12 @@ def test_each_point_is_judged_with_the_u_of_its_own_band(setup):
     planar = SimpleNamespace(name="Анализатор цепей Planar S50180", doc_designation="")
     assert point_uncertainty(planar, [(5e9, 1.349), (15e9, 1.35)], Decimal("1.35"), Decimal("15000"),
                              Decimal("1.32")) == (Decimal("0.0261"), Decimal("5000.000"))
+    # Points are compared at the peak's precision (0,0001): 1,34610004 rounds to 1,3461 — exactly Норма + U at 5 ГГц,
+    # not above it, so that point is «на границе», not брак (review #1116).
+    assert point_uncertainty(planar, [(5e9, 1.34610004), (15e9, 1.30)], Decimal("1.3461"), Decimal("5000"),
+                             Decimal("1.32")) == (Decimal("0.0261"), Decimal("5000.000"))
+    assert point_uncertainty(planar, [(5e9, 1.34610004), (15e9, 1.3655)], Decimal("1.3655"), Decimal("15000"),
+                             Decimal("1.32")) == (Decimal("0.0348"), Decimal("15000.000"))
     vna = register_instrument(RegisterInstrumentCommand(
         inventory_number="ВАЦ-02", name="Анализатор цепей Planar S50180", instrument_type="ВАЦ",
         verification_number="ПВ-2026-18", verified_at=now - timedelta(days=30),

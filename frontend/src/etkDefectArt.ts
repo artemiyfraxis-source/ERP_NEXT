@@ -3,7 +3,7 @@
 // Одна на все ТК: рисунок выбирается при показе по названию дефекта и коду операции, поэтому выданные ТК
 // перевыпускать не нужно. Названия дефектов берутся из шаблонов SUPPLYMAP (БД.ТК «ТИПОВЫЕ ДЕФЕКТЫ»).
 
-import { STO_RETIRED_SCENES, STO_SCENES } from "./etkStoScenes";
+import { STO_RETIRED_SCENES, STO_REV3_SCENES, STO_SCENES } from "./etkStoScenes";
 
 const E = "#17272b";
 const INS = "#7f919b", INS_LO = "#5d6e78";
@@ -1916,7 +1916,9 @@ export function stoRowCode(name: string): string {
 export function defectSceneId(name: string, note = "", code = ""): string {
   // Пункт СТО («4.3.14 Высота обжима…»): рисунок по коду строки СТО, а не по словам названия.
   const row = stoRowCode(name);
-  const sto = STO_SCENES[row] ?? STO_RETIRED_SCENES[row];
+  const rev3 = STO_REV3_SCENES[row];
+  const sameAsRev3 = rev3 && String(name).slice(row.length).trim().replace(/\.$/, "") === rev3.name;
+  const sto = sameAsRev3 ? rev3.scene : STO_SCENES[row] ?? STO_RETIRED_SCENES[row];
   if (sto && sto in SCENES) return sto;
   const ctx = defectContext(code);
   for (const source of [name, note]) {

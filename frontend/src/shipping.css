@@ -190,6 +190,9 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .pw-sum-ok { color: var(--tone-ok); font-weight: 600; }
 .pw-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .pw-bar .primary { min-height: 36px; padding: 6px 18px; }
+/* «Куда упаковать» (владелец 03.12.2026): открытая отправка проекта с той же доставкой или новая. */
+.pw-into { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.pw-into .pw-t { min-width: 260px; max-width: 420px; color: var(--foreground); }
 .pw-acts { display: inline-flex; align-items: center; gap: 6px; }
 .pw-pl { padding: 0; font-weight: 600; }
 .dashbtn { min-width: 28px; height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font: inherit; font-weight: 700; color: var(--muted-foreground); cursor: pointer; }
@@ -228,3 +231,10 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .stock-intake-suggest { list-style: none; margin: -4px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; max-height: 200px; overflow: auto; background: var(--card); }
 .stock-intake-suggest button { display: block; width: 100%; text-align: left; padding: 6px 10px; border: 0; background: none; font: inherit; cursor: pointer; }
 .stock-intake-suggest button:hover, .stock-intake-suggest button:focus-visible { background: var(--muted); }
+/* «Заявка на отгрузку»: заголовки блоков, запас без заказа и итоговая строка с кнопкой (владелец 03.12.2026). */
+.ship-req-title { margin: 14px 0 6px; font-size: 14px; font-weight: 600; }
+.ship-req-title .muted { font-weight: 400; }
+.ship-req-bar { align-items: center; gap: 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.ship-req-summary { flex: 1 1 320px; min-width: 0; font-variant-numeric: tabular-nums; }
+.ship-qty.invalid { border-color: var(--tone-warn); }
+.ship-req-hint { display: block; margin-top: 2px; color: var(--tone-warn); font-size: 12px; font-weight: 400; white-space: normal; }

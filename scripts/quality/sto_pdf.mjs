@@ -191,7 +191,7 @@ function renderHeading(block, inAppendix) {
 /** «Предисловие» as in ГОСТ Р 1.5: the item number and its lead words («РАЗРАБОТАН», «ВЗАМЕН» …) in bold. */
 const preface = (html) => html.replace(
   /^(\d+)\s+(УТВЕРЖДЁН И ВВЕДЁН В ДЕЙСТВИЕ|ВВЕДЁН В ДЕЙСТВИЕ|ВВЕДЁН ВПЕРВЫЕ\.?|РАЗРАБОТАН|ВНЕСЁН|ВЗАМЕН)?/,
-  (_m, number, lead) => `<b>${number}${lead ? ` ${lead}` : ""}</b>`);
+  (_m, number, lead) => (lead ? `<b>${number} ${lead}</b>` : `<b>${number}</b> `));
 
 const FORMULA = /^(.*=.*?)\s+\(((?:[А-ЯA-Z]\.)?\d+)\)$/;
 const WHERE = /^где\s/;

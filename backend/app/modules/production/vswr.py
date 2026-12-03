@@ -350,7 +350,7 @@ def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: De
     for frequency, value in points:
         point_mhz = Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP)
         u = vna_uncertainty(instrument, point_mhz, limit) + extra
-        measured = Decimal(str(value))
+        measured = Decimal(str(value)).quantize(_VSWR, rounding=ROUND_HALF_UP)   # as the peak (review #1116)
         if measured > limit + u:
             if fail is None or measured - limit - u > fail[0]:
                 fail = (measured - limit - u, u, point_mhz)
