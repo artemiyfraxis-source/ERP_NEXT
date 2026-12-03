@@ -241,8 +241,8 @@ def _put_in_at(session: Session, shipment_id: UUID, good_id: UUID, seen: frozens
 
 
 def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
-    """«Оформить отгрузку»: штуки этой позиции ГП сейчас набраны в не отменённую отправку и легли туда после задачи —
-    новой отправкой, упаковкой в существующую или пришли с объединённой (её отмена задачу не открывает)."""
+    """«Оформить отгрузку»: после задачи заведена не отменённая отправка с этой позицией ГП, или её штуки легли после задачи
+    в уже существующую — упаковкой в неё или с объединённой (отмена той задачу не открывает)."""
     goods = [task.subject_id for task in tasks if task.subject_id is not None]
     holders: dict[UUID, set[UUID]] = {}
     for good_id, shipment_id in session.execute(
@@ -253,10 +253,18 @@ def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> set[UU
     ):
         holders.setdefault(good_id, set()).add(shipment_id)
     latest: dict[UUID, datetime] = {}
+    # Как до 03.12: не отменённая отправка (заявка) с этой позицией заведена после задачи — менеджер своё сделал,
+    # даже если штуки ещё не набраны.
+    for good_id, created_at in session.execute(
+        select(ShipmentLineRow.finished_good_id, ShipmentRow.created_at)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentLineRow.finished_good_id.in_(goods), ShipmentRow.status != ShipmentStatus.CANCELLED.value)
+    ):
+        latest[good_id] = max(latest.get(good_id, created_at), created_at, key=_wall)
     for good_id, shipments in holders.items():
         times = [at for shipment_id in shipments if (at := _put_in_at(session, shipment_id, good_id)) is not None]
         if times:
-            latest[good_id] = max(times, key=_wall)
+            latest[good_id] = max([*times, *([latest[good_id]] if good_id in latest else [])], key=_wall)
     return {
         task.id for task in tasks
         if task.subject_id in latest and _wall(latest[task.subject_id]) >= _wall(task.created_at)
