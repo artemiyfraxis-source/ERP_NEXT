@@ -134,6 +134,10 @@ def test_shop_done_button_stores_stages_basis_and_return_to_work_clears_it(produ
     reopened = client.post(f"/api/production/tasks/{task['id']}/status", json={"version": closed.version, "done": False})
 
     assert done.status_code == 200, done.text
+    shown = done.json()["task"]
+    assert (shown["finished_by"], shown["finish_basis"]) == ("Мастер", "stages")
+    assert datetime.fromisoformat(shown["finished_at"]).replace(tzinfo=None) == NOW
+    assert reopened.json()["task"]["finished_at"] is None and reopened.json()["task"]["finish_basis"] is None
     assert (closed.status, closed.finished_at.replace(tzinfo=None), closed.finished_by, closed.finish_basis) == (
         ProductionStatus.DONE, NOW, "Мастер", FinishBasis.STAGES,
     )
