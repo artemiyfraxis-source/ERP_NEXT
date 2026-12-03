@@ -94,8 +94,17 @@ SIDE_NAMES = {1: "сторона 1 (маркировка)", 2: "сторона 2
 SIDE_ACCUSATIVE = {1: "сторону 1 (маркировка)", 2: "сторону 2"}
 
 
-def fixture_hint() -> str:
+def _target(port: int, adapters: tuple | list | None) -> str:
+    """«кабелю порта 1», or «СИ.006 на порту 1» when a permanent port adapter stays on the cable (owner 03.12.2026)."""
+    number = (list(adapters or (None, None)) + [None, None])[port - 1]
+    return f"{number} на порту {port}" if number else f"кабелю порта {port}"
+
+
+def fixture_hint(adapters: tuple | list | None = None) -> str:
     """How an F–F fixture is captured: this defines its sides for every later piece capture."""
+    if adapters and all(adapters):
+        return (f"между внешними концами {adapters[0]} (порт 1) и {adapters[1]} (порт 2): {SIDE_NAMES[1]} — к "
+                f"{_target(1, adapters)}, {SIDE_NAMES[2]} — к {_target(2, adapters)}. SMA затягивайте ключом {TORQUE_SMA}")
     return (f"между концами кабелей: {SIDE_NAMES[1]} — к кабелю порта 1, {SIDE_NAMES[2]} — к кабелю порта 2. "
             f"SMA затягивайте ключом {TORQUE_SMA}")
 
@@ -107,27 +116,34 @@ def cable_side(port: int, reversed_: bool) -> int:
     return 3 - side if reversed_ else side
 
 
-def connection_hint(kind: str, gender: str, label: str, fixtures: list[tuple[str, bool]]) -> str:
+def connection_hint(kind: str, gender: str, label: str, fixtures: list[tuple[str, bool]],
+                    adapters: tuple | list | None = None) -> str:
     """Where the operator connects the piece, each fixture side named; the reference plane follows from it.
-    Fixtures: (number, reversed) — port 1 first."""
+    Fixtures: (number, reversed) — port 1 first. `adapters`: the permanent port adapters' numbers (port 1, port 2)
+    when they stay on the cables — the piece then goes on their outer ends, not on the cable ends."""
     tighten = f"SMA затягивайте ключом {TORQUE_SMA}"
     if kind == "THRU" and gender == "female":
-        return f"{label} — между концами кабелей портов 1 и 2 (сторона 1 меры — к порту 1). {tighten}"
+        between = "внешними концами портовых переходов" if adapters and all(adapters) else "концами кабелей портов 1 и 2"
+        return f"{label} — между {between} (сторона 1 меры — к порту 1). {tighten}"
     if kind == "THRU":
         (left, left_reversed), (right, right_reversed) = (list(fixtures) + [("?", False)] * 2)[:2]
-        return (f"Оснастка {left}: {SIDE_NAMES[cable_side(1, left_reversed)]} — к кабелю порта 1; "
-                f"оснастка {right}: {SIDE_NAMES[cable_side(2, right_reversed)]} — к кабелю порта 2; {label} между ними "
+        return (f"Оснастка {left}: {SIDE_NAMES[cable_side(1, left_reversed)]} — к {_target(1, adapters)}; "
+                f"оснастка {right}: {SIDE_NAMES[cable_side(2, right_reversed)]} — к {_target(2, adapters)}; {label} между ними "
                 f"(сторона 1 меры — к порту 1). {tighten}")
     if gender == "female":
+        if adapters and adapters[0]:
+            return f"{label} — прямо на внешний конец {adapters[0]} на порту 1 (вилка 3,5 мм); порт 2 свободен. {tighten}"
         return f"{label} — прямо на конец кабеля порта 1 (вилка SMA); порт 2 свободен. {tighten}"
     number, reversed_ = (list(fixtures) or [("?", False)])[0]
     outer = 3 - cable_side(1, reversed_)
-    return (f"Оснастка {number}: {SIDE_NAMES[cable_side(1, reversed_)]} — к кабелю порта 1, {label} — на её "
+    return (f"Оснастка {number}: {SIDE_NAMES[cable_side(1, reversed_)]} — к {_target(1, adapters)}, {label} — на её "
             f"{SIDE_ACCUSATIVE[outer]}; порт 2 свободен. {tighten}")
 
 
-def plane(kind: str, gender: str, fixtures: list[str]) -> str:
+def plane(kind: str, gender: str, fixtures: list[str], adapters: tuple | list | None = None) -> str:
     if gender == "female":
+        if adapters and all(adapters):
+            return f"Внешние концы {adapters[0]} и {adapters[1]} на портах (АКМ-калибровка)"
         return "Плоскости соединения вилок SMA тестовых кабелей (АКМ-калибровка)"
     if kind == "THRU":
         return f"Внешние розетки оснастки {fixtures[0]} (порт 1) и {fixtures[1]} (порт 2), оснастка исключена"
