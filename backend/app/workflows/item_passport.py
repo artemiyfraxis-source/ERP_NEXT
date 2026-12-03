@@ -368,7 +368,10 @@ def batch_passport_of(uow_factory, techcards_factory, refs_factory, task, positi
     passport["item"] = {"position": position, "factory_number": serial.factory_number if serial else None,
                         "serial_number": serial.serial_number if serial else None,
                         "status": serial.status.value if serial else None,
-                        "in_batch": bool(serial and serial.factory_number in numbers)}
+                        "in_batch": bool(serial and serial.factory_number in numbers),
+                        # Принято ОТК, но ЭТК требует замер КСВН, а годного нет: паспорта у изделия нет (409).
+                        "withheld": bool(serial and (serial.factory_number or f"№ {serial.position}")
+                                         in (passport.get("withheld") or ()))}
     return passport
 
 
@@ -392,6 +395,8 @@ def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position
     if passport.get("kind") == BATCH:
         from .batch_passport import NOT_AVAILABLE, file_name, issued_batch_pdf
 
+        if (passport.get("item") or {}).get("withheld"):
+            raise HTTPException(status_code=409, detail=NO_MEASUREMENT)
         if not passport_available(passport):
             raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
         content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)

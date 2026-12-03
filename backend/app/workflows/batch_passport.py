@@ -40,7 +40,14 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_items import _aware, accepted_by_sample, latest_reviews, task_complete, vswr_withheld
+from app.modules.production.qc_items import (
+    _aware,
+    accepted_by_sample,
+    conceded,
+    latest_reviews,
+    task_complete,
+    vswr_withheld,
+)
 from app.modules.production.traceability import SerialStatus, default_designation, factory_project
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from app.shared.clock import moscow_now
@@ -118,6 +125,9 @@ def control_line(state: OtkState, measured: bool = False) -> str:
         return ("без проверки — приёмка по ЭТК; КСВН — замер каждой сборки на ВАЦ" if measured
                 else "без проверки — приёмка по ЭТК без измерений")
     return "сплошной, каждое изделие"
+
+
+CONCESSION_ROW = "Допущено к поставке по решению о несоответствии № {number} (основание: {act}) — «использовать как есть»"
 
 
 def withheld_of(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any], document: Mapping[str, Any] | None) -> set[UUID]:
@@ -255,6 +265,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         head = otk_head(uow)
         archived = uow.batch_passport_documents.versions(task.id)
         withheld = withheld_of(uow, task, serials, latest, document)
+        withheld_numbers = [serial.factory_number or f"№ {serial.position}" for serial in serials if serial.id in withheld]
         accepted = [(serial, latest.get(serial.id)) for serial in serials
                     if _accepted(serial, latest.get(serial.id)) and serial.id not in withheld]
         first = accepted[0][0] if accepted else (serials[0] if serials else None)
@@ -287,6 +298,11 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             own += _vswr_rows(label, measurement, instruments)
             samples.append(serial)
             used[serial.id] = measurement
+        if conceded(review):
+            # «Использовать как есть»: изделие в партии по решению о несоответствии — его № Б-… в таблице проверок.
+            own.append({"kind": "concession", "title": label, "result": None, "tool": DASH,
+                        "criterion": CONCESSION_ROW.format(number=review.defect_number or DASH,
+                                                           act=review.act_reference or DASH)})
         rows += own
         inspected.append({"factory_number": serial.factory_number, "position": serial.position,
                           "decided_at": _iso(_local(review.decided_at)), "inspector": review.inspector_name,
@@ -330,6 +346,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         "checks": [],
         "checklist": rows,
         "inspected": inspected,
+        "withheld": withheld_numbers,   # приняты ОТК, но без годного замера КСВН, которого требует ЭТК, — не в партии
         "escalation": state.escalation.reason or None,
         "charts": charts,
         "charts_total": len(samples),

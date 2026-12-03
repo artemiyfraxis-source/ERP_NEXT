@@ -681,3 +681,46 @@ def test_an_item_outside_the_otk_sample_gets_its_batch_passport_without_its_own_
     assert client.get(passport["pdf_url"]).status_code == 200
     [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
     assert kb["items"] == [] and (kb["batch"]["status"], kb["batch"]["quantity"]) == ("issued", 2)
+
+
+def test_a_used_as_is_item_of_a_batch_shows_its_nonconformity_number_in_the_batch_passport(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "batch"}, index="КБ15"), key="otk-as-is-batch-1", quantity=2)
+    _hand(task, 2)
+    tools = (_caliper(client), _multimeter(client))
+    sample = _item(_task_card(client, task), 1)
+    version = _pass_checks(client, sample["serial_id"], *tools, sample["factory_number"])
+    visual = next(check for check in _card(client, sample["serial_id"])["checks"] if check["kind"] == "visual")
+    failed = client.post(f"/api/production/qc/items/{sample['serial_id']}/checks/{visual['position']}",
+                         json={"version": version, "result": "fail"})
+    rejected = _decide(client, sample["serial_id"], failed.json()["version"], "reject",
+                       defect_character="4.1 Внешний вид", defect_description="Царапина изоляции")
+    assert rejected.status_code == 200, rejected.text
+    number = rejected.json()["defect_number"]
+    _as({"production": "edit"}, name="Мастер")
+    review_version = _card(client, sample["serial_id"])["item"]["review_version"]
+    assert client.post(f"/api/production/qc/items/{sample['serial_id']}/disposition", json={
+        "version": review_version, "disposition": "Использовать как есть", "act_reference": "Акт 03.12-12"}).status_code == 200
+    _as(QUALITY)
+    _accept(client, _item(_task_card(client, task), 2), tools)   # сплошной контроль после брака образца
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["quantity"] == 2
+    [row] = [row for row in passport["checklist"] if row["kind"] == "concession"]
+    assert row["title"] == sample["factory_number"] and number in row["criterion"] and "Акт 03.12-12" in row["criterion"]
+    assert number in _text(client.get(passport["pdf_url"]).content)
+
+
+def test_a_box_accepted_unmeasured_assembly_of_a_sampled_task_is_left_out_of_the_batch_passport(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk({"mode": "none"}, "КБ16"), key="otk-vswr-none-box-1", quantity=1)
+    box = _hand(task, 1)
+    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []}).status_code == 200
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["quantity"] == 0 and len(passport["withheld"]) == 1
+    pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
+    assert pdf.status_code == 409 and "замера КСВН" in pdf.json()["detail"]
+    assert _item(_task_card(client, task), 1)["passport_available"] is False
