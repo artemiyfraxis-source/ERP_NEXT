@@ -97,6 +97,22 @@ export const STO_SCENES: Record<string, string> = {
   "4.11.26": "tinInCrimp", "4.11.27": "missing", "4.11.28": "size", "4.11.29": "crimpMarks",
   // 4.13 Электроконтроль (ред. 4)
   "4.13.1": "pinout", "4.13.2": "ohms", "4.13.3": "insDamage", "4.13.4": "insDamage",
+  // СТО ФРАК-003-2026 (коаксиал; код 001 перенесён — старые ключи выше остаются: закреплённые ЭТК несут старые коды)
+  "5.1.1": "cxJacketCrush", "5.1.2": "braidHairs", "5.1.3": "coaxCoreOffset", "5.2.1": "cxCoreNick",
+  "5.2.2": "cxCoreSplay", "5.2.3": "cxDielCut", "5.2.4": "cxDielDeform", "5.2.5": "cxBraidResidue",
+  "5.2.6": "cxBraidCut", "5.2.7": "braidCutEven", "5.2.8": "braidHairs", "5.2.9": "coaxSteps",
+  "5.3.1": "cxSleeveHairs", "5.3.2": "cxSeat", "5.3.3": "cxHexLoose", "5.3.4": "hexFlats",
+  "5.3.5": "cxBodyDent", "5.4.1": "cxBent", "5.4.2": "coaxPin", "5.4.3": "cxHexLoose",
+  "5.4.4": "mhfBraidOut", "5.4.5": "cxBodyDent", "5.4.6": "cxStrays", "5.4.7": "latch",
+  "5.5.1": "cxExcess", "5.5.2": "cxMelt", "5.5.3": "cxGap", "5.5.4": "cxBent",
+  "5.5.5": "cxStrays", "5.5.6": "cxLack", "5.5.7": "flux", "5.5.8": "cxAngleWall",
+  "5.5.9": "cxShift", "5.5.10": "wicking", "5.5.11": "connMelt", "5.5.12": "connMelt",
+  "5.5.13": "shellSeam", "5.5.14": "wicking", "5.5.15": "braidHairs", "5.6.1": "cxSeat",
+  "5.6.2": "cxBent", "5.6.3": "shieldSpread", "5.6.4": "cxBraidInside", "5.6.5": "housingGap",
+  "5.6.6": "housingCrack", "5.6.7": "coaxPin", "5.6.8": "latch", "5.6.9": "pinch",
+  "5.6.10": "cxAngleCover", "5.6.11": "cxClampLoose", "5.6.12": "cxNutOver", "5.6.13": "cxNutUnder",
+  "5.6.14": "cxGasketMissing", "5.6.15": "braidBeyondRing", "5.7.1": "coaxPartsMissing", "5.7.2": "tubeOrder",
+  "5.8.1": "vswr", "5.8.2": "vswr",
 };
 
 /** Коды ред. 3, исключённые в ред. 4 (`retired_codes` JSON): тексты ЭТК, выпущенные по ред. 3, ссылаются на них —

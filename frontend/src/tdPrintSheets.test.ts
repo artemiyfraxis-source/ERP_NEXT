@@ -245,12 +245,12 @@ it("в комплекте нет латинских кодов видов опе
   expect(html).not.toContain("CUT_WIRE");
 });
 
-it("СТО печатается целиком: все 352 кода дефектов, повтор шапки таблиц, действия и лист изменений", () => {
+it("СТО печатается целиком: 294 кода дефектов (ещё 58 коаксиальных — в СТО ФРАК-003-2026), повтор шапки таблиц, действия и лист изменений", () => {
   const out = buildStoHtml(sto);
   const codes: string[] = [];
   const walk = (section: Sto["sections"][number]): void => { section.rows.forEach((row) => codes.push(row.code)); (section.subsections ?? []).forEach(walk); };
   sto.sections.forEach(walk);
-  expect(codes).toHaveLength(352);
+  expect(codes).toHaveLength(294);
   for (const code of codes) expect(out).toContain(`<td class="code">${code}</td>`);
   expect(out).toContain("thead { display: table-header-group; }");
   expect(out).toContain("A4 landscape");

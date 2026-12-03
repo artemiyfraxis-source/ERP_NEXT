@@ -38,7 +38,7 @@ def _norms(section: dict[str, Any]) -> str:
                      for norm in section.get("norms") or [])
 
 
-def _section(section: dict[str, Any], level: int) -> list[str]:
+def _section(section: dict[str, Any], level: int, moved: dict[str, tuple[str, str]]) -> list[str]:
     lines = [f"{'#' * level} {section['code']} {section['title']}", ""]
     norms = _norms(section)
     if norms:
@@ -49,8 +49,11 @@ def _section(section: dict[str, Any], level: int) -> list[str]:
     if rows:
         lines += _table(ROW_HEAD, [(row["code"], row["defect"], row["criterion"], row["class"], row["method"],
                                     row["action"], row.get("basis", "")) for row in rows])
+    gone = [f"- {old} — Исключён — см. {doc}, п. {new}." for old, (new, doc) in moved.items() if old.rsplit(".", 1)[0] == str(section["code"])]
+    if gone:
+        lines += [*gone, ""]
     for sub in section.get("subsections") or []:
-        lines += _section(sub, level + 1)
+        lines += _section(sub, level + 1, moved)
     return lines
 
 
@@ -90,9 +93,10 @@ def sto_markdown(data: dict[str, Any] | None = None) -> str:
                     [(item["class"], item["meaning"], item["rv"]) for item in intro["classes"]])
     if intro.get("classes_note"):
         lines += [intro["classes_note"], ""]
+    moved = {old: (new, str(data.get("moved_doc") or "")) for old, new in (data.get("moved_codes") or {}).items()}
     lines += ["## 4 Типовые дефекты, признаки отбраковки и методы контроля", ""]
     for section in data["sections"]:
-        lines += _section(section, 3)
+        lines += _section(section, 3, moved)
     lines += ["## 5 Порядок действий при выявлении дефекта", "", *_paragraphs(data["actions"])]
     if data.get("bibliography"):
         lines += ["## Приложение А (справочное) Библиография", "", *_paragraphs(data["bibliography"])]
