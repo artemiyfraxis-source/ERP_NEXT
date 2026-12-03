@@ -62,6 +62,7 @@ from app.modules.identity.infrastructure import IdentityDepartmentRow, IdentityU
 from app.modules.production.instrument_serials import is_in_house_serial
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
+from app.workflows.otk_sample import otk_state
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW, moscow_now
@@ -574,7 +575,9 @@ def coax_tasks(
         if control["mode"] == "none" and not measured():
             continue  # КСВН не измеряется и замеров нет — в списке делать нечего
         shown = _norm_result(norm)
-        required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+        otk = otk_state(uow_factory, task, document)
+        # Мерить — по «Контролю КСВН» и «Контролю ОТК» (только образцы выборки ОТК; сплошной контроль — все).
+        required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position)]
         # Экран ОТК группирует замеры по заданию/КБ (владелец 19.11): проект, КБ, ревизия ЭТК, полоса нормы и брак.
         rows.append({
             "id": str(task.id), "number": task.number, "name": task.name, "item": task.item, "project": task.project,
@@ -666,9 +669,11 @@ def task_measurements(
                       measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
             else undefined_norm(NO_ETK_REASON))
     control = etk_control(document, norm)
-    # Требуемые замеры — по всей партии задания (выборка 1 из N: первое и каждое N-е), замерено — у кого есть замер.
+    otk = otk_state(uow_factory, task, document)
+    # Требуемые замеры — по всей партии задания (выборка 1 из N: первое и каждое N-е; «Контроль ОТК» — только образцы
+    # выборки ОТК, на сплошном контроле — все), замерено — у кого есть замер. Стенд ВАЦ предлагает только `in_sample`.
     measured = {position for position, serial in serials if serial.id in latest}
-    required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+    required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position)]
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
@@ -677,12 +682,13 @@ def task_measurements(
         "norm": {**_norm_result(norm), "cable": _cable_name(norm), "ends": _ends_result(norm),
                  "loss": loss_norm_result(norm)},
         "control": control,
+        "otk_control": otk.as_json(),
         "required": {"total": len(required), "measured": len(measured.intersection(required))},
         "serials": [{
             "position": position, "serial_id": str(serial.id), "serial_number": serial.serial_number,
             "factory_number": serial.factory_number,
             "status": serial.status.value, "attempts": attempts.get(serial.id, 0),
-            "in_sample": vswr_in_sample(control, position),
+            "in_sample": otk.measured(control, position),
             "latest": _measurement_result(latest[serial.id]) if serial.id in latest else None,
         } for position, serial in serials],
     }

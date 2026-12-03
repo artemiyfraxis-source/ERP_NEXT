@@ -17,9 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import MOSCOW
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -494,6 +495,212 @@ def rework_done(serial_id: UUID, actor: Actor, now: datetime, uow, *, checklist:
         _audit(uow, serial.id, "production.qc_item_rework_done", actor, now, {"attempt": review.attempt})
         uow.commit()
         return review
+
+
+# --- Выборочный контроль ОТК (владелец 03.12.2026; ЭТК «Контроль ОТК», `etk_builder.otk_control`) -------------------
+#
+# Партия — одно производственное задание (ПЗ); позиция изделия в задании — порядок заводских номеров. «Каждое изделие»
+# (`all`) — как раньше. «1 шт. на партию» (`batch`) — ОТК проверяет изделие 1, остальные покрыты им; «1 из N»
+# (`sample`) — проверяется первое из каждых N, изделие p покрыто образцом s = p − ((p − 1) % N) (группа [s, s + N − 1]);
+# «без проверки» (`none`) — изделия принимает ОТК кнопкой по ЭТК, без измерений. Изделие вне выборки, сданное в ОТК,
+# принимается «по выборке», когда его образец «Годен» и задание не переведено на сплошной контроль.
+# Сплошной контроль (практика ГОСТ Р ИСО 2859-1): «На доработку» или «Брак» ОТК любому изделию задания или негодный
+# замер КСВН образца — дальше каждое ещё не принятое изделие проверяется само. Признак не хранится: он выводится из
+# попыток ОТК и замеров; принятые раньше изделия остаются принятыми.
+
+SAMPLE_MODES = frozenset({"batch", "sample", "none"})
+BY_SAMPLE = "Принято по выборке"
+WITHOUT_CHECK = "Принято без проверки по ЭТК"
+OUT_OF_SAMPLE = "вне выборки"
+VSWR_OUT_OF_SAMPLE = "вне выборки — не меряется"
+DECISION_NAMES = {ReviewState.REWORK: "На доработку", ReviewState.REJECTED: "Брак"}
+
+
+def covering_sample(mode: str, every: int | None, position: int) -> int | None:
+    """Позиция образца, которым покрыто изделие `position`: каждое — оно само; 1 на партию — 1; 1 из N —
+    p − ((p − 1) % N); без проверки — None."""
+    if mode == "none":
+        return None
+    if mode == "batch":
+        return 1
+    if mode == "sample":
+        every = int(every or 50)
+        return position - ((position - 1) % every)
+    return position
+
+
+def is_sample(mode: str, every: int | None, position: int) -> bool:
+    return mode not in ("none",) and covering_sample(mode, every, position) == position
+
+
+@dataclass(frozen=True)
+class Escalation:
+    escalated: bool
+    reason: str = ""
+    serial_id: UUID | None = None
+    at: datetime | None = None
+
+
+NOT_ESCALATED = Escalation(False)
+
+
+def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], reviews: Sequence[QcReview],
+               failed_measurements: Sequence[VswrMeasurement]) -> Escalation:
+    """Переведено ли задание на сплошной контроль: самое раннее «На доработку» / «Брак» ОТК по любому изделию задания
+    или негодный замер КСВН образца; «каждое изделие» — не бывает. `failed_measurements` — замеры задания с итогом FAIL."""
+    if mode not in SAMPLE_MODES:
+        return NOT_ESCALATED
+    by_id = {serial.id: serial for serial in serials}
+    found: list[tuple[datetime, str, UUID]] = []
+    for review in reviews:
+        serial = by_id.get(review.serial_id)
+        if serial is None or review.state not in (ReviewState.REWORK, ReviewState.REJECTED) or review.decided_at is None:
+            continue
+        number = serial.factory_number or f"№ {serial.position}"
+        found.append((review.decided_at, f"{number}: «{DECISION_NAMES[review.state]}» ОТК", serial.id))
+    for measurement in failed_measurements:
+        serial = by_id.get(measurement.serial_id)
+        if serial is None or not is_sample(mode, every, serial.position):
+            continue
+        number = serial.factory_number or f"№ {serial.position}"
+        found.append((measurement.measured_at, f"{number}: КСВН образца не годен", serial.id))
+    if not found:
+        return NOT_ESCALATED
+    at, text, serial_id = min(found, key=lambda item: _aware(item[0]))
+    # SQLite отдаёт время без пояса — оно уже московское; PostgreSQL — с поясом: показываем по Москве.
+    shown = at.astimezone(MOSCOW) if at.tzinfo is not None else at
+    return Escalation(True, f"Сплошной контроль: {text} ({shown:%d.%m.%Y %H:%M})", serial_id, at)
+
+
+def task_escalation(uow, task_id: UUID, mode: str, every: int | None) -> Escalation:
+    """`escalation` по данным задания из базы (изделия, попытки ОТК, замеры КСВН)."""
+    if mode not in SAMPLE_MODES:
+        return NOT_ESCALATED
+    failed = [item for item in uow.vswr.list_for_task(task_id) if item.outcome is VswrVerdict.FAIL]
+    return escalation(mode, every, list(uow.serials.list_for_task(task_id)), list(uow.qc_reviews.for_task(task_id)), failed)
+
+
+def accepted_by_sample(review: QcReview | None) -> bool:
+    """Изделие принято «по выборке» или «без проверки по ЭТК» (а не своим чек-листом)."""
+    return (review is not None and review.state is ReviewState.ACCEPTED
+            and (review.reason.startswith(BY_SAMPLE) or review.reason.startswith(WITHOUT_CHECK)))
+
+
+@dataclass(frozen=True)
+class CoveredItem:
+    serial: SerialUnit
+    sample: SerialUnit | None   # None — режим «без проверки»
+
+
+def coverable(mode: str, every: int | None, queue: TaskQueue, serials: Sequence[SerialUnit],
+              escalated: Escalation) -> list[CoveredItem]:
+    """Сданные в ОТК изделия без попыток, которые сейчас можно принять по выборке: образец «Годен» (1 на партию,
+    1 из N) или режим «без проверки»; задание на сплошном контроле — ни одного."""
+    if mode not in SAMPLE_MODES or escalated.escalated:
+        return []
+    by_position = {serial.position: serial for serial in serials}
+    found = []
+    for serial in queue.waiting:
+        if mode == "none":
+            found.append(CoveredItem(serial, None))
+            continue
+        position = covering_sample(mode, every, serial.position)
+        if position is None or position == serial.position:
+            continue
+        sample = by_position.get(position)
+        review = queue.latest.get(sample.id) if sample is not None else None
+        if review is not None and review.state is ReviewState.ACCEPTED and not accepted_by_sample(review):
+            found.append(CoveredItem(serial, sample))
+    return found
+
+
+@dataclass(frozen=True)
+class AcceptBySampleCommand:
+    task_id: UUID
+    mode: str
+    every: int | None
+    checklist_of: Callable[[SerialUnit], Sequence[ReviewCheck]]
+    etk_revision: int | None
+    actor: Actor
+    now: datetime
+    expected_version: int | None = None   # версия задания на экране; None — без проверки (автоматически)
+    strict: bool = False                  # кнопка ОТК: нечего принимать / сплошной контроль — отказ с причиной
+
+
+def _sample_text(mode: str, every: int | None) -> str:
+    return "1 шт. на партию" if mode == "batch" else f"1 из {every}"
+
+
+def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
+    """Принять по выборке сданные изделия, покрытые годным образцом (или все сданные — «без проверки»): по изделию
+    попытка ОТК «Годен» (контролёр — кто нажал или чьё решение образца её вызвало), чек-лист ЭТК скопирован без
+    обязательных строк со значением «вне выборки», причина «Принято по выборке: <№ образца> годен (1 из N)» или
+    «Принято без проверки по ЭТК»; журнал `production.qc_item_accepted_by_sample`; коробки — `finalize_task_boxes`.
+    → id принятых изделий."""
+    if command.mode not in SAMPLE_MODES:
+        if command.strict:
+            raise ProductionValidationError("ЭТК задания: «Контроль ОТК» — каждое изделие; по выборке принимать нечего")
+        return []
+    with uow:
+        uow.production.lock(command.task_id)
+        task = uow.production.get(command.task_id)
+        if task is None:
+            raise KeyError("Задание не найдено")
+        if command.expected_version is not None and task.version != command.expected_version:
+            raise ConcurrentProductionUpdate("Задание изменилось — обновите карточку")
+        _check_norm_revision(task, command.etk_revision)
+        serials = list(uow.serials.list_for_task(task.id))
+        escalated = task_escalation(uow, task.id, command.mode, command.every)
+        if escalated.escalated and command.strict:
+            raise ProductionValidationError(f"{escalated.reason} — каждое изделие проверяется по чек-листу")
+        covered = coverable(command.mode, command.every, _queue(uow, task), serials, escalated)
+        if not covered:
+            if command.strict:
+                raise ProductionValidationError("Принимать по выборке нечего: нет сданных изделий с годным образцом")
+            return []
+        accepted = []
+        for item in covered:
+            # ЭТК без проверок ОТК — одна строка «Приёмка по ЭТК» (попытка ОТК без строк не бывает).
+            checklist = tuple(command.checklist_of(item.serial)) or (ReviewCheck(
+                position=1, kind="visual", title="Приёмка по ЭТК", criterion="по технологической документации",
+                source="ЭТК «Контроль ОТК»", tools="—", required=False),)
+            checks = tuple(replace(check, required=False,
+                                   value=VSWR_OUT_OF_SAMPLE if check.kind == "vswr" else
+                                   ("без проверки" if item.sample is None else OUT_OF_SAMPLE))
+                           for check in _validated_checklist(checklist))
+            if item.sample is None:
+                reason = WITHOUT_CHECK
+            else:
+                number = item.sample.factory_number or f"№ {item.sample.position}"
+                reason = f"{BY_SAMPLE}: {number} годен ({_sample_text(command.mode, command.every)})"
+            review = QcReview(id=uuid4(), serial_id=item.serial.id, attempt=1, state=ReviewState.ACCEPTED, version=1,
+                              etk_revision=command.etk_revision, opened_at=command.now, checks=checks,
+                              inspector_id=command.actor.id, inspector_name=command.actor.name,
+                              decided_at=command.now, reason=reason)
+            uow.qc_reviews.add(review)
+            _audit(uow, item.serial.id, "production.qc_item_accepted_by_sample", command.actor, command.now, {
+                "mode": command.mode, "every": command.every, "reason": reason,
+                "sample_serial_id": str(item.sample.id) if item.sample else None,
+                "sample": (item.sample.factory_number or item.sample.serial_number) if item.sample else None})
+            accepted.append(item.serial.id)
+        finalize_task_boxes(uow, task, command.actor, command.now)
+        uow.commit()
+        return accepted
+
+
+def task_complete(serials: Sequence[SerialUnit], reviews: Sequence[QcReview], quantity: int) -> bool:
+    """Все изделия задания решены ОТК (годен, списан, «использовать как есть» или принято коробкой) — ждущих и
+    проверяемых нет."""
+    if not serials or len(serials) < quantity:
+        return False
+    latest = latest_reviews(reviews)
+    for serial in serials:
+        review = latest.get(serial.id)
+        if serial.status in (SerialStatus.QC_ACCEPTED, SerialStatus.FINISHED_GOODS):
+            continue
+        if review is None or not review.final:
+            return False
+    return True
 
 
 def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) -> list[UUID]:

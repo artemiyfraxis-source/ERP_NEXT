@@ -123,6 +123,115 @@ class SqlAlchemyPassportDocumentRepository:
         return _domain(row), pdf
 
 
+# --- Паспорт на партию (0235, владелец 03.12.2026) --------------------------------------------------------------------
+#
+# Задание с «Контролем ОТК» 1 шт. на партию, 1 из N или без проверки получает один паспорт на партию вместо паспортов
+# изделий. Строка — задание, основание (`basis_key` «batch:» + отпечаток принятых изделий и вердиктов образцов), версия,
+# номер «ПС.<проект>.<КБ>.П<n>» (n закрепляется первой выдачей), количество и первый / последний заводской номер
+# партии. Как и паспорт изделия: только добавить и прочитать; UPDATE запрещён триггером миграции.
+
+
+class ProductionBatchPassportDocumentRow(Base):
+    __tablename__ = "production_batch_passport_documents"
+    __table_args__ = (
+        UniqueConstraint("task_id", "basis_key", name="uq_production_batch_passport_basis"),
+        UniqueConstraint("task_id", "version", name="uq_production_batch_passport_version"),
+        CheckConstraint("version >= 1", name="ck_production_batch_passport_version"),
+        CheckConstraint("number LIKE 'ПС.%'", name="ck_production_batch_passport_number"),
+        CheckConstraint("basis_key LIKE 'batch:_%'", name="ck_production_batch_passport_basis"),
+        CheckConstraint("quantity >= 1", name="ck_production_batch_passport_quantity"),
+        CheckConstraint("first_factory_number LIKE 'FRX._%' AND last_factory_number LIKE 'FRX._%'",
+                        name="ck_production_batch_passport_factory_number"),
+        CheckConstraint("length(trim(file_name)) > 0", name="ck_production_batch_passport_file_name"),
+        CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_production_batch_passport_pdf"),
+        CheckConstraint("length(sha256) = 64", name="ck_production_batch_passport_sha256"),
+        CheckConstraint("length(trim(issued_by)) > 0", name="ck_production_batch_passport_issued_by"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    task_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey(
+        "production_tasks.id", ondelete="RESTRICT", name="fk_production_batch_passport_task"), nullable=False, index=True)
+    number: Mapped[str] = mapped_column(String(160), nullable=False)
+    basis_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer(), nullable=False)
+    first_factory_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    last_factory_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    pdf: Mapped[bytes] = mapped_column(LargeBinary(), nullable=False, deferred=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+@dataclass(frozen=True)
+class BatchPassportDocument:
+    id: UUID
+    task_id: UUID
+    number: str
+    basis_key: str
+    version: int
+    quantity: int
+    first_factory_number: str
+    last_factory_number: str
+    file_name: str
+    sha256: str
+    issued_at: datetime
+    issued_by: str
+
+
+def _batch(row: ProductionBatchPassportDocumentRow) -> BatchPassportDocument:
+    return BatchPassportDocument(
+        id=row.id, task_id=row.task_id, number=row.number, basis_key=row.basis_key, version=row.version,
+        quantity=row.quantity, first_factory_number=row.first_factory_number,
+        last_factory_number=row.last_factory_number, file_name=row.file_name, sha256=row.sha256,
+        issued_at=row.issued_at, issued_by=row.issued_by)
+
+
+class SqlAlchemyBatchPassportDocumentRepository:
+    """Только добавить и прочитать: выданный паспорт на партию не правится и не удаляется из приложения."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def find(self, task_id: UUID, basis_key: str) -> tuple[BatchPassportDocument, bytes] | None:
+        row = self.session.scalar(select(ProductionBatchPassportDocumentRow).where(
+            ProductionBatchPassportDocumentRow.task_id == task_id,
+            ProductionBatchPassportDocumentRow.basis_key == basis_key))
+        return (_batch(row), row.pdf) if row is not None else None
+
+    def versions(self, task_id: UUID) -> list[BatchPassportDocument]:
+        return [_batch(row) for row in self.session.scalars(select(ProductionBatchPassportDocumentRow).where(
+            ProductionBatchPassportDocumentRow.task_id == task_id).order_by(ProductionBatchPassportDocumentRow.version))]
+
+    def latest_by_task(self, task_ids) -> dict[UUID, BatchPassportDocument]:
+        ids = list(task_ids)
+        result: dict[UUID, BatchPassportDocument] = {}
+        for start in range(0, len(ids), 500):
+            for row in self.session.scalars(select(ProductionBatchPassportDocumentRow).where(
+                    ProductionBatchPassportDocumentRow.task_id.in_(ids[start:start + 500]))
+                    .order_by(ProductionBatchPassportDocumentRow.task_id, ProductionBatchPassportDocumentRow.version)):
+                result[row.task_id] = _batch(row)
+        return result
+
+    def issue(self, *, task_id: UUID, number: str, basis_key: str, quantity: int, first_factory_number: str,
+              last_factory_number: str, file_name: str, pdf: bytes, issued_at: datetime,
+              issued_by: str) -> tuple[BatchPassportDocument, bytes]:
+        """Положить паспорт на партию в архив; основание уже выдано — вернуть выданный. Номер — первой выдачи
+        задания (n закрепляется). Гонка — IntegrityError по UNIQUE, вызывающий читает выданный заново."""
+        existing = self.find(task_id, basis_key)
+        if existing is not None:
+            return existing
+        earlier = self.versions(task_id)
+        row = ProductionBatchPassportDocumentRow(
+            id=uuid4(), task_id=task_id, number=earlier[0].number if earlier else number, basis_key=basis_key,
+            version=(earlier[-1].version if earlier else 0) + 1, quantity=quantity,
+            first_factory_number=first_factory_number, last_factory_number=last_factory_number, file_name=file_name,
+            pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+        self.session.add(row)
+        self.session.flush()
+        return _batch(row), pdf
+
+
 @dataclass(frozen=True)
 class RegisterItem:
     """Строка реестра «Паспорта»: изделие задания с замером КСВН, принятым ОТК изделием или выданным паспортом (без

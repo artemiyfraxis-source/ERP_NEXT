@@ -26,7 +26,8 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.production.qc_items import QcReview, latest_reviews
+from app.modules.production.qc_items import SAMPLE_MODES, QcReview, latest_reviews
+from app.modules.techcards.etk_builder import otk_control
 from app.shared.clock import MOSCOW
 from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
@@ -42,6 +43,7 @@ from app.workflows.coax_vswr_api import (
 )
 
 COAX = "coax"
+BATCH = "batch"   # паспорт на партию (`batch_passport.py`)
 NOT_ACCEPTED = "Паспорт выдаётся после приёмки ОТК"
 # Строки чек-листа, которых в таблице паспорта нет: «Паспорт» — сам документ; КСВН — у замера свои строки итога.
 SKIPPED_KINDS = frozenset({"passport", "vswr"})
@@ -310,6 +312,9 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
     """Диспетчер паспорта изделия задания: коаксиальная сборка с замером (или выборкой партии) и ещё не принятая
     сборка — паспорт сборки (`kind: "coax"`, с чек-листом ОТК); всё остальное — паспорт изделия (`kind: "item"`)."""
     document, _etk, _current = _task_etk(techcards_factory, task)
+    if otk_control(document)["mode"] in SAMPLE_MODES:
+        # «Контроль ОТК» 1 шт. на партию / 1 из N / без проверки — паспорт на партию (владелец 03.12.2026).
+        return batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
         measured = serial is not None and uow.vswr.latest_for_serial(serial.id) is not None
@@ -327,9 +332,28 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
     return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, coax=passport)
 
 
+def batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
+    """Паспорт на партию глазами изделия `position`: JSON партии (`kind: "batch"`) и `item` — это изделие."""
+    from .batch_passport import batch_passport_data
+
+    if not 1 <= position <= task.quantity:
+        raise HTTPException(status_code=404, detail=f"В задании {task.number} изделия с 1 по {task.quantity}")
+    with uow_factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+    passport = batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now)
+    numbers = set((passport.get("numbers") or {}).get("list") or ())
+    passport["item"] = {"position": position, "factory_number": serial.factory_number if serial else None,
+                        "serial_number": serial.serial_number if serial else None,
+                        "status": serial.status.value if serial else None,
+                        "in_batch": bool(serial and serial.factory_number in numbers)}
+    return passport
+
+
 def passport_available(passport: Mapping[str, Any]) -> bool:
     """Выдаётся ли PDF паспорта: изделие принято ОТК — всегда; сборка с замером или выборкой партии — лист (до приёмки —
-    не в архив)."""
+    не в архив); паспорт на партию — когда принято хоть одно изделие партии."""
+    if passport.get("kind") == BATCH:
+        return bool(passport.get("quantity"))
     if passport.get("kind") == ITEM:
         return bool(passport.get("acceptance"))
     return bool(passport.get("checks")) or _sample_measured(passport)
@@ -340,6 +364,13 @@ def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position
     """(PDF паспорта изделия, имя файла) — тот же лист для «PDF», печати через ERP (0229) и печати коробки. 409 — паспорта
     ещё нет: сборке нужен замер КСВН (или выборка партии), прочему изделию — приёмка ОТК."""
     passport = serial_passport(uow_factory, techcards_factory, refs_factory, task, position, now)
+    if passport.get("kind") == BATCH:
+        from .batch_passport import NOT_AVAILABLE, file_name, issued_batch_pdf
+
+        if not passport_available(passport):
+            raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
+        content, _document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)
+        return content, file_name(passport)
     if not passport_available(passport):
         measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none"
         raise HTTPException(status_code=409, detail=NO_MEASUREMENT if measured else NOT_ACCEPTED)

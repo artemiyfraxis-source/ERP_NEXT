@@ -34,6 +34,9 @@ class ChecklistFacts:
     factory_number: str | None = None
     passport: bool = False
     length_mm: Any = None
+    # «Контроль ОТК» (владелец 03.12.2026): изделие — образец выборки, «каждое изделие» или задание на сплошном
+    # контроле; False — изделие принимается по выборке и на ВАЦ не меряется.
+    otk_sample: bool = True
 
 
 def number_text(value: Any, digits: int = 2) -> str:
@@ -80,6 +83,9 @@ def _vswr_row(facts: ChecklistFacts, plan: Mapping[str, Any] | None) -> dict[str
     if mode == "none":
         return dict(kind="vswr", title="КСВН", criterion="не проверять (ЭТК: «Контроль КСВН» — не проверять)",
                     source=_source("ЭТК", str(vswr.get("basis") or "")), tools="—", required=False)
+    if not facts.otk_sample:
+        return dict(kind="vswr", title="КСВН", criterion="вне выборки — не меряется",
+                    source="ЭТК «Контроль ОТК»", tools="—", required=False)
     if mode == "sample":
         every = int(vswr.get("every") or 50)
         if (facts.position - 1) % every != 0:

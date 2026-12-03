@@ -24,7 +24,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
-from .passport_documents import SqlAlchemyPassportDocumentRepository
+from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
 from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
@@ -2886,6 +2886,7 @@ class SqlAlchemyProductionUnitOfWork:
         self.qc_reviews = SqlAlchemyQcReviewRepository(self.session)
         self.vswr = SqlAlchemyVswrRepository(self.session)
         self.passport_documents = SqlAlchemyPassportDocumentRepository(self.session)
+        self.batch_passport_documents = SqlAlchemyBatchPassportDocumentRepository(self.session)
         self.genealogy = SqlAlchemyGenealogyRepository(self.session)
         self.audit = SqlAlchemyAuditRepository(self.session)
         # Годный замер КСВН → приёмка по замеру и паспорт (vswr.publish_passed), в той же транзакции.
