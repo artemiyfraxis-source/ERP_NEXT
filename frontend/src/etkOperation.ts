@@ -174,7 +174,7 @@ export type DefectItem = { name: string; text: string };
 export type DefectGroup = { title: string; items: DefectItem[] };
 export type Defects = { intro: string[]; groups: DefectGroup[] };
 
-/** Пункт «4.3.1 Название» из таблицы дефектов СТО ФРАК-001-2026 (код строки — три и более числа через точку). */
+/** Пункт «4.3.1 Название» из таблицы дефектов СТО ФРАК-001-2026 и -003-2026 (код строки — три и более числа через точку). */
 export const STO_ROW = /^\d+\.\d+(?:\.\d+)+\s/;
 const STO_SPLIT = /;\s*(?=\d+\.\d+(?:\.\d+)+\s)/;
 

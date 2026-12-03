@@ -39,7 +39,7 @@ const ITEM: RegistryItem = {
 const COAX_PLAN: KbPlan = {
   task_number: "ПЗ-000123", etk: { item_index: "КБ1", product_name: COAX.name, revision: 4, current_revision: 4 },
   checks: [
-    { kind: "visual", title: "Внешний осмотр", criterion: "без типовых дефектов операций по СТО", source: "СТО ФРАК-001-2026, разд. 4.8", tools: "лупа 4×", required: true },
+    { kind: "visual", title: "Внешний осмотр", criterion: "без типовых дефектов операций по СТО", source: "СТО ФРАК-003-2026, разд. 5.2", tools: "лупа 4×", required: true },
     { kind: "vswr", title: "КСВН", criterion: "≤ 1,30 в полосе 1000–3000 МГц", source: "СТО ФРАК-002-2026 п. 13.3", tools: "ВАЦ (S11, S22)", required: true },
     { kind: "passport", title: "Паспорт", criterion: "PDF по ВАЦ на изделие", source: "ЭТК «Паспорт по ВАЦ»", tools: "—", required: false },
   ],
@@ -122,7 +122,9 @@ it("opens the КБ card with what is measured and how, the norm source and the m
   expect(within(card).getByText((_, element) => element?.tagName === "DD" && /^каждое изделие · норма ≤ 1,3 · 1\s?000–3\s?000 МГц$/.test(element.textContent ?? ""))).toBeInTheDocument();
   expect(within(card).getByText("≤ 2,4 дБ")).toBeInTheDocument();
   expect(within(card).getAllByRole("link", { name: "СТО ФРАК-002-2026" })[0]).toHaveAttribute("href", "?section=quality&tab=methods&doc=sto-002");
-  expect(within(card).getAllByRole("link", { name: "СТО ФРАК-001-2026" })[0]).toHaveAttribute("href", "?section=quality&tab=methods&doc=sto-001");
+  expect(within(card).getAllByRole("link", { name: "СТО ФРАК-003-2026" })[0]).toHaveAttribute("href", "?section=quality&tab=methods&doc=sto-003");
+  // Коаксиальный осмотр — по СТО-003, не по СТО-001; КСВН — метод СТО-002 и критерии СТО-003.
+  expect(within(card).queryByRole("link", { name: "СТО ФРАК-001-2026" })).toBeNull();
   expect(within(card).getByText(/СИ\.034 Анализатор цепей S50180/)).toBeInTheDocument();
   expect(within(card).getByRole("region", { name: "Изделия КБ КБ1" })).toBeInTheDocument();
 });
