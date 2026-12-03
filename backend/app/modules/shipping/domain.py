@@ -220,6 +220,18 @@ class FinishedGood:
             raise ShippingValidationError("Откатить приёмку можно только принятое в ERP и не упакованное")
         return replace(self, accepted=self.accepted - amount, version=self.version + 1)
 
+    def transfer_in(self, quantity: Decimal) -> FinishedGood:
+        """Штуки из запаса без заказа (0233) — в принятое КБ заявки ходом «transfer»: не больше, чем заказу ещё нужно
+        (`ordered − accepted`), — КБ сверх заказа не заполняется."""
+        amount = _positive(quantity, "Количество из запаса")
+        if self.accepted + amount > self.ordered:
+            left = max(self.ordered - self.accepted, Decimal("0"))
+            raise ShippingValidationError(
+                f"{self.project} {self.item_index}: заказано {_plain(self.ordered)} {self.unit}, уже принято "
+                f"{_plain(self.accepted)} — из запаса можно взять не больше {_plain(left)}")
+        return replace(self, accepted=self.accepted + amount, transferred=self.transferred + amount,
+                       version=self.version + 1)
+
     @property
     def register(self) -> GoodsRegister:
         return GoodsRegister(
@@ -607,6 +619,31 @@ class StockLot:
         """Ещё не передано в КБ заявок."""
         return self.quantity - self.assigned
 
+    def assign(self, quantity: Decimal) -> StockLot:
+        """Передать штуки партии в КБ заявки: не больше свободного (CHECK `assigned <= quantity` — страховка)."""
+        amount = _positive(quantity, "Количество из запаса")
+        if amount > self.free:
+            raise ShippingValidationError(
+                f"Партия {self.grn}: свободно {_plain(self.free)} {self.unit}, запрошено {_plain(amount)}")
+        return replace(self, assigned=self.assigned + amount, version=self.version + 1)
+
+
+@dataclass(frozen=True)
+class LotTransfer:
+    """Передача штук партии запаса в КБ (0233): ход «transfer» КБ (`move_id`) без акта; штуки КБ остаются под ГРН
+    партии (`grn`, читается из партии). `shipment_id` — заявка, для которой передали."""
+
+    id: UUID
+    lot_id: UUID
+    finished_good_id: UUID
+    move_id: UUID
+    quantity: Decimal
+    shipment_id: UUID | None
+    actor: str
+    actor_id: UUID
+    created_at: datetime
+    grn: str = ""
+
 
 ADDRESSEE_CONTACT_FIELDS =("shipping_point", "contact", "phone")
 ADDRESSEE_CARD_FIELDS = ("receiver", "shipping_point", "contact", "phone", "terms", "carrier", "upd_type")
@@ -881,16 +918,27 @@ class LineLot:
     grn: str
     quantity: Decimal
     act_id: UUID | None = None
+    # Штуки из передачи запаса без заказа в КБ (0233) — под ГРН партии запаса; тогда `act_id` пуст.
+    transfer_id: UUID | None = None
+
+    @property
+    def source(self) -> tuple[UUID | None, UUID | None]:
+        return self.act_id, self.transfer_id
 
 
 @dataclass(frozen=True)
 class ActStock:
     """Свободные штуки акта приёмки ГП: принято актом (за вычетом откатов в производство) минус взятое строками
-    отправок. Свободное не уходит ниже нуля."""
+    отправок. Свободное не уходит ниже нуля. С `transfer_id` — штуки передачи запаса в КБ (ГРН партии запаса)."""
 
     act_id: UUID | None
     grn: str
     free: Decimal
+    transfer_id: UUID | None = None
+
+    @property
+    def source(self) -> tuple[UUID | None, UUID | None]:
+        return self.act_id, self.transfer_id
 
 
 @dataclass(frozen=True)
@@ -902,30 +950,45 @@ class GoodLots:
     fallback: ActStock
     available: Decimal | None = None
 
-    def take(self, quantity: Decimal) -> tuple[tuple[LineLot, ...], GoodLots]:
+    def take(self, quantity: Decimal, held: tuple[LineLot, ...] = ()) -> tuple[tuple[LineLot, ...], GoodLots]:
+        """`held` — партии, уже стоящие в строке: в строке один ГРН — одна партия (UNIQUE строка+ГРН), поэтому вторая
+        передача той же партии запаса в эту строку не берётся; не хватило без неё — отказ."""
         left = Decimal(quantity)
         if self.available is not None and left > self.available:
             raise ShippingValidationError("Нельзя набрать больше освобождённого остатка актов")
+        sources = {lot.grn: lot.source for lot in held}
         lots: list[LineLot] = []
         acts = []
+        skipped = ""
         for act in self.acts:
             take = min(left, max(act.free, Decimal("0")))
+            if take > 0 and sources.get(act.grn, act.source) != act.source:
+                skipped = skipped or act.grn
+                take = Decimal("0")
             if take > 0:
-                lots.append(LineLot(act.grn, take, act.act_id))
+                sources[act.grn] = act.source
+                lots.append(LineLot(act.grn, take, act.act_id, act.transfer_id))
                 left -= take
                 act = replace(act, free=act.free - take)
             acts.append(act)
         if left > 0:
-            lots.append(LineLot(self.fallback.grn, left, self.fallback.act_id))
+            if skipped or sources.get(self.fallback.grn, self.fallback.source) != self.fallback.source:
+                raise ShippingValidationError(
+                    f"ГРН {skipped or self.fallback.grn}: штуки этой партии уже набраны в строку из другой передачи — "
+                    "наберите остальное отдельной отправкой")
+            lots.append(LineLot(self.fallback.grn, left, self.fallback.act_id, self.fallback.transfer_id))
         return merge_lots((), tuple(lots)), replace(self, acts=tuple(acts),
             available=self.available - quantity if self.available is not None else None)
 
 
 def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tuple[LineLot, ...]:
-    """Партии строки после добора: тот же ГРН складывается, новые — в конец."""
+    """Партии строки после добора: тот же ГРН из того же источника складывается, новые — в конец. Тот же ГРН из другого
+    акта или передачи слить нельзя — штуки потеряли бы свой источник."""
     merged: dict[str, LineLot] = {lot.grn: lot for lot in current}
     for lot in added:
         held = merged.get(lot.grn)
+        if held is not None and held.source != lot.source:
+            raise ShippingValidationError(f"ГРН {lot.grn}: в строке уже есть штуки этой партии из другого источника")
         merged[lot.grn] = replace(held, quantity=held.quantity + lot.quantity) if held else lot
     return tuple(merged.values())
 
@@ -1071,7 +1134,7 @@ class Shipment:
             source = stock.get(line.finished_good_id)
             if not isinstance(source, GoodLots):
                 source = GoodLots(acts=(), fallback=ActStock(None, str(source or ""), Decimal("0")))
-            added, stock[line.finished_good_id] = source.take(amount)
+            added, stock[line.finished_good_id] = source.take(amount, line.lots)
             lots = merge_lots(line.lots, added)
             updated.append(replace(line, picked=line.picked + amount, lots=lots, grn=lots[0].grn or None))
         if not taken:

@@ -108,8 +108,10 @@ class IntakeRow:
     def remaining(self) -> Decimal:
         """Можно принять сейчас — тот же предел, что у `finished_goods.accept_batch` (`_limit`): КБ в работе (есть задания
         цеха или этап «в работе») — заказанное (или сданное цехом, если сдано больше) минус принятое (владелец 28.10.2026:
-        «всё, что в работе, можно принять»); не запущена — сданное цехом минус принятое."""
-        taken = self.accepted + self.surplus
+        «всё, что в работе, можно принять»); не запущена — сданное цехом минус принятое. Принятое — от цеха: переданное
+        в КБ из запаса без заказа (0233) в предел не входит, как у `accept_into_stock`."""
+        transferred = self.good.transferred if self.good is not None else ZERO
+        taken = self.accepted - transferred + self.surplus
         if self.tasks or self.stage in ACCEPT_WITHOUT_TASKS_STAGES:
             return max(max(self.needed, self.delivered) - taken, ZERO)
         return max(self.delivered - taken, ZERO)
