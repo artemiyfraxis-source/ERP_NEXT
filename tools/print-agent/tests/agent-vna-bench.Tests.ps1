@@ -620,6 +620,13 @@ Describe 'ВАЦ v2: рабочее место' {
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen' }) | Should Be 45
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture' }) | Should Be 120
             Get-VnaWorkerLimitSec $null | Should Be 8
+            # 2.14.3 (СТО-002 ред. 3, прил. А.2): КБ на своей полосе (до максимума ВАЦ) — срок сеанса от ERP (`limit_s`).
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture'; limit_s = 270 }) | Should Be 270
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'acm_calibrate'; limit_s = 300 }) | Should Be 300
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen'; limit_s = 270 }) | Should Be 45
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture'; limit_s = 60 }) | Should Be 120
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture'; limit_s = 'x' }) | Should Be 120
+            Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture'; limit_s = 100000 }) | Should Be 120
             [IO.File]::WriteAllText((Join-Path (Get-VnaControlRoot) 'com-last.txt'), 'call DISPlay.WINDow(1).TRACe(1).Y.SCALe.AUTO')
             $message = Get-VnaTimeoutMessage ([pscustomobject]@{ op = 'apply_screen'; protocol_version = 2 })
             $message | Should Match 'за 45 с на «apply_screen» \(последний вызов COM: call DISPlay\.WINDow\(1\)\.TRACe\(1\)\.Y\.SCALe\.AUTO\)'
@@ -1025,6 +1032,54 @@ Describe 'ВАЦ v2: рабочее место' {
         Invoke-ScanPollOnce 'http://test' 'token' '' | Should Be 'error'
         Assert-MockCalled Start-VnaWorker -Times 1 -Exactly -Scope It
         $script:VnaControlInitialized = $false
+    }
+}
+
+Describe 'ВАЦ: файлы состояния читаются и пишутся безопасно между потоками (2.14.1)' {
+    $dir = Join-Path $benchTmp 'json-safe'
+    [void][IO.Directory]::CreateDirectory($dir)
+    It 'записывает и читает обратно, не оставляя временных файлов' {
+        $path = Join-Path $dir 'owner.json'
+        Write-VnaJson $path @{ owner = 'a'; n = 1 }
+        Write-VnaJson $path @{ owner = 'b'; n = 2 }
+        (Read-VnaJson $path).owner | Should Be 'b'
+        @(Get-ChildItem $dir -Filter 'owner.json.*.tmp').Count | Should Be 0
+    }
+    It 'читает файл, который другой поток держит открытым на запись' {
+        $path = Join-Path $dir 'held.json'
+        Write-VnaJson $path @{ owner = 'x' }
+        $held = [IO.File]::Open($path, 'Open', 'ReadWrite', 'ReadWrite, Delete')
+        try { (Read-VnaJson $path).owner | Should Be 'x' } finally { $held.Dispose() }
+    }
+    It 'повторяет чтение, пока файл на мгновение занят эксклюзивно' {
+        $path = Join-Path $dir 'busy.json'
+        Write-VnaJson $path @{ owner = 'y' }
+        $locked = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+        $release = New-Object Timers.Timer 120
+        $release.AutoReset = $false
+        $null = Register-ObjectEvent $release Elapsed -Action { $Event.MessageData.Dispose() } -MessageData $locked
+        $release.Start()
+        try { (Read-VnaJson $path).owner | Should Be 'y' } finally { $release.Dispose(); if ($locked.CanRead) { $locked.Dispose() } }
+    }
+    It 'не бросает «используется другим процессом» при параллельной записи и чтении' {
+        $path = Join-Path $dir 'race.json'
+        Write-VnaJson $path @{ owner = 'seed'; n = 0 }
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript('param($path, $retry, $write)
+            . ([scriptblock]::Create("function Invoke-VnaFileRetry {" + $retry + "}"))
+            . ([scriptblock]::Create("function Write-VnaJson {" + $write + "}"))
+            for ($i = 1; $i -le 150; $i++) { Write-VnaJson $path @{ owner = "w$i"; n = $i } }').AddArgument($path).AddArgument(${function:Invoke-VnaFileRetry}.ToString()).AddArgument(${function:Write-VnaJson}.ToString())
+        $handle = $ps.BeginInvoke()
+        $errors = 0
+        while (-not $handle.IsCompleted) {
+            try { $null = Read-VnaJson $path } catch { $errors++ }
+        }
+        $ps.EndInvoke($handle)
+        $writerErrors = $ps.Streams.Error.Count
+        $ps.Dispose()
+        $errors | Should Be 0
+        $writerErrors | Should Be 0
+        (Read-VnaJson $path).n | Should Be 150
     }
 }
 

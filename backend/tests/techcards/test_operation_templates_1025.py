@@ -45,6 +45,10 @@ def _script():
     return module
 
 
+# Шаблоны 25.10 писались по ред. 3 СТО: наименования строк сверяются с ней, коды — с действующей ред. 4.
+REV3_NAMES = json.loads((Path(__file__).with_name("sto_rev3_defect_names.json")).read_text(encoding="utf-8"))
+
+
 def _sto_rows() -> dict[str, dict]:
     found: dict[str, dict] = {}
 
@@ -92,7 +96,8 @@ def test_new_codes_map_to_sto_sections_and_cite_its_rows():
         allowed = tuple(part + "." for section in sections
                         for part in (("4.4.2", "4.4.3") if section == "4.4" else (section,)))
         for code, name in re.findall(r"(?:^|; )(\d+\.\d+\.\d+(?:\.\d+)?) ([^;\n]+?)(?=;|\.\n|\.$)", text, re.M):
-            if code not in rows or rows[code]["defect"] != name.strip() or not code.startswith(allowed):
+            if (REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in sto()["retired_codes"])
+                    or not code.startswith(allowed)):
                 wrong.append(f"{item['code']}: {code} {name}")
     assert wrong == []
     # XT30/XT60/XT90 — особенность этих разъёмов: к QS8 / AS150 / XT150 её строка не относится.

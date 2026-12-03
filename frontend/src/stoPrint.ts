@@ -23,7 +23,8 @@ const CSS = `
 
 function stoSectionHtml(section: StoSection, level: number): string {
   const tag = level === 0 ? "h2" : "h3";
-  const norms = (section.norms ?? []).map((norm) => `${norm.doc}, ${norm.clauses}`).join("; ");
+  const norms = section.norms_text !== undefined ? section.norms_text :
+    (section.norms ?? []).map((norm) => (norm.clauses ? `${norm.doc}, ${norm.clauses}` : norm.doc)).join("; ");
   const head = `<${tag}>${esc(section.code)} ${esc(cleanCodes(section.title))}</${tag}>` +
     (norms ? `<p class="norms"><b>Нормативные требования:</b> ${esc(norms)}</p>` : "") + (section.scope ? `<p>${esc(section.scope)}</p>` : "");
   const table = section.rows.length ?
@@ -34,17 +35,36 @@ function stoSectionHtml(section: StoSection, level: number): string {
   return head + table + (section.subsections ?? []).map((sub) => stoSectionHtml(sub, level + 1)).join("");
 }
 
+/** Абзацы раздела; перечисление «1. …», «2. …» — нумерованным списком. */
+function paragraphsHtml(items: string[]): string {
+  let html = "", list: string[] = [];
+  const flush = () => { if (list.length) html += `<ol>${list.map((item) => `<li>${esc(item)}</li>`).join("")}</ol>`; list = []; };
+  for (const item of items) {
+    const numbered = /^\d+\.\s+(.*)$/.exec(item);
+    if (numbered) list.push(numbered[1]); else { flush(); html += `<p>${esc(item)}</p>`; }
+  }
+  flush();
+  return html;
+}
+
 export function buildStoHtml(sto: Sto): string {
   const intro = sto.intro;
+  const abbreviations = intro.abbreviations ?? [];
   const body = `<div class="title"><div class="designation">${esc(sto.designation)}</div><h1>${esc(sto.title)}</h1>` +
     `<div>Редакция ${esc(sto.revision)} · ${esc(sto.date)}</div></div>` +
-    `<h2>1 Область применения</h2>${intro.scope.map((paragraph) => `<p>${esc(paragraph)}</p>`).join("")}` +
+    (sto.foreword?.length ? `<h2>Предисловие</h2>${paragraphsHtml(sto.foreword)}` : "") +
+    `<h2>1 Область применения</h2>${paragraphsHtml(intro.scope)}` +
     `<h2>2 Нормативные ссылки</h2>${intro.references.map((reference) => `<p>${esc(reference)}</p>`).join("")}` +
-    `<h2>3 Классы дефектов</h2><table><thead><tr><th>Класс</th><th>Значение</th><th>Для изделия по РВ</th></tr></thead><tbody>` +
+    (abbreviations.length ? `<h2>3 Термины, сокращения и классификация дефектов</h2><h3>3.1 Сокращения</h3>` +
+      `<table><thead><tr><th>Сокращение</th><th>Расшифровка</th></tr></thead><tbody>` +
+      abbreviations.map((item) => `<tr><td>${esc(item.abbr)}</td><td>${esc(item.meaning)}</td></tr>`).join("") + `</tbody></table>` +
+      `<h3>3.2 Классы дефектов и соответствие уровней качества</h3>` : `<h2>3 Классы дефектов</h2>`) +
+    `<table><thead><tr><th>Класс</th><th>Значение</th><th>Для изделия по РВ</th></tr></thead><tbody>` +
     intro.classes.map((item) => `<tr><td>${esc(item.class)}</td><td>${esc(item.meaning)}</td><td>${esc(item.rv)}</td></tr>`).join("") + `</tbody></table>` +
     (intro.classes_note ? `<p>${esc(intro.classes_note)}</p>` : "") +
     `<h2>4 Типовые дефекты, признаки отбраковки и методы контроля</h2>${sto.sections.map((section) => stoSectionHtml(section, 1)).join("")}` +
-    `<h2>5 Действия при выявлении дефекта</h2><ol>${sto.actions.map((action) => `<li>${esc(action)}</li>`).join("")}</ol>` +
+    `<h2>5 Порядок действий при выявлении дефекта</h2>${paragraphsHtml(sto.actions)}` +
+    (sto.bibliography?.length ? `<h2>Приложение А (справочное). Библиография</h2>${sto.bibliography.map((item) => `<p>${esc(item)}</p>`).join("")}` : "") +
     `<h2>Лист регистрации изменений</h2><table><thead><tr><th>Изм.</th><th>Извещение</th><th>Изменённые разделы</th><th>Дата</th><th>Подпись</th></tr></thead><tbody>` +
     sto.changes.map((change) => `<tr><td>${esc(change.change)}</td><td>${esc(change.notice)}</td><td>${esc(change.sections)}</td><td>${esc(change.date)}</td><td>${esc(change.signature)}</td></tr>`).join("") + `</tbody></table>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(`${sto.designation} ${sto.title}`)}</title><style>${CSS}</style></head><body>${body}</body></html>`;

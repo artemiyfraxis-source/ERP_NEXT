@@ -7,7 +7,7 @@ from app.modules.references.cable_structure import card_from_seed
 from app.modules.references.coax_vswr import (
     CustomerNormError, above_table, assembly_loss_norm, attenuation_curve, cable_card, cable_family_card, cable_max_ghz,
     cable_standard, connector_cells, customer_norm, insertion_loss_norm, loss_db_m, measured_loss_norm, parse_vswr, vswr_at,
-    vswr_bands, vswr_norm, with_customer_norm,
+    table_covers, vswr_bands, vswr_norm, with_customer_norm,
 )
 
 
@@ -41,7 +41,7 @@ def test_two_connectors_1_35_on_a_short_cable_give_about_1_85():
 
 def test_1_43_and_1_41_give_about_2_06_and_the_contract_keys():
     rows = [_row("SMA-C174P", "≤1,43", "6"), _row("SMA-C316F", "≤1,41", "18")]
-    norm = vswr_norm(ENDS, rows, _card(), "RG316", "285")
+    norm = vswr_norm(ENDS, rows, _card(max_ghz=2), "RG316", "285")  # band ≤ 2 × the table (review #1124)
     assert norm["status"] == "ok" and norm["vswrMax"] == 2.05 and norm["reason"] == ""
     assert set(norm) == {"status", "reason", "vswrMax", "bandMhz", "s21Db", "lengthM", "cable", "ends"}
     assert norm["ends"] == [
@@ -70,14 +70,21 @@ def test_interpolation_is_log_log_and_sqrt_beyond_one_point():
     assert loss_db_m(curve, 4000) == pytest.approx(1.265, rel=1e-3)
     assert loss_db_m(((100.0, 0.2),), 400) == pytest.approx(0.4)
     assert loss_db_m((), 400) is None
-    # Two kinds at one frequency — the smaller loss (the stricter norm).
-    two = card_from_seed({"name": "RG-316", "attenuation": [{"freq_mhz": 100, "nominal": "0,3", "max": "0,2", "unit": "dB/m"}]}, 0)
-    assert len(two.attenuation) == 2 and attenuation_curve(two.attenuation) == ((100.0, 0.2),)
+    # Two kinds at one frequency (03.12.2026): the VSWR norm reads the nominal table, the loss norm the maximum one.
+    two = card_from_seed({"name": "RG-316", "attenuation": [{"freq_mhz": 100, "nominal": "0,3", "max": "0,4", "unit": "dB/m"}]}, 0)
+    assert len(two.attenuation) == 2 and attenuation_curve(two.attenuation) == ((100.0, 0.3),)
+    assert attenuation_curve(two.attenuation, worst=True) == ((100.0, 0.4),)
+    # One kind at one frequency from two sources — the smaller loss for the VSWR norm, the larger for the loss norm.
+    sources = card_from_seed({"name": "RG-316", "attenuation": [
+        {"freq_mhz": 100, "value": "0,3", "unit": "dB/m", "source": "a"},
+        {"freq_mhz": 100, "value": "0,2", "unit": "dB/m", "source": "b"}]}, 0)
+    assert attenuation_curve(sources.attenuation) == ((100.0, 0.2),)
+    assert attenuation_curve(sources.attenuation, worst=True) == ((100.0, 0.3),)
 
 
 def test_band_upper_edge_is_the_lowest_limit_and_s21_is_taken_there():
     rows = [_row("SMA-C174P", "1,3", "6"), _row("SMA-C316F", "1,3", "18")]
-    norm = vswr_norm(ENDS, rows, _card(max_ghz=3), "RG-316", 1000)
+    norm = vswr_norm(ENDS, rows, _card(max_ghz=3, points=((100, "0,2"), (1000, "0,6325"), (3000, "1,0954"))), "RG-316", 1000)
     assert norm["bandMhz"] == [1.0, 3000.0]
     assert norm["cable"]["lossDbM"] == pytest.approx(0.2 * 30 ** 0.5, rel=1e-3)
     assert norm["s21Db"] == round(norm["cable"]["lossDbM"] * 1.0, 2)
@@ -89,7 +96,7 @@ def test_band_upper_edge_is_the_lowest_limit_and_s21_is_taken_there():
 
 def test_cable_loss_only_tightens_the_norm():
     rows = [_row("SMA-C174P", "1,5", "6"), _row("SMA-C316F", "1,5", "6")]
-    lossy = _card(points=((1, "5"), (10, "15")))
+    lossy = _card(points=((1, "5"), (10, "15"), (3000, "300")))
     without = vswr_norm(ENDS, rows, None, "RG-316", 10_000)["vswrMax"]
     assert vswr_norm(ENDS, rows, lossy, "RG-316", 10_000)["vswrMax"] < without
     assert vswr_norm(ENDS, rows, lossy, "RG-316", 0)["vswrMax"] == without
@@ -125,7 +132,8 @@ def _span_card(name: str, max_ghz: object, span_to: object) -> object:
     return card_from_seed({"name": name, "max_operating_ghz": max_ghz,
                            "vna_span": {"from_mhz": 10, "to_ghz": span_to} if span_to is not None else {},
                            "attenuation": [{"freq_mhz": 1, "value": "0,013", "unit": "dB/m"},
-                                           {"freq_mhz": 1000, "value": "0,7", "unit": "dB/m"}]}, 0)
+                                           {"freq_mhz": 1000, "value": "0,7", "unit": "dB/m"},
+                                           {"freq_mhz": 3000, "value": "1,2", "unit": "dB/m"}]}, 0)
 
 
 SMA_124 = [_row("SMA-C58P", "≤1,398", "12,4", wire="RG58")]
@@ -383,9 +391,10 @@ def test_831k_kb1_and_kb2_on_bs1889_with_sma_c58p():
         assert norm["cable"]["returnLossDb"] == 20.0 and norm["cable"]["article"] == "BS1889"
 
 
-def test_only_the_baltic_signal_maker_cards_carry_a_return_loss():
+def test_only_cards_whose_maker_publishes_a_return_loss_carry_one():
     cards = [card_from_seed(item, index) for index, item in enumerate(SEED_CABLES)]
-    with_rl = {card.article: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
+    with_rl = {card.article or card.name: cable_reflection(card)[0] for card in cards if cable_reflection(card)[0] is not None}
+    # only the maker of the shop's cable (review #1124): RG-223's Prysmian return loss stays a note of the type card
     assert with_rl == dict.fromkeys(("BS1889", "BS1872", "BS1896", "BS1919", "BS3036"), 20.0)
 
 
@@ -402,8 +411,13 @@ def test_every_assembly_without_rl_keeps_the_old_norm():
     for card in plain:
         for rows in connector_sets:
             for length in (150, 510, 1010, 3000):
-                expected = _old_norm([("A", "X"), ("B", "X")], rows, card, card.name if card else "XYZ", length)
                 found = vswr_norm([("A", "X"), ("B", "X")], rows, card, card.name if card else "XYZ", length)
+                curve = attenuation_curve(card.attenuation) if card is not None else ()
+                if not table_covers(curve, found["bandMhz"][1]):
+                    # review #1124: a band beyond 2 × the maker's table gives no norm, not an extrapolated number
+                    assert found["status"] == "undefined" and "за таблицей изготовителя" in found["reason"]
+                    continue
+                expected = _old_norm([("A", "X"), ("B", "X")], rows, card, card.name if card else "XYZ", length)
                 assert found["vswrMax"] == expected, (card.name if card else None, rows, length)
                 assert "normAtMhz" not in found
                 checked += 1

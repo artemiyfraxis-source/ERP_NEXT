@@ -545,6 +545,76 @@ Describe 'Управление ВАЦ: основной цикл и блокир
         Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It
     }
 
+    It 'открытая сессия между командами не глушит полный отчёт: раз в FullBeatEverySec уходит полный heartbeat (2.14.1)' {
+        Mock Update-VnaWorker {}
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{
+            session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:FullBeatEverySec = 0
+        try { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once } finally { $script:FullBeatEverySec = 300 }
+        Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It -ParameterFilter { -not $Lightweight }
+        Assert-MockCalled Send-Heartbeat -Times 0 -Exactly -Scope It -ParameterFilter { $Lightweight }
+    }
+
+    It 'пока команда выполняется, полный отчёт не идёт даже по истечении FullBeatEverySec (2.14.1)' {
+        Mock Update-VnaWorker {}
+        $script:VnaWorker = @{ command = $script:command }
+        $script:FullBeatEverySec = 0
+        try { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once } finally { $script:FullBeatEverySec = 300 }
+        Assert-MockCalled Send-Heartbeat -Times 0 -Exactly -Scope It -ParameterFilter { -not $Lightweight }
+        Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It -ParameterFilter { $Lightweight }
+    }
+
+    It 'между командами открытой сессии печать этикеток и документов идёт, во время команды — нет (2.14.1)' -TestCases @(
+        @{ Running = $false }, @{ Running = $true }
+    ) {
+        param($Running)
+        Mock Update-VnaWorker {}
+        Mock Invoke-DocumentPollOnce { 'idle' }
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{
+            session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        if ($Running) { $script:VnaWorker = @{ command = $script:command } }
+        Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once
+        $times = if ($Running) { 0 } else { 1 }
+        Assert-MockCalled Invoke-PollOnce -Times $times -Exactly -Scope It
+        Assert-MockCalled Invoke-DocumentPollOnce -Times $times -Exactly -Scope It
+    }
+
+    It 'команда новой сессии при owner.json чужой сессии: сначала немедленная сверка с сервером, потом запуск (2.14.1)' {
+        Mock Update-VnaWorker {}
+        $script:command = New-ControlEnvelope prepare
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{
+            session_id = '99999999-9999-9999-9999-999999999999'; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::UtcNow.AddHours(1)
+        Mock Get-MachineId { 'pc-1' }
+        Mock Invoke-ErpApi { @{ job = $script:command; poll_after_ms = 500 } }
+        Mock Invoke-ScanPollOnce { & $script:realScanPollOnce $Base $AuthToken $ScannerAddress }
+        $script:order = New-Object Collections.Generic.List[string]
+        Mock Sync-VnaReceipts { [void]$script:order.Add("sync:" + $script:VnaOwnerStatusNext.Ticks) }
+        Mock Start-VnaWorker { [void]$script:order.Add('start'); $script:VnaWorker = @{ command = $Command; started = [DateTime]::UtcNow } }
+        Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once
+        $script:order.Count | Should Be 2
+        $script:order[0] | Should Be ('sync:' + [DateTime]::MinValue.Ticks)
+        $script:order[1] | Should Be 'start'
+    }
+
+    It 'первый полный heartbeat после долгой команды сохраняет маршрут управления: наблюдение старше 10 с (2.14.1)' {
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{
+            session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:VnaControlInitialized = $true
+        $script:HeartbeatDevices = @{ scanners = @(); printer = 'TSC'; printers = @(); lan_ip = '192.168.1.20'; arinst = $false }
+        Mock Get-MachineId { 'pc-1' }
+        # The observation is 60 s old: inside the 120 s window of an open session, outside the 10 s one of an idle agent.
+        Mock Get-VnaObservation { if ($MaxAgeSec -ge 120) { @{ ready = $true; serial = '26030095'; name = 'Planar, S50180, 26030095, 26.2'; observed_at = [DateTime]::UtcNow.AddSeconds(-60).ToString('o') } } }
+        Mock Get-VnaManifest { @{ instrument_serial = '26030095'; ordinary_state_verified = $true; kits = @() } }
+        $script:beat = $null
+        Mock Invoke-ErpApi { $script:beat = $Body; @{} }
+        & $script:realSendHeartbeat 'http://test' 'token' 'TSC' $null -Cached:$true
+        $script:beat.vna.ready | Should Be $true
+        $devices = @($script:beat.vna_controls.devices)
+        $devices.Count | Should Be 1
+        $devices[0].source | Should Be 's2vna'
+    }
+
     It 'между командами незавершённая сессия получает restore, минуя зависающую печать и поиск сканеров' {
         Mock Update-VnaWorker {}
         $script:command = New-ControlEnvelope restore
@@ -556,6 +626,8 @@ Describe 'Управление ВАЦ: основной цикл и блокир
         Mock Get-MachineId { 'pc-1' }
         Mock Invoke-ErpApi { @{ job = $script:command; poll_after_ms = 500 } }
         Mock Invoke-ScanPollOnce { & $script:realScanPollOnce $Base $AuthToken $ScannerAddress }
+        # The restore command starts a worker: from then on no print poll may run (2.14.1 prints only between commands).
+        Mock Start-VnaWorker { $script:VnaWorker = @{ command = $Command; started = [DateTime]::UtcNow } }
         Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once
         Assert-MockCalled Invoke-PollOnce -Times 0 -Exactly -Scope It
         Assert-MockCalled Send-Heartbeat -Times 0 -Exactly -Scope It -ParameterFilter { -not $Lightweight }
@@ -663,7 +735,8 @@ Describe 'Управление ВАЦ: основной цикл и блокир
         Assert-MockCalled Get-LanIp -Times 2 -Exactly -Scope It
         Assert-MockCalled Test-ArinstPresent -Times 2 -Exactly -Scope It
         Assert-MockCalled Invoke-AgentUpdate -Times 2 -Exactly -Scope It
-        Assert-MockCalled Invoke-PollOnce -Times 1 -Exactly -Scope It
+        # 2.14.1: between commands (no worker) the label queue is polled each loop (5 held loops) plus the resumed one.
+        Assert-MockCalled Invoke-PollOnce -Times $(if ($Worker) { 1 } else { 6 }) -Exactly -Scope It
         Assert-MockCalled Get-WiaScanners -Times 0 -Exactly -Scope It
         Assert-MockCalled Send-RawToPrinter -Times 0 -Exactly -Scope It
         Assert-MockCalled Get-VnaCapability -Times 0 -Exactly -Scope It
@@ -832,6 +905,77 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         Mock Invoke-VnaSessionApi { throw 'lost ack' }
         { Sync-VnaReceipts 'http://test' 'token' } | Should Throw 'lost ack'
         (Test-Path $ownerPath) | Should Be $true
+    }
+    It 'сессия завершена на сервере (<State>), а owner.json завис: агент отпускает прибор и снимает файл (2.14.1)' -TestCases @(
+        @{ State = 'aborted' }, @{ State = 'recorded' }
+    ) {
+        param($State)
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial
+            restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        $stateName = $State
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = $stateName; $status.lease_held = $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $false
+    }
+
+    It 'сессия ещё идёт или арендой владеет другой — owner.json не трогаем; опрос сервера не чаще раза в 30 с (2.14.1)' {
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial
+            restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = 'calibrating'; $status.lease_held = $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        Assert-MockCalled Invoke-VnaSessionApi -Times 1 -Exactly -Scope It
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = 'aborted'; $status.lease_held = $true; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+    }
+
+    It 'сервер недоступен или вернул 5xx — owner.json не снимается и не освобождается (2.14.1)' {
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { throw 'HTTP 503' }
+        { Sync-VnaReceipts 'http://test' 'token' } | Should Throw 'HTTP 503'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        (Read-VnaJson $ownerPath).released | Should Be $false
+    }
+    It 'чужой session_id в статусе или состояние failed — не освобождаем (2.14.1)' -TestCases @(
+        @{ Case = 'other_session' }, @{ Case = 'failed' }
+    ) {
+        param($Case)
+        $script:statusCase = $Case
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi {
+            $status = New-ControlStatus $script:command; $status.lease_held = $false; $status.state = 'aborted'
+            if ($script:statusCase -eq 'other_session') { $status.session_id = '99999999-9999-9999-9999-999999999999' } else { $status.state = 'failed' }
+            $status
+        }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        (Read-VnaJson $ownerPath).released | Should Be $false
+    }
+    It 'завершённая сессия с включённым симулятором оснастки: состояние сохраняется в stale-fixture.json (2.14.1)' {
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        $stalePath = Join-Path (Get-VnaControlRoot) 'stale-fixture.json'
+        Remove-Item -LiteralPath $stalePath -Force -ErrorAction SilentlyContinue
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false
+            fsim_before = @{ state = $false }; deembed = @{ hash = ('a' * 64); ports = @(1) } }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = 'aborted'; $status.lease_held = $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $false
+        $stale = Read-VnaJson $stalePath
+        $stale.session_id | Should Be $script:command.session_id
+        $stale.deembed.hash | Should Be ('a' * 64)
+        Remove-Item -LiteralPath $stalePath -Force
     }
     It 'prepare с сохранённой копией не освобождает владение по одному failed' {
         $entry = Get-VnaJournal $script:command; $entry.state = 'completed'

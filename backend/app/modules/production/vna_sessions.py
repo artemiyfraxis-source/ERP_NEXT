@@ -17,7 +17,10 @@ STATES = ("draft", "planned", "preparing", "awaiting_standard", "acquiring_stand
 TERMINAL = ("recorded", "failed", "aborted")
 OPS = ("prepare", "apply_profile", "begin_calibration", "measure_standard", "acm_calibrate",
        "save_calibration", "capture", "abort", "restore")
-ARTIFACT_LIMIT = 2 * 1024 * 1024
+# 0234: 6 МиБ — развёртка КБ до ~28000 точек на четырёх трассах (СТО-002 ред. 3, прил. А.2: замер на максимуме ВАЦ).
+ARTIFACT_LIMIT = 6 * 1024 * 1024
+# The most points a full four-trace export fits into ARTIFACT_LIMIT (the `Profile` budget below): 28069.
+FILE_POINTS_MAX = (ARTIFACT_LIMIT - 4096) // (32 + 48 * 4)
 Port = Literal[1, 2]
 Trace = Literal["S11", "S22", "S21", "S12"]
 Method = Literal["acm", "solt2", "solt1"]
@@ -52,7 +55,7 @@ class Profile(StrictModel):
             raise ValueError("Некорректная полоса или набор трасс")
         # Conservative full-resolution ASCII export budget (four complex traces).
         if self.points * (32 + 48 * len(self.traces)) + 4096 > ARTIFACT_LIMIT:
-            raise ValueError("Полная трасса превышает 2 МиБ; число точек не уменьшено")
+            raise ValueError("Полная трасса превышает 6 МиБ; число точек не уменьшено")
         return self
 
 
@@ -165,7 +168,7 @@ class Artifact(StrictModel):
         except ValueError:
             raise ValueError("Некорректные байты Touchstone") from None
         if not content or len(content) > ARTIFACT_LIMIT:
-            raise ValueError("Файл ВАЦ пуст или больше 2 МиБ")
+            raise ValueError("Файл ВАЦ пуст или больше 6 МиБ")
         if len(set(self.traces)) != len(self.traces):
             raise ValueError("Трассы повторяются")
         if self.file_name.endswith(".s1p") and len(self.traces) != 1:
@@ -320,7 +323,7 @@ def validate_result(op: str, args: dict, serial: str, raw: dict) -> tuple[dict, 
             raise ValueError("Имена файлов трасс повторяются")
         artifacts = [(a, a.content()) for a in result.artifacts]
         if sum(len(data) for _, data in artifacts) > ARTIFACT_LIMIT:
-            raise ValueError("Суммарный объём трасс превышает 2 МиБ")
+            raise ValueError("Суммарный объём трасс превышает 6 МиБ")
     saved = result.model_dump(mode="json")
     if artifacts:
         saved["artifacts"] = [dict(file_name=a.file_name, traces=a.traces,

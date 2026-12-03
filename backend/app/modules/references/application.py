@@ -1725,3 +1725,41 @@ def fill_connector_vswr_bands(document, actor: Actor, now: datetime, uow: UnitOf
         if not dry_run:
             uow.commit()
     return {"connectors": len(entries), "written": written, "kept": kept, "missing": missing}
+
+
+def apply_reference_corrections(document, actor: Actor, now: datetime, uow: UnitOfWork, *,
+                                dry_run: bool = False) -> dict[str, object]:
+    """Cells of БД.КОАКС and «Коаксиальные кабели» corrected by the maker's document (`coax-reference-corrections.json`,
+    `coax_corrections`): a cell with the file's old value gets the new one and a journal line in «Источник данных»; a
+    cell with the new value is left alone; a correction the row's journal already shows (the owner took it back) is
+    not written again; any other value — kept and reported. Idempotent, run by `load_cables` on every update; the row
+    is marked edited in ERP — a mirror reload keeps it. Returns {corrections, written, kept, missing, entries: [{label,
+    written, already, differs, reverted}]} — one summary per correction of the file."""
+    from .coax_corrections import ALREADY, DIFFERS, REVERTED, WRITTEN, correction_changes, correction_entries, correction_outcomes
+
+    entries = correction_entries(document)
+    written: list[str] = []
+    kept: list[str] = []
+    tally = [{WRITTEN: 0, ALREADY: 0, DIFFERS: 0, REVERTED: 0} for _entry in entries]
+    day = now.strftime("%d.%m.%Y")
+    with uow:
+        for base, tab in (("coax", TechOperationTab.COAX), ("cab_coax", TechOperationTab.CAB_COAX)):
+            for record in uow.tech_operations.list(tab=tab, query="", limit=40_000):
+                for index, outcome in correction_outcomes(record.fields, entries, base):
+                    tally[index][outcome] += 1
+                changes, problems = correction_changes(record.fields, entries, base, day)
+                kept += problems
+                if not changes:
+                    continue
+                updated = replace(record, fields={**record.fields, **changes}, edited_in_erp=True)
+                uow.tech_operations.save(replace(updated, normalized_search=_search_text(updated)))
+                written += [f"{record.display_text}: {column} → «{value}»" for column, value in changes.items()
+                            if column != "Источник данных"]
+        summary = [{"label": " / ".join(entry["match"].values()) + f" — {entry['field']} «{entry['old']}» → «{entry['new']}»",
+                    "base": entry["base"], **counts} for entry, counts in zip(entries, tally)]
+        missing = [item["label"] for item in summary if not any(item[key] for key in (WRITTEN, ALREADY, DIFFERS, REVERTED))]
+        _audit("references.coax_corrections_applied", actor, now, {
+            "cells": len(written), "kept": len(kept), "missing": len(missing), "dry_run": dry_run}, uow)
+        if not dry_run:
+            uow.commit()
+    return {"corrections": len(entries), "written": written, "kept": kept, "missing": missing, "entries": summary}

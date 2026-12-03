@@ -45,10 +45,12 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
+from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
 from app.modules.production.instrument_concession_infrastructure import concession_for
+from app.modules.production.instrument_control import RECHECK_MATINGS, control_since, next_control_date
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
@@ -596,27 +598,28 @@ def _face_text(face: tuple[str, str]) -> str:
     return f"{face[0]} {face[1]}"
 
 
-ADAPTER_CONTROL_DAYS = 365       # СТО 15.3: следующий контроль перехода — через 12 мес.
-ADAPTER_CONTROL_MATINGS = 100    # … или после 100 сочленений, что наступит раньше
 
 
 def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
-    """СТО ред. 2 п. 12.5.3: the adapter's file holds while its next control (15.3: 12 months or 100 matings) has not
-    come and the item's band is within the adapter's applicability by 13.1. '' — the file holds."""
+    """СТО ред. 3 п. 12.5.2: the adapter's file holds while its next control (15.3: 12 calendar months or 100 matings,
+    `instrument_control` — the same date as on the card and label) has not come and the item's band is within the
+    adapter's applicability by 13.1. '' — the file holds."""
     measured = characterization(uow.instrument_files.get(card.id, file.id))
     if measured is None:
         return f"файл перехода {card.inventory_number} не читается как замер ВАЦ"
     when = measured.measured_on
-    if (today - when).days > ADAPTER_CONTROL_DAYS:
-        return f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. — следующий контроль (СТО 15.3)"
-    since = datetime.combine(when, time.min, tzinfo=MOSCOW)
+    due = next_control_date(when)
+    if due is not None and due < today:
+        return (f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. (контроль до "
+                f"{due:%d.%m.%Y}) — следующий контроль (СТО 15.3)")
+    since = control_since(when)
     matings = uow.session.execute(select(InstrumentMatingRow.side, func.sum(InstrumentMatingRow.delta)).where(
         InstrumentMatingRow.instrument_id == card.id, InstrumentMatingRow.created_at >= since)
         .group_by(InstrumentMatingRow.side)).all()
     used = max((int(total or 0) for _, total in matings), default=0)
-    if used >= ADAPTER_CONTROL_MATINGS:
+    if used >= RECHECK_MATINGS:
         return (f"после замера перехода {card.inventory_number} от {when:%d.%m.%Y} — {used} сочленений, контроль — каждые "
-                f"{ADAPTER_CONTROL_MATINGS} (СТО 15.3)")
+                f"{RECHECK_MATINGS} (СТО 15.3)")
     if top_hz is not None:
         judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
                              uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
@@ -746,6 +749,13 @@ def _remove_adapters(uow, chain: list[dict], measured: TwoPort, top: float) -> T
     return bench.adapter_data(measured, top, sides["left"], sides["right"])
 
 
+def _adhoc_limit(norm: dict) -> float | None:
+    """The КСВН norm of an ad-hoc assembly, or None when it is not defined (the controller then judges the sweep)."""
+    value = norm.get("vswrMax")
+    return float(value) if norm.get("status") == "ok" and value is not None else None
+
+
+NO_NORM_REASON = "Норма КСВН не определена — решает контролёр"
 ADHOC_CONNECTIONS = 2   # «на границе»: первое подключение и один перемер; дальше — решение контролёра
 
 
@@ -824,13 +834,15 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     if judged:
         worst = max(judged, key=lambda it: it.result.get("worst_vswr") or it.result.get("max_vswr") or 0)
         decided = judged[-1]
-        final = (len(judged) >= total) if run["kind"] == "instrument" else decided.verdict != "border"
+        final = (len(judged) >= total) if run["kind"] == "instrument" else decided.verdict not in ("border", "not_judged") \
+            or (decided.verdict == "not_judged" and not decided.result.get("no_norm"))
         plan = run.get("plan") or {}
         decision = (_controller_decision(uow, decided) if run["kind"] == "assembly"
                     else _adhoc_decision(decided) if run["kind"] == "adhoc" else None)
+        unjudged = run["kind"] == "adhoc" and decided.verdict == "not_judged" and decided.result.get("no_norm")
         needed = (decision is None and decided.verdict == "border"
                   and (decided.result.get("repeat_of") is not None if run["kind"] == "assembly"
-                       else run["kind"] == "adhoc" and len(rows) >= ADHOC_CONNECTIONS))
+                       else run["kind"] == "adhoc" and len(rows) >= ADHOC_CONNECTIONS)) or (decision is None and bool(unjudged))
         verdict = dict(code=VERDICT_CODES[decision.verdict if decision else decided.verdict],
                        worst_vswr=worst.result.get("worst_vswr", worst.result.get("max_vswr")),
                        worst_mhz=worst.result.get("worst_mhz", worst.result.get("max_vswr_mhz")),
@@ -848,7 +860,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
             total = len(rows)
             connections = connections[:total]
             if not decision:
-                verdict["reason"] = None
+                verdict["reason"] = NO_NORM_REASON if unjudged else None
         try:
             artifact = repository.artifact(worst.command_id)
             data = read_touchstone(bytes(artifact.content), artifact.file_name)
@@ -1467,7 +1479,9 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             adapters = []
             if through_adapters:
                 with factory() as uow:
-                    adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now)
+                    station = uow.instruments.get(vna_id)
+                    model = vna_model(f"{station.name} {station.doc_designation or ''}") or bench.VNA_MODEL
+                    adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now, model)
             assembly = dict(task_id=str(payload.assembly.task_id), operation_id=str(operation_id), adapters=adapters,
                             task_number=task.number, norm=plan["profile"]["norm"], band_mhz=plan["profile"]["band_mhz"],
                             vswr_max=plan["profile"]["limit_line"]["vswr_max"],
@@ -1534,7 +1548,7 @@ def _adapter_note(adapter: dict) -> str:
     return f"поправка на переход {adapter['inventory_number']} не внесена: {adapter['reason']}"
 
 
-def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime) -> list[dict]:
+def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime, model: str) -> list[dict]:
     """СТО 6.3, 12.5 (изм. 1 к ред. 2): the stand adapters the КБ plan puts after the ACM calibration, each identified
     by its registry card. A КБ is never refused because of an adapter file (coordinator 01.12.2026): an adapter whose
     newest «Замер ВАЦ …» file is valid (15.3: 12 months / 100 matings), applicable to the top of the КБ band (13.1) and
@@ -1566,7 +1580,7 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
                            file_id=None, file_name=None, sha256=None, measured_on=None, correction=False, reason="",
                            evidence="")
             adapters.append(adapter)
-            _judge_adapter(uow, adapter, card, rf, today, (float(band_mhz[0]) * 1e6, high_hz), grid, blocked)
+            _judge_adapter(uow, adapter, card, rf, today, (float(band_mhz[0]) * 1e6, high_hz), grid, blocked, model)
             if not adapter["correction"]:
                 blocked = card.inventory_number
                 if adapter["gamma_bound"] is None:
@@ -1579,12 +1593,13 @@ def _gamma(vswr_value: float) -> float:
     return (vswr_value - 1) / (vswr_value + 1)
 
 
-def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked) -> None:
+def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked,
+                   model: str) -> None:
     """One stand adapter of a КБ (СТО 12.5): its newest file, the validity of #1076 (`_adapter_file_problem`: 12
     months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1); a pooled registry card
     (quantity > 1) is never corrected — its file belongs to no single piece. Fills `correction` with the reason or the
     evidence, and the bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that
-    widens U when it stays in the КБ."""
+    widens U when it stays in the КБ. `model` — the session's VNA (its U judges the adapter's applicability, 13.1)."""
     low_hz, high_hz = band_hz
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
@@ -1604,7 +1619,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         adapter["reason"] = f"ближе к порту стоит {blocked}, поправка на который не внесена"
     elif file is None:
         adapter["reason"] = "нет файла .s2p «Замер ВАЦ …» в карточке (СТО п. 12.5.2)"
-    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, bench.VNA_MODEL):
+    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model):
         adapter["reason"] = problem
     else:
         try:
@@ -1621,7 +1636,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         if inside:
             bounds.append(("файл", max(inside)))
     norm = norm_for(card.name, card.doc_designation or "", rf)
-    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > max(low_hz, 10e6) + 1):
+    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > low_hz + 1):
         limits = [norm.limit(f / 1e9) for f in grid if low_hz - 1 <= f <= high_hz + 1]
         limits = [value for value in limits if value is not None]
         if limits:
@@ -1647,7 +1662,8 @@ def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
         for adapter in sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"]):
             card, rf = _card(uow, UUID(adapter["instrument_id"]))
             entry = {key: adapter[key] for key in ("side", "order", "instrument_id", "inventory_number", "reversed")}
-            _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, blocked)
+            _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, blocked,
+                           row.snapshot.get("vna_model") or bench.VNA_MODEL)
             if adapter.get("correction", True) and entry["correction"] and entry["sha256"] != adapter.get("sha256"):
                 entry.update(correction=False, reason=f"файл перехода {card.inventory_number} сменился во время "
                                                      "сеанса — начните замер КБ в новом сеансе")
@@ -2109,8 +2125,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 return refused("other_calibration", "Сборку из базы меряют на сетке «ОТК — переход» — откройте сеанс без КБ")
             desc = _adhoc_description(target, refs)
             norm = desc["norm"]
-            if norm["status"] != "ok" or norm["vswrMax"] is None:
-                return refused("no_norm", f"Норма сборки по комплектующим не определена: {norm['reason'] or 'нет данных'}")
+            # Норма не определена (нет КСВ у разъёма и т. п.): замер разрешён без допуска, вердикт ставит контролёр (01.12.2026).
+            limit = _adhoc_limit(norm)
             top = min(norm["bandMhz"][1] * 1e6 if norm["bandMhz"][1] else profile.stop_hz, profile.stop_hz)
             if top <= profile.start_hz:
                 return refused("no_band", "Полоса сборки ниже начала сетки «ОТК — переход»")
@@ -2132,11 +2148,14 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if ports := _ports(target):
                 desc["ports"] = ports
             spec = _screen(uow, "assembly")
-            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"],
+            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=limit,
                                                 assembly_loss_db=_screen_loss_db(norm, top)),
-                                (profile.start_hz, top), norm["vswrMax"], ADHOC_BASIS,
+                                (profile.start_hz, top), limit, ADHOC_BASIS,
                                 f"{desc['name']}: сторона А ({desc['connector_a']}) — к порту 1, "
                                 f"сторона Б ({desc['connector_b']}) — к порту 2")
+            if limit is None:
+                plan["no_norm_reason"] = (f"Норма КСВН не определена: {norm['reason'] or 'нет данных'}. "
+                                          "Замер без допуска — вердикт ставит контролёр.")
             plan["adapters"] = _chain_view(chain)
             plan["adapter_choices"] = port_choices
             meta = bench.run("adhoc", adhoc=desc, plan=plan, screen=screen.model_dump(mode="json"))
@@ -2318,7 +2337,8 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
         same_order = _adapter_faces(details, wanted) == _adapter_faces(details, UUID(planned[0]["instrument_id"]))
         entry = dict(side=side, order=planned[0]["order"], instrument_id=str(wanted), inventory_number=card.inventory_number,
                      reversed=planned[0]["reversed"] if same_order else not planned[0]["reversed"])
-        _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None)
+        _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None,
+                       row.snapshot.get("vna_model") or bench.VNA_MODEL)
         if not entry["correction"] and entry.get("gamma_bound") is None:
             raise Refusal("adapter_uncharacterized", f"Переход {card.inventory_number}: нет ни файла, ни нормы — вклад "
                                                      "перехода в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
@@ -2330,12 +2350,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
-    """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid when that grid covers the whole norm band and its step is no coarser than the А.2 step
-    of this КБ; it is judged over the whole band on the calibrated points. The former «from 10 МГц» floor (grid then
-    started at 10 МГц) is dropped — owner 03.12.2026 (Р-3): the grid starts at 1 МГц since изм. 1, so a session that
-    does not cover the band start needs the КБ's own calibration. Stand adapters are removed on the very same grid
-    (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    """СТО ФРАК-002-2026 ред. 3 (12.3.1, прил. А.2): a КБ is measured in a session already calibrated on the СИ grid
+    («ОТК — переход», 1 МГц – 18 ГГц) when that grid covers the whole norm band of the КБ and its step is no coarser than
+    the А.2 step of this КБ — no «от 10 МГц» floor (owner 03.12.2026, Р-3): a grid that starts above the band start does
+    not serve the КБ. Stand adapters are removed on the very same grid (their files are on it). Otherwise a КБ needs its
+    own session on its ETK band (ValueError with the reason), measured on the VNA's maximum if А.2 asks for more (Р-4)."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2357,7 +2376,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
         need = float(source["target_step_mhz"])
         text = (f"Шаг калибровки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
                 f"{number_text(need, 4)} МГц")
-        # Review #1093: the full grid stops at 4001 points; a finer step than that — the КБ's own session on its band.
+        # Review #1093: the full grid stops at 4001 points; a finer step than that — the КБ's own session on its ETK band
+        # (прил. А.2, Р-4: on the VNA's maximum when А.2 asks for more).
         if bench.points_for_step(need) > bench.FULL_GRID_MAX_POINTS:
             raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
                                 "калибровка на полосе этой КБ")
@@ -2375,7 +2395,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     norm = dict(kb_plan["profile"]["norm"])
     measured_band = [float(band[0]), float(band[1])]
     norm.update(bandMhz=measured_band)
-    adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
+    adapters = (_stand_adapters(uow, chains, profile, measured_band, now, row.snapshot.get("vna_model") or bench.VNA_MODEL)
+                if through else [])
     task = uow.production.get(target.task_id)
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
                 band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
@@ -2727,16 +2748,18 @@ def decide(session_id: UUID, item_id: str, payload: DecisionInput, principal: Pe
         rows = repository.items(row.id, item_id)
         last = rows[-1] if rows else None
         if run["kind"] == "adhoc":
-            if last is None or last.verdict != "border" or len(_last_group(rows)) < ADHOC_CONNECTIONS:
+            no_norm = last is not None and last.verdict == "not_judged" and bool(last.result.get("no_norm"))
+            if last is None or (not no_norm and (last.verdict != "border" or len(_last_group(rows)) < ADHOC_CONNECTIONS)):
                 raise Refusal("not_final", "Решение контролёра — когда и перемер «на границе»: сначала перемерьте сборку")
             if last.result.get("decision"):
                 raise Refusal("stale", "Решение по этой сборке уже принято")
             accept = payload.decision == "accept"
+            peak = f"КСВН {number_text(last.result['worst_vswr'], 3)} на {number_text(last.result['worst_mhz'], 0)} МГц"
+            why = (f"норма КСВН не определена ({peak})" if no_norm else
+                   f"перемер тоже на границе допуска ({peak}, норма {number_text(last.result['norm_vswr'], 3)})")
             last.result = {**last.result, "decision": dict(
                 verdict="pass" if accept else "fail", by=principal.actor.name, at=as_utc(now).isoformat(),
-                reason=f"Решение контролёра: {'принято' if accept else 'брак'} — перемер тоже на границе допуска "
-                       f"(КСВН {number_text(last.result['worst_vswr'], 3)} на {number_text(last.result['worst_mhz'], 0)} МГц, "
-                       f"норма {number_text(last.result['norm_vswr'], 3)})")}
+                reason=f"Решение контролёра: {'принято' if accept else 'брак'} — {why}")}
             uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_adhoc_border_decided",
                                      actor=Actor(id=principal.actor.id, name=principal.actor.name,
                                                  department=principal.actor.department), occurred_at=now,
@@ -2776,6 +2799,8 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         worst = max(group, key=lambda it: it.result["worst_vswr"])
         desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
         norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
+        if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
+            norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
         ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
                      max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
         inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])
@@ -2878,6 +2903,7 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
             result.append({**entry, **connector_kind(entry["series"]), "wires": sorted(entry["wires"]),
                            "cable_types": kinds, "generic": entry["maker"] == GENERIC_MAKER,
                            "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
+        unify_series(result)   # «FAKRA» и «Fakra» — одна серия в списке
         result.sort(key=lambda entry: entry["article"].casefold())
         # Maker cards first in the picker (owner 02.12.2026: «RG-58 C/U, Baltic Signal BS1889» — the cable the shop buys).
         makers = sorted((card.name for card in cards if card.name and card.is_maker_card), key=str.casefold)
@@ -3487,7 +3513,12 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
     if desc.get("adapters"):
         measured = _remove_adapters(uow, desc["adapters"], measured, top)
     worst, mhz = _peak(measured)
-    limit = float(desc["norm"]["vswrMax"])
+    limit = _adhoc_limit(desc["norm"])
+    if limit is None:
+        _add(repository, row, command, artifact.id, item, "not_judged", dict(
+            worst_vswr=worst, worst_mhz=mhz, norm_vswr=None, uncertainty=None, reason=NO_NORM_REASON, no_norm=True,
+            band_mhz=plan_card["band_mhz"], temperatures=command.result["temperatures"]), now)
+        return {}
     table = uncertainty_for(row.snapshot.get("vna_model") or bench.VNA_MODEL)
     u = table.for_value(mhz / 1000, limit) if table else None
     reason = ""
