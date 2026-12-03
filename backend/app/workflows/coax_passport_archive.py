@@ -156,3 +156,59 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
             if found is not None:
                 return found[1], True
     raise RuntimeError("Паспорт не удалось положить в архив: параллельные выдачи — повторите печать")
+
+
+NOT_ARCHIVED = "Паспорта в архиве нет: перевыпускать нечего — сначала он выдаётся обычным порядком (после решения ОТК)"
+REASON_REQUIRED = "Укажите причину перевыпуска"
+
+
+class ReissueRefused(Exception):
+    """Перевыпуск невозможен — текст по-русски для ответа 409/422."""
+
+
+def reissue_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, actor: Any, reason: str,
+                now: datetime, task: Any = None) -> dict[str, Any]:
+    """Перевыпуск выданного паспорта новой версией по ТОМУ ЖЕ основанию (замер и вердикт не меняются): PDF строится заново
+    нынешним построителем, кладётся в архив версией max+1 (`basis_key` «<основание>#r<n>»), прежние версии остаются.
+    Событие аудита — кто, зачем, версия «было → стало». Паспорт на партию (`kind: "batch"`) — то же по заданию `task`.
+    → {"old_version", "new_version", "file_name"}."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ReissueRefused(REASON_REQUIRED)
+    batch = passport.get("kind") == "batch"
+    if batch:
+        from app.workflows.batch_passport import batch_passport_pdf, public_url
+
+        key = passport.get("basis_key")
+        if not key or task is None:
+            raise ReissueRefused(NOT_ARCHIVED)
+        content = batch_passport_pdf(passport, public_url=public_url(passport))
+        aggregate = task.id
+    else:
+        factory_number = str((passport.get("product") or {}).get("factory_number") or "")
+        basis = passport_basis(passport)
+        if basis is None or not factory_number:
+            raise ReissueRefused(NOT_ARCHIVED)
+        key = basis[0]
+        content = passport_pdf(passport, public_url=item_passport_url(factory_number))
+        aggregate = serial_id
+    with uow_factory() as uow:
+        if batch:
+            done = uow.batch_passport_documents.reissue(task_id=task.id, basis_key=key, pdf=content, issued_at=now,
+                                                        issued_by=actor.name.strip() or "ERP")
+        else:
+            done = uow.passport_documents.reissue(serial_id=serial_id, basis_key=key, pdf=content, issued_at=now,
+                                                  issued_by=actor.name.strip() or "ERP")
+        if done is None:
+            raise ReissueRefused(NOT_ARCHIVED)
+        old, new = done
+        from uuid import uuid4
+
+        from app.shared.events import AuditEvent
+
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=aggregate, event_type="production.passport_reissued",
+                                 actor=actor, occurred_at=now, details={
+                                     "reason": reason, "old_version": str(old.version), "new_version": str(new.version),
+                                     "basis_key": key, "kind": "batch" if batch else "item"}))
+        uow.commit()
+    return {"old_version": old.version, "new_version": new.version, "file_name": new.file_name}

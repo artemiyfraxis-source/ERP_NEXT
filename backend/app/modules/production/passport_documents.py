@@ -38,6 +38,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.persistence import Base
 
 PDF_LIMIT = 20 * 1024 * 1024
+REISSUE = "#r"   # перевыпуск: основание + «#r<n>» (n ≥ 2), без новой миграции
 
 
 class ProductionPassportDocumentRow(Base):
@@ -97,8 +98,13 @@ class SqlAlchemyPassportDocumentRepository:
         self.session = session
 
     def find(self, serial_id: UUID, basis_key: str) -> tuple[PassportDocument, bytes] | None:
+        """Последняя выдача основания: сама «basis_key» или её перевыпуск «basis_key#r<n>» (то же основание, новая
+        версия, `reissue`)."""
         row = self.session.scalar(select(ProductionPassportDocumentRow).where(
-            ProductionPassportDocumentRow.serial_id == serial_id, ProductionPassportDocumentRow.basis_key == basis_key))
+            ProductionPassportDocumentRow.serial_id == serial_id, or_(
+                ProductionPassportDocumentRow.basis_key == basis_key,
+                ProductionPassportDocumentRow.basis_key.startswith(basis_key + REISSUE, autoescape=True)))
+            .order_by(ProductionPassportDocumentRow.version.desc()).limit(1))
         return (_domain(row), row.pdf) if row is not None else None
 
     def versions(self, serial_id: UUID) -> list[PassportDocument]:
@@ -137,6 +143,27 @@ class SqlAlchemyPassportDocumentRepository:
         self.session.add(row)
         self.session.flush()
         return _domain(row), pdf
+
+    def reissue(self, *, serial_id: UUID, basis_key: str, pdf: bytes, issued_at: datetime,
+                issued_by: str) -> tuple[PassportDocument, PassportDocument] | None:
+        """Перевыпуск: новая версия по тому же основанию (замеру) с заново построенным PDF; прежние версии остаются.
+        (прежняя последняя, новая) или None, если основание ещё не выдавалось. Гонка — IntegrityError (UNIQUE)."""
+        last = self.find(serial_id, basis_key)
+        if last is None:
+            return None
+        count = self.session.scalar(select(func.count()).select_from(ProductionPassportDocumentRow).where(
+            ProductionPassportDocumentRow.serial_id == serial_id, or_(
+                ProductionPassportDocumentRow.basis_key == basis_key,
+                ProductionPassportDocumentRow.basis_key.startswith(basis_key + REISSUE, autoescape=True)))) or 0
+        previous = last[0]
+        row = ProductionPassportDocumentRow(
+            id=uuid4(), serial_id=serial_id, measurement_id=previous.measurement_id,
+            basis_key=f"{basis_key}{REISSUE}{count + 1}", version=previous.version + 1,
+            factory_number=previous.factory_number, file_name=previous.file_name, pdf=pdf,
+            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+        self.session.add(row)
+        self.session.flush()
+        return previous, _domain(row)
 
 
 # --- Паспорт на партию (0236, владелец 03.12.2026) --------------------------------------------------------------------
@@ -217,9 +244,12 @@ class SqlAlchemyBatchPassportDocumentRepository:
         self.session = session
 
     def find(self, task_id: UUID, basis_key: str) -> tuple[BatchPassportDocument, bytes] | None:
+        """Последняя выдача основания: сама «basis_key» или её перевыпуск «basis_key#r<n>»."""
         row = self.session.scalar(select(ProductionBatchPassportDocumentRow).where(
-            ProductionBatchPassportDocumentRow.task_id == task_id,
-            ProductionBatchPassportDocumentRow.basis_key == basis_key))
+            ProductionBatchPassportDocumentRow.task_id == task_id, or_(
+                ProductionBatchPassportDocumentRow.basis_key == basis_key,
+                ProductionBatchPassportDocumentRow.basis_key.startswith(basis_key + REISSUE, autoescape=True)))
+            .order_by(ProductionBatchPassportDocumentRow.version.desc()).limit(1))
         return (_batch(row), row.pdf) if row is not None else None
 
     def versions(self, task_id: UUID) -> list[BatchPassportDocument]:
@@ -266,6 +296,25 @@ class SqlAlchemyBatchPassportDocumentRepository:
         self.session.add(row)
         self.session.flush()
         return _batch(row), pdf
+
+    def reissue(self, *, task_id: UUID, basis_key: str, pdf: bytes, issued_at: datetime,
+                issued_by: str) -> tuple[BatchPassportDocument, BatchPassportDocument] | None:
+        """Перевыпуск паспорта на партию: новая версия по тому же основанию, номер и состав — прежние. (прежняя
+        последняя, новая) или None, если основание ещё не выдавалось."""
+        last = self.find(task_id, basis_key)
+        if last is None:
+            return None
+        previous = last[0]
+        count = len([doc for doc in self.versions(task_id)
+                     if doc.basis_key == basis_key or doc.basis_key.startswith(basis_key + REISSUE)])
+        row = ProductionBatchPassportDocumentRow(
+            id=uuid4(), task_id=task_id, number=previous.number, basis_key=f"{basis_key}{REISSUE}{count + 1}",
+            version=previous.version + 1, quantity=previous.quantity, first_factory_number=previous.first_factory_number,
+            last_factory_number=previous.last_factory_number, file_name=previous.file_name, pdf=pdf,
+            sha256=hashlib.sha256(pdf).hexdigest(), issued_at=issued_at, issued_by=issued_by)
+        self.session.add(row)
+        self.session.flush()
+        return previous, _batch(row)
 
 
 @dataclass(frozen=True)

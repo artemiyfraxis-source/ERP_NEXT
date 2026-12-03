@@ -88,6 +88,36 @@ it("prints the archived PDF through a frame, without an edit right", async () =>
   frame?.remove();
 });
 
+it("reissues an archived passport with a required reason and reloads the card; a refusal is shown", async () => {
+  const posts: Array<{ path: string; body: string }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (init?.method === "POST") {
+      posts.push({ path, body: String(init.body) });
+      return posts.length === 1 ? json({ old_version: 1, new_version: 2, file_name: "x.pdf" }) : json({ detail: "Паспорта в архиве нет" }, 409);
+    }
+    return answer(path);
+  });
+  const prompt = vi.spyOn(window, "prompt");
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog");
+  const issued = (await within(dialog).findByText("FRX.591К.3.КБ1.1")).closest("tr")!;
+  // Только у выданного паспорта.
+  const ready = within(dialog).getByText("FRX.591К.3.КБ1.2").closest("tr")!;
+  expect(within(ready).queryByRole("button", { name: /Перевыпустить/ })).toBeNull();
+  prompt.mockReturnValueOnce("   ");
+  fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
+  expect(posts).toHaveLength(0);   // без причины запроса нет
+  prompt.mockReturnValueOnce("Графики вне полосы");
+  fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toEqual({ path: "/api/production/vswr/tasks/t1/serials/1/passport/reissue", body: JSON.stringify({ reason: "Графики вне полосы" }) });
+  prompt.mockReturnValueOnce("Ещё раз");
+  fireEvent.click(within(issued).getByRole("button", { name: "Перевыпустить FRX.591К.3.КБ1.1" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Паспорта в архиве нет");
+});
+
 it("says what to do when there are no passports and shows a failure", async () => {
   serve((path) => path === "/api/production/passports" ? json({ projects: [] }) : json({}, 404));
   const { unmount } = render(<ProductionPassports />);
