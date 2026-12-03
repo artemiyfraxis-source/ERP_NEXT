@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, vnaCaptureApi, type ProductionInstrument } from "./api";
-import { VnaBench, connectionPrompt, dueText, phaseHint, targetTitle } from "./VnaBench";
+import { VnaBench, connectionPrompt, dueText, vswrSpread, phaseHint, targetTitle } from "./VnaBench";
 import {
   refusalText,
   vnaBenchApi,
@@ -632,6 +632,19 @@ it("polls the state while the agent runs a command and offers to abort it", asyn
   expect(read.mock.calls.length).toBe(calls);
 });
 
+it("shows a stopped session that waits for the switched-off VNA instead of a calibration timer", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
+    device: { ...state().device, vna_online: false },
+    session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+      steps: [step("calibration", "running")] }),
+  }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ: включите ВАЦ и S2VNA/)).toBeInTheDocument();
+  expect(screen.queryByText(/Калибровка АКМ:/)).not.toBeInTheDocument();
+  expect(screen.queryByText("Идёт калибровка АКМ.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
+});
+
 it("lists the weekly and monthly checks with due dates and guides a monthly check by the server's phases", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
     id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,
@@ -862,4 +875,41 @@ it("says in Russian that the factory number from the ОТК link is unknown", as
   render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.9" />);
   expect(await screen.findByText(/Изделие с заводским номером «FRX\.831К\.КБ1\.9» не найдено/)).toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
+});
+
+it("shows the spread of repeated connections with four decimals, only from two measured", async () => {
+  const at = "2026-11-19T15:00:00+03:00";
+  const conn = (no: number, v: number | null) => ({ no, status: (v === null ? "pending" : "passed") as "passed" | "pending", max_vswr: v, max_mhz: v === null ? null : 1000, measured_at: v === null ? null : at });
+  expect(vswrSpread(item({ connections: [conn(1, 1.061472)] }))).toBeNull();
+  expect(vswrSpread(item({ connections: [conn(1, 1.061472), conn(2, 1.061318), conn(3, null)] }))).toBeCloseTo(0.000154, 6);
+  const three = item({
+    connections_total: 3, connections: [conn(1, 1.061472), conn(2, 1.061318), conn(3, 1.061313)],
+    verdict: { code: "pass", worst_vswr: 1.061472, worst_mhz: 1000, norm_vswr: 1.08, uncertainty: 0.01, reason: null, final: true },
+  });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [three] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/разброс 0,0002/)).toBeInTheDocument();
+  // alike at 3 decimals → the connections table shows the 4th, so the three rows differ visibly
+  const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
+  expect([...rows].map((cell) => cell.textContent)).toEqual(["1,0615", "1,0613", "1,0613"]);
+});
+
+it("keeps three decimals in the connections table when the repeats differ visibly (spread ≥ 0,001)", async () => {
+  const at = "2026-11-19T15:00:00+03:00";
+  const conn = (no: number, v: number) => ({ no, status: "passed" as const, max_vswr: v, max_mhz: 1000, measured_at: at });
+  const three = item({
+    connections_total: 3, connections: [conn(1, 1.061), conn(2, 1.064), conn(3, 1.062)],
+    verdict: { code: "pass", worst_vswr: 1.064, worst_mhz: 1000, norm_vswr: 1.08, uncertainty: 0.01, reason: null, final: true },
+  });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [three] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/разброс 0,0030/)).toBeInTheDocument();
+  const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
+  expect([...rows].map((cell) => cell.textContent)).toEqual(["1,061", "1,064", "1,062"]);
 });

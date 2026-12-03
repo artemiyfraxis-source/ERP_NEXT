@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import type { ProjectTechcard } from "./api";
 import { buildRouteSheetHtml } from "./routeSheetPrint";
-import { buildStoHtml } from "./stoPrint";
+import { buildStoHtml, buildStoSetHtml } from "./stoPrint";
 import { buildTdKitHtml, cleanCodes } from "./tdPrintSheets";
 import type { Sto, TdPrintModel } from "./tdTypes";
 
 declare const process: { cwd(): string };
 const sto = JSON.parse(readFileSync(`${process.cwd()}/../backend/data/sto-frak-001-2026.json`, "utf8") as string) as Sto;
+const sto003 = JSON.parse(readFileSync(`${process.cwd()}/../backend/data/sto-frak-003-2026.json`, "utf8") as string) as Sto;
 
 const cut = {
   position: 1, code: "CUT_WIRE_auto", type: "cutWireCrimp", title: "CUT_WIRE_auto | Автомат резка", connector: "", side: "",
@@ -245,12 +246,12 @@ it("в комплекте нет латинских кодов видов опе
   expect(html).not.toContain("CUT_WIRE");
 });
 
-it("СТО печатается целиком: все 352 кода дефектов, повтор шапки таблиц, действия и лист изменений", () => {
+it("СТО печатается целиком: 294 кода дефектов (ещё 58 коаксиальных — в СТО ФРАК-003-2026), повтор шапки таблиц, действия и лист изменений", () => {
   const out = buildStoHtml(sto);
   const codes: string[] = [];
   const walk = (section: Sto["sections"][number]): void => { section.rows.forEach((row) => codes.push(row.code)); (section.subsections ?? []).forEach(walk); };
   sto.sections.forEach(walk);
-  expect(codes).toHaveLength(352);
+  expect(codes).toHaveLength(294);
   for (const code of codes) expect(out).toContain(`<td class="code">${code}</td>`);
   expect(out).toContain("thead { display: table-header-group; }");
   expect(out).toContain("A4 landscape");
@@ -289,4 +290,34 @@ it("строка станка из пула в ТД: «любой свободн
   expect(html).toContain("ОБ.027.*");
   expect(html).not.toContain("ОБ.027.X");
   expect(html).toContain("ОБ.027.1");
+});
+
+it("СТО ФРАК-003-2026 печатается своими разделами 1–6 и кодами 5.x.y; набор из двух СТО — каждый с новой страницы", () => {
+  const out = buildStoHtml(sto003);
+  const codes: string[] = [];
+  const walk = (section: Sto["sections"][number]): void => { section.rows.forEach((row) => codes.push(row.code)); (section.subsections ?? []).forEach(walk); };
+  sto003.sections.forEach(walk);
+  expect(codes).toHaveLength(58);
+  for (const code of codes) expect(out).toContain(`<td class="code">${code}</td>`);
+  for (const part of ["СТО ФРАК-003-2026", "<h2>3 Термины и определения</h2>", "<h2>4 Общие требования</h2>", "<h2>5 Типовые дефекты, признаки отбраковки и методы контроля</h2>",
+    "<h2>6 Порядок действий при выявлении несоответствия</h2>", "Лист регистрации изменений"]) expect(out).toContain(part);
+  expect(out).not.toContain("<h2>5 Порядок действий при выявлении дефекта</h2>");
+  const both = buildStoSetHtml([sto, sto003]);
+  expect(both.match(/page-break-before: always/g)).toHaveLength(1);
+  expect(both.indexOf("СТО ФРАК-001-2026")).toBeLessThan(both.indexOf("СТО ФРАК-003-2026"));
+});
+
+it("комплект ТД называет оба СТО у совмещённой операции: «по СТО …, разд. 4.4; СТО …, разд. 5.5» и строка на каждый СТО в ВТД", () => {
+  const mixed = model();
+  mixed.sto_sections["SDR_TIN::XS1::A"] = { ...mixed.sto_sections["SDR_TIN::XS1::A"]!, section: "4.4, 5.5", designation: "СТО ФРАК-001-2026; СТО ФРАК-003-2026",
+    standards: [{ designation: "СТО ФРАК-001-2026", section: "4.4", title: "Лужение и пайка" }, { designation: "СТО ФРАК-003-2026", section: "5.5", title: "Пайка коаксиала" }] };
+  mixed.sto = { ...mixed.sto, standards: [
+    { designation: "СТО ФРАК-001-2026", revision: "4", title: "Типовые дефекты и критерии приёмки", sections: ["4.1", "4.4"] },
+    { designation: "СТО ФРАК-003-2026", revision: "1", title: "Кабельные сборки коаксиальные. Типовые дефекты и критерии приёмки", sections: ["5.5"] },
+  ] };
+  const out = textOf(buildTdKitHtml(mixed));
+  expect(out).toContain("по СТО ФРАК-001-2026, разд. 4.4; СТО ФРАК-003-2026, разд. 5.5");
+  expect(out).toContain("СТО ФРАК-003-2026, ред. 1");
+  expect(out).toContain("СТО ФРАК-001-2026, ред. 4");
+  expect(out).toContain("разд. 5.5");
 });

@@ -243,7 +243,7 @@ def test_a_parallel_downtime_start_is_refused_by_the_index(machines_api, monkeyp
     assert raced.status_code == 409 and "уже открыт простой" in raced.json()["detail"]
 
 
-def test_machine_downtime_is_machine_time_in_the_shop_report(machines_api):
+def test_machine_downtime_is_machine_time_in_the_shop_report(machines_api, stats_from_start):
     sessions, clock, admin, ob019, _ = machines_api
     item = _post(admin, f"{BASE}/downtime", {"equipment_id": str(ob019), "reason": "equipment"}).json()["downtime"]
     opened = [row for row in admin.get("/api/production/downtime/open").json()["downtimes"] if row["id"] == item["id"]]

@@ -156,3 +156,73 @@ def issued_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappin
             if found is not None:
                 return found[1], True
     raise RuntimeError("Паспорт не удалось положить в архив: параллельные выдачи — повторите печать")
+
+
+NOT_ARCHIVED = "Паспорта в архиве нет: перевыпускать нечего — сначала он выдаётся обычным порядком (после решения ОТК)"
+REASON_REQUIRED = "Укажите причину перевыпуска"
+NOT_ACCEPTED = "Изделие не принято ОТК или паспорт недоступен — перевыпуск возможен, только пока паспорт выдаётся"
+CONFLICT = "Паспорт уже перевыпускается — обновите и повторите"
+
+
+class ReissueRefused(Exception):
+    """Перевыпуск невозможен — текст по-русски для ответа 409/422."""
+
+
+def reissue_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mapping[str, Any], *, actor: Any, reason: str,
+                now: datetime, task: Any) -> dict[str, Any]:
+    """Перевыпуск выданного паспорта новой версией по ТОМУ ЖЕ основанию (замер и вердикт не меняются): PDF строится заново
+    нынешним построителем, кладётся в архив версией max+1 (`basis_key` «<основание>#r<n>»), прежние версии остаются.
+    Те же условия, что у первой выдачи: изделие принято ОТК и паспорт доступен (паспорт на партию — есть принятые).
+    Под замком задания, как первая выдача; гонка — «уже перевыпускается». Событие аудита — кто, зачем, версия «было →
+    стало». → {"old_version", "new_version", "file_name"}."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ReissueRefused(REASON_REQUIRED)
+    batch = passport.get("kind") == "batch"
+    if batch:
+        from app.workflows.batch_passport import available, batch_passport_pdf, public_url
+
+        key = passport.get("basis_key")
+        if not available(passport):
+            raise ReissueRefused(NOT_ACCEPTED)
+        if not key:
+            raise ReissueRefused(NOT_ARCHIVED)
+        content = batch_passport_pdf(passport, public_url=public_url(passport))
+        aggregate, kind = task.id, "batch"
+    else:
+        from app.workflows.item_passport import passport_available
+
+        factory_number = str((passport.get("product") or {}).get("factory_number") or "")
+        if not accepted_by_otk(passport) or not passport_available(passport):
+            raise ReissueRefused(NOT_ACCEPTED)
+        basis = passport_basis(passport)
+        if basis is None or not factory_number:
+            raise ReissueRefused(NOT_ARCHIVED)
+        key = basis[0]
+        content = passport_pdf(passport, public_url=item_passport_url(factory_number))
+        aggregate, kind = serial_id, "item" if passport.get("kind") == ITEM else "coax"
+    issuer = actor.name.strip() or "ERP"
+    try:
+        with uow_factory() as uow:
+            uow.production.lock(task.id)   # замок задания, как у первой выдачи: двойной щелчок идёт по очереди
+            if batch:
+                done = uow.batch_passport_documents.reissue(task_id=task.id, basis_key=key, pdf=content, issued_at=now,
+                                                            issued_by=issuer)
+            else:
+                done = uow.passport_documents.reissue(serial_id=serial_id, basis_key=key, pdf=content, issued_at=now,
+                                                      issued_by=issuer)
+            if done is None:
+                raise ReissueRefused(NOT_ARCHIVED)
+            old, new = done
+            from uuid import uuid4
+
+            from app.shared.events import AuditEvent
+
+            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=aggregate, event_type="production.passport_reissued",
+                                     actor=actor, occurred_at=now, details={
+                                         "reason": reason, "old_version": str(old.version),
+                                         "new_version": str(new.version), "basis_key": key, "kind": kind}))
+            uow.commit()
+    except IntegrityError as error:
+        raise ReissueRefused(CONFLICT) from error
+    return {"old_version": old.version, "new_version": new.version, "file_name": new.file_name}

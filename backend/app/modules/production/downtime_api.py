@@ -23,6 +23,7 @@ from .api import _performer, _period, production_read_uow_factory, production_uo
 from .application import UnitOfWork
 from .domain import ProductionStatus, ProductionValidationError
 from .launchable import stage_name
+from .norm_fact import COUNTED_SINCE, counted_window
 from .downtime import (COMMENT_LIMIT, REASON_NAMES, REPORT_KEYS, Downtime, DowntimeConflict, DowntimeReason, moscow,
                        people_total, report)
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
@@ -209,14 +210,18 @@ def downtime_report(
     if by not in REPORT_KEYS:
         raise HTTPException(status_code=422, detail="Отчёт группируется по причине или по сотруднику")
     since, until = _period(date_from, date_to)
-    with uow_factory() as uow:
-        items = SqlAlchemyDowntimeRepository(uow.session).overlapping(since, until)
-        work = uow.work_log.summary("operator", since=since, until=until)
+    window = counted_window(since, until)
+    items, work = [], []
+    if window is not None:
+        since, until = window
+        with uow_factory() as uow:
+            items = SqlAlchemyDowntimeRepository(uow.session).overlapping(since, until)
+            work = uow.work_log.summary("operator", since=since, until=until)
     rows = report(items, by=by, since=since, until=until, now=now)
     total_seconds, total_count = people_total(rows)  # простои станков — время станков, не людей: не в итоге
     work_by_operator = {str(row["key"]): int(row["actual_seconds"]) for row in work}
     return {
-        "by": by, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+        "by": by, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "counted_since": COUNTED_SINCE,
         "rows": [{
             "key": row.key, "label": row.label, "count": row.count, "seconds": row.seconds, "open": row.open,
             "machine": row.machine,

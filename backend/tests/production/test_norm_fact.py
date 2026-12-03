@@ -24,6 +24,8 @@ from app.modules.production.norm_fact import (
 from app.shared.clock import moscow_now
 from tests.production.test_api import launch_from_card, production_api  # noqa: F401 — фикстура
 
+pytestmark = pytest.mark.usefixtures("stats_from_start")
+
 T0 = datetime(2026, 10, 1, 9, 0)
 ANNA, BORIS = UUID("20000000-0000-0000-0000-00000000000a"), UUID("20000000-0000-0000-0000-00000000000b")
 

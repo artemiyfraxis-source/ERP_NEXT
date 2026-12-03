@@ -97,6 +97,9 @@ export interface QcItemCard {
     /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */
     otk_sample?: boolean;
     accepted_by_sample?: boolean;
+    /** ЭТК велит мерить КСВН изделия (коаксиальная сборка, КСВН «каждое» или в образце КСВН), а годного замера
+     *  и решения «использовать как есть» нет: без замера не принять и паспорт не выдать. */
+    vswr_missing?: boolean;
     otk_control?: QcOtkControl;
   };
   checks: QcItemCheck[];
@@ -107,7 +110,7 @@ export interface QcItemCard {
   attempts: Array<{ attempt: number; state: string; state_name: string; decided_at: string | null; inspector: string; reason: string;
     defect_number: string | null; defect_character: string; disposition: QcDisposition | null }>;
   instruments: Array<{ id: string; inventory_number: string; name: string; verification_due: string | null; without_verification?: boolean }>;
-  defects: Array<{ code: string; section: string; defect: string; criterion: string; class: string }>;
+  defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
   machine: { vna: boolean; analyser_id: string | null; link: string };
 }
