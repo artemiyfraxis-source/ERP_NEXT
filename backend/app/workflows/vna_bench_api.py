@@ -2194,7 +2194,7 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
     calibrated on the СИ grid when that grid covers the whole norm band and its step is no coarser than the А.2 step
-    of this КБ; it is judged on the calibrated points within the band. The former «from 10 МГц» floor (grid then
+    of this КБ; it is judged over the whole band on the calibrated points. The former «from 10 МГц» floor (grid then
     started at 10 МГц) is dropped — owner 03.12.2026 (Р-3): the grid starts at 1 МГц since изм. 1, so a session that
     does not cover the band start needs the КБ's own calibration. Stand adapters are removed on the very same grid
     (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""

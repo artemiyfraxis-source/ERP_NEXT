@@ -31,7 +31,9 @@ def test_minimum_points_and_capacity_takes_the_vna_maximum():
     result = profile(max_points=401)
     assert result["status"] == "ready" and not result["problems"] and result["points"] == 401
     assert result["required_points"] > 401 and result["band_mhz"] == [1, 18000]
-    assert result["notes"] == [f"По прил. А.2 нужно {result['required_points']} точек, ВАЦ даёт 401 — замер на 401 точках"]
+    step = f"{result['target_step_mhz']:.3f}".replace(".", ",")
+    assert result["notes"] == [f"По прил. А.2 нужно {result['required_points']} точек (шаг ≤ {step} МГц), ВАЦ даёт 401 — "
+                               f"замер на 401 точках, шаг 44,998 МГц"]
     assert profile()["notes"] == []
 
 

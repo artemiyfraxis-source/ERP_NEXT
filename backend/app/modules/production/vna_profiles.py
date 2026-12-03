@@ -52,7 +52,10 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
             points = min(required, capacity) if capacity is not None else None
             # Owner 03.12.2026 (Р-4): more points than the VNA holds → measure on its maximum, the plan is not blocked.
             if points is not None and points < required:
-                notes.append(f"По прил. А.2 нужно {required} точек, ВАЦ даёт {points} — замер на {points} точках")
+                actual = (upper - lower) / (points - 1)
+                need, got = (f"{value:.3f}".replace(".", ",") for value in (step, actual))
+                notes.append(f"По прил. А.2 нужно {required} точек (шаг ≤ {need} МГц), ВАЦ даёт {points} — замер на "
+                             f"{points} точках, шаг {got} МГц")
     if instrument_band_ghz is None:
         problems.append("Не подтверждена рабочая полоса ВАЦ")
     elif valid_band:
