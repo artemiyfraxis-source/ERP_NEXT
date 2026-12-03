@@ -17,7 +17,7 @@ it("shows СТО ФРАК-002 with a table of contents and switches to СТО Ф
   fireEvent.click(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ }));
   const sto1 = await screen.findByRole("region", { name: /СТО ФРАК-001-2026/ });
   const toc1 = await within(sto1).findByRole("navigation", { name: "Оглавление" });
-  for (const section of ["4.1 Резка", "4.3 Опрессовка (обжим) контактов и наконечников", "4.8 Коаксиальные разъёмы", "4.12 Подготовка жилы"]) {
+  for (const section of ["4.1 Резка", "4.3 Опрессовка (обжим) контактов и наконечников", "4.8 Коаксиальные разъёмы — исключён, см. СТО ФРАК-003-2026, подразделы 5.6, 5.8", "4.12 Подготовка жилы"]) {
     expect(within(toc1).getByRole("link", { name: section })).toBeInTheDocument();
   }
   expect(within(sto1).getByRole("heading", { level: 2, name: /^4\.? Типовые дефекты, признаки отбраковки и методы контроля$/ })).toBeInTheDocument();

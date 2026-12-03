@@ -9,19 +9,22 @@ import { STO_SCENES } from "./etkStoScenes";
 
 declare const process: { cwd(): string };
 
-type Sto = { sections: StoNode[] };
+type Sto = { sections: StoNode[]; moved_codes?: Record<string, string> };
 type StoNode = { rows?: Array<{ code: string; defect: string }>; subsections?: StoNode[] };
 type Template = { code: string; record: { defects: string } };
 
 const root = `${process.cwd()}/..`;
 const sto = JSON.parse(readFileSync(`${root}/backend/data/sto-frak-001-2026.json`, "utf8") as string) as Sto;
+// Коаксиальные строки ушли в СТО ФРАК-003-2026 (в 001 они — `moved_codes`).
+const sto003 = JSON.parse(readFileSync(`${root}/backend/data/sto-frak-003-2026.json`, "utf8") as string) as Sto;
 // Тексты шаблонов после записи 23.10 (docs/data/operation-templates-2026-10-23/payload.json; 111 правленых + 10 новых кодов).
 const templates = JSON.parse(readFileSync(`${root}/docs/data/operation-templates-2026-10-23/payload.json`, "utf8") as string) as Template[];
 
 function stoRows(node: StoNode): Array<{ code: string; defect: string }> {
   return [...(node.rows ?? []), ...(node.subsections ?? []).flatMap(stoRows)];
 }
-const rows = sto.sections.flatMap(stoRows);
+const moved = sto.moved_codes ?? {};
+const rows = [...sto.sections.flatMap(stoRows), ...sto003.sections.flatMap(stoRows)];
 const codesIn = (text: string) => text.split("\n").flatMap((line) => line.split(/;\s*/)).filter((part) => STO_ROW.test(part.trim())).length;
 
 describe("parseDefects: текст по СТО ФРАК-001-2026", () => {
@@ -56,7 +59,10 @@ describe("parseDefects: текст по СТО ФРАК-001-2026", () => {
 describe("рисунки по строкам СТО ФРАК-001-2026, ред. 4", () => {
   it("has a picture for every one of the STO rows and no stray entries in the table", () => {
     expect(rows).toHaveLength(352);
-    expect(Object.keys(STO_SCENES).sort()).toEqual(rows.map((row) => row.code).sort());
+    // Ключи сцен: действующие коды 001 и 003 + перенесённые старые коды (закреплённые ЭТК несут старые коды).
+    expect(Object.keys(moved)).toHaveLength(58);
+    expect(Object.keys(STO_SCENES).sort()).toEqual([...rows.map((row) => row.code), ...Object.keys(moved)].sort());
+    for (const [old, code] of Object.entries(moved)) expect(STO_SCENES[code]).toBe(STO_SCENES[old]);
     const missing = rows.filter((row) => {
       const id = defectSceneId(`${row.code} ${row.defect}`);
       return id === "generic" || !DEFECT_SCENES.includes(id) || id !== STO_SCENES[row.code];

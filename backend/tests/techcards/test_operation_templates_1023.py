@@ -45,6 +45,11 @@ def _script():
     return module
 
 
+def _sto_r4() -> dict:
+    """СТО ФРАК-001-2026 ред. 4 до выделения коаксиала в СТО ФРАК-003-2026: тексты шаблонов цитируют его строки."""
+    return json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "sto-frak-001-2026-r4.json").read_text(encoding="utf-8"))
+
+
 def _sto_rows() -> dict[str, dict]:
     found: dict[str, dict] = {}
 
@@ -53,7 +58,7 @@ def _sto_rows() -> dict[str, dict]:
             for row in item.get("rows") or []:
                 found[row["code"]] = row
             walk(item.get("subsections") or [])
-    walk(sto()["sections"])
+    walk(_sto_r4()["sections"])
     return found
 
 
@@ -69,7 +74,7 @@ REV3_NAMES = json.loads((Path(__file__).with_name("sto_rev3_defect_names.json"))
 
 
 def test_sto_revision_4_records_its_change_and_keeps_rev3_rows():
-    document = sto()
+    document = _sto_r4()
     rows = _sto_rows()
     assert (document["revision"], document["date"]) == ("4", "2026-12-03")
     assert document["changes"][-1]["date"] == "03.12.2026"
@@ -138,7 +143,7 @@ def test_payload_defects_cite_rev3_rows_of_the_operation_section():
         allowed = tuple(part + "." for section in sections
                         for part in (("4.4.2", "4.4.3") if section == "4.4" else (section,)))
         for code, name in cited:
-            if REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in sto()["retired_codes"]):
+            if REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in _sto_r4()["retired_codes"]):
                 wrong.append(f"{item['code']}: {code} {name}")
             elif "+" not in item["code"] and not code.startswith(allowed):
                 wrong.append(f"{item['code']}: {code} вне раздела {sections}")
