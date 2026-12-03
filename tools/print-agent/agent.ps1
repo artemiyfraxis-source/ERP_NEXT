@@ -23,7 +23,11 @@
  МФУ одной кнопкой (2.13.8, 02.12.2026): скан с карточки — цветной в наибольшем разрешении сканера до 600 dpi (WIA: наибольшее
  из разрешений, что принимает сканер; PDF больше 18 МБ — страницы ужимаются до 300 dpi); печать любого документа — SumatraPDF
  с color / monochrome из ERP, без него — движок Windows в цвете или ч/б с наибольшим разрешением принтера (до 600 dpi).
- ВАЦ (2.13.9, 03.12.2026): сессия на сервере завершена, а owner.json завис — агент сам отпускает прибор и снимает файл; открытая сессия
+ ВАЦ, поправка на переходы стенда в S2VNA (2.14.0, 02.12.2026): экран изделия из ERP приходит с файлами .s2p переходов по портам
+ (агент скачивает их из ERP по SHA-256 в свою папку fixtures) — агент включает в S2VNA симулятор оснастки (De-Embedding порта 1/2),
+ и живой экран ВАЦ показывает изделие без переходов. Развёртка снимается дважды подряд в «Удержании»: без поправки (по ней судит
+ ERP) и с поправкой S2VNA (для сверки); после изделия, перед калибровкой и при завершении — симулятор как был до ERP.
+ ВАЦ (2.14.1, 03.12.2026): сессия на сервере завершена, а owner.json завис — агент сам отпускает прибор и снимает файл; открытая сессия
  не глушит полный отчёт дольше FullBeatEverySec (300 с) между командами. owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
  временный файл с повтором замены — «файл используется другим процессом» между потоками агента больше не роняет связь.
 #>
@@ -50,7 +54,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.9'
+$script:AgentVersion = '2.14.1'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -3835,6 +3839,8 @@ function Assert-S2BenchReady {
     if (Test-S2On (Invoke-S2Io $Scpi 'SENSe(1).CORRection.EXTension.STATe')) { throw 'ВАЦ: включено расширение портов — замер не принимается; профиль задаёт только ERP' }
     $writes = Get-S2ProfileWrites $Owner.profile
     $writes.Remove('CALCulate(1).PARameter(1).COUNt')
+    # 2.14.0: the fixture simulator is ERP's de-embedding of the item (on) or off — checked by Assert-S2Deembed below.
+    $writes.Remove('CALCulate(1).FSIMulator.STATe')
     foreach ($path in @($writes.Keys)) {
         if ($path -like '*.LEVel.SLOPe.STATe' -and -not (Test-S2Slope $Scpi $path)) { continue }   # 2.12.2: no per-port slope
         $actual = Invoke-S2Io $Scpi $path
@@ -3852,6 +3858,7 @@ function Assert-S2BenchReady {
         if (@($read.issues).Count) { throw ('ВАЦ: ' + $read.issues[0]) }
         if ($spec -and -not (Test-VnaScreenMatch $read $spec)) { throw 'ВАЦ: экран S2VNA изменён после настройки из ERP; повторите настройку экрана из ERP' }
     }
+    Assert-S2Deembed $Scpi $Owner
     [void](Get-S2BenchCorrection $Scpi @($Owner.profile.traces) -RequireAll:$RequireAllTraces)
     Assert-S2AcmUnchanged $Scpi $Owner
 }
@@ -3915,6 +3922,189 @@ function Invoke-S2SweepOnce {
     Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $true
     Invoke-S2Io $Scpi 'TRIGger.SEQuence.SINGle' call
     if ((Invoke-S2Io $Scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: развёртка не завершена' }
+}
+# ---------------------------------------------------------------- 2.14.0: поправка на переходы стенда в S2VNA
+# Owner 02.12.2026: the stand adapters (СИ.008/СИ.009 …, put on the cable ends after the ACM calibration) were removed in
+# ERP only, so the live S2VNA trace showed them («на ВАЦ брак, в ERP годно»). Now apply_screen may carry `deembed`: one
+# .s2p network per VNA port (its port 1 toward that VNA port, built by ERP from the adapter files, oriented and cascaded),
+# which the agent downloads from ERP by SHA-256 into its own folder and loads into the S2VNA fixture simulator.
+# COM paths = the SCPI tree of Planar «S2VNA Programming Manual» (same help: coppermountaintech.com/help-s2/):
+#   CALCulate<Ch>:FSIMulator:STATe                              — Fixture Simulator ON/OFF        (calcfsimstat.html)
+#   CALCulate<Ch>:FSIMulator:SENDed:DEEMbed:STATe               — De-Embedding ON/OFF             (calcfsimsenddeemstat.html)
+#   CALCulate<Ch>:FSIMulator:SENDed:DEEMbed:PORT<Pt>:STATe      — De-Embedding Port n ON/OFF      (calcfsimsenddeemportstat.html)
+#   CALCulate<Ch>:FSIMulator:SENDed:DEEMbed:PORT<Pt>:USER:FILename — the *.S2P of port n          (calcfsimsenddeemportuserfil.html)
+#   CALCulate<Ch>:FSIMulator:SENDed:PMCircuit:STATe / …:ZCONversion:STATe — embedding / port Z conversion: kept off, so
+#   only ERP's networks act. CALC:DATA:SDATa is the data with all processing but formatting (calcdatasdat.html), i.e.
+#   de-embedded while the simulator is on — so the raw sweep for ERP is taken with the simulator off, then the
+#   de-embedded one with it on, in one held sequence (nothing moves between them).
+$script:S2Fsim = 'CALCulate(1).FSIMulator'
+$script:S2FsimPaths = @('CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(1).USER.FILename', 'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).USER.FILename',
+    'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(1).STATe', 'CALCulate(1).FSIMulator.SENDed.DEEMbed.PORT(2).STATe',
+    'CALCulate(1).FSIMulator.SENDed.DEEMbed.STATe', 'CALCulate(1).FSIMulator.SENDed.PMCircuit.STATe',
+    'CALCulate(1).FSIMulator.SENDed.ZCONversion.STATe', 'CALCulate(1).FSIMulator.STATe')
+$script:VnaDeembedMaxBytes = 2097152
+$script:S2DeembedChanged = 'ВАЦ: поправка на переходы стенда в S2VNA (симулятор оснастки) изменена после настройки из ERP; повторите настройку экрана из ERP'
+function Assert-VnaDeembedArgs {
+    param($Deembed)
+    # The typed envelope only: hashes, port numbers and sizes — never a path or a COM name from ERP.
+    if ([string]$Deembed.hash -notmatch '^[0-9a-f]{64}$') { throw 'ВАЦ: неверный отпечаток поправки на переходы' }
+    $ports = @($Deembed.ports)
+    if ($ports.Count -gt 2) { throw 'ВАЦ: поправка на переходы — не больше двух портов' }
+    $seen = @{}
+    foreach ($port in $ports) {
+        $number = ConvertTo-VnaInteger $port.port 1 2 'порт поправки'
+        if ($seen.ContainsKey($number)) { throw 'ВАЦ: порт поправки на переходы повторяется' }
+        $seen[$number] = $true
+        if ([string]$port.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'ВАЦ: неверная контрольная сумма файла поправки' }
+        [void](ConvertTo-VnaInteger $port.size 1 $script:VnaDeembedMaxBytes 'размер файла поправки')
+    }
+}
+function Get-VnaDeembedPath {
+    param([string]$Sha256)
+    if ($Sha256 -notmatch '^[0-9a-f]{64}$') { throw 'ВАЦ: неверная контрольная сумма файла поправки' }
+    $directory = Join-Path (Get-VnaControlRoot) 'fixtures'
+    [void][IO.Directory]::CreateDirectory($directory)
+    return Join-Path $directory ($Sha256 + '.s2p')
+}
+function Test-VnaDeembedFile {
+    param($Port)
+    $path = Get-VnaDeembedPath ([string]$Port.sha256)
+    if (-not [IO.File]::Exists($path)) { return $false }
+    return (Get-Item -LiteralPath $path).Length -eq [long]$Port.size -and
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq [string]$Port.sha256
+}
+function Save-VnaDeembedDownload {
+    param([string]$Base, [string]$AuthToken, [string]$SessionId, [string]$Sha256, [string]$OutFile)
+    $headers = @{ Authorization = "Bearer $AuthToken"; 'X-Agent-Machine-Id' = (Get-MachineId) }
+    Invoke-WebRequest -UseBasicParsing -Method Get -Uri ($Base + '/api/stock/vna/sessions/' + $SessionId + '/deembed/' + $Sha256) `
+        -Headers $headers -TimeoutSec 30 -OutFile $OutFile | Out-Null
+}
+$script:VnaDeembedNote = ''
+function Save-VnaDeembedFiles {
+    param([string]$Base, [string]$AuthToken, $Command)
+    # Before any COM: the files apply_screen names are fetched and checked by SHA-256 (a cached one is reused).
+    # Review #1112: a failed download never fails the screen — the file stays absent, apply_screen leaves S2VNA
+    # without the correction and says why ($script:VnaDeembedNote); ERP corrects by itself as always.
+    $script:VnaDeembedNote = ''
+    $deembed = $Command.args.deembed
+    if ($Command.op -cne 'apply_screen' -or $null -eq $deembed) { return }
+    try { Assert-VnaDeembedArgs $deembed } catch { $script:VnaDeembedNote = $_.Exception.Message; return }
+    foreach ($port in @($deembed.ports)) {
+        if (Test-VnaDeembedFile $port) { continue }
+        $path = Get-VnaDeembedPath ([string]$port.sha256)
+        $temporary = $path + '.download'
+        try {
+            Save-VnaDeembedDownload $Base $AuthToken ([string]$Command.session_id) ([string]$port.sha256) $temporary
+            $size = (Get-Item -LiteralPath $temporary).Length
+            if ($size -gt $script:VnaDeembedMaxBytes) { throw 'файл поправки больше 2 МиБ' }
+            $hash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($size -ne [long]$port.size -or $hash -cne [string]$port.sha256) { throw 'файл поправки из ERP не совпал по контрольной сумме' }
+            Move-Item -LiteralPath $temporary -Destination $path -Force
+        } catch {
+            $script:VnaDeembedNote = "файл поправки порта $($port.port) не загружен из ERP: $($_.Exception.Message)"
+            Write-Log ('ВАЦ: ' + $script:VnaDeembedNote)
+        } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force } }
+    }
+}
+function Get-S2FixtureState {
+    param($Scpi)
+    $state = [ordered]@{}
+    foreach ($path in $script:S2FsimPaths) { $state[$path] = Invoke-S2Io $Scpi $path }
+    return [pscustomobject]$state
+}
+function Test-S2DeembedFileName {
+    param($Actual, [string]$Expected)
+    # S2VNA may read the name back with or without its folder: the file name decides (ours is the SHA-256).
+    $text = [string]$Actual
+    return $text -and [IO.Path]::GetFileName($text) -ieq [IO.Path]::GetFileName($Expected)
+}
+function Clear-S2Deembed {
+    param($Scpi, $Owner, [string]$OwnerPath)
+    # ERP's de-embedding off, then the fixture simulator as before the first ERP de-embedding of this session.
+    # Review #1112: switches go OFF first (that is what a raw sweep needs); the operator's file names come back best
+    # effort (a deleted file is not worth a blocked session); the owner record is cleared on every path.
+    if (-not $Owner -or (-not $Owner.fsim_before -and -not $Owner.deembed)) { return }
+    $before = $Owner.fsim_before
+    try {
+        foreach ($path in @("$($script:S2Fsim).STATe", "$($script:S2Fsim).SENDed.DEEMbed.STATe",
+                            "$($script:S2Fsim).SENDed.DEEMbed.PORT(1).STATe", "$($script:S2Fsim).SENDed.DEEMbed.PORT(2).STATe")) {
+            Set-S2Checked $Scpi $path $false
+        }
+        if ($before) {
+            foreach ($path in $script:S2FsimPaths) {
+                $value = $before.$path
+                if ($path -like '*.USER.FILename') {
+                    if ([string]$value) {
+                        try { Invoke-S2Io $Scpi $path set ([string]$value) }
+                        catch { Write-Log ("ВАЦ: прежний файл симулятора оснастки не возвращён ($path): " + $_.Exception.Message) }
+                    }
+                    continue
+                }
+                Set-S2Checked $Scpi $path ([bool]$value)
+            }
+        }
+    } finally {
+        Set-VnaOwnerField $Owner 'deembed' $null; Set-VnaOwnerField $Owner 'fsim_before' $null
+        if ($OwnerPath) { Write-VnaJson $OwnerPath $Owner }
+    }
+}
+function Set-S2Deembed {
+    param($Scpi, $Owner, [string]$OwnerPath, $Deembed)
+    $ports = @($Deembed.ports)
+    if (-not $ports.Count) { Clear-S2Deembed $Scpi $Owner $OwnerPath; return }
+    # The fixture simulator state before ERP's first de-embedding is kept in owner.json (like the trigger mode).
+    if (-not $Owner.fsim_before) { Set-VnaOwnerField $Owner 'fsim_before' (Get-S2FixtureState $Scpi); Write-VnaJson $OwnerPath $Owner }
+    $active = @()
+    foreach ($number in 1,2) {
+        $prefix = "$($script:S2Fsim).SENDed.DEEMbed.PORT($number)"
+        $port = @($ports | Where-Object { [int]$_.port -eq $number })
+        if (-not $port.Count) { Set-S2Checked $Scpi "$prefix.STATe" $false; continue }
+        if (-not (Test-VnaDeembedFile $port[0])) { throw 'ВАЦ: файл поправки на переход не загружен из ERP' }
+        $path = Get-VnaDeembedPath ([string]$port[0].sha256)
+        Invoke-S2Io $Scpi "$prefix.USER.FILename" set $path
+        if (-not (Test-S2DeembedFileName (Invoke-S2Io $Scpi "$prefix.USER.FILename") $path)) { throw "ВАЦ: S2VNA не принял файл поправки порта $number" }
+        Set-S2Checked $Scpi "$prefix.STATe" $true
+        $active += [pscustomobject]@{ port = $number; sha256 = [string]$port[0].sha256; path = $path }
+    }
+    Set-S2Checked $Scpi "$($script:S2Fsim).SENDed.PMCircuit.STATe" $false
+    Set-S2Checked $Scpi "$($script:S2Fsim).SENDed.ZCONversion.STATe" $false
+    Set-S2Checked $Scpi "$($script:S2Fsim).SENDed.DEEMbed.STATe" $true
+    Set-S2Checked $Scpi "$($script:S2Fsim).STATe" $true
+    Set-VnaOwnerField $Owner 'deembed' ([pscustomobject]@{ hash = [string]$Deembed.hash; ports = $active }); Write-VnaJson $OwnerPath $Owner
+}
+function Test-S2Deembed {
+    param($Scpi, $Owner)
+    # True when the fixture simulator holds exactly ERP's de-embedding of this item (owner.deembed).
+    $active = $Owner.deembed
+    if (-not (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).STATe")) -or
+        -not (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).SENDed.DEEMbed.STATe")) -or
+        (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).SENDed.PMCircuit.STATe")) -or
+        (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).SENDed.ZCONversion.STATe"))) { return $false }
+    foreach ($number in 1,2) {
+        $prefix = "$($script:S2Fsim).SENDed.DEEMbed.PORT($number)"
+        $port = @($active.ports | Where-Object { [int]$_.port -eq $number })
+        if ((Test-S2On (Invoke-S2Io $Scpi "$prefix.STATe")) -ne [bool]$port.Count) { return $false }
+        if ($port.Count -and -not (Test-S2DeembedFileName (Invoke-S2Io $Scpi "$prefix.USER.FILename") ([string]$port[0].path))) { return $false }
+    }
+    return $true
+}
+function Assert-S2Deembed {
+    param($Scpi, $Owner)
+    # Before every sweep and screen: the fixture simulator holds exactly ERP's de-embedding of this item, or is off.
+    $active = if ($Owner) { $Owner.deembed } else { $null }
+    if (-not $active) {
+        if (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).STATe")) { throw 'ВАЦ: в S2VNA включён симулятор оснастки — замер не принимается; поправку на переходы задаёт только ERP' }
+        return
+    }
+    if (-not (Test-S2Deembed $Scpi $Owner)) { throw $script:S2DeembedChanged }
+}
+function Repair-S2Deembed {
+    param($Scpi, $Owner, [string]$OwnerPath)
+    # Review #1112: ERP's de-embedding changed on S2VNA (by hand, or half set) is taken back instead of blocking the
+    # item: ERP judges the raw sweep anyway. → the reason, or '' when nothing was wrong.
+    if (-not $Owner -or -not $Owner.deembed -or (Test-S2Deembed $Scpi $Owner)) { return '' }
+    $null = Clear-S2Deembed $Scpi $Owner $OwnerPath
+    return 'поправка на переходы в S2VNA была изменена на приборе — выключена'
 }
 function Test-VnaKitText {
     param($Value, [int]$MinLength)
@@ -4016,6 +4206,10 @@ function Invoke-S2BenchOp {
         'apply_screen' {
             $screenHash = Assert-VnaScreenHash $argsValue.screen_hash
             $spec = ConvertTo-VnaScreen $argsValue.screen
+            # 2.14.0: `deembed` — the item's adapters removed on S2VNA too (none: ERP's de-embedding off); absent — as is.
+            $deembed = $argsValue.deembed
+            if ($null -ne $deembed) { Assert-VnaDeembedArgs $deembed }
+            $deembedNote = Repair-S2Deembed $Scpi $Owner $OwnerPath
             # 2.13.6: the screen is written on a held sweep (a continuous one blocked it, 01.12), then the operator's
             # trigger mode comes back.
             Assert-S2BenchReady $Scpi $Owner $null '' -SkipScreen   # reads only: a refusal changes nothing
@@ -4025,6 +4219,20 @@ function Invoke-S2BenchOp {
                 $selected = [int](Invoke-S2Io $Scpi 'SERVice.CHANnel(1).TRACe(1).ACTive')
                 try { Set-S2Screen $Scpi $spec }
                 finally { Restore-S2Selection $Scpi $selected @($spec.traces).Count }
+                if ($null -ne $deembed) {
+                    # Review #1112: the instrument's correction is extra — a file S2VNA refuses (or one that never
+                    # arrived) leaves S2VNA without it and the item goes on with ERP's own correction.
+                    try {
+                        if (@($deembed.ports).Count -and $script:VnaDeembedNote) { throw $script:VnaDeembedNote }
+                        Set-S2Deembed $Scpi $Owner $OwnerPath $deembed
+                        $deembedSet = $true
+                    } catch {
+                        $deembedSet = $false
+                        $deembedNote = ($_.Exception.Message -replace '^ВАЦ: ', '')
+                        Write-Log ('ВАЦ: поправка на переходы в S2VNA не включена: ' + $deembedNote)
+                        try { Clear-S2Deembed $Scpi $Owner $OwnerPath } catch { Write-Log ('ВАЦ: ' + $_.Exception.Message) }
+                    }
+                }
                 $read = Read-S2Screen $Scpi $spec
                 $done = $true
             } finally { Exit-S2Hold $Scpi $Owner $OwnerPath $before -Quiet:(-not $done) }
@@ -4034,6 +4242,9 @@ function Invoke-S2BenchOp {
             Write-VnaJson (Join-Path (Get-VnaControlRoot) 'screen-active.json') @{
                 serial = $Serial; screen_hash = $screenHash; session_id = $Command.session_id; applied_at = [DateTime]::UtcNow.ToString('o') }
             $Result.screen = $read.screen; $Result.screen_hash = $screenHash
+            if ($null -ne $deembed -and $deembedSet) { $Result.deembed_hash = [string]$deembed.hash }
+            elseif ($null -ne $deembed) { $Result.deembed_hash = $null }
+            if ($deembedNote) { $Result.deembed_warning = $deembedNote.Substring(0, [Math]::Min(500, $deembedNote.Length)) }
         }
         'acm_confidence' {
             if (-not $Owner.calibration -or $Owner.calibration.method -cne 'acm') { throw 'ВАЦ: доверительный тест выполняется только после калибровки АКМ' }
@@ -4048,6 +4259,10 @@ function Invoke-S2BenchOp {
             # must not block the module's own acquisition, and free-running sweeps must not overwrite its data.
             $before = Enter-S2Hold $Scpi $Owner $OwnerPath 'INT'; $done = $false
             try {
+                # 2.14.0 (review #1112): the ACM confidence test compares raw data with the module's memory — never
+                # through the fixture simulator: ERP's de-embedding off, and an operator's one refuses.
+                Clear-S2Deembed $Scpi $Owner $OwnerPath
+                if (Test-S2On (Invoke-S2Io $Scpi "$($script:S2Fsim).STATe")) { throw 'ВАЦ: в S2VNA включён симулятор оснастки — доверительный тест АКМ не выполняется' }
                 Invoke-S2Io $Scpi 'SENSe(1).CORRection.COLLect.ECAL.CCHeck.ACQuire' call
                 if ((Invoke-S2Io $Scpi 'IEEE4882.OPC') -ne 1) { throw 'ВАЦ: доверительный тест не завершён' }
                 $frequencies = [double[]]@(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
@@ -4088,6 +4303,12 @@ function Invoke-S2BenchOp {
                 if ($Owner.screen_hash -cne $screenHash) { throw 'ВАЦ: экран ERP с этим отпечатком не применялся в этой сессии' }
             }
             # Unlike restore, the operator state is not loaded: the ERP screen and calibration stay for viewing.
+            # 2.14.0: ERP's de-embedding goes off — the fixture simulator as it was before it (held while written).
+            if ($Owner.fsim_before) {
+                $before = Enter-S2Hold $Scpi $Owner $OwnerPath 'INT'; $done = $false
+                try { Clear-S2Deembed $Scpi $Owner $OwnerPath; $done = $true }
+                finally { Exit-S2Hold $Scpi $Owner $OwnerPath $before -Quiet:(-not $done) }
+            }
             Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' 'INT'
             Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $true
             Set-VnaOwnerField $Owner 'released' $true; Write-VnaJson $OwnerPath $Owner
@@ -4107,25 +4328,72 @@ function Invoke-S2CaptureV2 {
     param($Application, $Scpi, $ArgsValue, $Owner, [string]$Serial, [hashtable]$Result)
     $screenHash = Assert-VnaScreenHash $ArgsValue.screen_hash
     $profile = $ArgsValue.profile
+    $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+    # 2.14.0: with ERP's de-embedding on S2VNA the raw sweep (ERP's reference) is taken with the fixture simulator off,
+    # then the instrument-de-embedded one with it on — one held sequence, nothing moves in between; the live screen
+    # keeps the de-embedding. `deembed` in the args asks for the second sweep. Review #1112: whatever goes wrong with
+    # the instrument's correction, the raw sweep is still taken and returned, with the reason (`deembed_warning`).
+    $wanted = $ArgsValue.deembed
+    $note = Repair-S2Deembed $Scpi $Owner $ownerPath
+    $active = $Owner.deembed
+    $second = $null -ne $wanted -and @($wanted.ports).Count -gt 0
+    if ($second) {
+        Assert-VnaDeembedArgs $wanted
+        if (-not $active -or [string]$active.hash -cne [string]$wanted.hash) {
+            $second = $false
+            if (-not $note) { $note = 'поправка на переходы в S2VNA не включена для этого изделия' }
+        }
+    }
     Assert-S2BenchReady $Scpi $Owner $profile $screenHash -RequireAllTraces
     $indices = [ordered]@{}
     foreach ($param in @($profile.traces)) { $indices[[string]$param] = Get-S2TraceIndex $Scpi ([string]$param) }
+    $fsim = "$($script:S2Fsim).STATe"
     # 2.13.6: the sweep and its reads run held; then the operator's trigger mode (continuous) comes back.
-    $before = Enter-S2Hold $Scpi $Owner (Join-Path (Get-VnaControlRoot) 'owner.json') 'BUS'; $done = $false
+    $before = Enter-S2Hold $Scpi $Owner $ownerPath 'BUS'; $done = $false
     try {
+        if ($active) { Set-S2Checked $Scpi $fsim $false }
         Invoke-S2SweepOnce $Scpi
         $frequencies = @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA')
         $data = @{}
         foreach ($param in @($indices.Keys)) { $data[$param] = @(Invoke-S2Io $Scpi "CALCulate(1).TRACe($($indices[$param])).DATA.SDATa") }
+        $corrected = $null
+        if ($active) {
+            try {
+                Set-S2Checked $Scpi $fsim $true
+                if ($second) {
+                    Invoke-S2SweepOnce $Scpi
+                    Assert-VnaEqual @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA') $frequencies 'частоты развёртки с поправкой'
+                    $values = @{}
+                    foreach ($param in @($indices.Keys)) { $values[$param] = @(Invoke-S2Io $Scpi "CALCulate(1).TRACe($($indices[$param])).DATA.SDATa") }
+                    $corrected = $values
+                }
+            } catch {
+                # The raw sweep stands; S2VNA is left without the correction (switched off, the session not blocked).
+                $corrected = $null
+                $note = 'развёртка с поправкой S2VNA не снята: ' + ($_.Exception.Message -replace '^ВАЦ: ', '')
+                Write-Log ('ВАЦ: ' + $note)
+                try { Clear-S2Deembed $Scpi $Owner $ownerPath } catch { Write-Log ('ВАЦ: ' + $_.Exception.Message) }
+            }
+        }
         Update-S2AutoScale $Scpi (Get-VnaScreenSpec $screenHash)
         Assert-S2BenchReady $Scpi $Owner $profile $screenHash -RequireAllTraces
         Assert-VnaEqual @(Invoke-S2Io $Scpi 'SENSe(1).FREQuency.DATA') $frequencies 'частоты после чтения'
         $done = $true
-    } finally { Exit-S2Hold $Scpi $Owner (Join-Path (Get-VnaControlRoot) 'owner.json') $before -Quiet:(-not $done) }
+    } finally {
+        # An interrupted raw sweep still leaves the item's de-embedding on the live screen.
+        if ($Owner.deembed -and -not $done) { try { Set-S2Checked $Scpi $fsim $true } catch {} }
+        Exit-S2Hold $Scpi $Owner $ownerPath $before -Quiet:(-not $done)
+    }
     if ((Get-VnaSerial $Application) -cne $Serial) { throw 'ВАЦ: прибор заменён во время развёртки' }
     $correction = @{}; foreach ($param in @($indices.Keys)) { $correction[$param] = 'COR' }
     $Result.correction = $correction; $Result.profile = $profile
     $Result.artifacts = @((ConvertTo-S2Artifact $frequencies $data $profile))
+    if ($second -and $null -ne $corrected) {
+        $artifact = ConvertTo-S2Artifact $frequencies $corrected $profile
+        $artifact.file_name = 's2vna-deembedded.s2p'
+        $Result.deembed_hash = [string]$wanted.hash; $Result.deembedded = $artifact
+    }
+    if ($note) { $Result.deembed_warning = $note.Substring(0, [Math]::Min(500, $note.Length)) }
     $Result.temperatures = Get-S2Temperatures $Scpi; $Result.screen_hash = $screenHash
 }
 function Get-VnaManifest {
@@ -4286,7 +4554,8 @@ function Invoke-S2Command {
             # 2.13.6: the grid is written held; the operator's trigger mode (continuous) comes back after it.
             Assert-S2Profile $scpi $argsValue.profile -CheckOnly   # an impossible profile is refused before ABORt
             $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
-            try { Assert-S2Profile $scpi $argsValue.profile -Apply; $done = $true }
+            # 2.14.0: the profile switches the fixture simulator off — ERP's de-embedding is taken back first.
+            try { Clear-S2Deembed $scpi $owner $OwnerPath; Assert-S2Profile $scpi $argsValue.profile -Apply; $done = $true }
             finally { Exit-S2Hold $scpi $owner $OwnerPath $before -Quiet:(-not $done) }
             $owner.profile = $argsValue.profile; Write-VnaJson $OwnerPath $owner
             $result.profile = $argsValue.profile
@@ -4301,6 +4570,8 @@ function Invoke-S2Command {
             # 2.13.6: every calibration step runs held on the internal trigger, the operator's mode restored after.
             $before = Enter-S2Hold $scpi $owner $OwnerPath 'INT'; $done = $false
             try {
+                # 2.14.0: a calibration runs without the fixture simulator; ERP sets the item's de-embedding again after it.
+                Clear-S2Deembed $scpi $owner $OwnerPath
                 Assert-S2Profile $scpi $owner.profile
                 foreach ($standard in $argsValue.standards) {
                     $matches = @($kit.standards | Where-Object { (ConvertTo-VnaCanonical $_) -ceq (ConvertTo-VnaCanonical $standard) })
@@ -4503,6 +4774,8 @@ function Invoke-VnaWorker {
         $auth = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR((ConvertTo-SecureString $request.token_protected)))
         $status = Invoke-VnaSessionApi $request.base $auth ("/api/stock/vna/sessions/" + $command.session_id)
         Assert-VnaLease $command $status
+        # 2.14.0: the adapter networks of apply_screen come from ERP before any COM (checked by SHA-256).
+        Save-VnaDeembedFiles $request.base $auth $command
         # Persist before entering any mutating driver operation, including the state store.
         $entry.state = 'executing'; $entry.executing_at = [DateTime]::UtcNow.ToString('o')
         Write-VnaJson (Get-VnaCommandPath $command) $entry
@@ -4676,6 +4949,9 @@ function Test-VnaHarmless {
 function Get-VnaWorkerLimitSec {
     param($Command)
     if (-not $Command) { return 8 }
+    # 2.14.0: a screen with adapter networks may first download them (≤ 2 × 30 s, review #1112).
+    if ([string]$Command.op -ceq 'apply_screen' -and $Command.args -and $Command.args.deembed -and
+        @($Command.args.deembed.ports | Where-Object { $null -ne $_ }).Count) { return 120 }
     if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
     return 120
 }

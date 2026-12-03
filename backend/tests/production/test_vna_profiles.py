@@ -25,11 +25,16 @@ def test_ripple_formula_sampling_limit_and_defaults():
     assert result["limit_line"] == {"band_mhz": [1, 18000], "vswr_max": 1.85}
 
 
-def test_minimum_points_and_capacity_never_silently_pass():
+def test_minimum_points_and_capacity_takes_the_vna_maximum():
+    """Owner 03.12.2026 (Р-4): more points than the VNA holds → its maximum, the plan stays ready, the band whole."""
     assert profile(length_m=.001)["points"] == 401
     result = profile(max_points=401)
-    assert result["status"] == "blocked" and result["points"] == 401
+    assert result["status"] == "ready" and not result["problems"] and result["points"] == 401
     assert result["required_points"] > 401 and result["band_mhz"] == [1, 18000]
+    step = f"{result['target_step_mhz']:.3f}".replace(".", ",")
+    assert result["notes"] == [f"По прил. А.2 нужно {result['required_points']} точек (шаг ≤ {step} МГц), ВАЦ даёт 401 — "
+                               f"замер на 401 точках, шаг 44,998 МГц"]
+    assert profile()["notes"] == []
 
 
 @pytest.mark.parametrize("changes", [{"length_m": None}, {"velocity_factor": None}, {"velocity_factor": 1.5},

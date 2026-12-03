@@ -26,6 +26,7 @@ from .traceability import InstrumentFile, InstrumentFileKind
 from .vna_bench_protocol import ArinstProfile, Screen, command_args, screen_hash
 from . import arinst_calibration as arinst_math
 from .vna_checks import KitStandard, LOAD_LIMIT
+from .vna_deembed import deembed_hash
 from .vna_dsp import (Resampled, TwoPort, remove_fixture_chains, remove_fixtures, resample, select_band,
                        write_touchstone)
 from .vna_sessions import Profile, Standard, fingerprint
@@ -214,18 +215,50 @@ def fit_screen(screen: Screen, profile: Profile) -> Screen:
     return Screen.model_validate(dict(split=screen.split, traces=traces, markers_hz=markers, title=screen.title))
 
 
-def screen_step(screen: Screen, item: dict | None = None) -> dict:
-    return step("apply_screen", dict(screen=screen, screen_hash=screen_hash(screen)), item=item)
+def screen_step(screen: Screen, item: dict | None = None, deembed: dict | None = None) -> dict:
+    """`deembed` (vna_bench_protocol.Deembed): the stand adapters S2VNA removes from now on; None leaves it as it is."""
+    args = dict(screen=screen, screen_hash=screen_hash(screen))
+    if deembed is not None:
+        args["deembed"] = deembed
+    return step("apply_screen", args, item=item)
 
 
-def capture_step(profile: Profile, hash_: str, label: str, item: dict, *, human: bool = True) -> dict:
-    """A sweep. `human=False` when the operator's own click («Измерить», «Дальше») already confirmed the connection."""
-    return step("capture", dict(profile=profile, orientation="both", port_to_end=PORT_TO_END, screen_hash=hash_),
-                human=human, label=label, item=item)
+def capture_step(profile: Profile, hash_: str, label: str, item: dict, *, human: bool = True,
+                 deembed: dict | None = None) -> dict:
+    """A sweep. `human=False` when the operator's own click («Измерить», «Дальше») already confirmed the connection.
+    With `deembed` (the one S2VNA holds) the agent also returns the instrument's de-embedded sweep for the cross-check."""
+    args = dict(profile=profile, orientation="both", port_to_end=PORT_TO_END, screen_hash=hash_)
+    if deembed is not None and deembed["ports"]:
+        args["deembed"] = deembed
+    return step("capture", args, human=human, label=label, item=item)
 
 
 def last_screen_hash(steps: list[dict]) -> str | None:
     return next((s["args"]["screen_hash"] for s in reversed(steps) if s["op"] == "apply_screen"), None)
+
+
+def last_screen(steps: list[dict]) -> Screen | None:
+    found = next((s["args"]["screen"] for s in reversed(steps) if s["op"] == "apply_screen"), None)
+    return Screen.model_validate(found) if found is not None else None
+
+
+# Ops after which S2VNA holds no ERP de-embedding: the profile write and a calibration switch the fixture simulator off.
+DEEMBED_RESET_OPS = ("apply_profile", "begin_calibration")
+
+
+def held_deembed(commands) -> dict | None:
+    """The de-embedding S2VNA really holds after these commands (session order; dicts with op, args, status, result):
+    the last apply_screen the agent confirmed it for — not one it could not set — unless a profile write or a
+    calibration came after it. None — none (a later item or repeat sets it again)."""
+    held = None
+    for command in commands:
+        if command["op"] in DEEMBED_RESET_OPS:
+            held = None
+        elif command["op"] == "apply_screen" and "deembed" in command["args"]:
+            wanted = command["args"]["deembed"]
+            confirmed = command["status"] == "done" and (command["result"] or {}).get("deembed_hash") == wanted["hash"]
+            held = wanted if confirmed and wanted["ports"] else None
+    return held
 
 
 def release_step(hash_: str | None) -> dict:
@@ -258,15 +291,22 @@ def session_steps(snapshot: dict) -> list[dict]:
 
 
 def item_steps(profile: Profile, screen: Screen, capture_label: str | None, item: dict, target: str = "dut",
-               **capture_extra) -> list[dict]:
-    """A new item: read the device (temperatures, ACM, «Кор»), put its screen, then — when `capture_label` is given —
-    the first sweep at once (the operator clicked «Измерить» with the item connected)."""
+               deembed: dict | None = None, **capture_extra) -> list[dict]:
+    """A new item: read the device (temperatures, ACM, «Кор»), put its screen with its de-embedding on S2VNA (`deembed`,
+    none — the previous item's is switched off), then — when `capture_label` is given — the first sweep at once (the
+    operator clicked «Измерить» with the item connected)."""
     screen = fit_screen(screen, profile)
-    steps = [step("device_status", item=item), screen_step(screen, item)]
+    deembed = deembed if deembed is not None else deembed_off(profile)
+    steps = [step("device_status", item=item), screen_step(screen, item, deembed)]
     if capture_label is not None:
         steps.append(capture_step(profile, screen_hash(screen), capture_label, connection(item, target, **capture_extra),
-                                  human=False))
+                                  human=False, deembed=deembed))
     return steps
+
+
+def deembed_off(profile: Profile) -> dict:
+    """No adapter removal on S2VNA (the fixture simulator off)."""
+    return dict(ports=[], hash=deembed_hash([]), top_hz=profile.stop_hz)
 
 
 def run_meta(item: dict) -> dict:

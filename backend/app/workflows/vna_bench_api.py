@@ -22,8 +22,10 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_CEILING, Decimal
 from heapq import nlargest
+from types import SimpleNamespace
 import hashlib
 import json
+import logging
 import re
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
@@ -63,16 +65,17 @@ from app.modules.production.vna_characterization import is_characterization_file
 from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT, KitTolerance, confidence_from_receipt,
                                                control_standard, expected_verdict, flex, journal_number,
                                                kit_standard as judge_kit_standard, load_vswr)
-from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, read_touchstone, resample, select_band, summary, vswr,
-                                            write_touchstone)
+from app.modules.production.vna_deembed import DEEMBED_FILE, cross_check, deembed_hash, erp_reference, network_file, port_networks
+from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, read_touchstone, resample, same_frequency,
+                                            select_band, summary, vswr, write_touchstone)
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, definition_of
 from app.modules.production.vna_screens import ItemLimits, ScreenDef, item_limits, number_text, screen as bench_screen
 from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
-from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
+from app.modules.production.vna_sessions import ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
-from app.modules.references.coax_vswr import (STATUS_OK, assembly_loss_norm, cable_card, connector_cells, measured_loss_norm,
-                                                 vswr_norm)
+from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
+                                              cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -95,6 +98,7 @@ ITEMS = ("instrument", "assembly", "adhoc")
 # "flex" stays only to show the bend checks already made (history, an old open session); it is no longer started.
 CHECKS = {"flex": "flex", "weekly": "control_standard", "monthly": "kit_standards"}
 CHECK_NAMES = {v: k for k, v in CHECKS.items()}
+LOG = logging.getLogger(__name__)
 JUDGE_ERRORS = (ProductionValidationError, VnaDataError, ValueError, KeyError)
 VERDICT_CODES = {"pass": "pass", "border": "border", "fail": "fail", "not_judged": "not_assessed"}
 OP_LABELS = {"prepare": "сохранение настроек оператора", "apply_profile": "профиль стимула",
@@ -845,7 +849,9 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                                decided.result.get("range_line") or decided.result.get("reason") or None),
                        final=final or decision is not None,
                        # КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026).
-                       decision_needed=needed)
+                       decision_needed=needed,
+                       # Сверка поправки S2VNA на переходы с расчётом ERP по последнему подключению (владелец 02.12.2026).
+                       instrument_check=_instrument_check_view(decided.result.get("instrument_check")))
         if decision or verdict["decision_needed"]:
             # Решено контролёром или ждёт его решения: следующего подключения серии не будет.
             total = len(rows)
@@ -873,6 +879,10 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                              else _unit_name(target)) if recorded else None,
                 # «Печать этикетки» after recording: POST /api/production/instruments/{id}/label {copies}.
                 label_instrument_id=run["instrument_id"] if recorded and run["kind"] == "instrument" else None)
+
+
+def _instrument_check_view(check: dict | None) -> dict | None:
+    return dict(status=check["status"], line=check["line"]) if check else None
 
 
 def _phases(uow, row, run, commands):
@@ -1711,6 +1721,132 @@ def _assembly_data(uow, adapters, raw: TwoPort) -> TwoPort:
     return bench.assembly_without_adapters(raw, left, right) if left or right else raw
 
 
+# ---- the stand adapters removed by S2VNA too (owner 02.12.2026; agent 2.14.0) -------------------------------------------
+
+def _item_adapters(row, meta: dict) -> list[dict]:
+    """The adapters ERP removes from this item, uniformly: side, order from the VNA port, file and orientation —
+    СИ fixtures, ad-hoc adapters and the corrected КБ stand adapters (an uncorrected one stays in the КБ)."""
+    kind = meta.get("kind")
+    if kind == "instrument":
+        found = [dict(f, order=0) for f in meta.get("fixtures") or ()]
+    elif kind == "adhoc":
+        found = [dict(a, order=0) for a in (meta.get("adhoc") or {}).get("adapters") or ()]
+    elif kind == "assembly":
+        found = [a for a in _run_assembly(row, meta).get("adapters") or () if a.get("correction", True)]
+    else:
+        found = []
+    return sorted((dict(side=a["side"], order=a.get("order", 0), instrument_id=str(a["instrument_id"]),
+                        file_id=a["file_id"], sha256=a["sha256"], reversed=bool(a["reversed"]))
+                   for a in found if a.get("file_id")), key=lambda a: (a["side"], a["order"]))
+
+
+def _port_networks(uow, row, adapters: list[dict], top_hz: float) -> dict[int, TwoPort]:
+    """The per-port networks for S2VNA on the session points the adapter files cover (all of them, else up to the
+    item's upper frequency — the band ERP itself judges), oriented and cascaded (vna_deembed.port_networks)."""
+    grid = bench.session_grid(_profile(row))
+    files = {a["file_id"]: _file_data(uow, a["file_id"], a["sha256"], "перехода стенда") for a in adapters}
+    cover = min(data.frequencies[-1] for data in files.values())
+    for limit in (cover, min(cover, top_hz)):
+        points = [f for f in grid if f <= limit or same_frequency(f, limit)]
+        try:
+            chains = {"left": [], "right": []}
+            for adapter in adapters:
+                chains[adapter["side"]].append(bench.oriented_adapter(files[adapter["file_id"]], adapter["reversed"], points,
+                                                                      "Переход стенда").data)
+            return port_networks(chains["left"], chains["right"])
+        except VnaDataError:
+            if limit <= top_hz:
+                raise
+    raise VnaDataError("Поправку на переходы для S2VNA не построить")
+
+
+def _item_top_hz(row, meta: dict) -> float:
+    band = (meta.get("plan") or {}).get("band_mhz")
+    return float(meta.get("fmax_hz") or (band[1] * 1e6 if band else _profile(row).stop_hz))
+
+
+# The first agent that loads the adapter networks into S2VNA; an older one keeps ERP-only correction (review #1112).
+DEEMBED_AGENT = (2, 14, 0)
+
+
+def _agent_deembeds(uow, row) -> bool:
+    agent = uow.session.get(ScanAgentRow, row.machine_id) if row.machine_id else None
+    try:
+        return tuple(int(part) for part in (agent.version if agent else "").split(".")[:3]) >= DEEMBED_AGENT
+    except ValueError:
+        return False
+
+
+def _held_deembed(uow, row) -> dict | None:
+    """The de-embedding S2VNA holds now, by the agent's receipts (bench.held_deembed)."""
+    commands = uow.session.scalars(select(VnaCommandRow).where(VnaCommandRow.session_id == row.id)
+                                   .order_by(VnaCommandRow.created_at, VnaCommandRow.expected_version)).all()
+    return bench.held_deembed(dict(op=c.op, args=c.args, status=c.status, result=c.result) for c in commands)
+
+
+def _deembed_spec(uow, row, meta: dict) -> dict:
+    """What S2VNA removes for this item (vna_bench_protocol.Deembed): one network per port with adapters; none — off.
+    A network ERP cannot build for the instrument, or an agent before 2.14.0, leaves S2VNA uncorrected: ERP's own
+    result is unaffected."""
+    profile, adapters = _profile(row), _item_adapters(row, meta)
+    top = min(_item_top_hz(row, meta), profile.stop_hz)
+    if not adapters or not _agent_deembeds(uow, row):
+        return bench.deembed_off(profile)
+    try:
+        networks = _port_networks(uow, row, adapters, top)
+    except (VnaDataError, ProductionValidationError):
+        return bench.deembed_off(profile)
+    ports = []
+    for port, network in sorted(networks.items()):
+        side = [a for a in adapters if a["side"] == ("left" if port == 1 else "right")]
+        content = network_file(network, port, [a["instrument_id"] for a in side])
+        if len(content) > ARTIFACT_LIMIT:
+            return bench.deembed_off(profile)
+        ports.append(dict(port=port, sha256=hashlib.sha256(content).hexdigest(), size=len(content),
+                          adapters=[{k: a[k] for k in ("instrument_id", "file_id", "sha256", "reversed")} for a in side]))
+    return dict(ports=ports, hash=deembed_hash(ports), top_hz=top)
+
+
+def _spec_networks(uow, row, spec: dict) -> dict[int, TwoPort]:
+    adapters = [dict(a, side="left" if p["port"] == 1 else "right") for p in spec["ports"] for a in p["adapters"]]
+    return _port_networks(uow, row, adapters, spec["top_hz"])
+
+
+def deembed_file(uow, row, sha256: str) -> bytes:
+    """GET …/deembed/{sha256} for the agent: the network file an apply_screen of this session named, rebuilt from the
+    very adapter files (their SHA-256 is checked) — the bytes must hash to the name, else the agent refuses."""
+    for found in reversed(row.steps):
+        spec = found["args"].get("deembed") if found["op"] == "apply_screen" else None
+        port = next((p for p in (spec or {}).get("ports") or () if p["sha256"] == sha256), None)
+        if port is None:
+            continue
+        network = _spec_networks(uow, row, spec)[port["port"]]
+        content = network_file(network, port["port"], [a["instrument_id"] for a in port["adapters"]])
+        if hashlib.sha256(content).hexdigest() != sha256:
+            raise ProductionValidationError("Файл перехода стенда сменился — начните замер изделия заново")
+        return content
+    raise KeyError("Файл поправки не найден в сеансе")
+
+
+def _instrument_check(uow, repository, row, command) -> dict | None:
+    """The cross-check of a sweep (owner 02.12.2026): ERP's own de-embedding of the raw sweep vs S2VNA's; the item is
+    judged by ERP's either way. None — nothing was removed on the instrument (or an agent before 2.14.0)."""
+    spec = command.args.get("deembed")
+    if not spec or not spec["ports"]:
+        return None
+    if not (command.result or {}).get("deembedded"):
+        reason = (command.result or {}).get("deembed_warning") or "поправка в S2VNA не включена"
+        return dict(status="error", line=f"Сверка с поправкой ВАЦ не выполнена: {reason}")
+    try:
+        raw = repository.artifact(command.id)
+        stored = repository.artifact(command.id, DEEMBED_FILE)
+        reference = erp_reference(read_touchstone(bytes(raw.content), raw.file_name), _spec_networks(uow, row, spec))
+        check = cross_check(reference, read_touchstone(bytes(stored.content), stored.file_name), spec["top_hz"])
+    except JUDGE_ERRORS as error:
+        return dict(status="error", line=f"Сверка с поправкой ВАЦ не выполнена: {error}")
+    return {**check, "deembed_hash": spec["hash"], "sha256": stored.sha256}
+
+
 
 @router.post(PREFIX + "/sessions/{session_id}/steps/{key}")
 def run_step(session_id: UUID, key: Literal["calibration"], payload: Version, principal: Person, now: Now,
@@ -1820,8 +1956,10 @@ def targets(_principal: Person, factory: Factory):
                 continue
             if not ports and rf.role == "unknown":
                 continue
+            # Owner 02.12.2026: the list groups adapters by their connector series, measuring kits and the rest after.
             result.append(dict(kind="instrument", instrument_id=str(card.id), number=card.inventory_number,
-                               name=card.name, serial_number=card.serial_number or None,
+                               name=card.name, serial_number=card.serial_number or None, role=rf.role,
+                               series=" / ".join(sorted({p.series for p in ports if getattr(p, "series", "")})),
                                interfaces_text=connector_line(card.name, card.serial_number or "", rf), last_measured_at=None))
         ids = [UUID(entry["instrument_id"]) for entry in result]
         item = VnaBenchItemRow
@@ -2106,9 +2244,6 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
 
-GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
-
-
 def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
     """The КБ plan (ETK norm, А.2 step, adapters) for a КБ target in a session calibrated on the СИ grid; None
     otherwise. Read before the session's own unit of work: the planner opens its own."""
@@ -2208,10 +2343,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
-    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
-    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
-    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    calibrated on the СИ grid when that grid covers the whole norm band and its step is no coarser than the А.2 step
+    of this КБ; it is judged over the whole band on the calibrated points. The former «from 10 МГц» floor (grid then
+    started at 10 МГц) is dropped — owner 03.12.2026 (Р-3): the grid starts at 1 МГц since изм. 1, so a session that
+    does not cover the band start needs the КБ's own calibration. Stand adapters are removed on the very same grid
+    (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2224,10 +2360,10 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
                          "откройте сеанс для КБ")
     step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
     tolerance = 1.0
-    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+    if profile.stop_hz < high - tolerance or profile.start_hz > low + tolerance:
         raise _GridMismatch(f"Калибровка сеанса {number_text(profile.start_hz / 1e6, 3)}–"
                             f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
-                            f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                            f"{number_text(low / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
                             "нужна калибровка на полосе этой КБ")
     if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
         need = float(source["target_step_mhz"])
@@ -2248,18 +2384,13 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     if (isinstance(calibration, list) or not calibration
             or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
         raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
-    judged_low = max(low, profile.start_hz)
-    note = ""
-    if judged_low > low + tolerance:
-        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
-                "калибровки; для коаксиальной сборки не нормируется")
     norm = dict(kb_plan["profile"]["norm"])
-    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
-    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
+    measured_band = [float(band[0]), float(band[1])]
+    norm.update(bandMhz=measured_band)
     adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
     task = uow.production.get(target.task_id)
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
-                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
                 norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
                 adapters=adapters, grid="СИ")
 
@@ -2358,11 +2489,14 @@ def preview(session_id: UUID, payload: PreviewInput, principal: Person, now: Now
         if plan_card["refusal"] or meta is None or "screen" not in meta:
             return
         screen = bench.fit_screen(Screen.model_validate(meta["screen"]), _profile(row))
-        if screen_hash(screen) == bench.last_screen_hash(row.steps):
+        # The item's adapters come off on S2VNA already while it is being connected (owner 02.12.2026).
+        deembed = _deembed_spec(uow, row, meta)
+        if (screen_hash(screen) == bench.last_screen_hash(row.steps)
+                and (_held_deembed(uow, row) or {}).get("hash") == (deembed["hash"] if deembed["ports"] else None)):
             return
         what = (payload.target.number or payload.target.task_number or payload.target.kind)
         repository.append(row, [bench.screen_step(screen, dict(kind="view", preview=True,
-                                                               name=f"{plan_card['screen_name']} — {what}"))], now)
+                                                               name=f"{plan_card['screen_name']} — {what}"), deembed)], now)
     return _act(factory, session_id, principal, now, action)
 
 
@@ -2418,7 +2552,8 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
         extra = (dict(task_id=meta["task_id"], product_position=meta["product_position"], fresh_series=True)
                  if meta["kind"] == "assembly" else {})
         label = ("Развёртка: " + plan_card["connection_hint"]) if plan_card["connection_hint"] else "Развёртка"
-        repository.append(row, bench.item_steps(_profile(row), screen, label, meta, **extra), now, error="")
+        repository.append(row, bench.item_steps(_profile(row), screen, label, meta, deembed=_deembed_spec(uow, row, meta),
+                                                **extra), now, error="")
     return _act(factory, session_id, principal, now, action)
 
 
@@ -2470,8 +2605,14 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
         # The screen on S2VNA now: the item's own or a view the operator put there meanwhile (every bench screen is
         # fitted to the session profile, so any of them carries the captured traces).
         hash_ = bench.last_screen_hash(row.steps)
-        repository.append(row, [bench.step("device_status", item=head),
-                                bench.capture_step(_profile(row), hash_, label, meta, human=False)], now, error="")
+        steps = [bench.step("device_status", item=head)]
+        # The item's de-embedding on S2VNA again when a calibration (or another item's view) switched it off meanwhile.
+        deembed, holding = _deembed_spec(uow, row, meta), _held_deembed(uow, row)
+        if (holding or {}).get("hash") != (deembed["hash"] if deembed["ports"] else None) and bench.last_screen(row.steps):
+            steps.append(bench.screen_step(bench.last_screen(row.steps), head, deembed))
+            holding = deembed if deembed["ports"] else None
+        steps.append(bench.capture_step(_profile(row), hash_, label, meta, human=False, deembed=holding))
+        repository.append(row, steps, now, error="")
     return _act(factory, session_id, principal, now, action)
 
 
@@ -2733,6 +2874,7 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
             wire = _field(fields, "coaxWire", "Провод")
             entry = connectors.setdefault(article.casefold(), dict(article=article, name=_field(fields, "Наименование"),
                                                                    series=_field(fields, "coaxType", "Тип/Серия", "Серия"),
+                                                                   maker=_field(fields, "coaxMfr", "Производитель"),
                                                                    wires=[]))
             if not entry["name"]:
                 entry["name"] = _field(fields, "Наименование")
@@ -2743,11 +2885,18 @@ def adhoc_choices(_principal: Person, refs_factory: Refs):
         result = []
         for entry in connectors.values():
             text, value, max_ghz = connector_cells(rows, entry["article"])
-            result.append({**entry, "wires": sorted(entry["wires"]), "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
+            # Owner 02.12.2026: the picker goes series → article with clear columns (вилка/розетка, прямой/угловой, на
+            # кабель/на панель, изготовитель, под какой кабель); the cable types the connector is made for put the
+            # connectors fitting the chosen cable first. «Общий стандарт» — the series' generic card, no maker.
+            kinds = sorted({cable_type_name(cards, wire) for wire in entry["wires"]}, key=str.casefold)
+            result.append({**entry, **connector_kind(entry["series"]), "wires": sorted(entry["wires"]),
+                           "cable_types": kinds, "generic": entry["maker"] == GENERIC_MAKER,
+                           "vswr_text": text, "vswr": value, "max_ghz": max_ghz})
         result.sort(key=lambda entry: entry["article"].casefold())
         # Maker cards first in the picker (owner 02.12.2026: «RG-58 C/U, Baltic Signal BS1889» — the cable the shop buys).
         makers = sorted((card.name for card in cards if card.name and card.is_maker_card), key=str.casefold)
-        return {"connectors": result, "cables": sorted(cables, key=str.casefold), "maker_cables": makers}
+        return {"connectors": result, "cables": sorted(cables, key=str.casefold), "maker_cables": makers,
+                "cable_types": cable_types(cards, cables)}
 
 
 @router.post(PREFIX + "/adhoc/norm")
@@ -2969,6 +3118,16 @@ def _calibration_ref(row) -> dict:
 def _add(repository, row, command, artifact_id, item, verdict, result, now, **values):
     if item["kind"] != "load":
         result = {**result, "calibration": _calibration_ref(row)}
+    if command.op == "capture":
+        # Only the adapter files are read (uow.session): `_add` has the session of the row, not the unit of work. The
+        # cross-check never stands in the way of recording ERP's own verdict (review #1112).
+        try:
+            check = _instrument_check(SimpleNamespace(session=object_session(row)), repository, row, command)
+        except Exception as error:   # noqa: BLE001 — anything: the verdict is recorded regardless
+            LOG.exception("VNA cross-check failed for command %s", command.id)
+            check = dict(status="error", line=f"Сверка с поправкой ВАЦ не выполнена: {type(error).__name__}")
+        if check:
+            result = {**result, "instrument_check": check}
     return repository.add_item(row, command, artifact_id, item, verdict, result, now, **values)
 
 

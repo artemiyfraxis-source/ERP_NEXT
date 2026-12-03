@@ -40,6 +40,7 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
     if capacity is None:
         problems.append("Не подтверждено максимальное число точек ВАЦ")
     ripple = step = required = points = None
+    notes = []
     if valid_band and length is not None and length > 0 and velocity is not None and 0 < velocity <= 1:
         ripple = C_M_S * velocity / (2 * length) / 1e6
         step = ripple / 10
@@ -49,15 +50,19 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
         else:
             required = max(401, math.ceil(count) + 1)
             points = min(required, capacity) if capacity is not None else None
+            # Owner 03.12.2026 (Р-4): more points than the VNA holds → measure on its maximum, the plan is not blocked.
             if points is not None and points < required:
-                problems.append(f"ВАЦ поддерживает {points} точек, требуется {required}; полоса не сокращена")
+                actual = (upper - lower) / (points - 1)
+                need, got = (f"{value:.3f}".replace(".", ",") for value in (step, actual))
+                notes.append(f"По прил. А.2 нужно {required} точек (шаг ≤ {need} МГц), ВАЦ даёт {points} — замер на "
+                             f"{points} точках, шаг {got} МГц")
     if instrument_band_ghz is None:
         problems.append("Не подтверждена рабочая полоса ВАЦ")
     elif valid_band:
         low, high = (_number(v) for v in instrument_band_ghz)
         if low is None or high is None or low > lower / 1000 or high < upper / 1000:
             problems.append("Полоса нормы выходит за рабочую полосу ВАЦ")
-    return dict(status="blocked" if problems else "ready", problems=problems, band_mhz=band,
+    return dict(status="blocked" if problems else "ready", problems=problems, notes=notes, band_mhz=band,
                 sweep="LIN", points=points, required_points=required, ripple_mhz=ripple,
                 target_step_mhz=step, actual_step_mhz=(upper - lower) / (points - 1) if valid_band and points else None,
                 if_bandwidth_hz=1000, power_dbm=-5, impedance_ohm=50, format="SWR",

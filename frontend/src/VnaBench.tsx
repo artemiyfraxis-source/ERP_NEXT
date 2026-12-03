@@ -3,7 +3,7 @@ import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, t
 import { formatMoment, formatNumber, glueUnits, toNumber } from "./format";
 import { VswrChart } from "./VswrChart";
 import { ArinstPartialChart } from "./vnaCapture";
-import { CalibrationProgress, TaskTiles, VerdictBoard, nextSerial, otkTarget } from "./VnaWizard";
+import { CalibrationProgress, InstrumentCheckLine, TaskTiles, VerdictBoard, nextSerial, otkTarget } from "./VnaWizard";
 import { VnaConfigurator, modeOf, type ConfigMode } from "./VnaConfigurator";
 import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
@@ -1255,6 +1255,7 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   return <div className="vna-bench-result">
     {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
+    {verdict?.instrument_check && <p><InstrumentCheckLine check={verdict.instrument_check} /></p>}
     {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
       <thead><tr><th scope="col">Подключение</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Состояние</th></tr></thead>

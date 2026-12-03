@@ -27,8 +27,8 @@ from .application import (
     ItemAddresseeChange, set_item_addressees,
     AttachCardUpdCommand, AttachUpdCommand, attach_upd_file, store_card_upd_file, UPD_FILE_URL_PREFIX, upd_file_url,
     ConcurrentShippingUpdate, CreateShipmentCommand, DropProjectCommand, EditHeadCommand, HistoryCorrectionCommand,
-    IssueDocumentCommand, LayOutCommand, PickCommand, PackPermissionChange, SetPackPermissionsCommand, set_pack_permissions, PackProjectCommand, ProjectShipCommand, ProjectShipLine, QueueProjectCommand, RegisterGoodCommand,
-    RequestedGood, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
+    IssueDocumentCommand, LayOutCommand, MergeShipmentsCommand, merge_shipments, PickCommand, PackPermissionChange, SetPackPermissionsCommand, set_pack_permissions, PackProjectCommand, ProjectShipCommand, ProjectShipLine, QueueProjectCommand, RegisterGoodCommand,
+    RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
     close_shipment, correct_shipment_history, create_shipment, drop_project, edit_shipment_head, issue_document, lay_out_shipment, mark_shipped, pack_project,
     pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, set_project_addressee, set_requested, set_tk_note,
@@ -99,6 +99,14 @@ class ShipmentLinePayload(BaseModel):
     grn: str = Field(default="", max_length=32)
 
 
+class StockLotTakePayload(BaseModel):
+    """Штуки партии запаса без заказа (`GET /api/shipping/stock-lots`) в КБ этой заявки."""
+
+    lot_id: UUID
+    good_id: UUID
+    quantity: Quantity
+
+
 class ShipmentPayload(BaseModel):
     """Empty receiver, point, contact, phone, terms, carrier and УПД type inherit the project card."""
 
@@ -117,6 +125,8 @@ class ShipmentPayload(BaseModel):
     note: str = Field(default="", max_length=5000)
     no_docs: bool = False
     lines: list[ShipmentLinePayload] = Field(min_length=1, max_length=500)
+    # Запас без заказа в КБ заявки (0233): только один проект на заявку и только с заголовком Idempotency-Key.
+    stock_lots: list[StockLotTakePayload] = Field(default_factory=list, max_length=500)
 
 
 class AddresseePayload(BaseModel):
@@ -329,6 +339,16 @@ class ProjectShipPayload(BaseModel):
     documents: ProjectShipDocumentsPayload = Field(default_factory=ProjectShipDocumentsPayload)
     upd_file: UpdUploadPayload | None = None
     ship: bool = False
+    # «Куда упаковать» (владелец 03.12.2026): открытая отправка проекта и её версия; без них — новая отправка.
+    shipment_id: UUID | None = None
+    shipment_version: int | None = Field(default=None, ge=1)
+
+
+class MergePayload(VersionPayload):
+    """«Объединить с PL…»: `version` — объединяемой отправки, `into_version` — той, в которую она переходит."""
+
+    into_id: UUID
+    into_version: int = Field(ge=1)
 
 
 def shipping_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
@@ -440,7 +460,9 @@ def _shipment_result(shipment: Shipment) -> dict:
             "picked": _number(line.picked), "shortage": _number(line.shortage),
             # `grn` — первый ГРН (совместимость), `grns` — все ГРН строки, `lots` — сколько штук из какого акта (0173).
             "unit": line.unit, "grn": line.grns[0] if line.grns else None, "grns": list(line.grns),
-            "lots": [{"grn": lot.grn, "quantity": _number(lot.quantity), "act_id": str(lot.act_id) if lot.act_id else None}
+            # `transfer_id` — штуки из запаса без заказа (0233), под ГРН партии запаса.
+            "lots": [{"grn": lot.grn, "quantity": _number(lot.quantity), "act_id": str(lot.act_id) if lot.act_id else None,
+                      "transfer_id": str(lot.transfer_id) if lot.transfer_id else None}
                      for lot in line.lots],
         } for line in shipment.lines],
     }
@@ -731,12 +753,16 @@ def ship_project_goods(
         addressee_version=payload.addressee_version, addressee_fields=fields,
         deadline=payload.documents.deadline, upd_number=payload.documents.upd_number, upd_date=payload.documents.upd_date,
         upd_file=upload, ship=payload.ship, as_manager=section_allowed(principal, ("shipping",), "edit"),
-        actor=principal.actor, now=now,
+        actor=principal.actor, now=now, shipment_id=payload.shipment_id, shipment_version=payload.shipment_version,
     ), uow_factory()))
     status = result.shipment.status.value
     return {
         "shipment": _shipment_result(result.shipment), "shipped": status in {"Отгружена", "Закрыта"},
         "closed": status == "Закрыта", "why": result.why, "replayed": result.replayed,
+        # Упаковано в существующую отправку; `reissued` — её PL/DN уже были: перепечатать с новым составом.
+        "added": result.added, "reissued": result.reissued,
+        # Упаковано в отправку с УПД: «Проверьте УПД № … — в нём должны быть и новые КБ».
+        "warning": result.warning,
     }
 
 
@@ -782,11 +808,17 @@ def add_shipment(
     principal: Annotated[Principal, Depends(shipping_manager_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", max_length=255)] = "",
 ) -> dict:
-    data = payload.model_dump(exclude={"lines"})
+    """«Заявка на отгрузку». `stock_lots` — штуки запаса без заказа в её КБ: передаются в той же транзакции и набираются
+    первыми. С `Idempotency-Key` повтор с тем же телом отдаёт ту же заявку, с другим — 409; с `stock_lots` ключ обязателен."""
+    data = payload.model_dump(exclude={"lines", "stock_lots"})
     shipment = _run(lambda: create_shipment(CreateShipmentCommand(
         **data, lines=tuple(RequestedGood(good_id=line.good_id, quantity=line.quantity, grn=line.grn) for line in payload.lines),
         actor=principal.actor, now=now, grant_pack=True,
+        stock_lots=tuple(StockLotRequest(lot_id=item.lot_id, good_id=item.good_id, quantity=item.quantity)
+                         for item in payload.stock_lots),
+        idempotency_key=idempotency_key,
     ), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
@@ -1035,6 +1067,16 @@ def close(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Princ
 @router.post("/shipments/{shipment_id}/cancel")
 def cancel(shipment_id: UUID, payload: VersionPayload, principal: Annotated[Principal, Depends(shipping_manager_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
     shipment = _run(lambda: cancel_shipment(_command(shipment_id, payload, principal, now), uow_factory()))
+    return {"shipment": _shipment_result(shipment)}
+
+
+@router.post("/shipments/{shipment_id}/merge")
+def merge(shipment_id: UUID, payload: MergePayload, principal: Annotated[Principal, Depends(shipping_editor_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(shipping_uow_factory)]) -> dict:
+    """«Объединить с PL…»: всё из `shipment_id` переходит в `into_id`, она — «Отменена»; ответ — итоговая отправка."""
+    shipment = _run(lambda: merge_shipments(MergeShipmentsCommand(
+        shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
+        into_id=payload.into_id, into_version=payload.into_version,
+    ), uow_factory()))
     return {"shipment": _shipment_result(shipment)}
 
 

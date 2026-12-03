@@ -74,7 +74,9 @@ uvicorn.run(app, host="127.0.0.1", port=PORT, lifespan="off", proxy_headers=Fals
     with output_path.open("w", encoding="utf-8") as output:
         # A Windows venv executable is a redirector: terminating it can leave the server child alive.
         executable = getattr(sys, "_base_executable", sys.executable) if os.name == "nt" else sys.executable
-        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        # The child writes its log in UTF-8 like Linux CI: on Windows the locale code page (cp1251) broke the read of a
+        # traceback that quotes a Cyrillic checkout path.
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
         process = subprocess.Popen([executable, "-c", script], cwd=BACKEND, env=environment,
                                    stdout=output, stderr=subprocess.STDOUT)
         try:
