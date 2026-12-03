@@ -3307,6 +3307,8 @@ tr:hover .row-action, tr:focus-within .row-action, tr.open .row-action { visibil
 .rg-common-v2 .rg-field-error { color: var(--tone-danger); }
 .rg-common-v2 select:disabled { color: var(--muted-foreground); background: var(--accent); }
 .rg-common-v2 .rg-bad { border-color: var(--tone-danger); }
+/* «Приход на склад»: the header field a refused line waits for (№ УПД) */
+.wr-head input.rg-bad { border-color: var(--tone-danger); background: var(--bg-red-6); }
 .rg-info { color: var(--primary); cursor: help; }
 .rg-apply { display: flex; align-items: end; }
 .rg-table input.rg-inherit { color: var(--muted-foreground); }
