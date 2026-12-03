@@ -11,6 +11,8 @@ every card that has `inputs`, and compares with the stored document:
     same       → nothing (the hash is stamped when it was missing)
     conflicts  → saved operations, routes or sketches cannot be mapped: keep the previous document and revision;
                  set `review_note` «нужна проверка технолога: …». `template_changed` is a journal note only.
+                 A hand edit or sketch saved for other assembly sizes (`dimension_changed`, «Длина изменилась —
+                 проверьте инструкцию») is kept and the revision goes out, with the same review note.
 
 One runner at a time (a Postgres advisory lock; a process lock on SQLite). A card whose `version` moved under the job
 (an edit form saved meanwhile) is skipped and its requests stay pending for the next run. Production tasks keep the
@@ -45,7 +47,10 @@ from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import EQUIPMENT_ID
 from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
 from app.modules.techcards.infrastructure import ProjectTechcardRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
-from app.modules.techcards.project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError, operation_key
+from app.modules.techcards.project_cards import (
+    REVIEW_NOTE_PREFIX, OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus,
+    TechcardValidationError, operation_key, stale_manual_content,
+)
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -54,7 +59,7 @@ from app.workflows.techcard_build import Refs, load_refs, with_technology
 
 ENV_FLAG = "ETK_AUTO_REVISION"
 ACTOR_NAME = "автоматическое обновление ЭТК"
-NOTE_PREFIX = "нужна проверка технолога: "
+NOTE_PREFIX = REVIEW_NOTE_PREFIX
 REASON_REFERENCE, REASON_TEMPLATE, REASON_BUILDER = "reference", "template", "builder"
 _LOCK_KEY = 7_540_190_001
 _PROCESS_LOCK = threading.Lock()
@@ -182,8 +187,10 @@ def _effective_overrides(card: ProjectTechcard) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 — an operation without a key cannot carry an edit
             continue
     for key in card.manual_operation_keys:
-        if key in by_key and key not in edits:
-            edits[key] = {"operation": by_key[key],
+        known = edits.get(key)
+        if key in by_key and not (isinstance(known, Mapping) and isinstance(known.get("operation"), Mapping)):
+            # An entry without the operation holds only the sizes it was made for (project_cards.stale_manual_content).
+            edits[key] = {**(known if isinstance(known, Mapping) else {}), "operation": by_key[key],
                           "base_template_version": versions.get(str(by_key[key].get("template_id") or "").strip(), "")}
     if edits:
         overrides["operations"] = edits
@@ -220,12 +227,15 @@ def _journal_reason(ctx: Context, changes: list[dict[str, str]], soft: list[dict
 
 def evaluate(
     card: ProjectTechcard, ctx: Context, *, rename_reason: str | None = None,
-    saved_sketch_keys: Sequence[str] = (),
+    saved_sketch_keys: Sequence[str] = (), saved_sketches: Sequence[OperationSketch] | None = None,
 ) -> tuple[ProjectTechcard | None, TechcardRevision | None, CardResult]:
     """(the card to save or None, the revision to add or None, the result). Pure: nothing is written here.
     `rename_reason` — a deliberate rename of operations: when the document differs only in operation titles (which
-    `document_diff` ignores), those titles alone make the revision, journaled with this reason."""
+    `document_diff` ignores), those titles alone make the revision, journaled with this reason. `saved_sketches` — the
+    card's sketches (their keys join `saved_sketch_keys`), checked for a changed assembly size too; None — not given,
+    their size records stay as they are."""
     label = _label(card)
+    saved_sketch_keys = tuple(dict.fromkeys([*saved_sketch_keys, *(sketch.operation_key for sketch in saved_sketches or ())]))
     overrides = _effective_overrides(card)
     document, conflicts = etk_derive.derive(
         card.inputs, overrides, lambda config: with_technology(config, refs=ctx.refs)[0], ctx.templates,
@@ -263,9 +273,10 @@ def evaluate(
         if card.review_note == note:
             return None, None, result
         return replace(card, review_note=note, version=card.version + 1, updated_at=ctx.now), None, result
-    card = replace(card, overrides=overrides,
-                   manual_operation_keys=tuple(etk_derive.resolved_operation_key(key, document)
-                                               for key in card.manual_operation_keys))
+    manual_keys = tuple(etk_derive.resolved_operation_key(key, document) for key in card.manual_operation_keys)
+    overrides, stale = stale_manual_content(card.document, document, overrides, manual_keys, saved_sketches)
+    hard.extend(stale)
+    card = replace(card, overrides=overrides, manual_operation_keys=manual_keys)
     soft = [item for item in conflicts if item["kind"] == TEMPLATE_CHANGED]
     versions = (document.get("source") or {}).get("templates") or {}
     new_hash = etk_derive.derived_hash(card.inputs, overrides, ctx.refs.stamp, versions, ctx.builder)
@@ -397,8 +408,7 @@ def _refresh_one(sessions: sessionmaker[Session], card_id: UUID, ctx: Context, d
             card = uow.techcards.get(card_id)
             if card is None or not card.inputs or card.document is None:
                 return CardResult(card_id, str(card_id), "unchanged")
-            updated, revision, result = evaluate(
-                card, ctx, saved_sketch_keys=tuple(sketch.operation_key for sketch in uow.techcards.sketches(card.id)))
+            updated, revision, result = evaluate(card, ctx, saved_sketches=tuple(uow.techcards.sketches(card.id)))
             if dry_run:
                 return replace(result, revision=None)
             if updated is None:

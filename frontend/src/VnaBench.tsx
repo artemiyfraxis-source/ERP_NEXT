@@ -3,7 +3,7 @@ import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, t
 import { formatMoment, formatNumber, glueUnits, toNumber } from "./format";
 import { VswrChart } from "./VswrChart";
 import { ArinstPartialChart } from "./vnaCapture";
-import { CalibrationProgress, TaskTiles, VerdictBoard, nextSerial, otkTarget } from "./VnaWizard";
+import { CalibrationProgress, InstrumentCheckLine, TaskTiles, VerdictBoard, nextSerial, otkTarget } from "./VnaWizard";
 import { VnaConfigurator, modeOf, type ConfigMode } from "./VnaConfigurator";
 import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
@@ -772,7 +772,7 @@ function PlanCard({ plan }: { plan: VnaBenchPlan }) {
   return <>
     <dl className="vna-bench-plan">
       <div><dt>Полоса</dt><dd className="num">{formatNumber(plan.band_mhz[0], { digits: 0 })} – {formatNumber(plan.band_mhz[1], { digits: 0 })} МГц</dd></div>
-      <div><dt>Норма</dt><dd>{plan.norm_vswr === null ? "не установлена — не оценивается"
+      <div><dt>Норма</dt><dd>{plan.norm_vswr === null ? (plan.no_norm_reason ?? "не установлена — не оценивается")
         : `КСВН ≤ ${vswr(plan.norm_vswr)}${plan.uncertainty !== null ? `, U ${num(plan.uncertainty, 3)}` : ""}`}{plan.norm_source ? ` · ${glueUnits(plan.norm_source)}` : ""}</dd></div>
     </dl>
     <details className="vna-bench-settings"><summary>Параметры замера</summary><dl className="vna-bench-plan">
@@ -1012,7 +1012,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   async function decide(decision: "accept" | "reject") {
     if (!session || !item || busy) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
-    if (!window.confirm(`${word}? Перемер тоже на границе допуска — решение запишется в замеры изделия от вашего имени.`)) return;
+    if (!window.confirm(`${word}? ${verdict?.code === "not_assessed" ? "Норма КСВН не определена" : "Перемер тоже на границе допуска"} — решение запишется в замеры изделия от вашего имени.`)) return;
     await act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
   }
   async function passport() {
@@ -1033,7 +1033,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     }
   }
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
-    : decisionNeeded ? "Перемер тоже на границе допуска — решите: принять или брак."
+    : decisionNeeded ? (verdict?.code === "not_assessed" ? "Норма КСВН не определена — решите: годен или брак." : "Перемер тоже на границе допуска — решите: принять или брак.")
       : item && verdict?.code === "border" && !verdict.final ? (connectionPrompt(item) ?? "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова.")
         : null;
   const profile = session?.profile ?? null;
@@ -1074,7 +1074,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
     if (decisionNeeded) return <>
-      <button type="button" className="primary vna-big" disabled={busy} onClick={() => void decide("accept")}>Принять</button>
+      <button type="button" className="primary vna-big" disabled={busy} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять"}</button>
       <button type="button" className="secondary vna-big" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
     </>;
     if (finalUnit && target?.kind === "assembly") return <>
@@ -1255,6 +1255,7 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   return <div className="vna-bench-result">
     {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
+    {verdict?.instrument_check && <p><InstrumentCheckLine check={verdict.instrument_check} /></p>}
     {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
       <thead><tr><th scope="col">Подключение</th><th scope="col" className="num">КСВН</th><th scope="col" className="num">МГц</th><th scope="col">Состояние</th></tr></thead>

@@ -1,6 +1,7 @@
 """«ВАЦ — рабочее место» end to end: the S5 screen's API against a stub protocol-v2 agent (S3 + S4)."""
 
 import base64
+import hashlib
 from pathlib import Path
 import re
 from datetime import datetime, timedelta
@@ -22,6 +23,8 @@ from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
+from app.modules.production.vna_deembed import swapped
+from app.modules.production.vna_dsp import TRACES, TwoPort, read_touchstone, remove_fixture_chains, write_touchstone
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository
 from app.modules.production.vna_screens import screen as bench_screen
 from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
@@ -49,8 +52,8 @@ def port(series="3.5mm", male=True, maximum=26.5):
     return RfInterface(series, "вилка" if male else "розетка", "штырь" if male else "гнездо", 50, maximum, True, "Паспорт")
 
 
-def control_heartbeat(agent, *, protocol=2, ops=OPS):
-    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version="2.10.0", vna=dict(name=NAME, ready=True),
+def control_heartbeat(agent, *, protocol=2, ops=OPS, version="2.14.0"):
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version, vna=dict(name=NAME, ready=True),
                 vna_control=dict(version=protocol, methods=["acm"], **({"ops": ops} if protocol == 2 else {})))
     response = TestClient(app).post(HEARTBEAT, json=data, headers=agent)
     assert response.status_code == 200, response.text
@@ -88,7 +91,8 @@ def agent_lease_rule() -> tuple[set[str], set[str]]:
 
 
 class Agent:
-    """A stub of agent 2.10.0: answers every op with a valid receipt; the test sets what is connected."""
+    """A stub of agent 2.14.0: answers every op with a valid receipt; the test sets what is connected. With adapters on the
+    item it downloads their networks from ERP and returns the sweep S2VNA de-embeds (`s2vna_skew` spoils its S11)."""
 
     def __init__(self, env):
         self.env, self.dut_vswr, self.temps, self.acm_serial = env, 1.02, dict(TEMPS), ACM_SERIAL
@@ -98,6 +102,9 @@ class Agent:
         self.errors = {}
         self.lost_correction = ()   # traces whose device_status correction is not «Кор»
         self.corrupt = 0   # the next N sweeps come back unreadable: refused, nothing counted, the same connection again
+        self.s2vna_skew = 0.0
+        self.downloads = []
+        self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
 
     def sweep(self, profile):
         if self.corrupt:
@@ -146,12 +153,22 @@ class Agent:
                           screen_hash=None)
         elif op == "apply_screen":
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
+            if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
+                result.update(deembed_hash=args["deembed"]["hash"])
+            elif "deembed" in args:
+                result.update(deembed_warning=self.deembed_fails)
         elif op == "capture":
             traces = args["profile"]["traces"]
             result.update(profile=args["profile"], correction={t: "COR" for t in traces}, temperatures=self.temps,
                           screen_hash=args["screen_hash"], artifacts=[dict(
                               file_name="trace.s2p", traces=traces,
-                              content_base64=base64.b64encode(self.sweep(args["profile"])).decode())])
+                              content_base64=base64.b64encode(raw := self.sweep(args["profile"])).decode())])
+            if args.get("deembed") and self.deembed_fails:
+                result.update(deembed_warning=self.deembed_fails)
+            elif args.get("deembed"):
+                result.update(deembed_hash=args["deembed"]["hash"], deembedded=dict(
+                    file_name="s2vna-deembedded.s2p", traces=traces,
+                    content_base64=base64.b64encode(self.s2vna(command, raw)).decode()))
         elif op == "store_memory":
             result.update(screen_hash=args["screen_hash"], memorized=args["traces"])
         elif op == "read_kit":
@@ -164,6 +181,27 @@ class Agent:
             result.update(restored=True)
         return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                     expected_step=command["expected_step"], result=result)
+
+    def network(self, command, sha256):
+        response = TestClient(app).get(f"/api/stock/vna/sessions/{command['session_id']}/deembed/{sha256}",
+                                       headers={**self.env["agent"], "X-Agent-Machine-Id": "pc-1"})
+        assert response.status_code == 200, response.text
+        assert hashlib.sha256(response.content).hexdigest() == sha256
+        self.downloads.append(sha256)
+        return read_touchstone(response.content, "port.s2p")
+
+    def s2vna(self, command, raw: bytes) -> bytes:
+        """S2VNA's fixture simulator: each port network's port 1 faces its VNA port; points above the files stay raw."""
+        data = read_touchstone(raw, "raw.s2p")
+        networks = {p["port"]: self.network(command, p["sha256"]) for p in command["args"]["deembed"]["ports"]}
+        count = min(len(n.frequencies) for n in networks.values())
+        f = data.frequencies[:count]
+        head = TwoPort.from_traces(f, {t: data.trace(t)[:count] for t in TRACES})
+        on = {p: TwoPort.from_traces(f, {t: n.trace(t)[:count] for t in TRACES}) for p, n in networks.items()}
+        done = remove_fixture_chains(head, [on[1]] if 1 in on else [], [swapped(on[2])] if 2 in on else [])
+        traces = {t: list(done.trace(t)) + list(data.trace(t)[count:]) for t in TRACES}
+        traces["S11"] = [v * (1 + self.s2vna_skew) for v in traces["S11"]]
+        return write_touchstone(TwoPort.from_traces(data.frequencies, traces)).encode()
 
     def poll(self):
         response = TestClient(app).post(CLAIM, json=dict(machine_id="pc-1", kinds=["vna_control"],
@@ -1176,8 +1214,6 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [1.0, 6000.0]   # «ОТК — переход» from 1 МГц (изм. 1)
     assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
-    unknown = post(env, session_path(view, "/plan"), {"target": {**target, "connector_a": "SMA-X"}})
-    assert unknown["refusal"]["code"] == "no_norm"
     env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
     measure(env, state(env), target)
     env["stub"].drive()
@@ -1204,6 +1240,87 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
     assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+
+
+def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env, monkeypatch):
+    """Норма КСВН сборки не определена (владелец 03.12.2026): замер не отклоняется — ВАЦ пишет развёртку и пик, вердикт
+    «норма не определена — решает контролёр», «Принять» / «Брак» — как у «на границе»."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None and plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"]
+    env["stub"].dut_vswr = 1.6
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and not item["verdict"]["final"]
+    assert item["verdict"]["decision_needed"] and item["verdict"]["worst_vswr"] is not None and item["trace"]
+    assert item["verdict"]["reason"] == "Норма КСВН не определена — решает контролёр"
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 409
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "accept"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"]
+    assert "норма КСВН не определена" in item["verdict"]["reason"]
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    assert response.json()["verdict"] == "pass"
+    assert response.json()["norm"]["status"] == "undefined" and response.json()["norm"]["vswr_max"] is None
+
+
+def _no_norm_measured(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    env["stub"].dut_vswr = 1.6
+    measure(env, view, target)
+    env["stub"].drive()
+    return state(env)["session"]["items"][-1]
+
+
+def test_adhoc_without_norm_reject_is_final_and_a_second_decision_is_refused(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    view = state(env)
+    decision = session_path(view, f"/items/{item['id']}/decision")
+    post(env, decision, {"version": view["session"]["version"], "decision": "reject"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    assert item["verdict"]["reason"].startswith("Решение контролёра: брак — норма КСВН не определена")
+    view = state(env)
+    response = post(env, decision, {"version": view["session"]["version"], "decision": "accept"}, expect=409)
+    assert response["detail"]["code"] == "stale"
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "fail"
+
+
+def test_adhoc_not_judged_without_the_no_norm_mark_stays_final(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).one()
+        row.result = {key: value for key, value in row.result.items() if key != "no_norm"}
+        session.commit()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and item["verdict"]["final"]
+    assert not item["verdict"]["decision_needed"]
+
+
+def test_adhoc_unknown_connector_has_no_norm_but_is_still_planned_or_refused_for_its_adapter(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-X", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None or plan["refusal"]["code"] != "no_norm"
+    if plan["refusal"] is None:
+        assert plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"] and "SMA-X" in plan["no_norm_reason"]
 
 
 def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_it_first(env, monkeypatch):
@@ -1279,8 +1396,44 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert item["verdict"]["code"] == "pass" and abs(item["verdict"]["worst_vswr"] - 1.2) < 0.01
     assert item["plan"]["adapters"][0]["characterized"]
     assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
+    # Owner 02.12.2026: S2VNA removes the adapter on its screen too, and its result is checked against ERP's.
+    assert env["stub"].downloads and item["verdict"]["instrument_check"]["status"] == "ok"
+    assert item["verdict"]["instrument_check"]["line"].startswith("Сверка с поправкой ВАЦ: расхождение КСВН ≤ 0,000")
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        screens = [s for s in row.steps if s["op"] == "apply_screen" and s["args"].get("deembed")]
+        assert screens[-1]["args"]["deembed"]["ports"][0]["port"] == 1   # side А of the item, adapter on port 1
+        foreign = TestClient(app).get(f"/api/stock/vna/sessions/{row.id}/deembed/"
+                                      f"{screens[-1]['args']['deembed']['ports'][0]['sha256']}",
+                                      headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
+        assert foreign.status_code in (403, 409)
     monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
     assert "1 сочленений, контроль — каждые 1" in refusal()
+    monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1000)
+    env["stub"].s2vna_skew = 0.05                        # the instrument disagrees: ERP still judges, the line warns
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"]["status"] == "warn"
+    assert "проверьте переход на порту 1" in item["verdict"]["instrument_check"]["line"]
+    # Review #1112: S2VNA did not take the network — the item is measured and judged by ERP all the same.
+    env["stub"].s2vna_skew, env["stub"].deembed_fails = 0.0, "S2VNA не принял файл поправки порта 1"
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"] == dict(
+        status="error", line="Сверка с поправкой ВАЦ не выполнена: S2VNA не принял файл поправки порта 1")
+    # An agent before 2.14.0 gets no networks at all: ERP-only correction as before, nothing to cross-check.
+    env["stub"].deembed_fails = ""
+    control_heartbeat(env["agent"], version="2.13.8")
+    downloads = len(env["stub"].downloads)
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["instrument_check"] is None
+    assert len(env["stub"].downloads) == downloads
 
 
 def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
@@ -2070,7 +2223,10 @@ def test_a_chosen_adapter_with_its_sides_the_other_way_round_is_turned_and_corre
     with env["sessions"]() as session:
         default = session.scalar(select(VnaSessionRow)).snapshot["assembly"]["adapters"][0]
     assert planned == ("СИ.021", not default["reversed"], True)
-    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    verdict = state(env)["session"]["items"][0]["verdict"]
+    assert verdict["code"] == "pass"
+    # Owner 02.12.2026: the turned adapter is turned in the network S2VNA gets as well — the cross-check agrees.
+    assert verdict["instrument_check"]["status"] == "ok", verdict["instrument_check"]
 
 
 def test_a_chosen_adapter_with_an_expired_file_stays_in_the_assembly_without_correction(env, monkeypatch):
@@ -2123,3 +2279,23 @@ def test_a_long_kb_is_swept_on_its_own_band_with_time_outs_scaled_by_its_points(
     with env["sessions"]() as session:
         row = session.scalar(select(VnaSessionRow).where(VnaSessionRow.state.not_in(("aborted", "recorded", "failed"))))
         assert agent_limit_s(row) == 270 and command_timeout(row) == timedelta(seconds=180 * 9000 / 4001)
+
+
+def test_adhoc_choices_unify_series_case(env, monkeypatch):
+    """«FAKRA» и «Fakra» в БД.КОАКС — одна серия в списке выбора; одиночные серии не меняются."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = [{"coaxArticle": "F-1", "coaxType": "FAKRA"}, {"coaxArticle": "F-2", "coaxType": "Fakra"},
+            {"coaxArticle": "F-3", "coaxType": "FAKRA"}, {"coaxArticle": "S-1", "coaxType": "Sma"},
+            {"coaxArticle": "S-2", "coaxType": "SMA"}, {"coaxArticle": "M-1", "coaxType": "Mini"}]
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    body = env["admin"].get(URL + "/adhoc/choices").json()
+    assert {c["article"]: c["series"] for c in body["connectors"]} == {
+        "F-1": "FAKRA", "F-2": "FAKRA", "F-3": "FAKRA", "S-1": "SMA", "S-2": "SMA", "M-1": "Mini"}
+
+
+def test_canonical_series_prefers_most_common_then_uppercase():
+    from app.workflows.series_names import canonical_series
+
+    assert canonical_series(["Fakra", "Fakra", "FAKRA"]) == {"Fakra": "Fakra", "FAKRA": "Fakra"}
+    assert canonical_series(["Sma", "SMA"]) == {"Sma": "SMA", "SMA": "SMA"}

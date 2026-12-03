@@ -59,8 +59,8 @@ def test_plan_lists_etk_checks_with_the_sto_method_instruments_progress_and_defe
     checks = {check["kind"]: check for check in plan["checks"]}
     # Прозвонка — из СТО-003 (пайка и сборка коаксиала: «тестер цепей»), шага «Контроль» о ней в ЭТК нет.
     assert list(checks) == ["visual", "dimensions", "vswr", "continuity"] and checks["continuity"]["items"] == []
-    assert checks["visual"]["tools"] == ["Лупа 4×", "Визуально", "Лупа изм. 10×", "Лупа 10×"]
-    assert "ШЦ-I" in checks["dimensions"]["tools"] and "Линейка" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
+    assert checks["visual"]["tools"] == ["Лупа 4×", "Визуально", "Лупа 10×"]
+    assert "Штангенциркуль" in checks["dimensions"]["tools"] and "Линейка" in checks["dimensions"]["tools"] and len(checks["dimensions"]["tools"]) == len(
         {tool.casefold() for tool in checks["dimensions"]["tools"]})
     assert checks["dimensions"]["items"] == [{"operation": "1. Резка кабеля", "text": "Длина отрезка по ЭТК", "tolerance": "500 ± 5 мм"}]
     assert checks["visual"]["items"][0]["operation"] == "2. Пайка центрального контакта"

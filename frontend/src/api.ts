@@ -5025,11 +5025,11 @@ export const techcardsApi = {
   sketchUrl: (cardId: string, operationKey: string, at = "") =>
     `/api/techcards/projects/${cardId}/sketches/${encodeURIComponent(operationKey)}${at ? `?v=${encodeURIComponent(at)}` : ""}`,
   putSketch: (cardId: string, operationKey: string, file: { file_name: string; content_type: string; content_base64: string }) =>
-    api<OperationSketch>(`/api/techcards/projects/${cardId}/sketches/${encodeURIComponent(operationKey)}`, {
+    api<OperationSketch & { card_version?: number }>(`/api/techcards/projects/${cardId}/sketches/${encodeURIComponent(operationKey)}`, {
       method: "PUT", body: JSON.stringify(file),
     }),
   deleteSketch: (cardId: string, operationKey: string) =>
-    api<{ deleted: number }>(`/api/techcards/projects/${cardId}/sketches/${encodeURIComponent(operationKey)}`, { method: "DELETE" }),
+    api<{ deleted: number; card_version?: number }>(`/api/techcards/projects/${cardId}/sketches/${encodeURIComponent(operationKey)}`, { method: "DELETE" }),
   /** Рисунки стандартов к строкам СТО (без байтов); картинка — по id, кешируется браузером надолго. */
   stdFigures: () => api<{ items: StdFigure[] }>("/api/techcards/std-figures"),
   stdFigureUrl: (figure: Pick<StdFigure, "id" | "sha256">) =>

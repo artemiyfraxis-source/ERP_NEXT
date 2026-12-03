@@ -182,12 +182,12 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
   // Поле вердикта — тот же компонент, что у рабочего места ВАЦ; шагов нет (владелец 02.12.2026), сеансом управляет эта панель.
   const prompt = item ? connectionPrompt(item) : null;
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
-    : decisionNeeded ? "Перемер тоже на границе допуска — решите: принять или брак."
+    : decisionNeeded ? (verdict?.code === "not_assessed" ? "Норма КСВН не определена — решите: годен или брак." : "Перемер тоже на границе допуска — решите: принять или брак.")
       : prompt ?? (!item && plan && !plan.refusal ? plan.connection_hint : null);
   const decide = (decision: "accept" | "reject") => {
     if (!session || !item) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
-    if (!window.confirm(`${word}? Перемер тоже на границе допуска — решение запишется в замеры изделия от вашего имени.`)) return;
+    if (!window.confirm(`${word}? ${verdict?.code === "not_assessed" ? "Норма КСВН не определена" : "Перемер тоже на границе допуска"} — решение запишется в замеры изделия от вашего имени.`)) return;
     void act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
   };
 
@@ -219,7 +219,7 @@ export function QcVnaPanel({ taskId, target, canEdit, onMeasured }: {
         onClick={close}>{busy === "close" ? "Закрываем…" : "Закрыть сеанс"}</button>}
       {ours && !target && <span className="muted">Все сданные изделия задания померены.</span>}
       {ours && decisionNeeded && <>
-        <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => decide("accept")}>Принять как годное</button>
+        <button type="button" className="secondary small" disabled={Boolean(busy)} onClick={() => decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять как годное"}</button>
         <button type="button" className="secondary small danger-text" disabled={Boolean(busy)} onClick={() => decide("reject")}>Брак</button>
       </>}
     </div>}
