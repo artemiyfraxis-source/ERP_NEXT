@@ -599,8 +599,11 @@ def test_accept_without_check_does_not_bypass_the_vswr_the_etk_requires(producti
     assert refused.status_code == 409, refused.text
     numbers = [item["factory_number"] for item in _task_card(client, task)["items"]]
     assert "ЭТК требует замер КСВН" in refused.json()["detail"] and all(number in refused.json()["detail"] for number in numbers)
+    first = _item(_task_card(client, task), 1)["serial_id"]
+    assert _card(client, first)["item"]["vswr_missing"] is True
     analyser = _instrument(client)
     assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert _card(client, first)["item"]["vswr_missing"] is False
     refused = _accept_batch(client, task)
     assert refused.status_code == 409 and numbers[1] in refused.json()["detail"] and numbers[0] not in refused.json()["detail"]
     card = _task_card(client, task)

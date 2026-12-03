@@ -139,7 +139,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   // Выборочный контроль: изделие вне выборки не проверяется — партия принимается по образцу (одним действием на карточке задания).
   const outside = Boolean(item && item.otk_control && item.otk_control.mode !== "all" && item.otk_sample === false);
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
-  const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_required);
+  const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   // «Печать паспорта» принятого изделия: в строке «Паспорт» чек-листа, без неё (ЭТК без «Паспорта по ВАЦ») — внизу.
   const passportActions = card ? <span className="qc-result-actions">
     <button type="button" className="secondary small" disabled={busy} onClick={() => void printPassport()}>Печать паспорта</button>
