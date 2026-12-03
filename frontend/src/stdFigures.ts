@@ -1,8 +1,9 @@
-// Рисунки стандартов к строкам СТО ФРАК-001-2026 (вырезки ГОСТ Р 72182 и IPC/WHMA-A-620E): список загружается один раз
+// Рисунки стандартов к строкам СТО ФРАК-001-2026 и -003-2026 (вырезки ГОСТ Р 72182 и IPC/WHMA-A-620E): список загружается один раз
 // за загрузку страницы и общий для всех карточек «Типовые дефекты» и печати ЭТК. Рисунки IPC — только для экрана ЭТК и
 // цеховой печати; в комплект ТД заказчику — только `customerFigures` (ГОСТ).
 import { techcardsApi, type StdFigure } from "./api";
 import { stoRowCode } from "./etkDefectArt";
+import { STO_CODE_MAP, STO_MERGED_CODES } from "./etkStoCodeMap";
 
 const esc = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -42,10 +43,11 @@ export function resetStdFigures(): void {
   pending = null;
 }
 
-/** Рисунки пункта дефекта по коду строки СТО в начале его названия; нет кода или рисунков — пусто. */
+/** Рисунки пункта дефекта по коду строки СТО в начале его названия; нет кода или рисунков — пусто. Закреплённая ЭТК
+ *  с прежним кодом коаксиальной строки («4.8.3 …») находит рисунки под новым кодом СТО-003 («5.6.3»). */
 export function figuresForDefect(index: StdFigureIndex | null, name: string): readonly StdFigure[] {
   const code = stoRowCode(name);
-  return (code && index?.get(code)) || [];
+  return (code && (index?.get(code) ?? index?.get(STO_CODE_MAP[code] ?? STO_MERGED_CODES[code] ?? ""))) || [];
 }
 
 /** Только то, что можно отдать заказчику (комплект ТД): рисунки ГОСТ. Комплект берёт рисунки только через этот фильтр. */

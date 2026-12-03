@@ -14,6 +14,7 @@ from app.main import app
 from app.modules.production.infrastructure import ProductionQcReviewRow
 from app.modules.production.passport_documents import ProductionBatchPassportDocumentRow
 from app.modules.production.qc_items import covering_sample
+from app.modules.production.traceability import SerialStatus
 from app.modules.techcards.etk_builder import (
     build_etk,
     measure_in_sample,
@@ -598,8 +599,11 @@ def test_accept_without_check_does_not_bypass_the_vswr_the_etk_requires(producti
     assert refused.status_code == 409, refused.text
     numbers = [item["factory_number"] for item in _task_card(client, task)["items"]]
     assert "ЭТК требует замер КСВН" in refused.json()["detail"] and all(number in refused.json()["detail"] for number in numbers)
+    first = _item(_task_card(client, task), 1)["serial_id"]
+    assert _card(client, first)["item"]["vswr_missing"] is True
     analyser = _instrument(client)
     assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert _card(client, first)["item"]["vswr_missing"] is False
     refused = _accept_batch(client, task)
     assert refused.status_code == 409 and numbers[1] in refused.json()["detail"] and numbers[0] not in refused.json()["detail"]
     card = _task_card(client, task)
@@ -616,14 +620,73 @@ def test_accept_without_check_does_not_bypass_the_vswr_the_etk_requires(producti
     assert {row["result"] for row in passport["checklist"]} == {"pass"}
 
 
+IN_WORK = SerialStatus.IN_PROGRESS.value
+
+
+def _box_qc(client, box, accepted):
+    return client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": accepted, "rejected": 0, "defect_character": "", "defect_description": "",
+        "instrument_ids": []})
+
+
+def _legacy_box_accept(box, accepted):
+    """Коробка, принятая ОТК до запрета (данные прода): приёмка мимо проверки замера КСВН."""
+    from datetime import datetime
+
+    from app.modules.production.quality import InspectBoxCommand, inspect_box
+
+    actor = Actor(id=UUID(int=7), name="ОТК", department="ОТК")
+    inspect_box(InspectBoxCommand(box_id=box.id, expected_version=1, accepted=accepted, rejected=0, defect_character="",
+                                  defect_description="", instrument_ids=(), actor=actor, now=datetime(2026, 9, 22, 12)),
+                app.state.production_uow_factory())
+
+
+def test_box_acceptance_refuses_a_coax_assembly_without_its_required_measurement_and_accepts_nothing(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ17", vswr={"mode": "sample", "every": 2}), key="otk-vswr-box-2", quantity=3)
+    box = _hand(task, 3)
+    numbers = [item["factory_number"] for item in _task_card(client, task)["items"]]
+    refused = _box_qc(client, box, 3)
+    assert refused.status_code == 409, refused.text
+    # Мерить по ЭТК — №1 и №3 (КСВН 1 из 2); №2 вне выборки КСВН — его в отказе нет.
+    detail = refused.json()["detail"]
+    assert "ЭТК требует замер КСВН" in detail and numbers[0] in detail and numbers[2] in detail and numbers[1] not in detail
+    assert {client.get(f"/api/production/vswr/tasks/{task['id']}/serials/{position}/passport").json()["product"]["status"]
+            for position in (1, 2, 3)} == {IN_WORK}
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=3, name="sn3.csv")).status_code == 200
+    accepted = _box_qc(client, box, 3)
+    assert accepted.status_code == 200, accepted.text
+    assert {serial["status"] for serial in accepted.json()["serials"]} == {"Принято ОТК"}
+    # Изделие вне выборки КСВН принято коробкой без своего замера — паспорт по выборке партии.
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/2/passport").json()["passport_available"] is True
+
+
+def test_box_acceptance_of_an_item_outside_the_otk_sample_is_not_held_by_the_vswr_rule(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk({"mode": "sample", "every": 2}, "КБ18"), key="otk-box-out-1", quantity=2)
+    box = _hand(task, 2)
+    refused = _box_qc(client, box, 2)
+    outside = _item(_task_card(client, task), 2)["factory_number"]
+    assert refused.status_code == 409 and outside not in refused.json()["detail"]   # мерить — только образец №1
+    assert client.post("/api/production/vswr", json=_body(task, _instrument(client), GOOD, position=1)).status_code == 200
+    accepted = _box_qc(client, box, 2)
+    assert accepted.status_code == 200, accepted.text
+    assert {serial["status"] for serial in accepted.json()["serials"]} == {"Принято ОТК"}
+    harness = _launch(client, _harness(None, index="КБ19"), key="otk-box-harness-1", quantity=1)
+    assert _box_qc(client, _hand(harness, 1, minutes=5), 1).status_code == 200   # не коаксиальная сборка — как раньше
+
+
 def test_a_box_accepted_coax_assembly_gets_no_passport_until_its_required_measurement_passes(production_api):  # noqa: F811
     client, _ = production_api
     _as(QUALITY)
     task = _launch(client, _coax_etk(None, "КБ12"), key="otk-vswr-box-1", quantity=1)
     box = _hand(task, 1)
-    inspected = client.post(f"/api/production/boxes/{box.id}/qc", json={
-        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "", "instrument_ids": []})
-    assert inspected.status_code == 200, inspected.text
+    assert _box_qc(client, box, 1).status_code == 409
+    _legacy_box_accept(box, 1)
     passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
     assert passport["passport_available"] is False and passport.get("acceptance") is None
     pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")
@@ -716,9 +779,8 @@ def test_a_box_accepted_unmeasured_assembly_of_a_sampled_task_is_left_out_of_the
     _as(QUALITY)
     task = _launch(client, _coax_etk({"mode": "none"}, "КБ16"), key="otk-vswr-none-box-1", quantity=1)
     box = _hand(task, 1)
-    assert client.post(f"/api/production/boxes/{box.id}/qc", json={
-        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "",
-        "instrument_ids": []}).status_code == 200
+    assert _box_qc(client, box, 1).status_code == 409
+    _legacy_box_accept(box, 1)
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
     assert passport["quantity"] == 0 and len(passport["withheld"]) == 1
     pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf")

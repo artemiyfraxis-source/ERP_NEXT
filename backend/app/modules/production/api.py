@@ -1718,14 +1718,23 @@ def inspect_execution_box(
     principal: Annotated[Principal, Depends(production_quality_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
-    box, inspection, serials = _execution(lambda: inspect_box(InspectBoxCommand(
-        box_id=box_id, expected_version=payload.version,
-        accepted=payload.accepted, rejected=payload.rejected,
-        defect_character=payload.defect_character,
-        defect_description=payload.defect_description,
-        instrument_ids=tuple(payload.instrument_ids), actor=principal.actor, now=now,
-    ), uow_factory()))
+    # Сборку без годного замера КСВН, которого требует ЭТК, коробкой не принять (координатор 03.12.2026) — 409.
+    from app.modules.production.qc_items import VswrMissing
+    from app.workflows.otk_sample import box_vswr_guard
+
+    try:
+        box, inspection, serials = _execution(lambda: inspect_box(InspectBoxCommand(
+            box_id=box_id, expected_version=payload.version,
+            accepted=payload.accepted, rejected=payload.rejected,
+            defect_character=payload.defect_character,
+            defect_description=payload.defect_description,
+            instrument_ids=tuple(payload.instrument_ids), actor=principal.actor, now=now,
+            accepted_guard=box_vswr_guard(techcards_factory),
+        ), uow_factory()))
+    except VswrMissing as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     return {
         "box": _box_result(box), "inspection_id": str(inspection.id),
         "defect_number": inspection.defect_number,
