@@ -326,3 +326,16 @@ def test_an_erp_seed_sheet_is_reported_not_overwritten(sessions):
 def test_artifacts_have_lf_line_endings():
     for path in (FOLDER / "apply_sto_r4.py", FOLDER / "README.md", FOLDER / "sto-codes.json"):
         assert b"\r\n" not in path.read_bytes(), path.name
+
+
+def test_coax_operations_of_the_script_match_the_td_sto_rules():
+    """Скрипт держит свою копию таблицы коаксиальных операций; она обязана совпадать с td_sto (разделы СТО-003)."""
+    from app.modules.techcards.td_sto import _section_codes
+
+    def script_section(code: str) -> str | None:
+        return next((section for pattern, section in SCRIPT.COAX_OPERATIONS if pattern.search(code)), None)
+
+    for code in RECORDS:
+        base = [section for section in _section_codes(code) if section.startswith("5.")]
+        expected = script_section(code)
+        assert (base[0] if base else None) == expected, code
