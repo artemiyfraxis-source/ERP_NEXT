@@ -540,6 +540,21 @@ def test_a_printer_gone_from_an_online_pc_is_stale_at_once_and_a_lone_old_scanne
     assert lone["name"] == "Сканер Color Network ScanGear 2 USB" and lone["stale"] is True, "its agent is offline, unseen 3 days"
 
 
+def test_a_printer_last_reported_absent_by_an_offline_pc_is_stale_at_once(stand):
+    """Owner 03.12: the Canon moved from the owner's PC to the ОТК PC; the owner's agent went offline after reporting it
+    absent — no second «Принтер не найден» card for a day."""
+    from app.modules.warehouse.scan_agents import ScanAgentRow
+
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    _fleet(sessions, now)
+    with sessions() as session:
+        session.get(ScanAgentRow, "pc-o").last_seen = now - timedelta(hours=2)
+        session.commit()
+        shown = stations(session, [_printer_tile("pc-o", "Canon iR C3326 ( )")], now)
+    assert shown[0]["stale"] is True
+
+
 def test_with_two_printers_a_scangear_goes_to_the_canon_and_hp_scan_to_the_hp(stand):
     _admin, _agent, clock, sessions, _read = stand
     now = clock.now

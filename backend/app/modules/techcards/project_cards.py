@@ -7,6 +7,7 @@ from copy import deepcopy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 import hashlib
 import json
@@ -258,6 +259,163 @@ def with_override_fingerprints(overrides: Mapping[str, Any] | None,
         if isinstance(op, dict) and fingerprint:
             op.setdefault("operation_fingerprint", fingerprint)
     return result
+
+
+# What a card-level review note starts with (etk_refresh, a rebuild): the ETK card shows it to the technologist and,
+# through the production task, to the operator.
+REVIEW_NOTE_PREFIX = "нужна проверка технолога: "
+DIMENSION_CHANGED = "dimension_changed"
+# Config-level sizes of a coax assembly (`build_config.coax` as the builder resolved it). Neither the operation key nor
+# its fingerprint carries them, so a hand edit or a sketch saved for one length rode onto another unnoticed (#1020
+# review). A change keeps the saved content but flags it: «Длина изменилась — проверьте инструкцию».
+ASSEMBLY_DIMENSIONS = {
+    "cableLength": "длина кабеля", "finishedLength": "длина изделия L", "lPlusA": "припуск L+ стороны А",
+    "lPlusB": "припуск L+ стороны Б", "tutLength": "длина трубки", "tutLengths": "длины трубок",
+}
+_TUBE_DIMENSIONS = frozenset({"tutLength", "tutLengths"})
+_PLACES = {"A": "А", "B": "Б", "middle": "середина"}
+_DIMENSION_PHRASE = " изменилась — проверьте "
+
+
+def _dimension_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _dimension_value(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
+    text = str(value).strip().replace(",", ".")
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return text
+    return format(number.normalize(), "f") if number.is_finite() else text
+
+
+def assembly_dimensions(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The resolved assembly sizes a document was built for ({} — not a coax assembly), numbers normalised so that
+    4855, 4855.0 and «4855» are one size."""
+    config = (document or {}).get("build_config") if isinstance(document, Mapping) else None
+    coax = config.get("coax") if isinstance(config, Mapping) else None
+    if not isinstance(coax, Mapping):
+        return {}
+    return {key: _dimension_value(coax[key]) for key in ASSEMBLY_DIMENSIONS if coax.get(key) not in (None, "", {})}
+
+
+def _size_text(value: object) -> str:
+    if isinstance(value, Mapping):
+        return ", ".join(f"{_PLACES.get(key, key)} {item}" for key, item in value.items())
+    return str(value).replace(".", ",")
+
+
+def dimension_change(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> tuple[str, str] | None:
+    """(«Длина изменилась» / «Длина трубки изменилась», «длина кабеля 100 → 200 мм») or None. Only sizes both sides
+    know count: a size an older document did not record yet is not a change."""
+    before, after = before or {}, after or {}
+    changed = [key for key in ASSEMBLY_DIMENSIONS if key in before and key in after and before[key] != after[key]]
+    if not changed:
+        return None
+    head = "Длина трубки изменилась" if all(key in _TUBE_DIMENSIONS for key in changed) else "Длина изменилась"
+    return head, ", ".join(f"{ASSEMBLY_DIMENSIONS[key]} {_size_text(before[key])} → {_size_text(after[key])} мм"
+                           for key in changed)
+
+
+def is_dimension_message(text: str) -> bool:
+    return _DIMENSION_PHRASE in text and text.startswith("Длина")
+
+
+def _operation_label(op: Mapping[str, Any]) -> str:
+    """«операция 1 «Резка с разделкой»» — the place and the Russian name the ETK shows, never the card code."""
+    card = op.get("card") if isinstance(op.get("card"), Mapping) else {}
+    last = str(op.get("title") or "").split("|")[-1].strip()
+    name = str(card.get("name") or "").strip() or (last if any("а" <= char.lower() <= "я" for char in last) else "")
+    place = f"операция {op['position']}" if op.get("position") else "операция"
+    return f"{place} «{name}»" if name else place
+
+
+def _same_moment(stored: object, uploaded: datetime) -> bool:
+    """A recorded upload time against the sketch's: by value, not by text. Two aware times compare as instants (UTC);
+    when either lost its zone (SQLite), as the wall-clock time both were written in."""
+    try:
+        recorded = datetime.fromisoformat(str(stored))
+    except ValueError:
+        return False
+    if recorded.tzinfo is not None and uploaded.tzinfo is not None:
+        return recorded == uploaded
+    return recorded.replace(tzinfo=None) == uploaded.replace(tzinfo=None)
+
+
+def stale_manual_content(
+    previous: Mapping[str, Any] | None, document: Mapping[str, Any], overrides: Mapping[str, Any] | None,
+    manual_keys: Sequence[str] = (), sketches: Sequence[OperationSketch] | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """(overrides, conflicts): the hand edits and sketches of `document` whose assembly sizes changed since they were
+    saved. The content stays; each gets a `dimension_changed` conflict. A piece without a record was made for (or last
+    checked on) `previous`; once its sizes change, the sizes it was made for are recorded in the overrides —
+    `operations[key].base_dimensions` (an entry of its own for an edit known only by `manual_operation_keys`),
+    `sketch_dimensions[sketch key]` ({dimensions, uploaded_at}) — so the flag stays through later rebuilds until the
+    technologist saves the instruction again (a new edit entry has no record) or uploads the sketch again (another
+    `uploaded_at`). The record goes when the sizes are back. `sketches` — the card's sketches as they are now (a
+    removed one loses its record); None — not known here, the sketch records stay as they are."""
+    before, now = assembly_dimensions(previous), assembly_dimensions(document)
+    result = deepcopy(dict(overrides or {}))
+    by_key = {}
+    for op in document.get("operations") or []:
+        try:
+            by_key[operation_key(op)] = op
+        except TechcardValidationError:
+            continue
+    conflicts: list[dict[str, str]] = []
+
+    def flag(base: Mapping[str, Any], key: str | None, what: str) -> None:
+        change = dimension_change(base, now)
+        if change is not None and key in by_key:
+            conflicts.append({"kind": DIMENSION_CHANGED, "operation_key": key,
+                              "message": f"{change[0]} — проверьте {what}: {_operation_label(by_key[key])} ({change[1]})"})
+
+    original = result["operations"] if isinstance(result.get("operations"), dict) else {}
+    edits = dict(original)
+    for key in dict.fromkeys([*edits, *manual_keys]):
+        edit = edits.get(key)
+        stored = edit.get("base_dimensions") if isinstance(edit, dict) else None
+        base = stored if isinstance(stored, Mapping) else before
+        if dimension_change(base, now) is not None:
+            # A legacy edit lives only in the document (`manual_operation_keys`): its record needs an entry of its own.
+            edits[key] = {**(edit if isinstance(edit, dict) else {}), "base_dimensions": dict(base)}
+        elif isinstance(edit, dict):
+            rest = {name: value for name, value in edit.items() if name != "base_dimensions"}
+            if rest:
+                edits[key] = rest
+            else:
+                edits.pop(key)
+        flag(base, resolved_operation_key(key, document), "инструкцию")
+    if edits != original:
+        if edits:
+            result["operations"] = edits
+        else:
+            result.pop("operations", None)
+    if sketches is not None:
+        saved = result.get("sketch_dimensions") if isinstance(result.get("sketch_dimensions"), Mapping) else {}
+        records: dict[str, Any] = {}
+        for sketch in sketches:
+            entry = saved.get(sketch.operation_key)
+            base = (entry["dimensions"] if isinstance(entry, Mapping) and _same_moment(entry.get("uploaded_at"), sketch.uploaded_at)
+                    and isinstance(entry.get("dimensions"), Mapping) else before)
+            if dimension_change(base, now) is not None:
+                records[sketch.operation_key] = {"dimensions": dict(base), "uploaded_at": sketch.uploaded_at.isoformat()}
+            flag(base, resolved_operation_key(sketch.operation_key, document), "эскиз")
+        if records:
+            result["sketch_dimensions"] = records
+        else:
+            result.pop("sketch_dimensions", None)
+    return (result if result or overrides is not None else None), conflicts
+
+
+def with_review_messages(note: str | None, messages: Sequence[str]) -> str | None:
+    """The card's review note with its size flags replaced by `messages`; every other line of the note stays."""
+    note = note or ""
+    rest = note[len(REVIEW_NOTE_PREFIX):] if note.startswith(REVIEW_NOTE_PREFIX) else ""
+    kept = [part for part in rest.split("; ") if part and not is_dimension_message(part)] if rest else []
+    parts = list(dict.fromkeys([*kept, *messages]))
+    if parts:
+        return REVIEW_NOTE_PREFIX + "; ".join(parts)
+    return None if note.startswith(REVIEW_NOTE_PREFIX) else (note or None)
 
 
 def document_sketches(sketches: Sequence[OperationSketch], current: Mapping[str, Any] | None,
