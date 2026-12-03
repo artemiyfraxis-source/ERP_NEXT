@@ -54,6 +54,8 @@ export interface DowntimeReport {
   by: DowntimeGroup;
   date_from: string;
   date_to: string;
+  /** С какого дня ведётся учёт (пробный период до него не считается). */
+  counted_since?: string;
   rows: DowntimeReportRow[];
   total_seconds: number;
   total_count: number;

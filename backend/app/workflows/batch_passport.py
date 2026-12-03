@@ -36,6 +36,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
@@ -52,7 +53,7 @@ from app.modules.production.traceability import SerialStatus, default_designatio
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from app.shared.clock import moscow_now
 from app.shared.fraxis_document import COMPANY, FraxisPdf
-from app.shared.http_auth import Principal
+from app.shared.http_auth import Principal, production_quality_principal
 from app.shared.identity import Actor
 from app.shared.public_url import item_passport_url
 from app.shared.stored_files import file_response
@@ -377,6 +378,7 @@ def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
             "pdf_url": f"/api/production/qc/tasks/{task.id}/batch-passport.pdf" if accepted else "",
             "numbers": numbers_text(numbers), "first": numbers[0] if numbers else None,
             "issued_version": archived[-1].version if archived else None,
+            "issued_quantity": archived[-1].quantity if archived else None,
             "issued_at": archived[-1].issued_at.isoformat() if archived else None}
 
 
@@ -629,6 +631,30 @@ def batch_passport_pdf_route(task_id: UUID, principal: Annotated[Principal, Depe
         raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
     content, name, _document = batch_pdf_of(factory, techcards, refs, task, issued_by=principal.actor.name, now=now)
     return file_response(content, name, download=download)
+
+
+class ReissueInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/tasks/{task_id}/batch-passport/reissue")
+def batch_passport_reissue(task_id: UUID, payload: ReissueInput,
+                           principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
+                           factory: Factory, techcards: Techcards, refs: Refs) -> dict:
+    """Перевыпуск выданного паспорта на партию новой версией по тому же основанию (как у паспорта изделия: причина
+    обязательна, прежние версии остаются, событие в журнале). Не выдан — 409."""
+    from .coax_passport_archive import REASON_REQUIRED, ReissueRefused, reissue_pdf
+
+    task = _task(factory, task_id)
+    if not is_batch_task(techcards, task):
+        raise HTTPException(status_code=404, detail="ЭТК задания: «Контроль ОТК» — каждое изделие, паспорт — на изделие")
+    passport = batch_passport_data(factory, techcards, refs, task, now)
+    try:
+        return reissue_pdf(factory, task.id, passport, actor=principal.actor, reason=payload.reason, now=now, task=task)
+    except ReissueRefused as error:
+        raise HTTPException(status_code=422 if str(error) == REASON_REQUIRED else 409, detail=str(error)) from error
 
 
 @router.post("/tasks/{task_id}/batch-passport/print")

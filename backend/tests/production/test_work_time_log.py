@@ -16,6 +16,8 @@ from app.shared.clock import moscow_now
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import MASTER_ID, _as, launch_from_card, production_api  # noqa: F401 — фикстура
 
+pytestmark = pytest.mark.usefixtures("stats_from_start")
+
 ZHUK_MASTER = UUID("10000000-0000-0000-0000-000000000005")
 
 

@@ -191,6 +191,19 @@ def decision_date(passport: Mapping[str, Any]) -> str:
     return day(passport.get("inspected_at")) or day((passport.get("certificate") or {}).get("issued_on"))
 
 
+BAND_TOLERANCE = 0.005   # допуск полосы замера, ±0,5 %: точка на самой границе не теряется из-за округления
+
+
+def in_band(points: Sequence[tuple[float, float]], band: Sequence[Any] | None) -> list[tuple[float, float]]:
+    """Точки (МГц, значение) только внутри полосы замера `band_mhz` (концы включены, допуск ±0,5 %). Полосы нет —
+    все точки. Единственное место отбора: графики, шкалы, пики и итог паспорта берут кривые отсюда, сам замер не
+    меняется (стенд качает 1–18 ГГц, а замер заявлен на 1–6 ГГц)."""
+    if not band or len(band) < 2 or band[0] is None or band[1] is None:
+        return list(points)
+    low, high = float(band[0]), float(band[1])
+    return [point for point in points if low * (1 - BAND_TOLERANCE) <= point[0] <= high * (1 + BAND_TOLERANCE)]
+
+
 def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[float, float]]]]:
     """Кривые КСВН замера: по концам сборки (`traces` с величиной vswr), иначе общая `trace`. Точки — (МГц, КСВН)."""
     measurement = (check or {}).get("measurement") or {}
@@ -201,11 +214,13 @@ def vswr_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
         label = str(trace.get("name") or "")
         points = [(float(point["mhz"]), float(point["value"])) for point in trace["trace"]
                   if point.get("mhz") is not None and point.get("value") is not None]
+        points = in_band(points, measurement.get("band_mhz"))
         if points:
             series.append((label, points))
     if not series and measurement.get("trace"):
         points = [(float(point["mhz"]), float(point["vswr"])) for point in measurement["trace"]
                   if point.get("mhz") is not None and point.get("vswr") is not None]
+        points = in_band(points, measurement.get("band_mhz"))
         if points:
             series.append(("КСВН", points))
     return series
@@ -301,6 +316,7 @@ def loss_series(check: Mapping[str, Any] | None) -> list[tuple[str, list[tuple[f
             continue
         points = [(float(point["mhz"]), -20 * math.log10(float(point["value"]))) for point in trace.get("trace") or ()
                   if point.get("mhz") is not None and point.get("value") is not None and float(point["value"]) > 0]
+        points = in_band(points, measurement.get("band_mhz"))
         if points:
             series.append((name, points))
     # Прямое направление первым: S21, затем S12.

@@ -58,3 +58,12 @@ def _reset_stage_name_loader():
     set_stage_name_loader(None)
     yield
     set_stage_name_loader(None)
+
+
+@pytest.fixture
+def stats_from_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Старые тесты считают за даты до пробного периода: отсечку статистики (STATS_SINCE) убираем."""
+    from datetime import datetime
+
+    from app.modules.production import norm_fact
+    monkeypatch.setattr(norm_fact, "STATS_SINCE", datetime(2000, 1, 1, tzinfo=norm_fact.MOSCOW))
