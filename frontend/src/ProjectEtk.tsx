@@ -23,7 +23,7 @@ import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatMinutes, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
-import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode } from "./etkDocOps";
+import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
@@ -925,7 +925,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
     {list.length > 0 && !task && <TdIssuesPanel cardId={card.id} canEdit={canEdit} />}
-    {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {card.review_note}</div>}
+    {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {reviewNoteText(card.review_note)}</div>}
     {warnings(card.document).length > 0 && <details className="etk-warnings"><summary>Предупреждения сборки · {warnings(card.document).length}</summary>
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
     <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}

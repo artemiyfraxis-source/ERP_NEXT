@@ -52,6 +52,11 @@ export function opCode(operation: EtkDocOperation): string {
   return /^без кода$/i.test(code) ? "" : code;
 }
 
+/** Текст пометки «Нужна проверка технолога» без её собственного начала: заголовок плашки уже его говорит. */
+export function reviewNoteText(note: string): string {
+  return note.replace(/^\s*нужна проверка технолога:\s*/i, "");
+}
+
 /** Вторая строка пункта маршрута: код карты операции и сторона/разъём; номер разъёма без букв не показываем. */
 export function navSub(operation: EtkDocOperation, withCode = true): string {
   const connector = String(operation.connector || "").trim();
