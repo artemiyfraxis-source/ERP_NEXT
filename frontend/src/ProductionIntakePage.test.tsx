@@ -81,13 +81,15 @@ describe("доска по стадиям", () => {
     expect(production[0].textContent).toContain("591К.3");
     expect(production[0].querySelector(".kb-list")!.textContent).toContain("цех сдал 20 из 40");
     expect(production[0].textContent).not.toMatch(/срок|прогноз/);
-    // Три группы: «Цех сдал» и «В работе» открыты, «В ожидании» свёрнута — только счётчик.
-    expect(within(column("Производство")).getByRole("button", { name: /Цех сдал — принять на склад · 1 проект · 1 КБ/ })).toHaveAttribute("aria-expanded", "true");
-    expect(within(column("Производство")).getByRole("button", { name: /В работе в цехе · 0 проектов/ })).toHaveAttribute("aria-expanded", "true");
-    expect(within(column("Производство")).getByRole("button", { name: /В ожидании · 1 проект/ })).toHaveAttribute("aria-expanded", "false");
+    // Группы — наши этапы: «В работе» открыта (там КБ, сданная цехом), «Новый» свёрнут — только счётчик.
+    expect(within(column("Производство")).getByRole("button", { name: /В работе · 1 проект · 1 КБ/ })).toHaveAttribute("aria-expanded", "true");
+    expect(within(column("Производство")).getByRole("button", { name: /Новый · 1 проект · 1 КБ/ })).toHaveAttribute("aria-expanded", "false");
+    expect(within(column("Производство")).queryByRole("button", { name: /Цех сдал|В ожидании/ })).toBeNull();
+    expect(production[0].querySelector(".kb-list td.nm")!.textContent).toBe("Жгут");
     expect(screen.queryByText("КБ7")).toBeNull();
-    fireEvent.click(within(column("Производство")).getByRole("button", { name: /В ожидании/ }));
+    fireEvent.click(within(column("Производство")).getByRole("button", { name: /Новый/ }));
     expect(screen.getByText("КБ7")).toBeInTheDocument();
+    expect(screen.getByText("Шлейф")).toBeInTheDocument();
     expect(column("Производство").textContent).not.toMatch(/ждёт запуска|ничего не сдал/);
     expect(cardsIn("Принято").map((card) => card.textContent)).toEqual([expect.stringContaining("591К.3"), expect.stringContaining("710К.2"), expect.stringContaining("690К.1")]);
     expect(cardsIn("Принято")[0].querySelector(".kb-list")!.textContent).toMatch(/КБ1.*6.шт.*ГП\.26\.0000001.*можно упаковать/);
@@ -109,13 +111,13 @@ describe("доска по стадиям", () => {
     expect(closed.textContent).not.toMatch(/СДЭК|отгружено/);
   });
 
-  it("«В работе в цехе» — однострочная карточка «проект · заказчик» и «N КБ · не сдано»", async () => {
+  it("КБ в работе, ничего не сдано: карточка со строками «КБ · название · в работе» в группе «В работе»", async () => {
     intakeRows = [row({ project: "663К.1", customer: "НПК", item_index: "КБ1", delivered: "0", accepted: "0", remaining: "40" }), row({ project: "663К.1", customer: "НПК", item_index: "КБ2", delivered: "0", accepted: "0", remaining: "40" })];
     await load();
     const card = cardsIn("Производство")[0];
-    expect(card).toHaveClass("is-closed");
-    expect(card.textContent).toContain("2 КБ · не сдано");
-    expect(within(column("Производство")).getByRole("button", { name: /В работе в цехе · 1 проект · 2 КБ/ })).toBeInTheDocument();
+    expect(card).not.toHaveClass("is-closed");
+    expect([...card.querySelectorAll(".kb-list tr")].map((tr) => tr.textContent)).toEqual(["КБ1·Жгутв работе", "КБ2·Жгутв работе"].map((text) => expect.stringContaining(text.replace("·", ""))));
+    expect(within(column("Производство")).getByRole("button", { name: /В работе · 1 проект · 2 КБ/ })).toBeInTheDocument();
   });
 
   it("«ОТГ» нет ни на доске, ни в окне карточки", async () => {

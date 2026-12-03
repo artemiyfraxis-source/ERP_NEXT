@@ -244,6 +244,23 @@ it("hides an МФУ-or-scanner tile the agent has not seen for a day until «П�
   expect(screen.getByText("Сканер Color Network ScanGear 2 USB")).toBeTruthy();
 });
 
+it("«Принтеры и МФУ»: one Canon is one tile that tells the printer and the scanner apart, a gone one is hidden at once", async () => {
+  const canon: MachineRow = { ...TSC, key: "printer:pc-a:canon", name: "МФУ Canon iR C3326", device: "Canon iR C3326 (UFR II)", pc: "DESKTOP-PTA57QF",
+    link: { code: "ok", text: "На связи", tone: "ok" }, state: { text: "Принтер виден · Сканер не найден", tone: "warn" },
+    station: { kind: "mfp", machine_id: "pc-a", scanners: ["own", "sg"], printers: ["Canon iR C3326 (UFR II)"], aliases: ["Canon iR C3326 UFR II"] }, stale: false };
+  const removed: MachineRow = { ...canon, key: "printer:pc-o:canon", name: "Принтер документов Canon iR C3326", pc: "DESKTOP-5O46RH6",
+    link: { code: "stale", text: "Нет связи с ПК", tone: "danger" }, state: { text: "Принтер не найден", tone: "warn" },
+    station: { kind: "mfp", machine_id: "pc-o", scanners: [], printers: ["Canon iR C3326 ( )"], aliases: [] }, stale: true };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ now: "2026-12-03T10:00:00+03:00", rows: [canon, removed], families: FAMILIES }));
+  render(<MachinesPage />);
+  const tile = (await screen.findByText("МФУ Canon iR C3326")).closest("button")!;
+  expect(within(tile).getByText("Принтер виден · Сканер не найден")).toBeTruthy();
+  expect(screen.queryByText("Принтер документов Canon iR C3326")).toBeNull();
+  expect(screen.getAllByText(/Canon iR C3326/).filter((node) => node.tagName !== "OPTION")).not.toHaveLength(0);
+  expect(screen.getByRole("checkbox", { name: /Показать отключённые/ }).closest("label")!.textContent).toBe("Показать отключённые1");
+});
+
 it("a row whose group the API does not list stands in its own group before «Прочее»", async () => {
   const odd: MachineRow = { ...TWISTER, key: "machine:u12", equipment_id: "u12", inventory: "ОБ.012", family: "Плазма" };
   const other: MachineRow = { ...TWISTER, key: "machine:u13", equipment_id: "u13", inventory: "ОБ.013", family: "Прочее" };

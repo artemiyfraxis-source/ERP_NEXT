@@ -18,9 +18,29 @@ export type ColumnId = "production" | "accepted" | "packed" | "to_ship" | "shipp
 export const COLUMNS: ReadonlyArray<readonly [ColumnId, string]> = [
   ["production", "Производство"], ["accepted", "Принято"], ["packed", "Упаковано"], ["to_ship", "На отгрузку"], ["shipped", "Отгружено"],
 ];
-/** «Цех сдал — принять на склад», «В работе в цехе», «В ожидании»: три группы колонки «Производство». */
+/** Общий вид карточки колонки «Производство»: сдано цехом / в работе / ждёт запуска. Группы колонки — слова этапа КБ (`BoardCard.stage`). */
 export type ProductionGroup = "handed" | "work" | "waiting";
-export const GROUPS: ReadonlyArray<readonly [ProductionGroup, string]> = [["handed", "Цех сдал — принять на склад"], ["work", "В работе в цехе"], ["waiting", "В ожидании"]];
+/** Этапы КБ в порядке их хода, как в `ProjectStatus` (владелец 03.12: группы колонки «Производство» — наши статусы). */
+const STAGE_ORDER = ["Новый", "В работе", "Готово", "ОТК", "ОТК пройден", "Принято складом", "Упаковано", "Отгружено"];
+const stageOrder = (stage: string) => STAGE_ORDER.indexOf(stage);
+/** «Новый» и всё, чего нет в списке этапов, свёрнуто: до «В работе» цеху ещё нечего сдавать. Группа, где есть сданное цехом и не принятое
+ *  складом, открыта всегда по умолчанию — иначе приёмка спрятана. */
+export const foldedByDefault = (stage: string, cards: BoardCard[] = []) => stageOrder(stage) < stageOrder("В работе") && !cards.some((card) => card.group === "handed");
+/** Сколько КБ группы ждут приёмки — для заголовка свёрнутой группы. */
+export const handedCount = (cards: BoardCard[]) => cards.reduce((sum, card) => sum + (card.group === "handed" ? card.kbRows.length : 0), 0);
+/** Карточка, открытая в окне, пропала после перезагрузки (КБ ушли на другой этап, id другой): тот же проект с теми же КБ, иначе тот же проект. */
+export function refindCard(cards: BoardCard[], previous: BoardCard): BoardCard | null {
+  if (previous.shipment || !previous.id.startsWith("p:")) return null;
+  const same = cards.filter((card) => !card.shipment && card.project === previous.project);
+  const had = new Set(previous.kbs.map((kb) => kb.item_index));
+  return same.find((card) => card.kbs.some((kb) => had.has(kb.item_index))) ?? same.find((card) => card.column === previous.column) ?? same[0] ?? null;
+}
+/** Группы колонки «Производство»: по этапу, ближние к складу первыми (ОТК пройден, ОТК, Готово, В работе, Новый), неизвестные слова — в конце. */
+export function productionGroups(cards: BoardCard[]): Array<{ stage: string; cards: BoardCard[] }> {
+  const byStage = new Map<string, BoardCard[]>();
+  for (const card of cards) if (card.column === "production") byStage.set(card.stage, [...(byStage.get(card.stage) ?? []), card]);
+  return [...byStage].map(([stage, list]) => ({ stage, cards: list })).sort((a, b) => stageOrder(b.stage) - stageOrder(a.stage) || a.stage.localeCompare(b.stage, "ru"));
+}
 /** Сколько карточек колонка показывает сразу и сколько добавляет «ещё N». */
 export const PAGE_SIZE = 20;
 
@@ -34,12 +54,16 @@ export type Role = "manager" | "warehouse";
 export interface Todo { manager: string[]; warehouse: string[] }
 export interface Pill { text: string; tone: "ok" | "warn" | "info" | "wait" }
 /** Строка списка КБ на карточке: «КБ1 | 500 шт | ГРН | можно упаковать». */
-export interface KbRow { index: string; qty: string; grns: string[]; pill: Pill | null; note?: string }
+export interface KbRow { index: string; name: string; qty: string; grns: string[]; pill: Pill | null; note?: string }
 
 export interface BoardCard {
   id: string;
   column: ColumnId;
   group?: ProductionGroup;
+  /** Этап КБ карточки производства («Готово», «В работе»…): по нему группы колонки; у остальных карточек пусто. */
+  stage: string;
+  /** КБ карточки производства, до которых цех дошёл (в работе или сдано): только их можно принять, в том числе досрочно. */
+  started: IntakeRow[];
   project: string;
   customer: string;
   /** КБ карточки: для проекта — строки приёмки; для отправки — пусто (строки в `shipment.lines`). */
@@ -78,7 +102,14 @@ export interface BoardCard {
 
 const norm = (text: string) => text.trim().toUpperCase();
 const SHORT = 24;
+/** Сколько строк КБ показывает карточка, где цех ещё ничего не сдал; остальные — «ещё N КБ». */
+const KB_ROWS = 3;
 const short = (name: string, limit = SHORT) => name.length > limit ? `${name.slice(0, limit - 1).trimEnd()}…` : name;
+
+/** Все КБ с полными именами — подсказка строки КБ у отправок: «КБ1 Жгут…, КБ2 Кабель…». */
+export function kbFull(items: Array<{ item_index: string; name: string }>): string {
+  return [...new Map(items.map((item) => [item.item_index, item])).values()].map((item) => `${item.item_index} ${item.name}`.trim()).join(", ");
+}
 
 /** Строка КБ: одна — с полным коротким именем, до трёх — «КБ1 Имя, КБ2 Имя», остальные — «и ещё N». */
 export function kbSummary(items: Array<{ item_index: string; name: string }>): string {
@@ -256,31 +287,34 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
   for (const [project, kbs] of byProject) {
     const customer = kbs[0].customer;
     const piecesOf = (kb: IntakeRow) => board.pieces.get(kbKey(kb))!;
-    const base = { project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
-    const live = kbs.filter((kb) => piecesOf(kb).production > 0 || piecesOf(kb).ready > 0);
-    if (live.length) {
-      const handedKbs = live.filter((kb) => piecesOf(kb).ready > 0);
-      const early = live.some((kb) => num(kb.remaining) > 0);
+    const base = { stage: "", started: [] as IntakeRow[], project, customer, code: "", gaps: false, sortDay: "", closed: false, brief: "", more: "", shipReady: false, todo: NO_TODO };
+    // Карточка — проект на этапе КБ: КБ проекта на разных этапах расходятся по своим группам. Приёмка — действие карточки, не группа:
+    // всё, что цех сдал и склад не принял, остаётся строкой «цех сдал … · ждёт приёмки» и кнопкой «Принять» на любом этапе.
+    const inShop = kbs.filter((kb) => { const own = piecesOf(kb); return own.production > 0 || own.ready > 0 || own.waiting > 0; });
+    const byStage = new Map<string, IntakeRow[]>();
+    for (const kb of inShop) { const stage = (kb.stage || kb.project_stage || "").trim() || "Без этапа"; byStage.set(stage, [...(byStage.get(stage) ?? []), kb]); }
+    for (const [stage, members] of byStage) {
+      const handedKbs = members.filter((kb) => piecesOf(kb).ready > 0);
+      const rest = members.filter((kb) => piecesOf(kb).ready <= 0);
+      const working = members.some((kb) => piecesOf(kb).production > 0);
+      const idle = (kb: IntakeRow) => piecesOf(kb).production > 0 ? "в работе" : "не начато";
+      const restRow = (kb: IntakeRow): KbRow => ({ index: kb.item_index, name: kb.name, qty: idle(kb), grns: [], pill: null });
+      const common = { ...base, id: `p:${project}:${stage}`, column: "production" as const, stage, started: members.filter((kb) => piecesOf(kb).production > 0 || piecesOf(kb).ready > 0), kbs: members, kbLine: kbSummary(members), kbShort: kbCompact(members), kbCount: members.length,
+        blocker: null, deadline: nextDeadline(members), search: projectSearch(members) };
       if (handedKbs.length) {
         const pill: Pill = { text: "ждёт приёмки", tone: "info" };
-        const others = live.length - handedKbs.length;
-        cards.push({ ...base, id: `p:${project}:handed`, column: "production", group: "handed", kbs: live, kbLine: kbSummary(handedKbs), kbShort: kbCompact(handedKbs), kbCount: handedKbs.length,
+        cards.push({ ...common, group: "handed",
           kbRows: handedKbs.map((kb) => {
             const ready = piecesOf(kb).ready; const ordered = num(kb.needed) > 0 ? num(kb.needed) : ready;
-            return { index: kb.item_index, qty: ready >= ordered ? `цех сдал все ${formatNumber(ready)}` : `цех сдал ${formatNumber(ready)} из ${formatNumber(ordered)}`, grns: [], pill };
+            return { index: kb.item_index, name: kb.name, qty: ready >= ordered ? `цех сдал все ${formatNumber(ready)}` : `цех сдал ${formatNumber(ready)} из ${formatNumber(ordered)}`, grns: [], pill };
           }),
-          more: others > 0 ? `ещё ${others} КБ в работе, цех их пока не сдавал` : "", blocker: null, deadline: nextDeadline(live), search: projectSearch(live),
+          more: rest.length > 0 ? `ещё ${rest.length} КБ в работе, цех их пока не сдавал` : "",
           action: rights.canWarehouse ? { id: "accept", label: `Принять ${handedKbs.length === 1 ? handedKbs[0].item_index : `${handedKbs.length} КБ`}…` } : null, extra: [] });
       } else {
-        cards.push({ ...base, id: `p:${project}:work`, column: "production", group: "work", kbs: live, kbLine: kbSummary(live), kbShort: kbCompact(live), kbCount: live.length, kbRows: [],
-          brief: live.length === 1 ? `${live[0].item_index} · не сдано` : `${live.length} КБ · не сдано`, blocker: null, deadline: nextDeadline(live), search: projectSearch(live),
-          action: null, extra: rights.canWarehouse && early ? [{ id: "accept", label: "Принять досрочно…" }] : [] });
+        const early = rights.canWarehouse && members.some((kb) => piecesOf(kb).production > 0 && num(kb.remaining) > 0);
+        cards.push({ ...common, group: working ? "work" : "waiting", kbRows: rest.slice(0, KB_ROWS).map(restRow),
+          more: rest.length > KB_ROWS ? `ещё ${rest.length - KB_ROWS} КБ` : "", action: null, extra: early ? [{ id: "accept", label: "Принять досрочно…" }] : [] });
       }
-    }
-    const waiting = kbs.filter((kb) => piecesOf(kb).waiting > 0);
-    if (waiting.length) {
-      cards.push({ ...base, id: `p:${project}:waiting`, column: "production", group: "waiting", kbs: waiting, kbLine: kbSummary(waiting), kbShort: kbCompact(waiting), kbCount: waiting.length,
-        kbRows: [], blocker: null, deadline: nextDeadline(waiting), search: projectSearch(waiting), action: null, extra: [] });
     }
     const stock = kbs.filter((kb) => packable(kb) > 0);
     if (stock.length) {
@@ -295,7 +329,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       if (blocked.length) candidates.push(["manager", permit]);
       const action = mine(candidates);
       cards.push({ ...base, id: `p:${project}:accepted`, column: "accepted", kbs: stock, kbLine: kbSummary(stock), kbShort: kbCompact(stock), kbCount: stock.length,
-        kbRows: stock.map((kb) => ({ index: kb.item_index, qty: qtyText(packable(kb), kb.unit), grns: uniq(actShares(kb, shipments).map((share) => share.grn).filter(Boolean)),
+        kbRows: stock.map((kb) => ({ index: kb.item_index, name: kb.name, qty: qtyText(packable(kb), kb.unit), grns: uniq(actShares(kb, shipments).map((share) => share.grn).filter(Boolean)),
           pill: blocked.includes(kb) ? { text: "нет разрешения", tone: "warn" as const } : { text: "можно упаковать", tone: "ok" as const } })),
         deadline: nextDeadline(stock), search: projectSearch(stock), blocker, action,
         todo: { manager: blocked.length ? [`разрешить упаковку ${kbCompact(blocked)}`] : [], warehouse: [] },
@@ -360,14 +394,15 @@ export function buildBoard({ rows, shipments, addressees, rights, now = new Date
       action = mine(candidates);
     }
     if (stage === "shipped" && !brief) brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
+    const shipmentKbShort = (list: typeof kbs) => new Set(list.map((line) => `${line.project}\u0000${line.item_index}`)).size === 1 && list[0].name.trim() ? `${list[0].item_index} · ${list[0].name}` : kbCompact(list);
     const shown = column === "shipped" ? [] : kbs;
     const kbRows: KbRow[] = shown.map((line, index) => ({
-      index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill,
+      index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, name: line.name, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill,
       ...(column === "to_ship" && index === 0 ? { note: [delivery, shipment.upd_number ? `УПД № ${shipment.upd_number}` : ""].filter(Boolean).join(" · ") } : {}),
     }));
     cards.push({
-      id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], shipment,
-      kbLine: kbSummary(kbs), kbShort: kbCompact(kbs), closed, kbCount: new Set(shipment.lines.filter((line) => num(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size,
+      id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], stage: "", started: [], shipment,
+      kbLine: kbFull(kbs), kbShort: shipmentKbShort(kbs), closed, kbCount: new Set(shipment.lines.filter((line) => num(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size,
       kbRows, more: "", brief, todo, shipReady, blocker, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
       code: column === "accepted" ? "" : shipment.pl_number, search: [shipmentSearch(shipment).join(" "), shipment.customer, shipmentTitle(shipment)].join(" "),
       sortDay: shipment.shipped_at ?? "",
@@ -404,5 +439,5 @@ export function acceptPlan(kbs: IntakeRow[], piecesReady: (kb: IntakeRow) => num
 /** КБ карточки, которые можно принять: сданные цехом, а если таких нет — все, что ещё можно принять досрочно. */
 export function acceptable(card: BoardCard, piecesReady: (kb: IntakeRow) => number): IntakeRow[] {
   const ready = card.kbs.filter((kb) => piecesReady(kb) > 0);
-  return ready.length ? ready : card.kbs.filter((kb) => num(kb.remaining) > 0);
+  return ready.length ? ready : card.started.filter((kb) => num(kb.remaining) > 0);
 }
