@@ -100,6 +100,10 @@
 .qc-task-sub { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .qc-task-batches, .qc-task-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
 .qc-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px; }
+.qc-otk-actions { padding: 6px 0; }
+.qc-otk-actions .qc-print-all { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.qc-tile-sample { font-size: 11px; font-weight: 600; color: var(--tone-info, var(--primary)); text-transform: uppercase; letter-spacing: .02em; }
+.qc-otk-outside { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; font-size: 13px; }
 .qc-tile { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .qc-tile.selected { border-color: var(--primary); background: var(--sheet-selected); }
 .qc-tile-open { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 0; border: 0; background: none; color: inherit;

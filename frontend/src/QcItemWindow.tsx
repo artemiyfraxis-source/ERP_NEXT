@@ -64,7 +64,7 @@ export function QcItemWindow(props: Omit<Parameters<typeof QcItemPanel>[0], "onL
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годен» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0 }: {
+export function QcItemPanel({ serialId, canQuality, instruments, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "" }: {
   serialId: string;
   canQuality: boolean;
   /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
@@ -78,6 +78,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   onMeasure?: () => void;
   /** Обновить замер (панель ВАЦ записала новый): меняется — карточка перечитывается. */
   refreshKey?: number;
+  /** Карточка задания: номер образца, по которому принимается это изделие (выборочный контроль ОТК). */
+  sampleOf?: string;
 }) {
   const [card, setCard] = useState<QcItemCard | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -134,13 +136,15 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     }));
   };
   const problems = card ? acceptProblems(card) : [];
+  // Выборочный контроль: изделие вне выборки не проверяется — партия принимается по образцу (одним действием на карточке задания).
+  const outside = Boolean(item && item.otk_control && item.otk_control.mode !== "all" && item.otk_sample === false);
   // «Печать паспорта» принятого изделия: в строке «Паспорт» чек-листа, без неё (ЭТК без «Паспорта по ВАЦ») — внизу.
   const passportActions = card ? <span className="qc-result-actions">
     <button type="button" className="secondary small" disabled={busy} onClick={() => void printPassport()}>Печать паспорта</button>
     <a className="link-button" href={productionApi.vswrPassportPdfUrl(card.item.task.id, card.item.position)} target="_blank" rel="noreferrer">Открыть PDF</a>
     <small className="muted">двусторонняя печать</small>
   </span> : null;
-  const passportBelow = Boolean(card && canPrint && card.item.state === "accepted" && card.machine.vna && card.measurements.length > 0
+  const passportBelow = Boolean(card && canPrint && card.item.state === "accepted" && card.item.passport_available
     && !card.checks.some((check) => check.kind === "passport"));
 
   async function openUpload(capture: boolean) {
@@ -193,7 +197,13 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && <p className="warning-inline" role="status">{item.blocked}</p>}
-        <div className="table-wrap"><table className="grid qc-item-checks" aria-label="Чек-лист ОТК изделия">
+        {outside && <div className="qc-otk-outside" role="status">
+          <b>{item.accepted_by_sample ? "Принято по выборке" : `Вне выборки — принимается по образцу${sampleOf ? ` ${sampleOf}` : ""}`}</b>
+          <span className="muted">{item.accepted_by_sample ? `Контроль ОТК: ${item.otk_control?.text}${sampleOf ? ` · образец ${sampleOf}` : ""}`
+            : item.otk_control?.mode === "none" ? "Проверка не требуется — партию принимает кнопка «Принять партию без проверки» в карточке задания."
+              : `Контроль ОТК: ${item.otk_control?.text}. Изделие примет кнопка «Принять по выборке» в карточке задания, когда образец годен.`}</span>
+        </div>}
+        {!outside && <div className="table-wrap"><table className="grid qc-item-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Критерий</th>
             <th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Результат</th></tr></thead>
           <tbody>{card.checks.map((check) => <Fragment key={check.position}><tr className={check.required ? undefined : "qc-optional"}>
@@ -241,8 +251,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
           </tr>
           {card.loss && card.loss.after === check.position && <LossRow loss={card.loss} tools={card.vswr?.instrument || check.tools} />}
           </Fragment>)}</tbody>
-        </table></div>
-        {card.measurements.length > 0 && <details className="qc-history">
+        </table></div>}
+        {!outside && card.measurements.length > 0 && <details className="qc-history">
           <summary>Замеры изделия: {card.measurements.length}</summary>
           <table className="grid" aria-label="Замеры КСВН изделия"><thead><tr><th scope="col">Дата</th><th scope="col">СИ</th>
             <th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">Частота, МГц</th><th scope="col">Вердикт</th><th scope="col">Контролёр</th><th scope="col">Файл</th></tr></thead>
@@ -264,13 +274,14 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Вернуть на доработку</button>
           </div>
         </form> : <>
-          {editable && problems.length > 0 && <small className="muted qc-problems" role="status">«Годен» — когда: {problems.join("; ")}.</small>}
+          {editable && !outside && problems.length > 0 && <small className="muted qc-problems" role="status">«Годен» — когда: {problems.join("; ")}.</small>}
           <div className="form-actions">
-            {passportBelow && passportActions}
+            {passportBelow && !outside && passportActions}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>Вернуть на доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
-            {editable && <button type="button" className="primary small" disabled={busy || problems.length > 0}
+            {/* Вне выборки «Годен» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
+            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0}
               onClick={() => { let printed = ""; void write(async () => { printed = acceptedText((await qualityApi.decide(serialId, { version: card.item.version, decision: "accept" })).passport); },
                 () => { if (printed) setNotice(printed); }); }}>Годен</button>}
           </div>

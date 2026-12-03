@@ -27,6 +27,7 @@ from app.modules.techcards.td_sto import section_designation, sto_defects, sto_r
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 
+from .otk_sample import OtkState, otk_state
 from .coax_vswr_api import NO_ETK_REASON, CoaxRefs, _norm_result, _num, _task, _task_etk, coax_config, etk_control, loss_norm_result, task_measured, task_norm, undefined_norm
 
 router = APIRouter(prefix="/api/production/qc", tags=["production"])
@@ -112,13 +113,16 @@ def _sto_ref(sections: list[str]) -> str:
     return "; ".join(f"{designation}, разд. {', '.join(parts)}" for designation, parts in grouped.items())
 
 
-def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[str, Any]) -> dict[str, Any]:
+def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[str, Any],
+                   otk: OtkState | None = None) -> dict[str, Any]:
     latest: dict[UUID, VswrMeasurement] = {}
     for item in list_vswr_for_task(task.id, uow_factory()):
         latest[item.serial_id] = item
     units = []
     measured = 0
-    required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+    # Мерить — по «Контролю КСВН» и «Контролю ОТК» (образцы выборки; сплошной контроль — все по КСВН).
+    required = [position for position in range(1, task.quantity + 1)
+                if (otk.measured(control, position) if otk is not None else vswr_in_sample(control, position))]
     with uow_factory() as uow:
         for position in range(1, task.quantity + 1):
             serial = uow.serials.by_position(task.id, position)
@@ -185,13 +189,14 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
     steps = _control_steps(operations)
     coax = coax_config(document) is not None
     vswr = None
-    context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None}
+    otk = otk_state(uow_factory, task, document)
+    context: dict[str, Any] = {"document": document, "etk": etk, "coax": coax, "control": None, "otk": otk}
     if coax:
         norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
                 else undefined_norm(NO_ETK_REASON))
         control = etk_control(document, norm)
-        vswr = _vswr_progress(uow_factory, task, control, norm)
+        vswr = _vswr_progress(uow_factory, task, control, norm, otk)
         shown = _norm_result(norm)
         context.update(control=control, basis=shown["basis"], source=shown["source"],
                        loss_norm=loss_norm_result(norm))

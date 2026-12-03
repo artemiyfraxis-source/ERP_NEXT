@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COAX_SHIELD_OPTIONS, coaxFromFields, coaxVswrCustProblem, coaxVswrCustStricter, coaxVswrCustomer_, componentsVswrMax, withCoaxVswrFromConfig, coaxShieldKind_, coaxRecordFields, savedComplex, applyGrapherGroups, applyOpOrder, grapherLengthText, emptyState, initState, makeGen, opOrderFromConfig, parsePinList_, pluralRu, terFromFields, updateEndpoint, type CoaxVswrCustForm, type GenData, type GenState, type OpSpec } from "./tcGenLogic";
+import { COAX_SHIELD_OPTIONS, coaxFromFields, coaxVswrCustProblem, coaxVswrCustStricter, coaxVswrCustomer_, componentsVswrMax, withCoaxVswrFromConfig, otkControl_, withOtkFromConfig, coaxShieldKind_, coaxRecordFields, savedComplex, applyGrapherGroups, applyOpOrder, grapherLengthText, emptyState, initState, makeGen, opOrderFromConfig, parsePinList_, pluralRu, terFromFields, updateEndpoint, type CoaxVswrCustForm, type GenData, type GenState, type OpSpec } from "./tcGenLogic";
 import { genCards } from "./routeCards";
 import { deriveRoute, type RouteOp } from "./routeLogic";
 
@@ -978,5 +978,31 @@ describe("коакс: норма заказчика (КД) задаётся на
     expect(coaxVswrCustStricter(customer, 2.06)).toBe(true);
     expect(coaxVswrCustStricter(customer, 1.4)).toBe(false);
     expect(coaxVswrCustStricter(customer, null)).toBe(false);
+  });
+});
+
+describe("«Контроль ОТК» КБ (03.12)", () => {
+  const base = () => initState(data(interboard));
+  const cfg = (S: GenState) => makeGen(data(interboard), S).buildConfig() as Record<string, any>;
+
+  it("«Каждое изделие» по умолчанию: ключа нет, конфиг не меняется", () => {
+    expect(cfg(base())).not.toHaveProperty("otkControl");
+    expect(cfg({ ...base(), otkMode: "all" })).not.toHaveProperty("otkControl");
+  });
+
+  it("пишет режим в build_config.otkControl; «1 из N» — N не меньше 2, иначе 50", () => {
+    expect(cfg({ ...base(), otkMode: "batch" }).otkControl).toEqual({ mode: "batch", every: null });
+    expect(cfg({ ...base(), otkMode: "none" }).otkControl).toEqual({ mode: "none", every: null });
+    expect(cfg({ ...base(), otkMode: "sample", otkEvery: "25" }).otkControl).toEqual({ mode: "sample", every: 25 });
+    expect(otkControl_({ otkMode: "sample", otkEvery: "1" })).toEqual({ mode: "sample", every: 50 });
+    expect(otkControl_({ otkMode: "sample", otkEvery: "" })).toEqual({ mode: "sample", every: 50 });
+  });
+
+  it("собранная карта возвращает режим в форму; нет ключа — «каждое изделие» без лишних полей", () => {
+    expect(withOtkFromConfig(base(), { otkControl: { mode: "sample", every: 30 } })).toMatchObject({ otkMode: "sample", otkEvery: "30" });
+    expect(withOtkFromConfig(base(), { otkControl: { mode: "batch", every: null } }).otkMode).toBe("batch");
+    const plain = withOtkFromConfig(base(), { mode: "inter" });
+    expect(plain).not.toHaveProperty("otkMode");
+    expect(withOtkFromConfig({ ...base(), otkMode: "none" }, {})).not.toHaveProperty("otkMode");
   });
 });

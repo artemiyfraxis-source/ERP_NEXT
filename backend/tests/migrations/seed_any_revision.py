@@ -403,6 +403,17 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     ("production_passport_documents", "pdf"): lambda i: b"%PDF-1.3 seed",
     ("production_passport_documents", "sha256"): lambda i: hashlib.sha256(b"%PDF-1.3 seed").hexdigest(),
     ("production_passport_documents", "issued_by"): lambda i: "seed",
+    # 0236 batch passport archive: «ПС.…» number (unique at version 1), a «batch:» basis, «FRX.…» first/last numbers.
+    ("production_batch_passport_documents", "number"): lambda i: f"ПС.1.КБ1.П{i + 1}",
+    ("production_batch_passport_documents", "basis_key"): lambda i: f"batch:seed{i}",
+    ("production_batch_passport_documents", "version"): lambda i: 1,
+    ("production_batch_passport_documents", "quantity"): lambda i: 1,
+    ("production_batch_passport_documents", "first_factory_number"): lambda i: f"FRX.1.КБ1.{i + 1}",
+    ("production_batch_passport_documents", "last_factory_number"): lambda i: f"FRX.1.КБ1.{i + 1}",
+    ("production_batch_passport_documents", "file_name"): lambda i: "Паспорт на партию.pdf",
+    ("production_batch_passport_documents", "pdf"): lambda i: b"%PDF-1.3 seed",
+    ("production_batch_passport_documents", "sha256"): lambda i: hashlib.sha256(b"%PDF-1.3 seed").hexdigest(),
+    ("production_batch_passport_documents", "issued_by"): lambda i: "seed",
     # A VSWR band is from < to and its peak lies inside (0142_production_vswr_measurements).
     ("production_vswr_measurements", "band_from_mhz"): lambda i: Decimal(1),
     ("production_vswr_measurements", "band_to_mhz"): lambda i: Decimal(8800),

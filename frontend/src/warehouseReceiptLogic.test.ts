@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
-  applyHints, applyLearning, deactivateLearning, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
+  applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
   splitArticleCell, splitArticleMaker, type ReceiptLine,
 } from "./warehouseReceiptLogic";
@@ -318,4 +318,32 @@ it("server nulls and numbers never reach .trim() (owner 23.10: «trim» error in
   const fromReceipt = headerFromReceipt({ warehouse: "ЦАР", supplier: null, invoice_number: null, upd_number: null, purpose: null,
     invoice_date: null, upd_date: null } as unknown as WarehouseReceipt);
   expect(headerFields(fromReceipt, "")).toMatchObject({ supplier: "", purpose: "Склад" });
+});
+
+it("a line needs «Тип» from the list and «Наименование»; a bought material needs № УПД or «—» and the scan", () => {
+  const choices = ["Соединитель", "Кабель"];
+  const problemText = (...args: Parameters<typeof lineProblem>) => lineProblem(...args)?.text ?? "";
+  const header = { ...emptyHeader(), upd_number: "123" };
+  const ok = filled({ article: "A", quantity: "1", item_type: "соединитель ", name: "Разъём", grn_category: "PPM" });
+  expect(problemText(ok, choices, header, "/scan")).toBe("");
+  expect(problemText(ok, choices, header, "")).toBe("Приложите скан или файл УПД поставки");
+  expect(problemText(ok, choices, { ...header, upd_number: " " }, "/scan")).toBe("Укажите № УПД поставки или «—», если УПД нет");
+  expect(problemText(ok, choices, { ...header, upd_number: "—" }, "")).toBe("");
+  expect(problemText({ ...ok, grn_category: "GOS" }, choices, emptyHeader(), "")).toBe("");
+  expect(problemText({ ...ok, item_type: "", name: "" }, choices, header, "/scan")).toBe("Укажите тип и наименование");
+  expect(problemText({ ...ok, name: "" }, choices, header, "/scan")).toBe("Укажите наименование");
+  expect(problemText({ ...ok, item_type: "Разьемчик" }, choices, header, "/scan")).toBe("Тип «Разьемчик» не из списка: выберите тип из списка");
+  expect(problemText({ ...ok, item_type: "Разьемчик" }, [], header, "/scan")).toBe("");  // no list loaded: the server checks
+  expect(lineProblem({ ...ok, name: "" }, choices, header, "/scan")?.cells).toEqual(["name"]);
+  expect(lineProblem(ok, choices, { ...header, upd_number: "" }, "/scan")?.cells).toEqual([]);
+  expect(listedType("  кабель ", choices)).toBe("Кабель");
+  expect(listedType("", choices)).toBeNull();
+});
+
+it("warns when the article cell holds a name, not a code", () => {
+  expect(articleLooksLikeName(filled({ article: "Разъём SMA", name: "" }))).toBe(true);
+  expect(articleLooksLikeName(filled({ article: "SMA-KY", name: "sma-ky" }))).toBe(true);
+  expect(articleLooksLikeName(filled({ article: "SMA-KY", name: "Разъём SMA" }))).toBe(false);
+  expect(articleLooksLikeName(filled({ article: "МГТФ 0,12", name: "Провод МГТФ" }))).toBe(false);
+  expect(articleLooksLikeName(filled({ article: "", name: "" }))).toBe(false);
 });

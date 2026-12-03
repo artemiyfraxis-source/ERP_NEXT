@@ -786,6 +786,71 @@ def vswr_in_sample(control: Mapping[str, Any] | None, position: int) -> bool:
     return True
 
 
+# «Контроль ОТК» генератора (владелец 03.12.2026: «заказ на 500 шт. ... опционально делать проверку выборочно одной шт
+# из всех или из 50, как я решу в генераторе, или вообще проверки не будет; и на основе этого выдавать паспорт на
+# партию»). Партия — одно производственное задание (ПЗ): позиция изделия = его порядковый номер в задании (заводской k).
+OTK_SAMPLE_EVERY = 50
+OTK_MODES = frozenset({"all", "batch", "sample", "none"})
+
+
+def otk_control_value(raw: object) -> dict[str, Any]:
+    """`build_config.otkControl` → {mode: "all" | "batch" | "sample" | "none", every: N ≥ 2 for "sample", else None}.
+    Not set or not readable — «каждое изделие» (`all`): the ETK reads as before the setting; a bad N — 50."""
+    if not isinstance(raw, Mapping) or raw.get("mode") not in OTK_MODES:
+        return {"mode": "all", "every": None}
+    if raw["mode"] != "sample":
+        return {"mode": raw["mode"], "every": None}
+    try:
+        every = int(raw.get("every"))
+    except (TypeError, ValueError):
+        every = OTK_SAMPLE_EVERY
+    return {"mode": "sample", "every": every if every >= 2 else OTK_SAMPLE_EVERY}
+
+
+def otk_control(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """«Контроль ОТК» of an ETK document (any generator mode): its `build_config.otkControl`, see `otk_control_value`."""
+    config = document.get("build_config") if isinstance(document, Mapping) else None
+    return otk_control_value(config.get("otkControl") if isinstance(config, Mapping) else None)
+
+
+def otk_in_sample(control: Mapping[str, Any] | None, position: int) -> bool:
+    """Is item `position` (1-based in the task = its factory k order) inspected by ОТК itself: all — every item; batch —
+    the first only; sample 1 of N — the first of each N ((position − 1) % N == 0); none — no item."""
+    mode = control.get("mode") if isinstance(control, Mapping) else "all"
+    if mode == "none":
+        return False
+    if mode == "batch":
+        return position == 1
+    if mode == "sample":
+        return (position - 1) % int(control.get("every") or OTK_SAMPLE_EVERY) == 0
+    return True
+
+
+def otk_control_text(control: Mapping[str, Any] | None) -> str:
+    """«выборочно 1 из 50» / «1 шт. на партию» / «без проверки»; каждое изделие — пусто (ETK says nothing)."""
+    mode = control.get("mode") if isinstance(control, Mapping) else "all"
+    if mode == "sample":
+        return f"выборочно 1 из {int(control.get('every') or OTK_SAMPLE_EVERY)}"
+    return {"batch": "1 шт. на партию", "none": "без проверки"}.get(str(mode), "")
+
+
+def measure_in_sample(vswr: Mapping[str, Any] | None, otk: Mapping[str, Any] | None, position: int,
+                      escalated: bool = False) -> bool:
+    """Is unit `position` measured on the VNA: «Контроль КСВН» says so (`vswr_in_sample`) and ОТК inspects it itself
+    (`otk_in_sample`), the ETK says «без проверки» (that skips the ОТК checklist, never the VSWR the ETK requires —
+    owner via the coordinator 03.12.2026) or the task is escalated to 100 % inspection."""
+    mode = otk.get("mode") if isinstance(otk, Mapping) else "all"
+    return vswr_in_sample(vswr, position) and (escalated or mode == "none" or otk_in_sample(otk, position))
+
+
+def vswr_required(vswr: Mapping[str, Any] | None, otk: Mapping[str, Any] | None, position: int) -> bool:
+    """Must unit `position` have its own passing VSWR measurement (or a «использовать как есть» decision) before any
+    passport — of the item or of the batch (owner via the coordinator 03.12.2026): a coax assembly (`vswr` — its
+    «Контроль КСВН», None for anything else) whose ETK measures this unit (`measure_in_sample` without escalation:
+    units outside an ОТК sample follow the sample's result)."""
+    return vswr is not None and measure_in_sample(vswr, otk, position)
+
+
 def vswr_sample_count(control: Mapping[str, Any] | None, quantity: Decimal) -> Decimal:
     """Units of a batch of `quantity` the VSWR check measures: ceil(quantity / N) in sample mode, else the batch."""
     if isinstance(control, Mapping) and control.get("mode") == "sample":
@@ -983,6 +1048,8 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
         control = vswr_control(coax.get("vswrControl"))
         facts.append(f"КСВН проверен выборочно (1 из {control['every']})" if control and control["mode"] == "sample"
                      else "КСВН проверен")
+        if otk := otk_control_text(otk_control({"build_config": config})):
+            facts.append(f"контроль ОТК: {otk}")
     return f"{head}; {', '.join(facts)}" if facts else head
 
 
@@ -1072,6 +1139,8 @@ def _coax_output(op: Mapping[str, Any], config: Mapping[str, Any], done: Sequenc
         control = vswr_control(coax.get("vswrControl"))
         attrs.append(_attr("КСВН", f"проверен выборочно (1 из {control['every']})" if control and control["mode"] == "sample"
                            else "проверен"))
+        if otk := otk_control_text(otk_control({"build_config": config})):
+            attrs.append(_attr("Контроль ОТК", otk))
     assembled = {side for side in sides["housing"] if side in state.quad or state.stage.get(side) != "insert"}
     if state.quad:
         title = _quad_noun(config)
@@ -4182,6 +4251,7 @@ def _build_manual(
             **({"technology_snapshot": deepcopy(dict(technology_source))} if technology_source else {}),
         },
     }
+    _with_otk_control(document)
     # Totals from the ETK time rows, as the read path (`document_route`) counts them.
     minutes = {operation["position"]: _operation_minutes(operation, quantity) for operation in built}
     document["route"] = route_json(route, route_totals(route, minutes, quantity,
@@ -4794,11 +4864,20 @@ def build_etk(
             **({"technology_snapshot": deepcopy(dict(technology_source))} if technology_source else {}),
         },
     }
+    _with_otk_control(document)
     vswr_norm = _coax(config).get("vswrNorm")
     if isinstance(vswr_norm, Mapping):
         document["coaxVswrNorm"] = deepcopy(dict(vswr_norm))  # норма КСВН сборки по комплектующим (владелец 22.10)
     document["route"] = _route(document, strict=True, warnings=warnings)
     return document
+
+
+def _with_otk_control(document: dict[str, Any]) -> None:
+    """«Контроль ОТК: выборочно 1 из 50 / 1 шт. на партию / без проверки» — the ETK says it (key `otk_control`
+    {mode, every, text}); every item (default) — nothing, the document stays as before the setting."""
+    control = otk_control(document)
+    if control["mode"] != "all":
+        document["otk_control"] = {**control, "text": f"Контроль ОТК: {otk_control_text(control)}"}
 
 
 def document_route(document: Mapping[str, Any] | None) -> dict[str, Any] | None:

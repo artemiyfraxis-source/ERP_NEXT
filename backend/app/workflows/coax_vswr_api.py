@@ -62,6 +62,7 @@ from app.modules.identity.infrastructure import IdentityDepartmentRow, IdentityU
 from app.modules.production.instrument_serials import is_in_house_serial
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.techcards.etk_builder import vswr_control, vswr_in_sample
+from app.workflows.otk_sample import otk_state
 from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW, moscow_now
@@ -77,7 +78,7 @@ from app.workflows.coax_passport_form import (
     mechanical_rows,
     parameter_rows,
 )
-from app.workflows.coax_passport_archive import OTK_ACCEPTED, issued_pdf, passport_file_name
+from app.workflows.coax_passport_archive import OTK_ACCEPTED
 from app.workflows.coax_passport_pdf import loss_series, peak
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
@@ -574,7 +575,9 @@ def coax_tasks(
         if control["mode"] == "none" and not measured():
             continue  # КСВН не измеряется и замеров нет — в списке делать нечего
         shown = _norm_result(norm)
-        required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+        otk = otk_state(uow_factory, task, document)
+        # Мерить — по «Контролю КСВН» и «Контролю ОТК» (только образцы выборки ОТК; сплошной контроль — все).
+        required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position)]
         # Экран ОТК группирует замеры по заданию/КБ (владелец 19.11): проект, КБ, ревизия ЭТК, полоса нормы и брак.
         rows.append({
             "id": str(task.id), "number": task.number, "name": task.name, "item": task.item, "project": task.project,
@@ -666,9 +669,11 @@ def task_measurements(
                       measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
             else undefined_norm(NO_ETK_REASON))
     control = etk_control(document, norm)
-    # Требуемые замеры — по всей партии задания (выборка 1 из N: первое и каждое N-е), замерено — у кого есть замер.
+    otk = otk_state(uow_factory, task, document)
+    # Требуемые замеры — по всей партии задания (выборка 1 из N: первое и каждое N-е; «Контроль ОТК» — только образцы
+    # выборки ОТК, на сплошном контроле — все), замерено — у кого есть замер. Стенд ВАЦ предлагает только `in_sample`.
     measured = {position for position, serial in serials if serial.id in latest}
-    required = [position for position in range(1, task.quantity + 1) if vswr_in_sample(control, position)]
+    required = [position for position in range(1, task.quantity + 1) if otk.measured(control, position)]
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},
@@ -677,12 +682,13 @@ def task_measurements(
         "norm": {**_norm_result(norm), "cable": _cable_name(norm), "ends": _ends_result(norm),
                  "loss": loss_norm_result(norm)},
         "control": control,
+        "otk_control": otk.as_json(),
         "required": {"total": len(required), "measured": len(measured.intersection(required))},
         "serials": [{
             "position": position, "serial_id": str(serial.id), "serial_number": serial.serial_number,
             "factory_number": serial.factory_number,
             "status": serial.status.value, "attempts": attempts.get(serial.id, 0),
-            "in_sample": vswr_in_sample(control, position),
+            "in_sample": otk.measured(control, position),
             "latest": _measurement_result(latest[serial.id]) if serial.id in latest else None,
         } for position, serial in serials],
     }
@@ -736,9 +742,14 @@ def serial_passport(
     now: Annotated[datetime, Depends(moscow_now)],
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:
-    """Паспорт изделия: изделие и ЭТК, кабель и концы, норма с основанием, проверки ОТК (сейчас — КСВН по ВАЦ)."""
+    """Паспорт изделия (`item_passport.serial_passport`): коаксиальная сборка с замером — изделие и ЭТК, кабель и концы,
+    норма с основанием, проверки ОТК (`kind: "coax"`); любое другое изделие, принятое ОТК, — паспорт изделия
+    (`kind: "item"`: технические данные из ЭТК, чек-лист ОТК, приёмка). `passport_available` — выдаётся ли PDF."""
+    from .item_passport import passport_available, serial_passport as passport_of
+
     task = _task(uow_factory, task_id)
-    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
+    passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
+    passport["passport_available"] = passport_available(passport)
     factory_number = passport["product"]["factory_number"]
     # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.
     passport["public_url"] = item_passport_url(factory_number) if factory_number else ""
@@ -755,9 +766,10 @@ def serial_passport_pdf(
     refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
     download: bool = False,
 ) -> Response:
-    """«Паспорт качества» PDF в фирменном виде Fraxis (ОТК → «Замеры КСВН», «Производство» → «Паспорта»): только после
-    записанного замера — своего или, вне выборки «1 из N», выборки партии. Решение «Годно» — паспорт из архива (0226):
-    первая печать кладёт его туда, перепечатка отдаёт те же байты. Печать не требует права правки."""
+    """«Паспорт качества» PDF в фирменном виде Fraxis (ОТК, «Производство» → «Паспорта»): сборке — после записанного
+    замера (своего или, вне выборки «1 из N», выборки партии), любому другому изделию — после приёмки ОТК. Принятое
+    изделие — паспорт из архива (0226): первая печать кладёт его туда, перепечатка отдаёт те же байты. Печать не требует
+    права правки."""
     task = _task(uow_factory, task_id)
     content, file_name = passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position,
                                          issued_by=principal.actor.name, now=now)
@@ -769,15 +781,11 @@ NO_MEASUREMENT = "Паспорт выдаётся после замера КСВ
 
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
                     now: datetime) -> tuple[bytes, str]:
-    """(PDF паспорта изделия, имя файла) — тот же лист, что «Паспорт» PDF и печать через ERP (0229). 409 — замера нет."""
-    passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
-    if not passport["checks"] and not any(unit["verdict"] for unit in (passport["vswr_sample"] or {}).get("units", ())):
-        raise HTTPException(status_code=409, detail=NO_MEASUREMENT)
-    with uow_factory() as uow:
-        serial = uow.serials.by_position(task.id, position)
-    factory_number = passport["product"]["factory_number"] or ""
-    content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=issued_by, now=now)
-    return content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number)
+    """(PDF паспорта изделия, имя файла) — `item_passport.passport_pdf_of`: сборка, ещё не измеренная, — 409 «нет
+    замера»; изделие без замера КСВН до приёмки ОТК — 409 «после приёмки ОТК»."""
+    from .item_passport import passport_pdf_of as pdf_of
+
+    return pdf_of(uow_factory, techcards_factory, refs_factory, task, position, issued_by=issued_by, now=now)
 
 
 def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], latest) -> Any:
