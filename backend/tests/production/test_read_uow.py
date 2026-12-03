@@ -313,6 +313,8 @@ def seeded_app(engine, resources=None):
                             department="Производство", role="staff", site="ЦАР", active=True, shop_worker=True),
         ])
         session.commit()
+    database_errors: list[str] = []  # a 409 hides the database's reason: keep it for the assertion message
+    event.listen(engine, "handle_error", lambda context: database_errors.append(str(context.original_exception)[:500]))
     saved = dict(app.state._state)
     app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)
     app.state.production_read_uow_factory = lambda: ProbedReadUnitOfWork(sessions, resources)
@@ -329,7 +331,7 @@ def seeded_app(engine, resources=None):
         _as(MASTER, {"foreman"}, {"production": "edit", "myops": "edit", "quality": "edit"})
         launched = launch_from_card(client, "read-uow-seed", "591K.3", "КБ-1", 10,
                                     [("", "Подготовка", 60, 120), ("", "Сборка", 60, 0)])
-        assert launched.status_code == 200, launched.text
+        assert launched.status_code == 200, (launched.text, database_errors)
         task = launched.json()["task"]
         for operation in task["operations"]:
             response = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
