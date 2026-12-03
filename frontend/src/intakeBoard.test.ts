@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildBoard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, splitGaps, todoView, type BoardRights } from "./intakeBoard";
+import { buildBoard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, shipmentGapCells, splitGaps, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
 const warehouse: BoardRights = { canManage: false, canWarehouse: true, canDispatch: true };
@@ -211,5 +211,25 @@ describe("shipmentBlocker и фильтры", () => {
     expect(matchesFilter(card, { ...NO_FILTER, query: "нет-такого" })).toBe(false);
     expect(matchesFilter(card, { ...NO_FILTER, customer: "Другой" })).toBe(false);
     expect(NO_FILTER).not.toHaveProperty("hot");
+  });
+});
+
+describe("shipmentGapCells — один источник пробелов для доски и таблицы", () => {
+  const shipped = (over: Partial<DispatchShipment> = {}) => ship({ status: "Отгружена", shipped_at: "2026-11-08", upd_number: "498", upd_type: "БУМАГА", track_number: "T", terms: "САМОВЫВОЗ", ...over });
+  it("отгружена: только то, что просит доска (файл УПД), без адреса и телефона", () => {
+    const shipment = shipped({ phone: "", shipping_point: "", receiver: "", missing_data: ["телефон получателя"], missing_ship: ["адрес доставки"] });
+    expect(shipmentGapCells(shipment)).toEqual([{ word: "файл УПД", field: "upd_url", role: "manager" }]);
+    const [card] = buildBoard({ rows: [], shipments: [shipment], addressees: [], rights: manager, now });
+    expect(card.todo.manager).toEqual(shipmentGapCells(shipment).map((gap) => gap.word));
+  });
+  it("упакована: слова сервера без DN; трек — склад", () => {
+    const shipment = ship({ missing_data: ["DN не сформирован", "телефон получателя"], missing_ship: ["№ УПД", "трек-номер"] });
+    expect(shipmentGapCells(shipment).map((gap) => [gap.field, gap.role])).toEqual([["phone", "manager"], ["upd_number", "manager"], ["track_number", "warehouse"]]);
+    const [card] = buildBoard({ rows: [], shipments: [shipment], addressees: [], rights: both, now });
+    expect([...card.todo.manager, ...card.todo.warehouse].sort()).toEqual(["телефон", "№ УПД", "трек-номер"].sort());
+  });
+  it("закрытая и готовая к отгрузке — без пробелов", () => {
+    expect(shipmentGapCells(ship({ status: "Закрыта", missing_ship: ["№ УПД"] }))).toEqual([]);
+    expect(shipmentGapCells(ship({ ready_to_ship: true, missing_ship: ["№ УПД"] }))).toEqual([]);
   });
 });
