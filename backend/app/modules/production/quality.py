@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
-from typing import Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
@@ -14,7 +14,7 @@ from app.shared.clock import MOSCOW
 from app.shared.identity import Actor
 
 from .application import ConcurrentProductionUpdate, ProductionRepository
-from .domain import ProductionValidationError
+from .domain import ProductionTask, ProductionValidationError
 from .instrument_serials import InstrumentSerialContext, assign_in_house_serial
 from .execution import AppendOnlyRepository, BoxRepository, DefectRepository
 from .traceability import (
@@ -27,6 +27,7 @@ from .traceability import (
     ProductionBox,
     QcDecision,
     QcInspection,
+    SerialStatus,
     SerialUnit,
 )
 from .vswr import VswrRepository
@@ -139,6 +140,10 @@ class InspectBoxCommand:
     rejected_serial_ids: tuple[UUID, ...] = ()
     # Номер брака коробки, решённой по изделиям, — номер «Б-N» списанного изделия, а не новый.
     defect_number: str | None = None
+    # Проверка годных при приёмке коробки партией (в транзакции, после выбора номеров): исключение — отказ всей
+    # приёмки. Сюда приходит запрет принимать сборку без годного замера КСВН, которого требует ЭТК
+    # (`workflows/otk_sample.box_vswr_guard`): самому модулю ЭТК не видна.
+    accepted_guard: Callable[[Any, ProductionTask, Sequence[SerialUnit]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -488,6 +493,8 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
     uow.serials.ensure_task(task.id, task.number, task.quantity)
     serials = (uow.serials.assign_qc_items(box.id, command.accepted_serial_ids, command.rejected_serial_ids)
                if by_items else uow.serials.assign_qc(task.id, box.id, command.accepted, command.rejected))
+    if not by_items and command.accepted_guard is not None:
+        command.accepted_guard(uow, task, [item for item in serials if item.status is SerialStatus.QC_ACCEPTED])
     inspection = QcInspection(
         id=uuid4(), box_id=box.id, inspector_id=command.actor.id,
         inspected_at=command.now, accepted=command.accepted,

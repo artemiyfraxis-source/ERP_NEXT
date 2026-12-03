@@ -196,14 +196,14 @@ def test_change_needs_notice_and_reason():
 def test_every_known_operation_family_has_an_sto_section():
     codes = {row[0] for row in csv.reader(OPS_TSV.open(encoding="utf-8"), delimiter="\t") if row and row[0]}
     expected = {
-        "CUT_WIRE+1strip": "4.1, 4.2", "CUT_COAX+2strip": "4.1, 4.2", "CUT_гофра": "4.1", "STRIP_F/FTP_ethernet": "4.2",
-        "PRS_TERMINAL_auto": "4.3", "PRS_SLEEVE_coax": "4.3", "PRS_НШВИ": "4.3", "SDR_tin": "4.4.1", "SDR_W_W": "4.4.4",
-        "SDR_COAX_pin_R/A": "4.4.5", "SDR_GX12": "4.4", "HEAT_TYT_short": "4.5", "INS_TUT": "4.5", "INS_SLEEVE_coax": "4.5",
+        "CUT_WIRE+1strip": "4.1, 4.2", "CUT_COAX+2strip": "4.1, 5.1, 4.2, 5.2", "CUT_гофра": "4.1", "STRIP_F/FTP_ethernet": "4.2",
+        "PRS_TERMINAL_auto": "4.3", "PRS_SLEEVE_coax": "5.3", "PRS_НШВИ": "4.3", "SDR_tin": "4.4.1", "SDR_W_W": "4.4.4",
+        "SDR_COAX_pin_R/A": "5.5", "SDR_GX12": "4.4", "HEAT_TYT_short": "4.5", "INS_TUT": "4.5", "INS_SLEEVE_coax": "4.5, 5.7",
         "INS_WRAP": "4.5", "INS_BRAID": "4.5", "INS_NEYLON": "4.5", "INS_CAP": "4.5", "INS_END_CAP": "4.5",
         "INS_tape": "4.5", "INS_TAPE_AUTO": "4.5", "INS_MARK": "4.6", "PRINT_MARK_TUBE": "4.6", "INS_ПМЛ": "4.6",
         "LASER_MARK": "4.6", "PRINT_MARK": "4.6", "INS_housing_GX": "4.7", "INS_housing_DB/DH/СНП": "4.7",
-        "INS_terminal_2,54-6,3": "4.7", "INS_lock": "4.7", "INS_RJ_cat6/7": "4.7", "INS_housing_COAX": "4.8",
-        "INS_housing_COAX_clamp": "4.8", "PRS_CAP_COAX": "4.8", "INS_стяжки": "4.9",
+        "INS_terminal_2,54-6,3": "4.7", "INS_lock": "4.7", "INS_RJ_cat6/7": "4.7", "INS_housing_COAX": "5.6",
+        "INS_housing_COAX_clamp": "5.6", "PRS_CAP_COAX": "5.6", "PRS_MHF": "5.4", "STRIP_COAX_hand": "4.2, 5.2", "INS_стяжки": "4.9",
         "INS_гофра_разрез": "4.9", "TWIST": "4.10", "TWIST_BAY": "4.9", "TWST_SHILED": "4.2", "MOLD_auto": "4.11",
         "SEAL": "4.11", "PLASM": "4.11", "US_WELD": "4.11", "PREP_FOLD": "4.12",
     }
@@ -212,12 +212,18 @@ def test_every_known_operation_family_has_an_sto_section():
     families = ("CUT_", "STRIP_", "PRS_", "SDR_", "HEAT_", "INS_", "TWIST", "MOLD_")
     unresolved = sorted(code for code in codes if code.startswith(families) and sto_section(code) is None)
     assert unresolved == []
-    assert sto_section("PRS_TERMINAL_auto") == {"section": "4.3", "title": "Опрессовка (обжим) контактов и наконечников"}
+    assert sto_section("PRS_TERMINAL_auto") == {
+        "section": "4.3", "title": "Опрессовка (обжим) контактов и наконечников", "designation": "СТО ФРАК-001-2026",
+        "standards": [{"designation": "СТО ФРАК-001-2026", "section": "4.3", "title": "Опрессовка (обжим) контактов и наконечников"}]}
     assert sto_section("SDR_tin")["title"] == "Лужение"
     # Совмещённая операция — все её разделы СТО по порядку.
-    assert sto_section("CUT_WIRE+1crimp+tin") == {
-        "section": "4.1, 4.3, 4.4.1", "title": "Резка; Опрессовка (обжим) контактов и наконечников; Лужение",
-    }
+    combined = sto_section("CUT_WIRE+1crimp+tin")
+    assert (combined["section"], combined["title"]) == (
+        "4.1, 4.3, 4.4.1", "Резка; Опрессовка (обжим) контактов и наконечников; Лужение")
+    # Коаксиал — разделы двух стандартов, у каждого своё обозначение.
+    mixed = sto_section("INS_SLEEVE_coax")
+    assert [(item["designation"], item["section"]) for item in mixed["standards"]] == [
+        ("СТО ФРАК-001-2026", "4.5"), ("СТО ФРАК-003-2026", "5.7")]
     assert sto_section("") is None and outside_sto("OTK_auto") and outside_sto("BOX") and not outside_sto("Handjob")
 
 

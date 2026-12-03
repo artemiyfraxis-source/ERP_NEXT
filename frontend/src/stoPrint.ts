@@ -47,25 +47,41 @@ function paragraphsHtml(items: string[]): string {
   return html;
 }
 
-export function buildStoHtml(sto: Sto): string {
+/** Тело одного СТО (без обёртки документа). СТО-001 — разделы 1–5; СТО-003 — 1–6 со своими «Общими требованиями». */
+function stoBodyHtml(sto: Sto): string {
   const intro = sto.intro;
   const abbreviations = intro.abbreviations ?? [];
-  const body = `<div class="title"><div class="designation">${esc(sto.designation)}</div><h1>${esc(sto.title)}</h1>` +
+  const own = intro.general !== undefined;   // СТО-003: «Общие требования» вместо классов, разделы дефектов — 5.x
+  const sectionNo = own ? "5" : "4";
+  const head = `<div class="title"><div class="designation">${esc(sto.designation)}</div><h1>${esc(sto.title)}</h1>` +
     `<div>Редакция ${esc(sto.revision)} · ${esc(sto.date)}</div></div>` +
     (sto.foreword?.length ? `<h2>Предисловие</h2>${paragraphsHtml(sto.foreword)}` : "") +
     `<h2>1 Область применения</h2>${paragraphsHtml(intro.scope)}` +
-    `<h2>2 Нормативные ссылки</h2>${intro.references.map((reference) => `<p>${esc(reference)}</p>`).join("")}` +
-    (abbreviations.length ? `<h2>3 Термины, сокращения и классификация дефектов</h2><h3>3.1 Сокращения</h3>` +
+    `<h2>2 Нормативные ссылки</h2>${intro.references.map((reference) => `<p>${esc(reference)}</p>`).join("")}`;
+  const terms = own
+    ? `<h2>3 Термины и определения</h2>` + (abbreviations.length ? `<table><thead><tr><th>Термин</th><th>Определение</th></tr></thead><tbody>` +
+        abbreviations.map((item) => `<tr><td>${esc(item.abbr)}</td><td>${esc(item.meaning)}</td></tr>`).join("") + `</tbody></table>` : "") +
+      (intro.classes_note ? `<p>${esc(intro.classes_note)}</p>` : "") + `<h2>4 Общие требования</h2>${paragraphsHtml(intro.general ?? [])}`
+    : (abbreviations.length ? `<h2>3 Термины, сокращения и классификация дефектов</h2><h3>3.1 Сокращения</h3>` +
       `<table><thead><tr><th>Сокращение</th><th>Расшифровка</th></tr></thead><tbody>` +
       abbreviations.map((item) => `<tr><td>${esc(item.abbr)}</td><td>${esc(item.meaning)}</td></tr>`).join("") + `</tbody></table>` +
       `<h3>3.2 Классы дефектов и соответствие уровней качества</h3>` : `<h2>3 Классы дефектов</h2>`) +
     `<table><thead><tr><th>Класс</th><th>Значение</th><th>Для изделия по РВ</th></tr></thead><tbody>` +
     intro.classes.map((item) => `<tr><td>${esc(item.class)}</td><td>${esc(item.meaning)}</td><td>${esc(item.rv)}</td></tr>`).join("") + `</tbody></table>` +
-    (intro.classes_note ? `<p>${esc(intro.classes_note)}</p>` : "") +
-    `<h2>4 Типовые дефекты, признаки отбраковки и методы контроля</h2>${sto.sections.map((section) => stoSectionHtml(section, 1)).join("")}` +
-    `<h2>5 Порядок действий при выявлении дефекта</h2>${paragraphsHtml(sto.actions)}` +
+    (intro.classes_note ? `<p>${esc(intro.classes_note)}</p>` : "");
+  const tail = `<h2>${sectionNo} Типовые дефекты, признаки отбраковки и методы контроля</h2>${sto.sections.map((section) => stoSectionHtml(section, 1)).join("")}` +
+    (own ? `<h2>6 Порядок действий при выявлении несоответствия</h2>${paragraphsHtml(intro.nonconformity ?? [])}`
+      : `<h2>5 Порядок действий при выявлении дефекта</h2>${paragraphsHtml(sto.actions)}`) +
     (sto.bibliography?.length ? `<h2>Приложение А (справочное). Библиография</h2>${sto.bibliography.map((item) => `<p>${esc(item)}</p>`).join("")}` : "") +
     `<h2>Лист регистрации изменений</h2><table><thead><tr><th>Изм.</th><th>Извещение</th><th>Изменённые разделы</th><th>Дата</th><th>Подпись</th></tr></thead><tbody>` +
     sto.changes.map((change) => `<tr><td>${esc(change.change)}</td><td>${esc(change.notice)}</td><td>${esc(change.sections)}</td><td>${esc(change.date)}</td><td>${esc(change.signature)}</td></tr>`).join("") + `</tbody></table>`;
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(`${sto.designation} ${sto.title}`)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+  return head + terms + tail;
 }
+
+/** Печать одного или нескольких СТО подряд: каждый с новой страницы. */
+export function buildStoSetHtml(stos: Sto[]): string {
+  const body = stos.map((sto, index) => `<div${index ? ' style="page-break-before: always"' : ""}>${stoBodyHtml(sto)}</div>`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(stos.map((sto) => `${sto.designation} ${sto.title}`).join(" · "))}</title><style>${CSS}</style></head><body>${body}</body></html>`;
+}
+
+export const buildStoHtml = (sto: Sto): string => buildStoSetHtml([sto]);
