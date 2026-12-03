@@ -243,3 +243,16 @@ it("MFP: print «Цветная / Ч/б» — colour by default, the choice goes
   expect(screen.getByText(/· ч\/б/)).toBeTruthy();
   window.localStorage.removeItem("mfp-print-color:pc");
 });
+
+it("МФУ: one Canon under two queues prints to the vendor-driver queue, the alias is only named", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => { urls.push(decodeURIComponent(String(input))); return json({ id: "p3", status: "pending" }); });
+  render(<MfpCardView view={mfp({ prints: [], printers: [
+    { name: "Canon iR C3326 UFR II", driver: "Microsoft IPP Class Driver", present: true, alias: true },
+    { name: "Canon iR C3326 (UFR II)", driver: "Canon Generic Plus UFR II", present: true, alias: false }] })} reload={() => undefined} machineId="pc" />);
+  fireEvent.change(screen.getByLabelText("Файл для печати"), { target: { files: [new File(["%PDF-1.4"], "a.pdf", { type: "application/pdf" })] } });
+  fireEvent.click(screen.getByRole("button", { name: "Печатать" }));
+  await waitFor(() => expect(urls.some((url) => url.includes("/print?"))).toBe(true));
+  expect(urls.find((url) => url.includes("/print?"))).toContain("printer=Canon+iR+C3326+(UFR+II)");
+  expect(screen.getByText(/Canon iR C3326 UFR II · Microsoft IPP Class Driver \(та же очередь другого драйвера\)/)).toBeTruthy();
+});
