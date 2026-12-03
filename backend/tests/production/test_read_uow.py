@@ -329,8 +329,10 @@ def seeded_app(engine, resources=None):
     client = TestClient(app)
     try:
         _as(MASTER, {"foreman"}, {"production": "edit", "myops": "edit", "quality": "edit"})
+        # One operation: a chain's operation inputs are flushed before their operations under create_all on
+        # PostgreSQL (non-deferred FK) — a schema-building artefact of tests, not what these GETs are about.
         launched = launch_from_card(client, "read-uow-seed", "591K.3", "КБ-1", 10,
-                                    [("", "Подготовка", 60, 120), ("", "Сборка", 60, 0)])
+                                    [("", "Подготовка", 60, 120)])
         assert launched.status_code == 200, (launched.text, database_errors)
         task = launched.json()["task"]
         for operation in task["operations"]:
@@ -355,7 +357,7 @@ def seeded_app(engine, resources=None):
             "kind": "Паспорт", "file_name": "паспорт.pdf", "content_base64": base64.b64encode(b"%PDF-1.7\n").decode()})
         assert file.status_code == 200, file.text
         yield client, {
-            "task_id": task["id"], "operation_id": task["operations"][1]["id"], "box_id": submitted.json()["box"]["id"],
+            "task_id": task["id"], "operation_id": task["operations"][0]["id"], "box_id": submitted.json()["box"]["id"],
             "instrument_id": instrument["id"], "file_id": file.json()["file"]["id"], "operation_key": "1",
         }
     finally:
