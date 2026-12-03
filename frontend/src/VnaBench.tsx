@@ -614,8 +614,11 @@ export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean;
     {session && session.owned === false && <div className="warning-inline" role="status">
       Сеанс открыл {session.operator ?? "другой сотрудник"} — управлять им может только он.</div>}
     {session?.command && <div className="vna-bench-command" role="status">
-      <span>Выполняется: {session.command.label}{session.command.state === "queued" ? " — ждёт агента" : ""}, с {clock(session.command.since)}</span>
-      {canRecover && <button type="button" className="secondary small" disabled={Boolean(busy)}
+      <span>{session.state === "aborting" && session.command.state === "queued" && state.device.vna_online === false
+        // Владелец 03.12: «всё ещё висит». Остановка вернёт настройки оператора — без включённого ВАЦ её не выполнить.
+        ? `Сеанс остановлен в ${clock(session.command.since)} и ждёт ВАЦ: включите ВАЦ и S2VNA — агент вернёт настройки прибора и закроет сеанс сам.`
+        : `Выполняется: ${session.command.label}${session.command.state === "queued" ? " — ждёт агента" : ""}, с ${clock(session.command.since)}`}</span>
+      {canRecover && session.state !== "aborting" && <button type="button" className="secondary small" disabled={Boolean(busy)}
         onClick={() => { if (window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`)) void act("abort", () => vnaBenchApi.abort(session.id, session.version)); }}>Прервать</button>}
     </div>}
     {session?.state === "recovery_required" && !session.command && <div className="vna-bench-command" role="alert">
@@ -998,7 +1001,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const verdict = item?.verdict ?? null;
   const running = Boolean(item?.connections.some((connection) => connection.status === "running"));
   const calibrationStep = session?.steps.find((entry) => entry.key === "calibration") ?? null;
-  const calibrating = calibrationStep?.status === "running";
+  // Прерванный сеанс (`aborting`) не калибрует: шаг остаётся «running» до ответа агента, а таймер рос бы часами.
+  const calibrating = calibrationStep?.status === "running" && session?.state !== "aborting" && session?.state !== "releasing";
   const calibrationProblem = !session || ready ? "" : calibrationStep?.status === "failed"
     ? "Калибровка не прошла. Проверьте соединения и затяжку и откалибруйте заново."
     : calibrationStep?.status === "refused" ? `Калибровка не выполнена: ${refusalText(calibrationStep.refusal ?? { code: "refused", message: "" })}`
