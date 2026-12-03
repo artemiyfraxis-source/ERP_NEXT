@@ -39,6 +39,7 @@ from app.workflows.coax_passport_pdf import (
     vswr_series,
 )
 from app.workflows.item_passport import serial_passport
+from app.workflows.passport_sheet import short_norm
 
 router = APIRouter(tags=["public-passports"])
 
@@ -128,7 +129,7 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
         "technical": [{"title": str(group.get("title") or ""),
                        "rows": [(str(row.get("label") or ""), str(row.get("value") or "")) for row in group.get("rows") or ()]}
                       for group in passport.get("technical") or ()],
-        "checklist": [(str(row.get("title") or ""), str(row.get("criterion") or ""),
+        "checklist": [(str(row.get("title") or ""), short_norm(row.get("criterion")),
                        RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
         "downloadable": accepted and accepted_by_otk(passport),
     }
@@ -160,7 +161,7 @@ def public_batch(passport: Mapping[str, Any]) -> dict[str, Any]:
         "technical": [{"title": str(group.get("title") or ""),
                        "rows": [(str(row.get("label") or ""), str(row.get("value") or "")) for row in group.get("rows") or ()]}
                       for group in passport.get("technical") or ()],
-        "checklist": [(str(row.get("title") or ""), str(row.get("criterion") or ""),
+        "checklist": [(str(row.get("title") or ""), short_norm(row.get("criterion")),
                        RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
         "downloadable": accepted and in_batch,
     }

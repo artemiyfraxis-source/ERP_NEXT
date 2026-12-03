@@ -743,3 +743,42 @@ def test_charts_and_peaks_stay_inside_the_measured_band():
     # Без полосы — как раньше, все точки.
     del measurement["band_mhz"]
     assert max(mhz for _label, points in vswr_series(check) for mhz, _value in points) == 18000
+
+
+_LONG_CRITERION = ("Проверить разделку кабеля под лупой; Проверить каждое паяное соединение: ГОСТ 23592-96, п. 4.5.19; "
+                   "ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2; ГОСТ 3.1129-93, п. 6.3; по КД; IPC/WHMA-A-620E; "
+                   "ГОСТ 23592-96, п. 4.5.19; ") + "Повторить осмотр каждого соединения и оболочки. " * 60
+
+
+def _long_checklist_passport():
+    passport = _v3_passport()
+    passport["checklist"] = [
+        {"title": "Внешний осмотр", "criterion": _LONG_CRITERION, "result": "pass", "tool": "Лупа; Лупа; Штангенциркуль"},
+        {"title": "Маркировка", "criterion": "Маркировка читаема.", "result": "pass", "tool": "Визуально"}]
+    return passport
+
+
+def test_short_norm_keeps_unique_references_in_order_or_trims_the_first_sentence():
+    from app.workflows.passport_sheet import short_norm, short_tools
+
+    assert short_norm(_LONG_CRITERION) == ("ГОСТ 23592-96, п. 4.5.19; ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2; "
+                                           "ГОСТ 3.1129-93, п. 6.3; по КД; IPC/WHMA-A-620E")
+    assert short_norm("Маркировка читаема.") == "Маркировка читаема."
+    assert short_norm("Слово " * 100).endswith("…") and len(short_norm("Слово " * 100)) <= 120
+    assert short_tools("Лупа; лупа;\nШтангенциркуль") == "Лупа; Штангенциркуль"
+
+
+def test_a_huge_checklist_criterion_does_not_blow_the_passport_up():
+    passport = _long_checklist_passport()
+    base = len(PdfReader(BytesIO(coax_passport_pdf_of(_v3_passport()))).pages)
+    content = coax_passport_pdf_of(passport)
+    assert len(PdfReader(BytesIO(content)).pages) <= max(base + 1, 3)
+    text = " ".join(_text(content).split())
+    assert "ГОСТ Р МЭК 61191-4-2019, п. 5.4.11.2" in text and "Повторить осмотр" not in text
+
+
+def test_the_electronic_passport_shows_the_short_norm():
+    passport = _long_checklist_passport() | {"kind": "item", "acceptance": {"mode": "items"}}
+    view = public_api.public_item_passport(passport)
+    html = public_api.public_item_passport_html(view, pdf_path="/x.pdf")
+    assert "ГОСТ 3.1129-93, п. 6.3" in html and "Повторить осмотр" not in html
