@@ -2094,9 +2094,6 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
 
-GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
-
-
 def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
     """The КБ plan (ETK norm, А.2 step, adapters) for a КБ target in a session calibrated on the СИ grid; None
     otherwise. Read before the session's own unit of work: the planner opens its own."""
@@ -2196,10 +2193,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
-    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
-    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
-    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    calibrated on the СИ grid when that grid covers the whole norm band and its step is no coarser than the А.2 step
+    of this КБ; it is judged over the whole band on the calibrated points. The former «from 10 МГц» floor (grid then
+    started at 10 МГц) is dropped — owner 03.12.2026 (Р-3): the grid starts at 1 МГц since изм. 1, so a session that
+    does not cover the band start needs the КБ's own calibration. Stand adapters are removed on the very same grid
+    (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2212,10 +2210,10 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
                          "откройте сеанс для КБ")
     step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
     tolerance = 1.0
-    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+    if profile.stop_hz < high - tolerance or profile.start_hz > low + tolerance:
         raise _GridMismatch(f"Калибровка сеанса {number_text(profile.start_hz / 1e6, 3)}–"
                             f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
-                            f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                            f"{number_text(low / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
                             "нужна калибровка на полосе этой КБ")
     if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
         need = float(source["target_step_mhz"])
@@ -2236,18 +2234,13 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     if (isinstance(calibration, list) or not calibration
             or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
         raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
-    judged_low = max(low, profile.start_hz)
-    note = ""
-    if judged_low > low + tolerance:
-        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
-                "калибровки; для коаксиальной сборки не нормируется")
     norm = dict(kb_plan["profile"]["norm"])
-    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
-    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
+    measured_band = [float(band[0]), float(band[1])]
+    norm.update(bandMhz=measured_band)
     adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
     task = uow.production.get(target.task_id)
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
-                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
                 norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
                 adapters=adapters, grid="СИ")
 
