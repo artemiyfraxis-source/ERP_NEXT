@@ -17,7 +17,7 @@
 
 DESTRUCTIVE = False. Откат удаляет клетки уровней `section = 'eqsetup'` — старый код раздела не знает.
 
-Ревизия встаёт после 0234; при слиянии с параллельными 0235–0237 меняется только `down_revision`.
+Ревизия встаёт после 0236; при слиянии с параллельной 0237 меняется только `down_revision`.
 """
 
 from typing import Sequence
@@ -27,7 +27,7 @@ import sqlalchemy as sa
 
 
 revision: str = "0238_access_setter_sections"
-down_revision: str | None = "0234_vna_file_limit"
+down_revision: str | None = "0236_batch_passport_documents"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

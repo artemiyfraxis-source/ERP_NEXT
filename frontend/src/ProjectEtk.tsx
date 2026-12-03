@@ -922,7 +922,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
     return () => { live = false; };
   }, [seeTasks, card.project, card.item_index]);
   const canEdit = principal.permissions.techcards === "edit";
-  const canSizes = canEdit || principal.permissions.etksizes === "edit";
+  // «ЭТК: правка размеров» also needs «Техкарты проектов» on view (backend techcards/api.py edit_project_etk_sizes).
+  const canSizes = canEdit || (principal.permissions.etksizes === "edit" && principal.permissions.techcards === "view");
   const canGenerate = Boolean(principal.permissions.tcgen);
   const list = operations(card.document);
   const issued = card.status === "Выдана";

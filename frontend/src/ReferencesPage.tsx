@@ -249,7 +249,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const viewOnly = VIEW_ONLY_TABS.includes(tab);
   // ID-3: the `erpref` section decides (PortalRef.gs portalSectionEditGuard_), not the role. «Справочник: добавление»
   // (`erprefadd`, наладчик, 20.11.2026) adds rows and edits their cells, but never renames, deletes, adds or removes
-  // columns, loads files — and the special tables (кабели, сечения, оболочки, коаксиал, оборудование) stay as for a reader.
+  // columns, loads files or moves a row to another base («Перенести в …») — and the special tables (кабели, сечения,
+  // оболочки, коаксиал, оборудование) stay as for a reader (backend references/add_rights.py).
   const rights = referenceRights(principal.permissions);
   const canEdit = rights.edit && !viewOnly;
   const canRemove = rights.full && !viewOnly;
@@ -638,7 +639,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         <div className="manual-stock-head"><h2>{editing.id === null ? "Новая запись" : `Правка: ${(editingRecord?.display_text ?? "").replace(/^[\s/]+|[\s/]+$/g, "")}`}</h2></div>
         <RowForm values={editing.values} hint={terLike ? terFieldHint : undefined} onChange={(values) => setEditing({ ...editing, values })}
           locked={addOnly && editing.id !== null ? isIdentityField : undefined} />
-        {terLike && techTab && editing.id !== null && editing.moveTo && <MoveSelect
+        {!addOnly && terLike && techTab && editing.id !== null && editing.moveTo && <MoveSelect
           current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
         <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
         {editing.id !== null && <div className="db-edit-stock">

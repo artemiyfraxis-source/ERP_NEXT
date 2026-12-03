@@ -50,11 +50,15 @@ it("the setter saves the strip size of a wire cut through its own request, the o
   expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ version: 3, strip_front_mm: "5,5" });
 });
 
-it("a reader of the ETK and a draft ETK show no size form", () => {
+it("a reader of the ETK, a draft ETK and a setter without «Техкарты проектов» show no size form", () => {
   mockFetch();
   const { unmount } = render(<EtkSheet card={card()} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
   expect(screen.queryByLabelText("Зачистка начала (сторона А), мм")).toBeNull();
   unmount();
-  render(<EtkSheet card={card("Черновик")} principal={principal({ techcards: "view", etksizes: "edit" })} onChange={() => undefined} />);
+  const draft = render(<EtkSheet card={card("Черновик")} principal={principal({ techcards: "view", etksizes: "edit" })} onChange={() => undefined} />);
+  expect(screen.queryByLabelText("Зачистка начала (сторона А), мм")).toBeNull();
+  draft.unmount();
+  // Without «Техкарты проектов» the right alone opens nothing (the server answers 403 too).
+  render(<EtkSheet card={card()} principal={principal({ erptctpl: "view", etksizes: "edit" })} onChange={() => undefined} />);
   expect(screen.queryByLabelText("Зачистка начала (сторона А), мм")).toBeNull();
 });

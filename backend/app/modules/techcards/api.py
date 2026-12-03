@@ -839,8 +839,8 @@ def edit_project_etk_operation(
 
 
 # «ЭТК: правка размеров» (owner 20.11.2026, Слава): the setup technician corrects the sizes of a wire cut in the ETK and
-# nothing else of it. `etksizes` on edit (or «Техкарты проектов» on edit); the techcards router still wants a view of
-# one of its sections, so the setter also holds «Техкарты проектов» view to open the ETK at all.
+# nothing else of it. `etksizes` on edit (or «Техкарты проектов» on edit), and always «Техкарты проектов» on view — the
+# project ETK itself (the router alone opens to «Шаблоны техкарт» / «Генератор» readers too).
 etk_sizes_principal = require_section(
     ("techcards", "etksizes"), "edit", detail="Правка размеров ЭТК вам не открыта.",
 )
@@ -851,6 +851,7 @@ ETK_SIZE_SIDES = {"strip_front_mm": ("a", "зачистка начала"), "str
 ETK_SIZES_ONLY_STRIP = ("В ЭТК правится только зачистка начала и конца; длину и остальное правит технолог")
 _WIRE_CUTS = ("cutWire", "cutWireStrip")  # workflows/ob019_setup.py WIRE_CUTS
 _SIZE_STEP = Decimal("0.01")
+_SIZE_LIMIT = Decimal(1000)  # a strip is millimetres; anything from a metre up is a typo
 
 
 class EtkSizesPayload(VersionPayload):
@@ -869,8 +870,11 @@ def _size_mm(label: str, text: str) -> Decimal:
         value = Decimal(text.strip().replace(",", "."))
     except InvalidOperation as error:
         raise HTTPException(status_code=422, detail=f"{label}: нужно число, мм") from error
-    if not value.is_finite() or value < 0 or value != value.quantize(_SIZE_STEP):
-        raise HTTPException(status_code=422, detail=f"{label}: число ≥ 0 с точностью 0,01 мм")
+    # Bounds first: quantize raises on an infinite value or one past the context precision («1E+30»).
+    if not value.is_finite() or value < 0 or value >= _SIZE_LIMIT:
+        raise HTTPException(status_code=422, detail=f"{label}: число от 0 до 1000 мм")
+    if value != value.quantize(_SIZE_STEP):
+        raise HTTPException(status_code=422, detail=f"{label}: число с точностью 0,01 мм")
     return value
 
 
@@ -878,7 +882,9 @@ def _shown_mm(value: Decimal) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
-@router.patch("/techcards/projects/{card_id}/operations/{operation_key}/sizes")
+# `techcards` view on top: the router opens to template / generator readers too, and they never edit a project ETK.
+@router.patch("/techcards/projects/{card_id}/operations/{operation_key}/sizes",
+              dependencies=[Depends(techcards_view_principal)])
 def edit_project_etk_sizes(
     card_id: UUID,
     operation_key: str,

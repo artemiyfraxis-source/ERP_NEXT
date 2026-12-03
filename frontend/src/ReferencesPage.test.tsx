@@ -249,6 +249,7 @@ it("«Справочник: добавление» (наладчик): adds rows
   fireEvent.click((await screen.findAllByText("МГТФ"))[0]);
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   expect(screen.getByLabelText("Поле Марка")).toHaveAttribute("readonly");
+  expect(screen.queryByLabelText("Перенести в")).toBeNull();  // a move to «Наконечники» is the editor's
   fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
   await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));

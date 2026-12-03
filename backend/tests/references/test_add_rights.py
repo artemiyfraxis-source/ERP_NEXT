@@ -1,6 +1,7 @@
 """«Справочник: добавление (без переименования и удаления)» (`erprefadd`, owner 20.11.2026, Слава): the setter adds rows
-and edits their cells except the name / article / key; deleting, columns, shared column sets and imports stay with
-«Справочник» on edit; a viewer still writes nothing."""
+and edits their cells except the name / article / key, and never moves a row to another base; deleting, moving /
+reclassifying, the special tables, columns, shared column sets and imports stay with «Справочник» on edit; a viewer still
+writes nothing."""
 
 from uuid import UUID
 
@@ -8,7 +9,7 @@ import pytest
 from fastapi.routing import APIRoute
 
 from app.main import app
-from app.modules.references.add_rights import IDENTITY_FIELDS, RENAME_REFUSED, references_add_principal
+from app.modules.references.add_rights import IDENTITY_FIELDS, MOVE_REFUSED, RENAME_REFUSED, references_add_principal
 from app.shared.http_auth import Principal, authenticated_principal, references_edit_principal
 from tests.factories import Actor
 from tests.references.test_api import references_api  # noqa: F401  (fixture)
@@ -88,18 +89,32 @@ def test_the_setter_neither_deletes_nor_changes_columns_nor_imports(references_a
     assert [item["id"] for item in listed] == [record["id"]], "nothing removed"
 
 
-def test_size_rows_added_and_filled_but_never_resized(references_api):
+def test_the_special_tables_and_every_move_stay_with_the_editor(references_api):
+    record = _material(references_api)
     _setter()
-    created = references_api.post(f"{REFS}/wire-gauges", json={"awg": "22", "section_mm2": "0,35"})
+    for method, path, body in (
+        ("post", "/wire-gauges", {"awg": "22", "section_mm2": "0,35"}),
+        ("put", f"/tech-operations/{record['id']}/tab", {"tab": "cov"}),
+        ("put", "/cables/diameters", {"rows": []}),
+    ):
+        response = getattr(references_api, method)(REFS + path, json=body)
+        assert response.status_code == 403 and "только на просмотр" in response.json()["detail"], (path, response.text)
+
+
+def test_a_type_change_that_moves_an_equipment_row_to_another_base_is_refused(references_api):
+    created = references_api.post(f"{REFS}/tech-operations", json={"tab": "ob", "fields": {
+        "Тип": "Оборудование", "Наменование": "Компрессор", "Производитель": "Fubag"}})
     assert created.status_code == 201, created.text
-    gauge = created.json()["id"]
-    filled = references_api.put(f"{REFS}/wire-gauges/{gauge}", json={"awg": "22", "section_mm2": "0,35",
-                                                                       "conductor_d_mm": "0,64"})
-    assert filled.status_code == 200, filled.text
-    resized = references_api.put(f"{REFS}/wire-gauges/{gauge}", json={"awg": "22", "section_mm2": "0,34"})
-    assert resized.status_code == 403 and "section_mm2" in resized.json()["detail"]
+    record = created.json()
+    _setter()
+    moved = _patch(references_api, record, "Тип", "Обеспечивающее оборудование")
+    assert moved.status_code == 403 and moved.json()["detail"] == MOVE_REFUSED
+    assert "может только редактор справочника" in MOVE_REFUSED
+    kept = _patch(references_api, record, "Производитель", "Fubag Germany")
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["tab"] == "ob"
     _as({"erpref": "edit"})
-    assert references_api.put(f"{REFS}/wire-gauges/{gauge}", json={"awg": "22", "section_mm2": "0,34"}).status_code == 200
+    assert _patch(references_api, kept.json(), "Тип", "Обеспечивающее оборудование").json()["tab"] == "ob_support"
 
 
 def test_the_editor_still_renames_and_deletes(references_api):
@@ -119,19 +134,10 @@ def test_a_viewer_adds_nothing(references_api):
 
 # Which «Справочник» write takes which gate — the contract of the setter's right in one place.
 ADD_ROUTES = {
-    ("POST", "/api/references/wire-gauges"), ("PUT", "/api/references/wire-gauges/{gauge_id}"),
-    ("PUT", "/api/references/cables/{record_id}/hookup"), ("PUT", "/api/references/cables/{record_id}/kind"),
-    ("PUT", "/api/references/cables/diameters"), ("PUT", "/api/references/coverings/{record_id}/group"),
     ("PATCH", "/api/references/tech-operations/{record_id}"), ("POST", "/api/references/tech-operations"),
-    ("PUT", "/api/references/tech-operations/{record_id}/tab"), ("PUT", "/api/references/tech-operations/{record_id}/ter-kind"),
     ("POST", "/api/references/stock-links"), ("POST", "/api/references/tech-operations/{record_id}/duplicate"),
     ("POST", "/api/references/tech-operations/{record_id}/crimps/terminals/{terminal_id}"),
     ("POST", "/api/references/tech-operations/{record_id}/crimps/targets"),
-    ("PUT", "/api/references/equipment-models/{model_id}/role"),
-    ("PUT", "/api/references/equipment-models/{model_id}/screen-group"),
-    ("PUT", "/api/references/tech-operations/{record_id}/serves"),
-    ("PUT", "/api/references/tech-operations/{record_id}/equipment-model"),
-    ("PUT", "/api/references/equipment/{record_id}/shown"), ("PUT", "/api/references/equipment/{record_id}/setup-by"),
 }
 EDIT_ROUTES = {
     ("DELETE", "/api/references/wire-gauges/{gauge_id}"), ("DELETE", "/api/references/equipment/{record_id}"),
@@ -141,6 +147,16 @@ EDIT_ROUTES = {
     ("POST", "/api/references/tech-operations/columns"), ("POST", "/api/references/tech-operations/columns/remove"),
     ("PUT", "/api/references/column-views/{view}"),
     ("POST", "/api/references/import/{table}"), ("POST", "/api/references/import/{table}/file"),
+    # the special tables and every move / reclassification (owner: «добавлять, но не переименовывать и не удалять»)
+    ("POST", "/api/references/wire-gauges"), ("PUT", "/api/references/wire-gauges/{gauge_id}"),
+    ("PUT", "/api/references/cables/{record_id}/hookup"), ("PUT", "/api/references/cables/{record_id}/kind"),
+    ("PUT", "/api/references/cables/diameters"), ("PUT", "/api/references/coverings/{record_id}/group"),
+    ("PUT", "/api/references/tech-operations/{record_id}/tab"), ("PUT", "/api/references/tech-operations/{record_id}/ter-kind"),
+    ("PUT", "/api/references/equipment-models/{model_id}/role"),
+    ("PUT", "/api/references/equipment-models/{model_id}/screen-group"),
+    ("PUT", "/api/references/tech-operations/{record_id}/serves"),
+    ("PUT", "/api/references/tech-operations/{record_id}/equipment-model"),
+    ("PUT", "/api/references/equipment/{record_id}/shown"), ("PUT", "/api/references/equipment/{record_id}/setup-by"),
 }
 
 

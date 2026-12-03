@@ -87,6 +87,11 @@ def test_the_setter_corrects_a_strip_a_new_revision_and_the_technologist_is_told
     ({"version": 1, "diameter_mm": "0,5"}, "только зачистка начала и конца"),
     ({"version": 1, "strip_back_mm": "4"}, "не разделывается"),
     ({"version": 1, "strip_front_mm": "5,555"}, "0,01"),
+    ({"version": 1, "strip_front_mm": "1E+30"}, "от 0 до 1000 мм"),  # past quantize's precision: no 500
+    ({"version": 1, "strip_front_mm": "Infinity"}, "от 0 до 1000 мм"),
+    ({"version": 1, "strip_front_mm": "NaN"}, "от 0 до 1000 мм"),
+    ({"version": 1, "strip_front_mm": "1000"}, "от 0 до 1000 мм"),
+    ({"version": 1, "strip_front_mm": "-1"}, "от 0 до 1000 мм"),
     ({"version": 1}, "Укажите размер"),
 ])
 def test_only_the_strip_sizes_of_the_cut_are_written(etk_api, body, detail):
@@ -112,6 +117,8 @@ def test_an_unknown_field_is_refused_and_another_operation_has_no_sizes(etk_api)
     ({"etksizes": "edit"}, 403),  # the ETK itself is not open without «Техкарты проектов»
     ({"techcards": "view"}, 403),
     ({"techcards": "view", "etksizes": "view"}, 403),
+    ({"erptctpl": "view", "etksizes": "edit"}, 403),  # a template reader never edits a project ETK
+    ({"tcgen": "edit", "etksizes": "edit"}, 403),
     ({"techcards": "view", "etksizes": "edit"}, 200),
     ({"techcards": "edit"}, 200),  # the technologist may do it too
 ])
