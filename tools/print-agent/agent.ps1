@@ -27,6 +27,9 @@
  (агент скачивает их из ERP по SHA-256 в свою папку fixtures) — агент включает в S2VNA симулятор оснастки (De-Embedding порта 1/2),
  и живой экран ВАЦ показывает изделие без переходов. Развёртка снимается дважды подряд в «Удержании»: без поправки (по ней судит
  ERP) и с поправкой S2VNA (для сверки); после изделия, перед калибровкой и при завершении — симулятор как был до ERP.
+ ВАЦ (2.14.1, 03.12.2026): сессия на сервере завершена, а owner.json завис — агент сам отпускает прибор и снимает файл; открытая сессия
+ не глушит полный отчёт дольше FullBeatEverySec (300 с) между командами. owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
+ временный файл с повтором замены — «файл используется другим процессом» между потоками агента больше не роняет связь.
 #>
 [CmdletBinding()]
 param(
@@ -51,10 +54,12 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.14.0'
+$script:AgentVersion = '2.14.1'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
+$script:FullBeatEverySec = 300   # 2.14.1: полный отчёт (принтеры, сканеры) не реже, даже пока открыта сессия ВАЦ
+$script:VnaOwnerStatusNext = [DateTime]::MinValue
 $script:HeartbeatDevices = $null
 $script:VnaControlInitialized = $false
 $script:VnaWorker = $null
@@ -2061,9 +2066,18 @@ function Invoke-AgentUpdate {
 
 # Отчёт серверу: кто я (номер, имя ПК), версия, сканеры, адрес в сети. Ответ может содержать update - новую версию.
 # -Cached (2.12.0, печать документа): устройства из прошлого отчёта, без поиска и без обновления агента посреди печати.
+# 2.14.1: a bench session is open (a command runs, or owner.json still waits for restore/release).
+function Test-VnaControlActive {
+    if ($script:VnaWorker -and $script:VnaWorker.command) { return $true }
+    $root = Get-VnaControlRoot
+    if (-not $root) { return $false }
+    $owner = Read-VnaJson (Join-Path $root 'owner.json')
+    return [bool]($owner -and -not $owner.restored -and -not $owner.released)
+}
 function Send-Heartbeat {
     param([string]$Base, [string]$AuthToken, [string]$PrinterName, [string]$ScannerAddress, [switch]$Lightweight, [string]$MarkingPrinterName, [switch]$Cached)
     $devices = $script:HeartbeatDevices
+    $sessionOpen = $Lightweight -or (Test-VnaControlActive)
     if (-not $Lightweight -and -not $Cached) {
         $scannersFound = @(Get-AgentScanners -ScannerAddress $ScannerAddress)
         $arinstCandidates = @()
@@ -2090,7 +2104,9 @@ function Send-Heartbeat {
         # slower S2VNA probe left them without the instrument, the server had no control route and never handed out
         # the pending abort — a deadlock (and no update, which comes with full beats only). The server still ages the
         # report by its own LIVE_FOR.
-        $observed = Get-VnaObservation -MaxAgeSec $(if ($Lightweight) { 120 } else { 10 })
+        # 2.14.1: a full beat inside an open session (after a long command the observation is older than 10 s) keeps the same
+        # 120 s window — else it went out without the S2VNA entry and the server dropped the control route (review #1118).
+        $observed = Get-VnaObservation -MaxAgeSec $(if ($sessionOpen) { 120 } else { 10 })
         if ($observed) { @{ name = $observed.name; ready = [bool]$observed.ready } }
     } else { Get-VnaCapability }
     if ($vna) { $body.vna = $vna }
@@ -2100,7 +2116,7 @@ function Send-Heartbeat {
     }
     # Recovery still needs a live protocol report when the instrument observation is unavailable.
     # Empty methods allow no new calibration; readiness and serial are never inferred.
-    if ($Lightweight -and -not $body.vna_control) { $body.vna_control = New-VnaControlAdvert @() }
+    if ($sessionOpen -and -not $body.vna_control) { $body.vna_control = New-VnaControlAdvert @() }
     $body.vna_sources = @()
     if ($vna) { $body.vna_sources += 's2vna' }
     if ($devices.arinst) { $body.vna_sources += 'arinst' }
@@ -2116,7 +2132,7 @@ function Send-Heartbeat {
         }
     }
     # Retain singleton recovery behavior for Planar if no exact identity was observed.
-    if ($controls.Count -or -not $Lightweight) { $body.vna_controls = @{ version = 1; devices = $controls } }
+    if ($controls.Count -or -not $sessionOpen) { $body.vna_controls = @{ version = 1; devices = $controls } }
     $reply = Invoke-ErpApi -Url "$Base/api/stock/scan/agent/heartbeat" -Body $body -AuthToken $AuthToken
     $names = ($scanners | ForEach-Object { $_.name }) -join '; '
     $line = "Отчёт серверу: сканеры: $(if ($names) { $names } else { 'не найдены' })"
@@ -2131,6 +2147,7 @@ function Start-AgentLoop {
     $nextBeat = Get-Date
     $lastBeat = $nextBeat
     $lastBeatWasLightweight = $false
+    $lastFullBeat = $nextBeat
     Initialize-VnaControl
     $controlDelay = 0
     Write-Log "Агент $($script:AgentVersion) запущен: сервер $Base, принтер '$PrinterName'$(if ($DryRun) { ', DRY RUN' }), сканер: $(if ($ScannerAddress) { $ScannerAddress } else { 'USB (WIA), автопоиск' })"
@@ -2149,10 +2166,17 @@ function Start-AgentLoop {
         $beatEvery = if ($controlActive) { [Math]::Min(60, $script:HeartbeatEverySec) } else { $script:HeartbeatEverySec }
         if ($controlActive -and $nextBeat -gt $lastBeat.AddSeconds($beatEvery)) { $nextBeat = $lastBeat.AddSeconds($beatEvery) }
         if ($script:HeartbeatSoon -and -not $controlActive) { $script:HeartbeatSoon = $false; $nextBeat = Get-Date }
-        if ((Get-Date) -ge $nextBeat -or ($lastBeatWasLightweight -and -not $controlActive)) {
-            try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -ScannerAddress $ScannerAddress -Lightweight:$controlActive -MarkingPrinterName $MarkingPrinterName }
+        # 2.14.1: an open session must not silence discovery for good (03.12.2026, ОТК-ПК: a stale owner.json kept the agent
+        # on Lightweight beats for 12 h — no printers, no МФУ in ERP). Between commands a full beat goes out at least
+        # every FullBeatEverySec; while a command runs, the control path stays free of winspool/WIA calls.
+        $commandRunning = [bool]($script:VnaWorker -and $script:VnaWorker.command)
+        $fullDue = $controlActive -and -not $commandRunning -and (Get-Date) -ge $lastFullBeat.AddSeconds($script:FullBeatEverySec)
+        $lightweight = [bool]$controlActive -and -not $fullDue
+        if ((Get-Date) -ge $nextBeat -or $fullDue -or ($lastBeatWasLightweight -and -not $controlActive)) {
+            try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -ScannerAddress $ScannerAddress -Lightweight:$lightweight -MarkingPrinterName $MarkingPrinterName }
             catch { Write-Log "Отчёт серверу не ушёл: $($_.Exception.Message)" }
-            $lastBeat = Get-Date; $lastBeatWasLightweight = [bool]$controlActive
+            $lastBeat = Get-Date; $lastBeatWasLightweight = $lightweight
+            if (-not $lightweight) { $lastFullBeat = $lastBeat }
             $nextBeat = $lastBeat.AddSeconds($beatEvery)
         }
         $state = 'error'
@@ -2176,6 +2200,16 @@ function Start-AgentLoop {
         try { $scanState = Invoke-ScanPollOnce -Base $Base -AuthToken $AuthToken -ScannerAddress $ScannerAddress } catch { Write-Log "Скан: ошибка $($_.Exception.Message)" }
         # Печать документов на МФУ (2.12.0): только когда этот ПК сообщил свою очередь документов и ВАЦ не занят.
         if (-not $controlActive) {
+            try { [void](Invoke-DocumentPollOnce -Base $Base -AuthToken $AuthToken -DryRun:$DryRun) } catch { Write-Log "Печать документов: ошибка $($_.Exception.Message)" }
+        }
+        # 2.14.1 (owner 03.12.2026): passports print right after the measurement while the bench session is still open. Between
+        # commands (never while one runs, and after the control claim above, so a restore is not held up) the label and
+        # document queues are polled; a hung print can then delay the next control claim by one print, not forever.
+        if ($controlActive -and -not ($script:VnaWorker -and $script:VnaWorker.command)) {
+            try {
+                if ($MarkingPrinterName) { [void](Invoke-MarkingPollOnce -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -MarkingPrinterName $MarkingPrinterName -DryRun:$DryRun) }
+                elseif ($PrinterName) { [void](Invoke-PollOnce -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -DryRun:$DryRun) }
+            } catch { Write-Log "Печать между командами ВАЦ: $($_.Exception.Message)" }
             try { [void](Invoke-DocumentPollOnce -Base $Base -AuthToken $AuthToken -DryRun:$DryRun) } catch { Write-Log "Печать документов: ошибка $($_.Exception.Message)" }
         }
         if ($Once) { return }
@@ -2649,6 +2683,13 @@ function Invoke-ScanPollOnce {
             $entry = Read-VnaJson (Get-VnaCommandPath $command)
             if ($entry) { [void](Get-VnaJournal $command); Sync-VnaReceipts $Base $AuthToken; return 'active' }
             if ($script:VnaWorker) { Stop-VnaWorker $script:VnaWorker 'ВАЦ: проверка прибора завершена' }
+            # 2.14.1: an owner.json of ANOTHER session is checked against the server now (not within 30 s), so a finished session's
+            # leftover is released before this command — a new session must not inherit a stale ownership (review #1118).
+            $staleOwner = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')
+            if ($staleOwner -and [string]$staleOwner.session_id -cne [string]$command.session_id) {
+                $script:VnaOwnerStatusNext = [DateTime]::MinValue
+                try { Sync-VnaReceipts $Base $AuthToken } catch { Write-Log "ВАЦ: owner.json прежней сессии не проверен: $($_.Exception.Message)" }
+            }
             Start-VnaWorker $Base $AuthToken $command
             return 'active'
         }
@@ -3046,6 +3087,22 @@ function Get-VnaControlRoot {
     [void][IO.Directory]::CreateDirectory($root)
     return $root
 }
+# 2.14.1: owner.json читают и пишут разные потоки агента (цикл связи, исполнитель команд): чтение «занято другим процессом»
+# в момент замены файла. Читаем с общим доступом (чтение/запись/удаление) и повторяем при IOException; запись — во
+# временный файл и замена, тоже с повтором.
+function Invoke-VnaFileRetry {
+    param([scriptblock]$Action, [int]$Attempts = 8)
+    for ($attempt = 1; ; $attempt++) {
+        try { return (& $Action) }
+        catch {
+            $inner = $_.Exception
+            while ($inner.InnerException -and -not ($inner -is [IO.IOException] -or $inner -is [UnauthorizedAccessException])) { $inner = $inner.InnerException }
+            $transient = $inner -is [IO.IOException] -or $inner -is [UnauthorizedAccessException]
+            if (-not $transient -or $attempt -ge $Attempts) { throw }
+            Start-Sleep -Milliseconds (20 * $attempt)
+        }
+    }
+}
 function Write-VnaJson {
     param([string]$Path, $Value)
     $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -3055,13 +3112,25 @@ function Write-VnaJson {
         $bytes = [Text.Encoding]::UTF8.GetBytes($json)
         $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true)
     } finally { $stream.Dispose() }
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
-    else { [IO.File]::Move($tmp, $Path) }
+    try {
+        Invoke-VnaFileRetry {
+            if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+            else { [IO.File]::Move($tmp, $Path) }
+        }
+    } catch {
+        [IO.File]::Delete($tmp)
+        throw
+    }
 }
 function Read-VnaJson {
     param([string]$Path)
-    if ([IO.File]::Exists($Path)) { return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
-    return $null
+    $text = Invoke-VnaFileRetry {
+        if (-not [IO.File]::Exists($Path)) { return $null }
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { return (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $stream.Dispose() }
+    }
+    if ($null -eq $text) { return $null }
+    return ($text | ConvertFrom-Json)
 }
 function Get-VnaDigest {
     param([string]$Text)
@@ -4494,7 +4563,15 @@ function Invoke-S2Command {
                 state_path = $statePath; kit_path = $kitPath; slot = $slot; original = $original
                 state_hash = ''; kit_hash = ''; definition_hash = ''; calibration = $null; profile = $null; restored = $false
                 prepare_command_id = $Command.command_id; screen_hash = $null; released = $false }
-            # Reserve durable ownership before any state/kit store write, even if backup subsequently fails.
+            # 2.14.1: a fixture simulator left on by a session the agent released on its own (stale-fixture.json) is taken over:
+            # the item-end path then switches it off and returns the operator's state, as for any de-embedding of this session.
+            $stalePath = Join-Path (Get-VnaControlRoot) 'stale-fixture.json'
+            $stale = Read-VnaJson $stalePath
+            if ($stale -and [string]$stale.serial -ceq $serial) {
+                Set-VnaOwnerField $owner 'fsim_before' $stale.fsim_before; Set-VnaOwnerField $owner 'deembed' $stale.deembed
+                Write-Log "ВАЦ: принят симулятор оснастки от завершённой сессии $($stale.session_id): будет выключен"
+                Remove-Item -LiteralPath $stalePath -Force
+            }            # Reserve durable ownership before any state/kit store write, even if backup subsequently fails.
             Write-VnaJson $OwnerPath $owner
             if ($Preparation) { $Preparation.backup_saved = $null }
             Set-S2Checked $scpi 'MMEMory.STORe.STYPe' 'CDST'
@@ -4816,6 +4893,7 @@ function Initialize-VnaControl {
     }
     $script:VnaControlInitialized = $true
     $script:VnaNextProbe = [DateTime]::MinValue
+    $script:VnaOwnerStatusNext = [DateTime]::MinValue
     $script:VnaNextFence = [DateTime]::MinValue
     $script:VnaFirstObservationReported = $false
 }
@@ -4866,12 +4944,33 @@ function Sync-VnaReceipts {
         }
         # release (protocol 2) ends control like restore, leaving the ERP screen on the instrument.
         $settled = $owner.restored -or $owner.released
-        if (-not $settled -and -not $untouched) { return }
-        $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id)
+        $status = $null
+        if (-not $settled -and -not $untouched) {
+            # 2.14.1: the server ended the session (aborted / recorded; failed after prepare keeps its backup and the restore path) and nobody holds the lease — no restore command will
+            # ever come, so the agent releases the instrument itself (ERP screen stays on it) and clears owner.json; otherwise the
+            # stale file kept the agent in control mode for good (03.12.2026). Asked at most every 30 s while a session is open.
+            if ([DateTime]::UtcNow -lt $script:VnaOwnerStatusNext) { return }
+            $script:VnaOwnerStatusNext = [DateTime]::UtcNow.AddSeconds(30)
+            $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id)
+            if ($status.lease_held -or $status.session_id -cne $owner.session_id -or $status.state -cnotin @('recorded','aborted')) { return }
+            Write-Log "ВАЦ: сессия $($owner.session_id) на сервере завершена ($($status.state)) — отпускаю прибор и снимаю owner.json"
+            $owner | Add-Member NoteProperty released $true -Force
+            Write-VnaJson $ownerPath $owner
+            $settled = $true
+        }
+        if (-not $status) { $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id) }
         $prepareFailed = $untouched -and $status.state -ceq 'failed' -and
             @($status.commands | Where-Object { $_.command_id -ceq $owner.prepare_command_id -and $_.status -ceq 'failed' }).Count -eq 1
         if (-not $status.lease_held -and $status.session_id -ceq $owner.session_id -and $status.instrument_serial -ceq $owner.serial -and
             (($settled -and $status.state -in @('recorded','aborted','failed')) -or $prepareFailed)) {
+            # 2.14.1: the fixture simulator may still hold ERP's de-embedding (S2VNA is not touched here: a COM call cannot be
+            # interrupted on this thread). Its «before» state goes to stale-fixture.json; the next prepare takes it over, so the
+            # next session neither fails Assert-S2Deembed nor saves the ON state as the operator's (review #1118).
+            if ($owner.fsim_before -or $owner.deembed) {
+                Write-VnaJson (Join-Path (Get-VnaControlRoot) 'stale-fixture.json') @{ session_id = $owner.session_id; serial = $owner.serial
+                    fsim_before = $owner.fsim_before; deembed = $owner.deembed; saved_at = [DateTime]::UtcNow.ToString('o') }
+                Write-Log "ВАЦ: симулятор оснастки S2VNA мог остаться включённым — состояние до ERP сохранено в stale-fixture.json, его вернёт следующая подготовка"
+            }
             # Keep private backup files and journals for diagnostics; release only the local ownership marker.
             Remove-Item -LiteralPath $ownerPath -Force
         }
