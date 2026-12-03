@@ -96,8 +96,8 @@ def env(bench_env, monkeypatch):
     ids = bench_env["ids"]
     ids.update(mf06=uuid4(), fa=uuid4(), fb=uuid4())
     with bench_env["sessions"]() as session:
-        for key, number, name in (("mf06", "СИ.904", "Набор SMA-MF06"), ("fa", "СИ.908", "Переход SMA розетка–розетка"),
-                                  ("fb", "СИ.909", "Переход SMA розетка–розетка")):
+        for key, number, name in (("mf06", "СИ.904", "Набор SMA-MF06"), ("fa", "СИ.908", "Переход 3,5 мм розетка–розетка"),
+                                  ("fb", "СИ.909", "Переход 3,5 мм розетка–розетка")):
             session.add(ProductionInstrumentRow(id=ids[key], version=1, inventory_number=number, name=name,
                         instrument_type="Оснастка", kind="Принадлежность", status="Действует", serial_number=number))
         session.flush()
@@ -105,7 +105,8 @@ def env(bench_env, monkeypatch):
                                  kit_definition="SMA-MF06-loads"))
         rf = RfRepository(session)
         for key in ("fa", "fb"):
-            rf.save(ids[key], RfDetails((port("SMA", False, 18), port("SMA", False, 18)), "adapter", True, "Паспорт"))
+            # Owner 03.12.2026: SMA f–f adapters are not used; the F–F fixture is a precision 3,5 мм one (СИ.008/009).
+            rf.save(ids[key], RfDetails((port("3.5mm", False, 18), port("3.5mm", False, 18)), "adapter", True, "Паспорт"))
         session.flush()
         repo = RfKitRepository(session)
         pieces = {}
