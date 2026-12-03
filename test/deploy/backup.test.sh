@@ -88,6 +88,14 @@ check "exit 0" [ "$rc" = 0 ]
 check "seven daily dumps kept" [ "$(count daily)" = 7 ] && sha_ok daily
 check "no weekly/monthly copies, the old ones cleared" [ "$(count weekly)" = 0 ] && [ "$(count monthly)" = 0 ]   && [ -z "$(ls -A "$root/weekly" "$root/monthly")" ]
 
+case_name="--manual: own folder, own rotation, daily untouched (23.11.2026)"
+setup manual
+run --now; run --now
+for _ in 1 2 3 4 5 6 7; do run --manual; done
+check "exit 0" [ "$rc" = 0 ]
+check "five manual dumps kept, with .sha256" [ "$(count manual)" = 5 ] && sha_ok manual
+check "both daily dumps still there" [ "$(count daily)" = 2 ] && sha_ok daily
+
 case_name="pg_dump fails"
 setup dumpfail
 run --now
