@@ -507,7 +507,9 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     info = [lines[key] for key in ("serial", "maker", "resource", "footer") if key in kept]
     values.update({f"info_{n}": (info[n - 1] if n <= len(info) else "") for n in range(1, 4)})
     cells = grid_bands(bands)
-    values["dates_line"] = " · ".join(filter(None, (values["date_short"], values["next_short"])))
+    # The bottom line carries the next control by both limits alone: with the measurement date before it the line did not
+    # fit 58 mm and ended in «…» (owner 02.12.2026); the control date is the measurement's plus 12 months.
+    values["dates_line"] = values["next_short"] or values["date_short"]
     if values["concession_line"]:
         # The owner's concession is what the bench must see first: it takes the bottom line (58 mm holds no more).
         values["dates_line"] = values["concession_line"]

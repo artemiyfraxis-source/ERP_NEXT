@@ -40,8 +40,11 @@ def test_item_screens_carry_every_traced_parameter():
 def test_fit_screen_adds_hidden_traces_clips_lines_and_drops_markers_outside_the_sweep():
     profile = bench.adapter_profile().model_copy(update=dict(start_hz=1e6, stop_hz=6e9))
     fitted = bench.fit_screen(screen("assembly", band_hz=(1e6, 6e9), assembly_vswr=1.3), profile)
-    hidden = [t for t in fitted.traces if t.hidden]
-    assert [t.param for t in hidden] == ["S12"] and hidden[0].format == "MLOG"
+    assert [t.param for t in fitted.traces if not t.hidden] == ["S11", "S21", "S12", "S22"]
+    assert not [t for t in fitted.traces if t.hidden]            # the assembly screen already shows all four
+    one_port = bench.fit_screen(screen("one_port", band_hz=(1e6, 6e9), assembly_vswr=1.3), profile)
+    hidden = [t for t in one_port.traces if t.hidden]            # a screen lacking captured S-parameters gets them hidden
+    assert [t.param for t in hidden] == ["S21", "S12", "S22"] and all(t.format == "MLOG" for t in hidden)
     assert all(m <= 6e9 for m in fitted.markers_hz)
     flex = bench.fit_screen(screen("load_check"), profile)
     assert all(seg.stop_hz <= 6e9 for t in flex.traces for seg in t.limits)

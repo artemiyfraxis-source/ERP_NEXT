@@ -155,7 +155,7 @@ def test_grant_withdraw_and_the_measurement_stays_as_measured(production_api):
     item, factory = _measured_card(client)
     with factory() as session:
         before = [(row.id, row.content) for row in session.scalars(select(ProductionInstrumentFileRow))]
-    assert _label(factory, item).value("dates_line").startswith("Изм. 01.12.2026 · Контроль")
+    assert _label(factory, item).value("dates_line").startswith("Контроль: до ")
     _admin()
     too_far = client.post(f"/api/production/instruments/{item}/concession", json={"fmax_ghz": 18})
     assert too_far.status_code == 422 and "На 18 ГГц КСВН 1,4" in too_far.json()["detail"]
@@ -175,7 +175,7 @@ def test_grant_withdraw_and_the_measurement_stays_as_measured(production_api):
     withdrawn = client.post(f"/api/production/instruments/{item}/concession/withdraw")
     assert withdrawn.status_code == 200 and withdrawn.json()["active"] is None
     assert withdrawn.json()["measured"]["range_line"] == "Применять до 6 ГГц"
-    assert _label(factory, item).value("dates_line").startswith("Изм. 01.12.2026 · Контроль")
+    assert _label(factory, item).value("dates_line").startswith("Контроль: до ")
     with factory() as session:
         assert [(row.id, row.content) for row in session.scalars(select(ProductionInstrumentFileRow))] == before
         events = [row.event_type for row in session.scalars(select(AuditEventRow).order_by(AuditEventRow.occurred_at))]

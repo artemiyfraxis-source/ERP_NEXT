@@ -125,7 +125,7 @@ def test_a_plain_scan_carries_its_options_is_never_read_and_never_reaches_the_up
     assert admin.delete(f"/api/stock/receipts/scan-jobs/{job['id']}", headers=_csrf(admin)).status_code == 404
     card = admin.get(CARD).json()
     assert [scan["id"] for scan in card["scans"]] == [job["id"]]
-    assert card["online"] and card["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": True}]
+    assert card["online"] and card["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": True, "alias": False}]
 
 
 def test_the_next_sheet_joins_the_scan_it_continues_into_one_pdf(stand):
@@ -268,7 +268,7 @@ def test_the_printer_queue_must_be_reported_now(stand):
     admin, agent, _clock, _sessions, _read = stand
     beat(agent, printers=[{"name": "TSC MB341", "kind": "tspl"}])  # agent before 2.12.0: no document printer
     assert _print(admin, _pdf()).status_code == 422
-    assert admin.get(CARD).json()["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": False}]
+    assert admin.get(CARD).json()["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": False, "alias": False}]
 
 
 # --- label printer card ----------------------------------------------------------------------------------------
@@ -307,7 +307,7 @@ def test_the_mfp_is_one_tile_named_by_its_model_and_the_tsc_names_itself(stand):
         assert session.scalar(select(DeviceRow.device_id)) == SCANNER
         shown = stations(session, rows)
     assert [row["name"] for row in shown] == ["МФУ Pantum BM2300", "Принтер этикеток TSC MB341", "Станок"]
-    assert shown[0]["station"] == {"kind": "mfp", "machine_id": PC, "scanners": [SCANNER], "printers": [MFP]}
+    assert shown[0]["station"] == {"kind": "mfp", "machine_id": PC, "scanners": [SCANNER], "printers": [MFP], "aliases": []}
     assert shown[1]["station"] == {"kind": "labels"} and "station" not in shown[2]
 
 
@@ -463,32 +463,37 @@ def test_a_print_is_colour_unless_ч_б_is_chosen_and_the_agent_gets_it(stand):
     assert again.status_code == 409
 
 
-# --- one МФУ, one tile (owner 02.12.2026) -------------------------------------------------------------------------
+# --- one МФУ, one tile (owner 02-03.12.2026) --------------------------------------------------------------------
 
 
 def _fleet(sessions, now):
-    """PC A: Canon iR C3326 + its ScanGear scanner; PC B: only a long-gone ScanGear; PC C: two printers and scanners."""
+    """ОТК PC: one Canon under two queues and two scanner names; the owner's PC: a Canon that is gone; PC B: a lone old scanner."""
     from app.modules.warehouse.scan_agents import ScanAgentRow
 
     old = now - timedelta(days=3)
     with sessions() as session:
-        for machine in ("pc-a", "pc-b", "pc-c"):
-            session.add(ScanAgentRow(machine_id=machine, pc_name=machine.upper(), first_seen=old, last_seen=now))
+        for machine in ("pc-a", "pc-b", "pc-o", "pc-c"):
+            session.add(ScanAgentRow(machine_id=machine, pc_name=machine.upper(), first_seen=old,
+                                     last_seen=old if machine == "pc-b" else now))
         session.flush()
 
-        def scanner(machine, device, name, seen):
-            session.add(DeviceRow(machine_id=machine, kind="scan", device_id=device, name=name, present=seen == now, last_seen=seen))
+        def scanner(machine, device, name, seen, present=True):
+            session.add(DeviceRow(machine_id=machine, kind="scan", device_id=device, name=name, present=present, last_seen=seen))
 
-        def printer(machine, name, seen=now):
-            session.add(PrinterRow(machine_id=machine, name=name, driver=name, port="USB", kind="document", present=True, last_seen=seen))
+        def printer(machine, name, driver, seen=now, present=True):
+            session.add(PrinterRow(machine_id=machine, name=name, driver=driver, port="USB", kind="document", present=present,
+                                   last_seen=seen))
 
+        printer("pc-a", "Canon iR C3326 UFR II", "Microsoft IPP Class Driver")
+        printer("pc-a", "Canon iR C3326 (UFR II)", "Canon Generic Plus UFR II")
+        scanner("pc-a", "own", "Canon iR C3326", now)
         scanner("pc-a", "sg", "Color Network ScanGear 2 USB", now)
-        printer("pc-a", "Canon iR C3326 UFR II")
+        printer("pc-o", "Canon iR C3326 ( )", "Canon Generic Plus UFR II", now - timedelta(minutes=5), present=False)
         scanner("pc-b", "sg", "Color Network ScanGear 2 USB", old)
-        scanner("pc-c", "hp", "HP LaserJet M428 Scanner", now)
-        scanner("pc-c", "ep", "Epson DS-530 Scanner", now)
-        printer("pc-c", "HP LaserJet M428 PCL 6")
-        printer("pc-c", "Epson DS-530 Series")
+        printer("pc-c", "HP LaserJet M428 PCL 6", "HP Universal")
+        printer("pc-c", "Canon iR C3326 (UFR II)", "Canon Generic Plus UFR II")
+        scanner("pc-c", "hp", "HP Scan 2", now)
+        scanner("pc-c", "sg", "Color Network ScanGear 2 USB", now)
         session.commit()
 
 
@@ -500,36 +505,96 @@ def _printer_tile(machine, name):
     return {"key": f"printer:{machine}:{name}", "kind": "printer", "inventory": "", "name": "Принтер", "device": name}
 
 
-def test_a_pcs_scanner_goes_inside_its_printers_mfp_tile_and_a_stale_one_is_marked(stand):
+def test_the_model_name_drops_empty_brackets_and_driver_words():
+    assert model_of("Canon iR C3326 (UFR II)") == "Canon iR C3326"
+    assert model_of("Canon iR C3326 ( )") == "Canon iR C3326"
+    assert model_of("Canon Generic Plus UFR II") == "Canon"
+    assert model_of("HP LaserJet M428 PCL 6") == "HP LaserJet M428"
+
+
+def test_one_canon_under_two_queues_and_two_scanner_names_is_one_card(stand):
     _admin, _agent, clock, sessions, _read = stand
     now = clock.now
     _fleet(sessions, now)
-    rows = [_tile("pc-a", "sg", "Color Network ScanGear 2 USB"), _printer_tile("pc-a", "Canon iR C3326 UFR II"),
-            _tile("pc-b", "sg", "Color Network ScanGear 2 USB"),
-            _tile("pc-c", "hp", "HP LaserJet M428 Scanner"), _tile("pc-c", "ep", "Epson DS-530 Scanner"),
-            _printer_tile("pc-c", "HP LaserJet M428 PCL 6"), _printer_tile("pc-c", "Epson DS-530 Series")]
+    rows = [_printer_tile("pc-a", "Canon iR C3326 (UFR II)"), _printer_tile("pc-a", "Canon iR C3326 UFR II"),
+            _tile("pc-a", "own", "Canon iR C3326"), _tile("pc-a", "sg", "Color Network ScanGear 2 USB")]
     with sessions() as session:
         shown = stations(session, rows, now)
-    by_name = {row["name"]: row for row in shown}
-    assert [row["name"] for row in shown] == ["МФУ Canon iR C3326", "Сканер Color Network ScanGear 2 USB",
-                                              "МФУ HP LaserJet M428", "МФУ Epson DS-530"]
-    canon = by_name["МФУ Canon iR C3326"]
-    assert canon["station"] == {"kind": "mfp", "machine_id": "pc-a", "scanners": ["sg"], "printers": ["Canon iR C3326 UFR II"]}
-    assert canon["stale"] is False
-    lonely = by_name["Сканер Color Network ScanGear 2 USB"]
-    assert lonely["stale"] is True and lonely["station"]["printers"] == []
-    assert by_name["МФУ HP LaserJet M428"]["station"]["scanners"] == ["hp"]
-    assert by_name["МФУ Epson DS-530"]["station"]["scanners"] == ["ep"]
+    assert [row["name"] for row in shown] == ["МФУ Canon iR C3326"]
+    card = shown[0]
+    assert card["station"] == {"kind": "mfp", "machine_id": "pc-a", "scanners": ["own", "sg"],
+                               "printers": ["Canon iR C3326 (UFR II)"], "aliases": ["Canon iR C3326 UFR II"]}, "vendor driver prints"
+    assert card["state"] == {"text": "Принтер виден · Сканер виден", "tone": "ok"} and card["stale"] is False
 
 
-def test_a_stale_scanner_is_not_folded_into_a_live_mfp(stand):
+def test_a_printer_gone_from_an_online_pc_is_stale_at_once_and_a_lone_old_scanner_after_a_day(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    _fleet(sessions, now)
+    rows = [_printer_tile("pc-o", "Canon iR C3326 ( )"), _tile("pc-b", "sg", "Color Network ScanGear 2 USB")]
+    with sessions() as session:
+        shown = stations(session, rows, now)
+    owner, lone = shown
+    assert owner["name"] == "Принтер документов Canon iR C3326" and owner["stale"] is True
+    assert owner["state"]["text"] == "Принтер не найден"
+    assert lone["name"] == "Сканер Color Network ScanGear 2 USB" and lone["stale"] is True, "its agent is offline, unseen 3 days"
+
+
+def test_with_two_printers_a_scangear_goes_to_the_canon_and_hp_scan_to_the_hp(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    _fleet(sessions, now)
+    rows = [_printer_tile("pc-c", "HP LaserJet M428 PCL 6"), _printer_tile("pc-c", "Canon iR C3326 (UFR II)"),
+            _tile("pc-c", "hp", "HP Scan 2"), _tile("pc-c", "sg", "Color Network ScanGear 2 USB")]
+    with sessions() as session:
+        shown = {row["name"]: row["station"]["scanners"] for row in stations(session, rows, now)}
+    assert shown == {"МФУ HP LaserJet M428": ["hp"], "МФУ Canon iR C3326": ["sg"]}
+
+
+def test_a_missing_scanner_is_told_apart_from_a_visible_printer(stand):
     _admin, _agent, clock, sessions, _read = stand
     now = clock.now
     _fleet(sessions, now)
     with sessions() as session:
-        session.get(DeviceRow, ("pc-a", "scan", "sg")).last_seen = now - timedelta(hours=30)
+        session.get(DeviceRow, ("pc-a", "scan", "own")).present = False
+        session.get(DeviceRow, ("pc-a", "scan", "sg")).present = False
         session.commit()
-        shown = stations(session, [_tile("pc-a", "sg", "Color Network ScanGear 2 USB"),
-                                   _printer_tile("pc-a", "Canon iR C3326 UFR II")], now)
-    assert [(row["name"], row["stale"]) for row in shown] == [("Сканер Color Network ScanGear 2 USB", True),
-                                                              ("Принтер документов Canon iR C3326", False)]
+        shown = stations(session, [_printer_tile("pc-a", "Canon iR C3326 (UFR II)"), _tile("pc-a", "own", "Canon iR C3326"),
+                                   _tile("pc-a", "sg", "x")], now)
+    assert shown[0]["state"] == {"text": "Принтер виден · Сканер не найден", "tone": "warn"} and shown[0]["stale"] is False
+
+
+def test_a_docker_gateway_is_not_shown_as_the_pcs_address():
+    from app.workflows.machines_api import _address, _outside_docker
+
+    assert _address("", _outside_docker("172.18.0.1")) == ""
+    assert _address("192.168.1.121", _outside_docker("172.18.0.1")) == "192.168.1.121"
+    assert _address("", _outside_docker("192.168.1.121")) == "192.168.1.121"
+
+
+def test_only_printers_attached_to_the_pc_are_its_devices():
+    from app.modules.warehouse.mfp_names import is_network_port
+
+    for local in ("USB001", "USB002", "LPT1", "DOT4_001", "COM3", ""):
+        assert not is_network_port(local), local
+    for network in ("IP_192.168.1.75", "WSD-6f5e1c2a-0000", "TCP-192.168.1.75", "192.168.1.75", "http://192.168.1.75:631/ipp",
+                    "\\srv\canon", "ipp://srv/canon"):
+        assert is_network_port(network), network
+
+
+def test_a_canon_on_a_network_port_makes_no_card_on_that_pc(stand):
+    _admin, _agent, clock, sessions, _read = stand
+    now = clock.now
+    from app.modules.warehouse.scan_agents import ScanAgentRow
+
+    with sessions() as session:
+        session.add(ScanAgentRow(machine_id="wh", pc_name="DESKTOP-F40DLD9", first_seen=now, last_seen=now))
+        session.flush()
+        for name, port in (("Canon iR C3326 (UFR II)", "IP_192.168.1.75"), ("Canon iR C3326 WSD", "WSD-1a2b3c"),
+                           ("Canon iR C3326 UFR II", "\\srv\canon"), ("Pantum BM2300", "USB001")):
+            session.add(PrinterRow(machine_id="wh", name=name, driver=name, port=port, kind="document", present=True, last_seen=now))
+        session.commit()
+        rows = [_printer_tile("wh", name) for name in ("Canon iR C3326 (UFR II)", "Canon iR C3326 WSD", "Canon iR C3326 UFR II", "Pantum BM2300")]
+        shown = stations(session, rows, now)
+    assert [row["name"] for row in shown] == ["Принтер документов Pantum BM2300"]
+    assert shown[0]["station"]["printers"] == ["Pantum BM2300"]

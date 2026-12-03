@@ -144,6 +144,8 @@ def list_screens(principal: Viewer, now: Now, factory: Factory):
     with _refusals(), factory() as uow:
         repository = VnaScreenRepository(uow.session)
         seeded = repository.ensure_seeded(now)
+        for row in repository.all():
+            seeded = repository.upgrade_assembly_default(row, now) or seeded
         rows = [view(row) for row in repository.all()]
         if seeded:
             uow.commit()

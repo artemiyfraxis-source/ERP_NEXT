@@ -71,8 +71,8 @@ from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, V
 from app.modules.production.vna_sessions import TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
-from app.modules.references.coax_vswr import (GENERIC_MAKER, cable_card, cable_type_name, cable_types, connector_cells,
-                                              connector_kind, measured_loss_norm, vswr_norm)
+from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
+                                              cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -309,6 +309,16 @@ def _profile(row) -> Profile:
 def _planar_only(row):
     if row.snapshot.get("source") == "arinst":
         raise Refusal("commissioning_required", bench.ARINST_COMMISSIONING)
+
+
+def _screen_loss_db(norm: dict | None, top_hz: float) -> float | None:
+    """The КБ loss norm (dB) the assembly screen draws as its S21/S12 line: the same `assembly_loss_norm` the passport
+    and the verdict use, at the top of the swept band; none known — no line."""
+    if not norm:
+        return None
+    found = assembly_loss_norm(norm, top_hz / 1e6)
+    value = found.get("lossMaxDb") if found.get("status") == STATUS_OK else None
+    return float(value) if value is not None and float(value) > 0 else None
 
 
 def _screen(uow, purpose: str) -> ScreenDef:
@@ -1986,7 +1996,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if ports := _ports(target):
                 desc["ports"] = ports
             spec = _screen(uow, "assembly")
-            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"]),
+            plan, screen = card(spec.name, bench_screen(spec, band_hz=(profile.start_hz, top), assembly_vswr=norm["vswrMax"],
+                                                assembly_loss_db=_screen_loss_db(norm, top)),
                                 (profile.start_hz, top), norm["vswrMax"], ADHOC_BASIS,
                                 f"{desc['name']}: сторона А ({desc['connector_a']}) — к порту 1, "
                                 f"сторона Б ({desc['connector_b']}) — к порту 2")
@@ -2061,7 +2072,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             assembly = _choose_ports(uow, row, assembly, wanted, port_choices, now)
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
         spec = _screen(uow, "assembly")
-        plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"]),
+        plan, screen = card(spec.name, bench_screen(spec, band_hz=(low, high), assembly_vswr=assembly["vswr_max"],
+                                                assembly_loss_db=_screen_loss_db(assembly.get("norm"), high)),
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {_factory_numbers(uow, task.id).get(target.position) or f'№ {target.position}'}: "
                             f"сторона А — к {_through(assembly, 'left', 1)}, сторона Б — к {_through(assembly, 'right', 2)}")
@@ -2082,9 +2094,6 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         return plan, meta
     except (ProductionValidationError, VnaDataError, ValueError) as error:
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
-
-
-GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
 
 
 def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
@@ -2186,10 +2195,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
-    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
-    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
-    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    calibrated on the СИ grid when that grid covers the whole norm band and its step is no coarser than the А.2 step
+    of this КБ; it is judged over the whole band on the calibrated points. The former «from 10 МГц» floor (grid then
+    started at 10 МГц) is dropped — owner 03.12.2026 (Р-3): the grid starts at 1 МГц since изм. 1, so a session that
+    does not cover the band start needs the КБ's own calibration. Stand adapters are removed on the very same grid
+    (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2202,10 +2212,10 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
                          "откройте сеанс для КБ")
     step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
     tolerance = 1.0
-    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+    if profile.stop_hz < high - tolerance or profile.start_hz > low + tolerance:
         raise _GridMismatch(f"Калибровка сеанса {number_text(profile.start_hz / 1e6, 3)}–"
                             f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
-                            f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                            f"{number_text(low / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
                             "нужна калибровка на полосе этой КБ")
     if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
         need = float(source["target_step_mhz"])
@@ -2226,18 +2236,13 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     if (isinstance(calibration, list) or not calibration
             or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
         raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
-    judged_low = max(low, profile.start_hz)
-    note = ""
-    if judged_low > low + tolerance:
-        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
-                "калибровки; для коаксиальной сборки не нормируется")
     norm = dict(kb_plan["profile"]["norm"])
-    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
-    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
+    measured_band = [float(band[0]), float(band[1])]
+    norm.update(bandMhz=measured_band)
     adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
     task = uow.production.get(target.task_id)
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
-                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
                 norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
                 adapters=adapters, grid="СИ")
 
@@ -2276,19 +2281,19 @@ def _gates(uow, row, now, kind):
                                             "до выяснения причины (СТО ФРАК-002-2026, разд. 14)")
 
 
-def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None]:
+def _view_context(uow, row) -> tuple[ItemLimits | None, tuple[float, float], float | None, float | None]:
     """What a view draws its lines from: the ETK band and VSWR norm of an assembly session, else the norm of the СИ
     measured last (cut at its upper frequency); without either a view has no norm lines."""
     profile = _profile(row)
     if assembly := row.snapshot.get("assembly"):
         low, high = (float(v) * 1e6 for v in assembly["band_mhz"])
-        return None, (low, high), assembly["vswr_max"]
+        return None, (low, high), assembly["vswr_max"], _screen_loss_db(assembly.get("norm"), high)
     run = _latest_run(row, (*ITEMS, *CHECK_NAMES))
     item = None
     if run is not None and run["kind"] == "instrument":
         card, rf = _card(uow, UUID(run["instrument_id"]))
         item = item_limits(card.inventory_number, card.name, rf, stop_hz=run["fmax_hz"])
-    return item, (profile.start_hz, profile.stop_hz), None
+    return item, (profile.start_hz, profile.stop_hz), None, None
 
 
 @router.post(PREFIX + "/sessions/{session_id}/ports")
@@ -2354,8 +2359,9 @@ def show_screen(session_id: UUID, payload: ShowScreenInput, principal: Person, n
         stored = VnaScreenRepository(uow.session).get(payload.screen_id)
         if not stored.active:
             raise Refusal("invalid", f"Экран «{stored.name}» отключён — включите его в «Экраны»", 422)
-        item, band, vswr = _view_context(uow, row)
-        screen = bench.fit_screen(bench_screen(definition_of(stored), item=item, band_hz=band, assembly_vswr=vswr),
+        item, band, vswr, loss = _view_context(uow, row)
+        screen = bench.fit_screen(bench_screen(definition_of(stored), item=item, band_hz=band, assembly_vswr=vswr,
+                                                  assembly_loss_db=loss),
                                   _profile(row))
         view = dict(kind="view", screen_id=str(stored.id), name=stored.name, screen_version=stored.version)
         repository.append(row, [bench.screen_step(screen, view)], now)

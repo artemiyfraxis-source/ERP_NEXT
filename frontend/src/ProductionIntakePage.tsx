@@ -8,7 +8,7 @@ import { ItemDeliveryWindow } from "./ProjectData";
 import { formatNumber, NBSP, plural } from "./format";
 import { actShares, type DataRow } from "./dispatchPositionRows";
 import { dispatchBoard, kbKey, num, permittedPack, round2 } from "./intakeStages";
-import { acceptable, acceptPlan, buildBoard, type BoardCard, type CardAction, type ColumnId } from "./intakeBoard";
+import { acceptable, acceptPlan, buildBoard, refindCard, type BoardCard, type CardAction, type ColumnId } from "./intakeBoard";
 import { IntakeBoard, type MenuItem } from "./IntakeBoardView";
 import { focusOf, IntakeCardWindow, type FocusField } from "./IntakeCardWindow";
 import { canAct, canSee, hasFullAccess, urlParam } from "./navigation";
@@ -19,7 +19,8 @@ import { PackWindow } from "./PackWindow";
 import { PrintSetupButton } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
 import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
-import { CreateShipmentWindow, JournalWindow, useDocLink } from "./ShipmentJournal";
+import { JournalWindow, useDocLink } from "./ShipmentJournal";
+import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { ShipWindow } from "./ShipWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
@@ -139,7 +140,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const cards = useMemo(() => buildBoard({ rows, shipments, addressees, rights: { canManage, canWarehouse, canDispatch } }),
     [rows, shipments, addressees, canManage, canWarehouse, canDispatch]);
   const head = useMemo(() => Object.fromEntries(board.rows.map((row) => [row.project, row] as const).reverse()), [board]);
-  const open = card ? cards.find((item) => item.id === card.id) ?? null : null;
+  // Открытая карточка проекта живёт под id «p:<проект>:<этап>»: КБ сменила этап после перезагрузки — ищем ту же карточку заново.
+  const lastOpen = useRef<BoardCard | null>(null);
+  const open = card ? cards.find((item) => item.id === card.id) ?? (lastOpen.current ? refindCard(cards, lastOpen.current) : null) : null;
+  useEffect(() => { lastOpen.current = open; if (open && card && open.id !== card.id) setCard({ id: open.id, focus: card.focus }); }, [open, card]);
   useEffect(() => {
     if (!loaded || !linkedShipment.current) return;
     linkedShipment.current = null;
@@ -281,7 +285,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       return items;
     }
     // Данные проекта видят и те, кто их не правит: окно только для чтения.
-    items.push({ label: "Данные доставки проекта…", run: () => setProjectData({ project: target.project, stage: target.column === "accepted" ? "accepted" : target.group === "waiting" ? "waiting" : "production" }) });
+    items.push({ label: "Данные доставки проекта…", run: () => setProjectData({ project: target.project, stage: target.column === "accepted" ? "accepted" : target.column === "production" && target.started.length === 0 ? "waiting" : "production" }) });
     if (canDispatch) {
       if (itemAddressees[target.project]?.length) items.push({ label: "Всем КБ проекта…", run: () => setDeliveryEdit({ project: target.project, items: itemAddressees[target.project] }) });
     }
@@ -352,7 +356,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {header === "customers" && <CustomersWindow close={() => setHeader(null)} />}
     {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <CreateShipmentWindow reload={reload} close={() => setHeader(null)} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}

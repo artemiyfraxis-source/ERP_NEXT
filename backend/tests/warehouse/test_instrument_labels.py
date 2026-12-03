@@ -131,7 +131,7 @@ def test_58x30_band_grid_columns_line_up_under_the_frequencies():
         edges = [ink_right(by_id[f"{prefix}_{n}"]) for prefix in ("table_band", "table_vswr", "table_loss")]
         assert max(edges) - min(edges) <= 2, (n, edges)
     for value in ("Частота до, ГГц", "КСВН ≤", "Потери, дБ ≤", "18", "1,15", "0,15",
-                  "Изм. 16.11.2026 · Контроль 16.11.2027"):
+                  "Контроль 16.11.2027"):
         assert value in layout.texts
 
 
@@ -182,3 +182,21 @@ def test_designer_supports_saved_instrument_template_and_queue_kind(warehouse_ap
     with app.state.warehouse_uow_factory() as uow:
         row = uow.session.scalar(select(LabelJobRow).where(LabelJobRow.id == job_id))
         assert row.kind == "instrument" and row.lot_id is None
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+@pytest.mark.parametrize("label_format", ["58x30", "58x40"])
+@pytest.mark.parametrize("matings", [0, 87])
+def test_control_by_date_and_matings_always_fits_the_label_of_a_long_adapter(label_format, dpi, matings):
+    from app.modules.production.instrument_control import control_due
+    control = control_due(date(2026, 12, 2), matings, date(2026, 12, 2))
+    data = instrument_content("СИ.008", "Переход коаксиальный ADP1A-35F-35F", **{
+        **SI009, "measured_on": date(2026, 12, 2), "next_control": control.due_on, "control_short": control.short,
+        "control_line": control.label_line})
+    width, height = FORMATS[label_format]
+    layout = render(default_template("instrument", label_format, "qr"), data,
+                    PrintSettings(width_mm=width, height_mm=height, dpi=dpi, code_type="qr"))
+    line = f"Контроль: до 02.12.2027 или через {100 - matings} сочл."
+    assert data.value("dates_line") == line
+    assert line in layout.texts and not any(text.endswith("…") for text in layout.texts)
+    assert not layout.overflow and not layout.skipped

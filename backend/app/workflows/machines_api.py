@@ -266,7 +266,7 @@ def _machine_rows(session, equipment, printers: list[dict], now, groups: dict[UU
         add({
             "key": f"machine:{link.equipment_id}", "kind": "machine", "equipment_id": str(link.equipment_id),
             "inventory": link.inventory_number, "name": _name(unit), "pc": link.pc_name,
-            "ip": _address(link.ip_lan, link.ip_seen),
+            "ip": _address(link.ip_lan, _outside_docker(link.ip_seen)),
             "service": rules.KIND_NAMES[link.kind], "version": link.bridge_version, "link": _tone(code),
             "last_seen": _moment(snapshot.reported_at, now) if snapshot else None,
             "device": rules.DEVICE_NAMES[link.kind], "state": _machine_state(link.kind, code, snapshot),
@@ -348,6 +348,12 @@ def _address_rank(text: str) -> int | None:
     return 3
 
 
+def _outside_docker(text: str) -> str:
+    """The address the server SAW the agent from. In 172.16.0.0/12 it is the docker / proxy gateway in front of the server
+    (172.18.0.1), never the PC's LAN address — better none than that (the agent reports `ip_lan` itself)."""
+    return "" if (text or "").strip() and _address_rank((text or "").strip()) == 4 else text
+
+
 def _address(*candidates: str) -> str:
     ranked = [(rank, index, text) for index, text in enumerate(item.strip() for item in candidates if item)
               if (rank := _address_rank(text)) is not None]
@@ -378,7 +384,7 @@ def _printer_rows(session, equipment, now, groups: dict[UUID, str | None]) -> li
             "equipment_id": str(unit.id) if unit else None,
             "inventory": field(unit.fields or {}, INV_KEY) if unit else "",
             "name": _name(unit) if unit else PRINTER_NAMES.get(printer.kind, "Принтер"),
-            "pc": agent.pc_name, "ip": _address(agent.ip_lan, agent.ip_seen), "service": PRINT_SERVICE,
+            "pc": agent.pc_name, "ip": _address(agent.ip_lan, _outside_docker(agent.ip_seen)), "service": PRINT_SERVICE,
             "version": agent.version, "link": _agent_link(agent, now), "last_seen": _moment(agent.last_seen, now),
             "device": printer.name,
             "state": _present(printer.present, printer.last_seen, now, "Принтер виден", "Принтер не найден"),
@@ -494,7 +500,7 @@ def _device_rows(session, now) -> list[dict]:
             "key": f"device:{key}", "kind": "device", "equipment_id": None,
             "inventory": instrument.inventory_number if instrument else "",
             "name": instrument.name if instrument else DEVICE_NAMES.get(device.kind, "Устройство"),
-            "pc": agent.pc_name, "ip": _address(agent.ip_lan, agent.ip_seen), "service": DEVICE_SERVICE,
+            "pc": agent.pc_name, "ip": _address(agent.ip_lan, _outside_docker(agent.ip_seen)), "service": DEVICE_SERVICE,
             "version": agent.version, "link": _agent_link(agent, now),
             # The device's own last presence: for a device not found now it says since when.
             "last_seen": _moment(device.last_seen, now), "device": device.name,
@@ -678,14 +684,14 @@ def _journal_marking(session, binding: MarkingBindingRow, now: datetime) -> list
 def _connection(entry: dict, now: datetime) -> dict:
     if entry["kind"] in ("ob019", "ob099") and entry.get("link") is not None:
         link = entry["link"]
-        return {"pc": link.pc_name, "ip": _address(link.ip_lan, link.ip_seen), "agent": rules.KIND_NAMES[link.kind],
+        return {"pc": link.pc_name, "ip": _address(link.ip_lan, _outside_docker(link.ip_seen)), "agent": rules.KIND_NAMES[link.kind],
                 "version": link.bridge_version, "link": _tone(rules.link_status(entry["snapshot"], now)),
                 "last_seen": entry["last_seen"],
                 "extra": [["Служба Modbus", link.service_version]] if entry["kind"] == "ob019" else [],
                 "error": rules.agent_error(entry["snapshot"].error) if entry["snapshot"] else ""}
     if entry["kind"] == "marking":
         agent = entry["agent"]
-        return {"pc": agent.pc_name if agent else "", "ip": _address(agent.ip_lan, agent.ip_seen) if agent else "",
+        return {"pc": agent.pc_name if agent else "", "ip": _address(agent.ip_lan, _outside_docker(agent.ip_seen)) if agent else "",
                 "agent": PRINT_SERVICE, "version": agent.version if agent else "",
                 "link": _agent_link(agent, now) if agent else _tone("not_installed"), "last_seen": entry["last_seen"],
                 "extra": [["Принтер", entry["printer"]]], "error": ""}

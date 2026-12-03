@@ -206,16 +206,65 @@ def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> set[UUI
     }
 
 
+# Штуки КБ ложатся в отправку не только при её заведении: упаковкой в неё и объединением с другой (владелец 03.12.2026).
+_PIECES_ADDED = "shipping.pieces_added"
+_MERGED_IN = "shipping.merged_in"
+
+
+def _put_in_at(session: Session, shipment_id: UUID, good_id: UUID, seen: frozenset[UUID] = frozenset()) -> datetime | None:
+    """Когда штуки КБ последний раз легли в эту отправку: её заведение, упаковка в неё этой КБ, а пришедшие с
+    объединённой отправкой — когда легли туда (объединение само штук не упаковывает)."""
+    created = session.scalar(select(ShipmentRow.created_at).where(ShipmentRow.id == shipment_id))
+    if created is None:
+        return None
+    times = [created]
+    for event_type, occurred_at, details in session.execute(
+        select(AuditEventRow.event_type, AuditEventRow.occurred_at, AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == shipment_id, AuditEventRow.event_type.in_((_PIECES_ADDED, _MERGED_IN)),
+        )
+    ):
+        details = details if isinstance(details, dict) else {}
+        if str(good_id) not in {str(item) for item in details.get("goods") or ()}:
+            continue
+        if event_type == _PIECES_ADDED:
+            times.append(occurred_at)
+            continue
+        try:
+            source = UUID(str(details.get("from_id") or ""))
+        except ValueError:
+            continue
+        if source not in seen and source != shipment_id:
+            earlier = _put_in_at(session, source, good_id, seen | {shipment_id})
+            if earlier is not None:
+                times.append(earlier)
+    return max(times, key=_wall)
+
+
 def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
-    """«Оформить отгрузку»: не отменённая отправка с этой позицией ГП оформлена после приёмки."""
+    """«Оформить отгрузку»: после задачи заведена не отменённая отправка с этой позицией ГП, или её штуки легли после задачи
+    в уже существующую — упаковкой в неё или с объединённой (отмена той задачу не открывает)."""
     goods = [task.subject_id for task in tasks if task.subject_id is not None]
+    holders: dict[UUID, set[UUID]] = {}
+    for good_id, shipment_id in session.execute(
+        select(ShipmentLineRow.finished_good_id, ShipmentRow.id)
+        .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+        .where(ShipmentLineRow.finished_good_id.in_(goods), ShipmentLineRow.picked > 0,
+               ShipmentRow.status != ShipmentStatus.CANCELLED.value)
+    ):
+        holders.setdefault(good_id, set()).add(shipment_id)
     latest: dict[UUID, datetime] = {}
+    # Как до 03.12: не отменённая отправка (заявка) с этой позицией заведена после задачи — менеджер своё сделал,
+    # даже если штуки ещё не набраны.
     for good_id, created_at in session.execute(
         select(ShipmentLineRow.finished_good_id, ShipmentRow.created_at)
         .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
         .where(ShipmentLineRow.finished_good_id.in_(goods), ShipmentRow.status != ShipmentStatus.CANCELLED.value)
     ):
         latest[good_id] = max(latest.get(good_id, created_at), created_at, key=_wall)
+    for good_id, shipments in holders.items():
+        times = [at for shipment_id in shipments if (at := _put_in_at(session, shipment_id, good_id)) is not None]
+        if times:
+            latest[good_id] = max([*times, *([latest[good_id]] if good_id in latest else [])], key=_wall)
     return {
         task.id for task in tasks
         if task.subject_id in latest and _wall(latest[task.subject_id]) >= _wall(task.created_at)
