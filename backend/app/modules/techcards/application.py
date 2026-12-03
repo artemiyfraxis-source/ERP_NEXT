@@ -26,7 +26,9 @@ from .etk_live import (
 )
 from .domain.route import RouteError, parse_route, route_json, route_totals
 from .domain.pf_split import validate_coax_finishing
-from .project_cards import operation_key, operation_aliases, resolved_operation_key
+from .project_cards import (
+    operation_key, operation_aliases, resolved_operation_key, stale_manual_content, with_review_messages,
+)
 from .scheme_corrections import EVENT as SCHEME_CORRECTED, scheme_correction
 from .template_sheets import make_template_id
 
@@ -285,11 +287,23 @@ def _validate_saved_sketches(uow: UnitOfWork, card: ProjectTechcard) -> None:
         raise TechcardValidationError("Эскиз не сопоставлен с операцией — требуется проверка технолога перед пересборкой")
 
 
+def _with_size_check(uow: UnitOfWork, previous: dict[str, Any] | None, card: ProjectTechcard) -> ProjectTechcard:
+    """A rebuild keeps the hand edits and sketches; one saved for other assembly sizes (the cable length changed in the
+    config) is flagged in the card's review note — «Длина изменилась — проверьте инструкцию» — instead of passing as
+    still valid. The sizes each piece was saved for stay in the overrides until it is saved again."""
+    sketches = getattr(uow.techcards, "sketches", lambda _card_id: ())(card.id)
+    overrides, stale = stale_manual_content(previous, card.document or {}, card.overrides, card.manual_operation_keys,
+                                            sketches)
+    return replace(card, overrides=overrides,
+                   review_note=with_review_messages(card.review_note, [item["message"] for item in stale]))
+
+
 def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
     with uow:
         current = _current(command, uow)
         updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, command.document), command.now), command.inputs)
         _validate_saved_sketches(uow, updated)
+        updated = _with_size_check(uow, current.document, updated)
         uow.techcards.save(updated)
         if updated.revision > current.revision:
             _record_revision(uow, updated, _revision(updated, "Пересборка", command.actor, command.now))
@@ -317,7 +331,7 @@ def _auto_built(
         raise TechcardValidationError(str(error)) from error
     updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
     _validate_saved_sketches(uow, updated)
-    return updated, document
+    return _with_size_check(uow, current.document, updated), document
 
 
 def preview_project_techcard(command: AutoBuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -474,6 +488,8 @@ def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWor
             "base_template_version": (((current.document or {}).get("source") or {}).get("templates") or {}).get(
                 str(stored.get("template_id") or "").strip(), ""),
         })
+        # The technologist has just checked this operation: its size flag leaves the review note.
+        updated = _with_size_check(uow, current.document, updated)
         reason = command.reason or _edit_reason(operation)
         if command.to_template:
             stamped = _card_to_template(current, command, operation["card"], uow)
