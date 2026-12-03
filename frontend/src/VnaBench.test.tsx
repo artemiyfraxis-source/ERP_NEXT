@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, vnaCaptureApi, type ProductionInstrument } from "./api";
-import { VnaBench, connectionPrompt, dueText, phaseHint, targetTitle } from "./VnaBench";
+import { VnaBench, connectionPrompt, dueText, vswrSpread, phaseHint, targetTitle } from "./VnaBench";
 import {
   refusalText,
   vnaBenchApi,
@@ -862,4 +862,24 @@ it("says in Russian that the factory number from the ОТК link is unknown", as
   render(<VnaBench canEdit otkSerial="FRX.831К.КБ1.9" />);
   expect(await screen.findByText(/Изделие с заводским номером «FRX\.831К\.КБ1\.9» не найдено/)).toBeInTheDocument();
   expect(start).not.toHaveBeenCalled();
+});
+
+it("shows the spread of repeated connections with four decimals, only from two measured", async () => {
+  const at = "2026-11-19T15:00:00+03:00";
+  const conn = (no: number, v: number | null) => ({ no, status: (v === null ? "pending" : "passed") as "passed" | "pending", max_vswr: v, max_mhz: v === null ? null : 1000, measured_at: v === null ? null : at });
+  expect(vswrSpread(item({ connections: [conn(1, 1.061472)] }))).toBeNull();
+  expect(vswrSpread(item({ connections: [conn(1, 1.061472), conn(2, 1.061318), conn(3, null)] }))).toBeCloseTo(0.000154, 6);
+  const three = item({
+    connections_total: 3, connections: [conn(1, 1.061472), conn(2, 1.061318), conn(3, 1.061313)],
+    verdict: { code: "pass", worst_vswr: 1.061472, worst_mhz: 1000, norm_vswr: 1.08, uncertainty: 0.01, reason: null, final: true },
+  });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [three] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/разброс 0,0002/)).toBeInTheDocument();
+  // alike at 3 decimals → the connections table shows the 4th, so the three rows differ visibly
+  const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
+  expect([...rows].map((cell) => cell.textContent)).toEqual(["1,0615", "1,0613", "1,0613"]);
 });
