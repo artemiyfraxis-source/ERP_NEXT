@@ -130,8 +130,9 @@ def test_committed_seed_file_is_valid_and_splits_every_combined_row():
     names = {card.name for card in cards}
     assert {"RG-316", "RG-316D", "RG-142", "RG-400", "LMR-195", "LMR-240", "5D-FB", "8D-FB", "10D-FB", "RF 0.81",
             "RF 1.13", "RF 1.37"} <= names
-    # 21 type cards (RTK 031 and LMR-100 since 03.12.2026); the maker's cards (owner 01.12.2026) each fall back to one
-    assert len([card for card in cards if not card.is_maker_card]) == 21 and all(" / " not in card.name for card in cards)
+    # 25 type cards (5 «общий стандарт» types 02.12.2026, RTK 031 03.12.2026); the maker's cards (owner 01.12.2026) each
+    # fall back to one
+    assert len([card for card in cards if not card.is_maker_card]) == 25 and all(" / " not in card.name for card in cards)
     # the shop's RG-58 C/U — Балтик Сигнал BS1889 (owner 01.12.2026): its own card, not RG-58's 1 GHz; rated 6 GHz by the
     # maker's passport, which beats the web page («до 3 ГГц» is in the note)
     shop58 = next(card for card in cards if card.name == "RG-58 C/U")

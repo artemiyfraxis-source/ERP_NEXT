@@ -6464,6 +6464,441 @@
    "verified": true
   },
   {
+   "name": "RG-213",
+   "family": "MIL-DTL-17/74 (M17/74-RG213), ПЭ сплошной, общий стандарт типа",
+   "construction": {
+    "core": {
+     "material": "медь витая",
+     "d_mm": 2.26
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 7.24
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 10.29
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 1.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 100,
+     "max": 2.3,
+     "typical": 2.0,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    },
+    {
+     "freq_mhz": 400,
+     "max": 4.8,
+     "typical": 4.2,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    },
+    {
+     "freq_mhz": 1000,
+     "max": 9.0,
+     "typical": 7.1,
+     "unit": "dB/100ft",
+     "temp_c": null,
+     "source": "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+     "basis": "MIL-C-17/MIL-DTL-17/74, таблица «MIL-C-17 Attenuation and Power Handling» (Times Microwave): Typical / M17 (max)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 1,
+   "max_operating_note": "1 ГГц — «M17 Max Freq. 1000 MHz» в таблице Times (п. «Maximum Frequency listed in Table is as specified by MIL-C-17»); MIL-DTL-17H Supplement 1: M17/74-RG213 — 1 GHz; https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 66,
+    "capacitance_pf_m": 101.1,
+    "voltage_max_v": 5000,
+    "max_power_w": 320,
+    "max_power_at_mhz": 400,
+    "temp_min_c": -40,
+    "temp_max_c": 85,
+    "weight_g_m": 165
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2",
+    "capacitance_pf_m": "30,8 пФ/фут",
+    "voltage_max_v": "5000 В rms (Max Oper. Voltage)",
+    "max_power_w": "M17Max Power 400 MHz",
+    "weight_g_m": "0,111 lb/ft (0,165 кг/м)"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: RG-213 по MIL-DTL-17/74 (M17/74-RG213). Затухание — предельное по слэш-листу (max) из каталога Times Microwave Systems, перепечатывающего MIL-C-17; рядом typical. Выше 1 ГГц стандарт тип не нормирует. Несвипованный вариант M17/163-00001 — до 400 МГц. открыто 02.12.2026. Конструкция по стандарту — жила: медь голая, 7 проволок 0,0296\" (BC 7/.0296\"); изоляция: ПЭ сплошной; экран: оплётка медная; оболочка: оболочка ПВХ (PVC-IIA).",
+   "sources": [
+    "https://www.amphenol.co.jp/military/catalog/MIL-C-17CoaxialCableSpecifications.pdf",
+    "https://everyspec.com/MIL-SPECS/MIL-SPECS-MIL-DTL/MIL-DTL-17H_SUPPLEMENT-1_4217/"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "LMR-100",
+   "family": "Times Microwave LMR-100A (стандарт серии задаёт изготовитель), ПЭ сплошной",
+   "construction": {
+    "core": {
+     "material": "сталь омеднённая сплошная",
+     "d_mm": 0.46
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 1.52
+    },
+    "shield": {
+     "d_mm": 2.11,
+     "type": "фольга алюминиевая + оплётка медь лужёная"
+    },
+    "jacket": {
+     "material": "оболочка ПВХ",
+     "d_mm": 2.79
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 5.8,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 30,
+     "typical": 3.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 50,
+     "typical": 5.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 150,
+     "typical": 8.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 220,
+     "typical": 10.9,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 450,
+     "typical": 15.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 900,
+     "typical": 22.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 1500,
+     "typical": 30.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 1800,
+     "typical": 33.2,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 2000,
+     "typical": 35.2,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 2500,
+     "typical": 39.8,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    },
+    {
+     "freq_mhz": 5800,
+     "typical": 64.1,
+     "unit": "dB/100ft",
+     "temp_c": 25,
+     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+     "basis": "таблица Attenuation даташита Times LMR-100A (typical), +25 °C, VSWR 1,0"
+    }
+   ],
+   "attenuation_temp_c": 25,
+   "fc_ghz": 90,
+   "fc_note": "Cutoff Frequency 90 GHz (Times)",
+   "max_operating_ghz": 5.8,
+   "max_operating_note": "Times рабочий предел не пишет; 5,8 ГГц — верхняя точка таблицы затухания Times (консервативно; Fairview для LMR-100A-PVC пишет 8 ГГц); https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 66,
+    "capacitance_pf_m": 101.1,
+    "shielding_db": 90,
+    "voltage_max_v": 500,
+    "max_power_w": 230,
+    "max_power_at_mhz": 30,
+    "bend_static_mm": 6.4,
+    "bend_dynamic_mm": 25.4,
+    "temp_min_c": -40,
+    "temp_max_c": 85,
+    "weight_g_m": 14
+   },
+   "param_notes": {
+    "shielding_db": ">90",
+    "voltage_max_v": "500 В DC (Voltage Withstand); Jacket Spark 2000 В rms",
+    "max_power_w": "Avg. Power 0,230 кВт @30 МГц; 39 Вт @900 МГц; 13 Вт @5,8 ГГц (+40 °C)",
+    "bend_static_mm": "монтаж 0,25\"",
+    "bend_dynamic_mm": "многократный 1\""
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: серия LMR принадлежит Times Microwave, её даташит и есть стандарт типа; LMR-100 сейчас выпускается как LMR-100A. Times даёт только typical-затухание (max не публикует) — значения typical. открыто 02.12.2026. Конструкция по стандарту — жила: сталь омеднённая сплошная (BCCS); изоляция: ПЭ сплошной; экран: лента алюминиевая (1,65 мм) + оплётка медь лужёная; оболочка: оболочка ПВХ / FRPE (по исполнению).",
+   "sources": [
+    "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf"
+   ],
+   "confidence": "средняя"
+  },
+  {
+   "name": "РК50-4-11",
+   "family": "ГОСТ 11326.3-79, ПЭ сплошной, две оплётки",
+   "construction": {
+    "core": {
+     "material": "медь сплошная",
+     "d_mm": 1.37
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 4.6
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПЭ",
+     "d_mm": 7.8
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 10.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 3000,
+     "max": 1.15,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7963.pdf",
+     "basis": "ГОСТ 11326.3-79 п. 1.2.2: при приёмке и поставке при 3 ГГц — 1,15 дБ/м (для эксплуатации на 3 ГГц нормы нет)"
+    },
+    {
+     "freq_mhz": 10000,
+     "max": 5.3,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7963.pdf",
+     "basis": "ГОСТ 11326.3-79 п. 1.2.2: на период эксплуатации и хранения при 10 ГГц — 5,3 дБ/м (при приёмке — 3,0 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 10,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 10 ГГц — верхняя частота нормы затухания (п. 1.2.2) и графика справочного приложения; https://files.stroyinf.ru/Data/79/7963.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 65.8,
+    "capacitance_pf_m": 100,
+    "bend_static_mm": 50,
+    "weight_g_m": 97.2
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50,0 ±3,5 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,52 (справочное приложение) → 100/1,52",
+    "bend_static_mm": "при монтаже при 5 °C и выше — 50 мм, ниже 5 °C — 100 мм",
+    "weight_g_m": "расчётная масса 97,2 кг/км",
+    "jacket": "наружный диаметр 7,80 ±0,25 мм (до 01.01.91 — 9,6 ±0,6)"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-4-11 по ГОСТ 11326.3-79 (с изм. 1–3). Затухание — нормы «не более»: на 10 ГГц взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: медная проволока; изоляция: ПЭ низкой плотности сплошной; экран: две оплётки из медных проволок 0,15 мм, плотность 88–92 %; оболочка: светостабилизированный ПЭ низкой плотности.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/79/7963.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "РК50-2-11",
+   "family": "ГОСТ 11326.1-79, ПЭ сплошной, одна оплётка",
+   "construction": {
+    "core": {
+     "material": "медь сплошная",
+     "d_mm": 0.67
+    },
+    "dielectric": {
+     "material": "ПЭ сплошной",
+     "d_mm": 2.2
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь"
+    },
+    "jacket": {
+     "material": "оболочка ПЭ",
+     "d_mm": 3.7
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 3.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 200,
+     "max": 0.3,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/80/8003.pdf",
+     "basis": "ГОСТ 11326.1-79 п. 1.2.2: при приёмке и поставке при 0,2 ГГц — 0,30 дБ/м"
+    },
+    {
+     "freq_mhz": 3000,
+     "max": 2.5,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/80/8003.pdf",
+     "basis": "ГОСТ 11326.1-79 п. 1.2.2: на период эксплуатации и хранения при 3 ГГц — 2,5 дБ/м (при приёмке — 1,60 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 3,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 3 ГГц — верхняя частота нормы затухания (п. 1.2.2); https://files.stroyinf.ru/Data/80/8003.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 65.8,
+    "capacitance_pf_m": 100,
+    "weight_g_m": 16.4
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50 ±4 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,52 (справочное приложение) → 100/1,52",
+    "weight_g_m": "расчётная масса 16,4 кг/км",
+    "jacket": "наружный диаметр 3,7 ±0,2 мм"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-2-11 по ГОСТ 11326.1-79 (с изм. 1–3). На 3 ГГц взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: медная проволока; изоляция: ПЭ низкой плотности сплошной; экран: оплётка из медных проволок 0,10 мм, плотность 88–92 %; оболочка: светостабилизированный ПЭ низкой плотности.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/80/8003.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
+   "name": "РК50-1,5-21",
+   "family": "ГОСТ 11326.73-79, фторопласт-4, посеребрённая оплётка",
+   "construction": {
+    "core": {
+     "material": "бронза посеребрённая витая",
+     "d_mm": 0.54
+    },
+    "dielectric": {
+     "material": "ПТФЭ сплошной",
+     "d_mm": 1.5
+    },
+    "shield": {
+     "d_mm": null,
+     "type": "оплётка медь посеребрённая"
+    },
+    "jacket": {
+     "material": "оболочка ФЭП",
+     "d_mm": 2.4
+    }
+   },
+   "connectors": [],
+   "vna_span": {
+    "from_mhz": 10,
+    "to_ghz": 3.0,
+    "narrowing": [],
+    "note": "по рабочему пределу типа"
+   },
+   "markers": [],
+   "attenuation": [
+    {
+     "freq_mhz": 3000,
+     "max": 2.0,
+     "unit": "dB/m",
+     "temp_c": null,
+     "source": "https://files.stroyinf.ru/Data/79/7924.pdf",
+     "basis": "ГОСТ 11326.73-79 п. 1.2.2: при 3 ГГц на период эксплуатации и хранения — 2,0 дБ/м (при приёмке — 1,5 дБ/м)"
+    }
+   ],
+   "attenuation_temp_c": null,
+   "max_operating_ghz": 3,
+   "max_operating_note": "ГОСТ отдельного предела не задаёт; 3 ГГц — единственная частота нормы затухания (п. 1.2.2); https://files.stroyinf.ru/Data/79/7924.pdf",
+   "params": {
+    "impedance_ohm": 50,
+    "velocity_pct": 69.4,
+    "capacitance_pf_m": 96,
+    "weight_g_m": 15.0
+   },
+   "param_notes": {
+    "impedance_ohm": "50 ±2 при приёмке; 50 ±6 на период эксплуатации",
+    "velocity_pct": "коэффициент укорочения 1,44 (справочное приложение) → 100/1,44",
+    "weight_g_m": "расчётная масса 15,0 кг/км",
+    "jacket": "наружный диаметр 2,40 +0,20/−0,15 мм"
+   },
+   "notes_ru": "Общий стандарт типа, не изделие изготовителя: РК 50-1,5-21 по ГОСТ 11326.73-79 (с изм. 1–3). Норма затухания только на 3 ГГц; взята норма на период эксплуатации (худшая). открыто 02.12.2026. Конструкция по стандарту — жила: 7 посеребрённых проволок БрХЦрК 0,18 мм; изоляция: фторопласт-4 сплошной; экран: оплётка из посеребрённых медных проволок 0,08 мм, плотность 85–92 %; оболочка: фторопласт-4МБ.",
+   "sources": [
+    "https://files.stroyinf.ru/Data/79/7924.pdf"
+   ],
+   "confidence": "высокая"
+  },
+  {
    "name": "RTK 031",
    "family": "автомобильный кабель FAKRA 50 Ом Ø3,2 (TFC 302 / Dacar 302 класс); карточка типа по паспорту Caleb Cable RTK 031 — изготовитель кабеля цеха (поставщик SH-Link) неизвестен",
    "construction": {
@@ -6580,171 +7015,6 @@
      "was": "нет",
      "now": "заведена",
      "why": "03.12.2026, карточка заведена по паспорту Caleb RTK 031 (сверка #1086); https://www.calebcable.com/File/automotive/RTK%20031.pdf"
-    }
-   ]
-  },
-  {
-   "name": "LMR-100",
-   "family": "LMR-100A Times Microwave Systems (карточка типа); у цеха — «LMR-100 CU Solid PE TC PVC rev.O» Крокс арт. 3547, «Страна производства: Китай», затухание на странице = таблица Times",
-   "construction": {
-    "core": {
-     "material": "сталь омеднённая сплошная",
-     "d_mm": 0.46
-    },
-    "dielectric": {
-     "material": "ПЭ сплошной",
-     "d_mm": 1.52
-    },
-    "shield": {
-     "type": "фольга алюминиевая + оплётка медь лужёная",
-     "d_mm": 2.11
-    },
-    "jacket": {
-     "material": "оболочка ПВХ",
-     "d_mm": 2.79
-    }
-   },
-   "vna_span": {
-    "from_mhz": 10,
-    "narrowing": [],
-    "note": "рабочая частота в паспорте не указана — полосу сборки задают разъёмы; таблица затухания Times до 5800 МГц"
-   },
-   "attenuation_temp_c": 25,
-   "attenuation": [
-    {
-     "freq_mhz": 30,
-     "value": 12.9,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 50,
-     "value": 16.7,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 150,
-     "value": 29.4,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 220,
-     "value": 35.8,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 450,
-     "value": 51.9,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 900,
-     "value": 74.9,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 1500,
-     "value": 98.7,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 1800,
-     "value": 109.0,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 2000,
-     "value": 115.5,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 2500,
-     "value": 130.6,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    },
-    {
-     "freq_mhz": 5800,
-     "value": 210.3,
-     "unit": "dB/100m",
-     "kind": "typical",
-     "temp_c": 25,
-     "source": "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-     "basis": "паспорт Times LMR-100A, «Attenuation vs. Frequency (typical)», +25 °C; копия https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf"
-    }
-   ],
-   "max_operating_note": "не публикуется; таблица затухания Times до 5800 МГц; частота среза TE11 по паспорту 90 ГГц",
-   "fc_ghz": 90,
-   "fc_note": "паспорт Times LMR-100A «Cutoff Frequency 90 GHz»",
-   "params": {
-    "impedance_ohm": 50,
-    "velocity_pct": 66,
-    "capacitance_pf_m": 101.1,
-    "shielding_db": 90,
-    "bend_static_mm": 6.4,
-    "bend_dynamic_mm": 25.4,
-    "temp_min_c": -40,
-    "temp_max_c": 85,
-    "weight_g_m": 14
-   },
-   "param_notes": {
-    "shielding_db": ">90",
-    "mechanical": "радиус при монтаже 6,4 мм, многократно 25,4 мм; 0,014 кг/м",
-    "return_loss_db": "не публикуется (паспорт Times)",
-    "construction": "паспорт Times LMR-100A: жила Solid BCCS Ø0,46; диэлектрик Solid PE Ø1,52; лента алюминиевая Ø1,65; оплётка медь лужёная Ø2,11; оболочка ПВХ Ø2,79 (у Крокс арт. 3547: жила медь Ø0,46, экран Ø1,8, оболочка Ø2,9)"
-   },
-   "notes_ru": "Кабель 708К. КБ11–14 (Крокс арт. 3547). Times затухание называет типовым; КСВН/возвратные потери и рабочую частоту не публикует. Достоверность средняя: паспорт изготовителя типа открыт 03.12.2026, изготовитель кабеля цеха другой или неизвестен.",
-   "sources": [
-    "https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf",
-    "https://web.archive.org/web/2025id_/https://www.timesmicrowave.com/DataSheets/CableProducts/LMR-100A.pdf",
-    "https://kroks.ru/shop/cable-rf/kabel-koaksialnyj-lmr-100-cu-solid-pe-tc-pvc-revo/"
-   ],
-   "confidence": "средняя",
-   "verified": true,
-   "changed": [
-    {
-     "field": "card",
-     "was": "нет",
-     "now": "заведена",
-     "why": "03.12.2026, карточка заведена по паспорту Times LMR-100A (сверка #1086); https://www.rfparts.com/old_site/pdf_docs/LMR/LMR-100A.pdf"
     }
    ]
   }
