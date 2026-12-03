@@ -3353,7 +3353,7 @@ function ConvertTo-S2Artifact {
             ([double]$value).ToString('G17', [Globalization.CultureInfo]::InvariantCulture)
         }
         [void]$text.AppendLine($row -join ' ')
-        if ($text.Length -gt 2MB) { throw 'ВАЦ: файл больше 2 МиБ' }
+        if ($text.Length -gt 6MB) { throw 'ВАЦ: файл больше 6 МиБ' }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes($text.ToString())
     $extension = if ($traces.Count -eq 4) { 's2p' } else { 's1p' }

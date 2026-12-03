@@ -777,7 +777,7 @@ class ProductionVswrMeasurementRow(Base):
         CheckConstraint("uncertainty IS NULL OR uncertainty > 0", name="ck_production_vswr_uncertainty"),
         CheckConstraint("NOT verdict_manual OR length(trim(verdict_reason)) > 0", name="ck_production_vswr_manual_reason"),
         CheckConstraint("length(trim(file_name)) > 0", name="ck_production_vswr_file_name"),
-        CheckConstraint("length(content) BETWEEN 1 AND 2097152", name="ck_production_vswr_file_size"),
+        CheckConstraint("length(content) BETWEEN 1 AND 6291456", name="ck_production_vswr_file_size"),
         CheckConstraint("points >= 1", name="ck_production_vswr_points"),
         CheckConstraint(VSWR_LOSS_CHECK, name="ck_production_vswr_loss"),
     )

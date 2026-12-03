@@ -147,7 +147,7 @@ class VnaCommandRow(Base):
 class VnaArtifactRow(Base):
     __tablename__ = "production_vna_artifacts"
     __table_args__ = (
-        CheckConstraint("length(content) BETWEEN 1 AND 2097152", name="ck_vna_artifacts_size"),
+        CheckConstraint("length(content) BETWEEN 1 AND 6291456", name="ck_vna_artifacts_size"),
         UniqueConstraint("command_id", "file_name", name="uq_vna_artifacts_command_file"),
     )
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -483,7 +483,7 @@ class VnaSessionRepository:
         content = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False,
                              separators=(",", ":")).encode()
         if not 0 < len(content) <= domain.ARTIFACT_LIMIT:
-            raise ValueError("Артефакт Arinst превышает 2 МиБ")
+            raise ValueError("Артефакт Arinst превышает 6 МиБ")
         artifact = VnaArtifactRow(id=uuid4(), session_id=row.id, command_id=command.id,
             file_name=name, content=content, sha256=hashlib.sha256(content).hexdigest(),
             evidence=evidence, created_at=now)

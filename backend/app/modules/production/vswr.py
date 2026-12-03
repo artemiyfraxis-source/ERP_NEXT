@@ -34,7 +34,7 @@ from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 if TYPE_CHECKING:
     from .quality import QualityUnitOfWork
 
-VSWR_FILE_LIMIT = 2 * 1024 * 1024
+VSWR_FILE_LIMIT = 6 * 1024 * 1024  # 0234: как ARTIFACT_LIMIT сеанса ВАЦ
 TRACE_LIMIT = 500
 NORM_LIMIT = 20_000  # символов JSON снимка нормы
 _MHZ = Decimal("0.001")
