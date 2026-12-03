@@ -371,7 +371,8 @@ def test_from_production_counts_only_shop_pieces():
     key = kit_stage_key(PROJECT, "КБ2")
     kb = KbProduction(key=key, project=PROJECT, item_index="КБ2", name="Жгут", run=Decimal(10), delivered=Decimal(6))
     [row] = from_production_rows({key: kb}, [good])
-    assert (row.remaining, row.in_production) == (Decimal(2), Decimal(6))
+    # сдано 6, от цеха принято 4 → ждут приёмки 2; КБ нужно 10, принято 7 (3 из запаса) → в производстве ещё 3
+    assert (row.remaining, row.in_production) == (Decimal(2), Decimal(3))
 
 
 def test_one_lot_feeds_two_kbs_of_one_request(shop, client):

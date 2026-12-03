@@ -281,7 +281,11 @@ def _vswr_norm(op: Mapping[str, Any]) -> str:
     700…2700 МГц», «не определена в 1…6000 МГц»: a revision that moves the band or the limit says so in its own row
     (owner 01.12.2026), not only inside the step text. No norm — ''."""
     fields = op.get("fields") if isinstance(op.get("fields"), Mapping) else {}
-    norm = fields.get("coaxVswrNorm")
+    return _norm_line(fields.get("coaxVswrNorm"))
+
+
+def _norm_line(norm: object) -> str:
+    """A coax norm in one line (`_vswr_norm`); no norm — ''."""
     if not isinstance(norm, Mapping) or not norm:
         return ""
     band = list(norm.get("bandMhz") or []) if isinstance(norm.get("bandMhz"), (list, tuple)) else []
@@ -324,9 +328,37 @@ def _by_key(document: Mapping[str, Any] | None) -> dict[str, Mapping[str, Any]]:
     return {key: op for op in operations or [] if isinstance(op, Mapping) and (key := _key(op)) is not None}
 
 
-def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
+# The assembly's norm of a card without a «Контроль КСВН» operation lives only at the document level
+# (`document["coaxVswrNorm"]`) — the ВАЦ bench and the passport read it there (`coax_vswr_api.etk_norm`), review #1124.
+DOCUMENT_NORM_FIELD = "Норма КСВН сборки"
+
+
+def _operations_carry_norm(document: Mapping[str, Any] | None) -> bool:
+    operations = document.get("operations") if isinstance(document, Mapping) else None
+    return any(isinstance(op, Mapping) and _vswr_norm(op) for op in operations or ())
+
+
+def document_norm_line(document: Mapping[str, Any] | None,
+                       norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> str:
+    """The acceptance part of the document-level coax norm in one line: the `_vswr_norm` text plus the loss limit
+    («; затухание ≤ 1,4 дБ») when `norm_loss` gives one. Reference-only fields (attenuation table, loss per metre, S21,
+    connector frequencies) are not in it. No norm — ''."""
+    norm = document.get("coaxVswrNorm") if isinstance(document, Mapping) else None
+    line = _norm_line(norm)
+    if line and norm_loss is not None:
+        loss = norm_loss(norm)
+        if loss is not None:
+            line += f"; затухание ≤ {etk_builder._format(loss, 2)} дБ"
+    return line
+
+
+def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *,
+                  norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> list[dict[str, str]]:
     """What differs between two documents of one card: [{operation_key, label, field, old, new}], `field` in Russian.
-    The volatile stamps (`source`, `edited`, view keys, the schema version, operation places) are ignored."""
+    The volatile stamps (`source`, `edited`, view keys, the schema version, operation places) are ignored.
+    A card whose operations carry no coax norm (no «Контроль КСВН»: control «не проверять» or not set) compares the
+    acceptance part of its document-level `coaxVswrNorm` instead (`document_norm_line`; `norm_loss` — the assembly's loss
+    limit, dB, of a norm): a stored card without that key is computed live and is not revised for it."""
     before, after = _by_key(old), _by_key(new)
     changes: list[dict[str, str]] = []
     for key in dict.fromkeys([*before, *after]):
@@ -357,6 +389,11 @@ def document_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) 
     if warnings_old != warnings_new:
         changes.append({"operation_key": "", "label": "Карта", "field": "Предупреждения сборки",
                         "old": warnings_old, "new": warnings_new})
+    if (isinstance((old or {}).get("coaxVswrNorm"), Mapping) and (old or {}).get("coaxVswrNorm")
+            and not _operations_carry_norm(old) and not _operations_carry_norm(new)):
+        left, right = document_norm_line(old, norm_loss), document_norm_line(new, norm_loss)
+        if left != right:
+            changes.append({"operation_key": "", "label": "Карта", "field": DOCUMENT_NORM_FIELD, "old": left, "new": right})
     return changes
 
 

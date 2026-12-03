@@ -128,7 +128,8 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
     if card is None or card.params.get("impedance_ohm") != 50:
         problems.append("Не подтверждено волновое сопротивление кабеля 50 Ом")
     assets = [RfAsset(item.id, f"{item.inventory_number} · {item.name}", details.get(item.id, RfDetails()),
-                      item.quantity, _available(item, registry, now)) for item in registry.values()]
+                      item.quantity, _available(item, registry, now), parent_id=item.parent_id,
+                      number=item.inventory_number) for item in registry.values()]
     instrument = next(a for a in assets if a.id == instrument_id)
     low, high = profile["band_mhz"]
     if not problems and low is not None and high is not None and 0 < low < high:
