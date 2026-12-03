@@ -23,7 +23,7 @@ from tests.production.test_api import MASTER_ID, _as, launch_from_card, producti
 from tests.production.test_box_luhn_migration import _config
 
 NOW = datetime(2026, 12, 3, 10, 0)
-PARENT = "0236_batch_passport_documents"
+PARENT = "0237_std_figures_sto003_codes"
 REVISION = "0239_production_task_finish"
 
 
