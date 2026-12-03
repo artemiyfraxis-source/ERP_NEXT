@@ -388,15 +388,56 @@ def test_one_lot_feeds_two_kbs_of_one_request(shop, client):
     _clean(engine)
 
 
-def test_a_line_never_merges_two_transfers_of_the_same_lot():
+def test_a_line_never_merges_two_transfers_of_the_same_lot_and_leaves_the_rest_short():
     from app.modules.shipping.domain import ActStock, GoodLots, LineLot
     first, second = uuid4(), uuid4()
     held = (LineLot("FRX.26.000009", Decimal(1), None, first),)
     stock = GoodLots(acts=(ActStock(None, "FRX.26.000009", Decimal(2), second),),
                      fallback=ActStock(None, "", Decimal(0)), available=Decimal(2))
-    with pytest.raises(ShippingValidationError, match="другой передачи"):
-        stock.take(Decimal(1), held)
+    lots, rest = stock.take(Decimal(1), held)
+    assert lots == () and rest.available == 2  # не взято ничего — недобор, а не отказ
     same = GoodLots(acts=(ActStock(None, "FRX.26.000009", Decimal(2), first),),
                     fallback=ActStock(None, "", Decimal(0)), available=Decimal(2))
     lots, _ = same.take(Decimal(2), held)
     assert lots == (LineLot("FRX.26.000009", Decimal(2), None, first),)
+
+
+def test_legacy_kb_rest_under_its_own_grn_merges_into_the_act_as_before():
+    from app.modules.shipping.domain import ActStock, GoodLots, LineLot, merge_lots
+    act = uuid4()
+    stock = GoodLots(acts=(ActStock(act, "G", Decimal(2)),), fallback=ActStock(None, "G", Decimal(0)), available=Decimal(5))
+    lots, rest = stock.take(Decimal(4))
+    assert lots == (LineLot("G", Decimal(4), act),) and rest.available == 1
+    # Добор строки, где уже стоит (G, акт): остаток без акта под тем же ГРН ложится в ту же партию.
+    topped, _ = GoodLots(acts=(), fallback=ActStock(None, "G", Decimal(0))).take(Decimal(1), lots)
+    assert merge_lots(lots, topped) == (LineLot("G", Decimal(5), act),)
+
+
+def test_a_second_transfer_of_the_same_lot_is_picked_and_the_first_stays_as_shortage(shop):
+    engine, _sessions, factory = shop
+    good = _register(factory)
+    lot = _lot(factory, 10)
+    first = create_shipment(_command([RequestedGood(good.id, Decimal(5))], [StockLotRequest(lot.id, good.id, Decimal(5))],
+                                     key="s1"), factory())
+    cancel_shipment(ShipmentCommand(shipment_id=first.id, expected_version=first.version, actor=MANAGER, now=NOW), factory())
+    second = create_shipment(_command([RequestedGood(good.id, Decimal(8))], [StockLotRequest(lot.id, good.id, Decimal(3))],
+                                      key="s2"), factory())
+    [line] = second.lines
+    assert (line.picked, line.shortage) == (Decimal(3), Decimal(5))  # своя передача 3 шт; первая (5) — той же партии
+    assert [(item.grn, item.quantity) for item in line.lots] == [(lot.grn, Decimal(3))]
+    after = _current(factory, good.id)
+    assert (after.accepted, after.transferred, after.shipped) == (Decimal(8), Decimal(8), Decimal(3))
+    _clean(engine)
+
+
+def test_unit_mismatch_is_refused(shop, client):
+    _engine, sessions, factory = shop
+    good = _register(factory)
+    lot = receive_stock_lot(ReceiveStockLotCommand(
+        idempotency_key="unit-1", origin=LotOrigin.STOCK, quantity=Decimal(5), reason="Сделали впрок",
+        actor=MANAGER, now=NOW, article=ARTICLE, name="Жгут питания", unit="компл",
+    ), factory).lot
+    refused = _request(client, [{"good_id": str(good.id), "quantity": "1"}],
+                       [{"lot_id": str(lot.id), "good_id": str(good.id), "quantity": "1"}])
+    assert refused.status_code == 422 and "единица" in refused.json()["detail"]
+    _nothing_written(sessions)

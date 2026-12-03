@@ -951,43 +951,48 @@ class GoodLots:
     available: Decimal | None = None
 
     def take(self, quantity: Decimal, held: tuple[LineLot, ...] = ()) -> tuple[tuple[LineLot, ...], GoodLots]:
-        """`held` — партии, уже стоящие в строке: в строке один ГРН — одна партия (UNIQUE строка+ГРН), поэтому вторая
-        передача той же партии запаса в эту строку не берётся; не хватило без неё — отказ."""
+        """`held` — партии, уже стоящие в строке. В строке один ГРН — одна партия (UNIQUE строка+ГРН): вторая передача
+        той же партии запаса в эту строку не берётся, недобранное остаётся недобором строки (Σ взятого может быть меньше
+        `quantity`). Исторический остаток КБ без акта под её же ГРН сливается с актом этого ГРН, как раньше."""
         left = Decimal(quantity)
         if self.available is not None and left > self.available:
             raise ShippingValidationError("Нельзя набрать больше освобождённого остатка актов")
         sources = {lot.grn: lot.source for lot in held}
         lots: list[LineLot] = []
         acts = []
-        skipped = ""
+        skipped = False
         for act in self.acts:
             take = min(left, max(act.free, Decimal("0")))
-            if take > 0 and sources.get(act.grn, act.source) != act.source:
-                skipped = skipped or act.grn
-                take = Decimal("0")
+            if take > 0 and act.grn in sources and _clash(sources[act.grn], act.source):
+                skipped, take = True, Decimal("0")
             if take > 0:
-                sources[act.grn] = act.source
+                sources.setdefault(act.grn, act.source)
                 lots.append(LineLot(act.grn, take, act.act_id, act.transfer_id))
                 left -= take
                 act = replace(act, free=act.free - take)
             acts.append(act)
-        if left > 0:
-            if skipped or sources.get(self.fallback.grn, self.fallback.source) != self.fallback.source:
-                raise ShippingValidationError(
-                    f"ГРН {skipped or self.fallback.grn}: штуки этой партии уже набраны в строку из другой передачи — "
-                    "наберите остальное отдельной отправкой")
-            lots.append(LineLot(self.fallback.grn, left, self.fallback.act_id, self.fallback.transfer_id))
+        fallback = self.fallback
+        if left > 0 and not skipped and not (fallback.grn in sources and _clash(sources[fallback.grn], fallback.source)):
+            lots.append(LineLot(fallback.grn, left, fallback.act_id, fallback.transfer_id))
+            left = Decimal("0")
+        got = Decimal(quantity) - left
         return merge_lots((), tuple(lots)), replace(self, acts=tuple(acts),
-            available=self.available - quantity if self.available is not None else None)
+            available=self.available - got if self.available is not None else None)
+
+
+def _clash(held: tuple[UUID | None, UUID | None], added: tuple[UUID | None, UUID | None]) -> bool:
+    """Тот же ГРН из другого источника нельзя слить, только когда в деле передача запаса (штуки потеряли бы свою
+    передачу); акт и исторический остаток КБ под её ГРН (без акта) сливаются в партию акта, как до 0233."""
+    return held != added and (held[1] is not None or added[1] is not None)
 
 
 def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tuple[LineLot, ...]:
-    """Партии строки после добора: тот же ГРН из того же источника складывается, новые — в конец. Тот же ГРН из другого
-    акта или передачи слить нельзя — штуки потеряли бы свой источник."""
+    """Партии строки после добора: тот же ГРН складывается (источник — у первой), новые — в конец. Тот же ГРН из другой
+    передачи запаса слить нельзя (`_clash`) — штуки потеряли бы свою передачу."""
     merged: dict[str, LineLot] = {lot.grn: lot for lot in current}
     for lot in added:
         held = merged.get(lot.grn)
-        if held is not None and held.source != lot.source:
+        if held is not None and _clash(held.source, lot.source):
             raise ShippingValidationError(f"ГРН {lot.grn}: в строке уже есть штуки этой партии из другого источника")
         merged[lot.grn] = replace(held, quantity=held.quantity + lot.quantity) if held else lot
     return tuple(merged.values())
@@ -1130,11 +1135,18 @@ class Shipment:
             if amount <= 0:
                 updated.append(line)
                 continue
-            taken[line.finished_good_id] = taken.get(line.finished_good_id, Decimal("0")) + amount
             source = stock.get(line.finished_good_id)
             if not isinstance(source, GoodLots):
                 source = GoodLots(acts=(), fallback=ActStock(None, str(source or ""), Decimal("0")))
             added, stock[line.finished_good_id] = source.take(amount, line.lots)
+            # Взять удалось меньше (вторая передача той же партии в строку не идёт) — остальное остаётся недобором.
+            got = sum((lot.quantity for lot in added), Decimal("0"))
+            available[line.finished_good_id] += amount - got
+            amount = got
+            if amount <= 0:
+                updated.append(line)
+                continue
+            taken[line.finished_good_id] = taken.get(line.finished_good_id, Decimal("0")) + amount
             lots = merge_lots(line.lots, added)
             updated.append(replace(line, picked=line.picked + amount, lots=lots, grn=lots[0].grn or None))
         if not taken:
