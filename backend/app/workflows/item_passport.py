@@ -236,7 +236,8 @@ def technical_groups(document: Mapping[str, Any], name: str, *, serial_on_item: 
         if marks:
             groups.append({"title": "Маркировка", "rows": marks})
         return groups
-    product = [{"label": "Наименование", "value": _text(name)}] if _text(name) else []
+    # Наименование уже в разделе 1 — в разделе 2 группа «Изделие» только с тем, что его дополняет (длина).
+    product = []
     length = _length_mm(document)
     if length:
         product.append({"label": "Длина, мм", "value": length})

@@ -140,7 +140,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     <a className="link-button" href={productionApi.vswrPassportPdfUrl(card.item.task.id, card.item.position)} target="_blank" rel="noreferrer">Открыть PDF</a>
     <small className="muted">двусторонняя печать</small>
   </span> : null;
-  const passportBelow = Boolean(card && canPrint && card.item.state === "accepted" && card.machine.vna && card.measurements.length > 0
+  const passportBelow = Boolean(card && canPrint && card.item.state === "accepted" && card.item.passport_available
     && !card.checks.some((check) => check.kind === "passport"));
 
   async function openUpload(capture: boolean) {

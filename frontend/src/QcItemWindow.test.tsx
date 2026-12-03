@@ -139,6 +139,24 @@ it("offers the measurement files and sends the passport of an accepted item to t
   setRightsPrincipal(null);
 });
 
+it("offers the passport of an accepted harness without VNA and measurements", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  open(card({ checks: [check(1, "visual", "Внешний осмотр", { result: "ok" })], machine: { vna: false, analyser_id: null, link: "" } },
+    { state: "accepted", state_name: "Годен", can_check: false, passport_available: true }));
+  expect(await screen.findByRole("button", { name: "Печать паспорта" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
+  setRightsPrincipal(null);
+});
+
+it("offers no passport before ОТК accepted the item", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  open(card({ checks: [check(1, "visual", "Внешний осмотр")], machine: { vna: false, analyser_id: null, link: "" } },
+    { passport_available: false }));
+  await screen.findByText("Внешний осмотр");
+  expect(screen.queryByRole("button", { name: "Печать паспорта" })).not.toBeInTheDocument();
+  setRightsPrincipal(null);
+});
+
 it("shows the insertion-loss norm right after the VSWR row with the measurement's loss verdict", async () => {
   const loss = { after: 4, norm_db: 2.4, reason: "", source: "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём; СТО ФРАК-002-2026",
     peak_db: 0.62, peak_mhz: 12400, verdict: "pass" as const, verdict_name: "годно" };

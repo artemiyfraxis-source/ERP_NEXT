@@ -193,3 +193,16 @@ it("a sampled batch task measures its sample from the tiles and prints passports
   expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();
   expect(nextToMeasure(batch, "")?.serial_id).toBe("s3");
 });
+
+it("a harness accepted as a batch opens the passport PDF of each accepted item, no VSWR", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  const harness: QcTaskCard = { ...card, items_mode: false, control: "", norm: null, vswr: null, measurements: [],
+    items: [tile(1, "idle", { passport_available: true }), tile(2, "idle", { passport_available: false })] };
+  vi.mocked(qualityApi.task).mockResolvedValue(harness);
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).not.toBeInTheDocument();
+  fireEvent.click(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.1" }));
+  expect(opened).toHaveBeenCalledWith(productionApi.vswrPassportPdfUrl("t1", 1), "_blank", "noopener");
+});
