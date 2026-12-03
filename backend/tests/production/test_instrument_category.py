@@ -17,7 +17,7 @@ from app.modules.production.traceability import (
 from tests.production.test_box_luhn_migration import _config
 from tests.production.test_instruments_api import EVIDENCE, PENDING, _as, production_api  # noqa: F401
 
-PARENT = "0236_batch_passport_documents"
+PARENT = "0237_std_figures_sto003_codes"
 REVISION = "0240_instrument_category"
 NOW = datetime(2026, 12, 3, tzinfo=timezone.utc)
 
