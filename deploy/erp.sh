@@ -10,6 +10,6 @@ cd "$(dirname "$0")"
 compose=(docker compose --env-file "$ERP_HOME/config/.env" -f docker-compose.yml)
 case "${1:-}" in
   cli) shift; exec "${compose[@]}" run --rm api "$@" ;;
-  backup-now) exec "${compose[@]}" exec backup bash /backup-loop.sh --now ;;
+  backup-now) exec "${compose[@]}" exec backup bash /backup-loop.sh --manual ;;
   *) exec "${compose[@]}" "$@" ;;
 esac
