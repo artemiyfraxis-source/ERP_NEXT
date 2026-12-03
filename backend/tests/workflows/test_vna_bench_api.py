@@ -2314,6 +2314,14 @@ def test_a_sma_assembly_goes_through_a_35_ff_and_a_simple_sma_adapter_both_corre
     assert {a["inventory_number"] for a in adapters} == {"СИ.050", "СИ.051", "СИ.040", "СИ.041"}
     assert not {str(k) for k in permanent} & {a["instrument_id"] for a in adapters}
     assert "СИ.006 на порту 1" in plan["connection_hint"] and "СИ.007 на порту 2" in plan["connection_hint"]
+    # Coordinator (#1112): S2VNA gets a network per port of the corrected adapters only — never СИ.006/007, which sit
+    # inside the calibration.
+    with env["sessions"]() as session:
+        specs = [s["args"]["deembed"] for s in session.scalar(select(VnaSessionRow.steps))
+                 if s["op"] == "apply_screen" and (s["args"].get("deembed") or {}).get("ports")]
+    assert specs, "the КБ screen carries the S2VNA de-embedding of its stand adapters"
+    loaded = {a["instrument_id"] for p in specs[-1]["ports"] for a in p["adapters"]}
+    assert loaded == {a["instrument_id"] for a in adapters} and not loaded & {str(k) for k in permanent}
     ids = env["ids"]
     # 10.7: the joint cable–СИ.006 is permanent and not counted; the ACM and the first connection mate its outer end
     assert [matings(env, k) for k in (*permanent, ids["cable1"], ids["cable2"])] == [2, 2, 0, 0]
