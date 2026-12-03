@@ -18,7 +18,8 @@ import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint"
 import { PackWindow } from "./PackWindow";
 import { PrintSetupButton } from "./PrintSetupWindow";
 import { NoUpdWindow, onlyUpdBlocks, ShipWithoutDataWindow, type CardRights, type Mutate } from "./ShipmentCard";
-import { CreateShipmentWindow, JournalWindow, RegisterGoodWindow, useDocLink } from "./ShipmentJournal";
+import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
+import { CreateShipmentWindow, JournalWindow, useDocLink } from "./ShipmentJournal";
 import { ShipWindow } from "./ShipWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentDataWindow } from "./ShipmentData";
@@ -320,7 +321,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         <button type="button" className="secondary small" onClick={() => setHeader("customers")}>Заказчики</button>
         <button type="button" className="secondary small" onClick={() => setHeader("positions")}>Все позиции (Excel)</button>
         {canManage && <button type="button" className="secondary small" onClick={() => setHeader("request")}>+ Заявка на отгрузку</button>}
-        {canManage && <button type="button" className="secondary small" onClick={() => setHeader("good")}>+ Позиция ГП</button>}
+        {canWarehouse && <button type="button" className="secondary small" onClick={() => setHeader("good")}>+ Приход ГП на склад</button>}
         {/* Принтер и шаблон этикеток — складские настройки: видит тот, кому открыт склад, правит — кто его правит. */}
         {canSee(principal, "warehouse") && <PrintSetupButton kind="intake" readOnly={!canAct(principal, "warehouse")} />}
       </div></header>
@@ -350,7 +351,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} close={() => setHeader(null)} />}
     {header === "customers" && <CustomersWindow close={() => setHeader(null)} />}
     {header === "journal" && <JournalWindow shipments={shipments} selectedShipment={shipments.find((shipment) => shipment.id === urlParam("shipment"))} initialQuery={urlParam("q")} close={() => setHeader(null)} />}
-    {header === "good" && <RegisterGoodWindow reload={reload} close={() => setHeader(null)} />}
+    {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
     {header === "request" && <CreateShipmentWindow reload={reload} close={() => setHeader(null)} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}

@@ -7,6 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
 import re
+from typing import Sequence
 from uuid import UUID, uuid4
 
 
@@ -43,6 +44,29 @@ EXTRA_AFTER = frozenset({FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, F
 
 # Statuses of a main kit «Выдать набранное» takes (owner 17.11.2026): still being picked, part of it waits for stock.
 PARTIAL_ISSUE_FROM = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED})
+
+
+# Statuses a main kit follows a new run of its КБ in (`resized`): still being picked, nothing handed out.
+RESIZE_FROM = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE})
+
+
+def item_line_key(article: str, name: str) -> tuple[str, str]:
+    """A position of a kit request: article + name, trimmed, case-insensitive (the screen's «article|name» key)."""
+    return str(article or "").strip().casefold(), str(name or "").strip().casefold()
+
+
+@dataclass(frozen=True)
+class ItemNeed:
+    """What the kitset wants of one position of a КБ now: `need` in the composition's `unit`."""
+
+    article: str
+    name: str
+    unit: str
+    need: Decimal
+
+
+def _shown(value: Decimal) -> str:
+    return format(value.quantize(Decimal("0.01")).normalize(), "f")
 
 
 # «Отправить на выдачу» offers this place when the kit's site has none used before (owner, G1-T3 05.10.2026): the rack
@@ -788,6 +812,83 @@ class FulfillmentRequest:
             self, status=status, lines=tuple(lines), handout_location=None, at_closed=None, shortfall_note=None,
             version=self.version + 1,
         )
+
+    def resized(self, needs: Sequence[ItemNeed]) -> FulfillmentRequest:
+        """The КБ's run changed (owner 02.12.2026, 115К.5: «заявка на комплектацию там же тоже не бьётся»): each
+        position's need becomes the kitset's new one. `needs` — every position of the КБ by article + name (as
+        `item_line_key`); a position of the request the kitset no longer lists needs 0.
+
+        Growth adds to a waiting line of the position (the first one not marked «нет на складе») or appends a waiting
+        line under the position's `requirement_id`; a position new to the request gets its own waiting line. A cut
+        takes from waiting lines only — from the last one, a line reaching 0 is dropped; a cut into a reserved lot,
+        «есть, но не заведено» or an issued quantity is refused, the person frees it first. «Укомплектован» with a
+        waiting line again → «Недоукомплектован»; «Новая» stays «Новая». Nothing to change → the request itself."""
+        if self.status is FulfillmentStatus.READY:
+            raise FulfillmentValidationError(
+                f"Заявка {self.number} «Готов к выдаче»: сначала верните комплект в комплектацию."
+            )
+        if self.status in EXTRA_AFTER:
+            raise FulfillmentValidationError(
+                f"Комплект по заявке {self.number} уже выдан ({self.status.value}): недостающее оформите «Довыдачей»."
+            )
+        if self.status not in RESIZE_FROM:
+            raise FulfillmentValidationError(f"Заявку {self.number} в статусе «{self.status.value}» не меняют.")
+        wanted: dict[tuple[str, str], ItemNeed] = {}
+        for item in needs:
+            key = item_line_key(item.article, item.name)
+            known = wanted.get(key)
+            wanted[key] = item if known is None else replace(known, need=known.need + item.need)
+        order = list(wanted)
+        for line in self.lines:
+            key = item_line_key(line.article, line.name)
+            if key not in wanted:
+                wanted[key] = ItemNeed(article=line.article, name=line.name, unit=line.unit, need=Decimal("0"))
+                order.append(key)
+        lines = list(self.lines)
+        changed = False
+        for key in order:
+            item = wanted[key]
+            own = [line for line in lines if item_line_key(line.article, line.name) == key]
+            have = sum((line.requirement for line in own), Decimal("0"))
+            delta = item.need - have
+            if delta > 0:
+                spare = next((line for line in own if line.waiting and not line.absent), None)
+                if spare is not None:
+                    lines[lines.index(spare)] = replace(spare, requirement=spare.requirement + delta)
+                elif own:
+                    added = FulfillmentLine.create(article=own[0].article, name=own[0].name, unit=item.unit, requirement=delta)
+                    lines.append(replace(added, requirement_id=own[0].requirement_id))
+                else:
+                    lines.append(FulfillmentLine.create(
+                        article=item.article, name=item.name, unit=item.unit, requirement=delta,
+                    ))
+                changed = True
+            elif delta < 0:
+                cut = -delta
+                for line in reversed([line for line in own if line.waiting]):
+                    if cut <= 0:
+                        break
+                    take = min(cut, line.requirement)
+                    cut -= take
+                    if take == line.requirement:
+                        lines.remove(line)
+                    else:
+                        lines[lines.index(line)] = replace(line, requirement=line.requirement - take)
+                if cut > 0:
+                    raise FulfillmentValidationError(
+                        f"«{item.name}»: в заявке {self.number} нужно убрать ещё {_shown(cut)}, а это уже под ГРН, "
+                        "отмечено «есть, но не заведено» или выдано — сначала снимите ГРН или отметку с лишнего."
+                    )
+                changed = True
+        if not changed:
+            return self
+        if not lines:
+            raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
+        resized = tuple(lines)
+        status = self.status
+        if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
+            status = FulfillmentStatus.UNDERFILLED
+        return replace(self, lines=resized, status=status, shortfall_note=None, version=self.version + 1)
 
     def _require_editable(self) -> None:
         if self.status in {

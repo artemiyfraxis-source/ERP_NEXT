@@ -101,15 +101,18 @@ class IntakeRow:
     pack_permission_remaining: Decimal = ZERO
     pack_permission_version: int = 0
     pack_auto_allowed: bool = False
+    # Принято излишком — партиями запаса сверх заказа КБ (0232): из сданного цехом, но не в КБ; второй раз не предлагается.
+    surplus: Decimal = ZERO
 
     @property
     def remaining(self) -> Decimal:
         """Можно принять сейчас — тот же предел, что у `finished_goods.accept_batch` (`_limit`): КБ в работе (есть задания
         цеха или этап «в работе») — заказанное (или сданное цехом, если сдано больше) минус принятое (владелец 28.10.2026:
         «всё, что в работе, можно принять»); не запущена — сданное цехом минус принятое."""
+        taken = self.accepted + self.surplus
         if self.tasks or self.stage in ACCEPT_WITHOUT_TASKS_STAGES:
-            return max(max(self.needed, self.delivered) - self.accepted, ZERO)
-        return max(self.delivered - self.accepted, ZERO)
+            return max(max(self.needed, self.delivered) - taken, ZERO)
+        return max(self.delivered - taken, ZERO)
 
     @property
     def location(self) -> str:
@@ -157,6 +160,8 @@ class IntakeFacts:
     inspected: Collection[UUID] = frozenset()
     worked: Collection[UUID] = frozenset()
     pack_permissions: Mapping[tuple[str, str], PackPermission] = field(default_factory=dict)
+    # id строки ГП → штук, принятых излишком (`finished_goods_stock_lots`, origin 'surplus').
+    surplus: Mapping[UUID, Decimal] = field(default_factory=dict)
 
 
 def is_closed(snapshot: PlanProjectSnapshot, journal: ProjectJournal | None) -> bool:
@@ -268,6 +273,7 @@ def intake_rows(facts: IntakeFacts) -> list[IntakeRow]:
                 pack_permission_version=permission.version if permission else 0,
                 pack_auto_allowed=auto_allowed,
                 acts=tuple(act for act in facts.acts.get(good.id, ()) if act.net > 0) if good else (),
+                surplus=facts.surplus.get(good.id, ZERO) if good else ZERO,
             ))
     return sorted(rows, key=lambda row: (
         row.deadline is None, row.deadline or date.max, normalize_project_number(row.project), natural_key(row.item_index),
@@ -384,6 +390,7 @@ def read_intake(uow) -> IntakeFacts:
         inspected=frozenset(uow.qc.inspected_box_ids()),
         worked=frozenset(uow.production.worked(task_ids)),
         pack_permissions=uow.pack_permissions(),
+        surplus=uow.goods.surplus_totals([good.id for good in goods]),
     )
 
 

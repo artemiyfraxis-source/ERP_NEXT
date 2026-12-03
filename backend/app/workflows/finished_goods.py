@@ -273,20 +273,25 @@ class FromProductionRow:
     accepted: Decimal
     good: FinishedGood | None
     tasks: tuple[TaskShare, ...]
+    # Принято излишком — партиями запаса сверх заказа КБ (0232): из сданного цехом, но не в КБ.
+    surplus: Decimal = ZERO
 
     @property
     def remaining(self) -> Decimal:
-        """Сдано цехом, склад ещё не принял — можно принять сейчас."""
-        return max(self.delivered - self.accepted, ZERO)
+        """Сдано цехом, склад ещё не принял (ни в КБ, ни излишком) — можно принять сейчас."""
+        return max(self.delivered - self.accepted - self.surplus, ZERO)
 
     @property
     def in_production(self) -> Decimal:
         return max(self.needed - self.accepted, ZERO)
 
 
-def from_production_rows(production: Mapping[str, KbProduction], goods: Iterable[FinishedGood]) -> list[FromProductionRow]:
-    """КБ с живыми заданиями, которые склад принял не целиком: сначала то, что можно принять сейчас."""
+def from_production_rows(production: Mapping[str, KbProduction], goods: Iterable[FinishedGood],
+                         surplus: Mapping[UUID, Decimal] | None = None) -> list[FromProductionRow]:
+    """КБ с живыми заданиями, которые склад принял не целиком: сначала то, что можно принять сейчас. `surplus` — принятое
+    излишком по КБ (id строки ГП → штук)."""
     by_key = _goods_by_key(goods)
+    surplus = surplus or {}
     rows = []
     for key, kb in production.items():
         good = by_key.get(key)
@@ -295,6 +300,7 @@ def from_production_rows(production: Mapping[str, KbProduction], goods: Iterable
             name=(good.name if good else "") or kb.name, unit=good.unit if good else "шт",
             needed=good.ordered if good else kb.run, delivered=kb.delivered,
             accepted=good.accepted if good else ZERO, good=good, tasks=kb.tasks,
+            surplus=surplus.get(good.id, ZERO) if good else ZERO,
         )
         if row.remaining > 0 or row.in_production > 0:
             rows.append(row)
@@ -306,7 +312,9 @@ def from_production(uow_factory) -> list[FromProductionRow]:
         tasks = [*uow.production.with_status(ProductionStatus.RUNNING), *uow.production.with_status(ProductionStatus.DONE)]
         production = read_delivered(uow, tasks)
         goods = uow.goods.list(limit=1_000_000)
-    return from_production_rows(production, goods)
+        keys = set(production)
+        surplus = uow.goods.surplus_totals([good.id for good in goods if kit_stage_key(good.project, good.item_index) in keys])
+    return from_production_rows(production, goods, surplus)
 
 
 # ── Приёмка ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -361,18 +369,19 @@ def _plain(value: Decimal) -> str:
     return format(Decimal(value).normalize(), "f")
 
 
-def handed_over(kb: KbProduction | None, good: FinishedGood) -> Decimal:
+def handed_over(kb: KbProduction | None, good: FinishedGood, surplus: Decimal = ZERO) -> Decimal:
     """Сдано цехом по заданиям КБ и ещё не принято складом (N): сданное живыми заданиями (`shop_delivered`) минус
-    принятое по КБ; КБ без заданий в ERP — 0. Тот же счёт у экрана: `delivered − accepted` строки приёмки."""
-    return max((kb.delivered if kb is not None else ZERO) - good.accepted, ZERO)
+    принятое по КБ от цеха (без переданного из запаса) и принятое излишком (`surplus`); КБ без заданий в ERP — 0."""
+    return max((kb.delivered if kb is not None else ZERO) - (good.accepted - good.transferred) - surplus, ZERO)
 
 
-def beyond_row(kb: KbProduction | None, good: FinishedGood, quantity: Decimal, limit: Decimal) -> BeyondRow | None:
+def beyond_row(kb: KbProduction | None, good: FinishedGood, quantity: Decimal, limit: Decimal,
+               surplus: Decimal = ZERO) -> BeyondRow | None:
     """Приёмка M сверх сданного N (M > N) — строка для подтверждения, иначе None. Сверх предела (тиража) не
     спрашиваем — откажет `accept_into_stock`."""
     amount = Decimal(quantity)
-    handed = handed_over(kb, good)
-    if not amount.is_finite() or amount <= handed or good.accepted + amount > limit:
+    handed = handed_over(kb, good, surplus)
+    if not amount.is_finite() or amount <= handed or good.accepted - good.transferred + surplus + amount > limit:
         return None
     return BeyondRow(good.project, good.item_index, good.id, handed, amount, kb is not None)
 
@@ -477,7 +486,8 @@ def accept_batch(command: AcceptBatchCommand, uow_factory) -> AcceptBatchResult:
             kb = production.get(kb_key)
             good = _good_for(uow, line.project.strip(), line.item_index.strip(), kb, command.actor, command.now)
             limit, basis, reason = _limit(kb, good)
-            planned.append((line, good, limit, basis, reason, beyond_row(kb, good, line.quantity, limit)))
+            surplus = uow.goods.surplus_totals([good.id]).get(good.id, ZERO)
+            planned.append((line, good, limit, basis, reason, beyond_row(kb, good, line.quantity, limit, surplus)))
         unconfirmed = tuple(row for line, *_, row in planned if row is not None and not line.confirm_beyond_tasks)
         if unconfirmed:
             raise BeyondTasksNotConfirmed(unconfirmed)
@@ -540,7 +550,7 @@ def accept_one(command: AcceptOneCommand, uow_factory) -> FinishedGood:
             raise ConcurrentShippingUpdate("Позиция готовой продукции изменилась после загрузки формы")
         kb = read_delivered(uow, uow.production.for_project(good.project)).get(kit_stage_key(good.project, good.item_index))
         limit, basis, reason = _limit(kb, good)
-        row = beyond_row(kb, good, command.quantity, limit)
+        row = beyond_row(kb, good, command.quantity, limit, uow.goods.surplus_totals([good.id]).get(good.id, ZERO))
         if row is not None and not command.confirm_beyond_tasks:
             raise BeyondTasksNotConfirmed((row,))
         updated = accept_into_stock(

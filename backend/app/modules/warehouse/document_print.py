@@ -28,7 +28,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary, String, Text, Uuid,
-    delete, select, text, true, update,
+    delete, func, select, text, true, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -193,9 +193,11 @@ def _printer(session, machine_id: str, printer: str, now: datetime):
 
 
 def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, source: str, copies: int, actor,
-            now: datetime, key: str | None = None, request: str | None = None, color: bool = True) -> dict:
+            now: datetime, key: str | None = None, request: str | None = None, color: bool = True,
+            wait_for_printer: bool = False) -> dict:
     """One PDF to the МФУ's queue (`key` / `request` — the retry key and the request's fingerprint, see `queued`).
-    WarehouseValidationError — the printer is not reported now, too many sheets, not a printable PDF."""
+    WarehouseValidationError — the printer is not reported now (unless `wait_for_printer`: the job then waits in the
+    queue and the agent takes it when the printer is reported again), too many sheets, not a printable PDF."""
     if not pdf or len(pdf) > PDF_LIMIT:
         raise WarehouseValidationError("Файл для печати — до 20 МБ")
     if not 1 <= copies <= COPIES_MAX:
@@ -208,7 +210,7 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
     title = " ".join(str(title or "").split())[:255] or "Документ.pdf"
     with uow:
         session = _session(uow)
-        if _printer(session, machine_id, printer, now) is None:
+        if not wait_for_printer and _printer(session, machine_id, printer, now) is None:
             raise WarehouseValidationError("МФУ сейчас не на связи — проверьте, что МФУ и ПК включены")
         row = DocumentPrintJobRow(id=uuid4(), created_at=now, created_by=actor.name[:255] or "—", requester_id=actor.id,
                                   title=title, source=source, pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(),
@@ -432,17 +434,27 @@ def enqueue_passport(uow_factory, *, pdf: bytes, title: str, actor, now: datetim
                      automatic: bool = False) -> dict | None:
     """The passport PDF to the chosen passport printer, once per `key` (a retry or a repeated event answers the job it
     made). `automatic` — right after a passing measurement: skipped (None) when «сразу после замера» is off.
-    WarehouseValidationError — no printer chosen, it is offline, or the PDF is not printable."""
+    WarehouseValidationError — no printer chosen or the PDF is not printable; an offline printer only delays printing."""
     chosen = passport_printer(uow_factory(), now)
     if chosen is None:
         raise WarehouseValidationError(NO_PASSPORT_PRINTER)
     if automatic and not chosen["auto_print"]:
         return None
-    if not chosen["online"]:
-        raise WarehouseValidationError(f"Принтер паспортов «{chosen['printer']}» ({chosen['pc']}) не на связи — "
-                                       "проверьте, что ПК ОТК и принтер включены")
+    # Принтер не на связи — задание всё равно встаёт в очередь (02.12.2026): агент заберёт его, когда принтер вернётся.
     request = {"source": "passport", "key": key, "sha256": hashlib.sha256(pdf).hexdigest(),
                "machine_id": chosen["machine_id"], "printer": chosen["printer"]}
     return queued(uow_factory, actor=actor, key=key, request=request, build=lambda digest: enqueue(
         uow_factory(), machine_id=chosen["machine_id"], printer=chosen["printer"], pdf=pdf, title=title,
-        source="passport", copies=1, actor=actor, now=now, key=key, request=digest))
+        source="passport", copies=1, actor=actor, now=now, key=key, request=digest, wait_for_printer=True))
+
+
+def passport_waiting(uow, now: datetime) -> dict:
+    """Passports queued but not printed: {waiting, printer, pc, online}; `printer` None — no passport printer chosen."""
+    chosen = passport_printer(uow, now)
+    if chosen is None:
+        return {"waiting": 0, "printer": None, "pc": None, "online": False}
+    with uow:
+        waiting = _session(uow).scalar(select(func.count()).select_from(DocumentPrintJobRow).where(
+            DocumentPrintJobRow.source == "passport", DocumentPrintJobRow.status == "pending",
+            DocumentPrintJobRow.target_machine_id == chosen["machine_id"])) or 0
+    return {"waiting": int(waiting), "printer": chosen["printer"], "pc": chosen["pc"], "online": chosen["online"]}

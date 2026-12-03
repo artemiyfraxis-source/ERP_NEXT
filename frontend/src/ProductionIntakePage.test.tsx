@@ -465,3 +465,21 @@ describe("доска по стадиям", () => {
     expect(cardsIn("На отгрузку")).toHaveLength(0);
   });
 });
+
+describe("«+ Приход ГП на склад»", () => {
+  it("кнопка есть у склада и заменяет «+ Позиция ГП»; у менеджера без права склада её нет", async () => {
+    await load(warehouse);
+    expect(screen.getByRole("button", { name: "+ Приход ГП на склад" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
+    cleanup();
+    await load(manager);
+    expect(screen.queryByRole("button", { name: "+ Приход ГП на склад" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "+ Позиция ГП" })).toBeNull();
+  });
+
+  it("кнопка открывает окно прихода", async () => {
+    await load(warehouse);
+    fireEvent.click(screen.getByRole("button", { name: "+ Приход ГП на склад" }));
+    expect(await screen.findByRole("dialog", { name: "Приход готовой продукции" })).toBeInTheDocument();
+  });
+});

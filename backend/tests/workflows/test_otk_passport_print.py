@@ -275,3 +275,47 @@ def test_printing_to_the_otk_printer_needs_the_edit_right(otk):
     refused = client.post(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/print", json={"idempotency_key": "view-0001"})
     assert refused.status_code == 403
     assert client.post(f"/api/production/vswr/tasks/{task['id']}/passports/print", json={"idempotency_key": "view-0002"}).status_code == 403
+
+
+def test_an_offline_printer_still_queues_the_passport_and_prints_when_it_returns(otk):
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    task, caliper, analyser, [serial_id] = _ready(client, "otk-print-offline")
+    _pass_manual_checks(client, serial_id, caliper)
+    with sessions() as session:  # принтер ПК ОТК в этот момент не отчитался (prod 02.12)
+        session.get(PrinterRow, (PC, CANON)).present = False
+        session.commit()
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert dispatch_next_vswr_passed(NOW, sessions) is not None
+
+    assert _serial_status(sessions, serial_id) == "Принято ОТК"
+    [job] = _jobs(sessions)
+    assert (job.source, job.status) == ("passport", "pending")
+    assert document_print.passport_waiting(warehouse(), NOW) == {"waiting": 1, "printer": CANON, "pc": "DESKTOP-PTA57QF",
+                                                                 "online": False}
+    assert client.get("/api/production/vswr/passports/queue").json()["waiting"] == 1
+    # Пока принтера нет, агент задание не получает; задание остаётся в очереди.
+    assert document_print.claim(warehouse(), machine_id=PC, token_id=OWNER.id, printers=[], now=NOW) is None
+    assert _jobs(sessions)[0].status == "pending"
+
+    with sessions() as session:  # принтер вернулся
+        session.get(PrinterRow, (PC, CANON)).present = True
+        session.commit()
+    claimed = document_print.claim(warehouse(), machine_id=PC, token_id=OWNER.id, printers=[CANON], now=NOW)
+    assert claimed["duplex"] is True and claimed["id"] == str(job.id)
+    document_print.report(warehouse(), job.id, machine_id=PC, token_id=OWNER.id, attempt=claimed["attempt"],
+                          outcome="spooled", message="", now=NOW)
+    assert _jobs(sessions)[0].status == "spooled"
+    assert document_print.passport_waiting(warehouse(), NOW)["waiting"] == 0
+
+
+def test_without_a_chosen_printer_no_job_is_made_and_the_message_is_clear(otk):
+    client, sessions, warehouse = otk
+    task, caliper, analyser, [serial_id] = _ready(client, "otk-print-none")
+    _pass_manual_checks(client, serial_id, caliper)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert dispatch_next_vswr_passed(NOW, sessions) is not None
+    assert _jobs(sessions) == []
+    assert document_print.passport_waiting(warehouse(), NOW)["printer"] is None
+    with pytest.raises(Exception, match="не выбран"):
+        document_print.enqueue_passport(warehouse, pdf=_pdf(2), title="x.pdf", actor=OWNER, now=NOW, key="k-none-1")
