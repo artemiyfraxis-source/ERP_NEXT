@@ -205,3 +205,132 @@ def test_owner_confirmed_acm_geometry_without_band_cannot_authorize_calibration(
     assert acm.rf.confirmed
     result = plan(vna, (port("SMA", False),) * 2, replace(cable, quantity=2), kit, acm)
     assert result["calibration_method"] == "SOLT 6650F27"
+
+
+# ---- permanent port adapters СИ.006 / СИ.007 (owner, 03.12.2026) -----------------------------------------------------
+
+def port_fixture(*, quantity=2):
+    """VNA with two port cables (N male - SMA male) and permanent 3.5 mm male-female adapters on its ports."""
+    vna = asset("vna", port("N", False), port("N", False), label="ВАЦ")
+    cable = asset("test_cable", port("N", True), port("SMA", True), quantity=2, label="СИ.100/101")
+    permanent = [asset("adapter", port("3.5mm", True), port("3.5mm", False), label=f"СИ.00{n}",
+                       parent_id=vna.id, number=f"СИ.00{n}") for n in (7, 6)]  # deliberately out of order
+    kit = asset("solt_kit", port("3.5mm", True, maximum=26.5), port("3.5mm", False, maximum=26.5), label="6650F27")
+    acm = asset("auto_calibration", port("3.5mm", False), port("3.5mm", False), label="АКМ")
+    ff35 = asset("adapter", port("3.5mm", False), port("3.5mm", False), quantity=2, label="СИ.008/009")
+    return vna, cable, permanent, kit, acm, ff35
+
+
+def tail_labels(result):
+    return [[s["label"] for s in m["after_calibration"]] for m in result["measurement_connections"]]
+
+
+@pytest.mark.parametrize("dut_male", [False, True])
+def test_sma_dut_goes_through_35_ff_then_simple_sma_adapter(dut_male):
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    # female DUT needs a male out-end (SMA m-m); male DUT needs a female out-end (SMA m-f)
+    simple = asset("adapter", port("SMA", True), port("SMA", dut_male is False), quantity=2, label="SMA")
+    junk = asset("adapter", port("SMA", False), port("SMA", False), quantity=2, label="SMA f-f")
+    result = plan(vna, (port("SMA", dut_male),) * 2, cable, *permanent, kit, acm, ff35, simple, junk)
+    assert result["status"] == "qualified" and result["calibration_method"] == "АКМ"
+    assert tail_labels(result) == [["СИ.008/009", "SMA"]] * 2
+    assert not result["automatic_acceptance"]
+    assert all(plane["interface"] == "3.5mm вилка, штырь" for plane in result["calibration_plane"])
+
+
+def test_sma_female_female_adapter_is_never_chosen():
+    vna, cable, _, kit, acm, _ = port_fixture()
+    ff = asset("adapter", port("SMA", False), port("SMA", False), quantity=2, label="SMA f-f")
+    # Without the guard cable (SMA male) + f-f would reach an SMA male DUT.
+    assert plan(vna, (port("SMA", True),) * 2, cable, kit, ff)["status"] == "blocked"
+    ok = plan(vna, (port("SMA", False),) * 2, cable, kit)
+    assert ok["status"] == "ready"
+
+
+def test_port_adapters_are_inside_the_calibration_not_stand_adapters():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA m-m")
+    result = plan(vna, (port("SMA", False),) * 2, cable, *permanent, kit, acm, ff35, simple)
+    ids = {str(a.id) for a in permanent}
+    steps = [s for m in result["measurement_connections"] for s in m["steps"]]
+    assert not ids & {s["instrument_id"] for s in steps}
+    assert not ids & {a["instrument_id"] for a in result["allocations"]}
+    assert not ids & {s["instrument_id"] for c in result["calibration_connections"]["chains"] for s in c["steps"]}
+    # port 1 gets the lower inventory number, port 2 the higher one
+    assert [m["port_adapter"]["label"] for m in result["measurement_connections"]] == ["СИ.006", "СИ.007"]
+    # calibration chain is only the cable; the plane is the adapter's outer end
+    assert [[s["label"] for s in c["steps"]] for c in result["calibration_connections"]["chains"]] == [["СИ.100/101"]] * 2
+
+
+def test_sma_dut_cannot_mate_the_precision_end_directly():
+    vna, cable, permanent, kit, acm, _ = port_fixture()
+    for dut in (port("SMA", False), port("SMA", True)):
+        assert plan(vna, (dut,) * 2, cable, *permanent, kit, acm)["status"] == "blocked"
+    # a simple SMA adapter alone is not enough either: it would mate the precision end
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2)
+    assert plan(vna, (port("SMA", False),) * 2, cable, *permanent, kit, acm, simple)["status"] == "blocked"
+
+
+def test_35mm_female_dut_mates_the_port_adapter_directly():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    result = plan(vna, (port("3.5mm", False),) * 2, cable, *permanent, kit, acm, ff35)
+    assert result["status"] == "ready" and result["automatic_acceptance"]
+    assert tail_labels(result) == [[], []]
+    # a male 3.5 mm DUT needs СИ.008/009
+    male = plan(vna, (port("3.5mm", True),) * 2, cable, *permanent, kit, acm, ff35)
+    assert male["status"] == "qualified" and tail_labels(male) == [["СИ.008/009"]] * 2
+
+
+def test_acm_at_port_adapter_plane_is_preferred_over_solt():
+    vna, cable, permanent, kit, acm, _ = port_fixture()
+    dut = (port("3.5mm", False),) * 2
+    assert plan(vna, dut, cable, *permanent, kit, acm)["calibration_method"] == "АКМ"
+    assert plan(vna, dut, cable, *permanent, kit)["calibration_method"] == "SOLT 6650F27"
+
+
+def test_without_port_adapter_children_the_cable_end_stays_the_plane():
+    vna, _, _, kit, acm, _ = port_fixture()
+    cable = asset("test_cable", port("N", True), port("3.5mm", False), quantity=2, label="Кабель")
+    result = plan(vna, (port("SMA", True),) * 2, cable, kit, acm)
+    assert result["status"] == "ready"
+    assert all(m["port_adapter"] is None for m in result["measurement_connections"])
+    # an adapter that is not a child of the VNA is an ordinary adapter, never a port adapter
+    loose = asset("adapter", port("3.5mm", True), port("3.5mm", False), quantity=2, label="Общий")
+    assert all(m["port_adapter"] is None for m in plan(vna, (port("SMA", True),) * 2, cable, loose, kit, acm)["measurement_connections"])
+
+
+def test_single_port_adapter_blocks_the_plan():
+    vna, cable, permanent, kit, acm, _ = port_fixture()
+    result = plan(vna, (port("3.5mm", False),) * 2, cable, permanent[0], kit, acm)
+    assert result["status"] == "blocked" and "нужны два" in result["problems"][0]
+
+
+def test_one_port_reversal_uses_port_adapter_plane():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    load = asset("load", port("SMA", True), label="Нагрузка SMA 50 Ом")
+    # two-port is impossible with a single cable, so the one-port reversal plans port 1 on the permanent adapter
+    one_cable = replace(cable, quantity=1)
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA m-m")
+    result = plan(vna, (port("SMA", False),) * 2, one_cable, *permanent, kit, acm, ff35, simple, load)
+    assert result["mode"] == "one_port_reversal"
+    first = result["orientations"][0]
+    assert first["measurement"]["port_adapter"]["label"] == "СИ.006"
+    assert first["calibration_plane"]["interface"] == "3.5mm вилка, штырь"
+    assert permanent[0].id.hex not in str(first["measurement"]["steps"]).replace("-", "")
+
+
+def test_port_adapter_may_be_bound_to_its_cable_card():
+    """Owner 16.11.2026: accessories are shared between VNAs — СИ.006 may be a child of cable СИ.100, СИ.007 of СИ.101."""
+    vna, _, _, kit, acm, ff35 = port_fixture()
+    cables = [asset("test_cable", port("N", True), port("SMA", True), label=f"СИ.10{n}", number=f"СИ.10{n}")
+              for n in (0, 1)]
+    permanent = [asset("adapter", port("3.5mm", True), port("3.5mm", False), label=f"СИ.00{n}",
+                       parent_id=cable.id, number=f"СИ.00{n}") for n, cable in zip((6, 7), cables)]
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA")
+    result = plan(vna, (port("SMA", False),) * 2, *cables, *permanent, kit, acm, ff35, simple)
+    assert result["status"] == "qualified" and result["calibration_method"] == "АКМ"
+    assert [m["port_adapter"]["label"] for m in result["measurement_connections"]] == ["СИ.006", "СИ.007"]
+    # each port's cable is the one its adapter is bound to
+    assert [[s["label"] for s in m["steps"] if s["role"] == "test_cable"] for m in result["measurement_connections"]] == [
+        ["СИ.100"], ["СИ.101"]]
+    assert tail_labels(result) == [["СИ.008/009", "SMA"]] * 2

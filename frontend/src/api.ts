@@ -1573,6 +1573,8 @@ export interface VswrTaskOverview {
   etk?: { item_index: string; revision: number | null; current_revision: number | null };
   norm: VswrNorm;
   control: VswrControl;
+  /** «Контроль ОТК» ЭТК: на стенд ВАЦ предлагаются только изделия `in_sample`. */
+  otk_control?: { mode: "all" | "batch" | "sample" | "none"; every: number | null; text: string; escalated: boolean; escalation_reason: string };
   /** Требуемые замеры по всей партии задания и сколько из них замерено. */
   required: { total: number; measured: number };
   serials: VswrSerialRow[];
@@ -1636,14 +1638,19 @@ export interface CableAssemblyPassport {
 
 /** «Производство» → «Паспорта»: строка на проект. */
 export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
-export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number";
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box";
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
 }
 export interface PassportProjectCard {
   project: string; customer: string | null; items: number; passports: number;
-  kbs: Array<{ item: string; name: string; items: PassportItem[] }>;
+  kbs: Array<{ item: string; name: string; items: PassportItem[]; batches?: PassportBatch[] }>;
+}
+/** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
+export interface PassportBatch {
+  task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {

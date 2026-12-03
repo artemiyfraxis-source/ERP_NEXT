@@ -288,7 +288,9 @@ class FromProductionRow:
 
     @property
     def in_production(self) -> Decimal:
-        return max(self.needed - self.from_shop, ZERO)
+        """Ещё нужно КБ сверх принятого: штуки, переданные из запаса без заказа (0233), уменьшают работу цеха (решение
+        03.12.2026), как «В производстве» регистра ГП (shipping.domain)."""
+        return max(self.needed - self.accepted, ZERO)
 
 
 def from_production_rows(production: Mapping[str, KbProduction], goods: Iterable[FinishedGood],

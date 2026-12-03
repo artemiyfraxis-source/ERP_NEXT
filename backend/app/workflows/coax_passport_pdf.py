@@ -15,56 +15,45 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from io import BytesIO
 import math
 import re
 from typing import Any
 
 from app.shared.clock import MOSCOW
-from app.shared.fraxis_document import COMPANY, FONT, INK, MUTED, RULE, SOFT, FraxisPdf, png_qr
-
-DASH = "—"
-NBSP = "\u00a0"
-BLANK = "____________"
-NORM_COLOR = (200, 30, 30)
-
-# Раздел 4 — редакция владельца 02.12.2026: подпункты с жирным заголовком; {designation} — обозначение сборки.
-RESOURCES = (
-    ("4.1 Гарантии изготовителя.",
-     "{company} изготавливает кабельную сборку {designation} по чертежу и техническим характеристикам заказчика и отвечает "
-     "за качество её изготовления."),
-    ("4.2 Применение в аппаратуре заказчика.",
-     "Если изготовителю неизвестны назначение аппаратуры заказчика или фактические режимы работы сборки в её составе, "
-     "пригодность сборки для такого применения оценивает заказчик. В этом случае паспорт подтверждает характеристики "
-     "сборки, проверенные при приёмке, и не устанавливает отдельной гарантии её работы в составе конкретной аппаратуры. "
-     "Обязательства изготовителя по договору и закону сохраняются."),
-    ("4.3 Ресурс и сроки.",
-     "Ресурс сборки, в том числе допустимое число циклов сочленения соединителей, указывается в объёме, установленном "
-     "чертежом или техническими характеристиками заказчика. Срок службы, срок хранения и гарантийный срок определяются "
-     "договором поставки и указанной в нём технической документацией. Гарантийный срок исчисляется со дня приёмки ОТК, "
-     "если это прямо предусмотрено договором. В ином случае он исчисляется с момента передачи сборки заказчику, если "
-     "договором не установлена другая дата."),
-    ("4.4 Повреждения и нарушения условий обращения.",
-     "Гарантия не распространяется на недостаток, если изготовитель докажет, что он возник после передачи сборки "
-     "заказчику вследствие нарушения установленных правил обращения с изделием либо действий третьих лиц. К таким случаям "
-     "относятся повреждение соединителя, излом кабеля, изгиб с радиусом меньше допустимого по чертежу, вскрытие или "
-     "переделка сборки, если установлена связь между таким воздействием и заявленным недостатком."),
-    ("4.5 Транспортирование и хранение.",
-     "Сборку транспортируют в закрытом транспорте, в упаковке, защищающей кабель и соединители от влаги и механических "
-     "повреждений. Сборку хранят в упаковке изготовителя с соблюдением условий, указанных в документации заказа. Общие "
-     "требования к сохранению продукции, включая упаковку, хранение и транспортирование, приведены в п. 8.5.4 "
-     "ГОСТ Р ИСО 9001-2015."),
-    ("4.6 Рекламации.",
-     "Рекламацию направляют изготовителю в порядке, установленном договором поставки. В рекламации указывают обозначение "
-     "сборки, заводской номер, номер заказа и описание выявленного несоответствия. При отклонении технического параметра "
-     "указывают пункт чертежа или ТХ, требуемое значение и, при наличии, результат измерения."),
+from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
+from app.workflows.passport_sheet import (  # noqa: F401 — общий лист паспорта; имена — и для прежних импортов отсюда
+    BLANK,
+    DASH,
+    DISPOSAL,
+    DISPOSAL_TITLE,
+    NBSP,
+    RESOURCES,
+    RESOURCES_TITLE,
+    SECTION_HEAD,
+    SIGNS_HEIGHT,
+    STAMP_COLOR,
+    VERDICT_OPTIONS,
+    acceptance_fields,
+    concession_of,
+    concession_text,
+    approval_of,
+    checklist_table,
+    day,
+    document_designation,
+    legal,
+    legal_blocks,
+    options as _options,
+    product_designation,
+    qr,
+    resources_texts,
+    section_1,
+    short_name,
+    signs,
+    stamp as _stamp,
+    texts_height as _texts_height,
 )
 
-
-def resources_texts(designation: str) -> tuple[str, ...]:
-    """Подпункты раздела 4 абзацами «**4.n Заголовок.** текст» (жирное начало — `paragraph(markdown=True)`)."""
-    return tuple(f"**{title}** " + body.format(company=COMPANY, designation=designation or DASH) for title, body in RESOURCES)
-
+NORM_COLOR = (200, 30, 30)
 
 # Раздел 3 — редакция владельца 02.12.2026.
 ACCEPTANCE_TEXT = (
@@ -90,15 +79,11 @@ def acceptance_text(passport: Mapping[str, Any], factory: str, accepted: bool) -
     product, etk = passport.get("product") or {}, passport.get("etk") or {}
     name = assembly_name(product.get("name") or etk.get("product_name") or "") or DASH
     length = _length_mm(product.get("length_m")) if product.get("length_m") is not None else ""
+    concession = concession_of(passport)
+    result = concession_text(concession) if concession is not None else ACCEPTED_RESULT if accepted else REJECTED_RESULT
     return ACCEPTANCE_TEXT.format(company=COMPANY, name=name, length=f" длиной {length}{NBSP}мм" if length else "",
                                   designation=product_designation(factory) or DASH, factory=factory or "не выдан",
-                                  result=ACCEPTED_RESULT if accepted else REJECTED_RESULT)
-
-
-# Раздел 6 — ГОСТ Р 2.610-2019, 7.23: меры безопасности и способ утилизации.
-DISPOSAL = ("Специальных мер безопасности не требуется. Изделие, непригодное для эксплуатации, утилизируют как лом цветных "
-            "металлов и полимерных материалов (пункт сбора отработавшего электротехнического оборудования или вторичного "
-            "сырья) в порядке, установленном у потребителя.")
+                                  result=result)
 
 
 # --- значения ------------------------------------------------------------------------------------------------------
@@ -117,18 +102,6 @@ def ghz(mhz: Any) -> str:
         return ""
     text = f"{float(mhz) / 1000:.3f}".rstrip("0").rstrip(".")
     return text.replace(".", ",")
-
-
-def day(value: Any) -> str:
-    """ISO-дата или дата-время → «22.09.2026»; нет — пусто."""
-    if not value:
-        return ""
-    text = str(value)
-    try:
-        parsed = datetime.fromisoformat(text) if "T" in text else datetime.combine(date.fromisoformat(text[:10]), time())
-    except ValueError:
-        return ""
-    return f"{parsed:%d.%m.%Y}"
 
 
 def band_text(band: Sequence[Any] | None) -> str:
@@ -314,8 +287,6 @@ AXIS_ROOM = 9.0       # слева от поля графика — подпис
 PANEL_EXTRA = 11.0    # заголовок над полем и подписи частот под ним, мм
 PANEL_MAX = 80.0      # высота поля графика, мм — не выше
 PANEL_MIN = 22.0      # графики КСВН на первой странице — не ниже этого поля, мм
-SIGNS_HEIGHT = 25.0   # отступ, заголовок и три строки подписей
-STAMP_COLOR = (20, 50, 140)
 MINOR_GRID = (238, 238, 238)
 MAJOR_GRID = (210, 210, 210)
 
@@ -540,18 +511,6 @@ def _parameter_rows(passport: Mapping[str, Any]) -> list[Mapping[str, str]]:
     return [{"label": label, "value": value} for label, value in rows if value]
 
 
-def document_designation(factory_number: str) -> str:
-    """Номер паспорта — свой у каждого изделия (владелец 01.12.2026): «ПС.» + заводской номер без «FRX.»:
-    «FRX.831К.КБ2.1» → «ПС.831К.КБ2.1». Заводского номера нет — «ПС»."""
-    number = factory_number.strip()
-    number = number[4:] if number.upper().startswith("FRX.") else number
-    return f"ПС.{number}" if number else "ПС"
-
-
-def product_designation(factory_number: str) -> str:
-    return re.sub(r"\.\d+$", "", factory_number.strip())
-
-
 NORM_BY_COMPONENTS = "по комплектующим, СТО ФРАК-002-2026 п. 13.2"
 
 
@@ -691,23 +650,7 @@ def technical_grid(passport: Mapping[str, Any], fits=None) -> list[list[tuple[st
 
 
 def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> None:
-    product, etk = passport.get("product") or {}, passport.get("etk") or {}
-    certificate = passport.get("certificate") or {}
-    revision = etk.get("revision") if etk.get("revision") is not None else DASH
-    pdf.section("1 Основные сведения об изделии")
-    rows = [
-        [("Наименование", product.get("name") or etk.get("product_name") or DASH)],
-        [("Обозначение", product_designation(factory) or DASH), ("Заводской номер", factory or "не выдан")],
-        [("Изготовитель", COMPANY), ("Дата изготовления", day(certificate.get("made_on")))],
-        [("Заказ", certificate.get("order_number") or product.get("project") or ""),
-         ("Получатель", certificate.get("customer") or "")],
-    ]
-    if etk.get("techcard_id"):
-        rows.append([("Изготовлено по", f"ЭТК {etk.get('item_index')}, ред. {revision} (технологическая документация изготовителя)")])
-    # Комплектность (ГОСТ Р 2.610-2019, 7.10) — строкой: сборка поставляется одна, с паспортом (как «Комплект поставки»
-    # в паспортах Планара).
-    rows.append([("Комплект поставки", f"кабельная сборка — 1 шт.; паспорт {document_designation(factory)} — 1 экз.")])
-    pdf.fields(rows)
+    section_1(pdf, passport, factory, "кабельная сборка")
 
 
 def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
@@ -719,29 +662,12 @@ def _section_2(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     pdf.grid(rows)
 
 
-RESOURCES_TITLE = "4 Ресурсы, сроки службы и хранения, гарантии изготовителя"
-DISPOSAL_TITLE = "5 Сведения об утилизации"
-SECTION_HEAD = 6.6   # отступ и подпись раздела, мм
-
-
-def _texts_height(pdf: FraxisPdf, texts: Sequence[str], size: float = 9.0) -> float:
-    """Высота абзацев `paragraph` на листе, мм (строки считает сам fpdf, с жирным началом подпунктов)."""
-    pdf.set_font(FONT, size=size)
-    lines = sum(len(pdf.multi_cell(0, size * 0.44, text, dry_run=True, output="LINES", markdown=True)) for text in texts)
-    return lines * size * 0.44 + 0.4 * len(texts)
-
-
 def _legal_blocks(pdf: FraxisPdf, designation: str = "") -> list[tuple[str, tuple[str, ...], float]]:
-    """Разделы 4 (подпункты 4.1–4.6, редакция владельца 02.12.2026) и 5 (ГОСТ Р 2.610-2019, 7.23) с их высотой;
-    упаковывание и «Особые отметки» владелец 01.12.2026 убрал («5 и 7 пункт убрать»)."""
-    blocks = ((RESOURCES_TITLE, resources_texts(designation)), (DISPOSAL_TITLE, (DISPOSAL,)))
-    return [(title, texts, SECTION_HEAD + _texts_height(pdf, texts)) for title, texts in blocks]
+    """Разделы 4 (подпункты 4.1–4.6, редакция владельца 02.12.2026) и 5 (ГОСТ Р 2.610-2019, 7.23) с их высотой."""
+    return legal_blocks(pdf, designation, RESOURCES)
 
 
-def _legal(pdf: FraxisPdf, title: str, texts: Sequence[str], height: float) -> None:
-    pdf.section(title, keep=height - SECTION_HEAD)
-    for text in texts:
-        pdf.paragraph(text, markdown=True)
+_legal = legal
 
 
 def calibration_text(check: Mapping[str, Any]) -> str:
@@ -766,7 +692,6 @@ def calibration_text(check: Mapping[str, Any]) -> str:
     return " ".join(sentences)
 
 
-VERDICT_OPTIONS = ("Годно", "Не годно")
 VSWR_STATES = {"border": "На границе допуска"}
 
 
@@ -782,12 +707,6 @@ def loss_outcome(check: Mapping[str, Any], norm: Mapping[str, Any]) -> dict[str,
     limit = loss_max_of(norm)
     return {"peak_db": found[1], "peak_mhz": found[0], "norm_db": limit,
             "verdict": None if limit is None else "pass" if found[1] <= limit + 1e-9 else "fail"}
-
-
-def _options(verdict: str | None) -> tuple[tuple[str, bool], ...]:
-    """Флажки «☑ Годно ☐ Не годно» (владелец 01.12.2026): pass — первый, fail — второй, иначе ни один (на границе,
-    норма не определена)."""
-    return ((VERDICT_OPTIONS[0], verdict == "pass"), (VERDICT_OPTIONS[1], verdict == "fail"))
 
 
 def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, tuple[tuple[str, bool], ...]]],
@@ -872,78 +791,22 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)
             for unit in sample.get("units") or ()], (14, 44, 22, 20), align=("RIGHT", "LEFT", "LEFT", "RIGHT"))
-
-
-def short_name(name: str) -> str:
-    """«Касаточкин Василий» → «Касаточкин В.», «Иванов Иван Петрович» → «Иванов И. П.»; уже с инициалами — как есть."""
-    words = " ".join(str(name or "").split()).split(" ")
-    if len(words) < 2 or any(word.endswith(".") for word in words[1:]):
-        return " ".join(words).strip()
-    return words[0] + " " + " ".join(f"{word[0]}." for word in words[1:] if word)
-
-
-def approval_of(passport: Mapping[str, Any]) -> tuple[str, str]:
-    """(ФИО начальника ОТК, дата приёмки) — вход генератора `approval` {head, date}; нет — («», «»): пустые строки."""
-    approval = passport.get("approval") if isinstance(passport.get("approval"), Mapping) else {}
-    return str(approval.get("head") or "").strip(), day(approval.get("date"))
-
-
-def _stamp(pdf: FraxisPdf, x: float, y: float, width: float, height: float, date_text: str) -> None:
-    """Штамп ОТК «Принято» на месте «М.П.» (владелец 01.12.2026: «печать просто по ГОСТу, электронную»): прямоугольник
-    одним цветом, «ОТК» / «ПРИНЯТО» / организация / дата; без фамилий и украшений."""
-    pdf.set_draw_color(*STAMP_COLOR)
-    pdf.set_text_color(*STAMP_COLOR)
-    pdf.set_line_width(0.5)
-    pdf.rect(x, y, width, height, round_corners=True, corner_radius=1.6)
-    lines = (("B", 9.5, "ОТК"), ("B", 9.5, "ПРИНЯТО"), ("", 6.4, COMPANY), ("B", 7.6, date_text))
-    baseline = y + 5.0
-    for style, size, text in lines:
-        pdf.set_font(FONT, style, size)
-        pdf.text(x + (width - pdf.get_string_width(text)) / 2, baseline, text)
-        baseline += size * 0.43 + 0.6
-    pdf.set_text_color(*INK)
+    # Остальные проверки ОТК изделия (владелец 03.12.2026) — таблицей чек-листа под итогом КСВН и средством измерений;
+    # строки КСВН в ней нет (у неё свои строки выше).
+    checklist_table(pdf, passport.get("checklist") or ())
+    batch = acceptance_fields(passport)
+    if batch:
+        pdf.fields(batch, bold=False)
 
 
 def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
-    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК —
-    одинаково «ФИО / Подпись / Дата» (владелец 01.12.2026); подпись живая — линия пустая. Слева — место печати: штамп
-    ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.»."""
-    if pdf.get_y() + SIGNS_HEIGHT > pdf.h - pdf.b_margin:
-        pdf.add_page()
-    pdf.ln(2)
-    top = pdf.get_y()
-    stamp_width = 32.0
-    head, approved = approval_of(passport)
-    accepted = decision_date(passport)
-    if head and _accepted(passport):
-        _stamp(pdf, pdf.l_margin, top + 0.5, stamp_width, 19.0, approved or accepted)
-    else:
-        pdf.set_draw_color(*RULE)
-        pdf.set_line_width(0.21)
-        pdf.set_dash_pattern(dash=1, gap=1)
-        pdf.rect(pdf.l_margin, top, stamp_width, 20)
-        pdf.set_dash_pattern()
-        pdf.set_font(FONT, size=8)
-        pdf.set_text_color(*MUTED)
-        pdf.text(pdf.l_margin + 2, top + 4, "М.П. (штамп ОТК)")
-    inspector = short_name((passport.get("inspector") or {}).get("name") or "")
-    head = short_name(head)
-    pdf.set_y(top)
-    pdf.signs([
-        ("Контролёр ОТК", (("ФИО", inspector), ("Подпись", ""), ("Дата", accepted))),
-        ("Начальник ОТК", (("ФИО", head), ("Подпись", ""), ("Дата", (approved or accepted) if head else ""))),
-    ], first=stamp_width + 6, step=6.2)
-    pdf.set_y(max(pdf.get_y(), top + 21))
+    """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК;
+    штамп ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.» (`passport_sheet.signs`)."""
+    signs(pdf, passport, _accepted(passport), decision_date(passport))
 
 
 def _qr(pdf: FraxisPdf, url: str, top: float, size: float) -> None:
-    x = pdf.w - pdf.r_margin - size
-    pdf.image(BytesIO(png_qr(url)), x=x, y=top, w=size, h=size)
-    pdf.set_font(FONT, size=5.6)
-    pdf.set_text_color(*SOFT)
-    caption = "Электронный паспорт"
-    pdf.text(x + (size - pdf.get_string_width(caption)) / 2, top + size + 2.2, caption)
-    pdf.set_text_color(*INK)
+    qr(pdf, url, top, size)
 
 
 def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, public_url: str) -> FraxisPdf:

@@ -50,6 +50,10 @@ import {
   switchGenTab,
   withCoaxVswrFromConfig,
   coaxVswrControl_,
+  OTK_SAMPLE_EVERY,
+  otkControl_,
+  withOtkFromConfig,
+  type OtkMode,
   coaxVswrCustomer_,
   coaxVswrCustProblem,
   coaxVswrCustStricter,
@@ -147,6 +151,7 @@ import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, 
 type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[] };
 
 const EMPTY_REFS: Refs = { templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, markMats: [], cableRecords: [], lugRecords: [], coaxCards: [], library: [] };
+const OTK_OPTIONS = [["all", "Каждое изделие"], ["batch", "1 шт. на партию"], ["sample", "1 из N"], ["none", "Без проверки"]] as const;
 const COAX_VSWR_OPTIONS = [["all", "Каждое изделие"], ["sample", "Выборочно"], ["none", "Не проверять"]] as const;
 const TABS: Array<[Tab, string]> = [["inter", "Межплатная"], ["complex", "Сложная сборка"], ["coax", "КОАКС"], ["manual", "Ручная сборка"], ["rework", "Доработка давальческого изделия"]];
 const WRAP_KINDS: Array<[WrapKind, string]> = [
@@ -433,9 +438,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const oldSplMethod = splMethodFromConfig(card.document?.build_config);
     const fromPinout = (S0: GenState) => (oldSplMethod ? { ...S0, spl: { ...S0.spl, method: oldSplMethod } } : S0);
     // Контроль КСВН коакса — из build_config.coax.vswrControl; коакс-карта до настройки остаётся без режима.
-    const fromBuild = back && snap?.S.coax?.vswrMode ? back.S
+    const fromBuild = withOtkFromConfig(back && snap?.S.coax?.vswrMode ? back.S
       : withCoaxVswrFromConfig(restored ? switchGenTab(seeded, "manual") : back ? back.S : restoreCoaxFromConfig(fromPinout(restorePinout(D, seeded, card.document?.build_config)), card.document?.build_config),
-        card.document?.build_config);
+        card.document?.build_config), card.document?.build_config);
     // Несохранённый черновик поверх текущей сборки возвращается вместо засева.
     const form = draft.open({ S: fromBuild, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {}, complexTopology: undefined });
     setComplexTopology(form.complexTopology);
@@ -1956,6 +1961,20 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             <DrawingButton busy={drawBusy} exists={drawingExists} problem={configDrawingProblem(manualCfg)} onBuild={() => void buildDrawing(manualCfg)} /></div>
           <DrawingNoteView note={drawNote} index={card.item_index} onOpen={onOpenDrawing} />
         </section>}
+        <section className="gsec full" aria-label="Контроль ОТК"><div className="gsec-head"><h3>Контроль ОТК</h3></div>
+          <div className="opt-grid">
+            <div className="gfield span-all"><span className="gfield-label">Проверка партии
+              {S.otkMode === "sample" && <small>первое изделие партии и далее каждое {otkControl_(S)?.every}-е</small>}</span>
+              <div className="gvswr">
+                <Seg<OtkMode> label="Контроль ОТК" value={S.otkMode || "all"} options={OTK_OPTIONS}
+                  onChange={(otkMode) => update((current) => ({ ...current, otkMode }))} />
+                {S.otkMode === "sample" && <label className="gvswr-every">1 из
+                  <UnitInput unit="шт" aria-label="Выборка ОТК: одно изделие из" type="number" min={2} step={1} inputMode="numeric"
+                    value={S.otkEvery ?? String(OTK_SAMPLE_EVERY)}
+                    onChange={(event) => update((current) => ({ ...current, otkEvery: event.target.value }))} /></label>}
+              </div></div>
+          </div>
+        </section>
       </div></div>
 
       {/* Итог (владелец 04.10): операции, схема и одна кнопка — справа и всегда на виду; на планшете — внизу. */}
