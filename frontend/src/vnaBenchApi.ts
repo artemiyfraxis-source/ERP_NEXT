@@ -167,6 +167,14 @@ export interface VnaBenchVerdict {
   final: boolean;
   /** КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026). */
   decision_needed?: boolean;
+  /** Сверка поправки S2VNA на переходы стенда с расчётом ERP (владелец 02.12.2026); null — переходы не снимались. */
+  instrument_check?: VnaInstrumentCheck | null;
+}
+
+/** «Сверка с поправкой ВАЦ: … — сходится» (ok) или предупреждение с портом/трассой (warn); error — сверка не выполнена. */
+export interface VnaInstrumentCheck {
+  status: "ok" | "warn" | "error";
+  line: string;
 }
 
 export interface VnaBenchItem {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { productionApi, type VswrTaskListItem, type VswrTaskOverview } from "./api";
 import { VnaBench } from "./VnaBench";
 import { otkProfileLine } from "./VnaConfigurator";
-import { nextSerial } from "./VnaWizard";
+import { VerdictBoard, nextSerial } from "./VnaWizard";
 import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchSession, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* Рабочее место ВАЦ без шагов (владелец 02.12.2026): сеанс → «Что меряем» сверху → одна главная кнопка по состоянию
@@ -340,4 +340,19 @@ it("explains a plan refusal from the registry in plain words next to the main bu
   const action = await screen.findByRole("region", { name: "Действие" });
   expect(await within(action).findByText(/Нет доступного подтверждённого АКМ.*Проверьте карточку АКМ в реестре СИ/)).toBeInTheDocument();
   expect(within(action).getByRole("button", { name: "Измерить" })).toBeDisabled();
+});
+
+it("shows the cross-check of the S2VNA adapter correction under the verdict: calm when it agrees, a warning when not", () => {
+  const agrees = "Сверка с поправкой ВАЦ: расхождение КСВН ≤ 0,002 (на 12,4 ГГц), затухания ≤ 0,01 дБ (на 15,0 ГГц) — сходится";
+  const item = passedItem();
+  const { rerender } = render(<VerdictBoard item={{ ...item, verdict: { ...item.verdict!, instrument_check: { status: "ok", line: agrees } } }}
+    plan={plan} running={false} />);
+  expect(screen.getByText(agrees).className).not.toContain("tone-warn");
+  const off = "Сверка с поправкой ВАЦ не сходится: расходится КСВН S22 на 0,012 (на 7,3 ГГц, допуск 0,005) — проверьте переход на порту 2";
+  rerender(<VerdictBoard item={{ ...item, verdict: { ...item.verdict!, instrument_check: { status: "warn", line: off } } }}
+    plan={plan} running={false} />);
+  expect(screen.getByText(off).className).toContain("tone-warn");
+  expect(screen.getByText("ГОДЕН")).toBeTruthy();   // the verdict stays ERP's
+  rerender(<VerdictBoard item={item} plan={plan} running={false} />);
+  expect(screen.queryByText(/Сверка с поправкой ВАЦ/)).toBeNull();
 });
