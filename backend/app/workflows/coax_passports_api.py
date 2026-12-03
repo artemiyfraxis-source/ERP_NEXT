@@ -43,8 +43,9 @@ REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не прин�
 def _needs_control(item: RegisterItem) -> bool:
     """Контроль КСВН из ЭТК нужен лишь изделию, статус которого от него зависит (`_status`): без номера, архива, замера
     и приёмки ОТК. У остальных статус не зависит от ЭТК — открывать её не нужно."""
-    return (bool(item.factory_number) and item.document is None and item.verdict is None and item.status not in OTK_ACCEPTED
-            and not item.item_accepted)
+    # Изделие вне выборки «1 из N», уже принятое ОТК, тоже судится по выборке партии (`_status` проверяет её раньше
+    # приёмки) — поэтому приёмка ОТК ЭТК не отменяет, отменяют только свой замер или выданный паспорт.
+    return bool(item.factory_number) and item.document is None and item.verdict is None
 
 
 def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any] | None]:

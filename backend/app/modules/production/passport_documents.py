@@ -16,7 +16,8 @@ from datetime import datetime
 import hashlib
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, Uuid, func, select
+from sqlalchemy import (CheckConstraint, DateTime, ForeignKey, Integer, LargeBinary, String, UniqueConstraint, Uuid, and_, func,
+                        or_, select)
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
@@ -163,7 +164,9 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     # Принятое по изделию (паспорт печатается сразу после «Годен»), даже если коробка ещё не принята.
     reviewed = select(ProductionSerialRow.task_id).join(
         ProductionQcReviewRow, ProductionQcReviewRow.serial_id == ProductionSerialRow.id).where(
-        ProductionQcReviewRow.state == ReviewState.ACCEPTED.value)
+        or_(ProductionQcReviewRow.state == ReviewState.ACCEPTED.value,
+            and_(ProductionQcReviewRow.state == ReviewState.REJECTED.value,
+                 ProductionQcReviewRow.disposition == DefectDisposition.USE_AS_IS.value)))
     query = (select(ProductionSerialRow, ProductionTaskRow)
              .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
              .where(ProductionSerialRow.task_id.in_(measured.union(archived, accepted, reviewed).scalar_subquery()))
