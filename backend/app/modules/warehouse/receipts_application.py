@@ -24,7 +24,7 @@ from app.shared.identity import Actor
 from . import receipt_learning, scan_jobs
 from .application import ManualStockItem, UnitOfWork, manual_command_fingerprint, manual_lot, place_manual_lots, receipt_audit
 from .acceptance import acceptance_event_id, accepted_result
-from .grn import GrnConflict, fingerprint_body
+from .grn import GrnCategory, GrnConflict, fingerprint_body
 from .domain import (
     RECEIPT_SCAN_PATH,
     ReceiptConflict,
@@ -34,6 +34,7 @@ from .domain import (
     WarehouseValidationError,
 )
 from .label_jobs import COPIES_MAX, add_job
+from .reference_fields import listed_item_type
 from .labels.settings import DEFAULT_PRINT_SETTINGS
 from .labels_application import lot_layout_in, tspl_job
 
@@ -52,6 +53,31 @@ class ExpectedInReceiving(RuntimeError):
 
 # (delivery, article) → the receiving line awaiting it (anything with `order_number` and `supplier`) or None.
 ExpectedLookup = Callable[[WarehouseReceipt, str], object | None]
+
+
+# «—» in «№ УПД»: the delivery came without a УПД, so there is no scan to ask for either.
+NO_UPD = frozenset({"—", "–", "-"})
+
+
+def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem) -> ManualStockItem:
+    """What a line needs before it becomes a lot (owner's intake checks, 03.12.2026): a bought production material
+    (PPM) needs the delivery's № УПД (or «—») and, with a number, the scan or ЭДО file — the other routes carry their
+    own basis in the ГРН context (акт, документ передачи) or need no papers (GOS / PAM / R&D, contract 23.11); every line
+    has a «Тип» from the list and a «Наименование». «Место» is the quick entry's own check. Returns the line with the
+    type spelled as the list spells it."""
+    if str(item.grn_category or "") == GrnCategory.PPM.value:
+        upd = receipt.upd_number.strip()
+        if not upd:
+            raise WarehouseValidationError("Укажите № УПД поставки или «—», если УПД нет")
+        if upd not in NO_UPD and not receipt.scan_file.strip():
+            raise WarehouseValidationError("Приложите скан или файл УПД поставки")
+    missing = [label for label, value in (("тип", item.item_type), ("наименование", item.name)) if not str(value or "").strip()]
+    if missing:
+        raise WarehouseValidationError("Укажите " + " и ".join(missing))
+    listed = listed_item_type(uow, item.item_type)
+    if listed is None:
+        raise WarehouseValidationError(f"Тип «{str(item.item_type).strip()}» не из списка: выберите тип из списка")
+    return replace(item, item_type=listed)
 
 
 def expected_text(found) -> str:
@@ -197,7 +223,7 @@ def accept_receipt_line(
         if receipt is None:
             raise KeyError("Приход не найден")
         item = replace(
-            command.item, warehouse=receipt.warehouse,
+            check_line(uow, receipt, command.item), warehouse=receipt.warehouse,
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
         )
         draft = manual_lot(item, receipt)

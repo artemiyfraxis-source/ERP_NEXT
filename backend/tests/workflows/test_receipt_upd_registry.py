@@ -351,7 +351,7 @@ def test_backfill_dry_run_writes_nothing_apply_pushes_each_delivery_once(stand, 
     _accept(client, _receipt(client, scan_file=scan)["id"])
     _accept(client, _receipt(client, scan_file=edo)["id"])
     _receipt(client, scan_file=_file(sessions))  # no line accepted
-    _accept(client, _receipt(client)["id"])  # no file
+    _accept(client, _receipt(client, upd_number="—", scan_file="")["id"])  # no file
     with sessions() as session:
         assert session.scalar(select(UpdDocumentRow)) is None
     warehouse = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)  # noqa: E731

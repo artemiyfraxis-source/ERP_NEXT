@@ -38,8 +38,10 @@ NOW = datetime(2026, 10, 23, 12, 0)
 HEADER = {
     "warehouse": "ЦАР", "supplier": "ООО «Ромашка Электро»", "invoice_number": "СЧ-45", "invoice_date": "2026-10-01",
     "upd_number": "123", "upd_date": "2026-10-20", "purpose": "591К.3",
+    "scan_file": "/api/stock/receipts/files/00000000-0000-4000-8000-000000000123",
 }
-LINE = {"article": "CON-001", "quantity": "10", "storage_location": "2A1", "labels": 3, "grn_category": "PPM"}
+LINE = {"article": "CON-001", "quantity": "10", "storage_location": "2A1", "labels": 3, "grn_category": "PPM",
+        "item_type": "Соединитель", "name": "Разъём"}
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
     "1f15c4890000000d49444154789c63f80f00000101000518d84e0000000049454e44ae426082"
@@ -201,7 +203,7 @@ def test_accept_puts_one_lot_of_the_delivery_and_one_label_job_with_a_copy_per_b
     assert lot["source_receiving_ids"][0].startswith("warehouse_receipt:")
     assert lot["receipt"] == {"id": receipt["id"], "supplier": "ООО «Ромашка Электро»", "invoice_number": "СЧ-45",
                               "invoice_date": "2026-10-01", "upd_number": "123", "upd_date": "2026-10-20",
-                              "prd_number": "", "prd_date": None, "scan_file": ""}
+                              "prd_number": "", "prd_date": None, "scan_file": HEADER["scan_file"]}
     assert body["label_error"] == ""
     with sessions() as session:
         [job] = session.scalars(select(LabelJobRow)).all()
@@ -237,9 +239,13 @@ def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
 @pytest.mark.parametrize("fields,detail", [
     ({"storage_location": ""}, "укажи стеллаж, полку и № на полке"),
     ({"quantity": "0"}, "кол-во должно быть больше нуля"),
-    ({"article": "", "name": ""}, "пустой артикул"),
+    ({"article": "", "name": ""}, "Укажите наименование"),
     ({"labels": 0}, "Этикеток — от 1 до 50"),
     ({"labels": 51}, "Этикеток — от 1 до 50"),
+    ({"item_type": " "}, "Укажите тип"),
+    ({"name": ""}, "Укажите наименование"),
+    ({"item_type": "", "name": ""}, "Укажите тип и наименование"),
+    ({"item_type": "Разьемчик"}, "Тип «Разьемчик» не из списка: выберите тип из списка"),
 ])
 def test_a_bad_line_is_422_and_nothing_is_saved(stand, fields, detail):
     client, sessions = stand
@@ -250,6 +256,39 @@ def test_a_bad_line_is_422_and_nothing_is_saved(stand, fields, detail):
     with sessions() as session:
         assert session.scalars(select(StockLotRow)).all() == []
         assert session.scalars(select(LabelJobRow)).all() == []
+
+
+@pytest.mark.parametrize("header,detail", [
+    ({"upd_number": ""}, "Укажите № УПД поставки или «—», если УПД нет"),
+    ({"scan_file": ""}, "Приложите скан или файл УПД поставки"),
+])
+def test_bought_material_needs_the_upd_number_and_its_scan(stand, header, detail):
+    client, sessions = stand
+    response = _accept(client, _receipt(client, **header)["id"])
+    assert (response.status_code, response.json()["detail"]) == (422, detail)
+    with sessions() as session:
+        assert session.scalars(select(StockLotRow)).all() == []
+
+
+def test_a_dash_upd_needs_no_scan_and_other_routes_need_no_upd(stand):
+    client, _ = stand
+    assert _accept(client, _receipt(client, upd_number="—", scan_file="")["id"]).status_code == 200
+    bare = _receipt(client, upd_number="", scan_file="")
+    response = _accept(client, bare["id"], grn_category="GOS", grn_context={"purpose": "Уборка"})
+    assert response.status_code == 200, response.text
+
+
+def test_type_is_kept_as_the_list_spells_it_old_spellings_and_stock_types_count(stand):
+    client, sessions = stand
+    receipt = _receipt(client)
+    assert _accept(client, receipt["id"], item_type="ттк").json()["lot"]["item_type"] == "Термоусадочная трубка"
+    assert _accept(client, receipt["id"], item_type="  соединитель ").json()["lot"]["item_type"] == "Соединитель"
+    assert _accept(client, receipt["id"], item_type="Инструмент").status_code == 422
+    with sessions() as session:
+        lot = session.scalars(select(StockLotRow)).first()
+        lot.item_type = "Инструмент"  # a type already on the stock stays in the list
+        session.commit()
+    assert _accept(client, receipt["id"], item_type="инструмент").json()["lot"]["item_type"] == "Инструмент"
 
 
 def test_line_purpose_falls_back_to_the_delivery_then_to_sklad(stand):
@@ -319,8 +358,9 @@ def test_article_info_fills_from_the_last_lot_then_the_reference_db_then_purchas
 
     receipt = _receipt(client)
     _accept(client, receipt["id"], article="N-C58P", name="Разъём N на кабель", manufacturer="", series="",
-            datasheet="https://ds.example/n.pdf", storage_location="1F4")
-    _accept(client, receipt["id"], article="N-C58P", name="Разъём N на кабель", storage_location="2A1")
+            datasheet="https://ds.example/n.pdf", storage_location="1F4", item_type="Коаксиальный соединитель")
+    _accept(client, receipt["id"], article="N-C58P", name="Разъём N на кабель", storage_location="2A1",
+            item_type="Коаксиальный соединитель")
 
     after = client.get("/api/stock/article-info?q=n-c58p&warehouse=ЦАР").json()
     # The last lot wins for the other fields; its «Разъём N на кабель» lacks male/female, so the full name replaces it

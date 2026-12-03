@@ -196,7 +196,7 @@ it("pastes a legacy block with a header row: lines and the empty header fields",
   expect(cellOf("Артикул", 2)).toHaveValue("A-2");
   expect(cellOf("Ед.", 2)).toHaveValue("м");
   expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Рога");
-  expect(screen.getByLabelText("№ УПД")).toHaveValue("УПД-5");
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("УПД-5");
   expect(screen.getByLabelText("Дата УПД")).toHaveValue("2026-10-01");
   expect(screen.getByLabelText("№ счёта")).toHaveValue("С-7");
   expect(screen.getByLabelText("Дата счёта")).toHaveValue("2026-10-02");
@@ -213,7 +213,7 @@ it("accepts a row: the supply is created first, then the position with its place
   fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
 
   const dialog = within(await screen.findByRole("dialog", { name: "Принять позицию" }));
-  expect(dialog.getByText("GHR-04V-S · 10 шт")).toBeInTheDocument();
+  expect(dialog.getByText("GHR-04V-S · Разъём · 10 шт")).toBeInTheDocument();
   fireEvent.click(dialog.getByRole("button", { name: "Принять" }));
   expect(await dialog.findByRole("alert")).toHaveTextContent("Укажите место");
   fireEvent.change(dialog.getByLabelText("Место хранения"), { target: { value: "1F4" } });
@@ -243,7 +243,7 @@ it("sends the supply header before the first acceptance and the labels count wit
   const posts = calls.filter((call) => call.method === "POST").map((call) => call.path);
   expect(posts).toEqual(["/api/stock/receipts", "/api/stock/receipts/r1/accept"]);
   expect(calls.find((call) => call.path === "/api/stock/receipts" && call.method === "POST")!.body).toEqual({
-    warehouse: "ЦАР", supplier: "ООО Ромашка", supplier_inn: "", invoice_number: "", invoice_date: "2026-10-02", upd_number: "", upd_date: null, prd_number: "", prd_date: null, purpose: "Склад",
+    warehouse: "ЦАР", supplier: "ООО Ромашка", supplier_inn: "", invoice_number: "", invoice_date: "2026-10-02", upd_number: "—", upd_date: null, prd_number: "", prd_date: null, purpose: "Склад",
   });
   expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({
     article: "GHR-04V-S", quantity: "10", unit: "шт", purpose: "Склад", storage_location: "1F4", labels: 3, confirm_expected: false,
@@ -340,7 +340,7 @@ it("resumes a recent supply: its accepted lots come back as read-only rows", asy
 
   expect(await screen.findByText(/Принято · ГРН FRX\.26\.0000009 · место 1F4/)).toBeInTheDocument();
   expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Ромашка");
-  expect(screen.getByLabelText("№ УПД")).toHaveValue("5");
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("5");
 });
 
 it("scans a УПД: fills the empty header fields, appends the lines and shows the note", async () => {
@@ -554,7 +554,7 @@ it("an ЭДО XML is posted as is, fills header and lines and is shown as a file
 
   expect(await screen.findByText("Электронный УПД (ЭДО) — данные из файла")).toBeInTheDocument();
   expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Ромашка");
-  expect(screen.getByLabelText("№ УПД")).toHaveValue("РЭ-1");
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("РЭ-1");
   expect(cellOf("Артикул")).toHaveValue("RT-2");
   expect(screen.getByText(/Файл ЭДО:/)).toBeInTheDocument();
   expect(screen.queryByText("+ Страница")).not.toBeInTheDocument();
@@ -584,6 +584,44 @@ it("several files are uploaded one by one and merged once", async () => {
   expect(merge[0].body).toEqual({ files: ["f1.pdf", "f2.pdf", "f3.pdf"] });
 });
 
+/** What «Принять» needs besides the article and quantity: the ГРН category, «Тип», «Наименование» and the delivery's
+ *  № УПД («—» when a test has no УПД). Only empty fields are filled. */
 function chooseCategories() {
   screen.queryAllByLabelText("Категория ГРН",{exact:true}).forEach(select=>{if(!(select as HTMLSelectElement).value)fireEvent.change(select,{target:{value:"PPM"}});});
+  for (const [label, value] of [["Тип", "Соединитель"], ["Наименование", "Разъём"]]) {
+    screen.queryAllByLabelText(new RegExp(`^${label}, строка [0-9]+$`)).forEach((cell) => {
+      if (!(cell as HTMLInputElement).value) fireEvent.change(cell, { target: { value } });
+    });
+  }
+  const upd = screen.getByLabelText("№ УПД *") as HTMLInputElement;
+  if (!upd.value) fireEvent.change(upd, { target: { value: "—" } });
 }
+
+it("«Принять» says what the line lacks instead of opening the window; a type off the list and a name in the article are marked", async () => {
+  mockApi({ "GET /api/stock/item-types": () => json({ types: ["Соединитель"], counts: {}, choices: ["Соединитель", "Кабель"] }) });
+  await openSupply();
+  type("Артикул", "Разъём SMA");
+  type("Кол-во", "2");
+  screen.queryAllByLabelText("Категория ГРН", { exact: true }).forEach((select) => fireEvent.change(select, { target: { value: "PPM" } }));
+  expect(await screen.findByText(/Артикул похож на наименование/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
+  expect(await screen.findByText("Укажите № УПД поставки или «—», если УПД нет")).toBeInTheDocument();
+  expect(screen.getByLabelText("№ УПД *")).toHaveAttribute("aria-invalid", "true");
+  expect(cellOf("Артикул")).not.toHaveAttribute("aria-invalid");
+  fireEvent.change(screen.getByLabelText("№ УПД *"), { target: { value: "—" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
+  expect(await screen.findByText("Укажите тип и наименование")).toBeInTheDocument();
+  expect(screen.getByLabelText("№ УПД *")).not.toHaveAttribute("aria-invalid");
+  expect([cellOf("Тип"), cellOf("Наименование"), cellOf("Кол-во")].map((cell) => cell.getAttribute("aria-invalid"))).toEqual(["true", "true", null]);
+  type("Тип", "Разьемчик");
+  type("Наименование", "Разъём SMA");
+  await waitFor(() => expect(cellOf("Тип")).toHaveAttribute("aria-invalid", "true"));
+  fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
+  expect(await screen.findByText("Тип «Разьемчик» не из списка: выберите тип из списка")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Принять позицию" })).not.toBeInTheDocument();
+  type("Тип", "кабель");
+  fireEvent.blur(cellOf("Тип"));
+  expect(cellOf("Тип")).toHaveValue("Кабель");
+  fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
+  expect(await screen.findByRole("dialog", { name: "Принять позицию" })).toBeInTheDocument();
+});

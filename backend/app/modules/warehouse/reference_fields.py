@@ -18,7 +18,7 @@ from app.shared.identity import Actor
 
 from .application import UnitOfWork, edited_unit_mass
 from .domain import LOT_ROW_FIELDS, WAREHOUSES, StockLot, WarehouseValidationError, lot_row_changes
-from .item_types import ITEM_TYPES_CANON, canonical_item_type, merge_item_types, normalize_item_types
+from .item_types import ITEM_TYPES_CANON, canonical_item_type, merge_item_types, normalize_item_types, type_key
 
 
 ITEM_TYPES_AGGREGATE = uuid5(NAMESPACE_URL, "fraxis-erp:warehouse:item-types")
@@ -54,6 +54,23 @@ def item_types(uow: UnitOfWork) -> list[str]:
     """The dictionary alone (no stock tail): what a УПД model may name as a line's type."""
     with uow:
         return _dictionary_types(uow)
+
+
+def listed_item_type(uow: UnitOfWork, value: object) -> str | None:
+    """Inside an open unit of work: the type as the list spells it, or None when it is not in the dropdown (the
+    dictionary, then the canonical types already on the stock — the same `choices` «Приход на склад» offers).
+    An old spelling («ТУТ») counts as its canonical type."""
+    key = type_key(canonical_item_type(value))
+    if not key:
+        return None
+    for listed in _dictionary_types(uow):
+        if type_key(listed) == key:
+            return listed
+    for lot in uow.warehouse.every():
+        canonical = canonical_item_type(lot.item_type)
+        if canonical.strip() and type_key(canonical) == key:
+            return canonical
+    return None
 
 
 def item_type_dictionary(uow: UnitOfWork) -> ItemTypeDictionary:
