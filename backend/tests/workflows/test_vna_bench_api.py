@@ -1,6 +1,7 @@
 """«ВАЦ — рабочее место» end to end: the S5 screen's API against a stub protocol-v2 agent (S3 + S4)."""
 
 import base64
+import hashlib
 from pathlib import Path
 import re
 from datetime import datetime, timedelta
@@ -22,6 +23,8 @@ from app.modules.production.vna_check_infrastructure import VnaCheckRow
 from app.modules.production.vna_checks import KitStandard, kit_response
 from app.modules.production import vna_bench as bench
 from app.modules.production.vna_bench_protocol import screen_hash
+from app.modules.production.vna_deembed import swapped
+from app.modules.production.vna_dsp import TRACES, TwoPort, read_touchstone, remove_fixture_chains, write_touchstone
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository
 from app.modules.production.vna_screens import screen as bench_screen
 from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
@@ -49,8 +52,8 @@ def port(series="3.5mm", male=True, maximum=26.5):
     return RfInterface(series, "вилка" if male else "розетка", "штырь" if male else "гнездо", 50, maximum, True, "Паспорт")
 
 
-def control_heartbeat(agent, *, protocol=2, ops=OPS):
-    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version="2.10.0", vna=dict(name=NAME, ready=True),
+def control_heartbeat(agent, *, protocol=2, ops=OPS, version="2.14.0"):
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version, vna=dict(name=NAME, ready=True),
                 vna_control=dict(version=protocol, methods=["acm"], **({"ops": ops} if protocol == 2 else {})))
     response = TestClient(app).post(HEARTBEAT, json=data, headers=agent)
     assert response.status_code == 200, response.text
@@ -88,7 +91,8 @@ def agent_lease_rule() -> tuple[set[str], set[str]]:
 
 
 class Agent:
-    """A stub of agent 2.10.0: answers every op with a valid receipt; the test sets what is connected."""
+    """A stub of agent 2.14.0: answers every op with a valid receipt; the test sets what is connected. With adapters on the
+    item it downloads their networks from ERP and returns the sweep S2VNA de-embeds (`s2vna_skew` spoils its S11)."""
 
     def __init__(self, env):
         self.env, self.dut_vswr, self.temps, self.acm_serial = env, 1.02, dict(TEMPS), ACM_SERIAL
@@ -98,6 +102,9 @@ class Agent:
         self.errors = {}
         self.lost_correction = ()   # traces whose device_status correction is not «Кор»
         self.corrupt = 0   # the next N sweeps come back unreadable: refused, nothing counted, the same connection again
+        self.s2vna_skew = 0.0
+        self.downloads = []
+        self.deembed_fails = ""   # S2VNA did not take the network: the agent says why and sweeps without it
 
     def sweep(self, profile):
         if self.corrupt:
@@ -146,12 +153,22 @@ class Agent:
                           screen_hash=None)
         elif op == "apply_screen":
             result.update(screen=args["screen"], screen_hash=args["screen_hash"])
+            if "deembed" in args and not (self.deembed_fails and args["deembed"]["ports"]):
+                result.update(deembed_hash=args["deembed"]["hash"])
+            elif "deembed" in args:
+                result.update(deembed_warning=self.deembed_fails)
         elif op == "capture":
             traces = args["profile"]["traces"]
             result.update(profile=args["profile"], correction={t: "COR" for t in traces}, temperatures=self.temps,
                           screen_hash=args["screen_hash"], artifacts=[dict(
                               file_name="trace.s2p", traces=traces,
-                              content_base64=base64.b64encode(self.sweep(args["profile"])).decode())])
+                              content_base64=base64.b64encode(raw := self.sweep(args["profile"])).decode())])
+            if args.get("deembed") and self.deembed_fails:
+                result.update(deembed_warning=self.deembed_fails)
+            elif args.get("deembed"):
+                result.update(deembed_hash=args["deembed"]["hash"], deembedded=dict(
+                    file_name="s2vna-deembedded.s2p", traces=traces,
+                    content_base64=base64.b64encode(self.s2vna(command, raw)).decode()))
         elif op == "store_memory":
             result.update(screen_hash=args["screen_hash"], memorized=args["traces"])
         elif op == "read_kit":
@@ -164,6 +181,27 @@ class Agent:
             result.update(restored=True)
         return dict(session_id=command["session_id"], expected_version=command["expected_version"],
                     expected_step=command["expected_step"], result=result)
+
+    def network(self, command, sha256):
+        response = TestClient(app).get(f"/api/stock/vna/sessions/{command['session_id']}/deembed/{sha256}",
+                                       headers={**self.env["agent"], "X-Agent-Machine-Id": "pc-1"})
+        assert response.status_code == 200, response.text
+        assert hashlib.sha256(response.content).hexdigest() == sha256
+        self.downloads.append(sha256)
+        return read_touchstone(response.content, "port.s2p")
+
+    def s2vna(self, command, raw: bytes) -> bytes:
+        """S2VNA's fixture simulator: each port network's port 1 faces its VNA port; points above the files stay raw."""
+        data = read_touchstone(raw, "raw.s2p")
+        networks = {p["port"]: self.network(command, p["sha256"]) for p in command["args"]["deembed"]["ports"]}
+        count = min(len(n.frequencies) for n in networks.values())
+        f = data.frequencies[:count]
+        head = TwoPort.from_traces(f, {t: data.trace(t)[:count] for t in TRACES})
+        on = {p: TwoPort.from_traces(f, {t: n.trace(t)[:count] for t in TRACES}) for p, n in networks.items()}
+        done = remove_fixture_chains(head, [on[1]] if 1 in on else [], [swapped(on[2])] if 2 in on else [])
+        traces = {t: list(done.trace(t)) + list(data.trace(t)[count:]) for t in TRACES}
+        traces["S11"] = [v * (1 + self.s2vna_skew) for v in traces["S11"]]
+        return write_touchstone(TwoPort.from_traces(data.frequencies, traces)).encode()
 
     def poll(self):
         response = TestClient(app).post(CLAIM, json=dict(machine_id="pc-1", kinds=["vna_control"],
@@ -1279,8 +1317,44 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert item["verdict"]["code"] == "pass" and abs(item["verdict"]["worst_vswr"] - 1.2) < 0.01
     assert item["plan"]["adapters"][0]["characterized"]
     assert matings(env, adapter) == 2                    # the adapter mated the cable and the item on that sweep
+    # Owner 02.12.2026: S2VNA removes the adapter on its screen too, and its result is checked against ERP's.
+    assert env["stub"].downloads and item["verdict"]["instrument_check"]["status"] == "ok"
+    assert item["verdict"]["instrument_check"]["line"].startswith("Сверка с поправкой ВАЦ: расхождение КСВН ≤ 0,000")
+    with env["sessions"]() as session:
+        row = session.scalar(select(VnaSessionRow))
+        screens = [s for s in row.steps if s["op"] == "apply_screen" and s["args"].get("deembed")]
+        assert screens[-1]["args"]["deembed"]["ports"][0]["port"] == 1   # side А of the item, adapter on port 1
+        foreign = TestClient(app).get(f"/api/stock/vna/sessions/{row.id}/deembed/"
+                                      f"{screens[-1]['args']['deembed']['ports'][0]['sha256']}",
+                                      headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
+        assert foreign.status_code in (403, 409)
     monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
     assert "1 сочленений, контроль — каждые 1" in refusal()
+    monkeypatch.setattr(bench_api, "ADAPTER_CONTROL_MATINGS", 1000)
+    env["stub"].s2vna_skew = 0.05                        # the instrument disagrees: ERP still judges, the line warns
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"]["status"] == "warn"
+    assert "проверьте переход на порту 1" in item["verdict"]["instrument_check"]["line"]
+    # Review #1112: S2VNA did not take the network — the item is measured and judged by ERP all the same.
+    env["stub"].s2vna_skew, env["stub"].deembed_fails = 0.0, "S2VNA не принял файл поправки порта 1"
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass"
+    assert item["verdict"]["instrument_check"] == dict(
+        status="error", line="Сверка с поправкой ВАЦ не выполнена: S2VNA не принял файл поправки порта 1")
+    # An agent before 2.14.0 gets no networks at all: ERP-only correction as before, nothing to cross-check.
+    env["stub"].deembed_fails = ""
+    control_heartbeat(env["agent"], version="2.13.8")
+    downloads = len(env["stub"].downloads)
+    measure(env, state(env), target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["instrument_check"] is None
+    assert len(env["stub"].downloads) == downloads
 
 
 def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
@@ -2080,7 +2154,10 @@ def test_a_chosen_adapter_with_its_sides_the_other_way_round_is_turned_and_corre
     with env["sessions"]() as session:
         default = session.scalar(select(VnaSessionRow)).snapshot["assembly"]["adapters"][0]
     assert planned == ("СИ.021", not default["reversed"], True)
-    assert state(env)["session"]["items"][0]["verdict"]["code"] == "pass"
+    verdict = state(env)["session"]["items"][0]["verdict"]
+    assert verdict["code"] == "pass"
+    # Owner 02.12.2026: the turned adapter is turned in the network S2VNA gets as well — the cross-check agrees.
+    assert verdict["instrument_check"]["status"] == "ok", verdict["instrument_check"]
 
 
 def test_a_chosen_adapter_with_an_expired_file_stays_in_the_assembly_without_correction(env, monkeypatch):
