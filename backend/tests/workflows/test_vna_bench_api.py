@@ -2262,6 +2262,10 @@ def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, mo
         ("A", "СИ.050"), ("A", "СИ.040"), ("B", "СИ.051"), ("B", "СИ.041")]
     offered = {c["instrument_id"] for side in plan["adapter_choices"].values() for c in side}
     assert str(junk) not in offered and {str(mm1), str(mm2)} <= offered
+    # Review: one explicit choice per port applies to the stage offering it (here the SMA stage), the 3,5 F–F stays automatic.
+    chosen = post(env, session_path(view, "/plan"), {"target": {**target, "port1": str(mm2)}})
+    assert chosen["refusal"] is None, chosen
+    assert [(a["end"], a["number"]) for a in chosen["adapters"] if a["end"] == "A"] == [("A", "СИ.050"), ("A", "СИ.041")]
     measure(env, view, target)
     env["stub"].drive()
     assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"

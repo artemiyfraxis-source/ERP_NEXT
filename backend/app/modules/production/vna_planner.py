@@ -119,14 +119,14 @@ def _is_sma_ff(asset):
 def _usable_links(eligible):
     # SMA female-female adapters are not used (owner, 03.12.2026), whatever the registry says.
     return [a for a in eligible if a.rf.role in ("adapter", "test_cable") and len(a.rf.interfaces) == 2
-            and not _is_sma_ff(a)]
+            and not (a.rf.role == "adapter" and _is_sma_ff(a))]
 
 
 def _find_port_adapters(instrument, assets, band):
     """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None).
 
-    A permanent port adapter is a child card of the VNA or of a test cable (owner 16.11.2026: accessories are shared
-    between instruments, so the adapter may be bound to the cable it sits on instead of the VNA)."""
+    A permanent port adapter is a 3,5 мм M–F child card of the VNA (the registry keeps the VNA's accessories as its
+    children; only a measuring instrument can be a parent) or of a port cable, should the registry allow it later."""
     cables = {a.id for a in assets if a.rf.role == "test_cable"}
     children = [(a, a.number, a.rf) for a in assets
                 if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id and a.available

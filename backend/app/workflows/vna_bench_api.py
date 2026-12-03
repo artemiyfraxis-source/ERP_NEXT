@@ -594,7 +594,7 @@ def _snapshot_permanent(snapshot: dict) -> set[str]:
 
 
 def _find_port_adapters(uow, vna_id, cable_ids) -> list[dict | None]:
-    """The permanent adapters of ports 1 and 2 (child cards of the VNA or of a port cable), or [None, None]."""
+    """The permanent adapters of ports 1 and 2 (3,5 мм M–F child cards of the VNA or of a port cable), or [None, None]."""
     rf = RfRepository(uow.session)
     rows = uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.parent_id.in_([vna_id, *cable_ids])).order_by(ProductionInstrumentRow.inventory_number))
@@ -736,8 +736,12 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             far[str(instrument_id)] = away if not reversed_ else toward
         return found
 
-    def pick(candidates, port_side):
+    def pick(candidates, port_side, staged=False):
+        """staged: a port with two adapters (3,5 F–F, then SMA) — the operator's one choice per port applies to the
+        stage that offers it; the other stage picks by itself."""
         wanted = chosen.get(port_side)
+        if staged and wanted is not None and all(c["instrument_id"] != str(wanted) for c in candidates):
+            wanted = None
         if wanted is None and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates):
             wanted = mounted.get(port_side)
         if wanted is not None:
@@ -781,7 +785,7 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             if choices is not None:
                 choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
                                            text=c["text"]) for c in first]
-            picked, explicit = pick(first, port_side)
+            picked, explicit = pick(first, port_side, staged=True)
             if picked is None:
                 return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход 3,5 мм розетка – "
                                "розетка"), None
@@ -797,11 +801,15 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                     choices[port_side] += [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
                                                 text=c["text"]) for c in second]
                 chain.append(picked)
-                second_pick, _ = pick(second, port_side)
+                second_pick, _ = pick(second, port_side, staged=True)
                 chain.pop()
                 if second_pick is None:
                     return chain, f"Выбранный переход не подходит к порту {index + 1}", None
                 picks.append(second_pick)
+            wanted = chosen.get(port_side)
+            if wanted is not None and all(one["instrument_id"] != str(wanted) for one in picks):
+                return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход 3,5 мм розетка – "
+                               "розетка или простой SMA-переход к разъёму изделия"), None
             for one in picks:
                 chain.append(one)
                 if not one["file_id"]:
