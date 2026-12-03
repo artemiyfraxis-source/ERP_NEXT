@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -21,9 +21,13 @@ from app.modules.production.qc_items import (
     SAMPLE_MODES,
     AcceptBySampleCommand,
     Escalation,
+    VswrMissing,
     accept_by_sample,
     covering_sample,
+    latest_reviews,
+    numbers_list,
     task_escalation,
+    vswr_withheld,
 )
 from app.modules.production.traceability import SerialUnit
 from app.modules.techcards.etk_builder import (
@@ -146,3 +150,28 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
         checklist_of=lambda serial: _checklist(plan, context, serial), etk_revision=plan["etk"]["revision"],
         actor=actor, now=now, expected_version=expected_version, strict=strict,
         vswr_required=required or (lambda serial: False)), factory())
+
+
+def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:
+    """Проверка приёмки коробки ОТК партией (`InspectBoxCommand.accepted_guard`, владелец через координатора
+    03.12.2026): коаксиальную сборку, которую ЭТК велит мерить, без годного замера КСВН или решения «использовать
+    как есть» коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается. Изделия вне выборки ОТК и
+    не коаксиальные — как раньше."""
+    from .coax_vswr_api import _task_etk
+
+    def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
+        if not serials:
+            return
+        document, _etk, _current = _task_etk(techcards_factory, task)
+        required = vswr_requirement(coax_vswr_control(document), document)
+        if required is None:
+            return
+        reviews = getattr(uow, "qc_reviews", None)
+        latest = latest_reviews(list(reviews.for_task(task.id))) if reviews is not None else {}
+        missing = vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task.id)), required)
+        if missing:
+            numbers = numbers_list([serial for serial in serials if serial.id in missing])
+            raise VswrMissing(f"ЭТК требует замер КСВН, годного замера нет: {numbers} — сначала замер на стенде ВАЦ, "
+                              "затем приёмка коробки (паспорт без замера не выдаётся)")
+
+    return guard
