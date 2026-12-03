@@ -230,6 +230,26 @@ def remove_fixture_chains(data: TwoPort, left: Sequence[TwoPort] = (), right: Se
     return TwoPort.from_traces(data.frequencies, traces)
 
 
+def cascade(chain: Sequence[TwoPort]) -> TwoPort:
+    """One two-port of fixtures in series on the very same grid: T = T_1·T_2·…, the first one's port 1 outside."""
+    if not chain:
+        raise VnaDataError("Нет оснастки для каскада.")
+    first = chain[0]
+    for fixture in chain[1:]:
+        if fixture.frequencies != first.frequencies:
+            raise VnaDataError("Сетка частот оснастки каскада различается; интерполяция запрещена.")
+    if len(chain) == 1:
+        return first
+    traces = {name: [] for name in TRACES}
+    for index in range(len(first.frequencies)):
+        matrix = to_t(*_point(first, index))
+        for fixture in chain[1:]:
+            matrix = multiply(matrix, to_t(*_point(fixture, index)))
+        for name, value in zip(TRACES, from_t(matrix)):
+            traces[name].append(value)
+    return TwoPort.from_traces(first.frequencies, traces)
+
+
 def same_frequency(a: float, b: float) -> bool:
     """One S2VNA grid point read back from two files: within max(1 Гц, 1e-9·f)."""
     return abs(a - b) <= max(1.0, abs(a) * 1e-9)
