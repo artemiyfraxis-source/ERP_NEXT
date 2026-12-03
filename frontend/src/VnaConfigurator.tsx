@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { failureText, productionApi, type VswrSerialRow, type VswrTaskListItem, type VswrTaskOverview } from "./api";
 import { formatNumber, toNumber } from "./format";
 import { VnaTargetList } from "./VnaTargetList";
+import { CablePicker, ConnectorPicker, connectorNote } from "./VnaPickers";
 import { otkTarget } from "./VnaWizard";
 import { benchTargetKey } from "./vnaBenchWorkflow";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
@@ -231,7 +232,11 @@ const normLine = (norm: AdhocNorm) => norm.status === "ok" && norm.vswrMax !== n
   ? `КСВН ≤ ${vswrText(norm.vswrMax)} · ${norm.bandMhz[1] === null ? `от ${freqText(norm.bandMhz[0])}` : bandText(norm.bandMhz[0], norm.bandMhz[1])}`
   : "";
 
-/** «Своя сборка»: кабель (карточки изготовителей первыми), разъёмы А и Б, длина — и норма по комплектующим строкой ниже.
+/** Тип кабеля выбранного кабеля: группа, в которой он — общий стандарт, карточка изготовителя или сам тип. */
+const cableTypeOf = (choices: AdhocChoices, cable: string) => (choices.cable_types ?? []).find((group) => group.generic === cable
+  || group.type === cable || group.cards.some((card) => card.name === cable))?.type ?? "";
+
+/** «Своя сборка»: кабель (тип → изготовитель), разъёмы А и Б (серия → артикул), длина — и норма по комплектующим ниже.
  *  Сборка выбрана, как только норма посчитана: отдельной кнопки нет. */
 export function AdhocRow({ target, locked, onPick }: {
   target: Extract<VnaBenchTarget, { kind: "adhoc" }> | null; locked: boolean; onPick: (target: VnaBenchTarget | null) => void;
@@ -256,13 +261,9 @@ export function AdhocRow({ target, locked, onPick }: {
   const known = (article: string) => choices?.connectors.find((item) => item.article.toLowerCase() === article.trim().toLowerCase()) ?? null;
   const a = known(draft.a), b = known(draft.b);
   const length = toNumber(draft.length.replace(/\s/g, "").replace(",", "."));
-  const cableSuggestions = useMemo(() => {
-    const makers = choices?.maker_cables ?? [];
-    const wires = [...new Set([...(a?.wires ?? []), ...(b?.wires ?? [])])].filter((name) => !makers.includes(name));
-    return [...makers, ...wires, ...(choices?.cables ?? []).filter((name) => !makers.includes(name) && !wires.includes(name))];
-  }, [a, b, choices]);
-  const missing = !draft.cable.trim() ? "Выберите кабель" : !a ? "Выберите разъём стороны А (порт 1) из базы"
-    : !b ? "Выберите разъём стороны Б (порт 2) из базы" : length === null || length <= 0 ? "Укажите длину сборки, мм" : "";
+  const cableType = choices ? cableTypeOf(choices, draft.cable) : "";
+  const missing = !draft.cable.trim() ? "Выберите тип кабеля и изготовителя" : !a ? "Выберите серию и артикул разъёма А (порт 1)"
+    : !b ? "Выберите серию и артикул разъёма Б (порт 2)" : length === null || length <= 0 ? "Укажите длину сборки, мм" : "";
   useEffect(() => {
     if (missing || !a || !b || length === null) { setNorm(null); setNormError(""); return; }
     const stamp = ++request.current;
@@ -287,27 +288,21 @@ export function AdhocRow({ target, locked, onPick }: {
   }, [norm, missing, locked]);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!choices) return <p className="empty" role="status">Загрузка разъёмов и кабелей…</p>;
-  const field = (key: "a" | "b", label: string) => {
-    const found = key === "a" ? a : b;
-    return <label>{label}
-      <input name={`vna-adhoc-${key}`} list="vna-adhoc-connectors" autoComplete="off" spellCheck={false} value={draft[key]} disabled={locked}
-        placeholder="артикул разъёма" onChange={(event) => edit({ [key]: event.target.value })} />
-      <span className="machine-muted">{found ? `${found.name || found.series || "разъём"} · КСВ ${found.vswr_text || "нет в базе"}`
-        + (found.max_ghz !== null ? ` · до ${formatNumber(found.max_ghz, { digits: 1 })} ГГц` : "") : draft[key].trim() ? "нет в БД.КОАКС" : ""}</span>
-    </label>;
-  };
   return <>
-    <datalist id="vna-adhoc-connectors">{choices.connectors.map((item) =>
-      <option key={item.article} value={item.article}>{item.name}</option>)}</datalist>
-    <datalist id="vna-adhoc-cables">{cableSuggestions.map((name) => <option key={name} value={name} />)}</datalist>
     <div className="vna-config-row vna-config-adhoc">
-      <label>Кабель
-        <input name="vna-adhoc-cable" list="vna-adhoc-cables" autoComplete="off" spellCheck={false} value={draft.cable} disabled={locked}
-          placeholder="марка кабеля" onChange={(event) => edit({ cable: event.target.value })} />
-        <span className="machine-muted">{(choices.maker_cables ?? []).includes(draft.cable.trim()) ? "карточка изготовителя" : ""}</span>
-      </label>
-      {field("a", "Разъём А (порт 1)")}
-      {field("b", "Разъём Б (порт 2)")}
+      <div className="vna-config-field" role="group" aria-label="Кабель"><span className="vna-config-label">Кабель</span>
+        <CablePicker choices={choices} cable={draft.cable} disabled={locked} onCable={(cable) => edit({ cable })} />
+      </div>
+      <div className="vna-config-field" role="group" aria-label="Разъём А (порт 1)"><span className="vna-config-label">Разъём А (порт 1)</span>
+        <ConnectorPicker side="А" choices={choices} article={draft.a} cableType={cableType} disabled={locked}
+          onArticle={(article) => edit({ a: article })} />
+        <span className="machine-muted">{connectorNote(a)}</span>
+      </div>
+      <div className="vna-config-field" role="group" aria-label="Разъём Б (порт 2)"><span className="vna-config-label">Разъём Б (порт 2)</span>
+        <ConnectorPicker side="Б" choices={choices} article={draft.b} cableType={cableType} disabled={locked}
+          onArticle={(article) => edit({ b: article })} same={{ article: draft.a, onSame: () => edit({ b: draft.a }) }} />
+        <span className="machine-muted">{connectorNote(b)}</span>
+      </div>
       <label>Длина, мм
         <input name="vna-adhoc-length" inputMode="decimal" autoComplete="off" value={draft.length} disabled={locked}
           onChange={(event) => edit({ length: event.target.value })} />

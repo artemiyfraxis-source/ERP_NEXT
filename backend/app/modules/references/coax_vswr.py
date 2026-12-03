@@ -32,7 +32,7 @@ import re
 from copy import deepcopy
 from typing import Any, Iterable, Mapping, Sequence
 
-from .cable_structure import CoaxAttenuation, CoaxCard, card_for, chosen_card
+from .cable_structure import CoaxAttenuation, CoaxCard, card_for, chosen_card, type_card
 from .domain import CABLE_MAX_GHZ_FIELD, cable_key
 
 VSWR_COLUMN = "КСВ"
@@ -250,6 +250,61 @@ def cable_card(cards: Iterable[CoaxCard], name: str) -> CoaxCard | None:
     only a suggestion — its loss would loosen the norm, so none."""
     card, exact = card_for(cable_key(name), {card.name_key: card for card in cards})
     return card if exact else None
+
+
+def cable_type_name(cards: Iterable[CoaxCard], name: str) -> str:
+    """The cable type a name falls under — its type card («RG58», «RG-58 C/U» → «RG-58»); no type card — the name."""
+    cards = tuple(cards)
+    card, _ = card_for(cable_key(name), {card.name_key: card for card in cards})
+    if card is not None:
+        return type_card(card, cards).name
+    return " ".join(str(name or "").split())
+
+
+def cable_types(cards: Iterable[CoaxCard], names: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """«Своя сборка» on the ВАЦ bench (owner 02.12.2026): cables by type. A type card is the type's «общий стандарт» —
+    the maker unknown, its band and loss by the type's standard; the maker cards of the type follow it. A cable name
+    with no card (from БД.КОАКС «Провод») is a type of its own, picked by its name (`generic` — None)."""
+    cards = tuple(cards)
+    groups: dict[str, dict[str, Any]] = {}
+    for card in cards:
+        kind = type_card(card, cards)
+        group = groups.setdefault(kind.name, {"type": kind.name, "generic": None, "cards": []})
+        if card.is_maker_card and kind is not card:
+            group["cards"].append({"name": card.name, "maker": card.maker, "article": card.article})
+        elif not card.is_maker_card:
+            group["generic"] = card.name
+        else:   # a maker card whose type card is missing: its own type, picked as itself
+            group["cards"].append({"name": card.name, "maker": card.maker, "article": card.article})
+    for name in names:
+        kind = cable_type_name(cards, name)
+        if kind and kind not in groups:
+            groups[kind] = {"type": kind, "generic": None, "cards": []}
+    for group in groups.values():
+        group["cards"].sort(key=lambda item: (item["maker"].casefold(), item["article"].casefold()))
+    return sorted(groups.values(), key=lambda group: group["type"].casefold())
+
+
+# The maker of a series' generic card (`coax-connectors-generic.json`): «изготовитель неизвестен — общий стандарт».
+GENERIC_MAKER = "общий стандарт"
+
+_CONNECTOR_TYPE = re.compile(r"^\s*(.+?)[-\s]+(male|female|plug|jack)\b(.*)$", re.IGNORECASE)
+
+
+def connector_kind(type_text: str) -> dict[str, str]:
+    """БД.КОАКС «Тип/Серия» in the bench picker's words: «SMA-male R/A» → series SMA, вилка, угловой, на кабель;
+    «N-female flange» → розетка, на панель (фланец); «QMA» → series only."""
+    text = " ".join(str(type_text or "").split())
+    found = _CONNECTOR_TYPE.match(text)
+    series, gender, rest = (found.group(1), found.group(2).lower(), found.group(3)) if found else (text, "", "")
+    rest = rest.casefold()
+    return {
+        "series": series.strip(),
+        "gender": "вилка" if gender in ("male", "plug") else "розетка" if gender in ("female", "jack") else "",
+        "angle": "угловой" if "r/a" in rest or "угл" in rest else "прямой",
+        "mount": ("на панель (фланец)" if "flange" in rest else "на панель (проходной)" if "bulkhead" in rest
+                  else "на кабель"),
+    }
 
 
 def assembly_cable_card(cards: Iterable[CoaxCard], coax: Mapping[str, Any]) -> CoaxCard | None:

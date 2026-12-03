@@ -108,6 +108,8 @@ export type VnaBenchTarget =
 export type VnaBenchInstrumentTarget = Extract<VnaBenchTarget, { kind: "instrument" }> & {
   interfaces_text: string;
   last_measured_at: string | null;
+  /** Роль в реестре (adapter, solt_kit…) и серии разъёмов — порядок списка: переходы по серии, затем меры. */
+  role?: string; series?: string;
 };
 
 export interface VnaBenchPlanTrace { label: string; scale: string }
@@ -453,8 +455,13 @@ export interface VnaHistoryRow {
 export interface AdhocConnector {
   article: string; name: string; series: string; wires: string[];
   vswr_text: string; vswr: number | null; max_ghz: number | null;
+  /** Из «Тип/Серия» (02.12.2026): вилка/розетка, прямой/угловой, на кабель/на панель; изготовитель; типы кабеля, под которые
+   *  сделан разъём; `generic` — «общий стандарт» серии (изготовитель неизвестен). */
+  gender?: string; angle?: string; mount?: string; maker?: string; cable_types?: string[]; generic?: boolean;
 }
-export interface AdhocChoices { connectors: AdhocConnector[]; cables: string[]; maker_cables?: string[] }
+/** Тип кабеля: карточка типа — его «общий стандарт» (`generic`, может не быть), ниже — карточки изготовителей. */
+export interface AdhocCableType { type: string; generic: string | null; cards: { name: string; maker: string; article: string }[] }
+export interface AdhocChoices { connectors: AdhocConnector[]; cables: string[]; maker_cables?: string[]; cable_types?: AdhocCableType[] }
 export interface AdhocAssembly { connector_a: string; connector_b: string; cable: string; length_mm: number }
 /** Норма по комплектующим (контракт ЭТК `coaxVswrNorm`): «undefined» — с причиной, без подстановки. */
 export interface AdhocNorm {
