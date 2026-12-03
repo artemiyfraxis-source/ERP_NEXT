@@ -6,7 +6,7 @@ import { api } from "./api";
 
 export type WarehouseStation =
   | { kind: "labels" }
-  | { kind: "mfp"; machine_id: string; scanners: string[]; printers: string[] };
+  | { kind: "mfp"; machine_id: string; scanners: string[]; printers: string[]; aliases?: string[] };
 
 export interface LabelJob {
   id: string;
@@ -72,7 +72,8 @@ export interface MfpView {
   pc: { id: string; name: string; version: string; last_seen: string | null };
   online: boolean;
   scanners: { id: string; name: string; present: boolean }[];
-  printers: { name: string; driver: string; present: boolean }[];
+  /** `alias` — другая очередь того же аппарата (другой драйвер): печатает очередь с драйвером производителя. */
+  printers: { name: string; driver: string; present: boolean; alias?: boolean }[];
   scans: PlainScan[];
   prints: DocumentPrint[];
   /** Принтер паспортов ОТК (0229): очередь какого ПК печатает паспорта и «сразу после замера»; не выбран — null. */
