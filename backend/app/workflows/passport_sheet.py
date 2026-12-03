@@ -298,8 +298,59 @@ def checklist_height(pdf: FraxisPdf, rows: Sequence[Mapping[str, Any]]) -> float
     return sum(_row_height(pdf, _cells(row)) for row in rows) + _row_height(pdf, CHECKLIST_HEADINGS, bold=True)
 
 
+_NORM = re.compile(
+    r"ГОСТ(?:\s+Р)?(?:\s+МЭК)?\s+\d[\d.\-]*\d(?:\s*,?\s*(?:п|пп)\.\s*\d[\d.]*\d)?"
+    r"|IPC(?:/WHMA)?[-\s]+[A-Z]?[-\s]?\d+[A-Z]?(?:-\d+)?"
+    r"|СТО\s+ФРАК[-\s]?[\w.\-]*\w"
+    r"|по\s+КД\b|по\s+документации\s+изготовителя(?:\s+разъ[её]ма)?|по\s+чертежу\b",
+    re.IGNORECASE)
+NORM_LIMIT = 120
+TOOL_LIMIT = 90
+
+
+def short_norm(text: Any) -> str:
+    """Критерий для паспорта: ссылки на нормативные документы из текста ЭТК по порядку, без повторов, через «; ».
+    Нет ни одной ссылки — первое предложение, обрезанное до ~120 знаков с «…». В базе текст остаётся полным."""
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not text:
+        return DASH
+    found: list[str] = []
+    for match in _NORM.finditer(text):
+        ref = match.group(0).strip()
+        if ref.casefold() not in {item.casefold() for item in found}:
+            found.append(ref)
+    if found:
+        return "; ".join(found)
+    first = re.split(r"(?<=[.!?;])\s", text, maxsplit=1)[0]
+    return first if len(first) <= NORM_LIMIT else first[:NORM_LIMIT - 1].rstrip(" ,;:") + "…"
+
+
+def short_tools(text: Any) -> str:
+    """Средства контроля для паспорта: уникальные, через «; », не длиннее ~90 знаков."""
+    parts: list[str] = []
+    for part in re.split(r"[;\n]+", str(text or "")):
+        part = re.sub(r"\s+", " ", part).strip(" ,")
+        if part and part.casefold() not in {item.casefold() for item in parts}:
+            parts.append(part)
+    joined = "; ".join(parts)
+    if not joined:
+        return DASH
+    return joined if len(joined) <= TOOL_LIMIT else joined[:TOOL_LIMIT - 1].rstrip(" ,;:") + "…"
+
+
 def _cells(row: Mapping[str, Any]) -> tuple[str, str, str, str]:
-    return (str(row.get("title") or DASH), str(row.get("criterion") or DASH), "", str(row.get("tool") or DASH))
+    return (str(row.get("title") or DASH), short_norm(row.get("criterion")), "", short_tools(row.get("tool")))
+
+
+def _capped(pdf: FraxisPdf, cells: tuple[str, str, str, str], limit: float) -> tuple[str, str, str, str]:
+    """Строка выше свободной высоты листа: режем самый длинный текст с «…», пока строка не влезет."""
+    cells = tuple(cells)  # type: ignore[assignment]
+    while _row_height(pdf, cells) > limit:
+        index = max(range(len(cells)), key=lambda i: len(cells[i]))
+        if len(cells[index]) <= 12:
+            break
+        cells = cells[:index] + (cells[index][:int(len(cells[index]) * 0.8)].rstrip(" ,;:") + "…",) + cells[index + 1:]
+    return cells  # type: ignore[return-value]
 
 
 def _widths(pdf: FraxisPdf) -> list[float]:
@@ -328,12 +379,19 @@ def checklist_table(pdf: FraxisPdf, rows: Sequence[Mapping[str, Any]],
     def heading() -> None:
         _row(pdf, tuple(headings), widths, None, bold=True)
 
-    heading()
+    page = pdf.h - pdf.b_margin - pdf.t_margin
+    head = _row_height(pdf, tuple(headings), bold=True)
+    first = True
     for row in rows:
-        cells = _cells(row)
-        if pdf.get_y() + _row_height(pdf, cells) > pdf.h - pdf.b_margin:
+        cells = _capped(pdf, _cells(row), page - head - 1.0)
+        need = _row_height(pdf, cells) + (head if first else 0.0)
+        if pdf.get_y() + need > pdf.h - pdf.b_margin:
             pdf.add_page()
+            if not first:
+                heading()
+        if first:
             heading()
+            first = False
         _row(pdf, cells, widths, row.get("result"))
     pdf.set_x(pdf.l_margin)
 
