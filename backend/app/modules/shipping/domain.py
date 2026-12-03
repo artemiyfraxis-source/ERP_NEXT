@@ -998,6 +998,20 @@ def merge_lots(current: tuple[LineLot, ...], added: tuple[LineLot, ...]) -> tupl
     return tuple(merged.values())
 
 
+def upd_identity(shipment: Shipment) -> tuple[str, str, bool]:
+    """Чем отправка закрыта по УПД: №, файл, разрешение «без УПД» (пусто/нет — ничем)."""
+    return _delivery_key(shipment.upd_number), _delivery_key(shipment.upd_url), shipment.no_upd_approved_at is not None
+
+
+def upd_text(shipment: Shipment) -> str:
+    """«УПД № 599» / «файл УПД» / «разрешение «без УПД»» / «нет УПД» — для отказов и предупреждений."""
+    if shipment.upd_number.strip():
+        return f"УПД № {shipment.upd_number.strip()}"
+    if shipment.upd_url.strip():
+        return "файл УПД"
+    return "разрешение «без УПД»" if shipment.no_upd_approved_at is not None else "нет УПД"
+
+
 def lots_cover_picked(line: ShipmentLine) -> bool:
     """Партии строки покрывают набранное ровно (0173): только такие строки можно складывать при объединении."""
     return sum((lot.quantity for lot in line.lots), Decimal("0")) == line.picked
@@ -1500,11 +1514,21 @@ class Shipment:
             raise ShippingValidationError("Отправку нельзя объединить саму с собой")
         if self.status not in active or other.status not in active:
             raise ShippingValidationError("Объединить можно только неотгруженные отправки")
+        # УПД перечисляет состав отправки (решение 03.12.2026): объединять можно, только когда УПД (№, файл, разрешение
+        # «без УПД») одинаковы с обеих сторон или нет ни у одной; УПД исходной в итоговую не переносится.
+        if upd_identity(self) != upd_identity(other):
+            ours, theirs = (self, other) if upd_identity(self) != ("", "", False) else (other, self)
+            if upd_identity(theirs) == ("", "", False):
+                raise ShippingValidationError(
+                    f"У {ours.pl_number or ours.label} есть {upd_text(ours)}, у {theirs.pl_number or theirs.label} нет — "
+                    "объединение изменит состав УПД; сначала приведите УПД к одному")
+            raise ShippingValidationError(
+                f"У {self.pl_number or self.label} {upd_text(self)}, у {other.pl_number or other.label} {upd_text(other)} — "
+                "объединение изменит состав УПД; сначала приведите УПД к одному")
         clashes = list(delivery_conflicts(self.delivery(), other.delivery()))
-        for key, label in (("upd_number", "№ УПД"), ("upd_url", "файл УПД"), ("track_number", "трек-номер")):
-            ours, theirs = _delivery_key(getattr(self, key)), _delivery_key(getattr(other, key))
-            if ours and theirs and ours != theirs:
-                clashes.append(label)
+        ours, theirs = _delivery_key(self.track_number), _delivery_key(other.track_number)
+        if ours and theirs and ours != theirs:
+            clashes.append("трек-номер")
         if clashes:
             raise ShippingValidationError(
                 f"{self.pl_number or self.label} и {other.pl_number or other.label}: разные данные ({', '.join(clashes)}) — "
@@ -1535,10 +1559,15 @@ class Shipment:
         boxes = (*ours, *(replace(box, place=len(ours) + number) for number, box in enumerate(theirs, start=1)))
         picked = any(line.picked > 0 for line in lines)
         status = self.status if self.status != ShipmentStatus.NEW or not picked else ShipmentStatus.ASSEMBLED
-        documents = {key: getattr(other, key) for key in ("upd_number", "upd_date", "upd_url", "track_number", "tk_note")
+        documents = {key: getattr(other, key) for key in ("track_number", "tk_note")
                      if not str(getattr(self, key) or "").strip() and str(getattr(other, key) or "").strip()}
+        if not self.manager.strip():
+            documents.update(manager=other.manager, manager_id=other.manager_id)
+        note = self.note
+        if other.note.strip():
+            note = "\n".join(part for part in (self.note, f"из {other.pl_number or other.label}: {other.note.strip()}") if part)
         merged = replace(self._delivery_filled(other.delivery()), **documents, lines=tuple(lines), boxes=tuple(boxes),
-                         status=status, deadline=self.deadline or other.deadline, version=self.version + 1)
+                         status=status, deadline=self.deadline or other.deadline, note=note, version=self.version + 1)
         mark = f"Объединена с {self.pl_number or self.label}"
         emptied = replace(
             other, status=ShipmentStatus.CANCELLED, boxes=(), version=other.version + 1,

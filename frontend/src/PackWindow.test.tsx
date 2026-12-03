@@ -173,8 +173,10 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   const result = { ...newer, version: 8, lines: [...newer.lines, { ...made.lines[0], picked: "5" }], boxes: [
     { place: 1, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ2", quantity: "4" }] },
     { place: 2, kind: "Короб", dims: "", net: "", gross: "", seal: "", items: [{ item_index: "КБ1", quantity: "5" }] }] };
-  stub({ items: [{ item_index: "КБ1", effective: { ...delivery, contact: "" } }], shipResult: { shipment: result, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true } });
-  show([row], [older, newer, elsewhere, shipped]);
+  stub({ items: [{ item_index: "КБ1", effective: { ...delivery, contact: "" } }], shipResult: { shipment: result, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true,
+    warning: "Проверьте УПД № 599 — в нём должны быть и новые КБ (КБ1)" } });
+  // Список — по времени заведения, новые сверху (не по дате отгрузки).
+  show([row], [older, { ...newer, deadline: "2026-11-01" } as DispatchShipment, elsewhere, shipped]);
   const select = await screen.findByLabelText("Куда упаковать");
   await waitFor(() => expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
     "PLП-2 · упакована · КБ2", "PLП-1 · упакована · КБ2", "Новая отправка"]));
@@ -185,7 +187,7 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   expect(screen.getByText("— в PLП-2 уже 1 место, новые добавятся следом")).toBeInTheDocument();
   expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
   fireEvent.click(add);
-  await screen.findByText(/^Добавлено в PLП-2: КБ1 · 5 шт\. Состав PL\/DN изменился/);
+  await screen.findByText(/^Добавлено в PLП-2: КБ1 · 5 шт\. Состав PL\/DN изменился.*\. Проверьте УПД № 599 — в нём должны быть и новые КБ \(КБ1\)$/);
   const writes = calls.filter((call) => call.method !== "GET");
   // Раскладку не трогали — места уже поставил сервер; PL и DN у отправки есть.
   expect(writes.map((call) => call.url.replace("/api/shipping", ""))).toEqual(["/project-ship"]);

@@ -4799,7 +4799,9 @@ export const shippingApi = {
     shipment_version?: number;
   }, idempotencyKey: string) => api<{ shipment: Shipment; shipped: boolean; closed: boolean; why: string; replayed: boolean;
     /** Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: перепечатать с новым составом. */
-    added?: boolean; reissued?: boolean }>("/api/shipping/project-ship", {
+    added?: boolean; reissued?: boolean;
+    /** У отправки уже был УПД: «Проверьте УПД № … — в нём должны быть и новые КБ». */
+    warning?: string }>("/api/shipping/project-ship", {
     method: "POST", headers: { "Idempotency-Key": idempotencyKey }, body: JSON.stringify(payload),
   }),
   /** «Из производства»: что цех сдал, а склад ещё не принял, и что ещё в производстве. */

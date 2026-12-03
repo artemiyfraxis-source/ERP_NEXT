@@ -11,6 +11,7 @@ from app.shared.persistence import AuditEventRow
 from tests.shipping.test_project_ship import (  # noqa: F401 — env — фикстура
     ADMIN, MANAGER, PROJECT, STOREKEEPER, _as, _body, _card, _decide, _ship, _snapshot, _stock, env,
 )
+from tests.shipping.test_stock_lot_transfer import client, shop  # noqa: F401 — фикстуры запаса без заказа
 
 
 def _goods(client) -> dict:
@@ -222,3 +223,91 @@ def test_merge_refused_for_other_delivery(env):
         "version": second["version"], "into_id": first["id"], "into_version": first["version"]})
     assert refused.status_code == 422 and "адрес" in refused.json()["detail"], refused.text
     assert _snapshot(sessions) == before
+
+
+def _upd(client, shipment: dict, number: str) -> dict:
+    saved = client.put(f"/api/shipping/shipments/{shipment['id']}/documents", json={
+        "version": shipment["version"], "upd_type": "ЭДО", "upd_number": number, "upd_date": "2026-09-22",
+        "upd_url": "", "track_number": ""})
+    assert saved.status_code == 200, saved.text
+    return saved.json()["shipment"]
+
+
+def test_pack_into_a_shipment_with_upd_warns_to_check_the_upd(env):
+    client, sessions = env
+    target = _upd(client, _first_pack(client), "599")
+    body = _body([(_goods(client)["КБ1"], "6")], addressee_version=1, **_into(target))
+    made = _ship(client, body, key="kb1")
+    assert made.status_code == 200, made.text
+    assert made.json()["warning"] == "Проверьте УПД № 599 — в нём должны быть и новые КБ (КБ1)"
+    assert made.json()["shipment"]["upd_number"] == "599"
+    again = _ship(client, body, key="kb1")
+    assert again.json()["replayed"] is True and again.json()["warning"] == made.json()["warning"]
+
+
+def test_pack_into_reissues_only_existing_documents_no_new_dn(env):
+    client, sessions = env
+    _stock(client, "КБ1", "6"), _stock(client, "КБ2", "4")
+    _card(client, shipping_point="Москва", upd_type="ЭДО")
+    _decide(client)
+    _as(STOREKEEPER)
+    packed = client.post("/api/shipping/project-pack", json={"project": PROJECT, "lines": [
+        {"good_id": _goods(client)["КБ2"]["id"], "quantity": "4"}]})
+    assert packed.status_code == 200, packed.text
+    target = packed.json()["shipment"]
+    pl = client.post(f"/api/shipping/shipments/{target['id']}/issue-document", json={"version": target["version"], "document": "pl"})
+    assert pl.status_code == 200, pl.text
+    target = pl.json()["shipment"]
+    assert target["pl_number"] and not target["dn_number"]
+    made = _ship(client, _body([(_goods(client)["КБ1"], "2")], addressee_version=1, **_into(target)), key="no-dn")
+    assert made.status_code == 200, made.text
+    shipment = made.json()["shipment"]
+    assert (shipment["status"], shipment["pl_number"], shipment["dn_number"]) == ("Упакована", target["pl_number"], "")
+    _integrity_zero(sessions)
+
+
+def test_merge_refuses_when_only_one_side_has_upd_and_carries_the_note(env):
+    client, sessions = env
+    first = _first_pack(client)
+    second = _ship(client, _body([(_goods(client)["КБ1"], "2")], addressee_version=1), key="b").json()["shipment"]
+    first = _upd(client, first, "599")
+    before = _snapshot(sessions)
+    refused = client.post(f"/api/shipping/shipments/{second['id']}/merge", json={
+        "version": second["version"], "into_id": first["id"], "into_version": first["version"]})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == ("У PL591К.3-1 есть УПД № 599, у PL591К.3-2 нет — объединение изменит состав УПД; "
+                                        "сначала приведите УПД к одному")
+    assert _snapshot(sessions) == before
+
+    second = _upd(client, second, "599")
+    noted = client.put(f"/api/shipping/shipments/{second['id']}/head", json={"version": second["version"], "note": "хрупкое"})
+    assert noted.status_code == 200, noted.text
+    second = noted.json()["shipment"]
+    merged = client.post(f"/api/shipping/shipments/{second['id']}/merge", json={
+        "version": second["version"], "into_id": first["id"], "into_version": first["version"]})
+    assert merged.status_code == 200, merged.text
+    assert merged.json()["shipment"]["note"].endswith("из PL591К.3-2: хрупкое")
+    assert merged.json()["shipment"]["upd_number"] == "599"
+    _integrity_zero(sessions)
+
+
+def test_merge_keeps_stock_transfer_lots_with_their_source(shop, client):
+    from tests.shipping.test_stock_lot_transfer import _accept, _clean, _lot, _register, _request
+    engine, _sessions, factory = shop
+    good = _register(factory)
+    lot = _lot(factory, 5)
+    _accept(factory, good.id, 2)
+    one = _request(client, [{"good_id": str(good.id), "quantity": "3"}],
+                   [{"lot_id": str(lot.id), "good_id": str(good.id), "quantity": "3"}], key="r1")
+    assert one.status_code == 200, one.text
+    two = _request(client, [{"good_id": str(good.id), "quantity": "2"}], [], key="r2")
+    assert two.status_code == 200, two.text
+    one, two = one.json()["shipment"], two.json()["shipment"]
+    assert [lot_["transfer_id"] is not None for lot_ in one["lines"][0]["lots"]] == [True]
+    merged = client.post(f"/api/shipping/shipments/{two['id']}/merge", json={
+        "version": two["version"], "into_id": one["id"], "into_version": one["version"]})
+    assert merged.status_code == 200, merged.text
+    [line] = merged.json()["shipment"]["lines"]
+    assert line["picked"] == "5"
+    assert sorted((lot_["quantity"], lot_["transfer_id"] is not None) for lot_ in line["lots"]) == [("2", False), ("3", True)]
+    _clean(engine)

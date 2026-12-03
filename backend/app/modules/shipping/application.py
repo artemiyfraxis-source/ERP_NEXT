@@ -26,7 +26,7 @@ from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
     ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
-    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, boxes_with_added,
+    no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, boxes_with_added, upd_identity, upd_text,
 )
 
 
@@ -1822,6 +1822,8 @@ class ProjectShipResult:
     # Упаковано в существующую отправку; `reissued` — у неё уже были PL/DN: состав изменился, их перепечатывают.
     added: bool = False
     reissued: bool = False
+    # У отправки уже был УПД (№, файл или «без УПД»): его состав теперь должен включать и новые КБ.
+    warning: str = ""
 
 
 # Отправка «Отгрузить» получает id из ключа повтора: первичный ключ сам не даст завести её дважды.
@@ -1904,7 +1906,8 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
             target = uow.shipments.get(UUID(added["shipment_id"]))
             if target is None:
                 raise KeyError(f"Shipment not found: {added['shipment_id']}")
-            return replace(_replayed(target), added=True, reissued=bool(added.get("reissue")))
+            return replace(_replayed(target), added=True, reissued=bool(added.get("reissue")),
+                           warning=str(added.get("warning") or ""))
 
         # Всё проверяется до первой записи: версия КБ, проект, остаток, версия карточки.
         if not command.lines:
@@ -2013,23 +2016,27 @@ def _pack_into(
             raise ShippingValidationError(
                 f"{good.item_index}: свободно к упаковке только {_plain(got)} {good.unit} из {_plain(quantity)} — "
                 "уменьшите количество")
-    packed = _pack(picked, command.actor, command.now, uow)
+    # Перевыпускается только то, что было: DN — если он у отправки был (без PL отправку упаковывают с PL, как новую).
+    packed = _pack(picked, command.actor, command.now, uow, with_dn=bool(target.dn_number))
     added: dict[str, Decimal] = {}
     for good, quantity in goods:
         added[good.item_index] = added.get(good.item_index, Decimal("0")) + quantity
     shipment = packed.lay_out(boxes_with_added(target, added), packed.tk_note)
     uow.shipments.add(shipment)
     reissued = bool(target.pl_number or target.dn_number)
+    warning = (f"Проверьте {upd_text(target)} — в нём должны быть и новые КБ ({', '.join(added)})"
+               if upd_identity(target) != ("", "", False) else "")
     uow.audit.add(AuditEvent(
         id=pack_into_event_id(key), aggregate_id=target.id, event_type=PIECES_ADDED, actor=command.actor,
         occurred_at=command.now, details={
             "idempotency_key": key, "fingerprint": fingerprint, "project": project, "shipment_id": str(target.id),
             "lines": [[str(good.id), good.item_index, _plain(quantity)] for good, quantity in goods],
+            "goods": [str(good.id) for good, _ in goods], **({"warning": warning} if warning else {}),
             "status_before": target.status.value, "pl": shipment.pl_number, "dn": shipment.dn_number,
             "reissue": reissued, "places": len(shipment.boxes), **({"pack_raised": raised} if raised else {}),
         },
     ))
-    return ProjectShipResult(shipment=shipment, why="", added=True, reissued=reissued)
+    return ProjectShipResult(shipment=shipment, why="", added=True, reissued=reissued, warning=warning)
 
 
 @dataclass(frozen=True)
@@ -2084,6 +2091,7 @@ def merge_shipments(command: MergeShipmentsCommand, uow: UnitOfWork) -> Shipment
         moved = [[line.item_index, _plain(line.picked)] for line in source.lines if line.picked > 0]
         _audit(merged.id, MERGED_IN, command.actor, command.now, {
             "from": source.pl_number or source.number, "from_id": str(source.id), "lines": moved,
+            "goods": sorted({str(line.finished_good_id) for line in source.lines if line.picked > 0}),
             "pl": merged.pl_number, "dn": merged.dn_number, "reissue": bool(merged.pl_number or merged.dn_number),
             **({"pack_raised": raised} if raised else {}),
         }, uow)

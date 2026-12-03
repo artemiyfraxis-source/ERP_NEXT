@@ -761,6 +761,8 @@ def ship_project_goods(
         "closed": status == "Закрыта", "why": result.why, "replayed": result.replayed,
         # Упаковано в существующую отправку; `reissued` — её PL/DN уже были: перепечатать с новым составом.
         "added": result.added, "reissued": result.reissued,
+        # Упаковано в отправку с УПД: «Проверьте УПД № … — в нём должны быть и новые КБ».
+        "warning": result.warning,
     }
 
 
