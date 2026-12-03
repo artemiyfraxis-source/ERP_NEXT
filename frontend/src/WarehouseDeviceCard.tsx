@@ -250,7 +250,7 @@ function ScanBlock({ view, reload, machineId, printColor }: { view: MfpView; rel
   const open = view.scans.find((scan) => scan.status === "pending" || scan.status === "claimed");
   const last = view.scans.find((scan) => scan.status === "done" && scan.file);
   const failed = !open && view.scans[0]?.status === "failed" ? view.scans[0] : null;
-  const printer = view.printers.find((item) => item.present)?.name ?? "";
+  const printer = view.printers.find((item) => item.present && !item.alias)?.name ?? "";
   const why = !view.online ? "нет связи с ПК" : !chosen ? "сканер не найден" : open ? "идёт скан" : "";
   const start = (append?: string) => void run("scan", () => warehouseDevicesApi.scan(machineId, {
     scanner: chosen, ...(append ? { append_to: append } : {}) }), append ? "Следующая страница — сканирую" : "Сканирую", setNote);
@@ -301,7 +301,7 @@ function PrintBlock({ view, reload, machineId, color, setColor }: {
   const { busy, run } = useAction(reload);
   const retry = useRetryKey();
   const testRetry = useRetryKey();
-  const live = view.printers.filter((item) => item.present);
+  const live = view.printers.filter((item) => item.present && !item.alias);
   const chosen = live.find((item) => item.name === printer)?.name ?? live[0]?.name ?? "";
   const why = !view.online ? "нет связи с ПК" : !chosen ? "принтер МФУ не найден" : "";
   const send = () => {
@@ -441,7 +441,7 @@ export function MfpCardView({ view, reload, machineId }: { view: MfpView; reload
     <Connection facts={[["ПК", view.pc.name], ["Версия агента", view.pc.version],
       ["Последний сигнал", view.pc.last_seen ? formatMoment(view.pc.last_seen) : ""],
       ["Сканер", view.scanners.map((item) => `${item.name}${item.present ? "" : " (не найден)"}`).join("; ")],
-      ["Принтер", view.printers.map((item) => `${item.name}${item.driver && item.driver !== item.name ? ` · ${item.driver}` : ""}${item.present ? "" : " (не найден)"}`).join("; ")
+      ["Принтер", view.printers.map((item) => `${item.name}${item.driver && item.driver !== item.name ? ` · ${item.driver}` : ""}${item.alias ? " (та же очередь другого драйвера)" : ""}${item.present ? "" : " (не найден)"}`).join("; ")
         || (olderThan(view.pc.version, DOCUMENT_AGENT) ? `агент до ${DOCUMENT_AGENT} принтер МФУ не сообщает` : "")]]} />
   </>;
 }

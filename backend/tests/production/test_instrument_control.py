@@ -25,8 +25,10 @@ def test_next_control_is_the_earlier_of_twelve_months_and_hundred_matings():
     fresh = control_due(MEASURED, 13, date(2026, 12, 1))
     assert fresh.due_on == date(2027, 11, 16) and fresh.matings_left == 87 and not fresh.overdue
     assert fresh.line == "следующий контроль до 16.11.2027 или ещё 87 сочленений из 100 — что раньше"
-    assert fresh.label_line == "следующий контроль: 16.11.2027 или 100 сочленений"
-    assert fresh.short == "Контроль 16.11.2027 / 100 сочл."
+    assert fresh.label_line == "следующий контроль: 16.11.2027 или через 87 сочленений"
+    assert fresh.short == "Контроль: до 16.11.2027 или через 87 сочл."
+    assert control_due(MEASURED, 0, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
+    assert control_due(MEASURED, None, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
 
     by_matings = control_due(MEASURED, 100, date(2026, 12, 1))  # long before the date
     assert by_matings.overdue and by_matings.matings_left == 0
