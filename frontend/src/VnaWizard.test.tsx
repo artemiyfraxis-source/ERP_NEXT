@@ -284,7 +284,7 @@ it("opens the methodology page from the action row", async () => {
   // Тот же текст СТО ФРАК-002-2026, что «ОТК → Методики» (владелец 02.12.2026): оглавление и «Печать / PDF».
   const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
   expect(await within(sto).findByRole("navigation", { name: "Оглавление" })).toBeInTheDocument();
-  expect(within(sto).getByRole("heading", { level: 2, name: "13. Обработка результатов и критерии" })).toBeInTheDocument();
+  expect(within(sto).getByRole("heading", { level: 2, name: "13 Обработка результатов измерений и критерии соответствия" })).toBeInTheDocument();
   expect(within(sto).getByRole("button", { name: "Печать / PDF" })).toBeEnabled();
   fireEvent.click(within(sto).getByRole("button", { name: "Кратко: шаги на стенде" }));
   const page = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });

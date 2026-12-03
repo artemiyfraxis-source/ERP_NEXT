@@ -420,8 +420,8 @@ async def command_result(command_id: UUID, request: Request,
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > 3 * 1024 * 1024:
-            raise HTTPException(422, "Ответ ВАЦ больше 3 МиБ")
+        if len(body) > 9 * 1024 * 1024:
+            raise HTTPException(422, "Ответ ВАЦ больше 9 МиБ")
     try:
         payload = CommandResultInput.model_validate_json(bytes(body))
     except ValidationError:
