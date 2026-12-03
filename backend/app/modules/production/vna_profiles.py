@@ -6,6 +6,10 @@ import math
 from collections.abc import Mapping
 
 C_M_S = 299_792_458
+# СТО ФРАК-002-2026 ред. 3, прил. А.2 (Р-4): a КБ is swept on its own ETK band with up to 10001 points (S50180 holds
+# 200001, but calibration, sweep and the result file grow with the points); more — refused, no automatic sub-bands.
+ASSEMBLY_MAX_POINTS = 10_001
+ASSEMBLY_TOO_LONG = "сборка слишком длинная для одной развёртки — разбейте полосу"
 
 
 def _number(value):
@@ -48,8 +52,11 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
             problems.append("Требуемая сетка превышает допустимый объём измерения")
         else:
             required = max(401, math.ceil(count) + 1)
-            points = min(required, capacity) if capacity is not None else None
-            if points is not None and points < required:
+            cap = min(capacity, ASSEMBLY_MAX_POINTS) if capacity is not None else None
+            points = min(required, cap) if cap is not None else None
+            if required > ASSEMBLY_MAX_POINTS:
+                problems.append(f"Нужно {required} точек, больше {ASSEMBLY_MAX_POINTS}: {ASSEMBLY_TOO_LONG}")
+            elif points is not None and points < required:
                 problems.append(f"ВАЦ поддерживает {points} точек, требуется {required}; полоса не сокращена")
     if instrument_band_ghz is None:
         problems.append("Не подтверждена рабочая полоса ВАЦ")

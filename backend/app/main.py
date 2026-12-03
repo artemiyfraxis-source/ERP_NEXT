@@ -143,6 +143,8 @@ app.add_middleware(
                  "/api/stock/scan/agent/jobs": 21 * 1_048_576,
                  # МФУ: файл на печать (до 20 МБ в окне) и результат скана от агента — не общий 1 МБ (02.12: Пантум «тело слишком большое»).
                  "/api/stock/devices/mfp": 21 * 1_048_576, "/api/stock/documents/agent/jobs": 21 * 1_048_576,
+                 # ВАЦ: ответ развёртки КБ до 10001 точки (СТО-002 ред. 3, прил. А.2) — base64 .s2p ~2,3 МБ; потолок 3 МиБ — в самом обработчике.
+                 "/api/stock/vna/commands": 4 * 1_048_576,
                  "/api/techcards/assembly/drawings": 30 * 1_048_576, "/api/techcards/std-figures": 18 * 1_048_576, "/api/purchasing/upd/import-edo": 30 * 1_048_576,
                  "/api/references/import": MAX_IMPORT_BODY_BYTES},
 )

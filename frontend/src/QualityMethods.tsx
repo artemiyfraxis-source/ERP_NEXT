@@ -1,10 +1,13 @@
 // «ОТК» → «Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики — по дефектам и по проверке коаксиалов»).
 // Два СТО из docs/quality, текстом в ERP: оглавление по разделам, «Печать / PDF» (диалог печати браузера, «Сохранить как
-// PDF»). Текст подгружается отдельным куском сборки при открытии, а не вместе со всем приложением. Тот же документ
+// PDF») и «Скачать PDF» — СТО в оформлении владельца (титул, «УТВЕРЖДАЮ»), выпущенный scripts/quality/sto_pdf.mjs
+// в docs/quality/pdf. Текст подгружается отдельным куском сборки при открытии, а не вместе со всем приложением. Тот же документ
 // открывает кнопка «Методика проверки» стенда ВАЦ.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MarkdownText, headingAnchor, parseMarkdown } from "./MarkdownText";
 import { openPrintHtml } from "./print";
+import sto001Pdf from "../../docs/quality/pdf/sto-frak-001-2026.pdf?url";
+import sto002Pdf from "../../docs/quality/pdf/sto-frak-002-2026.pdf?url";
 import "./VnaWizard.css";
 import "./productionRegistry.css";
 
@@ -17,15 +20,17 @@ export interface MethodDoc {
   /** Подзаголовок в списке: о чём документ. */
   about: string;
   load: () => Promise<string>;
+  /** Выпущенный PDF (Vite-ресурс; `node scripts/quality/sto_pdf.mjs` после каждой правки .md). */
+  pdf: string;
 }
 
 export const METHOD_DOCS: readonly MethodDoc[] = [
   { id: "sto-002", designation: "СТО ФРАК-002-2026", title: "Методика измерений КСВН и вносимых потерь",
     about: "Проверка коаксиальных сборок и переходов на ВАЦ: условия, калибровка, замер, критерии, паспорт",
-    load: () => import("./sto002Text").then((module) => module.default) },
+    load: () => import("./sto002Text").then((module) => module.default), pdf: sto002Pdf },
   { id: "sto-001", designation: "СТО ФРАК-001-2026", title: "Типовые дефекты и критерии приёмки",
     about: "Дефекты жгутов и кабельных сборок по операциям, классы по ГОСТ 15467, методы контроля, действия",
-    load: () => import("./sto001Text").then((module) => module.default) },
+    load: () => import("./sto001Text").then((module) => module.default), pdf: sto001Pdf },
 ];
 
 const plain = (text: string) => text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
@@ -34,6 +39,12 @@ const plain = (text: string) => text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`(
 export function tableOfContents(text: string): { block: number; level: number; title: string }[] {
   return parseMarkdown(text).flatMap((block, index) =>
     block.kind === "h" && (block.level === 2 || block.level === 3) ? [{ block: index, level: block.level, title: plain(block.text) }] : []);
+}
+
+/** Имя скачанного файла: «СТО ФРАК-001-2026 ред. 4.pdf» (редакция — из строки «Редакция N от …» текста). */
+export function pdfFileName(doc: MethodDoc, text: string | null): string {
+  const edition = text ? /Редакция\s+(\d+)/.exec(text)?.[1] : undefined;
+  return `${doc.designation}${edition ? ` ред. ${edition}` : ""}.pdf`;
 }
 
 const PRINT_CSS = `
@@ -75,6 +86,7 @@ export function MethodDocument({ doc, extra }: { doc: MethodDoc; extra?: ReactNo
     <div className="qc-method-bar">
       <span className="qc-method-meta">{doc.designation} · {doc.title}</span>
       {extra}
+      <a className="secondary button-link" href={doc.pdf} download={pdfFileName(doc, text)}>Скачать PDF</a>
       <button type="button" className="secondary" disabled={!text} onClick={() => { if (article.current) printDocument(doc, article.current); }}>Печать / PDF</button>
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}

@@ -62,19 +62,28 @@ def _tsv_codes(name: str, column: int) -> set[str]:
             if len(row) > column and row[column].strip()}
 
 
-# ── СТО ред. 3 ──
+# ── СТО: ред. 3 (23.10) — строки, на которые ссылаются шаблоны; ред. 4 (03.12) — действующая ──
 
-def test_sto_revision_3_records_its_change_and_new_rows():
+# Наименования строк ред. 3 — шаблоны 23.10 писались по ним (ред. 4 переформулировала часть наименований).
+REV3_NAMES = json.loads((Path(__file__).with_name("sto_rev3_defect_names.json")).read_text(encoding="utf-8"))
+
+
+def test_sto_revision_4_records_its_change_and_keeps_rev3_rows():
     document = sto()
     rows = _sto_rows()
-    assert (document["revision"], document["date"]) == ("3", "2026-10-23")
-    assert document["changes"][-1]["change"] == "2" and document["changes"][-1]["date"] == "23.10.2026"
-    assert {item.get("change") for item in document["changes_detail"]} == {"1", "2"}
-    assert len(rows) == 351
+    assert (document["revision"], document["date"]) == ("4", "2026-12-03")
+    assert document["changes"][-1]["date"] == "03.12.2026"
+    assert {item.get("change") for item in document["changes_detail"]} == {"1", "2", "Ред. 4"}
+    assert len(rows) == 352 and len(REV3_NAMES) == 351
+    retired = document["retired_codes"]
+    assert set(REV3_NAMES) - set(rows) == set(retired) == {"4.4.2.9", "4.5.13", "4.6.9"}
+    assert set(rows) - set(REV3_NAMES) == {"4.13.1", "4.13.2", "4.13.3", "4.13.4"}
+    assert all(target in rows for target in retired.values() if target)
     added = {"4.2.37", *(f"4.3.{n}" for n in range(54, 63)), "4.4.2.21", "4.4.4.8", "4.4.4.9", "4.5.29", "4.6.24",
              "4.7.24", "4.7.25", "4.8.17", *(f"4.9.{n}" for n in range(14, 23)), *(f"4.11.{n}" for n in range(26, 30))}
     assert added <= set(rows)
-    assert all(row["class"] in ("Критический", "Значительный", "Малозначительный") and row["basis"] for row in rows.values())
+    classes = ("Критический", "Значительный", "Малозначительный", "Критический / Значительный")
+    assert all(row["class"] in classes and row["basis"] for row in rows.values())
 
 
 def test_sto_rev3_bases_follow_the_gost_series():
@@ -86,11 +95,9 @@ def test_sto_rev3_bases_follow_the_gost_series():
     for code in [f"4.11.{n}" for n in range(17, 30)]:
         assert "ГОСТ Р 72182.9-2025" in rows[code]["basis"], code
     assert "А.7.2" in rows["4.3.14"]["basis"] and "трещотк" in rows["4.3.14"]["criterion"]
-    assert "MIL-STD-348B" in rows["4.8.1"]["basis"] and "ГОСТ Р 58416-2019" in rows["4.8.16"]["basis"]
-    # IPC — только вслед за ГОСТ / КД, никогда первым основанием там, где ГОСТ есть.
-    for code, row in rows.items():
-        if row["basis"].startswith("IPC"):
-            assert code in {"4.4.2.21"}, code
+    assert "[2], [3]" in rows["4.8.1"]["criterion"] and "ГОСТ Р 58416-2019" in rows["4.8.16"]["basis"]
+    # Ред. 4: иностранные документы — только в библиографии (прил. А), в графе «Основание» их нет.
+    assert not [code for code, row in rows.items() if re.search(r"IPC|MIL-|IEC", row["basis"])]
     norms_docs = {norm["doc"] for code in ("PRS_IDC", "US_WELD", "INS_housing_COAX") for norm in sto_norms(code)}
     assert {"ГОСТ Р 72182.4-2025", "ГОСТ Р 72182.9-2025", "ГОСТ 20271.1-91"} <= norms_docs
     assert not any(doc.startswith(("IPC", "MIL", "IEC")) for doc in norms_docs)  # в ТД печатаются только ГОСТ
@@ -120,7 +127,7 @@ def test_payload_covers_every_template_and_the_ten_new_codes():
 
 
 def test_payload_defects_cite_rev3_rows_of_the_operation_section():
-    rows = _sto_rows()
+    rows = _sto_rows()  # ред. 4; строки ред. 3, слитые в ред. 4, — в retired_codes
     wrong = []
     for item in PAYLOAD:
         text = item["record"]["defects"]
@@ -131,7 +138,7 @@ def test_payload_defects_cite_rev3_rows_of_the_operation_section():
         allowed = tuple(part + "." for section in sections
                         for part in (("4.4.2", "4.4.3") if section == "4.4" else (section,)))
         for code, name in cited:
-            if code not in rows or rows[code]["defect"] != name.strip():
+            if REV3_NAMES.get(code) != name.strip() or (code not in rows and code not in sto()["retired_codes"]):
                 wrong.append(f"{item['code']}: {code} {name}")
             elif "+" not in item["code"] and not code.startswith(allowed):
                 wrong.append(f"{item['code']}: {code} вне раздела {sections}")

@@ -47,6 +47,7 @@ from app.modules.production.instrument_characterization import application, char
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
 from app.modules.production.instrument_concession_infrastructure import concession_for
+from app.modules.production.instrument_control import RECHECK_MATINGS, control_since, next_control_date
 from app.modules.production.mating_api import record_batch
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
@@ -581,27 +582,28 @@ def _face_text(face: tuple[str, str]) -> str:
     return f"{face[0]} {face[1]}"
 
 
-ADAPTER_CONTROL_DAYS = 365       # СТО 15.3: следующий контроль перехода — через 12 мес.
-ADAPTER_CONTROL_MATINGS = 100    # … или после 100 сочленений, что наступит раньше
 
 
 def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
-    """СТО ред. 2 п. 12.5.3: the adapter's file holds while its next control (15.3: 12 months or 100 matings) has not
-    come and the item's band is within the adapter's applicability by 13.1. '' — the file holds."""
+    """СТО ред. 3 п. 12.5.2: the adapter's file holds while its next control (15.3: 12 calendar months or 100 matings,
+    `instrument_control` — the same date as on the card and label) has not come and the item's band is within the
+    adapter's applicability by 13.1. '' — the file holds."""
     measured = characterization(uow.instrument_files.get(card.id, file.id))
     if measured is None:
         return f"файл перехода {card.inventory_number} не читается как замер ВАЦ"
     when = measured.measured_on
-    if (today - when).days > ADAPTER_CONTROL_DAYS:
-        return f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. — следующий контроль (СТО 15.3)"
-    since = datetime.combine(when, time.min, tzinfo=MOSCOW)
+    due = next_control_date(when)
+    if due is not None and due < today:
+        return (f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. (контроль до "
+                f"{due:%d.%m.%Y}) — следующий контроль (СТО 15.3)")
+    since = control_since(when)
     matings = uow.session.execute(select(InstrumentMatingRow.side, func.sum(InstrumentMatingRow.delta)).where(
         InstrumentMatingRow.instrument_id == card.id, InstrumentMatingRow.created_at >= since)
         .group_by(InstrumentMatingRow.side)).all()
     used = max((int(total or 0) for _, total in matings), default=0)
-    if used >= ADAPTER_CONTROL_MATINGS:
+    if used >= RECHECK_MATINGS:
         return (f"после замера перехода {card.inventory_number} от {when:%d.%m.%Y} — {used} сочленений, контроль — каждые "
-                f"{ADAPTER_CONTROL_MATINGS} (СТО 15.3)")
+                f"{RECHECK_MATINGS} (СТО 15.3)")
     if top_hz is not None:
         judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
                              uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
@@ -1422,7 +1424,8 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             points = bench.points_for_step(payload.step_mhz)
             if points > bench.FULL_GRID_MAX_POINTS:
                 raise Refusal("points_over_limit", f"Сетке 1 МГц – 18 ГГц с таким шагом нужно {points} точек, больше "
-                                                   f"{bench.FULL_GRID_MAX_POINTS} — откройте сеанс для КБ на полосе её ЭТК")
+                                                   f"{bench.FULL_GRID_MAX_POINTS} — откройте сеанс для КБ на полосе её ЭТК "
+                                                   f"(до {bench.ASSEMBLY_MAX_POINTS} точек)")
             profile = bench.adapter_profile(points)
         else:
             plan = vna_plan(payload.assembly.task_id, operation_id, vna_id, principal, now, factory, techcards_factory,
@@ -1446,7 +1449,9 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             adapters = []
             if through_adapters:
                 with factory() as uow:
-                    adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now)
+                    station = uow.instruments.get(vna_id)
+                    model = vna_model(f"{station.name} {station.doc_designation or ''}") or bench.VNA_MODEL
+                    adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now, model)
             assembly = dict(task_id=str(payload.assembly.task_id), operation_id=str(operation_id), adapters=adapters,
                             task_number=task.number, norm=plan["profile"]["norm"], band_mhz=plan["profile"]["band_mhz"],
                             vswr_max=plan["profile"]["limit_line"]["vswr_max"],
@@ -1513,7 +1518,7 @@ def _adapter_note(adapter: dict) -> str:
     return f"поправка на переход {adapter['inventory_number']} не внесена: {adapter['reason']}"
 
 
-def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime) -> list[dict]:
+def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime, model: str) -> list[dict]:
     """СТО 6.3, 12.5 (изм. 1 к ред. 2): the stand adapters the КБ plan puts after the ACM calibration, each identified
     by its registry card. A КБ is never refused because of an adapter file (coordinator 01.12.2026): an adapter whose
     newest «Замер ВАЦ …» file is valid (15.3: 12 months / 100 matings), applicable to the top of the КБ band (13.1) and
@@ -1545,7 +1550,7 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
                            file_id=None, file_name=None, sha256=None, measured_on=None, correction=False, reason="",
                            evidence="")
             adapters.append(adapter)
-            _judge_adapter(uow, adapter, card, rf, today, (float(band_mhz[0]) * 1e6, high_hz), grid, blocked)
+            _judge_adapter(uow, adapter, card, rf, today, (float(band_mhz[0]) * 1e6, high_hz), grid, blocked, model)
             if not adapter["correction"]:
                 blocked = card.inventory_number
                 if adapter["gamma_bound"] is None:
@@ -1558,12 +1563,13 @@ def _gamma(vswr_value: float) -> float:
     return (vswr_value - 1) / (vswr_value + 1)
 
 
-def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked) -> None:
+def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[float, float], grid, blocked,
+                   model: str) -> None:
     """One stand adapter of a КБ (СТО 12.5): its newest file, the validity of #1076 (`_adapter_file_problem`: 12
     months / 100 matings, 15.3; applicability, 13.1), the session grid (12.5.3, изм. 1); a pooled registry card
     (quantity > 1) is never corrected — its file belongs to no single piece. Fills `correction` with the reason or the
     evidence, and the bound of its mismatch over the band (`gamma_bound`) — from its file, else from its norm — that
-    widens U when it stays in the КБ."""
+    widens U when it stays in the КБ. `model` — the session's VNA (its U judges the adapter's applicability, 13.1)."""
     low_hz, high_hz = band_hz
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
@@ -1583,7 +1589,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         adapter["reason"] = f"ближе к порту стоит {blocked}, поправка на который не внесена"
     elif file is None:
         adapter["reason"] = "нет файла .s2p «Замер ВАЦ …» в карточке (СТО п. 12.5.2)"
-    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, bench.VNA_MODEL):
+    elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model):
         adapter["reason"] = problem
     else:
         try:
@@ -1600,7 +1606,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
         if inside:
             bounds.append(("файл", max(inside)))
     norm = norm_for(card.name, card.doc_designation or "", rf)
-    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > max(low_hz, 10e6) + 1):
+    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > low_hz + 1):
         limits = [norm.limit(f / 1e9) for f in grid if low_hz - 1 <= f <= high_hz + 1]
         limits = [value for value in limits if value is not None]
         if limits:
@@ -1626,7 +1632,8 @@ def _revalidate_adapters(uow, row, assembly: dict, now) -> dict:
         for adapter in sorted((a for a in adapters if a["side"] == side), key=lambda a: a["order"]):
             card, rf = _card(uow, UUID(adapter["instrument_id"]))
             entry = {key: adapter[key] for key in ("side", "order", "instrument_id", "inventory_number", "reversed")}
-            _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, blocked)
+            _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, blocked,
+                           row.snapshot.get("vna_model") or bench.VNA_MODEL)
             if adapter.get("correction", True) and entry["correction"] and entry["sha256"] != adapter.get("sha256"):
                 entry.update(correction=False, reason=f"файл перехода {card.inventory_number} сменился во время "
                                                      "сеанса — начните замер КБ в новом сеансе")
@@ -2081,9 +2088,6 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         return refused(bench.refusal_code(str(error), "invalid"), str(error))
 
 
-GRID_FLOOR_HZ = 10e6   # изм. 1: below this a КБ may stay unmeasured in a СИ-grid session (not normed for a coax КБ)
-
-
 def _kb_plan(factory, session_id, principal, now, target, techcards_factory, refs_factory) -> dict | None:
     """The КБ plan (ETK norm, А.2 step, adapters) for a КБ target in a session calibrated on the СИ grid; None
     otherwise. Read before the session's own unit of work: the planner opens its own."""
@@ -2170,7 +2174,8 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
         same_order = _adapter_faces(details, wanted) == _adapter_faces(details, UUID(planned[0]["instrument_id"]))
         entry = dict(side=side, order=planned[0]["order"], instrument_id=str(wanted), inventory_number=card.inventory_number,
                      reversed=planned[0]["reversed"] if same_order else not planned[0]["reversed"])
-        _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None)
+        _judge_adapter(uow, entry, card, rf, today, (float(band[0]) * 1e6, float(band[1]) * 1e6), grid, None,
+                       row.snapshot.get("vna_model") or bench.VNA_MODEL)
         if not entry["correction"] and entry.get("gamma_bound") is None:
             raise Refusal("adapter_uncharacterized", f"Переход {card.inventory_number}: нет ни файла, ни нормы — вклад "
                                                      "перехода в КСВН не оценить; охарактеризуйте переход (СТО п. 12.5.2)")
@@ -2182,11 +2187,11 @@ def _choose_ports(uow, row, assembly: dict, wanted_ports: dict, choices: dict, n
 
 
 def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
-    """СТО ФРАК-002-2026 ред. 2 изм. 1 (12.3, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
-    calibrated on the СИ grid when that grid covers the norm band from 10 МГц to its top and its step is no coarser
-    than the А.2 step of this КБ. It is judged on the calibrated points within the band; a band start below the grid
-    (1–10 МГц) is recorded as not measured — not normed for a coaxial КБ. Stand adapters are removed on the very same
-    grid (their files are on it). Otherwise a КБ needs its own session (ValueError with the reason)."""
+    """СТО ФРАК-002-2026 ред. 3 (12.3.1, прил. А.2; owner 01.12.2026): a КБ is measured in a session already
+    calibrated on the СИ grid («ОТК — переход», 1 МГц – 18 ГГц) when that grid covers the whole norm band of the КБ and
+    its step is no coarser than the А.2 step of this КБ — no «от 10 МГц» floor (Р-3): a grid that starts above the band
+    start does not serve the КБ. Stand adapters are removed on the very same grid. Otherwise a КБ needs its own session
+    (ValueError with the reason); one that needs more than `ASSEMBLY_MAX_POINTS` even on its own band is refused."""
     profile = _profile(row)
     source = kb_plan["profile"]
     chains = kb_plan["chains"]
@@ -2199,19 +2204,23 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
                          "откройте сеанс для КБ")
     step = (profile.stop_hz - profile.start_hz) / (profile.points - 1)
     tolerance = 1.0
-    if profile.stop_hz < high - tolerance or profile.start_hz > max(low, GRID_FLOOR_HZ) + tolerance:
+    if profile.stop_hz < high - tolerance or profile.start_hz > low + tolerance:
         raise _GridMismatch(f"Калибровка сеанса {number_text(profile.start_hz / 1e6, 3)}–"
                             f"{number_text(profile.stop_hz / 1e6, 3)} МГц не покрывает полосу нормы КБ от "
-                            f"{number_text(max(low, GRID_FLOOR_HZ) / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
+                            f"{number_text(low / 1e6, 3)} до {number_text(high / 1e6, 3)} МГц — "
                             "нужна калибровка на полосе этой КБ")
     if step / 1e6 > float(source["target_step_mhz"]) + 1e-9:
         need = float(source["target_step_mhz"])
         text = (f"Шаг калибровки сеанса {number_text(step / 1e6, 4)} МГц крупнее шага по прил. А.2 для этой КБ "
                 f"{number_text(need, 4)} МГц")
-        # Review #1093: the full grid stops at 4001 points; a finer step than that — the КБ's own session on its band.
+        # Review #1093, прил. А.2 (Р-4): the full grid stops at 4001 points; a finer step than that — the КБ's own
+        # session on its ETK band, up to 10001 points; beyond that the КБ is refused (no automatic sub-bands).
         if bench.points_for_step(need) > bench.FULL_GRID_MAX_POINTS:
+            too_long = [p for p in source.get("problems") or () if bench.ASSEMBLY_TOO_LONG in p]
+            if too_long:
+                raise ValueError(too_long[0])
             raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
-                                "калибровка на полосе этой КБ")
+                                f"калибровка на полосе этой КБ (до {bench.ASSEMBLY_MAX_POINTS} точек)")
         raise _GridMismatch(f"{text} — нужна калибровка на более частой сетке", need)
     through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
                and chains.get("mode") == "two_port"
@@ -2223,18 +2232,14 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     if (isinstance(calibration, list) or not calibration
             or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
         raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
-    judged_low = max(low, profile.start_hz)
-    note = ""
-    if judged_low > low + tolerance:
-        note = (f"{number_text(low / 1e6, 3)}–{number_text(judged_low / 1e6, 3)} МГц не измерялось: вне сетки "
-                "калибровки; для коаксиальной сборки не нормируется")
     norm = dict(kb_plan["profile"]["norm"])
-    measured_band = [round(judged_low / 1e6, 3), float(band[1])]
-    norm.update(bandMhz=measured_band, **({"bandNote": note} if note else {}))
-    adapters = _stand_adapters(uow, chains, profile, measured_band, now) if through else []
+    measured_band = [float(band[0]), float(band[1])]
+    norm.update(bandMhz=measured_band)
+    adapters = (_stand_adapters(uow, chains, profile, measured_band, now, row.snapshot.get("vna_model") or bench.VNA_MODEL)
+                if through else [])
     task = uow.production.get(target.task_id)
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
-                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"], band_note=note,
+                band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
                 norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
                 adapters=adapters, grid="СИ")
 

@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 import hashlib
 import json
+import math
 from uuid import UUID, uuid4
 
 from sqlalchemy import (JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, LargeBinary,
@@ -16,6 +17,29 @@ from .vna_bench_protocol import ARINST_WIRE_OPS, OPS_V2, command_args, validate_
 
 ACTIVE_SQL = "state NOT IN ('recorded','failed','aborted')"
 COMMAND_TIMEOUT = timedelta(seconds=180)
+AGENT_LIMIT_S = 120   # the shop agent's own limit of a long op (`Get-VnaWorkerLimitSec`), below COMMAND_TIMEOUT
+
+
+def timeout_scale(row) -> float:
+    """СТО ФРАК-002-2026 ред. 3, прил. А.2 (Р-4): calibration and sweep time grow with the points of the session's
+    profile — the base limits hold up to the full grid's 4001 points, a КБ's own band of up to 10001 scales them."""
+    profile = (row.snapshot or {}).get("profile")
+    points = profile.get("points") if isinstance(profile, dict) else None
+    if type(points) is not int or points <= 0:
+        return 1.0
+    return max(1.0, points / bench.FULL_GRID_MAX_POINTS)
+
+
+def command_timeout(row) -> timedelta:
+    """The lost-answer fence of a claimed command of this session (180 s × points / 4001, never less)."""
+    return COMMAND_TIMEOUT * timeout_scale(row)
+
+
+def agent_limit_s(row) -> int | None:
+    """The agent's limit for a long op of this session, sent with each command (`limit_s`); None — the agent's own
+    120 s. An agent that does not know the field keeps 120 s (2.13.9 honours it)."""
+    scale = timeout_scale(row)
+    return math.ceil(AGENT_LIMIT_S * scale) if scale > 1 else None
 BENCH_IDLE = timedelta(hours=12)   # a bench session idle in `ready` this long is closed and frees the instrument
 # Bench sessions (0205_vna_bench_sessions): purpose, nullable task fields and an all-or-nothing calibration.
 SESSION_CHECKS = {
@@ -337,6 +361,8 @@ class VnaSessionRepository:
             query = query.where(VnaSessionRow.id == session_id)
         for command in list(self.session.scalars(query)):
             row = self.get(command.session_id)
+            if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
+                continue   # a long profile (А.2, up to 10001 points) has more time
             self.expect(row, command.expected_version, command.expected_step)
             changes = dict(snapshot=bench.arinst_invalidated(row.snapshot, "Исход команды неизвестен")) if protocol(row) == 3 else {}
             self._change(row, now, state="recovery_required", error="Ответ ВАЦ потерян; требуется остановка и восстановление", **changes)
@@ -566,7 +592,8 @@ class VnaSessionRepository:
                     expected_step=command.expected_step, instrument_id=str(row.instrument_id),
                     instrument_serial=row.instrument_serial,
                     op=ARINST_WIRE_OPS.get(command.op, command.op) if protocol(row) == 3 else command.op,
-                    args=command.args, **({"source": "arinst"} if protocol(row) == 3 else {}))
+                    args=command.args, **({"source": "arinst"} if protocol(row) == 3 else {}),
+                    **({"limit_s": limit} if (limit := agent_limit_s(row)) else {}))
 
     def view(self, row):
         commands = list(self.session.scalars(select(VnaCommandRow).where(

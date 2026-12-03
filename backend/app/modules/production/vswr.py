@@ -336,23 +336,28 @@ def awaiting_controller(latest: VswrMeasurement | None) -> bool:
 
 def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: Decimal,
                       extra: Decimal = Decimal("0")) -> tuple[Decimal | None, Decimal]:
-    """СТО 4.1, 13.3: U of every point is the U of the band that point falls in, for the norm value — as the СИ passport
-    judges (`instrument_norms._decide`). The deciding U: the peak's own unless the peak is a clear pass at its frequency;
-    then the highest point that is within ±U at its own frequency (a point of a coarser band can be «на границе»
-    while the peak is not). `extra` — a stand adapter left in the КБ (12.5.3). → (U, its frequency, МГц)."""
+    """СТО ФРАК-002-2026 ред. 3 п. 4.1, 13.3.1: every point is judged with the U of its own band (formula (1) up to
+    10 ГГц, (2) above), for the norm value — as the СИ passport judges (`instrument_norms._decide`). The deciding point:
+    the one that exceeds [Норма + U(f)] the most (брак, even when the peak sits in a coarser band within its own U);
+    else the highest point within ±U(f) of the norm («на границе»); else the peak with its own U (годен). Its U with
+    the peak in `decide_by_rule` gives that same verdict — a fail point lies under the peak, a border one at or below
+    it. `extra` — a stand adapter left in the КБ (12.5.4), added at every point. → (U, its frequency, МГц)."""
     base = vna_uncertainty(instrument, mhz, limit)
     if base is None:
         return None, mhz
     allowance = base + extra
-    if peak >= limit - allowance:
-        return allowance, mhz
-    border = None
+    fail = border = None
     for frequency, value in points:
         point_mhz = Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP)
         u = vna_uncertainty(instrument, point_mhz, limit) + extra
-        if Decimal(str(value)) >= limit - u and (border is None or Decimal(str(value)) > border[0]):
-            border = (Decimal(str(value)), u, point_mhz)
-    return (border[1], border[2]) if border else (allowance, mhz)
+        measured = Decimal(str(value))
+        if measured > limit + u:
+            if fail is None or measured - limit - u > fail[0]:
+                fail = (measured - limit - u, u, point_mhz)
+        elif measured >= limit - u and (border is None or measured > border[0]):
+            border = (measured, u, point_mhz)
+    chosen = fail or border
+    return (chosen[1], chosen[2]) if chosen else (allowance, mhz)
 
 
 def decide_by_rule(

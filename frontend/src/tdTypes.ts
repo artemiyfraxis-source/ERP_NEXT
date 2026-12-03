@@ -115,7 +115,8 @@ export interface TdPrintModel {
 }
 
 export interface StoRow { code: string; defect: string; criterion: string; class: string; method: string; action: string; basis?: string }
-export interface StoSection { code: string; title: string; scope: string; norms?: StoNorm[]; rows: StoRow[]; subsections?: StoSection[] }
+/** `norms_text` — строка «Нормативные требования» как в тексте СТО (у подразделов пустая); `norms` — по ним печать ТД. */
+export interface StoSection { code: string; title: string; scope: string; norms_text?: string; norms?: StoNorm[]; rows: StoRow[]; subsections?: StoSection[] }
 export interface StoClass { class: string; meaning: string; rv: string }
 
 /** GET /techcards/sto — backend/data/sto-frak-001-2026.json как есть. */
@@ -124,9 +125,11 @@ export interface Sto {
   title: string;
   revision: string;
   date: string;
-  intro: { scope: string[]; references: string[]; classes: StoClass[]; classes_note: string };
+  foreword?: string[];
+  intro: { scope: string[]; references: string[]; abbreviations?: { abbr: string; meaning: string }[]; classes: StoClass[]; classes_note: string };
   sections: StoSection[];
   actions: string[];
+  bibliography?: string[];
   changes: { change: string; notice: string; sections: string; date: string; signature: string }[];
 }
 

@@ -47,7 +47,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.13.8'
+$script:AgentVersion = '2.13.9'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -4622,6 +4622,12 @@ function Get-VnaWorkerLimitSec {
     param($Command)
     if (-not $Command) { return 8 }
     if ([string]$Command.op -cin $script:VnaQuickOps) { return 45 }
+    # 2.13.9 (СТО ФРАК-002-2026 ред. 3, прил. А.2): калибровка и развёртка КБ на своей полосе до 10001 точки дольше —
+    # ERP присылает срок сеанса `limit_s` (120 с × точки / 4001); без него, меньше 120 или больше часа — 120 с.
+    $limit = 0
+    if ($null -ne $Command.limit_s -and [int]::TryParse([string]$Command.limit_s, [ref]$limit) -and $limit -gt 120 -and $limit -le 3600) {
+        return $limit
+    }
     return 120
 }
 function Get-VnaTimeoutMessage {

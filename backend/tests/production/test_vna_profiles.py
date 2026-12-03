@@ -44,3 +44,20 @@ def test_missing_or_incompatible_inputs_block(changes):
     {"status": "ok", "vswrMax": float('nan'), "bandMhz": [1, 2]}])
 def test_incomplete_norm_is_visible(norm):
     assert derive_profile(norm)["status"] == "blocked"
+
+
+def test_an_own_band_needs_up_to_10001_points_and_a_longer_one_is_refused():
+    """СТО ФРАК-002-2026 ред. 3, прил. А.2 (Р-4): a КБ swept on its own ETK band gets the А.2 points up to 10001 even
+    when the VNA holds 200001; one that needs more is refused with the owner's words — no automatic sub-bands."""
+    from app.modules.production.vna_profiles import ASSEMBLY_MAX_POINTS, ASSEMBLY_TOO_LONG
+
+    def kb(top_mhz):   # 10,492 м, k 0,7: Δf ≈ 1,00007 МГц
+        return derive_profile({"status": "ok", "bandMhz": [1, top_mhz], "vswrMax": 1.3}, length_m=10.492,
+                              velocity_factor=.7, max_points=200001, instrument_band_ghz=(.0001, 18))
+
+    long = kb(9000)
+    assert (long["status"], long["required_points"], long["points"], long["problems"]) == ("ready", 9000, 9000, [])
+    too_long = kb(12000)
+    assert ASSEMBLY_MAX_POINTS == 10001 and too_long["status"] == "blocked" and too_long["required_points"] == 12000
+    assert too_long["problems"] == [f"Нужно 12000 точек, больше 10001: {ASSEMBLY_TOO_LONG}"]
+    assert ASSEMBLY_TOO_LONG == "сборка слишком длинная для одной развёртки — разбейте полосу"
