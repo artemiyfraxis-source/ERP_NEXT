@@ -2790,6 +2790,8 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         worst = max(group, key=lambda it: it.result["worst_vswr"])
         desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
         norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
+        if norm["vswr_max"] is None:   # no number — never «не более» with nothing after it
+            norm = {**norm, "status": "undefined", "reason": norm["reason"] or "норма КСВН не определена"}
         ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
                      max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
         inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])

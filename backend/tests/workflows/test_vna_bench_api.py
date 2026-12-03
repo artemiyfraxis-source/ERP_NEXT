@@ -1270,6 +1270,57 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
     assert response.json()["verdict"] == "pass"
+    assert response.json()["norm"]["status"] == "undefined" and response.json()["norm"]["vswr_max"] is None
+
+
+def _no_norm_measured(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "КСВ": ""}, ADHOC_ROWS[1])
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    env["stub"].dut_vswr = 1.6
+    measure(env, view, target)
+    env["stub"].drive()
+    return state(env)["session"]["items"][-1]
+
+
+def test_adhoc_without_norm_reject_is_final_and_a_second_decision_is_refused(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    view = state(env)
+    decision = session_path(view, f"/items/{item['id']}/decision")
+    post(env, decision, {"version": view["session"]["version"], "decision": "reject"})
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    assert item["verdict"]["reason"].startswith("Решение контролёра: брак — норма КСВН не определена")
+    view = state(env)
+    response = post(env, decision, {"version": view["session"]["version"], "decision": "accept"}, expect=409)
+    assert response["detail"]["code"] == "stale"
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "fail"
+
+
+def test_adhoc_not_judged_without_the_no_norm_mark_stays_final(env, monkeypatch):
+    item = _no_norm_measured(env, monkeypatch)
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).one()
+        row.result = {key: value for key, value in row.result.items() if key != "no_norm"}
+        session.commit()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == "not_assessed" and item["verdict"]["final"]
+    assert not item["verdict"]["decision_needed"]
+
+
+def test_adhoc_unknown_connector_has_no_norm_but_is_still_planned_or_refused_for_its_adapter(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-X", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None or plan["refusal"]["code"] != "no_norm"
+    if plan["refusal"] is None:
+        assert plan["norm_vswr"] is None and "не определена" in plan["no_norm_reason"] and "SMA-X" in plan["no_norm_reason"]
 
 
 def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_it_first(env, monkeypatch):
