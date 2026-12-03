@@ -327,8 +327,10 @@ def seeded_app(engine, resources=None):
     client = TestClient(app)
     try:
         _as(MASTER, {"foreman"}, {"production": "edit", "myops": "edit", "quality": "edit"})
-        task = launch_from_card(client, "read-uow-seed", "591K.3", "КБ-1", 10,
-                                [("", "Подготовка", 60, 120), ("", "Сборка", 60, 0)]).json()["task"]
+        launched = launch_from_card(client, "read-uow-seed", "591K.3", "КБ-1", 10,
+                                    [("", "Подготовка", 60, 120), ("", "Сборка", 60, 0)])
+        assert launched.status_code == 200, launched.text
+        task = launched.json()["task"]
         for operation in task["operations"]:
             response = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
                                    json={"version": task["version"], "operator_ids": [str(OPERATOR)]})
