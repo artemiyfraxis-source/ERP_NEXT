@@ -883,3 +883,20 @@ it("shows the spread of repeated connections with four decimals, only from two m
   const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
   expect([...rows].map((cell) => cell.textContent)).toEqual(["1,0615", "1,0613", "1,0613"]);
 });
+
+it("keeps three decimals in the connections table when the repeats differ visibly (spread ≥ 0,001)", async () => {
+  const at = "2026-11-19T15:00:00+03:00";
+  const conn = (no: number, v: number) => ({ no, status: "passed" as const, max_vswr: v, max_mhz: 1000, measured_at: at });
+  const three = item({
+    connections_total: 3, connections: [conn(1, 1.061), conn(2, 1.064), conn(3, 1.062)],
+    verdict: { code: "pass", worst_vswr: 1.064, worst_mhz: 1000, norm_vswr: 1.08, uncertainty: 0.01, reason: null, final: true },
+  });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [three] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/разброс 0,0030/)).toBeInTheDocument();
+  const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
+  expect([...rows].map((cell) => cell.textContent)).toEqual(["1,061", "1,064", "1,062"]);
+});
