@@ -323,7 +323,8 @@ def test_target_list_reuses_rf_registry_and_excludes_vna_acm_and_non_rf(env):
     assert S2_INSTRUMENT not in {row["instrument_id"] for row in rows.values()}
     assert rows["СИ.035"] == dict(kind="instrument", instrument_id=str(env["ids"]["dut"]), number="СИ.035",
                                   name="Переход коаксиальный ADP1A 3,5 мм", serial_number="N8B035",
-                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None)
+                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None,
+                                  role="adapter", series="3.5mm")
 
 
 # The list belongs to the bench: same right as the bench state (ОТК edit, the contract gate production_quality).
@@ -1147,8 +1148,13 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
     body = response.json()
     assert body["cables"] == ["RG-174", "RG-316"]
     assert [c["article"] for c in body["connectors"]] == ["SMA-C174P", "SMA-C316F"]
-    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA-male",
-                                     "wires": ["RG-174", "RG-316"], "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    # Owner 02.12.2026: series → article with columns — the series and the kind read from «Тип/Серия», the maker, and the
+    # cable types the connector is made for (no cable cards here: the wire names are their own types).
+    assert body["connectors"][1] == {"article": "SMA-C316F", "name": "Розетка SMA на RG-316", "series": "SMA",
+                                     "gender": "вилка", "angle": "прямой", "mount": "на кабель", "maker": "",
+                                     "wires": ["RG-174", "RG-316"], "cable_types": ["RG-174", "RG-316"], "generic": False,
+                                     "vswr_text": "≤1,35", "vswr": 1.35, "max_ghz": 6.0}
+    assert body["cable_types"] == [{"type": "RG-174", "generic": None, "cards": []}, {"type": "RG-316", "generic": None, "cards": []}]
     norm = post(env, "/adhoc/norm", {"connector_a": "SMA-C174P", "connector_b": "SMA-C316F", "cable": "RG-316",
                                      "length_mm": 150})
     assert norm["status"] == "ok" and norm["vswrMax"] == 1.85 and norm["bandMhz"] == [1.0, 6000.0]
