@@ -76,9 +76,10 @@ SCREENS: dict[str, ScreenSpec] = {spec.key: spec for spec in (
     ScreenSpec("adapter", "ОТК — переход", "замер переходника", 8, True, True, (
         _t("S11", "SWR", SWR_NORM, "swr"), _t("S21", "MLOG", LOSS_ADAPTER, "loss"),
         _t("S12", "MLOG", LOSS_ADAPTER, "loss"), _t("S22", "SWR", SWR_NORM, "swr"))),
-    ScreenSpec("assembly", "ОТК — кабельная сборка", "сборка с двух сторон, полоса и норма по ЭТК", 5, False, False, (
-        _t("S11", "SWR", SWR_ASSEMBLY, "assembly"), _t("S21", "MLOG", LOSS_ASSEMBLY),
-        _t("S22", "SWR", SWR_ASSEMBLY, "assembly"))),
+    # Owner 02.12.2026: an assembly is drawn like an adapter — four graphs S11, S21, S12, S22, the ETK norms as lines.
+    ScreenSpec("assembly", "ОТК — кабельная сборка", "сборка с двух сторон, полоса и норма по ЭТК", 8, False, False, (
+        _t("S11", "SWR", SWR_ASSEMBLY, "assembly"), _t("S21", "MLOG", LOSS_ASSEMBLY, "assembly"),
+        _t("S12", "MLOG", LOSS_ASSEMBLY, "assembly"), _t("S22", "SWR", SWR_ASSEMBLY, "assembly"))),
     ScreenSpec("one_port", "ОТК — один порт", "сборка с одной стороны, на другом конце нагрузка", 3, False, False, (
         _t("S11", "SWR", SWR_ASSEMBLY, "assembly"), _t("S11", "MLOG", OVERVIEW))),
     ScreenSpec("load_check", "Проверка калибровки (нагрузка)", "нагрузка 6650F27 на каждом порту", 3, True, True, (
@@ -118,7 +119,7 @@ class FixedLimit(StrictModel):
 class TraceDef(StrictModel):
     """One graph of a stored screen. `scale`: a fixed scale, "auto" (autoscale after every sweep) or "norm"
     (VSWR 1,00…max(норма×1,15; 1,20)). `limit`: where its line comes from — the norm assigned to the item (VSWR on
-    SWR, losses on MLOG), the ETK VSWR norm of an assembly (SWR), an own number, or none."""
+    SWR, losses on MLOG), the ETK VSWR norm (SWR) or loss norm (MLOG) of an assembly, an own number, or none."""
 
     param: Trace
     format: Format
@@ -134,8 +135,8 @@ class TraceDef(StrictModel):
             raise ValueError("Шкала «по норме» — только для КСВН")
         if self.limit == "norm" and self.format not in ("SWR", "MLOG"):
             raise ValueError("Линия из нормы СИ — только на графике КСВН или потерь")
-        if self.limit == "etk" and self.format != "SWR":
-            raise ValueError("Линия из ЭТК — только на графике КСВН")
+        if self.limit == "etk" and self.format not in ("SWR", "MLOG"):
+            raise ValueError("Линия из ЭТК — только на графике КСВН или затухания")
         if (self.limit == "fixed") != (self.fixed is not None):
             raise ValueError("Своё число задаётся только для линии «своё число» и обязательно для неё")
         if self.limit != "none" and self.format == "SMIT":
@@ -196,6 +197,16 @@ def definition(key: str) -> ScreenDef:
                                memory=t.memory))
     return ScreenDef(name=spec.name, purpose=PRESET_PURPOSE[key], split=spec.split, traces=traces,
                      markers_hz=list(MARKERS_HZ), note=spec.purpose)
+
+
+def legacy_assembly_traces() -> list[dict]:
+    """The three graphs the default assembly screen had before 02.12.2026 (0207 seed): only a stored default equal to
+    this is replaced by `upgrade_assembly_default`; an edited screen is never touched."""
+    old = (("S11", "SWR", SWR_ASSEMBLY, "etk"), ("S21", "MLOG", LOSS_ASSEMBLY, "none"), ("S22", "SWR", SWR_ASSEMBLY, "etk"))
+    return [TraceDef(param=p, format=f, scale=Scale(**sc), limit=lim).model_dump(mode="json") for p, f, sc, lim in old]
+
+
+LEGACY_ASSEMBLY_SPLIT = 5
 
 
 def presets() -> dict[str, ScreenDef]:
@@ -317,6 +328,11 @@ def norm_top_pdiv(swr: tuple[Line, ...] | list[Line]) -> float:
     return round((top - 1.0) / 10, 4)
 
 
+def assembly_loss_pdiv(loss_db: float) -> float:
+    """Loss scale of an assembly graph: 0…−(norm + 1 дБ) over ten divisions; the norm line never sits at the edge."""
+    return round((loss_db + 1.0) / 10, 4)
+
+
 def assembly_top_pdiv(vswr: float) -> float:
     """SWR scale of an assembly graph (owner 01.12.2026): 1,00…norm + 0,30 rounded up to 0,05 — the КБ norm line sits
     well inside the graph, never at its top edge as on the fixed 1,00–1,50."""
@@ -324,11 +340,14 @@ def assembly_top_pdiv(vswr: float) -> float:
     return round((top - 1.0) / 10, 4)
 
 
-def _scale(trace: TraceDef, swr: tuple[Line, ...], assembly_vswr: float | None = None) -> Scale | str:
+def _scale(trace: TraceDef, swr: tuple[Line, ...], assembly_vswr: float | None = None,
+           assembly_loss: float | None = None) -> Scale | str:
     if trace.scale == "norm":
         return Scale(pdiv=norm_top_pdiv(swr), rlev=1.0, rpos=0)
     if trace.limit == "etk" and trace.format == "SWR" and assembly_vswr is not None:
         return Scale(pdiv=assembly_top_pdiv(assembly_vswr), rlev=1.0, rpos=0)
+    if trace.limit == "etk" and trace.format == "MLOG" and assembly_loss is not None:
+        return Scale(pdiv=assembly_loss_pdiv(assembly_loss), rlev=0.0, rpos=10)
     return trace.scale
 
 
@@ -343,21 +362,23 @@ def _band(spec: ScreenDef, band_hz: tuple[float, float] | None) -> tuple[float, 
     return low, high
 
 
-def _lines(trace: TraceDef, item: ItemLimits, etk: tuple[Line, ...], start: float, stop: float) -> tuple[Line, ...]:
+def _lines(trace: TraceDef, item: ItemLimits, etk: tuple[Line, ...], start: float, stop: float,
+           etk_loss: tuple[Line, ...] = ()) -> tuple[Line, ...]:
     if trace.limit == "norm":
         return item.swr if trace.format == "SWR" else item.loss
     if trace.limit == "etk":
-        return etk
+        return etk_loss if trace.format == "MLOG" else etk
     if trace.limit == "fixed":
         return (Line(trace.fixed.kind, start, stop, trace.fixed.value, trace.fixed.value),)
     return ()
 
 
 def screen(spec: ScreenDef | str, *, item: ItemLimits | None = None, band_hz: tuple[float, float] | None = None,
-           assembly_vswr: float | None = None) -> Screen:
+           assembly_vswr: float | None = None, assembly_loss_db: float | None = None) -> Screen:
     """The v2 `Screen` of one bench screen (a stored definition, or a code preset by its key). `item` — the lines of an
     adapter (`item_limits`, cut at the chosen upper frequency), drawn and titled only on the screens whose lines come
-    from the norm; `band_hz` and `assembly_vswr` — the ETK band and VSWR norm of an assembly. A graph without a norm
+    from the norm; `band_hz`, `assembly_vswr` and `assembly_loss_db` — the ETK band, VSWR norm and loss norm (dB, > 0) of
+    an assembly; without a loss norm its loss graphs have no line. A graph without a norm
     gets no lines; markers outside the swept band are left out."""
     if isinstance(spec, str):
         spec = definition(spec)
@@ -372,13 +393,20 @@ def screen(spec: ScreenDef | str, *, item: ItemLimits | None = None, band_hz: tu
                 raise ProductionValidationError("Норма КСВН — число больше 1.")
             etk = (Line("upper", start, stop, assembly_vswr, assembly_vswr),)
             title = f"КСВН сборки ≤ {number_text(assembly_vswr)} по ЭТК"
+    etk_loss: tuple[Line, ...] = ()
+    if assembly_loss_db is not None and any(t.limit == "etk" and t.format == "MLOG" for t in spec.traces):
+        if not math.isfinite(assembly_loss_db) or assembly_loss_db <= 0:
+            raise ProductionValidationError("Норма затухания — число больше 0.")
+        etk_loss = (Line("lower", start, stop, -assembly_loss_db, -assembly_loss_db),)
+        title = (title + "; " if title else "") + f"затухание ≤ {number_text(assembly_loss_db)} дБ по ЭТК"
     traces = []
     for index, trace in enumerate(spec.traces, start=1):
-        lines = _lines(trace, item, etk, start, stop)
+        lines = _lines(trace, item, etk, start, stop, etk_loss)
         if len(lines) > LIMIT_SEGMENTS_MAX:
             raise ProductionValidationError(f"График {index}: линий допуска {len(lines)}, S2VNA принимает до {LIMIT_SEGMENTS_MAX}.")
         traces.append(ScreenTrace(param=trace.param, format=trace.format,
-                                  scale=_scale(trace, item.swr, assembly_vswr if etk else None), hidden=trace.hidden,
+                                  scale=_scale(trace, item.swr, assembly_vswr if etk else None,
+                                          assembly_loss_db if etk_loss else None), hidden=trace.hidden,
                                   memory=trace.memory, limits=[line.segment() for line in lines]))
     markers = [hz for hz in spec.markers_hz if start <= hz <= stop]
     return Screen(split=spec.split, traces=traces, markers_hz=markers, title=title[:256])
