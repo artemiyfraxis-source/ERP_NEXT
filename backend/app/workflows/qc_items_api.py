@@ -550,14 +550,14 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     judged = vswr if vswr is not None else next(
         (entry for entry in measurements if vswr_check is not None and entry.id == vswr_check.vswr_measurement_id), None)
     otk: OtkState = context["otk"]
+    required = vswr_requirement(context["control"] if context["coax"] else None, context["document"])
     item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
-                otk_control=otk.as_json())
+                otk_control=otk.as_json(), vswr_required=bool(required and required(serial)))
     return {
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "passport_available": passport_ready(serial, latest, bool(measurements), serial.id in vswr_withheld(
-                     [serial], {serial.id: latest} if latest is not None else {}, measurements,
-                     vswr_requirement(context["control"] if context["coax"] else None, context["document"]))),
+                     [serial], {serial.id: latest} if latest is not None else {}, measurements, required)),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,

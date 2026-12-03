@@ -97,6 +97,8 @@ export interface QcItemCard {
     /** Образец выборки ОТК (его проверяют); остальные изделия партии принимаются по образцу. */
     otk_sample?: boolean;
     accepted_by_sample?: boolean;
+    /** ЭТК требует замер КСВН изделия до паспорта (коаксиальная сборка, КСВН «каждое» или в образце КСВН). */
+    vswr_required?: boolean;
     otk_control?: QcOtkControl;
   };
   checks: QcItemCheck[];

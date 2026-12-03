@@ -138,6 +138,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   const problems = card ? acceptProblems(card) : [];
   // Выборочный контроль: изделие вне выборки не проверяется — партия принимается по образцу (одним действием на карточке задания).
   const outside = Boolean(item && item.otk_control && item.otk_control.mode !== "all" && item.otk_sample === false);
+  // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
+  const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_required);
   // «Печать паспорта» принятого изделия: в строке «Паспорт» чек-листа, без неё (ЭТК без «Паспорта по ВАЦ») — внизу.
   const passportActions = card ? <span className="qc-result-actions">
     <button type="button" className="secondary small" disabled={busy} onClick={() => void printPassport()}>Печать паспорта</button>
@@ -198,8 +200,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {item.blocked && <p className="warning-inline" role="status">{item.blocked}</p>}
         {outside && <div className="qc-otk-outside" role="status">
-          <b>{item.accepted_by_sample ? "Принято по выборке" : `Вне выборки — принимается по образцу${sampleOf ? ` ${sampleOf}` : ""}`}</b>
+          <b>{item.accepted_by_sample ? "Принято по выборке" : needsVswr ? "Вне выборки ОТК — нужен замер КСВН"
+            : `Вне выборки — принимается по образцу${sampleOf ? ` ${sampleOf}` : ""}`}</b>
           <span className="muted">{item.accepted_by_sample ? `Контроль ОТК: ${item.otk_control?.text}${sampleOf ? ` · образец ${sampleOf}` : ""}`
+            : needsVswr ? "Чек-лист ОТК не нужен, но ЭТК требует замер КСВН: замерьте изделие на стенде ВАЦ — без годного замера партию не принять и паспорт не выдать."
             : item.otk_control?.mode === "none" ? "Проверка не требуется — партию принимает кнопка «Принять партию без проверки» в карточке задания."
               : `Контроль ОТК: ${item.otk_control?.text}. Изделие примет кнопка «Принять по выборке» в карточке задания, когда образец годен.`}</span>
         </div>}

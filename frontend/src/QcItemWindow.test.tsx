@@ -201,3 +201,12 @@ it("«Без проверки»: an item has no «Годен», but «На до�
   expect(screen.getByRole("button", { name: "Вернуть на доработку…" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Брак…" })).toBeInTheDocument();
 });
+
+it("«Без проверки» with a VSWR the ETK requires: the item says it needs a VSWR measurement", async () => {
+  const otk = { mode: "none" as const, every: null, text: "без проверки", escalated: false, escalation_reason: "" };
+  open(card({}, { otk_sample: false, otk_control: otk, vswr_required: true }));
+  expect(await screen.findByText("Вне выборки ОТК — нужен замер КСВН")).toBeInTheDocument();
+  expect(screen.getByText(/ЭТК требует замер КСВН: замерьте изделие на стенде ВАЦ/)).toBeInTheDocument();
+  expect(screen.queryByText(/Проверка не требуется/)).toBeNull();
+  expect(screen.queryByText(/принимается по образцу/)).toBeNull();
+});
