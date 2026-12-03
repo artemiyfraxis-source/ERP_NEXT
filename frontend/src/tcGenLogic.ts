@@ -322,6 +322,9 @@ export type GenState = {
   /** Opt-in compiler contract, v1. Omitted on legacy drafts/configs. */
   topology?: PhysicalTopology;
   rework?: ReworkState;
+  /** «Контроль ОТК» КБ; нет ключа — каждое изделие. */
+  otkMode?: OtkMode;
+  otkEvery?: string;
   tab: Tab;
   wires: WireEntry[];
   nextWireIdx: number;
@@ -506,6 +509,28 @@ export function coaxLengthConfirmation(coax: GenState["coax"]): string {
 const MARK_TUBE_PRINTED_ = "Маркировочная трубка, принтер Supvan TP80E (ОБ.057)";
 /** Operations the factory number adds to an ordinary coax card (print, clear cover, label or marking tube). */
 const SERIAL_OP_KEYS_ = new Set(["coaxPrintLabel", "coaxProtectCut", "coaxProtectIns", "coaxInsLabel", "coaxHeat", "coaxInsMarkTube", "coaxHeatMarkTube"]);
+
+/** «Контроль ОТК» КБ (03.12): каждое изделие / 1 шт. на партию / 1 из N / без проверки. Уходит в build_config.otkControl. */
+export type OtkMode = "all" | "batch" | "sample" | "none";
+export type OtkControl = { mode: Exclude<OtkMode, "all">; every: number | null };
+export const OTK_SAMPLE_EVERY = 50;
+
+/** build_config.otkControl; «каждое изделие» (по умолчанию) — null: ключа нет и ЭТК собирается как раньше. N < 2 — 1 из 50. */
+export function otkControl_(S: Pick<GenState, "otkMode" | "otkEvery">): OtkControl | null {
+  if (!S.otkMode || S.otkMode === "all") return null;
+  if (S.otkMode !== "sample") return { mode: S.otkMode, every: null };
+  const every = parseInt(String(S.otkEvery ?? ""), 10);
+  return { mode: "sample", every: every >= 2 ? every : OTK_SAMPLE_EVERY };
+}
+
+/** «Контроль ОТК» собранной карты возвращается в форму из build_config.otkControl; ключа нет — «каждое изделие». */
+export function withOtkFromConfig(S: GenState, config: unknown): GenState {
+  const raw = config && typeof config === "object" ? (config as { otkControl?: { mode?: unknown; every?: unknown } }).otkControl : null;
+  const mode = raw && ["batch", "sample", "none"].includes(String(raw.mode)) ? raw.mode as OtkMode : "all";
+  const every = mode === "sample" && Number(raw?.every) >= 2 ? String(raw?.every) : String(OTK_SAMPLE_EVERY);
+  if (mode === "all") { const { otkMode: _mode, otkEvery: _every, ...rest } = S; return rest; }
+  return { ...S, otkMode: mode, otkEvery: every };
+}
 
 export type CoaxVswrMode = "all" | "sample" | "none";
 export type CoaxVswrControl = { mode: CoaxVswrMode; every: number | null; passport?: true };
@@ -4495,7 +4520,13 @@ export function makeGen(D: GenData, S: GenState) {
       edges: edges.map((edge) => ({ from: edge.from, to: edge.to, per_unit: 1, ...(edge.items.length ? { item: edge.items.join("; ") } : {}) })),
     };
   }
+  /** Конфиг режима + «Контроль ОТК» КБ (общий для всех режимов генератора). */
   function buildConfig(): Record<string, unknown> {
+    const cfg = buildConfigMode_();
+    const otk = otkControl_(S);
+    return otk ? { ...cfg, otkControl: otk } : cfg;
+  }
+  function buildConfigMode_(): Record<string, unknown> {
     if (S.topology) {
       const problems = topologyProblems_();
       if (problems.length) throw new Error(problems.join("\n"));

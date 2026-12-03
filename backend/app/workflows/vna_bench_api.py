@@ -60,6 +60,7 @@ from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINIT
 from app.modules.production.rf_kit_characterization_infrastructure import (RfKitRepository, RfKitStandardRow,
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
+from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
 from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
@@ -569,6 +570,61 @@ def _controller_decision(uow, decided):
 _COAX_TYPE = re.compile(r"^\s*(.+?)[-\s]+(male|female|plug|jack)\b", re.IGNORECASE)
 
 
+# ---- permanent port adapters (owner, 03.12.2026) -----------------------------------------------------------------------
+# СИ.006 (port 1) and СИ.007 (port 2), 3.5 mm male-female, stay on the port cables INSIDE the АКМ calibration: the plane
+# is their outer end. A session snapshot keeps `cables[i]["port_adapter"] = {instrument_id, inventory_number, end}`;
+# an old snapshot has no such key and the plane stays at the cable end.
+
+def _plane_end(cable: dict) -> dict:
+    """{instrument_id, end} of the connector the calibration plane sits on: the port adapter's outer end, else the
+    cable's own end (old snapshots, benches without port adapters)."""
+    adapter = cable.get("port_adapter")
+    return dict(instrument_id=(adapter or cable)["instrument_id"], end=(adapter or cable)["end"])
+
+
+def _port_adapter_numbers(snapshot: dict) -> list[str | None]:
+    return [(c.get("port_adapter") or {}).get("inventory_number") for c in snapshot.get("cables") or ()]
+
+
+def _is_sma_ff(rf: RfDetails) -> bool:
+    """SMA female-female: never used on the bench (owner, 03.12.2026), whatever the registry says."""
+    return len(rf.interfaces) == 2 and all(p.series == "SMA" and p.center == "гнездо" for p in rf.interfaces)
+
+
+def _is_35_ff(rf: RfDetails) -> bool:
+    return len(rf.interfaces) == 2 and all(p.series == "3.5mm" and p.body == "розетка" for p in rf.interfaces)
+
+
+def _snapshot_permanent(snapshot: dict) -> set[str]:
+    return {c["port_adapter"]["instrument_id"] for c in snapshot.get("cables") or () if c.get("port_adapter")}
+
+
+def _find_port_adapters(uow, vna_id, cable_ids) -> list[dict | None]:
+    """The permanent adapters of ports 1 and 2 (3,5 мм M–F child cards of the VNA or of a port cable), or [None, None]."""
+    rf = RfRepository(uow.session)
+    rows = uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.parent_id.in_([vna_id, *cable_ids])).order_by(ProductionInstrumentRow.inventory_number))
+    children = [(r, r.inventory_number, rf.get(r.id)) for r in rows
+                if r.id not in cable_ids and str(getattr(r.status, "value", r.status)) != "Не используется" and (r.quantity or 0) >= 1]
+    chosen, problem = select_port_adapters(children)
+    if problem:
+        raise Refusal("station_setup", problem)
+    if not chosen:
+        return [None, None]
+    return [dict(instrument_id=str(r.id), inventory_number=r.inventory_number,
+                 end="A" if port_adapter_sides(rf.get(r.id))[1] == 0 else "B") for r in chosen]
+
+
+def _port_adapter_mismatch(snapshot: dict, connections) -> str | None:
+    """The KB plan's permanent adapters must be the ones the session was calibrated with."""
+    planned = {c["port"]: (c.get("port_adapter") or {}).get("instrument_id") for c in connections or ()}
+    held = [(c.get("port_adapter") or {}).get("instrument_id") for c in snapshot["cables"]]
+    if any(planned.get(i) != held[i - 1] for i in (1, 2)):
+        return ("Постоянные переходы портов в плане не совпадают с теми, на которых откалиброван сеанс — "
+                "откройте новый сеанс")
+    return None
+
+
 def _series_key(series: str) -> str:
     key = " ".join(str(series or "").upper().split())
     return "SMA" if key in ("3.5MM", "3,5 ММ", "3.5 ММ") else key
@@ -642,38 +698,36 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
     item connector, with its characterization file — the operator's (`chosen` by side) when given, else the first with
     a valid file. `choices` (when passed) receives the fitting adapters per side for the port pickers; `mounted` — the
     session's adapters on the ports, taken when they fit (else the plan's own pick).
+    With a permanent port adapter on the port (owner 03.12.2026) the plane is its outer 3.5 mm end, the item never mates
+    it directly: a 3.5 mm F–F stand adapter comes first, then — when the item connector still does not mate — a simple
+    SMA adapter (`order` 0, 1). SMA female–female adapters and the permanent adapters are never candidates.
     → (chain, refusal text, the adapter to measure first)."""
     chosen, mounted = chosen or {}, mounted or {}
     rf = RfRepository(uow.session)
     details = rf.list()
+    permanent_ids = _snapshot_permanent(row.snapshot)
     cards = {card.id: card for card in uow.session.scalars(select(ProductionInstrumentRow).where(
         ProductionInstrumentRow.id.in_([i for i, d in details.items() if d.role == "adapter"])))}
     chain = []
-    for index, (side, article) in enumerate(ends[:2]):
-        cable = row.snapshot["cables"][index]
-        ports = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
-        position = 0 if cable["end"] == "A" else 1
-        if len(ports) <= position:
-            return chain, (f"У кабеля стенда {cable.get('inventory_number') or ''} не описан ВЧ-разъём конца {cable['end']} "
-                           "в реестре СИ — переход не определить; заполните разъёмы кабеля в его карточке"), None
-        cable_end = _face(ports[position])
-        item = _coax_interface(rows, article)
-        if item is None:
-            return chain, (f"У разъёма {article} в БД.КОАКС не читается «Тип/Серия» (серия и пол) — переход не определить; "
-                           "исправьте запись разъёма"), None
-        if _mates(cable_end, item):
-            continue
-        candidates = []
+    far = {}   # the face of a candidate that looks away from the plane, by instrument id
+
+    def stage(index, face_in, wanted_face, order, strict_35=False):
+        """Candidates putting `face_in` onto `wanted_face` (None: any onward face), orientation as measured."""
+        found = []
         for instrument_id, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number):
+            if str(instrument_id) in permanent_ids or _is_sma_ff(details[instrument_id]):
+                continue
+            if strict_35 and not _is_35_ff(details[instrument_id]):
+                continue
             faces = [_face(p) for p in details[instrument_id].interfaces]
             if len(faces) != 2:
                 continue
             # Port 1: the adapter's side 1 faces the cable; port 2: its side 2 does («сторона 1 — к порту 1»).
             toward = faces[0] if index == 0 else faces[1]
             away = faces[1] if index == 0 else faces[0]
-            if _mates(cable_end, toward) and _mates(away, item):
+            if _mates(face_in, toward) and (wanted_face is None or _mates(away, wanted_face)):
                 reversed_ = False
-            elif _mates(cable_end, away) and _mates(toward, item):
+            elif _mates(face_in, away) and (wanted_face is None or _mates(toward, wanted_face)):
                 reversed_ = True
             else:
                 continue
@@ -681,39 +735,116 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
             problem = ("" if file is None or today is None
                        else _adapter_file_problem(uow, card, details[instrument_id], file, today, top_hz,
                                                   row.snapshot.get("vna_model") or bench.VNA_MODEL))
-            candidates.append(dict(problem=problem, side="left" if index == 0 else "right", end=side, instrument_id=str(instrument_id),
-                                   number=card.inventory_number, name=card.name, reversed=reversed_,
-                                   text=" – ".join(_face_text(f) for f in faces),
-                                   file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
-                                   sha256=hashlib.sha256(file.content).hexdigest() if file else None))
-        if not candidates:
-            return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text((item[0], 'розетка' if item[1] == 'вилка' else 'вилка'))} "
-                           f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
-        port_side = "left" if index == 0 else "right"
-        if choices is not None:
-            choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"])
-                                  for c in candidates]
+            found.append(dict(problem=problem, side="left" if index == 0 else "right", end=ends[index][0],
+                              instrument_id=str(instrument_id), number=card.inventory_number, name=card.name,
+                              reversed=reversed_, order=order, text=" – ".join(_face_text(f) for f in faces),
+                              file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
+                              sha256=hashlib.sha256(file.content).hexdigest() if file else None))
+            far[str(instrument_id)] = away if not reversed_ else toward
+        return found
+
+    def pick(candidates, port_side, staged=False):
+        """staged: a port with two adapters (3,5 F–F, then SMA) — the operator's one choice per port applies to the
+        stage that offers it; the other stage picks by itself."""
         wanted = chosen.get(port_side)
+        if staged and wanted is not None and all(c["instrument_id"] != str(wanted) for c in candidates):
+            wanted = None
         if wanted is None and any(c["instrument_id"] == str(mounted.get(port_side)) for c in candidates):
             wanted = mounted.get(port_side)
         if wanted is not None:
-            picked = next((c for c in candidates if c["instrument_id"] == str(wanted)), None)
-            if picked is None:
-                return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход "
-                               f"{_face_text(cable_end)} – {_face_text((item[0], 'розетка' if item[1] == 'вилка' else 'вилка'))}"), None
+            return next((c for c in candidates if c["instrument_id"] == str(wanted)), None), True
+        # One adapter cannot sit on both ports: port 2 picks among the others first.
+        used = {c["instrument_id"] for c in chain}
+        free = [c for c in candidates if c["instrument_id"] not in used] or candidates
+        return (next((c for c in free if c["file_id"] and not c["problem"]), None)
+                or next((c for c in free if c["file_id"]), free[0])), False
+
+    for index, (side, article) in enumerate(ends[:2]):
+        cable = row.snapshot["cables"][index]
+        port_adapter = cable.get("port_adapter")
+        item = _coax_interface(rows, article)
+        port_side = "left" if index == 0 else "right"
+        if port_adapter:
+            outer = outer_interface(details.get(UUID(port_adapter["instrument_id"]), RfDetails()))
+            if outer is None:
+                return chain, (f"У постоянного перехода порта {port_adapter['inventory_number']} не описан внешний "
+                               "разъём 3,5 мм в реестре СИ — заполните его карточку"), None
+            cable_end = _face(outer)
         else:
-            # One adapter cannot sit on both ports: port 2 picks among the others first.
-            used = {c["instrument_id"] for c in chain}
-            free = [c for c in candidates if c["instrument_id"] not in used] or candidates
-            picked = (next((c for c in free if c["file_id"] and not c["problem"]), None)
-                      or next((c for c in free if c["file_id"]), free[0]))
+            ports = details.get(UUID(cable["instrument_id"]), RfDetails()).interfaces
+            position = 0 if cable["end"] == "A" else 1
+            if len(ports) <= position:
+                return chain, (f"У кабеля стенда {cable.get('inventory_number') or ''} не описан ВЧ-разъём конца {cable['end']} "
+                               "в реестре СИ — переход не определить; заполните разъёмы кабеля в его карточке"), None
+            cable_end = _face(ports[position])
+        if item is None:
+            return chain, (f"У разъёма {article} в БД.КОАКС не читается «Тип/Серия» (серия и пол) — переход не определить; "
+                           "исправьте запись разъёма"), None
+        if not port_adapter and _mates(cable_end, item):
+            continue
+        item_plug = (item[0], "розетка" if item[1] == "вилка" else "вилка")
+        if port_adapter:
+            # The item never mates the 3.5 mm plane directly: a 3.5 mm F–F first, then (if needed) a simple SMA adapter.
+            first = stage(index, cable_end, None, 0, strict_35=True)
+            if not first:
+                return chain, (f"В реестре нет перехода 3,5 мм розетка – розетка для порта {index + 1} "
+                               f"({port_adapter['inventory_number']} → сторона {'А' if side == 'A' else 'Б'}, {article})"), None
+            if choices is not None:
+                choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
+                                           text=c["text"]) for c in first]
+            picked, explicit = pick(first, port_side, staged=True)
+            if picked is None:
+                return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход 3,5 мм розетка – "
+                               "розетка"), None
+            picks = [picked]
+            # A plain SMA item never mates the precision 3,5 мм F–F directly — a simple SMA adapter always follows
+            # (faces key 3,5 мм as SMA, so a 3,5 мм item also gets one: conservative for «сборка из базы»).
+            if item[0] == "SMA" or not _mates(far[picked["instrument_id"]], item):
+                second = stage(index, far[picked["instrument_id"]], item, 1)
+                if not second:
+                    return chain, (f"В реестре нет простого SMA-перехода {_face_text(far[picked['instrument_id']])} – "
+                                   f"{_face_text(item_plug)} для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
+                if choices is not None:
+                    choices[port_side] += [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"],
+                                                text=c["text"]) for c in second]
+                chain.append(picked)
+                second_pick, _ = pick(second, port_side, staged=True)
+                chain.pop()
+                if second_pick is None:
+                    return chain, f"Выбранный переход не подходит к порту {index + 1}", None
+                picks.append(second_pick)
+            wanted = chosen.get(port_side)
+            if wanted is not None and all(one["instrument_id"] != str(wanted) for one in picks):
+                return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход 3,5 мм розетка – "
+                               "розетка или простой SMA-переход к разъёму изделия"), None
+            for one in picks:
+                chain.append(one)
+                if not one["file_id"]:
+                    return chain, f"Сначала померьте переход {one['number']} ({one['text']}) — без его файла поправку не учесть", one
+                if one["problem"]:
+                    return chain, f"Сначала померьте переход {one['number']} ({one['text']}) заново: {one['problem']}", one
+            continue
+        candidates = stage(index, cable_end, item, 0)
+        if not candidates:
+            return chain, (f"В реестре нет перехода {_face_text(cable_end)} – {_face_text(item_plug)} "
+                           f"для стороны {'А' if side == 'A' else 'Б'} ({article})"), None
+        if choices is not None:
+            choices[port_side] = [dict(instrument_id=c["instrument_id"], number=c["number"], name=c["name"], text=c["text"])
+                                  for c in candidates]
+        picked, explicit = pick(candidates, port_side)
+        if picked is None:
+            return chain, (f"Выбранный переход не подходит к порту {index + 1}: нужен переход "
+                           f"{_face_text(cable_end)} – {_face_text(item_plug)}"), None
         chain.append(picked)
         if not picked["file_id"]:
             return chain, f"Сначала померьте переход {picked['number']} ({picked['text']}) — без его файла поправку не учесть", picked
         if picked["problem"]:
             return chain, f"Сначала померьте переход {picked['number']} ({picked['text']}) заново: {picked['problem']}", picked
-    if len(chain) == 2 and chain[0]["instrument_id"] == chain[1]["instrument_id"]:
-        return chain, (f"Переход {chain[0]['number']} выбран и для порта 1, и для порта 2 — один переход не может стоять на "
+    left = {c["instrument_id"] for c in chain if c["side"] == "left"}
+    right = {c["instrument_id"] for c in chain if c["side"] == "right"}
+    if left & right:
+        number = next(c["number"] for c in chain if c["instrument_id"] in left & right)
+        return chain, (f"Переход {number} выбран и для порта 1, и для порта 2 — один переход не может стоять на "
                        "обоих портах; выберите для одного из них другой"), None
     return chain, None, None
 
@@ -739,14 +870,18 @@ def _chain_view(chain: list[dict]) -> list[dict]:
 
 
 def _remove_adapters(uow, chain: list[dict], measured: TwoPort, top: float) -> TwoPort:
-    sides = {"left": None, "right": None}
-    for adapter in chain:
+    sides = {"left": [], "right": []}
+    for adapter in sorted(chain, key=lambda a: (a["side"], a.get("order", 0))):
         data = _file_data(uow, adapter["file_id"], adapter["sha256"], f"перехода {adapter['number']}")
         if adapter["reversed"]:
             data = bench.reversed_two_port(data)
         # СТО 12.5.3, изм. 1: the file's own points, phase-safe interpolation, the first point held down to 1 МГц.
-        sides[adapter["side"]] = resample(data, measured.frequencies, f"Переход {adapter['number']}").data
-    return bench.adapter_data(measured, top, sides["left"], sides["right"])
+        sides[adapter["side"]].append(resample(data, measured.frequencies, f"Переход {adapter['number']}").data)
+    if len(sides["left"]) > 1 or len(sides["right"]) > 1:
+        # A permanent port adapter ahead: 3.5 mm F–F + a simple SMA adapter on one side, removed in order from the port.
+        return bench.assembly_without_adapters(select_band(measured, top), sides["left"], sides["right"])
+    return bench.adapter_data(measured, top, sides["left"][0] if sides["left"] else None,
+                              sides["right"][0] if sides["right"] else None)
 
 
 def _adhoc_limit(norm: dict) -> float | None:
@@ -1444,7 +1579,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
         instrument = capture_instrument(factory(), vna_id)
         if instrument["source"] != "s2vna" or not instrument["serial"]:
             raise Refusal("station_setup", "Рабочее место ВАЦ — только для S2VNA с серийным номером")
-        assembly, characterization = None, None
+        assembly, characterization, chains_for_check = None, None, None
         if payload.characterization is not None:
             with factory() as uow:
                 kit, _ = _kit_card(uow, payload.characterization.kit_id)
@@ -1476,6 +1611,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                     or not all(s["kind"] == "АКМ" for s in calibration["standards"])):
                 raise Refusal("other_calibration", "На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
             profile = resolved_profile(plan, [])
+            chains_for_check = chains
             adapters = []
             if through_adapters:
                 with factory() as uow:
@@ -1498,12 +1634,18 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                 raise Refusal("station_setup", "АКМ не найден в реестре или без серийного номера (роль «АКМ» в карточке)")
             if len(set(cable_ids)) != 2 or acm_id in cable_ids:
                 raise Refusal("station_setup", "Кабели портов 1 и 2 и АКМ — разные экземпляры")
+            permanent = _find_port_adapters(uow, vna_id, cable_ids)
             cable_view = []
-            for cable_id, end in zip(cable_ids, ends):
+            for cable_id, end, port_adapter in zip(cable_ids, ends, permanent):
                 card = uow.instruments.get(cable_id)
                 if card is None or rf.get(cable_id).role != "test_cable":
                     raise Refusal("station_setup", "Кабель порта не найден в реестре с ролью «Тестовый кабель»")
-                cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end))
+                # Owner 03.12.2026: СИ.006/СИ.007 stay on the cables inside the calibration; no key — the old plane.
+                cable_view.append(dict(instrument_id=str(card.id), inventory_number=card.inventory_number, end=end,
+                                       **({"port_adapter": port_adapter} if port_adapter else {})))
+            if assembly and (mismatch := _port_adapter_mismatch(
+                    dict(cables=cable_view), chains_for_check["measurement_connections"])):
+                raise Refusal("station_setup", mismatch)
             definition = {**asdict(rf.get(acm_id)), "serial_number": acm.serial_number.strip()}
             snapshot = dict(profile=profile.model_dump(mode="json"),
                             profile_kind="assembly" if assembly else "characterization" if characterization else "adapter",
@@ -1564,12 +1706,17 @@ def _stand_adapters(uow, chains: dict, profile: Profile, band_mhz, now: datetime
     for connection in chains["measurement_connections"]:
         side = "left" if connection["port"] == 1 else "right"
         before = connection["steps"][:len(connection["steps"]) - len(connection["after_calibration"])]
-        if any(s.get("role") != "test_cable" for s in before):
-            raise Refusal("other_calibration", "Плоскость калибровки — концы кабелей стенда: до неё только кабели "
-                                               "(СТО п. 10.5)")
+        permanent = (connection.get("port_adapter") or {}).get("instrument_id")
+        # The permanent port adapter sits inside the calibration (owner 03.12.2026): the plane is its outer end, and it
+        # is neither listed among the stand adapters nor corrected.
+        if any(s.get("role") != "test_cable" and s.get("instrument_id") != permanent for s in before):
+            raise Refusal("other_calibration", "Плоскость калибровки — концы кабелей стенда (или постоянных переходов "
+                                               "портов): до неё только они (СТО п. 10.5)")
         blocked = None
         for order, step in enumerate(connection["after_calibration"]):
             instrument_id = UUID(step["instrument_id"])
+            if step["instrument_id"] == permanent:
+                continue   # never corrected, never a stand adapter
             card, rf = _card(uow, instrument_id)   # an adapter that cannot be identified is refused
             what = f"Переход стенда {card.inventory_number}"
             if step.get("role") != "adapter" or rf.role != "adapter":
@@ -2216,7 +2363,9 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
         task = uow.production.get(target.task_id)
         if task is None or target.position > task.quantity:
             raise ValueError("Позиция изделия выходит за количество задания")
-        port_choices = _assembly_port_choices(uow, assembly.get("adapters") or [])
+        numbers = _port_adapter_numbers(row.snapshot)
+        numbers = numbers if len(numbers) == 2 else [None, None]
+        port_choices = _assembly_port_choices(uow, assembly.get("adapters") or [], _snapshot_permanent(row.snapshot))
         # The operator's choice for this item, else the session's mounted adapters where they fit this КБ's ports.
         mounted = _mounted(row)
         wanted = {key: getattr(target, key) or (mounted.get(side) if any(
@@ -2231,7 +2380,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                                                 assembly_loss_db=_screen_loss_db(assembly.get("norm"), high)),
                             (low, high), assembly["vswr_max"], assembly.get("norm_source"),
                             f"Изделие {_factory_numbers(uow, task.id).get(target.position) or f'№ {target.position}'}: "
-                            f"сторона А — к {_through(assembly, 'left', 1)}, сторона Б — к {_through(assembly, 'right', 2)}")
+                            f"сторона А — к {_through(assembly, 'left', 1, numbers[0])}, "
+                            f"сторона Б — к {_through(assembly, 'right', 2, numbers[1])}")
         if assembly.get("band_note"):
             plan["connection_hint"] += ". " + assembly["band_note"]
         # The adapter line of the screen (#1076): which stand adapters, corrected or why not (СТО 12.5, изм. 1).
@@ -2288,7 +2438,7 @@ def _adapter_faces(details, instrument_id) -> list[tuple[str, str]]:
     return [_face(p) for p in details.get(instrument_id, RfDetails()).interfaces]
 
 
-def _assembly_port_choices(uow, adapters: list[dict]) -> dict:
+def _assembly_port_choices(uow, adapters: list[dict], permanent: set | frozenset = frozenset()) -> dict:
     """Per port of a КБ with one stand adapter on it: every registry adapter of the same kind (the same two interfaces
     in either order) — what the operator may have put there instead of the planner's pick."""
     details = RfRepository(uow.session).list()
@@ -2305,7 +2455,8 @@ def _assembly_port_choices(uow, adapters: list[dict]) -> dict:
         result[side] = [dict(instrument_id=str(i), number=card.inventory_number, name=card.name,
                              text=" – ".join(_face_text(f) for f in _adapter_faces(details, i)))
                         for i, card in sorted(cards.items(), key=lambda pair: pair[1].inventory_number)
-                        if sorted(_adapter_faces(details, i)) == kind]
+                        if sorted(_adapter_faces(details, i)) == kind and str(i) not in permanent
+                        and not _is_sma_ff(details[i])]
     return result
 
 
@@ -2395,6 +2546,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     norm = dict(kb_plan["profile"]["norm"])
     measured_band = [float(band[0]), float(band[1])]
     norm.update(bandMhz=measured_band)
+    if mismatch := _port_adapter_mismatch(row.snapshot, chains.get("measurement_connections")):
+        raise ValueError(mismatch)
     adapters = (_stand_adapters(uow, chains, profile, measured_band, now, row.snapshot.get("vna_model") or bench.VNA_MODEL)
                 if through else [])
     task = uow.production.get(target.task_id)
@@ -3078,7 +3231,7 @@ def _judge(uow, repository, row, command, item, now) -> dict:
                                             f"начинается с {_profile(row).start_hz / 1e6:g} МГц")
         acm, cables = row.snapshot["acm"], row.snapshot["cables"]
         entries = [dict(instrument_id=acm["id"], end=end, delta=1, kind="calibration") for end in ("A", "B")]
-        entries += [dict(instrument_id=c["instrument_id"], end=c["end"], delta=1, kind="calibration") for c in cables]
+        entries += [dict(**_plane_end(c), delta=1, kind="calibration") for c in cables]
         _matings(uow, f"vna-calibration-{command.id}", entries, row, now)
         return {}
     if op == "acm_confidence":
@@ -3167,7 +3320,7 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
     kind, target = item["kind"], item.get("target")
 
     def cable(index, mating="measurement"):
-        return dict(instrument_id=cables[index]["instrument_id"], end=cables[index]["end"], delta=1, kind=mating)
+        return dict(**_plane_end(cables[index]), delta=1, kind=mating)
 
     def card(instrument_id, *ends):
         return [dict(instrument_id=instrument_id, end=end, delta=1, kind="measurement") for end in ends]
@@ -3205,14 +3358,15 @@ def _capture_entries(row, item) -> tuple[str, list[dict]]:
     return "measurement", []
 
 
-def _through(assembly: dict, side: str, port: int) -> str:
+def _through(assembly: dict, side: str, port: int, permanent: str | None = None) -> str:
     """«порту 1» or «порту 1 через переход СИ.020 (поправку вносит ERP)» — the connection hint of a КБ (12.5)."""
     chain = [a for a in sorted(assembly.get("adapters") or (), key=lambda a: a["order"]) if a["side"] == side]
+    where = f"{permanent} на порту {port}" if permanent else f"порту {port}"   # permanent port adapter, owner 03.12.2026
     if not chain:
-        return f"порту {port}"
+        return where
     parts = [a["inventory_number"] + (" — поправку вносит ERP" if a.get("correction", True)
                                       else f" — {_adapter_note(a)}") for a in chain]
-    return f"порту {port} через {'переход' if len(chain) == 1 else 'переходы'} {'; '.join(parts)}"
+    return f"{where} через {'переход' if len(chain) == 1 else 'переходы'} {'; '.join(parts)}"
 
 
 def _assembly_matings(row, item, cable) -> list[dict]:
@@ -3433,7 +3587,7 @@ def _instrument_matings(row, item):
     fixtures = {f["side"]: f for f in item["fixtures"]}
     for index, side in enumerate(("left", "right")):
         cable = row.snapshot["cables"][index]
-        cable_entry = dict(instrument_id=cable["instrument_id"], end=cable["end"], delta=1, kind="measurement")
+        cable_entry = dict(**_plane_end(cable), delta=1, kind="measurement")
         fixture = fixtures.get(side)
         if fixture is None:
             entries.append(cable_entry)
@@ -3683,10 +3837,16 @@ def _piece(uow, characterization, standard_id) -> RfKitStandardRow:
 
 def _fixture_card(uow, instrument_id):
     card, rf = _card(uow, instrument_id)
-    if rf.role != "adapter" or len(rf.interfaces) != 2 or any(p.body != "розетка" for p in rf.interfaces):
+    if rf.role != "adapter" or len(rf.interfaces) != 2 or any(p.body != "розетка" for p in rf.interfaces) or _is_sma_ff(rf):
         raise Refusal("station_setup", f"{card.inventory_number}: для мер «вилка» нужен переход розетка–розетка "
-                                       "(роль «Переход», оба разъёма — розетка)", 422)
+                                       "(роль «Переход», оба разъёма — розетка 3,5 мм; SMA розетка–розетка не применяется)", 422)
     return card
+
+
+def _numbers(row) -> list | None:
+    """The permanent port adapters' numbers for the hints (port 1, port 2), None for a bench without them."""
+    numbers = _port_adapter_numbers(row.snapshot)
+    return numbers if len(numbers) == 2 and all(numbers) else None
 
 
 def _kit_connections(row, characterization, arrangement: dict, inner: list[dict]) -> tuple[list[dict], dict]:
@@ -3704,7 +3864,7 @@ def _kit_connections(row, characterization, arrangement: dict, inner: list[dict]
         required = arrangement.get(index)
         if required is None:
             continue
-        cable = dict(instrument_id=cables[index]["instrument_id"], end=cables[index]["end"])
+        cable = _plane_end(cables[index])
         if required == "piece":
             matings.append(cable)
             continue
@@ -3772,7 +3932,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                 1: dict(instrument_id=str(card.id), end=_fixture_end(2))}, [])
             meta = bench.run("kit_characterization", subject="fixture", band=band, instrument_id=str(card.id),
                              number=card.inventory_number, name=card.name, matings=matings)
-            hint = f"Оснастка {card.inventory_number} — {kc.fixture_hint()}"
+            hint = f"Оснастка {card.inventory_number} — {kc.fixture_hint(_numbers(row))}"
         else:
             piece = _piece(uow, characterization, payload.standard_id)
             if band not in kc.bands_for(piece.f_min_hz, piece.f_max_hz):
@@ -3806,7 +3966,7 @@ def characterization_capture(session_id: UUID, payload: KitCaptureInput, princip
                              piece_label=piece.piece_label, piece_kind=piece.kind, piece_gender=piece.gender,
                              fixtures=fixtures, matings=matings)
             hint = kc.connection_hint(piece.kind, piece.gender, piece.piece_label,
-                                      [(f["number"], f["reversed"]) for f in fixtures])
+                                      [(f["number"], f["reversed"]) for f in fixtures], _numbers(row))
         snapshot = {**row.snapshot, "characterization": {**characterization, "mounted": mounted}}
         repository.append(row, bench.item_steps(_profile(row), bench_screen(_screen(uow, "engineer")),
                                                 "Развёртка: " + hint, meta), now, snapshot=snapshot, error="")
@@ -3866,7 +4026,7 @@ def _kit_provenance(row, piece, entries: list[dict], curve: CharacterizationCurv
     return dict(
         planar_instrument_id=str(row.instrument_id), planar_serial=row.instrument_serial, session_id=str(row.id),
         command_id=first["command_id"], calibration_id=first["calibration_check_id"], method="ACM",
-        plane=kc.plane(piece.kind, piece.gender, numbers), operator=row.snapshot["operator"]["name"],
+        plane=kc.plane(piece.kind, piece.gender, numbers, _numbers(row)), operator=row.snapshot["operator"]["name"],
         processing_version=kc.PROCESSING_VERSION, captured_at=first["captured_at"],
         if_bandwidth_hz=profile.if_bandwidth_hz, power_dbm=profile.power_dbm,
         temperatures=_flat_temperatures(first["temperatures"]),
@@ -3982,7 +4142,7 @@ def _kit_view(uow, row, commands) -> dict:
                               current=c["calibration_check_id"] == current, fixtures=[f["number"] for f in c["fixtures"]])
                       for b, c in latest.items()},
             preview=dict(band=shown["band"], points=shown["preview"]) if shown else None,
-            plane=kc.plane(piece.kind, piece.gender, numbers if len(numbers) == kc.fixture_count(piece.kind, piece.gender) else ["?", "?"]),
+            plane=kc.plane(piece.kind, piece.gender, numbers if len(numbers) == kc.fixture_count(piece.kind, piece.gender) else ["?", "?"], _numbers(row)),
             can_save=all(b in latest for b in needed) and {c["command_id"] for c in latest.values()} != saved,
             latest_revision=_revision_view(kit_id, piece, revision)))
     registered = {(p.kind, p.gender) for p in pieces}
@@ -4140,4 +4300,7 @@ def _fixture_choices(uow) -> list[dict]:
         RfDetailsRow, RfDetailsRow.instrument_id == ProductionInstrumentRow.id).where(
         RfDetailsRow.role == "adapter", ProductionInstrumentRow.id.in_(both))
         .order_by(ProductionInstrumentRow.inventory_number))
-    return [dict(instrument_id=str(i), number=number, name=name) for i, number, name in rows]
+    details = RfRepository(uow.session).list()
+    # SMA female-female adapters are never used (owner, 03.12.2026): only 3.5 mm F–F fixtures.
+    return [dict(instrument_id=str(i), number=number, name=name) for i, number, name in rows
+            if not _is_sma_ff(details.get(i, RfDetails()))]

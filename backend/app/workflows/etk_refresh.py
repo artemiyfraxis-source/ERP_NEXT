@@ -43,6 +43,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
 from app.modules.techcards.etk_builder import EQUIPMENT_ID
 from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
@@ -284,7 +285,7 @@ def evaluate(
         note: str | None = NOTE_PREFIX + "; ".join(dict.fromkeys(item["message"] for item in hard))
     else:
         note = None if (card.review_note or "").startswith(NOTE_PREFIX) else card.review_note
-    changes = etk_derive.document_diff(without_identity(card.document), without_identity(document))
+    changes = etk_derive.document_diff(without_identity(card.document), without_identity(document), norm_loss=norm_loss_db)
     renamed = False
     if rename_reason and not changes and not hard:
         changes = etk_derive.title_diff(without_identity(card.document), without_identity(document))
@@ -308,6 +309,13 @@ def evaluate(
         diff={"changes": changes, "reason": reason})
     return updated, revision, CardResult(
         card.id, label, "revised", tuple(changes), tuple(hard), updated.revision)
+
+
+def norm_loss_db(norm: Mapping[str, Any]) -> float | None:
+    """The assembly's loss limit, dB, of a coax norm (`coax_vswr.assembly_loss_norm`) — the loss part of the acceptance
+    data `document_diff` compares for a card without «Контроль КСВН»; not defined — None."""
+    found = assembly_loss_norm(norm)
+    return found["lossMaxDb"] if found["status"] == STATUS_OK else None
 
 
 # ── The run ──

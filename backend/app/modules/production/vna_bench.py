@@ -54,6 +54,19 @@ ARINST_COMMISSIONING = ("Сохранение Arinst заблокировано:
 ARINST_RAW_EVIDENCE = "arinst-native-bench-2026-11-23"
 CONNECT_ACM = ("Подключите АКМ к концам обоих кабелей (порт 1 АКМ — к кабелю порта 1), не сдвигая кабели; "
                "вилки SMA кабелей на портах АКМ затяните моментом SMA — 0,56 Н·м (СТО п. 11.2, прил. Б)")
+
+
+def connect_acm_text(snapshot: dict) -> str:
+    """The ACM connection hint; with permanent port adapters (СИ.006/СИ.007, owner 03.12.2026) the ACM goes onto
+    their outer ends, the cables stay as they are. Old snapshots (no `port_adapter`) keep the cable-end text."""
+    adapters = [(c.get("port_adapter") or {}).get("inventory_number") for c in snapshot.get("cables") or ()]
+    if len(adapters) != 2 or not all(adapters):
+        return CONNECT_ACM
+    return (f"Подключите АКМ к внешним концам {adapters[0]} (порт 1) и {adapters[1]} (порт 2) — они постоянно стоят на "
+            "кабелях; порт 1 АКМ — к порту 1, не сдвигая кабели; разъёмы 3,5 мм затяните моментом SMA — 0,56 Н·м "
+            "(СТО п. 11.2, прил. Б)")
+
+
 KIT_ORDER = tuple((kind, port) for port in (1, 2) for kind in ("OPEN", "SHORT", "LOAD")) + (("THRU", 0),)
 
 
@@ -278,7 +291,7 @@ def calibration_steps(snapshot: dict, *, acm_connected: bool = False) -> list[di
         step("begin_calibration", dict(method="acm", kit_id=acm["id"], kit_fingerprint=fingerprint(acm["definition"]),
                                        standards=[standard], orientation="both"), item=calibration),
         step("acm_calibrate", dict(ports=[1, 2], kit_ports=[1, 2], module_serial=acm["serial"], start_hz=profile.start_hz,
-                                   stop_hz=profile.stop_hz), human=not acm_connected, label=CONNECT_ACM, item=calibration),
+                                   stop_hz=profile.stop_hz), human=not acm_connected, label=connect_acm_text(snapshot), item=calibration),
         step("save_calibration", dict(method="acm", traces=profile.traces), item=calibration),
         step("device_status", item=calibration),
     ]

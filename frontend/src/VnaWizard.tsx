@@ -51,14 +51,17 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
   }
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!overview) return <p className="empty" role="status">Загрузка изделий…</p>;
-  const { task, serials, required } = overview;
+  const { task, required, otk_control: otk } = overview;
+  // Выборочный контроль ОТК: на стенд идут только изделия выборки (и уже измеренные).
+  const serials = overview.serials.filter((serial) => serial.in_sample !== false || serial.latest);
   const measured = serials.filter((serial) => serial.latest).length;
   return <section className="vna-kb" aria-label={`Изделия ${kbName(task)}`}>
     <div className="vna-kb-head">
       <strong>{kbName(task)}: {measured} из {serials.length} измерено</strong>
       <span className="vna-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
         data-tone={serial.latest ? VERDICT_TONES[serial.latest.verdict] : undefined} />)}</span>
-      {required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}
+      {otk && otk.mode !== "all" ? <span className="muted-text">контроль ОТК: {otk.text}</span>
+        : required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}
     </div>
     <div className="vna-kb-tiles">
       {serials.map((serial) => {
@@ -81,7 +84,7 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
 
 /** Следующее изделие задания без замера после текущего (по кругу); null — все измерены. */
 export function nextSerial(serials: VswrSerialRow[], current: number): VswrSerialRow | null {
-  const open = serials.filter((serial) => !serial.latest && serial.position !== current);
+  const open = serials.filter((serial) => serial.in_sample !== false && !serial.latest && serial.position !== current);
   return open.find((serial) => serial.position > current) ?? open[0] ?? null;
 }
 

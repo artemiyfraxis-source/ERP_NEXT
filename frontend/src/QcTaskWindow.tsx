@@ -69,6 +69,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const [issuing, setIssuing] = useState(false);
   const [issued, setIssued] = useState("");
   const [printing, setPrinting] = useState(false);
+  const [accepting, setAccepting] = useState(false);
   const canPrint = useCanPrint();
 
   async function load() {
@@ -91,6 +92,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
     setError("");
     // По изделиям — паспорт принятого изделия на принтер ОТК через ERP; партия — печать браузера, как раньше.
     if (card.items_mode && item.state === "accepted") return printPassports([item]);
+    // Изделие без замера КСВН (жгут, провод, сборка «КСВН не проверять») — PDF паспорта из архива ERP.
+    if (!measures) { window.open(productionApi.vswrPassportPdfUrl(card.task.id, item.position), "_blank", "noopener"); return; }
     try { printCoaxPassport(await productionApi.vswrPassport(card.task.id, item.position)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
   }
@@ -108,6 +111,34 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Паспорта не отправлены на печать");
+    } finally {
+      setPrinting(false);
+    }
+  }
+  /** «Принять по выборке (N шт.)» / «Принять партию без проверки (N шт.)»: одно действие на задание, версия — с экрана. */
+  async function acceptBatch() {
+    if (!card || accepting) return;
+    setAccepting(true); setError(""); setIssued("");
+    try {
+      const result = await qualityApi.acceptBatch(card.task.id, card.task.version);
+      const none = card.otk_control?.mode === "none";
+      setIssued(`${none ? "Партия принята без проверки" : "Принято по выборке"}: ${result.accepted} шт${result.passport === "printed" ? " · паспорт на партию отправлен на принтер ОТК" : ""}`);
+      await changed();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Партия не принята");
+    } finally {
+      setAccepting(false);
+    }
+  }
+  /** «Паспорт на партию» — на принтер паспортов ОТК тем же путём, что паспорт изделия. */
+  async function printBatchPassport() {
+    if (!card?.batch_passport || printing) return;
+    setPrinting(true); setError(""); setIssued("");
+    try {
+      const { job } = await qualityApi.printBatchPassport(card.task.id, crypto.randomUUID());
+      setIssued(`Паспорт ${card.batch_passport.number} отправлен на принтер «${job.printer}»`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Паспорт на партию не отправлен на печать");
     } finally {
       setPrinting(false);
     }
@@ -149,6 +180,10 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
   const passportReady = (item: TaskItem) => card?.items_mode ? item.state === "accepted"
     : Boolean(item.vswr?.verdict === "pass" || (card?.vswr?.mode === "sample" && !item.in_sample && sampleMeasured));
+  const otk = card?.otk_control;
+  const otkMode = otk && otk.mode !== "all" ? otk : null;
+  const batchPassport = card?.batch_passport ?? null;
+  const acceptCount = card?.accept_batch_count ?? 0;
   const accepted = card?.items_mode ? card.items.filter((item) => item.state === "accepted").length : 0;
   async function openUpload(item: TaskItem, capture: boolean) {
     if (!card) return;
@@ -180,16 +215,29 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           <span className="qc-task-name">{card.task.name}</span>
           {canQuality && card.without_numbers > 0 && <button type="button" className="secondary small" disabled={issuing}
             onClick={() => void issueNumbers()}>{issuing ? "Выдаю номера…" : "Выдать заводские номера"}</button>}
-          {accepted > 0 && canPrint && measures && <span className="qc-print-all">
+          {accepted > 0 && canPrint && measures && !batchPassport && <span className="qc-print-all">
             <button type="button" className="secondary small" disabled={printing} onClick={() => void printPassports(null)}>
               {printing ? "Отправляю…" : `Печать паспортов задания · ${accepted} шт`}</button>
             <small className="muted">двусторонняя печать</small>
           </span>}
           <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
         </div>
-        <p className="qc-task-sub">{[normText(card.norm), card.vswr ? vswrProgressText({ ...card.vswr, norm_vswr_max: null }).replace(/^КСВН · /, "") : "", card.control,
+        <p className="qc-task-sub">{[otkMode && !otkMode.escalated ? `ОТК: ${otkMode.text}` : "", normText(card.norm), card.vswr ? vswrProgressText({ ...card.vswr, norm_vswr_max: null }).replace(/^КСВН · /, "") : "", card.control,
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
           .filter(Boolean).join(" · ")}</p>
+        {otkMode?.escalated && <div className="warning-inline" role="alert">
+          Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason}` : ""}</div>}
+        {(card.can_accept_batch || batchPassport?.available) && <div className="qc-task-batches qc-otk-actions">
+          {card.can_accept_batch && canQuality && <button type="button" className="primary small" disabled={accepting} onClick={() => void acceptBatch()}>
+            {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки (${acceptCount} шт.)` : `Принять по выборке (${acceptCount} шт.)`}</button>}
+          {batchPassport?.available && <span className="qc-print-all">
+            <b className="tabular">Паспорт на партию {batchPassport.number}</b>
+            <span className="muted">{batchPassport.quantity} шт</span>
+            {batchPassport.pdf_url && <a className="link-button" href={batchPassport.pdf_url} target="_blank" rel="noopener">Открыть PDF</a>}
+            {canPrint && <button type="button" className="secondary small" disabled={printing} onClick={() => void printBatchPassport()}>
+              {printing ? "Отправляю…" : "Печать на принтер ОТК"}</button>}
+          </span>}
+        </div>}
         {error && <div className="error-banner" role="alert">{error}</div>}
         {issued && <div className="success-banner" role="status">{issued}</div>}
         {batches.length > 0 && <div className="qc-task-batches">
@@ -206,6 +254,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <b className="tabular">{number}</b>
                 {item.factory_number && <small className="muted">позиция {item.position}</small>}
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
+                {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
+                {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
                 <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
               </button>
               {/* Партия: замер изделия из выборки — с ВАЦ или из файла, прямо из плитки (решения по изделию нет). */}
@@ -213,7 +263,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <button type="button" className="secondary small" aria-label={`Снять с ВАЦ ${number}`} onClick={() => void openUpload(item, true)}>Снять с ВАЦ</button>
                 <button type="button" className="link-button" aria-label={`Замер из файла ${number}`} onClick={() => void openUpload(item, false)}>Из файла…</button>
               </span>}
-              {passportReady(item) && canPrint && measures && <button type="button" className="secondary small"
+              {!batchPassport && (measures ? passportReady(item) : Boolean(item.passport_available)) && canPrint && <button type="button" className="secondary small"
                 aria-label={`Паспорт ${number}`} onClick={() => void passport(item)}>Паспорт</button>}
               {item.state === "rejected" && canDecide && <button type="button" className="secondary small"
                 aria-label={`Решение по браку ${number}`} onClick={() => setDeciding(item)}>Решение…</button>}
@@ -227,7 +277,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
         {measures && <QcVnaPanel taskId={card.task.id} canEdit={canQuality} onMeasured={() => void changed()}
           target={next ? { serialId: next.serial_id, number: next.factory_number || next.serial_number, label: itemNumber(next) } : null} />}
         {selected && card.items_mode && <QcItemPanel key={selected} serialId={selected} canQuality={canQuality} instruments={instruments}
-          embedded refreshKey={refresh} onChanged={changed} onMeasure={measures ? () => document.querySelector(".qc-vna")?.scrollIntoView?.({ block: "nearest" }) : undefined} />}
+          embedded refreshKey={refresh} sampleOf={card.items.find((item) => item.serial_id === selected)?.sample_of ?? ""} onChanged={changed} onMeasure={measures ? () => document.querySelector(".qc-vna")?.scrollIntoView?.({ block: "nearest" }) : undefined} />}
         {card.measurements.length > 0 && <details className="qc-history" open={!card.items_mode}>
           <summary>Замеры КСВН задания: {card.measurements.length}</summary>
           <DataTable label="Замеры КСВН задания" storageKey="quality-task-measurements" rows={card.measurements} columns={columns}

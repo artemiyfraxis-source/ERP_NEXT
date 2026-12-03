@@ -8,6 +8,7 @@ from itertools import product
 from uuid import UUID
 
 from .rf_interfaces import RfDetails, RfInterface, mates
+from .vna_port_adapters import port_adapter_sides, select_port_adapters
 from .rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION
 
 # SMA-MF06 keeps its 50-ohm loads in both states: loads only (СИ.004 as delivered) and, after activation of the measured
@@ -23,6 +24,8 @@ class RfAsset:
     quantity: int = 1
     available: bool = True
     characterization_file_id: UUID | None = None
+    parent_id: UUID | None = None
+    number: str = ""
 
 
 @dataclass(frozen=True)
@@ -43,13 +46,20 @@ def _covers(asset, band):
                     and p.f_max_ghz >= band[1] for p in rf.interfaces))
 
 
-def _paths(start, target, assets, *, max_depth, max_states, max_paths):
+def _precision_target(end, target):
+    """A plain SMA DUT never mates a precision 3.5 mm end directly (owner, 03.12.2026)."""
+    return mates(end, target) and not (target.series == "SMA" and end.series == "3.5mm")
+
+
+def _paths(start, target, assets, *, max_depth, max_states, max_paths, strict=False):
+    """strict: `start` is a precision plane end; the first item must mate it with a 3.5 mm end, not an SMA one."""
+    reaches = _precision_target if strict else mates
     queue = deque([(start, ())])
     paths, visited = [], 0
     while queue and visited < max_states and len(paths) < max_paths:
         end, path = queue.popleft()
         visited += 1
-        if mates(end, target):
+        if reaches(end, target):
             paths.append(path)
         if len(path) >= max_depth:
             continue
@@ -58,7 +68,7 @@ def _paths(start, target, assets, *, max_depth, max_states, max_paths):
             if counts[asset.id] >= asset.quantity:
                 continue
             for entry, connector in enumerate(asset.rf.interfaces):
-                if mates(end, connector):
+                if mates(end, connector) and not (strict and not path and connector.series != "3.5mm"):
                     # Reversing an electrically symmetric item produces the same route.
                     if entry == 1 and asset.rf.interfaces[0] == asset.rf.interfaces[1]:
                         continue
@@ -101,8 +111,71 @@ def _kit_connections(kit, ends):
     return "SOLT 6650F27", standards
 
 
+def _is_sma_ff(asset):
+    ports = asset.rf.interfaces
+    return len(ports) == 2 and all(p.series == "SMA" and p.center == "гнездо" for p in ports)
+
+
+def _usable_links(eligible):
+    # SMA female-female adapters are not used (owner, 03.12.2026), whatever the registry says.
+    return [a for a in eligible if a.rf.role in ("adapter", "test_cable") and len(a.rf.interfaces) == 2
+            and not (a.rf.role == "adapter" and _is_sma_ff(a))]
+
+
+def _find_port_adapters(instrument, assets, band):
+    """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None).
+
+    A permanent port adapter is a 3,5 мм M–F child card of the VNA (the registry keeps the VNA's accessories as its
+    children; only a measuring instrument can be a parent) or of a port cable, should the registry allow it later."""
+    cables = {a.id for a in assets if a.rf.role == "test_cable"}
+    children = [(a, a.number, a.rf) for a in assets
+                if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id and a.available
+                and a.quantity >= 1]
+    chosen, problem = select_port_adapters(children)
+    if problem:
+        return None, problem
+    if not chosen:
+        return None, None
+    for item in chosen:
+        if not _covers(item, band):
+            return None, f"Постоянный переход порта {item.label} не покрывает рабочую полосу нормы"
+    return tuple(chosen), None
+
+
+def _port_routes(port, permanent, target, links, limits):
+    """Paths from a VNA port to the DUT end. With a permanent port adapter every path is cable(s) + adapter +
+    post-calibration adapters, and the adapter's outer end is the only possible calibration plane."""
+    if permanent is None:
+        return _paths(port, target, links, **limits)
+    inner, outer = port_adapter_sides(permanent.rf)
+    # Only port cables sit between the VNA port and its permanent adapter (the bench refuses anything else there).
+    # An adapter bound to a cable card sits on that very cable.
+    cables = [a for a in links if a.rf.role == "test_cable"]
+    own = [a for a in cables if a.id == permanent.parent_id]
+    prefixes, cut = _paths(port, permanent.rf.interfaces[inner], own or cables, **limits)
+    tails, cut_tail = _paths(permanent.rf.interfaces[outer], target, [a for a in links if a.rf.role == "adapter"],
+                             strict=True, **limits)
+    combined = sorted(((*prefix, Leg(permanent, inner), *tail) for prefix in prefixes for tail in tails), key=len)
+    return combined[:limits["max_paths"]], cut or cut_tail
+
+
+def _planes(path, permanent):
+    if permanent is None:
+        return range(len(path), -1, -1)
+    return (next(i for i, leg in enumerate(path) if leg.asset.id == permanent.id) + 1,)
+
+
+def _visible(path, plane, permanent):
+    """Legs listed to the operator (the permanent adapter is not a stand adapter) and the plane among them."""
+    if permanent is None:
+        return list(path), plane
+    return [leg for leg in path if leg.asset.id != permanent.id], plane - 1
+
+
 def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
-                     band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96) -> dict:
+                     band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
+                     permanent=(None, None)) -> dict:
+    limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     def blocked(message, **extra):
         return dict(status="blocked", problems=[message], calibration_connections=[], measurement_connections=[],
                     calibration_plane=[], method=None, automatic_acceptance=False, **extra)
@@ -111,15 +184,15 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
         return blocked("Интерфейсы изделия должны иметь подтверждённые 50 Ом и покрывать всю полосу нормы")
     if instrument.rf.role != "vna" or len(instrument.rf.interfaces) != 2 or not _covers(instrument, band_ghz):
         return blocked("ВАЦ недоступен либо его ВЧ-интерфейсы и рабочая полоса не подтверждены")
-    eligible = sorted((a for a in assets if a.id != instrument.id and _covers(a, band_ghz)), key=lambda a: (
+    fixed = {a.id for a in permanent if a is not None}
+    eligible = sorted((a for a in assets if a.id != instrument.id and a.id not in fixed and _covers(a, band_ghz)), key=lambda a: (
         a.rf.role != "test_cable", a.label, str(a.id)))
-    links = [a for a in eligible if a.rf.role in ("adapter", "test_cable") and len(a.rf.interfaces) == 2]
+    links = _usable_links(eligible)
     kits = sorted((a for a in eligible if a.rf.role in ("auto_calibration", "solt_kit")),
                   key=lambda a: (a.rf.role != "auto_calibration", a.label))
     if not kits:
         return blocked("Нет доступного подтверждённого АКМ или полного 6650F27 на всю полосу нормы")
-    routes = [_paths(p, d, links, max_depth=max_depth, max_states=max_states, max_paths=max_paths)
-              for p, d in zip(instrument.rf.interfaces, dut)]
+    routes = [_port_routes(p, perm, d, links, limits) for p, d, perm in zip(instrument.rf.interfaces, dut, permanent)]
     truncated = any(result[1] for result in routes)
     best = None
     for paths in product(routes[0][0], routes[1][0]):
@@ -127,7 +200,7 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
         if any(counts[leg.asset.id] > leg.asset.quantity for path in paths for leg in path):
             continue
         # Every prefix is a possible calibration plane; remaining legs are post-calibration adapters.
-        for planes in product(*(range(len(path), -1, -1) for path in paths)):
+        for planes in product(*(_planes(path, perm) for path, perm in zip(paths, permanent))):
             if any(any(leg.asset.rf.role != "adapter" for leg in path[n:]) for path, n in zip(paths, planes)):
                 continue
             ends = tuple(path[n - 1].end if n else port for path, n, port in zip(paths, planes, instrument.rf.interfaces))
@@ -138,7 +211,7 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
                 method, standards = calibration
                 after = sum(len(path) - n for path, n in zip(paths, planes))
                 cables = sum(any(leg.asset.rf.role == "test_cable" for leg in path) for path in paths)
-                adapters = sum(leg.asset.rf.role == "adapter" for path in paths for leg in path)
+                adapters = sum(leg.asset.rf.role == "adapter" and leg.asset.id not in fixed for path in paths for leg in path)
                 score = (after > 0, method != "АКМ", -cables, adapters, after, sum(map(len, paths)))
                 if best is None or score < best[0]:
                     best = (score, paths, planes, ends, method, standards, kit)
@@ -148,18 +221,21 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
     _, paths, planes, ends, method, standards, kit = best
     slots = Counter()
     measurements, calibration_paths, plane_labels = [], [], []
-    for i, (path, plane, end, target) in enumerate(zip(paths, planes, ends, dut), 1):
+    for i, (path, plane, end, target, perm) in enumerate(zip(paths, planes, ends, dut, permanent), 1):
         steps = []
-        for leg in path:
+        listed, shown = _visible(path, plane, perm)
+        for leg in listed:
             slots[leg.asset.id] += 1
             steps.append(dict(instrument_id=str(leg.asset.id), unit_slot=slots[leg.asset.id], label=leg.asset.label,
                               entry=leg.entry + 1, from_interface=leg.asset.rf.interfaces[leg.entry].label,
                               to_interface=leg.end.label, role=leg.asset.rf.role))
+        adapter = None if perm is None else dict(instrument_id=str(perm.id), label=perm.label, interface=end.label)
         measurements.append(dict(port=i, label=f"Порт {i} → сторона {'А' if i == 1 else 'Б'} изделия", steps=steps,
-                                 dut_interface=target.label, after_calibration=steps[plane:]))
-        calibration_paths.append(dict(port=i, steps=steps[:plane], interface=end.label))
-        plane_labels.append(dict(port=i, after_items=plane, interface=end.label,
-                                 label=f"Порт {i}: {end.label} — плоскость калибровки"))
+                                 dut_interface=target.label, after_calibration=steps[shown:], port_adapter=adapter))
+        calibration_paths.append(dict(port=i, steps=steps[:shown], interface=end.label, port_adapter=adapter))
+        plane_labels.append(dict(port=i, after_items=shown, interface=end.label, port_adapter=adapter,
+                                 label=f"Порт {i}: {end.label} — плоскость калибровки"
+                                       + ("" if perm is None else f" (на постоянном переходе {perm.label})")))
     qualified = any(len(path) != plane for path, plane in zip(paths, planes))
     post_adapters = [leg.asset for path, plane in zip(paths, planes) for leg in path[plane:]]
     characterized = bool(post_adapters) and all(_has_characterization(a) for a in post_adapters)
@@ -209,8 +285,8 @@ def _steps(path, slots):
     return result
 
 
-def _one_orientation(port, measured, far_end, links, kits, loads, limits):
-    paths, truncated = _paths(port, measured, links, **limits)
+def _one_orientation(port, measured, far_end, links, kits, loads, limits, permanent=None):
+    paths, truncated = _port_routes(port, permanent, measured, links, limits)
     adapters = [a for a in links if a.rf.role == "adapter"]
     terminations = []
     for load in loads:
@@ -223,7 +299,7 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits):
         counts = Counter(leg.asset.id for leg in (*path, *tail))
         if any(counts[leg.asset.id] > leg.asset.quantity for leg in (*path, *tail)):
             continue
-        for plane in range(len(path), -1, -1):
+        for plane in _planes(path, permanent):
             if any(leg.asset.rf.role != "adapter" for leg in path[plane:]):
                 continue
             end = path[plane - 1].end if plane else port
@@ -241,14 +317,21 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits):
 def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96) -> dict:
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
-    two_port = _two_port_plan(instrument, dut, assets, band_ghz, **limits)
+    permanent, problem = _find_port_adapters(instrument, assets, band_ghz)
+    if problem:
+        return dict(status="blocked", problems=[problem], calibration_connections=[], measurement_connections=[],
+                    calibration_plane=[], method=None, automatic_acceptance=False)
+    permanent = permanent or (None, None)
+    two_port = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, **limits)
     if two_port["status"] != "blocked":
         return two_port  # Two-port measurement is the owner's default, including qualified adapter methods.
     if (len(dut) != 2 or instrument.rf.role != "vna" or len(instrument.rf.interfaces) != 2 or
             not _covers(instrument, band_ghz) or any(p.impedance_ohm != 50 or p.f_max_ghz is None or p.f_max_ghz < band_ghz[1] for p in dut)):
         return two_port
-    eligible = sorted((a for a in assets if a.id != instrument.id and _covers(a, band_ghz)), key=lambda a: (a.label, str(a.id)))
-    links = [a for a in eligible if a.rf.role in ("adapter", "test_cable") and len(a.rf.interfaces) == 2]
+    fixed = {a.id for a in permanent if a is not None}
+    eligible = sorted((a for a in assets if a.id != instrument.id and a.id not in fixed and _covers(a, band_ghz)),
+                      key=lambda a: (a.label, str(a.id)))
+    links = _usable_links(eligible)
     kits = [a for a in eligible if a.rf.role in ("auto_calibration", "solt_kit")]
     # Reference SOLT standards are never DUT terminations. SMA-MF06 contributes only its explicitly described loads.
     loads = [a for a in eligible if a.rf.role == "load" or
@@ -262,14 +345,15 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     all_characterized = True
     has_post_adapters = False
     for index, (measured, far_end) in enumerate((dut, tuple(reversed(dut)))):
-        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, links, kits, loads, limits)
+        best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, links, kits, loads, limits, permanent[0])
         truncated |= limited
         if best is None:
             return {**two_port, "search_limited": truncated, "problems": [*two_port["problems"],
                 f"Сторона {'А' if index == 0 else 'Б'}: не хватает совместимых переходников для измерительной цепи и нагрузки 50 Ом одновременно"]}
         _, path, plane, end, kit, cal, load, connector, tail = best
         slots = Counter()
-        steps, termination_steps = _steps(path, slots), _steps(tail, slots)
+        listed, shown = _visible(path, plane, permanent[0])
+        steps, termination_steps = _steps(listed, slots), _steps(tail, slots)
         slots[load.id] += 1
         allocations |= slots  # Orientations are sequential, unlike the two ends within each orientation.
         post_adapters = [leg.asset for leg in path[plane:]]
@@ -277,12 +361,14 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
         characterizations.extend(_characterizations(post_adapters))
         all_characterized &= all(_has_characterization(a) for a in post_adapters)
         orientations.append(dict(side="А" if index == 0 else "Б", label="Измерить сторону А" if index == 0 else "Перевернуть изделие и измерить сторону Б",
-            measurement=dict(port=1, steps=steps, dut_interface=measured.label, after_calibration=steps[plane:]),
+            measurement=dict(port=1, steps=steps, dut_interface=measured.label, after_calibration=steps[shown:],
+                             port_adapter=None if permanent[0] is None else dict(
+                                 instrument_id=str(permanent[0].id), label=permanent[0].label, interface=end.label)),
             termination=dict(label="Составная нагрузка 50 Ом" if tail else "Согласованная нагрузка 50 Ом", steps=termination_steps,
                              load_id=str(load.id), load_label=load.label, unit_slot=1, interface=connector.label,
                              contribution="Вклад оконечной нагрузки и её переходников не исключён"),
-            calibration=dict(method=cal[0], steps=steps[:plane], standards=cal[1], kit_id=str(kit.id), unit_slot=1),
-            calibration_plane=dict(port=1, after_items=plane, interface=end.label, label=f"Порт 1: {end.label} — плоскость калибровки")))
+            calibration=dict(method=cal[0], steps=steps[:shown], standards=cal[1], kit_id=str(kit.id), unit_slot=1),
+            calibration_plane=dict(port=1, after_items=shown, interface=end.label, label=f"Порт 1: {end.label} — плоскость калибровки")))
     deembed = has_post_adapters and all_characterized
     return dict(status="qualified", mode="one_port_reversal", one_attempt=True, automatic_acceptance=False,
                 method="с исключением переходника (де-эмбеддинг)" if deembed else

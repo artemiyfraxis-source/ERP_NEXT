@@ -4,14 +4,15 @@
 Список — строка на проект: заказчик, сколько изделий с паспортом (выдан или готов к выдаче), всего изделий, последняя
 дата. Карточка проекта — его КБ, под каждой изделия по заводским номерам: состояние паспорта и ссылки «Открыть»
 (электронный паспорт), «PDF» (архив 0226), «Печать». Нет паспорта — почему: «номер не выдан», «не измерено», «не принято
-ОТК». Номеров заданий «ПЗ-…» в ответе нет. Видят все с просмотром «Производства» или «ОТК»; печать права правки не
+ОТК». С 03.12.2026 (владелец: паспорт любому изделию, принятому ОТК) в реестре и задания без замера КСВН, где ОТК уже
+приняло изделие: принятое изделие — «готов к выдаче» / «выдан», ещё не принятое — `not_accepted` «не принято ОТК». Номеров заданий «ПЗ-…» в ответе нет. Видят все с просмотром «Производства» или «ОТК»; печать права правки не
 требует (печать «Годно» кладёт паспорт в архив — это выдача, а не правка).
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Annotated, Any
@@ -20,63 +21,160 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.passport_documents import RegisterItem, passport_register
-from app.modules.techcards.etk_builder import vswr_in_sample
+from app.modules.production.qc_items import SAMPLE_MODES, latest_reviews, vswr_withheld
+from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.shared.http_auth import Principal
 from app.shared.public_url import item_passport_url
-from app.workflows.coax_vswr_api import NORM_KEY, _customer, _task_etk, etk_control, passport_print_principal
+from app.shared.project_number import normalize_project_number
+from app.workflows.coax_passport_archive import OTK_ACCEPTED
+from app.workflows.batch_passport import _accepted, batch_summary
+from app.workflows.coax_vswr_api import NORM_KEY, _task_etk, coax_config, etk_control, passport_print_principal
+from app.workflows.otk_sample import vswr_requirement
 
 router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
 
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
+NOT_ACCEPTED = "not_accepted"   # изделие без замера КСВН ещё не принято ОТК (паспорт — после приёмки)
 BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
-REASONS = {REJECTED: "не принято ОТК", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
+ACCEPTED_OPEN_BOX = "accepted_open_box"   # принято по изделию, коробка ещё не принята: паспорт уже напечатан
+PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
+REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан"}
 
 
-def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any]]:
-    """«Контроль КСВН» задания из его ЭТК (выборка «1 из N» даёт паспорт изделиям вне выборки)."""
-    controls = {}
+def _needs_control(item: RegisterItem) -> bool:
+    """Контроль КСВН из ЭТК нужен лишь изделию, статус которого от него зависит (`_status`): без номера, архива, замера
+    и приёмки ОТК. У остальных статус не зависит от ЭТК — открывать её не нужно."""
+    # Изделие вне выборки «1 из N», уже принятое ОТК, тоже судится по выборке партии (`_status` проверяет её раньше
+    # приёмки) — поэтому приёмка ОТК ЭТК не отменяет, отменяют только свой замер или выданный паспорт.
+    return bool(item.factory_number) and item.document is None and item.verdict is None
+
+
+def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, dict[str, Any] | None], dict[Any, Any]]:
+    """(«Контроль КСВН» заданий, задания с паспортом на партию → требует ли ЭТК замер КСВН изделия до паспорта или None
+    — `otk_sample.vswr_requirement`). Контроль КСВН — у заданий, где он влияет на статус
+    (выборка «1 из N» даёт паспорт изделиям вне выборки); ЭТК не коаксиальной сборки — None: КСВН не меряется, паспорт
+    — по приёмке ОТК. Паспорт на партию — ЭТК «Контроль ОТК» 1 шт. на партию / 1 из N / без проверки. ЭТК читается один
+    раз на (карточка, ревизия) на весь запрос."""
+    needed = {item.task_id for item in items if _needs_control(item)}
+    controls: dict[Any, dict[str, Any] | None] = {}
+    batch: dict[Any, Any] = {}
+    by_etk: dict[Any, tuple[dict[str, Any] | None, bool, Any]] = {}
     for item in items:
         if item.task_id in controls:
             continue
-        task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
-                               project=item.project, item=item.item)
-        document, _etk, _current = _task_etk(techcards_factory, task)
-        norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
-        controls[item.task_id] = etk_control(document, norm)
-    return controls
+        key = (item.techcard_id, item.techcard_revision) if item.techcard_id else (item.project, item.item, item.techcard_revision)
+        if key not in by_etk:
+            task = SimpleNamespace(techcard_id=item.techcard_id, techcard_revision=item.techcard_revision,
+                                   project=item.project, item=item.item)
+            document, _etk, _current = _task_etk(techcards_factory, task)
+            norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
+            coax = coax_config(document) is not None or bool(norm)
+            control = etk_control(document, norm) if coax else None
+            by_etk[key] = (control, otk_control(document)["mode"] in SAMPLE_MODES, vswr_requirement(control, document))
+        control, sampled, required = by_etk[key]
+        controls[item.task_id] = control if item.task_id in needed else None
+        if sampled:
+            batch[item.task_id] = required
+    return controls, batch
 
 
-def _status(item: RegisterItem, control: dict[str, Any], sample: list[RegisterItem]) -> str:
+def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[RegisterItem]) -> str:
+    """Как `item_passport.serial_passport`: сборка с замером (или выборкой партии) — по замеру, как раньше; без замера —
+    паспорт изделия по приёмке ОТК."""
     if not item.factory_number:
         return NO_NUMBER
     if item.document is not None:
         return ISSUED
+    if item.conceded and item.item_accepted:
+        # «Использовать как есть» — паспорт с решением о несоответствии, с замером или без.
+        return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX
     verdict = item.verdict
-    if verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
+    if control is not None and verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
         measured = [unit.verdict for unit in sample if unit.verdict]
-        if not measured:
-            return UNMEASURED
-        if all(value == "pass" for value in measured):
-            return READY
-        return BORDER if "border" in measured and "fail" not in measured else REJECTED
-    if verdict is None:
+        if measured:
+            if all(value == "pass" for value in measured):
+                return READY
+            return BORDER if "border" in measured and "fail" not in measured else REJECTED
+    if verdict is not None:
+        return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
+    if control is not None and control.get("mode") != "none" and vswr_in_sample(control, item.position):
+        # ЭТК велит мерить это изделие: без годного замера паспорта нет, даже принятому ОТК (координатор 03.12.2026).
         return UNMEASURED
-    return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
+    if item.status in OTK_ACCEPTED:
+        return READY
+    if item.item_accepted:
+        return ACCEPTED_OPEN_BOX
+    if control is not None and control.get("mode") != "none":
+        return UNMEASURED
+    return NOT_ACCEPTED
 
 
-def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterItem, str]]:
-    controls = _controls(techcards_factory, items)
+def _rows(items: list[RegisterItem], controls: Mapping[Any, dict[str, Any] | None],
+          batches: Mapping[Any, Mapping[str, Any]]) -> list[tuple[RegisterItem, str]]:
+    """(изделие, состояние паспорта). Изделие задания с паспортом на партию — по паспорту партии: выдан, принято (готов
+    к выдаче) или не принято ОТК."""
     by_task: dict[Any, list[RegisterItem]] = defaultdict(list)
     for item in items:
         by_task[item.task_id].append(item)
     result = []
     for item in items:
         control = controls[item.task_id]
-        sample = [unit for unit in by_task[item.task_id] if vswr_in_sample(control, unit.position)]
+        if item.task_id in batches:
+            batch = batches[item.task_id]
+            accepted = item.factory_number is not None and item.factory_number in batch["accepted"]
+            result.append((item, NO_NUMBER if not item.factory_number else
+                           (ISSUED if batch["issued_version"] else READY) if accepted else NOT_ACCEPTED))
+            continue
+        sample = [unit for unit in by_task[item.task_id] if control is not None and vswr_in_sample(control, unit.position)]
         result.append((item, _status(item, control, sample)))
     return result
+
+
+def _batches(uow_factory, ids: Mapping[Any, Any]) -> dict[Any, dict[str, Any]]:
+    """Задания реестра с паспортом на партию (владелец 03.12.2026): по заданию — номер «ПС.….П<n>», количество,
+    номера, состояние (issued | ready | not_accepted), ссылки; `accepted` — заводские номера партии (для счётчиков).
+    Изделия и решения ОТК читаются только у этих заданий; изделия без годного замера КСВН, которого требует ЭТК
+    (`ids[task_id]`), в партию не входят."""
+    result: dict[Any, dict[str, Any]] = {}
+    for task_id in ids:
+        with uow_factory() as uow:
+            task = uow.production.get(task_id)
+            if task is None:
+                continue
+            serials = list(uow.serials.list_for_task(task_id))
+            latest = latest_reviews(list(uow.qc_reviews.for_task(task_id)))
+            withheld = vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task_id)), ids[task_id])
+            summary = batch_summary(uow, task, serials, latest, withheld)
+            accepted = {serial.factory_number for serial in serials if serial.factory_number
+                        and _accepted(serial, latest.get(serial.id)) and serial.id not in withheld}
+        status = ISSUED if summary["issued_version"] else READY if summary["available"] else NOT_ACCEPTED
+        result[task_id] = {
+            "task_id": str(task_id), "item": task.item, "name": task.name or "", "number": summary["number"],
+            "quantity": summary["quantity"], "task_quantity": task.quantity, "numbers": summary["numbers"],
+            "status": status, "reason": REASONS.get(status, ""), "version": summary["issued_version"],
+            "issued_at": summary["issued_at"], "pdf_url": summary["pdf_url"],
+            "public_url": item_passport_url(summary["first"]) if summary["available"] and summary["first"] else "",
+            "accepted": accepted, "issued_version": summary["issued_version"],
+        }
+    return result
+
+
+def _shown(batch: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in batch.items() if key not in ("accepted", "issued_version")}
+
+
+def _customers(uow_factory) -> Callable[[str], str | None]:
+    """Заказчик проекта из списка проектов плана — список читается один раз на запрос (как `coax_vswr_api._customer`:
+    первый подходящий проект с непустым заказчиком); не задан — None."""
+    with uow_factory() as uow:
+        known: dict[str, str] = {}
+        for plan in uow.plan_projects.list():
+            customer = str(plan.customer or "").strip()
+            if customer:
+                known.setdefault(normalize_project_number(plan.project), customer)
+    return lambda project: known.get(normalize_project_number(project))
 
 
 def _day(value: datetime | None) -> str | None:
@@ -106,12 +204,15 @@ def passport_projects(
     by_project: dict[str, list[RegisterItem]] = defaultdict(list)
     for item in items:
         by_project[item.project].append(item)
+    customer_of = _customers(uow_factory)
+    controls, batch_ids = _etk_facts(techcards_factory, items)
+    batches = _batches(uow_factory, batch_ids)
     projects = []
     for project, group in by_project.items():
-        rows = _rows(techcards_factory, group)
+        rows = _rows(group, controls, batches)
         projects.append({
-            "project": project, "customer": _customer(uow_factory, project),
-            "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+            "project": project, "customer": customer_of(project),
+            "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status in rows),
             "issued": sum(status == ISSUED for _item, status in rows), "last_date": _last(rows),
         })
     projects.sort(key=lambda row: (row["last_date"] or "", row["project"]), reverse=True)
@@ -129,12 +230,22 @@ def passport_project(
     with uow_factory() as uow:
         items = passport_register(uow.session, project)
     if not items:
-        raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН или паспортом")
-    rows = _rows(techcards_factory, items)
+        raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН, приёмкой ОТК или паспортом")
+    controls, batch_ids = _etk_facts(techcards_factory, items)
+    batches = _batches(uow_factory, batch_ids)
+    rows = _rows(items, controls, batches)
+    customer_of = _customers(uow_factory)
     kbs: dict[str, dict[str, Any]] = {}
     for item, status in sorted(rows, key=lambda pair: (pair[0].item, _k(pair[0]))):
-        kb = kbs.setdefault(item.item, {"item": item.item, "name": item.name, "items": []})
-        has_pdf = status in (ISSUED, READY)
+        kb = kbs.setdefault(item.item, {"item": item.item, "name": item.name, "items": [], "batch": None, "batches": []})
+        if item.task_id in batches:
+            # Паспорт на партию: одна строка на задание вместо строк изделий (`batch` — последнее задание КБ).
+            shown = _shown(batches[item.task_id])
+            if all(entry["task_id"] != shown["task_id"] for entry in kb["batches"]):
+                kb["batches"].append(shown)
+                kb["batch"] = shown
+            continue
+        has_pdf = status in PASSPORT_STATUSES
         kb["items"].append({
             "factory_number": item.factory_number, "status": status, "reason": REASONS.get(status, ""),
             "issued_at": item.document.issued_at.isoformat() if item.document else None,
@@ -144,7 +255,7 @@ def passport_project(
             "pdf_url": f"/api/production/vswr/tasks/{item.task_id}/serials/{item.position}/passport.pdf" if has_pdf else "",
         })
     return {
-        "project": project, "customer": _customer(uow_factory, project),
-        "items": len(rows), "passports": sum(status in (ISSUED, READY) for _item, status in rows),
+        "project": project, "customer": customer_of(project),
+        "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status in rows),
         "kbs": list(kbs.values()),
     }

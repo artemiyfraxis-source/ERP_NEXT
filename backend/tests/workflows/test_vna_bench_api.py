@@ -2258,6 +2258,214 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
     assert "больше 4001" in str(refused["detail"]), refused
 
 
+# ---- permanent port adapters СИ.006 / СИ.007 (owner, 03.12.2026) ---------------------------------------------------------
+
+def _stand_card(env, number, name, details, *, parent=None, thru_file=False):
+    """A registry accessory with RF data; optionally with an ideal-thru «Замер ВАЦ» file valid today."""
+    card_id = uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=card_id, version=1, inventory_number=number, name=name,
+                    instrument_type="Оснастка", kind="Принадлежность", status="Действует", parent_id=parent, serial_number=""))
+        session.flush()
+        RfRepository(session).save(card_id, details)
+        if thru_file:
+            points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
+            session.add(ProductionInstrumentFileRow(
+                id=uuid4(), instrument_id=card_id, kind="Прочее",
+                file_name=f"Замер ВАЦ S50180, АКМ, {env['clock'].now:%d.%m.%Y}, {number}.s2p",
+                content=touchstone(points, [0j] * len(points), [1 + 0j] * len(points)), uploaded_at=env["clock"].now,
+                uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+    return card_id
+
+
+def _port_adapters(env, *, on_cable=False):
+    """СИ.006 / СИ.007: 3,5 мм вилка – розетка; children of the VNA, or each of its own port cable."""
+    details = RfDetails((port(), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    parents = [env["ids"]["cable1"], env["ids"]["cable2"]] if on_cable else [UUID(S2_INSTRUMENT)] * 2
+    return [_stand_card(env, number, "Переход ADP1A-35M-35F", details, parent=parent)
+            for number, parent in zip(("СИ.006", "СИ.007"), parents)]
+
+
+def test_port_adapters_are_kept_in_the_snapshot_and_take_the_matings_instead_of_the_cables(env):
+    one, two = _port_adapters(env)
+    view = calibrate(env)
+    with env["sessions"]() as session:
+        cables = session.scalar(select(VnaSessionRow)).snapshot["cables"]
+    # the female side sits on the cable, the outer 3,5 мм male end (interface 1 = end A) is the calibration plane
+    assert [c["port_adapter"] for c in cables] == [
+        dict(instrument_id=str(one), inventory_number="СИ.006", end="A"),
+        dict(instrument_id=str(two), inventory_number="СИ.007", end="A")]
+    ids = env["ids"]
+    assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [1, 1, 0, 0]   # the АКМ on the plane
+    measure(env, view)
+    env["stub"].drive()
+    assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [2, 2, 0, 0]   # the item on the plane
+
+
+def test_a_port_adapter_bound_to_its_cable_card_is_found_too(env):
+    one, two = _port_adapters(env, on_cable=True)
+    calibrate(env)
+    with env["sessions"]() as session:
+        assert [c["port_adapter"]["instrument_id"] for c in session.scalar(select(VnaSessionRow)).snapshot["cables"]] == [
+            str(one), str(two)]
+
+
+def test_a_single_port_adapter_refuses_the_session_and_no_adapters_keep_the_cable_plane(env):
+    details = RfDetails((port(), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    _stand_card(env, "СИ.006", "Переход ADP1A-35M-35F", details, parent=UUID(S2_INSTRUMENT))
+    assert "один постоянный переход" in str(post(env, "/sessions", expect=409)["detail"])
+
+
+def test_an_old_snapshot_without_port_adapters_still_counts_the_cable_ends(env):
+    one, two = _port_adapters(env)
+    view = calibrate(env)
+    with env["sessions"]() as session:   # a session opened before 03.12.2026 has no `port_adapter` keys
+        row = session.scalar(select(VnaSessionRow))
+        row.snapshot = {**row.snapshot, "cables": [{k: v for k, v in c.items() if k != "port_adapter"}
+                                                   for c in row.snapshot["cables"]]}
+        session.commit()
+    measure(env, view)
+    env["stub"].drive()
+    ids = env["ids"]
+    assert [matings(env, i) for i in (one, two, ids["cable1"], ids["cable2"])] == [1, 1, 1, 1]
+
+
+def test_a_sma_assembly_goes_through_a_35_ff_and_a_simple_sma_adapter_both_corrected(env, monkeypatch):
+    """A SMA КБ never mates the 3,5 мм plane directly: СИ.050/009 (3,5 F–F) + a simple SMA adapter on each port, all
+    corrected by their files; СИ.006/007 are inside the calibration — not in `adapters`, never corrected."""
+    from dataclasses import replace
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.modules.production.vna_planner import RfAsset, plan_connections
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_planner import asset, fixture, port as plan_port
+    from tests.production.test_vna_sessions import session_plan
+
+    permanent = _port_adapters(env)
+    ff_details = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    mm_details = RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    stand = {number: _stand_card(env, number, "Переход", details, thru_file=True)
+             for number, details in (("СИ.050", ff_details), ("СИ.051", ff_details), ("СИ.040", mm_details),
+                                     ("СИ.041", mm_details))}
+    plan_data, _ = session_plan("acm")
+    vna, cable, _ = fixture()
+    cable = replace(cable, rf=replace(cable.rf, interfaces=(plan_port("N", True), plan_port("3.5mm", True))))
+    acm = asset("auto_calibration", plan_port("3.5mm", False), plan_port("3.5mm", False))
+    assets = [cable, acm]
+    for key, number in zip(permanent, ("СИ.006", "СИ.007")):
+        assets.append(RfAsset(key, number, RfDetails((plan_port("3.5mm", True), plan_port("3.5mm", False)), "adapter",
+                                                     True, "Паспорт", 0), 1, parent_id=vna.id, number=number))
+    for number, card_id in stand.items():
+        ports = (plan_port("3.5mm", False),) * 2 if number in ("СИ.050", "СИ.051") else (plan_port("SMA", True),) * 2
+        assets.append(RfAsset(card_id, number, RfDetails(ports, "adapter", True, "Паспорт", 0), 1,
+                              characterization_file_id=uuid4(), number=number))
+    chains = plan_connections(vna, (plan_port("SMA", False), plan_port("SMA", False)), assets, (0.001, 6))
+    assert chains["status"] == "qualified", chains
+    task_id, operation_id = uuid4(), uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="VNA-P", source_idempotency_key="vna-p", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ", name="Кабель", quantity=1,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    plan_data = {**plan_data, "status": "qualified", "chains": chains}
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
+    monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
+    _, adapters, plan, item, *_ = _measure_adapter_assembly(env, task_id)
+    assert [(a["side"], a["order"], a["inventory_number"], a["correction"]) for a in adapters] == [
+        ("left", 0, adapters[0]["inventory_number"], True), ("left", 1, adapters[1]["inventory_number"], True),
+        ("right", 0, adapters[2]["inventory_number"], True), ("right", 1, adapters[3]["inventory_number"], True)]
+    assert {a["inventory_number"] for a in adapters} == {"СИ.050", "СИ.051", "СИ.040", "СИ.041"}
+    assert not {str(k) for k in permanent} & {a["instrument_id"] for a in adapters}
+    assert "СИ.006 на порту 1" in plan["connection_hint"] and "СИ.007 на порту 2" in plan["connection_hint"]
+    # Coordinator (#1112): S2VNA gets a network per port of the corrected adapters only — never СИ.006/007, which sit
+    # inside the calibration.
+    with env["sessions"]() as session:
+        specs = [s["args"]["deembed"] for s in session.scalar(select(VnaSessionRow.steps))
+                 if s["op"] == "apply_screen" and (s["args"].get("deembed") or {}).get("ports")]
+    assert specs, "the КБ screen carries the S2VNA de-embedding of its stand adapters"
+    loaded = {a["instrument_id"] for p in specs[-1]["ports"] for a in p["adapters"]}
+    assert loaded == {a["instrument_id"] for a in adapters} and not loaded & {str(k) for k in permanent}
+    ids = env["ids"]
+    # 10.7: the joint cable–СИ.006 is permanent and not counted; the ACM and the first connection mate its outer end
+    assert [matings(env, k) for k in (*permanent, ids["cable1"], ids["cable2"])] == [2, 2, 0, 0]
+    assert item["verdict"]["code"] in ("pass", "border")
+
+
+def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, monkeypatch):
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-female"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-female"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    _port_adapters(env)
+    ff = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    mm = RfDetails((port(), port()), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    sma_ff = RfDetails((RfInterface("SMA", "розетка", "гнездо", 50, 18, True, "Паспорт"),) * 2, "adapter", True, "Паспорт")
+    _stand_card(env, "СИ.050", "3,5 мм F-F", ff, thru_file=True)
+    _stand_card(env, "СИ.051", "3,5 мм F-F", ff, thru_file=True)
+    junk = _stand_card(env, "СИ.099", "SMA f-f", sma_ff, thru_file=True)
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    refused = post(env, session_path(view, "/plan"), {"target": target})["refusal"]
+    # СИ.050/009 are there, but a female item behind them needs a male-male SMA adapter — none is registered
+    assert refused["code"] == "no_adapter" and "простого SMA-перехода" in refused["message"], refused
+    mm1 = _stand_card(env, "СИ.040", "SMA m-m", mm, thru_file=True)
+    mm2 = _stand_card(env, "СИ.041", "SMA m-m", mm, thru_file=True)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None, plan
+    assert [(a["end"], a["number"]) for a in plan["adapters"]] == [
+        ("A", "СИ.050"), ("A", "СИ.040"), ("B", "СИ.051"), ("B", "СИ.041")]
+    offered = {c["instrument_id"] for side in plan["adapter_choices"].values() for c in side}
+    assert str(junk) not in offered and {str(mm1), str(mm2)} <= offered
+    # Review: one explicit choice per port applies to the stage offering it (here the SMA stage), the 3,5 F–F stays automatic.
+    chosen = post(env, session_path(view, "/plan"), {"target": {**target, "port1": str(mm2)}})
+    assert chosen["refusal"] is None, chosen
+    assert [(a["end"], a["number"]) for a in chosen["adapters"] if a["end"] == "A"] == [("A", "СИ.050"), ("A", "СИ.041")]
+    measure(env, view, target)
+    env["stub"].drive()
+    assert state(env)["session"]["items"][-1]["verdict"]["code"] == "pass"
+
+
+def test_an_adhoc_sma_male_assembly_never_mates_the_35_ff_directly(env, monkeypatch):
+    """Owner 03.12.2026: SMA never sits on a precision 3,5 мм end — a male SMA item behind СИ.008/009 still needs a
+    simple SMA m–f adapter (the wear lands on the cheap adapter)."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-male"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-male"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    _port_adapters(env)
+    ff = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    # m–f adapter (3,5 мм faces as in the sibling test; the bench keys 3,5 мм and SMA as one series)
+    mf = RfDetails((port(), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
+    _stand_card(env, "СИ.050", "3,5 мм F-F", ff, thru_file=True)
+    _stand_card(env, "СИ.051", "3,5 мм F-F", ff, thru_file=True)
+    _stand_card(env, "СИ.040", "SMA m-f", mf, thru_file=True)
+    _stand_card(env, "СИ.041", "SMA m-f", mf, thru_file=True)
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None, plan
+    assert [(a["end"], a["number"]) for a in plan["adapters"]] == [
+        ("A", "СИ.050"), ("A", "СИ.040"), ("B", "СИ.051"), ("B", "СИ.041")]
+
+
+def test_sma_ff_is_never_a_fixture_for_the_kit_characterization(env):
+    sma_ff = RfDetails((RfInterface("SMA", "розетка", "гнездо", 50, 18, True, "Паспорт"),) * 2, "adapter", True, "Паспорт")
+    ff35 = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт")
+    bad = _stand_card(env, "СИ.098", "SMA f-f", sma_ff)
+    good = _stand_card(env, "СИ.097", "3,5 мм F-F", ff35)
+    from types import SimpleNamespace
+
+    from app.workflows.vna_bench_api import _fixture_choices
+    with env["sessions"]() as session:
+        shown = {c["instrument_id"] for c in _fixture_choices(SimpleNamespace(session=session))}
+    assert str(good) in shown and str(bad) not in shown
+
+
 def test_a_long_kb_is_swept_on_its_own_band_with_time_outs_scaled_by_its_points(env, monkeypatch):
     """СТО ред. 3, прил. А.2 (Р-4, owner 03.12.2026): a КБ whose А.2 step needs 9000 points on its ETK band gets a
     9000-point session of its own (more than the full grid's 4001); the lost-answer fence and the agent's limit scale
