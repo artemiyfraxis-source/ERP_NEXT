@@ -10,7 +10,7 @@ from __future__ import annotations
 import base64
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -29,6 +29,7 @@ from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production import baseline_api, plan_api
 from app.modules.production.api import production_read_uow_factory, production_uow_factory
+from app.modules.production.norm_fact import STATS_SINCE
 from app.modules.production.infrastructure import (
     ProductionTaskRow, ReadOnlyProductionUnitOfWork, SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork,
 )
@@ -373,11 +374,14 @@ DIRECT_READS = {"/api/production/plan/kb-progress"}
 
 # Required query parameters of switched GETs; a new required parameter fails the sweep until it is named here.
 PERIOD = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
+# Statistics skip the trial period before STATS_SINCE without opening a unit of work: ask past it.
+COUNTED = {"date_from": STATS_SINCE.date().isoformat(), "date_to": (STATS_SINCE + timedelta(days=30)).date().isoformat()}
 QUERY = {
     "/api/production/traceability": {"q": "591K.3"},
-    "/api/production/work-time": PERIOD,
-    "/api/production/work-time/summary": PERIOD,
-    "/api/production/downtime/report": PERIOD,
+    "/api/production/work-time": COUNTED,
+    "/api/production/work-time/summary": COUNTED,
+    "/api/production/downtime/report": COUNTED,
+    "/api/production/norm-fact": COUNTED,
     "/api/production/machine-load": PERIOD,
     "/api/production/plan/stage-preview": {"project": "591K.3", "value": "Готово", "kb": "КБ-1"},
     "/api/production/plan/kb-progress": {"project": "591K.3", "kb": "КБ-1"},
