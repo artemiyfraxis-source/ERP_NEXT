@@ -277,3 +277,36 @@ def test_migration_backfills_done_tasks_from_the_journal_and_checks_new_rows(tmp
             assert connection.execute(text("SELECT count(*) FROM production_tasks")).scalar_one() == 3
     finally:
         engine.dispose()
+
+
+def test_plan_vs_fact_of_a_stages_closure_ends_at_the_last_final_stage_handover_not_the_late_button(production_api):
+    client, operator_id = production_api
+    task = launch_from_card(client, "finish-late-button", "591К.3", "КБ1", 10, [("CUT_WIRE+2crimp", "Резка", 60, 0)]).json()["task"]
+    operation = task["operations"][0]
+    assigned = client.post(
+        f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
+        json={"version": task["version"], "operator_ids": [str(operator_id)]},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert client.post("/api/production/plan/baseline").status_code == 201
+    planned_finish = datetime.fromisoformat(client.get("/api/production/plan/baseline").json()["rows"][0]["planned_finish"]).replace(tzinfo=None)
+    _as(MASTER_ID, "Артемий", {"admin"}, {})
+    behalf = {"on_behalf_of": str(operator_id)}
+    app.dependency_overrides[moscow_now] = lambda: planned_finish - timedelta(hours=2)
+    started = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/work/start", params=behalf, json={})
+    assert started.status_code == 200, started.text
+    handed_at = planned_finish - timedelta(hours=1)
+    app.dependency_overrides[moscow_now] = lambda: handed_at
+    submitted = client.post(f"/api/production/work/{started.json()['session']['id']}/submit", params=behalf, json={"good_quantity": "10"})
+    assert submitted.status_code == 200, submitted.text
+    # Мастер отмечает «Выполнено» через 3 дня после сдачи.
+    pressed_at = planned_finish + timedelta(days=3)
+    app.dependency_overrides[moscow_now] = lambda: pressed_at
+    done = client.post(f"/api/production/tasks/{task['id']}/status", json={"version": _stored(task["id"]).version, "done": True})
+    assert done.status_code == 200, done.text
+
+    row = client.get("/api/production/plan/baseline").json()["rows"][0]
+
+    assert _stored(task["id"]).finished_at.replace(tzinfo=None) == pressed_at
+    assert row["finished"] is True and datetime.fromisoformat(row["finished_at"]).replace(tzinfo=None) == handed_at
+    assert row["late_finish"] is False and row["short"] is False

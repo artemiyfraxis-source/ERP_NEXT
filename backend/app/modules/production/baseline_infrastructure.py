@@ -133,10 +133,15 @@ def _fact(task: ProductionTask, starts, cancelled, outputs, deliveries) -> TaskF
         per_product = task.operation_units(final.id, 1)
         done = good / per_product if per_product else good
         finishes = [output.finished_at for output in outputs if output.operation_id == final.id]
-    finished_at = max(finishes, key=moment) if finishes else None
+    last_handed = max(finishes, key=moment) if finishes else None
+    finished_at = last_handed
     if task.status is ProductionStatus.DONE and task.finished_at is not None:
         # Закрытие хранится в задании (0239): момент «Выполнено» — этапы, сдача площадки или отгрузка.
         finished_at = task.finished_at
+        if task.finish_basis is FinishBasis.STAGES and last_handed is not None:
+            # Изделия готовы с последней сдачей финального этапа; мастер мог нажать «Выполнено» на дни позже —
+            # это не опоздание цеха.
+            finished_at = min(finished_at, last_handed, key=moment)
         if task.finish_basis is FinishBasis.SHIPMENT:
             # Отгружено заказчику — тираж сдан, хотя этапы отчитаны не полностью: недостачи нет.
             done = max(done, Decimal(task.quantity))
