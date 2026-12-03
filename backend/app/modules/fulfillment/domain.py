@@ -856,7 +856,9 @@ class FulfillmentRequest:
                 if spare is not None:
                     lines[lines.index(spare)] = replace(spare, requirement=spare.requirement + delta)
                 elif own:
-                    added = FulfillmentLine.create(article=own[0].article, name=own[0].name, unit=item.unit, requirement=delta)
+                    # The position's own unit, not the composition's: a bound line carries its lot's unit (prod
+                    # 115К.5, 03.12: «Кабель витой» 10 шт by the lot + 80 м by the kitset never folded into one line).
+                    added = FulfillmentLine.create(article=own[0].article, name=own[0].name, unit=own[0].unit, requirement=delta)
                     lines.append(replace(added, requirement_id=own[0].requirement_id))
                 else:
                     lines.append(FulfillmentLine.create(
