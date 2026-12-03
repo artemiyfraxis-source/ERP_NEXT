@@ -61,6 +61,7 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
 from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
@@ -1762,6 +1763,10 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     if (getattr(card, "quantity", 1) or 1) > 1:
         adapter["reason"] = (f"карточка {card.inventory_number} общая на {card.quantity} шт. — файл не относится к "
                              "экземпляру (как в плане замера)")
+    elif rf_data_unconfirmed(rf):
+        # Coordinator 03.12.2026: such an adapter is planned only as a last resort and never corrected; its norm (or
+        # file) bound below still widens U.
+        adapter["reason"] = "данные производителя не подтверждены — неопределённость расширена" + frequency_limit_note(rf)
     elif blocked is not None:
         adapter["reason"] = f"ближе к порту стоит {blocked}, поправка на который не внесена"
     elif file is None:

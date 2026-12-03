@@ -334,3 +334,68 @@ def test_port_adapter_may_be_bound_to_its_cable_card():
     assert [[s["label"] for s in m["steps"] if s["role"] == "test_cable"] for m in result["measurement_connections"]] == [
         ["СИ.100"], ["СИ.101"]]
     assert tail_labels(result) == [["СИ.008/009", "SMA"]] * 2
+
+
+# ---- simple SMA adapters with unconfirmed maker data (prod 03.12.2026: СИ.054–059 all unconfirmed) ------------------
+
+def unconfirmed(male_a, male_b, *, maximum=None, number="СИ.057", quantity=2):
+    """A registry SMA adapter whose RF card is not confirmed: 50 Ом known, f_max as typed (or missing), no f_min."""
+    sides = tuple(RfInterface("SMA", "вилка" if m else "розетка", "штырь" if m else "гнездо", 50, maximum, False, "")
+                  for m in (male_a, male_b))
+    return RfAsset(uuid4(), f"{number} · Переходник SMA", RfDetails(sides, "adapter", False), quantity, number=number)
+
+
+QUALIFIED_NOTE = "данные производителя не подтверждены: замер без поправки, неопределённость расширена"
+
+
+@pytest.mark.parametrize("dut_male", [True, False])
+def test_unconfirmed_simple_adapter_gives_a_qualified_plan_after_35_ff(dut_male):
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    # male DUT → m–f S-312 (no f_max on prod); female DUT → m–m S-311 (18 GHz typed, unconfirmed)
+    simple = unconfirmed(True, not dut_male, maximum=None if dut_male else 18,
+                         number="СИ.057" if dut_male else "СИ.054")
+    result = plan(vna, (port("SMA", dut_male),) * 2, cable, *permanent, kit, acm, ff35, simple)
+    assert result["status"] == "qualified" and not result["automatic_acceptance"] and not result["problems"]
+    assert result["calibration_method"] == "АКМ" and result["method"] == "через переходник после калибровки"
+    assert tail_labels(result) == [["СИ.008/009", simple.label]] * 2
+    assert result["unconfirmed_adapters"] == [str(simple.id)]
+    note = f"Переходник {simple.number} — {QUALIFIED_NOTE}" + ("; предел частоты не указан" if dut_male else "")
+    assert note in result["warnings"]
+
+
+def test_unconfirmed_adapter_never_lets_the_dut_mate_the_precision_end():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    simple = unconfirmed(True, False)
+    for dut in (port("SMA", True), port("SMA", False)):
+        result = plan(vna, (dut,) * 2, cable, *permanent, kit, acm, ff35, simple)
+        for m in result["measurement_connections"]:
+            # the DUT always sits on the simple adapter, never on СИ.008/009 or the port adapter
+            assert m["after_calibration"] and m["after_calibration"][-1]["label"] == simple.label
+    # the simple adapter alone (no СИ.008/009) still cannot sit on the precision end
+    assert plan(vna, (port("SMA", True),) * 2, cable, *permanent, kit, acm, simple)["status"] == "blocked"
+
+
+def test_confirmed_simple_adapter_wins_over_an_unconfirmed_one():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    loose = unconfirmed(True, False)
+    sound = asset("adapter", port("SMA", True), port("SMA", False), quantity=2, label="SMA m-f подтв.")
+    result = plan(vna, (port("SMA", True),) * 2, cable, *permanent, kit, acm, ff35, loose, sound)
+    assert tail_labels(result) == [["СИ.008/009", "SMA m-f подтв."]] * 2
+    assert not result.get("unconfirmed_adapters") and not any(QUALIFIED_NOTE in w for w in result["warnings"])
+
+
+def test_unconfirmed_adapter_with_known_limit_below_the_band_is_refused():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    slow = unconfirmed(True, False, maximum=3)  # band of plan() is up to 6 GHz
+    assert plan(vna, (port("SMA", True),) * 2, cable, *permanent, kit, acm, ff35, slow)["status"] == "blocked"
+
+
+def test_only_adapters_may_be_unconfirmed_never_a_cable():
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    simple = unconfirmed(True, False)
+    loose_ff = replace(ff35, rf=replace(ff35.rf, confirmed=False))
+    # Any post-calibration adapter is judged alike: usable, but named in the note and never corrected.
+    result = plan(vna, (port("SMA", True),) * 2, cable, *permanent, kit, acm, loose_ff, simple)
+    assert result["status"] == "qualified" and len(result["unconfirmed_adapters"]) == 2
+    loose_cable = replace(cable, rf=replace(cable.rf, confirmed=False))
+    assert plan(vna, (port("SMA", True),) * 2, loose_cable, *permanent, kit, acm, ff35, simple)["status"] == "blocked"
