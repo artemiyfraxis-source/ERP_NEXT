@@ -892,9 +892,10 @@ export function manualConfig(state: ManualState, base: Record<string, unknown>):
       ...(item.checked ? { checked: true } : {}),
     };
   });
+  // «Контроль ОТК» — из формы генератора (`base`), а не из сохранённого конфига: форма решает, «каждое изделие» — без ключа.
+  const { otkControl: _savedOtk, ...extra } = state.extra ?? {};
   return {
-    ...(base.otkControl ? { otkControl: base.otkControl } : {}),
-    ...state.extra, mode: MANUAL_MODE, assemblyIndex: base.assemblyIndex, assemblyName: base.assemblyName, partQty: base.partQty, ops,
+    ...extra, ...(base.otkControl ? { otkControl: base.otkControl } : {}), mode: MANUAL_MODE, assemblyIndex: base.assemblyIndex, assemblyName: base.assemblyName, partQty: base.partQty, ops,
     route: { ...route, blocks }, ...(state.kdDropped?.length ? { kdDropped: [...state.kdDropped] } : {}),
     ...(state.kdVersion ? { kdHarnessVersion: state.kdVersion } : {}),
   };
@@ -989,7 +990,7 @@ export function manualFromConfig(config: unknown): ManualState | null {
     };
   });
   const nextSeq = Math.max(0, ...ops.map((op) => op.seq)) + 1;
-  const { mode: _mode, ops: _ops, route: _route, assemblyIndex: _index, assemblyName: _name, partQty: _qty, materialsSheet: _sheet, kdDropped: _dropped, kdHarnessVersion: _version, ...extra } = saved;
+  const { mode: _mode, ops: _ops, route: _route, assemblyIndex: _index, assemblyName: _name, partQty: _qty, materialsSheet: _sheet, kdDropped: _dropped, kdHarnessVersion: _version, otkControl: _otk, ...extra } = saved;
   const withExtra = Object.keys(extra).length ? { extra } : {};
   const droppedKeys = [...new Set(Array.isArray(saved.kdDropped) ? saved.kdDropped.filter((key): key is string => typeof key === "string" && !!key.trim()) : [])];
   const version = typeof saved.kdHarnessVersion === "string" ? saved.kdHarnessVersion.trim() : "";

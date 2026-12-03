@@ -266,8 +266,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             {entry.decided_at ? ` · ${formatMoment(entry.decided_at)} · ${entry.inspector}` : ""}{entry.reason ? ` · ${entry.reason}` : ""}
             {entry.defect_number ? ` · ${entry.defect_number} ${entry.defect_character}` : ""}{entry.disposition ? ` · решение: ${entry.disposition}` : ""}</li>)}</ul>
         </details>}
-        {outside ? <div className="form-actions">{close && <button type="button" className="secondary small" onClick={close}>Закрыть</button>}</div>
-        : returning ? <form className="qc-return-form" onSubmit={(event) => { event.preventDefault();
+        {returning ? <form className="qc-return-form" onSubmit={(event) => { event.preventDefault();
           if (reason.trim()) void write(() => qualityApi.decide(serialId, { version: card.item.version, decision: "rework", reason: reason.trim() }), () => { setReturning(false); setReason(""); }); }}>
           <label>Что доработать<textarea name="reason" aria-label={`Причина доработки ${number}`} disabled={busy} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
           <div className="form-actions">
@@ -275,13 +274,14 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Вернуть на доработку</button>
           </div>
         </form> : <>
-          {editable && problems.length > 0 && <small className="muted qc-problems" role="status">«Годен» — когда: {problems.join("; ")}.</small>}
+          {editable && !outside && problems.length > 0 && <small className="muted qc-problems" role="status">«Годен» — когда: {problems.join("; ")}.</small>}
           <div className="form-actions">
-            {passportBelow && passportActions}
+            {passportBelow && !outside && passportActions}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>Вернуть на доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
             {close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
-            {editable && <button type="button" className="primary small" disabled={busy || problems.length > 0}
+            {/* Вне выборки «Годен» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
+            {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0}
               onClick={() => { let printed = ""; void write(async () => { printed = acceptedText((await qualityApi.decide(serialId, { version: card.item.version, decision: "accept" })).passport); },
                 () => { if (printed) setNotice(printed); }); }}>Годен</button>}
           </div>

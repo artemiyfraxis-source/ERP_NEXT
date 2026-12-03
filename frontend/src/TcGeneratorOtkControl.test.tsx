@@ -82,3 +82,53 @@ it("«Каждое изделие» leaves no otkControl in the config; «Без
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][0]).not.toHaveProperty("otkControl");
 });
+
+/* Ручная сборка: сохранённый «Контроль ОТК» лежит в конфиге ручной сборки — решает форма, а не он. */
+const manualCard: ProjectTechcard = {
+  ...card, item_index: "КБ2", product_name: "Жгут 300мм",
+  document: {
+    kit: { part_quantity: "1", mode: "manual" }, operations: [], warnings: [],
+    build_config: {
+      mode: "manual", assemblyIndex: "КБ2", assemblyName: "Жгут 300мм", partQty: 1,
+      ops: [{ type: "customOp", seq: 1, label: "Пайка", qty: "1", tPrep: "60", tOp: "30", steps: [], tooling: [] }],
+      route: { blocks: [{ key: "b1", name: "Жгут", ops: [1], final: true }], edges: [] },
+      otkControl: { mode: "sample", every: 20 },
+    },
+  },
+};
+const manualKit: KitsetBom = { ...kit, index: "КБ2", name: "Жгут 300мм", components: [
+  { id: "w", kd: "", type: "Провод", name: "НВ4 0,2 красный", art: "НВ4 0,2 красный", qty: 0.35 },
+] };
+
+function mockManualApi() {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path.startsWith("/api/references/")) return json({ metadata: null, columns: [], records: [] });
+    if (path.startsWith("/api/techcards/connector-families")) return json({ items: [], match: null });
+    if (path === "/api/techcards/harness-components") return json([]);
+    if (path.startsWith("/api/techcards/assembly/drafts?")) return json({ items: [] });
+    if (path.startsWith("/api/techcards/kitsets/") || path.startsWith("/api/techcards/assembly/")) return json({ items: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+
+it.each([
+  ["Каждое изделие", undefined],
+  ["1 шт. на партию", { mode: "batch", every: null }],
+] as const)("on the manual tab the form's «%s» wins over the saved otkControl", async (choice, expected) => {
+  mockManualApi();
+  const onBuild = vi.fn();
+  render(<TcGenerator card={manualCard} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={manualKit} />);
+  expect(await screen.findByText("Ручная сборка", { selector: "[role=tab][aria-selected=true]" }, { timeout: 10000 })).toBeInTheDocument();
+  const seg = await otk();
+  await waitFor(() => expect(within(seg).getByRole("radio", { name: "1 из N" })).toBeChecked());
+  fireEvent.click(within(seg).getByRole("radio", { name: choice }));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  pressBuild("Пересобрать");
+  await waitFor(() => expect(onBuild).toHaveBeenCalled());
+  const config = onBuild.mock.calls[0][0];
+  expect(config.mode).toBe("manual");
+  if (expected) expect(config.otkControl).toEqual(expected);
+  else expect(config).not.toHaveProperty("otkControl");
+});
