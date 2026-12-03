@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProcurementRequests } from "./ProcurementRequests";
 import type { RqLine } from "./procurementRequestsApi";
 import {
-  GROUP_KEY, groupLines, orderedCounts, planSum, projectTitle, quantityInput, rangeIds, readGroupBy, setMany, shownOrder,
-  writeGroupBy,
+  GROUP_KEY, RB_TONES, groupLines, orderedCounts, planSum, projectTitle, quantityInput, rangeIds, readGroupBy, setMany,
+  shownOrder, writeGroupBy,
 } from "./procurementRequestsLogic";
 import { projectKeyFor } from "./requestFormV2Logic";
 
@@ -41,6 +41,12 @@ describe("logic of «Заявки»", () => {
     expect(rangeIds(order, null, "c")).toBeNull();
     expect([...setMany(new Set(["x"]), ["a", "c"], true)]).toEqual(["x", "a", "c"]);
     expect([...setMany(new Set(["x", "a"]), ["a"], false)]).toEqual(["x"]);
+  });
+
+  it("КП-статусы контрастируют: запрошены — info, есть — success", () => {
+    expect(RB_TONES.in_rfq).toBe("info");
+    expect(RB_TONES.quoted).toBe("success");
+    expect(RB_TONES.in_rfq).not.toBe(RB_TONES.quoted);
   });
 
   it("orders status chips like Roller_Buyer and sums the plan of a group", () => {

@@ -28,14 +28,14 @@ export const RB_LABELS: Record<RbStatus, string> = {
   cancelled: "Отменена",
 };
 
-/** RB colours a stage by what it asks of the buyer: new and requote loud, waiting for quotes grey, quotes in — ready
- *  to choose, invoice and payment — moving, goods on the shelf green. */
+/** RB colours a stage by what it asks of the buyer: new and requote loud, «Запрошены КП» — info (синий, ждём ответ),
+ *  «Есть КП» — success (зелёный, контраст с серым neutral и с синим info), invoice and payment — moving. */
 export const RB_TONES: Record<RbStatus, Tone> = {
   new: "warning",
   requote: "warning",
   from_stock: "success",
-  in_rfq: "neutral",
-  quoted: "info",
+  in_rfq: "info",
+  quoted: "success",
   decided: "warning",
   ordered: "info",
   to_pay: "info",
