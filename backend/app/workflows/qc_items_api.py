@@ -57,6 +57,7 @@ from app.shared.http_auth import (
     section_allowed,
 )
 
+from .coax_passport_archive import OTK_ACCEPTED
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .otk_passport_print import print_after_accept
 from .qc_plan_api import _usable, build_plan, usable_controls
@@ -218,6 +219,14 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str
         "act_reference": review.act_reference if review else "",
         "disposed_by": review.disposed_by if review else "", "disposed_at": _iso(review.disposed_at) if review else None,
     }
+
+
+def passport_ready(serial: SerialUnit, review: QcReview | None, measured: bool) -> bool:
+    """Есть ли у изделия PDF паспорта (`item_passport.passport_available`, без сборки листа): изделие принято ОТК
+    («Годен» или коробка принята) — паспорт изделия; у сборки — ещё и после замера КСВН (до приёмки — лист не в архив)."""
+    accepted = serial.status.value in OTK_ACCEPTED or (review is not None and review.final and review.accepted_outcome
+                                                       and serial.status is not SerialStatus.DEFECT)
+    return accepted or measured
 
 
 def _task_result(task) -> dict[str, Any]:
@@ -394,7 +403,8 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
             # Попытка после доработки: замер прошлой попытки не в счёт — плитка без КСВН, изделие снова к замеру.
             measured = current_vswr(measured, vswr_since(attempts[serial.id], item["attempt"]))
         items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
-                      "in_sample": control is not None and vswr_in_sample(control, serial.position)})
+                      "in_sample": control is not None and vswr_in_sample(control, serial.position),
+                      "passport_available": passport_ready(serial, review, serial.id in latest_measurement)})
     document = context["document"]
     vswr = plan["vswr"]
     handed = max((box.closed_at or box.created_at for box in boxes), default=None)
@@ -506,6 +516,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     return {
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
+                 "passport_available": passport_ready(serial, latest, bool(measurements)),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
@@ -578,10 +589,11 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
         defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
-    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»).
+    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»); паспорт —
+    # у любого принятого изделия, не только у сборки с замером (владелец 03.12.2026).
     passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
                                    techcards, refs, warehouse)
-                if review.state is ReviewState.ACCEPTED and plan["vswr"] and warehouse is not None else "")
+                if review.state is ReviewState.ACCEPTED and warehouse is not None else "")
     return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
             "attempt": review.attempt, "passport": passport}
 

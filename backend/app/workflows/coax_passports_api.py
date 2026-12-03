@@ -4,7 +4,8 @@
 Список — строка на проект: заказчик, сколько изделий с паспортом (выдан или готов к выдаче), всего изделий, последняя
 дата. Карточка проекта — его КБ, под каждой изделия по заводским номерам: состояние паспорта и ссылки «Открыть»
 (электронный паспорт), «PDF» (архив 0226), «Печать». Нет паспорта — почему: «номер не выдан», «не измерено», «не принято
-ОТК». Номеров заданий «ПЗ-…» в ответе нет. Видят все с просмотром «Производства» или «ОТК»; печать права правки не
+ОТК». С 03.12.2026 (владелец: паспорт любому изделию, принятому ОТК) в реестре и задания без замера КСВН, где ОТК уже
+приняло изделие: принятое изделие — «готов к выдаче» / «выдан», ещё не принятое — `not_accepted` «не принято ОТК». Номеров заданий «ПЗ-…» в ответе нет. Видят все с просмотром «Производства» или «ОТК»; печать права правки не
 требует (печать «Годно» кладёт паспорт в архив — это выдача, а не правка).
 """
 
@@ -23,19 +24,22 @@ from app.modules.production.passport_documents import RegisterItem, passport_reg
 from app.modules.techcards.etk_builder import vswr_in_sample
 from app.shared.http_auth import Principal
 from app.shared.public_url import item_passport_url
-from app.workflows.coax_vswr_api import NORM_KEY, _customer, _task_etk, etk_control, passport_print_principal
+from app.workflows.coax_passport_archive import OTK_ACCEPTED
+from app.workflows.coax_vswr_api import NORM_KEY, _customer, _task_etk, coax_config, etk_control, passport_print_principal
 
 router = APIRouter(prefix="/api/production/passports", tags=["production"])
 passports_principal = passport_print_principal   # один вход: просмотр «Производства» или «ОТК»
 
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
+NOT_ACCEPTED = "not_accepted"   # изделие без замера КСВН ещё не принято ОТК (паспорт — после приёмки)
 BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
-REASONS = {REJECTED: "не принято ОТК", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
+REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан"}
 
 
-def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any]]:
-    """«Контроль КСВН» задания из его ЭТК (выборка «1 из N» даёт паспорт изделиям вне выборки)."""
+def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[str, Any] | None]:
+    """«Контроль КСВН» задания из его ЭТК (выборка «1 из N» даёт паспорт изделиям вне выборки); ЭТК не коаксиальной
+    сборки — None: КСВН не меряется, паспорт — по приёмке ОТК."""
     controls = {}
     for item in items:
         if item.task_id in controls:
@@ -44,26 +48,32 @@ def _controls(techcards_factory, items: list[RegisterItem]) -> dict[Any, dict[st
                                project=item.project, item=item.item)
         document, _etk, _current = _task_etk(techcards_factory, task)
         norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), dict) else {}
-        controls[item.task_id] = etk_control(document, norm)
+        coax = coax_config(document) is not None or bool(norm)
+        controls[item.task_id] = etk_control(document, norm) if coax else None
     return controls
 
 
-def _status(item: RegisterItem, control: dict[str, Any], sample: list[RegisterItem]) -> str:
+def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[RegisterItem]) -> str:
+    """Как `item_passport.serial_passport`: сборка с замером (или выборкой партии) — по замеру, как раньше; без замера —
+    паспорт изделия по приёмке ОТК."""
     if not item.factory_number:
         return NO_NUMBER
     if item.document is not None:
         return ISSUED
     verdict = item.verdict
-    if verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
+    if control is not None and verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
         measured = [unit.verdict for unit in sample if unit.verdict]
-        if not measured:
-            return UNMEASURED
-        if all(value == "pass" for value in measured):
-            return READY
-        return BORDER if "border" in measured and "fail" not in measured else REJECTED
-    if verdict is None:
+        if measured:
+            if all(value == "pass" for value in measured):
+                return READY
+            return BORDER if "border" in measured and "fail" not in measured else REJECTED
+    if verdict is not None:
+        return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
+    if item.status in OTK_ACCEPTED:
+        return READY
+    if control is not None and control.get("mode") != "none":
         return UNMEASURED
-    return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
+    return NOT_ACCEPTED
 
 
 def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterItem, str]]:
@@ -74,7 +84,7 @@ def _rows(techcards_factory, items: list[RegisterItem]) -> list[tuple[RegisterIt
     result = []
     for item in items:
         control = controls[item.task_id]
-        sample = [unit for unit in by_task[item.task_id] if vswr_in_sample(control, unit.position)]
+        sample = [unit for unit in by_task[item.task_id] if control is not None and vswr_in_sample(control, unit.position)]
         result.append((item, _status(item, control, sample)))
     return result
 
@@ -129,7 +139,7 @@ def passport_project(
     with uow_factory() as uow:
         items = passport_register(uow.session, project)
     if not items:
-        raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН или паспортом")
+        raise HTTPException(status_code=404, detail=f"У проекта {project} нет изделий с замером КСВН, приёмкой ОТК или паспортом")
     rows = _rows(techcards_factory, items)
     kbs: dict[str, dict[str, Any]] = {}
     for item, status in sorted(rows, key=lambda pair: (pair[0].item, _k(pair[0]))):

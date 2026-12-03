@@ -1,8 +1,10 @@
 """Архив выданных паспортов качества изделий (0226, решение 27.11.2026 «PDF-архив + бумага»).
 
 Паспорт выдан — его PDF лежит здесь и не меняется: перепечатка, «PDF» и электронный паспорт отдают те же байты. Строка
-привязана к изделию и к основанию — замеру, по которому ОТК решило «Годно» (`basis_key` = id замера), или к выборке
-партии «1 из N» (`basis_key` = «sample:» + отпечаток последних замеров выборки). Новый замер — новое основание и новая
+привязана к изделию и к основанию — замеру, по которому ОТК решило «Годно» (`basis_key` = id замера), к выборке
+партии «1 из N» (`basis_key` = «sample:» + отпечаток последних замеров выборки) или — у изделия без замера КСВН (0234,
+владелец 03.12.2026: паспорт любому изделию, принятому ОТК) — к принятой попытке ОТК изделия («review:<id>») или к
+коробке, которой изделие принято партией («box:<id>»). Новый замер — новое основание и новая
 версия паспорта; старая остаётся. Правки нет ни в коде (репозиторий умеет только добавить и прочитать), ни в базе:
 UPDATE запрещён триггером миграции, всё прочее держат CHECK, UNIQUE и FK.
 """
@@ -30,7 +32,8 @@ class ProductionPassportDocumentRow(Base):
         CheckConstraint("version >= 1", name="ck_production_passport_version"),
         CheckConstraint("factory_number LIKE 'FRX._%'", name="ck_production_passport_factory_number"),
         CheckConstraint("length(trim(basis_key)) > 0", name="ck_production_passport_basis"),
-        CheckConstraint("measurement_id IS NOT NULL OR basis_key LIKE 'sample:%'", name="ck_production_passport_measurement"),
+        CheckConstraint("measurement_id IS NOT NULL OR basis_key LIKE 'sample:%' OR basis_key LIKE 'review:%' "
+                        "OR basis_key LIKE 'box:%'", name="ck_production_passport_measurement"),
         CheckConstraint("length(trim(file_name)) > 0", name="ck_production_passport_file_name"),
         CheckConstraint("length(pdf) BETWEEN 1 AND 20971520", name="ck_production_passport_pdf"),
         CheckConstraint("length(sha256) = 64", name="ck_production_passport_sha256"),
@@ -122,7 +125,8 @@ class SqlAlchemyPassportDocumentRepository:
 
 @dataclass(frozen=True)
 class RegisterItem:
-    """Строка реестра «Паспорта»: изделие задания с замером КСВН или выданным паспортом (без номера задания «ПЗ-…»)."""
+    """Строка реестра «Паспорта»: изделие задания с замером КСВН, принятым ОТК изделием или выданным паспортом (без
+    номера задания «ПЗ-…»)."""
     task_id: UUID
     project: str
     item: str
@@ -134,20 +138,24 @@ class RegisterItem:
     verdict: str | None          # вердикт последнего замера; None — не измерено
     measured_at: datetime | None
     document: PassportDocument | None
+    status: str = ""             # состояние изделия («Принято ОТК», «Сдано на ГП», …)
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
-    """Изделия заданий, у которых есть замер КСВН или выданный паспорт (все позиции таких заданий); `project` — один
-    проект. Три запроса без PDF и файлов замеров."""
+    """Изделия заданий, у которых есть замер КСВН, принятое ОТК изделие или выданный паспорт (все позиции таких
+    заданий); `project` — один проект. Три запроса без PDF и файлов замеров."""
     from .infrastructure import ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow
+    from .traceability import SerialStatus
 
     measured = select(ProductionSerialRow.task_id).join(
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
     archived = select(ProductionSerialRow.task_id).join(
         ProductionPassportDocumentRow, ProductionPassportDocumentRow.serial_id == ProductionSerialRow.id)
+    accepted = select(ProductionSerialRow.task_id).where(ProductionSerialRow.status.in_(
+        (SerialStatus.QC_ACCEPTED.value, SerialStatus.FINISHED_GOODS.value)))
     query = (select(ProductionSerialRow, ProductionTaskRow)
              .join(ProductionTaskRow, ProductionTaskRow.id == ProductionSerialRow.task_id)
-             .where(ProductionSerialRow.task_id.in_(measured.union(archived).scalar_subquery()))
+             .where(ProductionSerialRow.task_id.in_(measured.union(archived, accepted).scalar_subquery()))
              .order_by(ProductionTaskRow.project, ProductionTaskRow.item, ProductionSerialRow.position))
     if project is not None:
         query = query.where(ProductionTaskRow.project == project)
@@ -171,4 +179,5 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         position=serial.position, factory_number=serial.factory_number,
         verdict=latest[serial.id][1] if serial.id in latest else None,
         measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
+        status=serial.status,
     ) for serial, task in pairs]

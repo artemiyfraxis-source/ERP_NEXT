@@ -9,7 +9,7 @@ import re
 from typing import Protocol, Sequence
 from uuid import UUID, uuid4
 
-from app.shared.events import AuditEvent
+from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.clock import MOSCOW
 from app.shared.identity import Actor
 
@@ -415,6 +415,23 @@ def inspect_box(command: InspectBoxCommand, uow: QualityUnitOfWork) -> tuple[Pro
         return result
 
 
+# Коробка принята ОТК партией (числом, не по изделиям) с годными → после коммита воркер очереди
+# (`workflows/otk_passport_print.py`) отправляет паспорта её принятых изделий на принтер ОТК, если там включено «сразу»
+# (владелец 03.12.2026: паспорт — любому изделию, принятому ОТК). Приёмку печать не задерживает и не отменяет.
+QC_BOX_ACCEPTED_TOPIC = "production.qc_box_accepted"
+
+
+def publish_box_accepted(uow, box_id: UUID, task_id: UUID, accepted: int, actor: Actor, now: datetime) -> None:
+    """В той же транзакции, что приёмка коробки; у UoW без очереди (тесты) или без годных — ничего."""
+    outbox = getattr(uow, "outbox", None)
+    if outbox is None or accepted <= 0:
+        return
+    outbox.add(OutboxMessage(
+        id=uuid4(), topic=QC_BOX_ACCEPTED_TOPIC, idempotency_key=f"{QC_BOX_ACCEPTED_TOPIC}:{box_id}", created_at=now,
+        payload={"box_id": str(box_id), "task_id": str(task_id), "actor_id": str(actor.id), "actor_name": actor.name,
+                 "actor_department": actor.department}))
+
+
 def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWork,
                                ) -> tuple[ProductionBox, QcInspection, Sequence[SerialUnit]]:
     """Приёмка коробки ОТК в транзакции вызывающего: числом (партией) или списком решённых изделий (ОТК по изделиям)."""
@@ -487,6 +504,9 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
         "instrument_ids": [str(value) for value in command.instrument_ids],
         **({"by_items": True} if by_items else {}),
     }, uow)
+    if not by_items:
+        # По изделиям паспорт уходит с «Годен» каждого изделия (`qc_item_decision`); партией — с приёмкой коробки.
+        publish_box_accepted(uow, box.id, task.id, command.accepted, command.actor, command.now)
     return updated_box, inspection, serials
 
 
