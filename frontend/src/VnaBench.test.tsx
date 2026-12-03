@@ -632,6 +632,19 @@ it("polls the state while the agent runs a command and offers to abort it", asyn
   expect(read.mock.calls.length).toBe(calls);
 });
 
+it("shows a stopped session that waits for the switched-off VNA instead of a calibration timer", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
+    device: { ...state().device, vna_online: false },
+    session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+      steps: [step("calibration", "running")] }),
+  }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ: включите ВАЦ и S2VNA/)).toBeInTheDocument();
+  expect(screen.queryByText(/Калибровка АКМ:/)).not.toBeInTheDocument();
+  expect(screen.queryByText("Идёт калибровка АКМ.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
+});
+
 it("lists the weekly and monthly checks with due dates and guides a monthly check by the server's phases", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
     id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,

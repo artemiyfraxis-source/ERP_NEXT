@@ -17,11 +17,26 @@ it("shows СТО ФРАК-002 with a table of contents and switches to СТО Ф
   fireEvent.click(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ }));
   const sto1 = await screen.findByRole("region", { name: /СТО ФРАК-001-2026/ });
   const toc1 = await within(sto1).findByRole("navigation", { name: "Оглавление" });
-  for (const section of ["4.1 Резка", "4.3 Опрессовка (обжим) контактов и наконечников", "4.8 Коаксиальные разъёмы", "4.12 Подготовка жилы"]) {
+  for (const section of ["4.1 Резка", "4.3 Опрессовка (обжим) контактов и наконечников", "4.8 Коаксиальные разъёмы — исключён, см. СТО ФРАК-003-2026, подразделы 5.6, 5.8", "4.12 Подготовка жилы"]) {
     expect(within(toc1).getByRole("link", { name: section })).toBeInTheDocument();
   }
   expect(within(sto1).getByRole("heading", { level: 2, name: /^4\.? Типовые дефекты, признаки отбраковки и методы контроля$/ })).toBeInTheDocument();
   expect(window.location.search).toContain("doc=sto-001");
+});
+
+it("opens СТО ФРАК-003 for coaxial assemblies by tab and by the address", async () => {
+  expect(METHOD_DOCS.map((item) => item.id)).toEqual(["sto-002", "sto-001", "sto-003"]);
+  const { unmount } = render(<QualityMethods />);
+  fireEvent.click(screen.getByRole("tab", { name: /СТО ФРАК-003-2026/ }));
+  const sto3 = await screen.findByRole("region", { name: /СТО ФРАК-003-2026/ });
+  const toc = await within(sto3).findByRole("navigation", { name: "Оглавление" });
+  for (const section of ["5.1 Резка коаксиального кабеля", "5.8 Электрические параметры"]) expect(within(toc).getByRole("link", { name: new RegExp(`^${section}`) })).toBeInTheDocument();
+  expect(window.location.search).toContain("doc=sto-003");
+  expect(pdfFileName(METHOD_DOCS[2], "Редакция 1 от 03.12.2026")).toBe("СТО ФРАК-003-2026 ред. 1.pdf");
+  unmount();
+  window.history.replaceState(null, "", "/?section=quality&tab=methods&doc=sto-003");
+  render(<QualityMethods />);
+  expect(await screen.findByRole("region", { name: /СТО ФРАК-003-2026/ })).toBeInTheDocument();
 });
 
 it("prints the open document through the browser print dialog", async () => {
