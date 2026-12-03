@@ -793,6 +793,7 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-registry .grid td.key { font-weight: 500; font-variant-numeric: tabular-nums slashed-zero; }
 .instrument-window { padding: 16px; margin: 0; min-width: 0; }
 .instrument-window > .page-head { justify-content: space-between; }
+.intake-window > .page-head, .ship-request > .page-head { justify-content: space-between; }   /* «Закрыть» справа, как в окне принадлежности */
 .instrument-passport { display: inline-flex; align-items: center; text-decoration: none; white-space: nowrap; }
 .instrument-passport:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 @media (pointer: coarse) { .instrument-passport { min-height: 40px; } }
