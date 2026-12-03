@@ -2,7 +2,7 @@
 
 ОТК меряет каждую сборку на ВАЦ и прикладывает выгрузку прибора. ERP хранит каждый замер: какое изделие (серийный
 номер задания), каким СИ (поверка не истекла), в какой полосе, наибольший КСВН в полосе и его частоту, норму из ЭТК
-снимком на момент замера, вердикт, кто мерил и когда, сам файл (до 2 МБ) и полные именованные трассы.
+снимком на момент замера, вердикт, кто мерил и когда, сам файл (до 6 МиБ, 0234) и полные именованные трассы.
 Для графика трассы прореживаются до 500 точек с сохранением пиков. Годно — когда все требуемые концы
 измерены во всей полосе и укладываются в норму; S21/S12 сохраняются как справочные данные. Без нормы
 полный замер оценивает контролёр с указанием причины. Изделие можно перемерить: действует последняя попытка;
@@ -34,7 +34,7 @@ from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 if TYPE_CHECKING:
     from .quality import QualityUnitOfWork
 
-VSWR_FILE_LIMIT = 2 * 1024 * 1024
+VSWR_FILE_LIMIT = 6 * 1024 * 1024  # 0234: как ARTIFACT_LIMIT сеанса ВАЦ
 TRACE_LIMIT = 500
 NORM_LIMIT = 20_000  # символов JSON снимка нормы
 _MHZ = Decimal("0.001")
@@ -336,23 +336,28 @@ def awaiting_controller(latest: VswrMeasurement | None) -> bool:
 
 def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: Decimal,
                       extra: Decimal = Decimal("0")) -> tuple[Decimal | None, Decimal]:
-    """СТО 4.1, 13.3: U of every point is the U of the band that point falls in, for the norm value — as the СИ passport
-    judges (`instrument_norms._decide`). The deciding U: the peak's own unless the peak is a clear pass at its frequency;
-    then the highest point that is within ±U at its own frequency (a point of a coarser band can be «на границе»
-    while the peak is not). `extra` — a stand adapter left in the КБ (12.5.3). → (U, its frequency, МГц)."""
+    """СТО ФРАК-002-2026 ред. 3 п. 4.1, 13.3.1: every point is judged with the U of its own band (formula (1) up to
+    10 ГГц, (2) above), for the norm value — as the СИ passport judges (`instrument_norms._decide`). The deciding point:
+    the one that exceeds [Норма + U(f)] the most (брак, even when the peak sits in a coarser band within its own U);
+    else the highest point within ±U(f) of the norm («на границе»); else the peak with its own U (годен). Its U with
+    the peak in `decide_by_rule` gives that same verdict — a fail point lies under the peak, a border one at or below
+    it. `extra` — a stand adapter left in the КБ (12.5.4), added at every point. → (U, its frequency, МГц)."""
     base = vna_uncertainty(instrument, mhz, limit)
     if base is None:
         return None, mhz
     allowance = base + extra
-    if peak >= limit - allowance:
-        return allowance, mhz
-    border = None
+    fail = border = None
     for frequency, value in points:
         point_mhz = Decimal(str(frequency / 1e6)).quantize(_MHZ, rounding=ROUND_HALF_UP)
         u = vna_uncertainty(instrument, point_mhz, limit) + extra
-        if Decimal(str(value)) >= limit - u and (border is None or Decimal(str(value)) > border[0]):
-            border = (Decimal(str(value)), u, point_mhz)
-    return (border[1], border[2]) if border else (allowance, mhz)
+        measured = Decimal(str(value)).quantize(_VSWR, rounding=ROUND_HALF_UP)   # as the peak (review #1116)
+        if measured > limit + u:
+            if fail is None or measured - limit - u > fail[0]:
+                fail = (measured - limit - u, u, point_mhz)
+        elif measured >= limit - u and (border is None or measured > border[0]):
+            border = (measured, u, point_mhz)
+    chosen = fail or border
+    return (chosen[1], chosen[2]) if chosen else (allowance, mhz)
 
 
 def decide_by_rule(
@@ -572,7 +577,7 @@ def _prepare_files(
         if not content:
             raise ProductionValidationError("Приложите файл замера ВАЦ")
         if len(content) > VSWR_FILE_LIMIT:
-            raise ProductionValidationError("Файл замера больше 2 МБ")
+            raise ProductionValidationError("Файл замера больше 6 МБ")
         file_name = str(item.file_name or "").strip()[:255]
         if not file_name:
             raise ProductionValidationError("У файла замера нет имени")

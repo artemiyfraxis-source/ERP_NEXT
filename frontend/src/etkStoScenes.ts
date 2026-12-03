@@ -1,4 +1,4 @@
-// Рисунок «Норма | Брак» по коду строки СТО ФРАК-001-2026, ред. 3 (backend/data/sto-frak-001-2026.json, 351 строка).
+// Рисунок «Норма | Брак» по коду строки СТО ФРАК-001-2026, ред. 4 (backend/data/sto-frak-001-2026.json, 352 строки).
 // Таблица составлена вручную строка за строкой: у пункта «4.3.14 Высота обжима вне допуска» название в тексте ЭТК
 // стоит после кода, а по одним словам название опознаётся неверно («Деформация» — у провода, у контакта, у корпуса).
 // Рисунки — из библиотеки etkDefectArt.ts; одна сцена обслуживает несколько строк. Проверка полноты — etkDefectArt.test.ts.
@@ -35,7 +35,7 @@ export const STO_SCENES: Record<string, string> = {
   "4.4.1.1": "tnExcess", "4.4.1.2": "tnLack", "4.4.1.3": "tnCold", "4.4.1.4": "tnLack", "4.4.1.5": "tnKink",
   "4.4.1.6": "stripLen", "4.4.1.7": "tnWick", "4.4.1.8": "tnSplay", "4.4.1.9": "flux",
   "4.4.2.1": "solderCold", "4.4.2.2": "solderLack", "4.4.2.3": "solderExcess", "4.4.2.4": "icicle", "4.4.2.5": "wicking",
-  "4.4.2.6": "insMelt", "4.4.2.7": "birdcage", "4.4.2.8": "insInCup", "4.4.2.9": "bareGapC", "4.4.2.10": "solderNoHook",
+  "4.4.2.6": "insMelt", "4.4.2.7": "birdcage", "4.4.2.8": "bareGapC", "4.4.2.10": "solderNoHook",
   "4.4.2.11": "untinnedSolder", "4.4.2.12": "cupCount", "4.4.2.13": "missing", "4.4.2.14": "solderCrack", "4.4.2.15": "compBurn",
   "4.4.2.16": "connMelt", "4.4.2.17": "fluxJoint", "4.4.2.18": "pinSolderDrop", "4.4.2.19": "pinout", "4.4.2.20": "pad",
   "4.4.3.1": "bridge", "4.4.3.2": "lemoStray", "4.4.3.3": "crimpHeight", "4.4.3.4": "coaxPin", "4.4.3.5": "solderCold",
@@ -50,13 +50,13 @@ export const STO_SCENES: Record<string, string> = {
   // 4.5 Термоусадка и изоляция
   "4.5.1": "shrinkLoose", "4.5.2": "shrinkBurn", "4.5.3": "shrinkShift", "4.5.4": "shrinkShift", "4.5.5": "shrinkWrinkle",
   "4.5.6": "shieldUnderTube", "4.5.7": "shrinkJacketMelt", "4.5.8": "shrinkJacketMelt", "4.5.9": "glue", "4.5.10": "tubeMissing",
-  "4.5.11": "size", "4.5.12": "tubeOrder", "4.5.13": "tubeSlit", "4.5.14": "coaxPartsMissing", "4.5.15": "tubeOrder",
+  "4.5.11": "size", "4.5.12": "tubeOrder", "4.5.14": "coaxPartsMissing", "4.5.15": "tubeOrder",
   "4.5.16": "tape", "4.5.17": "tapeNoGlue", "4.5.18": "twist", "4.5.19": "fray", "4.5.20": "length",
   "4.5.21": "insDamage", "4.5.22": "cover", "4.5.23": "twist", "4.5.24": "capHalf", "4.5.25": "size",
   "4.5.26": "endCap", "4.5.27": "shrinkBurn", "4.5.28": "endCap",
   // 4.6 Маркировка
   "4.6.1": "markText", "4.6.2": "markMissing", "4.6.3": "markText", "4.6.4": "printBlur", "4.6.5": "tagText",
-  "4.6.6": "tagsOrient", "4.6.7": "markShift", "4.6.8": "markShift", "4.6.9": "markShift", "4.6.10": "tagLoose",
+  "4.6.6": "tagsOrient", "4.6.7": "markShift", "4.6.8": "markShift", "4.6.10": "tagLoose",
   "4.6.11": "flagTear", "4.6.12": "tubeLen", "4.6.13": "autoSize", "4.6.14": "autoShift", "4.6.15": "autoCut",
   "4.6.16": "autoDirt", "4.6.17": "autoMix", "4.6.18": "tubeLoose", "4.6.19": "tubeHeat", "4.6.20": "ringOrder",
   "4.6.21": "ringMissing", "4.6.22": "insDamage", "4.6.23": "insDamage",
@@ -95,4 +95,16 @@ export const STO_SCENES: Record<string, string> = {
   "4.9.14": "tieSpacing", "4.9.15": "tieLoose", "4.9.16": "tieSpacing", "4.9.17": "loop", "4.9.18": "cover",
   "4.9.19": "length", "4.9.20": "pinout", "4.9.21": "loop", "4.9.22": "twist",
   "4.11.26": "tinInCrimp", "4.11.27": "missing", "4.11.28": "size", "4.11.29": "crimpMarks",
+  // 4.13 Электроконтроль (ред. 4)
+  "4.13.1": "pinout", "4.13.2": "ohms", "4.13.3": "insDamage", "4.13.4": "insDamage",
+};
+
+/** Коды ред. 3, исключённые в ред. 4 (`retired_codes` JSON): тексты ЭТК, выпущенные по ред. 3, ссылаются на них —
+ *  рисунок остаётся прежним. 4.4.2.9 слит с 4.4.2.8, 4.5.13 — с 4.5.2, 4.6.9 исключён. */
+export const STO_RETIRED_SCENES: Record<string, string> = { "4.4.2.9": "bareGapC", "4.5.13": "tubeSlit", "4.6.9": "markShift" };
+
+/** Коды, сменившие смысл в ред. 4: пункт ЭТК с наименованием ред. 3 (backend/tests/techcards/sto_rev3_defect_names.json)
+ *  рисуется прежним рисунком. 4.4.2.8 ред. 3 — «изоляция в припое», ред. 4 — «зазор изоляции до пайки вне нормы». */
+export const STO_REV3_SCENES: Record<string, { name: string; scene: string }> = {
+  "4.4.2.8": { name: "Изоляция в припое, зазор до пайки меньше нормы", scene: "insInCup" },
 };

@@ -1,0 +1,30 @@
+{
+ "about": "Исправления ячеек БД.КОАКС (base coax) и «Коаксиальных кабелей» (base cab_coax) по документу изготовителя этой самой детали (владелец 17.10.2026: «документация превыше»; сверка #1086, 01–03.12.2026). Ячейка со старым значением получает новое и строку журнала в «Источник данных»; с новым — не трогается; с другим — остаётся и печатается. Загружает load_cables (coax_corrections). Журнал — docs/data/coax-sources-log.md.",
+ "checked_on": "2026-12-03",
+ "corrections": [
+  {"base": "coax", "match": {"Артикул": "N-111L"}, "field": "Частота до, ГГц", "old": "8", "new": "11",
+   "source": "страница поставщика детали (gsm-repiteri.ru, разъём N-111L): «Частотный диапазон 0–11 ГГц» https://gsm-repiteri.ru/prodazha/razyomi/razyom-n-111l; 8 ГГц было взято у аналога АМЭЛ N-J3; открыто 03.12.2026"},
+  {"base": "coax", "match": {"Артикул": "N-231L"}, "field": "Частота до, ГГц", "old": "8", "new": "11",
+   "source": "страница поставщика детали (gsm-repiteri.ru, разъём N-231L): «Частотный диапазон 0–11 ГГц» https://gsm-repiteri.ru/prodazha/razyomi/razyom-n-231l; 8 ГГц было взято у аналога АМЭЛ N-K3; открыто 03.12.2026"},
+  {"base": "coax", "match": {"Артикул": "SMA-C58P"}, "field": "Частота до, ГГц", "old": "12,4", "new": "18",
+   "source": "изготовитель RUICHI, лист серии SMA: «Максимальная частота сигнала – 18 ГГц» https://ruichi.ru/media/feed/documents/0a/0a3965b2b1d9ac1c98e113880b3f3516.pdf (паспорт артикула 481203 частоты не даёт); 12,4 ГГц было у аналога АМЭЛ SMA-J5; открыто 03.12.2026"},
+  {"base": "coax", "match": {"Артикул": "TNC-C58J"}, "field": "Частота до, ГГц", "old": "10", "new": "11",
+   "source": "изготовитель RUICHI, лист серии TNC: «Максимальная частота сигнала – до 11 ГГц» https://ruichi.ru/media/feed/documents/62/622563c9b8bd5d72c0d668aea68d6ecf.pdf; 10 ГГц было у аналога АМЭЛ TNC-K5; открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-316"}, "field": "Частота до, ГГц", "old": "3", "new": "6",
+   "source": "изготовитель Baltic Signal BS3036 (кабель строки — ГСМ арт. 1951), паспорт: «Рабочая частота, МГц 0–6000» https://baltic-signal.ru/upload/shop_3/1/5/5/item_1552/shop_property_file_1552_2576.pdf; 3 ГГц было по карточке типа (Marmon M17/113); открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "5D-FB"}, "field": "Частота до, ГГц", "old": "3", "new": "6",
+   "source": "изготовитель Baltic Signal BS1896 «5D-FB CCA PVC» (кабель строки — ГСМ арт. 0090), паспорт: «Рабочая частота, МГц 0–6000» https://baltic-signal.ru/upload/shop_3/1/1/4/item_1140/shop_property_file_1140_1403.pdf; открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "8D-FB"}, "field": "Частота до, ГГц", "old": "3", "new": "6",
+   "source": "изготовитель Baltic Signal BS1919 «8D-FB CCA PVC» (кабель строки — ГСМ арт. 0091), паспорт: «Рабочая частота, МГц 0–6000» https://baltic-signal.ru/upload/shop_3/1/1/4/item_1141/shop_property_file_1141_1404.pdf; открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-58 C/U"}, "field": "Частота до, ГГц", "old": "", "new": "6",
+   "source": "изготовитель Baltic Signal BS1889 (кабель строки — ГСМ арт. 1893), паспорт: «Рабочая частота, МГц 0–6000» https://baltic-signal.ru/upload/shop_3/1/1/4/item_1146/shop_property_file_1146_1409.pdf; открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-402"}, "field": "Частота до, ГГц", "old": "33", "new": "34",
+   "source": "изготовитель Baltic Signal BS2402 «RG-402 CF-141-50-FEP» (кабель строки — ГСМ арт. 2605), паспорт: «Рабочая частота, ГГц 0–34» https://baltic-signal.ru/upload/shop_3/1/5/6/item_1567/shop_property_file_1567_2782.pdf; 33 ГГц было по карточке типа (H+S SR_141); открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-405"}, "field": "Частота до, ГГц", "old": "60", "new": "20",
+   "source": "изготовитель Baltic Signal BS8046 «RG-405 CF-086-50-FEP» (кабель строки — ГСМ арт. 2602), паспорт: «Рабочая частота, ГГц 0–20» https://baltic-signal.ru/upload/shop_3/1/6/6/item_1662/shop_property_file_1662_2998.pdf; 60 ГГц было по карточке типа (Smiths, трубка M17/133 — другой кабель); открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-142"}, "field": "Частота до, ГГц", "old": "12,4", "new": "8",
+   "source": "изготовитель Baltic Signal (кабель строки — ГСМ арт. 2603, паспорт по ссылке страницы товара https://gsm-repiteri.ru/prodazha/cable/cable-rg-142-50-om): «Рабочая частота, МГц 0–8000»; 12,4 ГГц было по MIL-DTL-17/60 (Marmon); открыто 03.12.2026"},
+  {"base": "cab_coax", "match": {"Марка": "RG-174"}, "field": "Частота до, ГГц", "old": "1", "new": "3",
+   "source": "изготовитель Baltic Signal (кабель строки — ГСМ арт. 1640, паспорт по ссылке страницы товара https://gsm-repiteri.ru/prodazha/cable/kabel-rg-174-50-om): «Рабочая частота, МГц 0–3000»; 1 ГГц было по MIL-DTL-17/119 (H+S); открыто 03.12.2026"}
+ ]
+}

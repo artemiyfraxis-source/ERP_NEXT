@@ -143,8 +143,8 @@ def test_expired_or_unverified_instrument_is_refused(setup, pending):
 
 
 def test_bad_file_size_position_and_garbage_are_refused(setup):
-    with pytest.raises(ProductionValidationError, match="2 МБ"):
-        _record(setup, 1, [(1000, 1.1)], content=b"1;1\n" * 600_000)
+    with pytest.raises(ProductionValidationError, match="6 МБ"):   # 0234: до 6 МиБ
+        _record(setup, 1, [(1000, 1.1)], content=b"1;1\n" * 1_600_000)
     with pytest.raises(ProductionValidationError, match="с 1 по 10"):
         _record(setup, 11, [(1000, 1.1), (3000, 1.2)])
     with pytest.raises(ProductionValidationError, match="не похож на выгрузку ВАЦ"):
@@ -303,6 +303,42 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
     assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER
 
+
+
+def test_each_point_is_judged_with_the_u_of_its_own_band(setup):
+    """СТО ред. 3 п. 13.3.1: norm 1,32 — 1,349 at 5 ГГц is above 1,32 + U 0,0261 (formula (1)), while the peak 1,35 at
+    15 ГГц is within its own U 0,0348 (formula (2)): the КБ is брак at once, not «на границе» — also on the re-measure
+    of a «на границе» item. The record keeps the peak and the U of the deciding point with its frequency."""
+    from types import SimpleNamespace
+
+    from app.modules.production.vswr import point_uncertainty
+
+    factory, master, _operator, _task, _instrument, now = setup
+    planar = SimpleNamespace(name="Анализатор цепей Planar S50180", doc_designation="")
+    assert point_uncertainty(planar, [(5e9, 1.349), (15e9, 1.35)], Decimal("1.35"), Decimal("15000"),
+                             Decimal("1.32")) == (Decimal("0.0261"), Decimal("5000.000"))
+    # Points are compared at the peak's precision (0,0001): 1,34610004 rounds to 1,3461 — exactly Норма + U at 5 ГГц,
+    # not above it, so that point is «на границе», not брак (review #1116).
+    assert point_uncertainty(planar, [(5e9, 1.34610004), (15e9, 1.30)], Decimal("1.3461"), Decimal("5000"),
+                             Decimal("1.32")) == (Decimal("0.0261"), Decimal("5000.000"))
+    assert point_uncertainty(planar, [(5e9, 1.34610004), (15e9, 1.3655)], Decimal("1.3655"), Decimal("15000"),
+                             Decimal("1.32")) == (Decimal("0.0348"), Decimal("15000.000"))
+    vna = register_instrument(RegisterInstrumentCommand(
+        inventory_number="ВАЦ-02", name="Анализатор цепей Planar S50180", instrument_type="ВАЦ",
+        verification_number="ПВ-2026-18", verified_at=now - timedelta(days=30),
+        verification_due=now + timedelta(days=335), actor=master, now=now,
+    ), factory())
+    norm = {**NORM, "vswrMax": 1.32, "bandMhz": [1000, 15000]}
+    failed = _record(setup, 1, [(1000, 1.10), (5000, 1.349), (15000, 1.35)], norm=norm, instrument_id=vna.id)
+    assert failed.verdict is VswrVerdict.FAIL and failed.max_vswr == Decimal("1.3500"), failed.verdict_reason
+    assert failed.uncertainty == Decimal("0.0261") and failed.file_meta["uncertainty_at_mhz"] == 5000.0
+    # The same peak with every other point clear: «на границе» by the U of its own band.
+    border = _record(setup, 2, [(1000, 1.10), (5000, 1.30), (15000, 1.35)], norm=norm, instrument_id=vna.id)
+    assert border.verdict is VswrVerdict.BORDER and border.uncertainty == Decimal("0.0348")
+    again = _record(setup, 2, [(1000, 1.10), (1500, 1.11), (5000, 1.349), (15000, 1.35)], norm=norm,
+                    instrument_id=vna.id, file_name="sn2-repeat.csv")
+    assert again.repeat_of == border.id and again.verdict is VswrVerdict.FAIL, again.verdict_reason
+    assert again.uncertainty == Decimal("0.0261")
 
 
 def test_a_loss_above_its_norm_leaves_no_accept_to_the_controller():
