@@ -49,27 +49,33 @@ def parse_number(value: object) -> float | None:
     return float(found.group().replace(",", ".")) if found else None
 
 
-# A number in a КСВ cell with what stands before and after it: «≤» / «<» / «не более» before — a limit; a unit after
-# (ГГц, МГц, дБ…) — a frequency or a loss, never a VSWR («КСВН ≤1,25 при f ≤ 6 ГГц»).
-_VSWR_TOKEN = re.compile(r"((?:[≤<]|не\s+более)\s*)?(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)(\s*(?:ГГц|МГц|кГц|Гц|GHz|MHz|kHz|Hz|дБ|dB|%))?",
-                         re.IGNORECASE)
+# A number in a КСВ cell with what stands before and after it: «f» before — the frequency of a condition («при f ≤ 2»),
+# even without its unit; «≤» / «<» / «не более» before — a limit; a unit after (ГГц, МГц, дБ…) — a frequency or a loss,
+# never a VSWR («КСВН ≤1,25 при f ≤ 6 ГГц»).
+_VSWR_TOKEN = re.compile(
+    r"((?<![^\W\d_])f\s*)?((?:[≤<]|не\s+более)\s*)?(\d+(?:[.,]\d+)?)(?!\d|[.,]\d)"
+    r"(\s*(?:ГГц|МГц|кГц|Гц|GHz|MHz|kHz|Hz|дБ|dB|%))?",
+    re.IGNORECASE)
 VSWR_CEILING = 3.0  # a connector VSWR is never ≥ 3; such a number in the cell is a frequency or a count
 
 
 def parse_vswr(value: object) -> float | None:
-    """КСВ of a connector from the БД.КОАКС cell, or None. Numbers followed by a unit (ГГц, МГц, дБ…) and numbers outside
-    1 ≤ КСВ < 3 are not a VSWR. A cell with limits by band («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the
-    worst of its limits, never the first (the best) band (audit 01.12.2026: 708К. got 1,07 instead of 1,22); no limit —
-    its first such number, as before."""
+    """КСВ of a connector from the БД.КОАКС cell, or None. Numbers followed by a unit (ГГц, МГц, дБ…), numbers right after
+    «f» («≤1,25 при f ≤ 2» — the frequency of the condition, review #1124) and numbers outside 1 ≤ КСВ < 3 are not a VSWR.
+    A cell with limits by band («≤1,07 (0–1 ГГц); ≤1,09 (0–3 ГГц); ≤1,22 (0–6 ГГц)») — the worst of its limits, never
+    the first (the best) band (audit 01.12.2026: 708К. got 1,07 instead of 1,22); no limit — the worst of its plain
+    numbers in 1…3 as well («1,07 (0–1 ГГц); 1,22 (0–6 ГГц)» → 1,22; «0–6 ГГц: 1,25» → 1,25, the 0 of the band is not
+    a VSWR)."""
     limits, plain = [], []
-    for prefix, number, unit in _VSWR_TOKEN.findall(str(value or "")):
-        if unit.strip():
+    for frequency, prefix, number, unit in _VSWR_TOKEN.findall(str(value or "")):
+        if unit.strip() or frequency:
             continue
         (limits if prefix else plain).append(float(number.replace(",", ".")))
-    limits = [number for number in limits if 1 <= number < VSWR_CEILING]
-    if limits:
-        return max(limits)
-    return plain[0] if plain and 1 <= plain[0] < VSWR_CEILING else None
+    for numbers in (limits, plain):
+        numbers = [number for number in numbers if 1 <= number < VSWR_CEILING]
+        if numbers:
+            return max(numbers)
+    return None
 
 
 def parse_max_ghz(value: object) -> float | None:
