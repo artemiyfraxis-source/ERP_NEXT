@@ -545,6 +545,26 @@ Describe 'Управление ВАЦ: основной цикл и блокир
         Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It
     }
 
+    It 'открытая сессия между командами не глушит полный отчёт: раз в FullBeatEverySec уходит полный heartbeat (2.13.9)' {
+        Mock Update-VnaWorker {}
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{
+            session_id = $script:command.session_id; serial = $script:command.instrument_serial; restored = $false; released = $false }
+        $script:FullBeatEverySec = 0
+        try { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once } finally { $script:FullBeatEverySec = 300 }
+        Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It -ParameterFilter { -not $Lightweight }
+        Assert-MockCalled Send-Heartbeat -Times 0 -Exactly -Scope It -ParameterFilter { $Lightweight }
+        Assert-MockCalled Invoke-PollOnce -Times 0 -Exactly -Scope It
+    }
+
+    It 'пока команда выполняется, полный отчёт не идёт даже по истечении FullBeatEverySec (2.13.9)' {
+        Mock Update-VnaWorker {}
+        $script:VnaWorker = @{ command = $script:command }
+        $script:FullBeatEverySec = 0
+        try { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' -Once } finally { $script:FullBeatEverySec = 300 }
+        Assert-MockCalled Send-Heartbeat -Times 0 -Exactly -Scope It -ParameterFilter { -not $Lightweight }
+        Assert-MockCalled Send-Heartbeat -Times 1 -Exactly -Scope It -ParameterFilter { $Lightweight }
+    }
+
     It 'между командами незавершённая сессия получает restore, минуя зависающую печать и поиск сканеров' {
         Mock Update-VnaWorker {}
         $script:command = New-ControlEnvelope restore
@@ -833,6 +853,36 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         { Sync-VnaReceipts 'http://test' 'token' } | Should Throw 'lost ack'
         (Test-Path $ownerPath) | Should Be $true
     }
+    It 'сессия завершена на сервере (<State>), а owner.json завис: агент отпускает прибор и снимает файл (2.13.9)' -TestCases @(
+        @{ State = 'aborted' }, @{ State = 'recorded' }, @{ State = 'closed' }
+    ) {
+        param($State)
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial
+            restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        $stateName = $State
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = $stateName; $status.lease_held = $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $false
+    }
+
+    It 'сессия ещё идёт или арендой владеет другой — owner.json не трогаем; опрос сервера не чаще раза в 30 с (2.13.9)' {
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = $script:command.instrument_serial
+            restored = $false; released = $false }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = 'calibrating'; $status.lease_held = $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        Assert-MockCalled Invoke-VnaSessionApi -Times 1 -Exactly -Scope It
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi { $status = New-ControlStatus $script:command; $status.state = 'aborted'; $status.lease_held = $true; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+    }
+
     It 'prepare с сохранённой копией не освобождает владение по одному failed' {
         $entry = Get-VnaJournal $script:command; $entry.state = 'completed'
         $entry.payload = New-VnaReceipt $script:command $null 'prepare failed' -BackupSaved $true

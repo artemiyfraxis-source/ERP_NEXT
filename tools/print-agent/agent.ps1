@@ -23,7 +23,8 @@
  МФУ одной кнопкой (2.13.8, 02.12.2026): скан с карточки — цветной в наибольшем разрешении сканера до 600 dpi (WIA: наибольшее
  из разрешений, что принимает сканер; PDF больше 18 МБ — страницы ужимаются до 300 dpi); печать любого документа — SumatraPDF
  с color / monochrome из ERP, без него — движок Windows в цвете или ч/б с наибольшим разрешением принтера (до 600 dpi).
- ВАЦ (2.13.9, 03.12.2026): owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
+ ВАЦ (2.13.9, 03.12.2026): сессия на сервере завершена, а owner.json завис — агент сам отпускает прибор и снимает файл; открытая сессия
+ не глушит полный отчёт дольше FullBeatEverySec (300 с) между командами. owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
  временный файл с повтором замены — «файл используется другим процессом» между потоками агента больше не роняет связь.
 #>
 [CmdletBinding()]
@@ -53,6 +54,8 @@ $script:AgentVersion = '2.13.9'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
+$script:FullBeatEverySec = 300   # 2.13.9: полный отчёт (принтеры, сканеры) не реже, даже пока открыта сессия ВАЦ
+$script:VnaOwnerStatusNext = [DateTime]::MinValue
 $script:HeartbeatDevices = $null
 $script:VnaControlInitialized = $false
 $script:VnaWorker = $null
@@ -2129,6 +2132,7 @@ function Start-AgentLoop {
     $nextBeat = Get-Date
     $lastBeat = $nextBeat
     $lastBeatWasLightweight = $false
+    $lastFullBeat = $nextBeat
     Initialize-VnaControl
     $controlDelay = 0
     Write-Log "Агент $($script:AgentVersion) запущен: сервер $Base, принтер '$PrinterName'$(if ($DryRun) { ', DRY RUN' }), сканер: $(if ($ScannerAddress) { $ScannerAddress } else { 'USB (WIA), автопоиск' })"
@@ -2147,10 +2151,17 @@ function Start-AgentLoop {
         $beatEvery = if ($controlActive) { [Math]::Min(60, $script:HeartbeatEverySec) } else { $script:HeartbeatEverySec }
         if ($controlActive -and $nextBeat -gt $lastBeat.AddSeconds($beatEvery)) { $nextBeat = $lastBeat.AddSeconds($beatEvery) }
         if ($script:HeartbeatSoon -and -not $controlActive) { $script:HeartbeatSoon = $false; $nextBeat = Get-Date }
-        if ((Get-Date) -ge $nextBeat -or ($lastBeatWasLightweight -and -not $controlActive)) {
-            try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -ScannerAddress $ScannerAddress -Lightweight:$controlActive -MarkingPrinterName $MarkingPrinterName }
+        # 2.13.9: an open session must not silence discovery for good (03.12.2026, ОТК-ПК: a stale owner.json kept the agent
+        # on Lightweight beats for 12 h — no printers, no МФУ in ERP). Between commands a full beat goes out at least
+        # every FullBeatEverySec; while a command runs, the control path stays free of winspool/WIA calls.
+        $commandRunning = [bool]($script:VnaWorker -and $script:VnaWorker.command)
+        $fullDue = $controlActive -and -not $commandRunning -and (Get-Date) -ge $lastFullBeat.AddSeconds($script:FullBeatEverySec)
+        $lightweight = [bool]$controlActive -and -not $fullDue
+        if ((Get-Date) -ge $nextBeat -or $fullDue -or ($lastBeatWasLightweight -and -not $controlActive)) {
+            try { Send-Heartbeat -Base $Base -AuthToken $AuthToken -PrinterName $PrinterName -ScannerAddress $ScannerAddress -Lightweight:$lightweight -MarkingPrinterName $MarkingPrinterName }
             catch { Write-Log "Отчёт серверу не ушёл: $($_.Exception.Message)" }
-            $lastBeat = Get-Date; $lastBeatWasLightweight = [bool]$controlActive
+            $lastBeat = Get-Date; $lastBeatWasLightweight = $lightweight
+            if (-not $lightweight) { $lastFullBeat = $lastBeat }
             $nextBeat = $lastBeat.AddSeconds($beatEvery)
         }
         $state = 'error'
@@ -4573,6 +4584,7 @@ function Initialize-VnaControl {
     }
     $script:VnaControlInitialized = $true
     $script:VnaNextProbe = [DateTime]::MinValue
+    $script:VnaOwnerStatusNext = [DateTime]::MinValue
     $script:VnaNextFence = [DateTime]::MinValue
     $script:VnaFirstObservationReported = $false
 }
@@ -4623,12 +4635,25 @@ function Sync-VnaReceipts {
         }
         # release (protocol 2) ends control like restore, leaving the ERP screen on the instrument.
         $settled = $owner.restored -or $owner.released
-        if (-not $settled -and -not $untouched) { return }
-        $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id)
+        $status = $null
+        if (-not $settled -and -not $untouched) {
+            # 2.13.9: the server ended the session (aborted / recorded / closed; failed after prepare keeps its backup and the restore path) and nobody holds the lease — no restore command will
+            # ever come, so the agent releases the instrument itself (ERP screen stays on it) and clears owner.json; otherwise the
+            # stale file kept the agent in control mode for good (03.12.2026). Asked at most every 30 s while a session is open.
+            if ([DateTime]::UtcNow -lt $script:VnaOwnerStatusNext) { return }
+            $script:VnaOwnerStatusNext = [DateTime]::UtcNow.AddSeconds(30)
+            $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id)
+            if ($status.lease_held -or $status.session_id -cne $owner.session_id -or $status.state -cnotin @('recorded','aborted','closed')) { return }
+            Write-Log "ВАЦ: сессия $($owner.session_id) на сервере завершена ($($status.state)) — отпускаю прибор и снимаю owner.json"
+            $owner | Add-Member NoteProperty released $true -Force
+            Write-VnaJson $ownerPath $owner
+            $settled = $true
+        }
+        if (-not $status) { $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id) }
         $prepareFailed = $untouched -and $status.state -ceq 'failed' -and
             @($status.commands | Where-Object { $_.command_id -ceq $owner.prepare_command_id -and $_.status -ceq 'failed' }).Count -eq 1
         if (-not $status.lease_held -and $status.session_id -ceq $owner.session_id -and $status.instrument_serial -ceq $owner.serial -and
-            (($settled -and $status.state -in @('recorded','aborted','failed')) -or $prepareFailed)) {
+            (($settled -and $status.state -in @('recorded','aborted','failed','closed')) -or $prepareFailed)) {
             # Keep private backup files and journals for diagnostics; release only the local ownership marker.
             Remove-Item -LiteralPath $ownerPath -Force
         }
