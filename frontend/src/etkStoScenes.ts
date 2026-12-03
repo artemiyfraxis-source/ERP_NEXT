@@ -102,3 +102,9 @@ export const STO_SCENES: Record<string, string> = {
 /** Коды ред. 3, исключённые в ред. 4 (`retired_codes` JSON): тексты ЭТК, выпущенные по ред. 3, ссылаются на них —
  *  рисунок остаётся прежним. 4.4.2.9 слит с 4.4.2.8, 4.5.13 — с 4.5.2, 4.6.9 исключён. */
 export const STO_RETIRED_SCENES: Record<string, string> = { "4.4.2.9": "bareGapC", "4.5.13": "tubeSlit", "4.6.9": "markShift" };
+
+/** Коды, сменившие смысл в ред. 4: пункт ЭТК с наименованием ред. 3 (backend/tests/techcards/sto_rev3_defect_names.json)
+ *  рисуется прежним рисунком. 4.4.2.8 ред. 3 — «изоляция в припое», ред. 4 — «зазор изоляции до пайки вне нормы». */
+export const STO_REV3_SCENES: Record<string, { name: string; scene: string }> = {
+  "4.4.2.8": { name: "Изоляция в припое, зазор до пайки меньше нормы", scene: "insInCup" },
+};

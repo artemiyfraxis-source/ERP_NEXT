@@ -600,7 +600,7 @@ Describe 'ВАЦ v2: рабочее место' {
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen' }) | Should Be 45
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture' }) | Should Be 120
             Get-VnaWorkerLimitSec $null | Should Be 8
-            # 2.13.9 (СТО-002 ред. 3, прил. А.2): КБ на своей полосе до 10001 точки — срок сеанса от ERP (`limit_s`).
+            # 2.14.3 (СТО-002 ред. 3, прил. А.2): КБ на своей полосе (до максимума ВАЦ) — срок сеанса от ERP (`limit_s`).
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'capture'; limit_s = 270 }) | Should Be 270
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'acm_calibrate'; limit_s = 300 }) | Should Be 300
             Get-VnaWorkerLimitSec ([pscustomobject]@{ op = 'apply_screen'; limit_s = 270 }) | Should Be 45

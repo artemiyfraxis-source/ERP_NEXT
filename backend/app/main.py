@@ -138,7 +138,7 @@ app.state.tls_exception_hosts = tls_exception_hosts()
 app.add_middleware(
     RequestBodyLimitMiddleware,
     max_bytes=1_048_576,
-    path_limits={"/api/techcards/kitsets": 30 * 1_048_576, "/api/production/vswr": 7 * 1_048_576, "/api/production/instruments": 30 * 1_048_576, "/api/shipping/upd-files": 30 * 1_048_576,
+    path_limits={"/api/techcards/kitsets": 30 * 1_048_576, "/api/production/vswr": 17 * 1_048_576, "/api/production/instruments": 30 * 1_048_576, "/api/shipping/upd-files": 30 * 1_048_576,
                  "/api/procurement/invoice-files": 30 * 1_048_576, "/api/receiving/files": 30 * 1_048_576, "/api/stock/receipts/scan": 21 * 1_048_576,
                  "/api/stock/scan/agent/jobs": 21 * 1_048_576,
                  # МФУ: файл на печать (до 20 МБ в окне) и результат скана от агента — не общий 1 МБ (02.12: Пантум «тело слишком большое»).

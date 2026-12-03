@@ -37,7 +37,7 @@ def command_timeout(row) -> timedelta:
 
 def agent_limit_s(row) -> int | None:
     """The agent's limit for a long op of this session, sent with each command (`limit_s`); None — the agent's own
-    120 s. An agent that does not know the field keeps 120 s (2.13.9 honours it)."""
+    120 s. An agent that does not know the field keeps 120 s (2.14.3 honours it)."""
     scale = timeout_scale(row)
     return math.ceil(AGENT_LIMIT_S * scale) if scale > 1 else None
 BENCH_IDLE = timedelta(hours=12)   # a bench session idle in `ready` this long is closed and frees the instrument
