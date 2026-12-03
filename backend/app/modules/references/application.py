@@ -1646,6 +1646,55 @@ def set_coax_diameters(command: SetCoaxDiametersCommand, uow: UnitOfWork) -> Tec
     return record
 
 
+def load_generic_connectors(document, actor: Actor, now: datetime, uow: UnitOfWork, *, dry_run: bool = False) -> dict[str, object]:
+    """«Общий стандарт» connectors of БД.КОАКС from `coax-connectors-generic.json` (owner 02.12.2026: when the maker is
+    unknown but the series is known — one card per series and gender, maker «общий стандарт», «КСВН по полосам» from
+    the series' interface standard where a reliable source exists; the source stays in the row for the audit only).
+    Idempotent, run by `load_cables`: a missing generic row is created; an existing one gets only empty band cells; a
+    maker's row is never touched (generic articles end in «(общий стандарт)»)."""
+    from .coax_vswr import GENERIC_MAKER
+    from .coax_vswr_bands import VSWR_BANDS_COLUMN, VSWR_BANDS_SOURCE_COLUMN, bands_problem, bands_text, parse_vswr_bands
+
+    entries = []
+    for position, item in enumerate(document.get("connectors") or []):
+        article = " ".join(str(item.get("article") or "").split())
+        kind = " ".join(str(item.get("type") or "").split())
+        if not article.endswith(f"({GENERIC_MAKER})") or not kind:
+            raise ValueError(f"Общий разъём №{position + 1}: нужен тип и артикул, оканчивающийся «({GENERIC_MAKER})»")
+        bands = item.get("bands") or []
+        if bands and (bands_problem(bands) or not str(item.get("source") or "").strip()):
+            raise ValueError(f"{article}: полосы КСВН не читаются или нет источника")
+        entries.append({"article": article, "type": kind, "source": " ".join(str(item.get("source") or "").split()),
+                        "bands": bands_text(parse_vswr_bands(bands)) if bands else ""})
+    created: list[str] = []
+    filled: list[str] = []
+    with uow:
+        existing = {" ".join(str(record.fields.get("Артикул") or record.fields.get("coaxArticle") or "").casefold().split()): record
+                    for record in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=40_000)}
+        for entry in entries:
+            record = existing.get(entry["article"].casefold())
+            band_cells = ({VSWR_BANDS_COLUMN: entry["bands"], VSWR_BANDS_SOURCE_COLUMN: entry["source"]}
+                          if entry["bands"] else {})
+            if record is None:
+                record = TechOperationRecord.create(
+                    tab=TechOperationTab.COAX, display_text=entry["article"], search_text="", source_sheet="",
+                    sort_key=f"99999 {entry['article']}", edited_in_erp=True,
+                    fields={"Артикул": entry["article"], "Тип/Серия": entry["type"], "Производитель": GENERIC_MAKER,
+                            "Провод": "", **band_cells})
+                created.append(entry["article"])
+            elif band_cells and not str(record.fields.get(VSWR_BANDS_COLUMN) or "").strip():
+                record = replace(record, fields={**record.fields, **band_cells}, edited_in_erp=True)
+                filled.append(entry["article"])
+            else:
+                continue
+            uow.tech_operations.save(replace(record, normalized_search=_search_text(record)))
+        _audit("references.coax_generic_connectors_loaded", actor, now, {
+            "created": len(created), "filled": len(filled), "dry_run": dry_run}, uow)
+        if not dry_run:
+            uow.commit()
+    return {"connectors": len(entries), "created": created, "filled": filled}
+
+
 def fill_connector_vswr_bands(document, actor: Actor, now: datetime, uow: UnitOfWork, *, dry_run: bool = False) -> dict[str, object]:
     """«КСВН по полосам» of the БД.КОАКС connectors from `coax-connector-vswr-bands.json` (owner 01.12.2026: the norm by
     the components takes each connector's VSWR in the actual band). Idempotent, run by `load_cables` on every update:
