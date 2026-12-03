@@ -1,5 +1,5 @@
 // «ОТК» → «Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики — по дефектам и по проверке коаксиалов»).
-// Два СТО из docs/quality, текстом в ERP: оглавление по разделам, «Печать / PDF» (диалог печати браузера, «Сохранить как
+// Три СТО из docs/quality, текстом в ERP: оглавление по разделам, «Печать / PDF» (диалог печати браузера, «Сохранить как
 // PDF») и «Скачать PDF» — СТО в оформлении владельца (титул, «УТВЕРЖДАЮ»), выпущенный scripts/quality/sto_pdf.mjs
 // в docs/quality/pdf. Текст подгружается отдельным куском сборки при открытии, а не вместе со всем приложением. Тот же документ
 // открывает кнопка «Методика проверки» стенда ВАЦ.
@@ -7,11 +7,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { MarkdownText, headingAnchor, parseMarkdown } from "./MarkdownText";
 import { openPrintHtml } from "./print";
 import sto001Pdf from "../../docs/quality/pdf/sto-frak-001-2026.pdf?url";
+import sto003Pdf from "../../docs/quality/pdf/sto-frak-003-2026.pdf?url";
 import sto002Pdf from "../../docs/quality/pdf/sto-frak-002-2026.pdf?url";
 import "./VnaWizard.css";
 import "./productionRegistry.css";
 
-export type MethodDocId = "sto-002" | "sto-001";
+export type MethodDocId = "sto-002" | "sto-001" | "sto-003";
 
 export interface MethodDoc {
   id: MethodDocId;
@@ -31,6 +32,9 @@ export const METHOD_DOCS: readonly MethodDoc[] = [
   { id: "sto-001", designation: "СТО ФРАК-001-2026", title: "Типовые дефекты и критерии приёмки",
     about: "Дефекты жгутов и кабельных сборок по операциям, классы по ГОСТ 15467, методы контроля, действия",
     load: () => import("./sto001Text").then((module) => module.default), pdf: sto001Pdf },
+  { id: "sto-003", designation: "СТО ФРАК-003-2026", title: "Кабельные сборки коаксиальные. Типовые дефекты и критерии приёмки",
+    about: "Дефекты коаксиальных сборок по операциям: резка, разделка, пайка, обжим, КСВН и затухание",
+    load: () => import("./sto003Text").then((module) => module.default), pdf: sto003Pdf },
 ];
 
 const plain = (text: string) => text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
@@ -104,10 +108,11 @@ export function MethodDocument({ doc, extra }: { doc: MethodDoc; extra?: ReactNo
 }
 
 function urlDoc(): MethodDocId {
-  return new URLSearchParams(window.location.search).get("doc") === "sto-001" ? "sto-001" : "sto-002";
+  const doc = new URLSearchParams(window.location.search).get("doc");
+  return doc === "sto-001" || doc === "sto-003" ? doc : "sto-002";
 }
 
-/** «ОТК → Методики»: список СТО слева, выбранный — справа (`&doc=sto-001` в адресе — сразу «Типовые дефекты»). */
+/** «ОТК → Методики»: список СТО слева, выбранный — справа (`&doc=sto-001` / `&doc=sto-003` в адресе — сразу нужный СТО). */
 export function QualityMethods() {
   const [current, setCurrent] = useState<MethodDocId>(urlDoc);
   const doc = METHOD_DOCS.find((item) => item.id === current) ?? METHOD_DOCS[0];
