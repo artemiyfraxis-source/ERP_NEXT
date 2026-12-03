@@ -3,7 +3,7 @@ import { failureText, productionApi, type VswrSerialRow, type VswrTaskOverview }
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { formatNumber } from "./format";
 import { VswrChart } from "./VswrChart";
-import { type VnaBenchItem, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
+import { type VnaBenchItem, type VnaBenchPlan, type VnaBenchTarget, type VnaInstrumentCheck } from "./vnaBenchApi";
 import "./VnaWizard.css";
 
 /* Рабочее место ВАЦ (владелец 02.12.2026): шагов нет — сверху «Что меряем» (VnaConfigurator.tsx), под ним одна главная
@@ -111,12 +111,19 @@ export function VerdictBoard({ item, plan, running, hint }: {
         </> : <span className="num">{norm !== null ? `Норма КСВН ≤ ${vswrText(norm)}` : "Норма не задана — вердикт не ставится"}
           {plan ? ` · ${mhzText(plan.band_mhz[0])}–${mhzText(plan.band_mhz[1])} МГц` : ""}</span>}
         {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+        {verdict?.instrument_check && <InstrumentCheckLine check={verdict.instrument_check} />}
         {hint && <span className="vna-verdict-hint">{hint}</span>}
       </div>
     </div>
     {item && item.trace.length > 0 && <VswrChart trace={item.trace} normMax={norm} rejectZone fineScale={norm !== null && norm < 1.2}
       maxVswr={verdict?.worst_vswr ?? null} maxMhz={verdict?.worst_mhz ?? null} uncertainty={item.plan?.uncertainty ?? null} height={320} />}
   </section>;
+}
+
+/** Сверка поправки S2VNA с расчётом ERP: спокойно, когда сходится; жёлтым — когда нет (вердикт от неё не зависит). */
+export function InstrumentCheckLine({ check }: { check: VnaInstrumentCheck }) {
+  return <span className={check.status === "ok" ? "vna-verdict-reason" : "vna-verdict-reason tone-warn"}
+    data-check={check.status}>{check.line}</span>;
 }
 
 /** Ход калибровки АКМ: секунды с начала команды и полоса до обычной длительности. */

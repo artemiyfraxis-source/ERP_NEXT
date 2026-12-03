@@ -7,7 +7,7 @@ from hashlib import sha256
 from typing import Annotated, Callable, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import Field, ValidationError, model_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -388,6 +388,27 @@ def agent_session_status(session_id: UUID, request: Request,
                 commands=[dict(command_id=str(c.id), status=c.status,
                                expected_version=c.expected_version, expected_step=c.expected_step)
                           for c in commands])
+
+
+@router.get("/api/stock/vna/sessions/{session_id}/deembed/{file_sha256}")
+def agent_deembed_file(session_id: UUID, file_sha256: Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")], request: Request,
+                       agent: Annotated[Principal, Depends(scan_agent_principal)], uow_factory: UowFactory,
+                       production_factory: Factory):
+    """Agent ≥ 2.14.0: the .s2p network S2VNA de-embeds on one port, named by its SHA-256 in an apply_screen of this
+    session (owner 02.12.2026). Only the PC holding the session gets it; the agent checks the hash before loading."""
+    machine_id = _queue(lambda: agent_machine(
+        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    from .vna_bench_api import deembed_file
+
+    with _errors():
+        with production_factory() as uow:
+            row = VnaSessionRepository(uow.session).get(session_id)
+            if row.machine_id != machine_id:
+                raise HTTPException(403, "Сессия выдана другому ПК")
+            if row.state in TERMINAL:
+                raise SessionConflict("Сессия завершена")
+            content = deembed_file(uow, row, file_sha256)
+    return Response(content, media_type="application/octet-stream")
 
 
 @router.post("/api/stock/vna/commands/{command_id}/result")
