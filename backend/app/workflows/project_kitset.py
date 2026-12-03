@@ -1005,6 +1005,8 @@ class ChangeProjectStageCommand:
     reason: str = ""
     preview_token: str = ""
     confirm_cancel: bool = False
+    # Перевод в «ОТК», хотя не всё сделано / не всё в коробках: подтверждён человеком (без него — 409 `not_ready`).
+    confirm_not_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -1039,7 +1041,7 @@ def change_project_stage(
         return ProjectStageChange(change_stage(change, uow_factory()), plan, state)
     events, cascade = stage_cascade.apply_stage_change(
         change, cascade_factory(), preview_token=str(command.preview_token or "").strip(),
-        confirm_cancel=command.confirm_cancel,
+        confirm_cancel=command.confirm_cancel, confirm_not_ready=command.confirm_not_ready,
     )
     return ProjectStageChange(events, plan, state, cascade)
 
@@ -1065,6 +1067,7 @@ class ChangeProjectStatusCommand:
     field: str = ""
     # Этап: подтверждена отмена заданий с выполненной работой (`ChangeProjectStageCommand.confirm_cancel`).
     confirm_cancel: bool = False
+    confirm_not_ready: bool = False
 
 
 def change_project_status(
@@ -1111,6 +1114,7 @@ def change_project_status(
     return change_project_stage(ChangeProjectStageCommand(
         project=project, value=value, actor=command.actor, now=command.now, reason=command.text,
         preview_token=command.preview_token, confirm_cancel=command.confirm_cancel,
+        confirm_not_ready=command.confirm_not_ready,
     ), state, uow_factory)
 
 

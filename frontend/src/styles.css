@@ -4651,6 +4651,10 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .stage-dialog-body { display: grid; gap: 10px; max-height: calc(100vh - 240px); overflow-y: auto; overflow-x: hidden; padding-right: 2px; min-width: 0; }
 .stage-dialog-kbs { table-layout: auto; }
 .stage-dialog-kbs td, .stage-dialog-kbs th { overflow-wrap: anywhere; }
+.stage-dialog-ready .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stage-dialog-ready, .stage-dialog-ready th, .stage-dialog-ready td { background: transparent; color: var(--foreground); }
+.stage-dialog-ready thead th { color: var(--muted-foreground); }
+.stage-dialog-warn .stage-dialog-ready { margin: 4px 0 6px; }
 .stage-cascade { display: grid; gap: 6px; font-size: 13px; }
 .stage-cascade h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
 .stage-cascade ul { margin: 2px 0 0; padding-left: 18px; }

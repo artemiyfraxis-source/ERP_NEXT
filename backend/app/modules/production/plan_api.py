@@ -84,6 +84,8 @@ class PlanEventPayload(BaseModel):
     preview_token: str = Field(default="", max_length=64)
     # «Этап КБ»: человек подтвердил отмену заданий с выполненной работой; без него — 409 со списком.
     confirm_cancel: bool = False
+    # «Этап КБ» «ОТК»: человек подтвердил перевод, хотя не всё сделано / не всё в коробках; без него — 409 `not_ready`.
+    confirm_not_ready: bool = False
 
 
 class KbProgressPayload(BaseModel):
@@ -389,6 +391,7 @@ def save_plan_event(
                 project=payload.project, value=payload.value, kb=payload.item_index,
                 reason=payload.reason or payload.text, actor=principal.actor, now=now,
                 preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
+                confirm_not_ready=payload.confirm_not_ready,
             ), state, uow_factory)
         except StageChangeConflict as error:
             raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error
