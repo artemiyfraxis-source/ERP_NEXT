@@ -38,6 +38,9 @@ def test_vswr_cell_is_free_text_with_a_decimal_comma(text, value):
     ("1,07 (0–1 ГГц); 1,09 (0–3 ГГц); 1,22 (0–6 ГГц)", 1.22), ("1,15 / 1,25 / 1,35", 1.35),
     # the band written before the value: «0–6 ГГц: 1,25» — the 0 of the band is not the VSWR
     ("0–6 ГГц: 1,25", 1.25), ("0-12 ГГц: 1,3", 1.3),
+    # review #1135: a count, a size or a condition next to the value is not the worst band
+    ("1,25 (2 шт)", 1.25), ("1,2 (кабель 1,5 мм)", 1.2), ("1,25 при 2", 1.25), ("1,25 при F=2", 1.25),
+    ("1,25 при f=2,5", 1.25), ("1,3 (4 слоя 2)", 1.3),
     # strings of the repo's connector data stay as they were
     ("≤1,398 до 12,4 ГГц (1,15 + 0,02·f; ориентир — Радиолаб, серия SMA)", 1.398), ("≤1,60", 1.6), ("1,35", 1.35),
 ])
