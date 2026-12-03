@@ -29,7 +29,7 @@ const card = (extra: Partial<QcItemCard> = {}, item: Partial<QcItemCard["item"]>
   ],
   vswr: null, measurements: [], attempts: [],
   instruments: [{ id: "si10", inventory_number: "СИ.010", name: "Рулетка", verification_due: "2027-09-01T00:00:00" }],
-  defects: [{ code: "4.8.16", section: "4.8", defect: "КСВН вне нормы", criterion: "КСВН больше нормы", class: "Значительный" }],
+  defects: [{ code: "5.8.1", section: "5.8", designation: "СТО ФРАК-003-2026", defect: "КСВН вне нормы", criterion: "КСВН больше нормы", class: "Значительный" }],
   sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" },
   machine: { vna: true, analyser_id: "vna", link: "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3" },
   ...extra,
@@ -96,11 +96,12 @@ it("sends an item to rework with a reason and records a reject prefilled from a 
 
   fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
   const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
-  expect(within(reject).getByRole("combobox")).toHaveValue("4.8.16");
+  expect(within(reject).getByRole("combobox")).toHaveValue("5.8.1");
+  expect(within(reject).getByText(/Причина \(СТО ФРАК-003-2026\)/)).toBeInTheDocument();
   expect(within(reject).getByLabelText("Описание")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
   fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", {
-    version: 2, decision: "reject", defect_character: "4.8.16 КСВН вне нормы", defect_description: "КСВН 2,31 при 9 400 МГц > 1,99" }));
+    version: 2, decision: "reject", defect_character: "5.8.1 КСВН вне нормы", defect_description: "КСВН 2,31 при 9 400 МГц > 1,99" }));
 });
 
 it("shows why an item cannot be checked yet and offers no actions to a viewer", async () => {

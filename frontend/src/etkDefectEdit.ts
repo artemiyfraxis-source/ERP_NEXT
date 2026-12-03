@@ -78,7 +78,7 @@ export function serializeDefects(draft: DefectsEdit, original: string): string {
 }
 
 const NUMBER = /^(\s*)\d+([.)])/;
-/** Хвостовая строка карточек по СТО ФРАК-001-2026: после дефектов, с точкой на конце. */
+/** Хвостовая строка карточек по СТО ФРАК-001-2026 / -003-2026: после дефектов, с точкой на конце. */
 const CRITERIA = /^критерии, метод контроля/i;
 
 type RawBlock = { lines: string[]; heading: boolean; intro: string[]; groups: number[] };

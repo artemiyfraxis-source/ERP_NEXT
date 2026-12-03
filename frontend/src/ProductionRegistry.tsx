@@ -24,11 +24,16 @@ const STATUS_TONE: Record<RegistryStatus, Tone> = {
   [CANCELLED_STATUS]: "neutral",
 };
 const VERDICT_TONE: Record<string, Tone> = { pass: "success", border: "warning", fail: "danger" };
-/** Методика строки плана: КСВН — СТО ФРАК-002, остальное — типовые дефекты СТО ФРАК-001 («ОТК → Методики»). */
-const METHOD_DOC: Record<CheckKind, "sto-002" | "sto-001" | ""> = {
-  visual: "sto-001", dimensions: "sto-001", marking: "sto-001", vswr: "sto-002", continuity: "sto-001", insulation: "sto-001", passport: "sto-002",
-};
-const DOC_NAME = { "sto-002": "СТО ФРАК-002-2026", "sto-001": "СТО ФРАК-001-2026" } as const;
+/** Методики строки плана («ОТК → Методики»): СТО, названные в «Основании» строки (так коаксиальный осмотр сам приводит к
+ *  СТО ФРАК-003-2026); КСВН и паспорт — всегда метод СТО ФРАК-002 и критерии СТО ФРАК-003; прочее без названия — СТО ФРАК-001. */
+const DOC_BY_NUMBER = { "001": "sto-001", "002": "sto-002", "003": "sto-003" } as const;
+const ALWAYS_DOCS: Partial<Record<CheckKind, readonly ("sto-001" | "sto-002" | "sto-003")[]>> = { vswr: ["sto-002", "sto-003"], passport: ["sto-002", "sto-003"] };
+function methodDocs(check: { kind: CheckKind; source?: string | null }): ("sto-001" | "sto-002" | "sto-003")[] {
+  const named = [...(check.source ?? "").matchAll(/СТО ФРАК-(00[123])-2026/g)].map((match) => DOC_BY_NUMBER[match[1] as keyof typeof DOC_BY_NUMBER]);
+  const docs = [...new Set([...named, ...(ALWAYS_DOCS[check.kind] ?? [])])];
+  return docs.length ? docs.sort() : ["sto-001"];
+}
+const DOC_NAME = { "sto-001": "СТО ФРАК-001-2026", "sto-002": "СТО ФРАК-002-2026", "sto-003": "СТО ФРАК-003-2026" } as const;
 const VSWR_MODE = { all: "каждое изделие", sample: "выборка", none: "не проверять" } as const;
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
@@ -227,7 +232,7 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
             <td><Criterion text={check.criterion} /></td>
             <td>{check.source || empty}</td>
             <td>{check.tools || empty}</td>
-            <td>{METHOD_DOC[check.kind] ? <a className="link-button" href={`?section=quality&tab=methods&doc=${METHOD_DOC[check.kind]}`} target="_blank" rel="noopener">{DOC_NAME[METHOD_DOC[check.kind] as "sto-001" | "sto-002"]}</a> : empty}</td>
+            <td>{methodDocs(check).length ? methodDocs(check).map((doc, index) => <span key={doc}>{index > 0 && ", "}<a className="link-button" href={`?section=quality&tab=methods&doc=${doc}`} target="_blank" rel="noopener">{DOC_NAME[doc]}</a></span>) : empty}</td>
           </tr>)}</tbody>
         </table></div> : <p className="empty">План ОТК не найден: у задания нет выданной ЭТК.</p>}
         {plan && (plan.instruments.length > 0 || plan.missing_instruments.length > 0) && <p className="reg-card-tools">

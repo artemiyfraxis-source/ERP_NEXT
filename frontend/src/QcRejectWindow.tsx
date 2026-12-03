@@ -10,7 +10,24 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
 
-/** «Брак…» изделия (план ОТК v2 §2.4): причина — типовой дефект СТО ФРАК-001, описание обязательно. */
+type DefectRow = { code: string; section: string; designation?: string };
+
+/** Код типового дефекта «КСВН вне нормы»: строка плана раздела 5.8 (СТО-003; раньше 4.8.16 в СТО-001); плана нет — 5.8.1. */
+export const vswrDefectCode = (defects: DefectRow[]): string =>
+  (defects.find((row) => row.code === "5.8.1") ?? defects.find((row) => row.section === "5.8" || row.section.startsWith("5.8."))
+    ?? defects.find((row) => row.code === "4.8.16"))?.code ?? "5.8.1";
+
+/** Обозначения СТО строк через «, »; у строк без обозначения (старый ответ) — запасное. */
+export const defectStandards = (defects: DefectRow[], fallback: string): string =>
+  [...new Set(defects.map((row) => row.designation || fallback))].join(", ") || fallback;
+
+/** Подпись группы разделов: «СТО ФРАК-003-2026, раздел 5.8» — когда в списке больше одного СТО, иначе «Раздел 5.8». */
+export const sectionLabel = (defects: DefectRow[], section: string, fallback: string): string => {
+  const row = defects.find((item) => item.section === section);
+  return new Set(defects.map((item) => item.designation || fallback)).size > 1 ? `${row?.designation || fallback}, раздел ${section}` : `Раздел ${section}`;
+};
+
+/** «Брак…» изделия (план ОТК v2 §2.4): причина — типовой дефект СТО (001 или 003), описание обязательно. */
 export function QcRejectWindow({ number, defects, sto, prefill, busy, error, close, submit }: {
   number: string;
   defects: QcItemCard["defects"];
@@ -34,14 +51,14 @@ export function QcRejectWindow({ number, defects, sto, prefill, busy, error, clo
     <form className="panel qc-reject" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) submit(character, description.trim()); }}>
       <div className="manual-stock-head"><h2>Брак · {number}</h2></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <label>Причина ({sto.designation})
+      <label>Причина ({defectStandards(defects, sto.designation)})
         <select name="reason" value={reason} disabled={busy} onChange={(event) => {
           const row = defects.find((item) => item.code === event.target.value);
           setReason(event.target.value);
           if (row && !description.trim()) setDescription(row.criterion);
         }}>
           <option value="">— выберите типовой дефект —</option>
-          {sections.map((section) => <optgroup key={section} label={`Раздел ${section}`}>
+          {sections.map((section) => <optgroup key={section} label={sectionLabel(defects, section, sto.designation)}>
             {defects.filter((row) => row.section === section).map((row) =>
               <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
           </optgroup>)}

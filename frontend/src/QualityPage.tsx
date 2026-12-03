@@ -19,7 +19,7 @@ import { useCanPrint } from "./rights";
 import { QcBoardView, type QcTypeFilter } from "./QcBoard";
 import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
-import { QcDecisionWindow } from "./QcRejectWindow";
+import { QcDecisionWindow, defectStandards, sectionLabel, vswrDefectCode } from "./QcRejectWindow";
 import { QualityMethods } from "./QualityMethods";
 import { qualityApi, type PassportQueue, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
 import "./quality.css";
@@ -321,7 +321,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         setDraft({ instrumentIds: planned.length ? planned : validIds(savedInstruments()) });
       }
       if (draft.reason === "vswr") {
-        const row = loaded.defects.find((item) => item.code === "4.8.16");
+        const row = loaded.defects.find((item) => item.code === vswrDefectCode(loaded.defects));
         setDraft(row ? { reason: row.code, character: `${row.code} ${row.defect}` } : { reason: OTHER_REASON, character: "КСВН выше нормы" });
       }
     }).catch((reason) => {
@@ -426,10 +426,10 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
             disabled={busy} value={draft.rejected} onChange={(event) => setDraft({ rejected: event.target.value })} /></label>
           <span className="qc-left" role="status">В коробке {available} шт{Number.isInteger(accepted + rejected) && accepted + rejected !== available ? ` · не распределено ${available - accepted - rejected}` : ""}</span>
           {rejected > 0 && <>
-            <label className="qc-reason">Причина брака ({plan?.sto.designation ?? "СТО ФРАК-001-2026"})
+            <label className="qc-reason">Причина брака ({defectStandards(plan?.defects ?? [], plan?.sto.designation ?? "СТО ФРАК-001-2026")})
               <select name="reason" disabled={busy} value={draft.reason} onChange={(event) => pickReason(event.target.value)}>
                 <option value="">— выберите типовой дефект —</option>
-                {sections.map((section) => <optgroup key={section} label={`Раздел ${section}`}>
+                {sections.map((section) => <optgroup key={section} label={sectionLabel(plan!.defects, section, plan?.sto.designation ?? "СТО ФРАК-001-2026")}>
                   {plan!.defects.filter((row) => row.section === section).map((row) => <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
                 </optgroup>)}
                 <option value={OTHER_REASON}>Другая причина…</option>

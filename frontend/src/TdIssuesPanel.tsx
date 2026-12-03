@@ -105,8 +105,12 @@ export function TdIssuesPanel({ cardId, canEdit }: { cardId: string; canEdit: bo
   }
   async function printSto() {
     setError("");
-    try { openStoPrint(await getSto()); }
-    catch (reason) { setError(failureText(reason, "СТО не открыт")); }
+    try {
+      // СТО-001 и СТО-003 одним листом печати; нет СТО-003 на сервере — только основной.
+      const [main, coax] = await Promise.all([getSto(), getSto("003").catch(() => null)]);
+      openStoPrint(coax ? [main, coax] : main);
+    }
+    catch (reason) { setError(failureText(reason, "СТО не открыты")); }
   }
 
   const canPrint = useCanPrint();

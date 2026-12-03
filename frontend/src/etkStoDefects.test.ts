@@ -5,11 +5,14 @@ import { describe, expect, it } from "vitest";
 import { defectsDraft, serializeDefects } from "./etkDefectEdit";
 import { DEFECT_SCENES, defectArt, defectSceneArt, defectSceneId } from "./etkDefectArt";
 import { parseDefects, STO_ROW } from "./etkOperation";
+import { STO_CODE_MAP } from "./etkStoCodeMap";
 import { STO_SCENES } from "./etkStoScenes";
+import { figuresForDefect, indexStdFigures } from "./stdFigures";
+import type { StdFigure } from "./api";
 
 declare const process: { cwd(): string };
 
-type Sto = { sections: StoNode[]; moved_codes?: Record<string, string> };
+type Sto = { sections: StoNode[]; moved_codes?: Record<string, string>; code_map?: Record<string, string> };
 type StoNode = { rows?: Array<{ code: string; defect: string }>; subsections?: StoNode[] };
 type Template = { code: string; record: { defects: string } };
 
@@ -173,5 +176,33 @@ describe("форма правки: тексты по СТО ФРАК-001-2026 т
     expect(reread.intro).toHaveLength(2);
     expect(reread.groups.map((group) => group.items.map((item) => item.name))).toEqual(
       draft.groups.map((group) => group.items.map((item) => item.name)));
+  });
+});
+
+describe("СТО ФРАК-003-2026: заголовок, коды и закреплённые ЭТК", () => {
+  const text = "ТИПОВЫЕ ДЕФЕКТЫ — по СТО ФРАК-003-2026, разд. 5.3 «Монтаж корпуса»:\n1. Критические — не допускаются:\n" +
+    "5.3.2 Разъём: не дослан до упора; 5.3.3 Разъём: гексагон болтается.\n" +
+    "Критерии, метод контроля и действие — по СТО ФРАК-003-2026; при расхождении приоритет у КД и ДИ изготовителя.";
+
+  it("parses rows under a «по СТО ФРАК-003-2026, разд. 5.x» header (no «ред. N») like 001 ones", () => {
+    const parsed = parseDefects(text);
+    expect(parsed.intro[0]).toMatch(/^ТИПОВЫЕ ДЕФЕКТЫ — по СТО ФРАК-003-2026, разд. 5.3/);
+    expect(parsed.intro[1]).toMatch(/^Критерии, метод контроля и действие/);
+    expect(parsed.groups[0].items.map((item) => item.name)).toEqual(["5.3.2 Разъём: не дослан до упора", "5.3.3 Разъём: гексагон болтается"]);
+    expect(serializeDefects(defectsDraft(text), text).split("\n")[0]).toBe(text.split("\n")[0]);
+  });
+
+  it("keeps the old→new code table equal to code_map of the JSON", () => {
+    expect(STO_CODE_MAP).toEqual(sto003.code_map);
+    expect(Object.keys(STO_CODE_MAP)).toHaveLength(58);
+  });
+
+  it("a pinned ETK with old coax codes still gets its scene and its standard figures (moved to new codes)", () => {
+    const figure = { id: "f1", sto_code: "5.6.3", position: 1, role: "defect", caption: "ГОСТ Р 72182", sha256: "a".repeat(64) } as unknown as StdFigure;
+    const index = indexStdFigures([figure]);
+    expect(figuresForDefect(index, "4.8.3 Разъём: оплётка разошлась")).toEqual([figure]);
+    expect(figuresForDefect(index, "5.6.3 Разъём: оплётка разошлась")).toEqual([figure]);
+    expect(figuresForDefect(index, "4.3.1 Матрица")).toEqual([]);
+    for (const [old, code] of Object.entries(STO_CODE_MAP)) expect(defectSceneId(`${old} x`)).toBe(defectSceneId(`${code} x`));
   });
 });
