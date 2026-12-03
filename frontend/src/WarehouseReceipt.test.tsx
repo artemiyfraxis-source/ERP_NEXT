@@ -609,6 +609,8 @@ it("«Принять» says what the line lacks instead of opening the window; a
   expect(screen.getByLabelText("№ УПД *")).toHaveAttribute("aria-invalid", "true");
   expect(cellOf("Артикул")).not.toHaveAttribute("aria-invalid");
   fireEvent.change(screen.getByLabelText("№ УПД *"), { target: { value: "—" } });
+  expect(screen.getByLabelText("№ УПД *")).not.toHaveAttribute("aria-invalid");
+  expect(screen.queryByText("Укажите № УПД поставки или «—», если УПД нет")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
   expect(await screen.findByText("Укажите тип и наименование")).toBeInTheDocument();
   expect(screen.getByLabelText("№ УПД *")).not.toHaveAttribute("aria-invalid");

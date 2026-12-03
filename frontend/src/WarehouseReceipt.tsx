@@ -176,6 +176,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   const setHead = (key: HeaderKey, value: string) => {
     setHeader((current) => ({ ...current, [key]: value, ...(key === "supplier" ? { supplier_inn: "" } : {}) }));
+    // the № УПД a refused line waited for is being typed: its error and the red field go
+    if (key === "upd_number") {
+      setLines((current) => current.map((line) => (line.error && line.problem?.text === line.error && !line.problem.cells.length
+        ? { ...line, error: "", problem: undefined } : line)));
+    }
     if (key === "supplier" || key === "supplier_inn") {
       setLines((current) => current.map((line) => {
         if (!line.learning || line.accepted) return line;
