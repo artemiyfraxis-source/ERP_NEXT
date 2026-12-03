@@ -123,9 +123,14 @@ def _usable_links(eligible):
 
 
 def _find_port_adapters(instrument, assets, band):
-    """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None)."""
+    """(adapters of ports 1 and 2 | None for the old cable-end plane, problem text | None).
+
+    A permanent port adapter is a child card of the VNA or of a test cable (owner 16.11.2026: accessories are shared
+    between instruments, so the adapter may be bound to the cable it sits on instead of the VNA)."""
+    cables = {a.id for a in assets if a.rf.role == "test_cable"}
     children = [(a, a.number, a.rf) for a in assets
-                if a.parent_id == instrument.id and a.id != instrument.id and a.available and a.quantity >= 1]
+                if (a.parent_id == instrument.id or a.parent_id in cables) and a.id != instrument.id and a.available
+                and a.quantity >= 1]
     chosen, problem = select_port_adapters(children)
     if problem:
         return None, problem
@@ -144,8 +149,10 @@ def _port_routes(port, permanent, target, links, limits):
         return _paths(port, target, links, **limits)
     inner, outer = port_adapter_sides(permanent.rf)
     # Only port cables sit between the VNA port and its permanent adapter (the bench refuses anything else there).
-    prefixes, cut = _paths(port, permanent.rf.interfaces[inner], [a for a in links if a.rf.role == "test_cable"],
-                           **limits)
+    # An adapter bound to a cable card sits on that very cable.
+    cables = [a for a in links if a.rf.role == "test_cable"]
+    own = [a for a in cables if a.id == permanent.parent_id]
+    prefixes, cut = _paths(port, permanent.rf.interfaces[inner], own or cables, **limits)
     tails, cut_tail = _paths(permanent.rf.interfaces[outer], target, [a for a in links if a.rf.role == "adapter"],
                              strict=True, **limits)
     combined = sorted(((*prefix, Leg(permanent, inner), *tail) for prefix in prefixes for tail in tails), key=len)

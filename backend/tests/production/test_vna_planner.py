@@ -317,3 +317,20 @@ def test_one_port_reversal_uses_port_adapter_plane():
     assert first["measurement"]["port_adapter"]["label"] == "СИ.006"
     assert first["calibration_plane"]["interface"] == "3.5mm вилка, штырь"
     assert permanent[0].id.hex not in str(first["measurement"]["steps"]).replace("-", "")
+
+
+def test_port_adapter_may_be_bound_to_its_cable_card():
+    """Owner 16.11.2026: accessories are shared between VNAs — СИ.006 may be a child of cable СИ.100, СИ.007 of СИ.101."""
+    vna, _, _, kit, acm, ff35 = port_fixture()
+    cables = [asset("test_cable", port("N", True), port("SMA", True), label=f"СИ.10{n}", number=f"СИ.10{n}")
+              for n in (0, 1)]
+    permanent = [asset("adapter", port("3.5mm", True), port("3.5mm", False), label=f"СИ.00{n}",
+                       parent_id=cable.id, number=f"СИ.00{n}") for n, cable in zip((6, 7), cables)]
+    simple = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA")
+    result = plan(vna, (port("SMA", False),) * 2, *cables, *permanent, kit, acm, ff35, simple)
+    assert result["status"] == "qualified" and result["calibration_method"] == "АКМ"
+    assert [m["port_adapter"]["label"] for m in result["measurement_connections"]] == ["СИ.006", "СИ.007"]
+    # each port's cable is the one its adapter is bound to
+    assert [[s["label"] for s in m["steps"] if s["role"] == "test_cable"] for m in result["measurement_connections"]] == [
+        ["СИ.100"], ["СИ.101"]]
+    assert tail_labels(result) == [["СИ.008/009", "SMA"]] * 2
