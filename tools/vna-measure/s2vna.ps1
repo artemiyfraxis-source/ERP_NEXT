@@ -302,8 +302,9 @@ function Get-VnaScreenPresets {
         [pscustomobject]@{ Name = 'ОТК — переход'; Purpose = 'замер переходника (пункт 4)'; Measuring = $true; Stimulus = $full; Split = 8
             Traces = @((New-VnaPresetTrace S11 SWR $swrNorm Swr), (New-VnaPresetTrace S21 MLOG $lossAdapter Loss),
                        (New-VnaPresetTrace S12 MLOG $lossAdapter Loss), (New-VnaPresetTrace S22 SWR $swrNorm Swr)) }
-        [pscustomobject]@{ Name = 'ОТК — кабельная сборка'; Purpose = 'сборка с двух сторон, полоса и норма по ЭТК'; Measuring = $false; Stimulus = $null; Split = 5
-            Traces = @((New-VnaPresetTrace S11 SWR $swrAssembly Assembly), (New-VnaPresetTrace S21 MLOG $lossAssembly), (New-VnaPresetTrace S22 SWR $swrAssembly Assembly)) }
+        [pscustomobject]@{ Name = 'ОТК — кабельная сборка'; Purpose = 'сборка с двух сторон, полоса и норма по ЭТК'; Measuring = $false; Stimulus = $null; Split = 8
+            Traces = @((New-VnaPresetTrace S11 SWR $swrAssembly Assembly), (New-VnaPresetTrace S21 MLOG $lossAssembly AssemblyLoss),
+                       (New-VnaPresetTrace S12 MLOG $lossAssembly AssemblyLoss), (New-VnaPresetTrace S22 SWR $swrAssembly Assembly)) }
         [pscustomobject]@{ Name = 'ОТК — один порт'; Purpose = 'сборка с одной стороны, на другом конце нагрузка (ЭТК CTRL_VSWR_coax)'; Measuring = $false; Stimulus = $null; Split = 3
             Traces = @((New-VnaPresetTrace S11 SWR $swrAssembly Assembly), (New-VnaPresetTrace S11 MLOG $overview)) }
         [pscustomobject]@{ Name = 'Проверка калибровки (нагрузка)'; Purpose = 'нагрузка 6650F27 на каждом порту (пункт 3)'; Measuring = $true; Stimulus = $full; Split = 3
@@ -450,7 +451,7 @@ function Set-VnaScreen {
     $null = Assert-VnaInstrumentIdentity $Connection
     $presetSpec = Get-VnaScreenPreset $Preset
     $byKind = @{}
-    foreach ($kind in 'Swr', 'Loss', 'Assembly', 'Cal') { $byKind[$kind] = @(Get-VnaScreenLimitSegments $presetSpec $Limits $kind) }
+    foreach ($kind in 'Swr', 'Loss', 'Assembly', 'AssemblyLoss', 'Cal') { $byKind[$kind] = @(Get-VnaScreenLimitSegments $presetSpec $Limits $kind) }
     $title = if ($Limits -and $Limits.Title) { [string]$Limits.Title } else { '' }
     if ($title.Length -gt 256) { $title = $title.Substring(0, 256) }
     $specs = @($presetSpec.Traces)

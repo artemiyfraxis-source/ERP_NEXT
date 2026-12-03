@@ -171,7 +171,7 @@ def test_limit_lines_titles_and_scale_match_tool_for_every_norm(monkeypatch):
 def test_six_screens_match_tool_presets():
     presets = GOLDEN["norms"]["presets"]
     assert [p["name"] for p in presets] == [spec.name for spec in SCREENS.values()]
-    kinds = {None: None, "Swr": "swr", "Loss": "loss", "Assembly": "assembly", "Cal": "cal"}
+    kinds = {None: None, "Swr": "swr", "Loss": "loss", "Assembly": "assembly", "AssemblyLoss": "assembly", "Cal": "cal"}
     for preset, (key, spec) in zip(presets, SCREENS.items()):
         built = screen(key, band_hz=None if spec.full_band else (1e6, 6e9))
         assert built.split == preset["split"] and spec.full_band == (preset["stimulus"] is not None)

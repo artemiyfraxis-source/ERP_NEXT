@@ -52,11 +52,12 @@ def test_working_band_labels_fit_with_left_margin(label_format, dpi):
         bands=(("1", "1,05", "0,05"), ("3", "1,10", "0,10"), ("6", "1,15", "0,10"), ("12", "1,25", "0,20")),
         measurement_date="Замер 16.11.26", impedance_warning="75 Ом — не для 50 Ом тракта",
         measured_on=date(2026, 11, 16), next_control=date(2027, 11, 16),
-        control_short="Контроль 16.11.2027 / 100 сочл.", control_line="следующий контроль: 16.11.2027 или 100 сочленений")
+        control_short="Контроль: до 16.11.2027 или через 100 сочл.", control_line="следующий контроль: 16.11.2027 или через 100 сочленений")
     width, height = FORMATS[label_format]
     template = default_template("instrument", label_format, "qr")
     assert all(e.x_mm >= 2 for e in template.elements if e.id.startswith("table_"))
     layout = render(template, data, PrintSettings(width_mm=width, height_mm=height, dpi=dpi))
     assert not layout.overflow
-    assert any("16.11.2026" in text for text in layout.texts)
+    assert ("Контроль: до 16.11.2027 или через 100 сочл." in layout.texts if width < 90
+           else any("16.11.2027" in text for text in layout.texts))
     assert Image.open(BytesIO(label_png(layout))).size == (round(width * dpi / 25.4), round(height * dpi / 25.4))
