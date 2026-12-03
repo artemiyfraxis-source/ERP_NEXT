@@ -61,7 +61,9 @@ def item_basis(passport: Mapping[str, Any]) -> str | None:
 
 def passport_basis(passport: Mapping[str, Any]) -> tuple[str, UUID | None] | None:
     """(основание, id замера) паспорта с решением «Годно»; иначе None — выдавать в архив нечего."""
-    if passport.get("kind") == ITEM:
+    acceptance = passport.get("acceptance") if isinstance(passport.get("acceptance"), Mapping) else {}
+    if passport.get("kind") == ITEM or acceptance.get("concession"):
+        # Паспорт изделия — по приёмке ОТК; сборка «использовать как есть» — по решению о несоответствии, не по замеру.
         key = item_basis(passport)
         return (key, None) if key else None
     check = next((item for item in passport.get("checks") or () if item.get("kind") == "vswr"), None)

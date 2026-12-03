@@ -27,7 +27,7 @@ from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.qc_items import SAMPLE_MODES, QcReview, ReviewState, latest_reviews
-from app.modules.techcards.etk_builder import otk_control
+from app.modules.techcards.etk_builder import otk_control, vswr_required
 from app.shared.clock import MOSCOW
 from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
@@ -331,6 +331,10 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
         return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     acceptance = acceptance_of(uow_factory, techcards_factory, refs_factory, task, serial, now)
+    if acceptance is not None and withheld(passport, acceptance, document, position):
+        # ЭТК велит мерить сборку, годного замера нет: паспорта нет, хоть ОТК её и приняло (коробкой) — лист без приёмки.
+        passport.update(kind=COAX, withheld=NO_MEASUREMENT)
+        return passport
     if passport["checks"] or _sample_measured(passport) or acceptance is None:
         passport["kind"] = COAX
         if acceptance is not None:
@@ -340,6 +344,15 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
     # Сборка принята ОТК без замера («Контроль КСВН: не проверять», приёмка партией) — паспорт изделия с данными сборки.
     return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now, coax=passport,
                               acceptance=acceptance)
+
+
+def withheld(passport: Mapping[str, Any], acceptance: Mapping[str, Any], document: Mapping[str, Any],
+             position: int) -> bool:
+    """Паспорт принятой сборки задержан (владелец через координатора 03.12.2026): ЭТК требует замер КСВН этого изделия
+    (`etk_builder.vswr_required`), а последний замер не годен или его нет, и решения «использовать как есть» нет."""
+    if acceptance.get("concession") or not vswr_required(passport.get("control"), otk_control(document), position):
+        return False
+    return not any(check.get("kind") == "vswr" and check.get("verdict") == "pass" for check in passport.get("checks") or ())
 
 
 def batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position: int, now: datetime) -> dict[str, Any]:
@@ -366,6 +379,8 @@ def passport_available(passport: Mapping[str, Any]) -> bool:
         return bool(passport.get("quantity"))
     if passport.get("kind") == ITEM:
         return bool(passport.get("acceptance"))
+    if passport.get("withheld"):
+        return False
     return bool(passport.get("checks")) or _sample_measured(passport)
 
 

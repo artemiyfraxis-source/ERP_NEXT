@@ -837,8 +837,18 @@ def otk_control_text(control: Mapping[str, Any] | None) -> str:
 def measure_in_sample(vswr: Mapping[str, Any] | None, otk: Mapping[str, Any] | None, position: int,
                       escalated: bool = False) -> bool:
     """Is unit `position` measured on the VNA: «Контроль КСВН» says so (`vswr_in_sample`) and ОТК inspects it itself
-    (`otk_in_sample`) or the task is escalated to 100 % inspection."""
-    return vswr_in_sample(vswr, position) and (escalated or otk_in_sample(otk, position))
+    (`otk_in_sample`), the ETK says «без проверки» (that skips the ОТК checklist, never the VSWR the ETK requires —
+    owner via the coordinator 03.12.2026) or the task is escalated to 100 % inspection."""
+    mode = otk.get("mode") if isinstance(otk, Mapping) else "all"
+    return vswr_in_sample(vswr, position) and (escalated or mode == "none" or otk_in_sample(otk, position))
+
+
+def vswr_required(vswr: Mapping[str, Any] | None, otk: Mapping[str, Any] | None, position: int) -> bool:
+    """Must unit `position` have its own passing VSWR measurement (or a «использовать как есть» decision) before any
+    passport — of the item or of the batch (owner via the coordinator 03.12.2026): a coax assembly (`vswr` — its
+    «Контроль КСВН», None for anything else) whose ETK measures this unit (`measure_in_sample` without escalation:
+    units outside an ОТК sample follow the sample's result)."""
+    return vswr is not None and measure_in_sample(vswr, otk, position)
 
 
 def vswr_sample_count(control: Mapping[str, Any] | None, quantity: Decimal) -> Decimal:

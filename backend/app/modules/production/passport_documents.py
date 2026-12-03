@@ -285,6 +285,7 @@ class RegisterItem:
     document: PassportDocument | None
     status: str = ""             # состояние изделия («Принято ОТК», «Сдано на ГП», …)
     item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
+    conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -330,15 +331,15 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                 # Готовность — худшее из КСВН и затухания (0226).
                 latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
-    last_review: dict[UUID, tuple[int, bool]] = {}
+    last_review: dict[UUID, tuple[int, bool, bool]] = {}
     for start in range(0, len(ids), 500):
         for serial_id, attempt, state, disposition in session.execute(select(
                 ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt, ProductionQcReviewRow.state,
                 ProductionQcReviewRow.disposition,
         ).where(ProductionQcReviewRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in last_review or attempt > last_review[serial_id][0]:
-                last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or (
-                    state == ReviewState.REJECTED.value and disposition == DefectDisposition.USE_AS_IS.value))
+                conceded = state == ReviewState.REJECTED.value and disposition == DefectDisposition.USE_AS_IS.value
+                last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or conceded, conceded)
     return [RegisterItem(
         task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
         # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
@@ -346,5 +347,6 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         position=serial.position, factory_number=serial.factory_number,
         verdict=latest[serial.id][1] if serial.id in latest else None,
         measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
-        status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False))[1],
+        status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
+        conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
     ) for serial, task in pairs]

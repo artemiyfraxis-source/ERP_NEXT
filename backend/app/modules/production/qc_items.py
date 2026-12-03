@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
-from typing import Callable, Collection, Protocol, Sequence
+from typing import Callable, Collection, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.clock import MOSCOW
@@ -555,14 +555,56 @@ def _superseded(failed: VswrMeasurement, measurements: Sequence[VswrMeasurement]
     return False
 
 
-def failed_latest(measurements: Sequence[VswrMeasurement]) -> set[UUID]:
-    """Изделия, последний замер которых негоден (КСВН или затухание): их по выборке не принимают."""
+def latest_measurements(measurements: Sequence[VswrMeasurement]) -> dict[UUID, VswrMeasurement]:
+    """Последний (по попытке) замер каждого изделия."""
     latest: dict[UUID, VswrMeasurement] = {}
     for measurement in measurements:
         current = latest.get(measurement.serial_id)
         if current is None or measurement.attempt > current.attempt:
             latest[measurement.serial_id] = measurement
-    return {serial_id for serial_id, item in latest.items() if item.outcome is VswrVerdict.FAIL}
+    return latest
+
+
+def failed_latest(measurements: Sequence[VswrMeasurement]) -> set[UUID]:
+    """Изделия, последний замер которых негоден (КСВН или затухание): их по выборке не принимают."""
+    return {serial_id for serial_id, item in latest_measurements(measurements).items() if item.outcome is VswrVerdict.FAIL}
+
+
+# Замер КСВН до паспорта (владелец через координатора 03.12.2026): коаксиальной сборке, которую ЭТК велит мерить
+# (`etk_builder.vswr_required`: «Контроль КСВН» каждое / образец «1 из N», а ОТК проверяет изделие само или «без
+# проверки»), паспорт — ни изделия, ни партии — не выдаётся без годного последнего замера или решения о несоответствии
+# «Использовать как есть» (его № Б-… — в паспорте). Изделия вне выборки ОТК следуют результату образца.
+
+
+class VswrMissing(ValueError):
+    """Приёмка партии ОТК без годного замера КСВН, которого требует ЭТК: отказ (409) с номерами изделий."""
+
+
+def conceded(review: QcReview | None) -> bool:
+    """Изделие допущено решением о несоответствии «Использовать как есть»."""
+    return (review is not None and review.state is ReviewState.REJECTED
+            and review.disposition is DefectDisposition.USE_AS_IS)
+
+
+def vswr_cleared(required: bool, measurement: VswrMeasurement | None, review: QcReview | None) -> bool:
+    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»."""
+    return (not required or (measurement is not None and measurement.outcome is VswrVerdict.PASS)
+            or conceded(review))
+
+
+def vswr_withheld(serials: Sequence[SerialUnit], latest: Mapping[UUID, QcReview],
+                  measurements: Sequence[VswrMeasurement], required: Callable[[SerialUnit], bool] | None) -> set[UUID]:
+    """Изделия, паспорт которых задержан: ЭТК требует их замер КСВН (`required`), а годного замера и решения
+    «использовать как есть» нет. `required` None — ЭТК не коаксиальной сборки: задержанных нет."""
+    if required is None:
+        return set()
+    last = latest_measurements(measurements)
+    return {serial.id for serial in serials if not vswr_cleared(required(serial), last.get(serial.id), latest.get(serial.id))}
+
+
+def numbers_list(serials: Sequence[SerialUnit], limit: int = 5) -> str:
+    shown = ", ".join(serial.factory_number or f"№ {serial.position}" for serial in serials[:limit])
+    return shown + (f" и ещё {len(serials) - limit}" if len(serials) > limit else "")
 
 
 def escalation(mode: str, every: int | None, serials: Sequence[SerialUnit], reviews: Sequence[QcReview],
@@ -651,6 +693,8 @@ class AcceptBySampleCommand:
     now: datetime
     expected_version: int | None = None   # версия задания на экране; None — без проверки (автоматически)
     strict: bool = False                  # кнопка ОТК: нечего принимать / сплошной контроль — отказ с причиной
+    # ЭТК требует замер КСВН изделия (`etk_builder.vswr_required`): без годного замера по выборке не принимается.
+    vswr_required: Callable[[SerialUnit], bool] = lambda serial: False
 
 
 def _sample_text(mode: str, every: int | None) -> str:
@@ -686,13 +730,27 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
             if command.strict:
                 raise ProductionValidationError("Принимать по выборке нечего: нет сданных изделий с годным образцом")
             return []
+        last = latest_measurements(measurements)
+        measured = {item.serial.id: last.get(item.serial.id) for item in covered if command.vswr_required(item.serial)}
+        missing = [item.serial for item in covered
+                   if item.serial.id in measured and not vswr_cleared(True, measured[item.serial.id], None)]
+        if missing and command.strict:
+            raise VswrMissing(f"ЭТК требует замер КСВН, годного замера нет: {numbers_list(missing)} — сначала замер на "
+                              "стенде ВАЦ (паспорт без замера не выдаётся)")
+        withheld = {serial.id for serial in missing}
+        covered = [item for item in covered if item.serial.id not in withheld]
         accepted = []
         for item in covered:
             # ЭТК без проверок ОТК — одна строка «Приёмка по ЭТК» (попытка ОТК без строк не бывает).
             checklist = tuple(command.checklist_of(item.serial)) or (ReviewCheck(
                 position=1, kind="visual", title="Приёмка по ЭТК", criterion="по технологической документации",
                 source="ЭТК «Контроль ОТК»", tools="—", required=False),)
-            checks = tuple(replace(check, required=False,
+            vswr = measured.get(item.serial.id)
+            checks = tuple(replace(check, required=False, result="ok", value=f"{vswr.max_vswr}", vswr_measurement_id=vswr.id,
+                                   instrument_id=vswr.instrument_id, checked_by=vswr.inspector_name,
+                                   checked_at=vswr.measured_at)
+                           if check.kind == "vswr" and vswr is not None else
+                           replace(check, required=False,
                                    value=VSWR_OUT_OF_SAMPLE if check.kind == "vswr" else
                                    ("без проверки" if item.sample is None else OUT_OF_SAMPLE))
                            for check in _validated_checklist(checklist))

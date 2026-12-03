@@ -25,7 +25,14 @@ from app.modules.production.qc_items import (
     covering_sample,
     task_escalation,
 )
-from app.modules.techcards.etk_builder import measure_in_sample, otk_control, otk_control_text, otk_in_sample
+from app.modules.production.traceability import SerialUnit
+from app.modules.techcards.etk_builder import (
+    measure_in_sample,
+    otk_control,
+    otk_control_text,
+    otk_in_sample,
+    vswr_required,
+)
 from app.shared.identity import Actor
 
 
@@ -87,6 +94,24 @@ class OtkState:
                 "escalation_reason": self.escalation.reason}
 
 
+def coax_vswr_control(document: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """«Контроль КСВН» ЭТК коаксиальной сборки (сборка в `build_config.coax` или норма КСВН ЭТК); иначе None."""
+    from .coax_vswr_api import NORM_KEY, coax_config, etk_control
+
+    document = document if isinstance(document, Mapping) else {}
+    norm = document.get(NORM_KEY) if isinstance(document.get(NORM_KEY), Mapping) else {}
+    return etk_control(document, norm) if coax_config(document) is not None or norm else None
+
+
+def vswr_requirement(vswr: Mapping[str, Any] | None,
+                     document: Mapping[str, Any] | None) -> Callable[[SerialUnit], bool] | None:
+    """Требует ли ЭТК замер КСВН изделия до паспорта (`etk_builder.vswr_required`); не коаксиальная сборка — None."""
+    if vswr is None:
+        return None
+    control = otk_control(document)
+    return lambda serial: vswr_required(vswr, control, serial.position)
+
+
 def otk_state_in(uow, task_id: UUID, document: Mapping[str, Any] | None) -> OtkState:
     """Состояние в открытой транзакции производства."""
     control = otk_control(document)
@@ -106,7 +131,8 @@ def otk_state(uow_factory: Callable[[], Any], task, document: Mapping[str, Any] 
 def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, *, expected_version: int | None = None,
                    strict: bool = False) -> list[UUID]:
     """Принять по выборке всё, что сейчас покрыто годным образцом (или всё сданное — «без проверки»), с чек-листом ЭТК
-    каждого изделия. Без выборки в ЭТК — ничего ([]). `strict` — кнопка ОТК: нечего принять — отказ с причиной."""
+    каждого изделия. Без выборки в ЭТК — ничего ([]). `strict` — кнопка ОТК: нечего принять — отказ с причиной; изделие,
+    которому ЭТК велит замер КСВН, без годного замера не принимается (`strict` — отказ `VswrMissing`, 409)."""
     from .qc_items_api import _checklist
     from .qc_plan_api import build_plan
 
@@ -114,7 +140,9 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
     state: OtkState = context["otk"]
     if not state.sampled and not strict:
         return []
+    required = vswr_requirement(context["control"] if context["coax"] else None, context["document"])
     return accept_by_sample(AcceptBySampleCommand(
         task_id=task.id, mode=state.mode, every=state.every,
         checklist_of=lambda serial: _checklist(plan, context, serial), etk_revision=plan["etk"]["revision"],
-        actor=actor, now=now, expected_version=expected_version, strict=strict), factory())
+        actor=actor, now=now, expected_version=expected_version, strict=strict,
+        vswr_required=required or (lambda serial: False)), factory())

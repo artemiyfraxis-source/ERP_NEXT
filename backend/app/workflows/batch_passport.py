@@ -26,7 +26,7 @@ API (`/api/production/qc`): `GET /tasks/{id}/batch-passport` (JSON: number, quan
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 import hashlib
 import json
@@ -40,7 +40,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_items import _aware, accepted_by_sample, latest_reviews, task_complete
+from app.modules.production.qc_items import _aware, accepted_by_sample, latest_reviews, task_complete, vswr_withheld
 from app.modules.production.traceability import SerialStatus, default_designation, factory_project
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from app.shared.clock import moscow_now
@@ -63,7 +63,7 @@ from .coax_passport_pdf import (
 from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
 from .item_passport import RESULTS, _local, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
-from .otk_sample import OtkState, otk_state
+from .otk_sample import OtkState, coax_vswr_control, otk_state, vswr_requirement
 from .passport_sheet import (
     DASH,
     ITEM_RESOURCES,
@@ -108,15 +108,25 @@ AUTO_PRINT_REQUESTER = UUID("00000000-0000-0000-0000-0000000ba7c4")
 # --- номер и номера ----------------------------------------------------------------------------------------------
 
 
-def control_line(state: OtkState) -> str:
-    """Строка раздела 3: как ОТК проверяло партию."""
+def control_line(state: OtkState, measured: bool = False) -> str:
+    """Строка раздела 3: как ОТК проверяло партию; `measured` — «без проверки», но ЭТК велит мерить КСВН каждой сборки."""
     if state.mode == "sample":
         return f"выборочный, 1 из {state.every} ({STANDARD})"
     if state.mode == "batch":
         return f"выборочный, 1 шт. на партию ({STANDARD})"
     if state.mode == "none":
-        return "без проверки — приёмка по ЭТК без измерений"
+        return ("без проверки — приёмка по ЭТК; КСВН — замер каждой сборки на ВАЦ" if measured
+                else "без проверки — приёмка по ЭТК без измерений")
     return "сплошной, каждое изделие"
+
+
+def withheld_of(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any], document: Mapping[str, Any] | None) -> set[UUID]:
+    """Принятые изделия, которых нет в паспорте на партию: ЭТК требует их замер КСВН, а годного замера (или решения
+    «использовать как есть») нет (`qc_items.vswr_withheld`). В открытой транзакции производства."""
+    required = vswr_requirement(coax_vswr_control(document), document)
+    if required is None:
+        return set()
+    return vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task.id)), required)
 
 
 def _tail(number_text: str) -> int | None:
@@ -244,7 +254,9 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         instruments = {item_id: uow.instruments.get(item_id) for item_id in ids}
         head = otk_head(uow)
         archived = uow.batch_passport_documents.versions(task.id)
-        accepted = [(serial, latest.get(serial.id)) for serial in serials if _accepted(serial, latest.get(serial.id))]
+        withheld = withheld_of(uow, task, serials, latest, document)
+        accepted = [(serial, latest.get(serial.id)) for serial in serials
+                    if _accepted(serial, latest.get(serial.id)) and serial.id not in withheld]
         first = accepted[0][0] if accepted else (serials[0] if serials else None)
         first_number = (first.factory_number if first is not None else "") or ""
         number_text = task_number(uow, task, archived, first_number)
@@ -254,11 +266,15 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
     inspected: list[dict[str, Any]] = []
     samples: list[Any] = []
     for serial, review in accepted:
-        if review is None or accepted_by_sample(review):
+        if review is None:
+            continue
+        by_sample = accepted_by_sample(review)
+        if by_sample and not any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks):
             continue
         label = serial.factory_number or f"№ {serial.position}"
         own = []
-        for check in review.checks:
+        # Принятое по выборке («без проверки») с замером КСВН, которого требует ЭТК, — в паспорте только его замер.
+        for check in () if by_sample else review.checks:
             if not check.required or check.kind in ("passport", "vswr"):
                 continue
             tool = instrument_tool(instruments.get(check.instrument_id)) if check.instrument_id else ""
@@ -301,7 +317,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             "position": first.position if first else None, "status": first.status.value if first else None,
         },
         "etk": etk,
-        "control": {**state.as_json(), "line": control_line(state)},
+        "control": {**state.as_json(), "line": control_line(state, bool(samples))},
         "quantity": quantity,
         "task_quantity": task.quantity,
         "numbers": {"first": numbers[0] if numbers else None, "last": numbers[-1] if numbers else None,
@@ -329,11 +345,12 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
     }
 
 
-def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any]) -> dict[str, Any]:
+def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
+                  withheld: Collection[UUID] = ()) -> dict[str, Any]:
     """Паспорт на партию коротко для карточки задания ОТК (в открытой транзакции): {number, available, quantity,
-    pdf_url, issued_version}."""
+    pdf_url, issued_version}. `withheld` — принятые изделия без годного замера КСВН, которого требует ЭТК (`withheld_of`)."""
     accepted = [serial for serial in sorted(serials, key=lambda serial: serial.position)
-                if _accepted(serial, latest.get(serial.id))]
+                if _accepted(serial, latest.get(serial.id)) and serial.id not in withheld]
     archived = uow.batch_passport_documents.versions(task.id)
     first = next((serial.factory_number for serial in accepted if serial.factory_number), "") or next(
         (serial.factory_number for serial in sorted(serials, key=lambda serial: serial.position) if serial.factory_number), "")
