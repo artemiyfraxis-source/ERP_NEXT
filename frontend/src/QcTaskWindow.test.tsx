@@ -206,3 +206,53 @@ it("a harness accepted as a batch opens the passport PDF of each accepted item, 
   fireEvent.click(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.1" }));
   expect(opened).toHaveBeenCalledWith(productionApi.vswrPassportPdfUrl("t1", 1), "_blank", "noopener");
 });
+
+// Выборочный контроль ОТК (03.12): образец, покрытые изделия, «Принять по выборке», паспорт на партию.
+const sampleCard = (extra: Partial<QcTaskCard> = {}): QcTaskCard => ({
+  ...card, items_mode: true,
+  otk_control: { mode: "sample", every: 2, text: "1 из 2", escalated: false, escalation_reason: "" },
+  can_accept_batch: true, accept_batch_count: 2,
+  batch_passport: { number: "ПС.831К.КБ1.П1", available: true, quantity: 1, pdf_url: "/api/production/qc/tasks/t1/batch-passport.pdf" },
+  items: [tile(1, "accepted", { otk_sample: true, vswr }), tile(2, "waiting", { otk_sample: false, sample_of: "FRX.831К.КБ1.1", in_sample: false }),
+    tile(3, "accepted", { otk_sample: false, sample_of: "FRX.831К.КБ1.1", in_sample: false, accepted_by_sample: true }), tile(4, "waiting", { otk_sample: true })],
+  ...extra,
+});
+
+it("sample mode: marks the sample tile, shows «по образцу», accepts the batch once and offers the batch passport instead of item passports", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  vi.spyOn(qualityApi, "task").mockResolvedValue(sampleCard());
+  const accept = vi.spyOn(qualityApi, "acceptBatch").mockResolvedValue({ accepted: 2, serial_ids: ["s2", "s3"], passport: "" });
+  const printBatch = vi.spyOn(qualityApi, "printBatchPassport").mockResolvedValue({ job: { id: "j", title: "", pages: 2, printer: "Canon ОТК", status: "queued", error: "" } });
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  open();
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · 831К. · КБ1" });
+  expect(within(dialog).getByText(/ОТК: 1 из 2/)).toBeInTheDocument();
+  const tiles = within(dialog).getByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getAllByText("образец")).toHaveLength(2);
+  expect(within(tiles).getByText("по образцу FRX.831К.КБ1.1")).toBeInTheDocument();
+  expect(within(tiles).getByText("Принято по выборке")).toBeInTheDocument();
+  expect(within(tiles).queryByRole("button", { name: /^Паспорт/ })).toBeNull();
+  expect(within(dialog).getByText("Паспорт на партию ПС.831К.КБ1.П1")).toBeInTheDocument();
+  expect(within(dialog).getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", "/api/production/qc/tasks/t1/batch-passport.pdf");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Печать на принтер ОТК" }));
+  expect(await within(dialog).findByText("Паспорт ПС.831К.КБ1.П1 отправлен на принтер «Canon ОТК»")).toBeInTheDocument();
+  expect(printBatch).toHaveBeenCalledWith("t1", expect.any(String));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять по выборке (2 шт.)" }));
+  expect(await within(dialog).findByText("Принято по выборке: 2 шт")).toBeInTheDocument();
+  expect(accept).toHaveBeenCalledWith("t1", undefined);
+});
+
+it("«без проверки» words the accept button, the escalation shows its reason, no button when nothing to accept", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  vi.spyOn(qualityApi, "task").mockResolvedValue(sampleCard({ otk_control: { mode: "none", every: null, text: "без проверки", escalated: false, escalation_reason: "" } }));
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const view = render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} />);
+  expect(await screen.findByRole("button", { name: "Принять партию без проверки (2 шт.)" })).toBeInTheDocument();
+  view.unmount();
+
+  vi.spyOn(qualityApi, "task").mockResolvedValue(sampleCard({ can_accept_batch: false, accept_batch_count: 0, batch_passport: null,
+    otk_control: { mode: "sample", every: 2, text: "сплошной — выборка не прошла", escalated: true, escalation_reason: "образец FRX.831К.КБ1.1 забракован" } }));
+  open();
+  expect(await screen.findByText("Выборка не прошла — сплошной контроль: образец FRX.831К.КБ1.1 забракован")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Принять по выборке|Принять партию/ })).toBeNull();
+});

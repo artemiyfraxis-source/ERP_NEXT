@@ -97,6 +97,7 @@ from .modules.production import vna_check_api as production_vna_check_api
 from .workflows import vna_plan_api
 from .workflows import qc_plan_api
 from .workflows import qc_items_api
+from .workflows import batch_passport
 from .workflows import otk_passport_print
 from .workflows import vna_bench_api, vna_measurement_api, vna_screens_api
 from .workflows import receiving_by_upd_api
@@ -222,6 +223,7 @@ app.include_router(production_vna_check_api.router)
 app.include_router(vna_plan_api.router)
 app.include_router(qc_plan_api.router)
 app.include_router(qc_items_api.router)
+app.include_router(batch_passport.router)
 app.include_router(otk_passport_print.router)
 app.include_router(vna_measurement_api.router)
 app.include_router(vna_bench_api.router)

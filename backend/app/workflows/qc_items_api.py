@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping
@@ -20,6 +21,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
+from app.modules.production.application import ConcurrentProductionUpdate
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, number_text
 from app.modules.production.qc_items import (
@@ -36,13 +39,18 @@ from app.modules.production.qc_items import (
     latest_reviews,
     record_check,
     NotTaskMember,
+    VswrMissing,
+    accepted_by_sample,
+    coverable,
+    failed_latest,
     rework_done,
     task_queue,
     vswr_since,
+    vswr_withheld,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.vswr import VERDICT_NAMES, LossVerdict, VswrMeasurement, VswrVerdict
-from app.modules.techcards.etk_builder import vswr_in_sample
+from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL
 from sqlalchemy import select
@@ -59,10 +67,13 @@ from app.shared.http_auth import (
 
 from .coax_passport_archive import OTK_ACCEPTED
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
+from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
+from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
 from .qc_plan_api import _usable, build_plan, usable_controls
 
 router = APIRouter(prefix="/api/production", tags=["production"])
+log = logging.getLogger(__name__)
 
 # Только ворота из контракта уровней (level_migration.GATES): доску читают, как прежнюю очередь ОТК, с просмотром
 # «Ресурсного планирования»; строку доработки — с «Заданиями».
@@ -120,6 +131,8 @@ def items_mode(document: Mapping[str, Any], serials: list[SerialUnit], reviewed:
     # Заводской номер выдаётся при запуске любому заданию (#1073): по изделиям решает ЭТК — номер на изделии.
     if reviewed or _serial_on_item(document):
         return True
+    if otk_control(document)["mode"] != "all":
+        return True  # «Контроль ОТК» с выборкой или без проверки — изделия по номерам: образцы и приёмка по выборке
     if coax_config(document) is None:
         return False
     control = etk_control(document, document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {})
@@ -134,14 +147,17 @@ def _control_text(document: Mapping[str, Any]) -> str:
     return text + (" · паспорт" if control.get("passport") else "")
 
 
-def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdicts: Mapping[UUID, VswrVerdict]) -> dict | None:
+def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdicts: Mapping[UUID, VswrVerdict],
+                  otk: OtkState | None = None) -> dict | None:
     """Ход замеров КСВН задания для доски («обзор коаксиальных заданий», бывшая вкладка «Замеры КСВН»): контроль ЭТК,
-    норма, «померено N из M» по выборке (1 из N — первое и каждое N-е изделие), брак по последнему замеру."""
+    норма, «померено N из M» по выборке (1 из N — первое и каждое N-е изделие; с «Контролем ОТК» — только образцы
+    выборки ОТК, на сплошном контроле — все), брак по последнему замеру."""
     if coax_config(document) is None:
         return None
     norm = document.get("coaxVswrNorm") if isinstance(document.get("coaxVswrNorm"), Mapping) else {}
     control = etk_control(document, norm)
-    required = [serial for serial in serials if vswr_in_sample(control, serial.position)]
+    required = [serial for serial in serials
+                if (otk.measured(control, serial.position) if otk is not None else vswr_in_sample(control, serial.position))]
     status = str(norm.get("status") or "ok").strip().lower()
     return {"mode": control["mode"], "every": control.get("every"), "total": len(required),
             "measured": sum(1 for serial in required if serial.id in verdicts),
@@ -157,6 +173,7 @@ def _checklist(plan: dict, context: dict, serial: SerialUnit):
         checks=plan["checks"], coax=context["coax"], vswr=vswr, position=serial.position, marks=_marks(document),
         factory_number=serial.factory_number if _serial_on_item(document) else None, passport=bool((context.get("control") or {}).get("passport")),
         length_mm=(coax.get("finishedLength") or coax.get("cableLength")) if coax else None,
+        otk_sample=context["otk"].in_sample(serial.position) if context.get("otk") is not None else True,
     ))
 
 
@@ -221,12 +238,13 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str
     }
 
 
-def passport_ready(serial: SerialUnit, review: QcReview | None, measured: bool) -> bool:
+def passport_ready(serial: SerialUnit, review: QcReview | None, measured: bool, withheld: bool = False) -> bool:
     """Есть ли у изделия PDF паспорта (`item_passport.passport_available`, без сборки листа): изделие принято ОТК
-    («Годен» или коробка принята) — паспорт изделия; у сборки — ещё и после замера КСВН (до приёмки — лист не в архив)."""
+    («Годен» или коробка принята) — паспорт изделия; у сборки — ещё и после замера КСВН (до приёмки — лист не в архив).
+    `withheld` — ЭТК требует замер КСВН, а годного замера (или «использовать как есть») нет: принятому — паспорта нет."""
     accepted = serial.status.value in OTK_ACCEPTED or (review is not None and review.final and review.accepted_outcome
                                                        and serial.status is not SerialStatus.DEFECT)
-    return accepted or measured
+    return not withheld if accepted else measured
 
 
 def _task_result(task) -> dict[str, Any]:
@@ -314,9 +332,11 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         task = tasks[task_id]
         reviewed = bool(reviews)
         document = _task_etk(techcards, task)[0] if techcards is not None else {}
+        otk = otk_state(factory, task, document)
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
-        base = {"task": _task_result(task), "control": _control_text(document), "handed_at": _iso(handed),
-                "vswr": vswr_progress(document, serials, verdicts)}
+        control = " · ".join(part for part in (_control_text(document), otk.board_text) if part)
+        base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
+                "vswr": vswr_progress(document, serials, verdicts, otk)}
         if not items_mode(document, serials, reviewed):
             if task_id in shipped:
                 continue
@@ -347,7 +367,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     for defect in defects:
         task = defect_tasks.get(defect.task_id)
         groups.append({"key": f"defect:{defect.id}", "column": "rejected", "kind": "defect", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "vswr": None, "handed_at": _iso(defect.created_at),
+                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None, "handed_at": _iso(defect.created_at),
                        "defect": {"id": str(defect.id), "number": defect.number, "version": defect.version,
                                   "quantity": float(defect.quantity), "character": defect.character,
                                   "description": defect.description, "operator": operators.get(defect.operator_id, "")}})
@@ -355,7 +375,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         box = rejection_boxes.get(rejection.box_id)
         task = defect_tasks.get(box.task_id) if box else None
         groups.append({"key": f"inspection:{rejection.id}", "column": "rejected", "kind": "box_reject", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "vswr": None,
+                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None,
                        "handed_at": _iso(rejection.inspected_at),
                        "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
                                      "rejected": rejection.rejected, "character": rejection.defect_character,
@@ -382,9 +402,14 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         measurements = list(uow.vswr.list_for_task(task.id))
         verdicts = uow.vswr.latest_verdicts([serial.id for serial in serials])
         registry = {item.id: item for item in uow.instruments.list()}
-    queue = task_queue(boxes, serials, reviews)
+        otk: OtkState = context["otk"]
+        queue = task_queue(boxes, serials, reviews)
+        control = context.get("control") if context["coax"] else None
+        withheld = vswr_withheld(serials, queue.latest, measurements, vswr_requirement(control, context["document"]))
+        batch = batch_summary(uow, task, serials, queue.latest, withheld) if otk.sampled else None
     in_queue = {serial.id for serial in (*queue.reviewed, *queue.waiting)}
-    control = context.get("control") if context["coax"] else None
+    by_position = {serial.position: serial for serial in serials}
+    covered = coverable(otk.mode, otk.every, queue, serials, otk.escalation, failed_latest(measurements)) if otk.sampled else []
     latest_measurement: dict[UUID, VswrMeasurement] = {}
     for measurement in measurements:
         latest_measurement[measurement.serial_id] = measurement
@@ -402,9 +427,16 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         if item["state"] in ("waiting", "open"):
             # Попытка после доработки: замер прошлой попытки не в счёт — плитка без КСВН, изделие снова к замеру.
             measured = current_vswr(measured, vswr_since(attempts[serial.id], item["attempt"]))
+        sample = by_position.get(otk.sample_of(serial.position) or 0)
         items.append({**item, "in_qc": serial.id in in_queue, "vswr": _vswr_result(measured, registry),
-                      "in_sample": control is not None and vswr_in_sample(control, serial.position),
-                      "passport_available": passport_ready(serial, review, serial.id in latest_measurement)})
+                      "in_sample": control is not None and otk.measured(control, serial.position),
+                      "otk_sample": otk.sampled and otk.in_sample(serial.position),
+                      "sample_of": (sample.factory_number or f"№ {sample.position}") if sample is not None else None,
+                      "accepted_by_sample": accepted_by_sample(review),
+                      "passport_available": (bool(batch and batch["available"]) and item["state"] == "accepted"
+                                             and serial.id not in withheld if otk.sampled else
+                                             passport_ready(serial, review, serial.id in latest_measurement,
+                                                            serial.id in withheld))})
     document = context["document"]
     vswr = plan["vswr"]
     handed = max((box.closed_at or box.created_at for box in boxes), default=None)
@@ -414,7 +446,11 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         "norm": ({"vswr_max": vswr["norm_vswr_max"], "band_mhz": vswr["band_mhz"], "status": vswr["norm_status"],
                   "reason": vswr["norm_reason"], "basis": context.get("basis"), "source": context.get("source")}
                  if vswr else None),
-        "vswr": vswr_progress(document, serials, verdicts),
+        "vswr": vswr_progress(document, serials, verdicts, otk),
+        "otk_control": otk.as_json(),
+        "can_accept_batch": bool(covered), "accept_batch_count": len(covered),
+        "batch_passport": ({"number": batch["number"], "available": batch["available"], "quantity": batch["quantity"],
+                            "pdf_url": batch["pdf_url"]} if batch is not None else None),
         "items": items,
         "without_numbers": sum(1 for serial in serials if not serial.factory_number),
         "measurements": [{**_vswr_result(entry, registry), "serial_id": str(entry.serial_id),
@@ -513,10 +549,15 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     vswr_check = next((check for check in checks if check.kind == "vswr"), None)
     judged = vswr if vswr is not None else next(
         (entry for entry in measurements if vswr_check is not None and entry.id == vswr_check.vswr_measurement_id), None)
+    otk: OtkState = context["otk"]
+    item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
+                otk_control=otk.as_json())
     return {
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
-                 "passport_available": passport_ready(serial, latest, bool(measurements)),
+                 "passport_available": passport_ready(serial, latest, bool(measurements), serial.id in vswr_withheld(
+                     [serial], {serial.id: latest} if latest is not None else {}, measurements,
+                     vswr_requirement(context["control"] if context["coax"] else None, context["document"]))),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
@@ -589,23 +630,70 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
         defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
-    # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»); паспорт —
-    # у любого принятого изделия, не только у сборки с замером (владелец 03.12.2026).
-    passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
-                                   techcards, refs, warehouse)
-                if review.state is ReviewState.ACCEPTED and warehouse is not None else "")
+    covered: list[UUID] = []
+    otk: OtkState = _context["otk"]
+    if otk.sampled:
+        # «Контроль ОТК» с выборкой: «Годен» образца принимает сданные изделия его группы «по выборке»; паспорт — на
+        # партию, когда решено последнее изделие задания (паспортов изделий нет).
+        if review.state is ReviewState.ACCEPTED:
+            covered = _accept_covered_quietly(task, principal.actor, now, factory, techcards, refs)
+        passport = print_batch_when_complete(task, principal.actor, now, factory, techcards, refs, warehouse)
+    else:
+        # «Годен» — паспорт сразу на принтер ОТК, как после годного замера (0229; включено «сразу после замера»);
+        # паспорт — у любого принятого изделия, не только у сборки с замером (владелец 03.12.2026).
+        passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
+                                       techcards, refs, warehouse)
+                    if review.state is ReviewState.ACCEPTED and warehouse is not None else "")
     return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
-            "attempt": review.attempt, "passport": passport}
+            "attempt": review.attempt, "passport": passport, "accepted_by_sample": len(covered)}
+
+
+def _accept_covered_quietly(task, actor, now: datetime, factory, techcards, refs) -> list[UUID]:
+    """Приёмка по выборке сразу после «Годен» образца: решение образца уже записано — сбой здесь его не отменяет
+    (изделия примет кнопка «Принять по выборке»)."""
+    try:
+        return accept_covered(task, actor, now, factory, techcards, refs)
+    except (ProductionValidationError, ConcurrentProductionUpdate, KeyError) as error:
+        log.info("ОТК %s: приёмка по выборке не выполнена — %s", task.number, error)
+        return []
 
 
 @router.post("/qc/items/{serial_id}/disposition")
 def qc_item_disposition(serial_id: UUID, payload: DispositionInput,
                         principal: Annotated[Principal, Depends(production_edit_principal)], now: Now,
-                        factory: Factory) -> dict:
+                        factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
     review = _execution(lambda: dispose_item(DisposeItemCommand(
         serial_id=serial_id, disposition=payload.disposition, act_reference=payload.act_reference,
         expected_version=payload.version, actor=principal.actor, now=now), factory()))
-    return {"disposition": review.disposition.value if review.disposition else None, "box_id": str(review.box_id) if review.box_id else None}
+    # Списание последнего изделия задания с паспортом на партию — паспорт на партию на принтер ОТК.
+    passport = (print_batch_when_complete(_task(factory, _serial(factory, serial_id).task_id), principal.actor, now,
+                                          factory, techcards, refs, warehouse) if review.final else "")
+    return {"disposition": review.disposition.value if review.disposition else None,
+            "box_id": str(review.box_id) if review.box_id else None, "passport": passport}
+
+
+class AcceptBatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int | None = Field(default=None, ge=1)
+
+
+@router.post("/qc/tasks/{task_id}/accept-batch")
+def qc_task_accept_batch(task_id: UUID, payload: AcceptBatchInput,
+                         principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
+                         factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
+    """«Принять по выборке» (ЭТК «Контроль ОТК» 1 шт. на партию / 1 из N) или «Принять без проверки» (без проверки):
+    сданные изделия, покрытые годным образцом, — «Годен» по выборке; без проверки — все сданные. `version` — версия
+    задания на экране (иначе без проверки версии; запись всё равно под замком задания). Сплошной контроль или нечего
+    принять — 422 с причиной; изделие без годного замера КСВН, которого требует ЭТК, — 409 с номерами (паспорт без
+    замера не выдаётся). → {accepted, passport}."""
+    task = _task(factory, task_id)
+    try:
+        accepted = _execution(lambda: accept_covered(task, principal.actor, now, factory, techcards, refs,
+                                                     expected_version=payload.version, strict=True))
+    except VswrMissing as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    passport = print_batch_when_complete(task, principal.actor, now, factory, techcards, refs, warehouse)
+    return {"accepted": len(accepted), "serial_ids": [str(item) for item in accepted], "passport": passport}
 
 
 # --- Доработка у монтажника («Мои задания») ---------------------------------------------------------------------------
