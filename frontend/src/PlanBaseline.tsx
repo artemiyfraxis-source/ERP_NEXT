@@ -29,6 +29,8 @@ export interface BaselineRow {
   short: boolean;
   started: boolean;
   finished: boolean;
+  /** Закрыто по отгрузке: дата — отгрузка, а не конец производства; с планом не сравнивается. */
+  closed_by_shipment?: boolean;
 }
 
 export interface BaselineHeader {
@@ -83,11 +85,12 @@ function finishWord(row: BaselineRow) {
 
 function DeviationMarks({ row }: { row: BaselineRow }) {
   if (row.status === "Отменено") return <StatusChip tone="danger">Отменено · недодано {row.shortfall} шт</StatusChip>;
-  if (!deviates(row)) return <StatusChip tone="success">По плану</StatusChip>;
+  if (!deviates(row)) return row.closed_by_shipment ? <StatusChip tone="neutral">Закрыто по отгрузке</StatusChip> : <StatusChip tone="success">По плану</StatusChip>;
   return <span className="baseline-marks">
     {row.late_start && <StatusChip tone="warning">{startWord(row)}</StatusChip>}
     {row.late_finish && <StatusChip tone="danger">{finishWord(row)}</StatusChip>}
     {row.short && <StatusChip tone="danger">Недодано {row.shortfall} шт</StatusChip>}
+    {row.closed_by_shipment && <StatusChip tone="neutral">Закрыто по отгрузке</StatusChip>}
   </span>;
 }
 
@@ -109,7 +112,7 @@ const columns: DataColumn<BaselineRow>[] = [
   { key: "quantity", title: "Сдано / план, шт", numeric: true, value: (row) => Number(row.done_quantity),
     render: (row) => <span className={row.short ? "baseline-qty is-short" : "baseline-qty"}>{row.done_quantity} / {row.quantity}</span> },
   { key: "deviation", title: "Отклонение", grow: true,
-    value: (row) => row.status === "Отменено" ? "Отменено" : deviates(row) ? [startWord(row), finishWord(row), row.short ? `Недодано ${row.shortfall} шт` : ""].filter(Boolean).join(", ") : "По плану",
+    value: (row) => row.status === "Отменено" ? "Отменено" : deviates(row) ? [startWord(row), finishWord(row), row.short ? `Недодано ${row.shortfall} шт` : ""].filter(Boolean).join(", ") : row.closed_by_shipment ? "Закрыто по отгрузке" : "По плану",
     render: (row) => <DeviationMarks row={row} /> },
 ];
 
@@ -149,6 +152,18 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
       onPlan: rows.filter((row) => !deviates(row)).length,
     };
   }, [data.rows]);
+
+  // Всё закрыто (выполнено или отменено) и отклонений не осталось — таблица не нужна: остаётся только кнопка фиксации.
+  const settled = loaded && header !== null && data.rows.every((row) => row.status !== "Запущено" && !deviates(row));
+  if (settled) {
+    return canEdit ? <div className="plan-baseline-settled">
+      <button type="button" className="link-button small baseline-fix" disabled={busy} onClick={() => void fix()}
+        title="Все задания прежнего базового плана закрыты; новый снимок сроков и тиражей запущенных заданий на сейчас">
+        {busy ? "Фиксирую…" : "Зафиксировать новый базовый план"}
+      </button>
+      {error && <span className="error-banner" role="alert">{error}</span>}
+    </div> : null;
+  }
 
   return <section className="panel plan-baseline" aria-label="План и факт">
     <div className="plan-section-head">

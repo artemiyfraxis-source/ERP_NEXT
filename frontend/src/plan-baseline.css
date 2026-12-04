@@ -14,3 +14,5 @@
 @media (pointer: coarse) {
   .plan-baseline .baseline-fix { min-height: 40px; }
 }
+
+.plan-baseline-settled { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin: 4px 0; font-size: 13px; }

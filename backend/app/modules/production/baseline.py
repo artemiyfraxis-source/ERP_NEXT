@@ -8,7 +8,7 @@
 Отклонение задания против снимка считается по факту ERP:
 - начато позже — первое «Начать» по заданию (журнал рабочего времени, без отменённых начал; для работ до журнала —
   начало сданной выработки) позже планового начала; не начато, а плановое начало прошло, — тоже опоздание (до «сейчас»);
-- закончено позже — задание «Выполнено» и момент его закрытия (хранится в задании, 0239: финальный этап, «Сдано N шт»
+- закончено позже — (закрытое по отгрузке не сравнивается: отгрузка — не конец производства) задание «Выполнено» и момент его закрытия (хранится в задании, 0239: финальный этап, «Сдано N шт»
   площадки или отгрузка; у закрытого до 0239 без момента — последняя сдача) позже планового конца; не выполнено, а
   плановый конец прошёл, — опоздание до «сейчас»;
 - недодано — у выполненного, отменённого или просроченного задания сдано меньше штук, чем в снимке; закрытое по
@@ -118,6 +118,8 @@ class TaskFact:
     started_at: datetime | None
     finished_at: datetime | None
     done_quantity: Decimal
+    # Закрыто по отгрузке: момент закрытия — отгрузка заказчику, а не конец производства, с планом его не сравнивают.
+    by_shipment: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,10 @@ class Deviation:
         return self.fact is not None and self.fact.started_at is not None
 
     @property
+    def closed_by_shipment(self) -> bool:
+        return self.fact is not None and self.fact.status is ProductionStatus.DONE and self.fact.by_shipment
+
+    @property
     def finished(self) -> bool:
         return self.fact is not None and self.fact.status is ProductionStatus.DONE
 
@@ -168,7 +174,10 @@ def deviation(line: BaselineLine, fact: TaskFact | None, now: datetime) -> Devia
         start_delay = current - start
     else:
         start_delay = None
-    if fact.status is ProductionStatus.DONE and fact.finished_at is not None:
+    if fact.status is ProductionStatus.DONE and fact.by_shipment:
+        # Дата отгрузки — не дата окончания производства: опоздания по концу нет (владелец, 04.12.2026).
+        finish_delay = None
+    elif fact.status is ProductionStatus.DONE and fact.finished_at is not None:
         finish_delay = moment(fact.finished_at) - finish
     elif running and current > finish:
         finish_delay = current - finish

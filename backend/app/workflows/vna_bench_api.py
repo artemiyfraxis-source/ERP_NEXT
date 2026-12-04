@@ -64,7 +64,8 @@ from app.modules.production.vna_port_adapters import outer_interface, port_adapt
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import (InstrumentFile, InstrumentFileKind, bare_number_candidates,
-                                                 factory_number_key, normalize_instrument_number)
+                                                 factory_number_key, instrument_number_key,
+                                                 normalize_instrument_number)
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
 from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
 from app.modules.production.vna_characterization import is_characterization_file
@@ -2407,16 +2408,29 @@ def targets(_principal: Person, factory: ReadFactory):
 
 
 def _instrument_by_number(uow, query: str):
-    """«СИ.035» / «во.7» / «CИ.035» — that card; a bare «35» — whichever of СИ.035, ИО.035, ВО.035 exists (each category
-    numbers its own sequence since 0240); two or more — a refusal naming them, the operator types the prefix."""
+    """«СИ.035» / «во.7» / «CИ.035» — that card (a previous number, 0241, finds the renumbered card); a bare «35» —
+    whichever of СИ.035, ИО.035, ВО.035 exists (each category numbers its own sequence since 0240). Taken silently only
+    when exactly one live number and no previous number match: until the labels are reprinted «35» may be the old
+    СИ.035 (now ВО.001) as well as the live ВО.035, so any previous-number match — a refusal naming every meaning, the
+    operator types the prefix."""
     if numbers := bare_number_candidates(query):
-        cards = (uow.instruments.by_inventory_number(number) for number in numbers)
-        found = {card.id: card for card in cards if card is not None}
-        if len(found) > 1:
-            listed = ", ".join(card.inventory_number for card in found.values())  # СИ, ИО, ВО
-            raise Refusal("ambiguous_number", f"Номер {query} есть у нескольких записей реестра: {listed}. "
-                                              "Введите номер с префиксом", 409)
-        return next(iter(found.values()), None)
+        live, previous = {}, {}
+        for number in numbers:
+            card = uow.instruments.by_inventory_number(number)
+            if card is None:
+                continue
+            if instrument_number_key(card.inventory_number) == instrument_number_key(number):
+                live[card.id] = number
+            else:
+                previous.setdefault(card.id, (number, card.inventory_number))
+        previous = {card_id: entry for card_id, entry in previous.items() if card_id not in live}
+        if len(live) == 1 and not previous:
+            return uow.instruments.get(next(iter(live)))
+        if live or previous:
+            meanings = [*live.values(), *(f"прежний {old} (теперь {now})" for old, now in previous.values())]
+            raise Refusal("ambiguous_number", f"{query.strip()}: {' или '.join(meanings)} — уточните номер с префиксом",
+                          409)
+        return None
     # A non-standard stored number («СИ.0035», «СИ.002.1») is still found as typed.
     for number in dict.fromkeys((normalize_instrument_number(query), query.upper())):
         if number and (card := uow.instruments.by_inventory_number(number)) is not None:

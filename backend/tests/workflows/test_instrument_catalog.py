@@ -14,7 +14,7 @@ from app.workflows.search_api import _database, _equipment
 from tests.references.test_instrument_catalog import (  # noqa: F401
     baseline, database, catalog_api, first, as_user, ROOT, MANIFEST,
 )
-from tests.references.test_roundtrip import _download, _edited, _upload
+from tests.references.test_roundtrip import _download, _edited, _rows, _upload
 
 
 def test_linked_models_templates_and_search_use_live_descriptions(catalog_api):
@@ -70,6 +70,27 @@ def test_excel_quality_identity_change_and_invisible_version_conflict(catalog_ap
     assert client.patch(ROOT + "/instruments/" + item["id"], json={"version": item["version"], "vna_app": ""}).status_code == 200
     changed = _edited(content, lambda rows: rows[1].__setitem__(rows[0].index("Наименование"), "Устарело"))
     assert _upload(client, changed, dry_run=0, table="ob_measuring").json()["conflicts"]
+
+
+def test_excel_inventory_number_change_records_the_old_number(catalog_api):
+    """Excel «Инв. номер»: как карточка — прежний номер в истории (0241), событие аудита, старый номер находит запись."""
+    from app.modules.production.instrument_number_history import InstrumentNumberHistoryRow
+    from app.modules.production.quality import INSTRUMENT_RENUMBERED
+    client = catalog_api
+    content = _download(client, "ob_measuring")
+    rows = _rows(content)
+    column = rows[0].index("Инв. номер")
+    old = rows[1][column]
+    changed = _edited(content, lambda rows: rows[1].__setitem__(column, "ВО.777"))
+    result = _upload(client, changed, dry_run=0, table="ob_measuring").json()
+    assert len(result["updated"]) == 1 and not result["errors"], result
+    with app.state.production_uow_factory() as uow:
+        history = [(row.old_number, row.new_number) for row in uow.session.scalars(select(InstrumentNumberHistoryRow))]
+        assert history == [(old, "ВО.777")]
+        events = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == INSTRUMENT_RENUMBERED)).all()
+        assert [(event.details["old"], event.details["new"], event.details["source"]) for event in events] == [
+            (old, "ВО.777", "excel")]
+        assert uow.instruments.by_inventory_number(old).inventory_number == "ВО.777"
 
 
 def test_snapshot_reloads_cannot_wipe_or_resurrect_measuring_rows(catalog_api):

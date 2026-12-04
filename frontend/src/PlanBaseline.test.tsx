@@ -85,3 +85,32 @@ it("shows the refusal of an empty fix and hides the button from a viewer", async
   expect(await screen.findByText(/его фиксирует мастер планирования/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Зафиксировать базовый план" })).toBeNull();
 });
+
+it("hides the panel when every task is closed, keeping the fix action", async () => {
+  const closed: BaselineResult = {
+    ...fixed,
+    rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true,
+      finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" })],
+  };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
+  render(<PlanBaseline canEdit />);
+  expect(await screen.findByRole("button", { name: "Зафиксировать новый базовый план" })).toBeTruthy();
+  expect(screen.queryByLabelText("План и факт")).toBeNull();
+  expect(screen.queryByText("Закончено позже: 0")).toBeNull();
+});
+
+it("shows a shipment-closed row neutrally next to an open task", async () => {
+  const mixed: BaselineResult = {
+    ...fixed,
+    rows: [
+      row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true, finished_at: "2026-11-09T09:35:00+03:00", done_quantity: "10" }),
+      row({ task_id: "t8", task_number: "ПЗ-0023" }),
+    ],
+  };
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json(mixed));
+  render(<PlanBaseline canEdit />);
+  expect(await screen.findByLabelText("План и факт")).toBeTruthy();
+  // Закрытое по отгрузке не отклонение: в счётчиках «Закончено позже» нуль, «По плану» считает оба задания.
+  expect(screen.getByText("Закончено позже: 0")).toBeTruthy();
+  expect(screen.getByText("По плану: 2")).toBeTruthy();
+});

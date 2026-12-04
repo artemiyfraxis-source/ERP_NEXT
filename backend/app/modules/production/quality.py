@@ -27,6 +27,8 @@ from .traceability import (
     MeasurementInstrument,
     ProductionBox,
     category_fits,
+    instrument_number_key,
+    normalize_instrument_number,
     default_category,
     QcDecision,
     QcInspection,
@@ -43,6 +45,8 @@ class InstrumentRepository(Protocol):
     def by_inventory_number(self, number: str) -> MeasurementInstrument | None: ...  # живой номер, иначе прежний
     def retired_numbers(self) -> Sequence[str]: ...  # прежние номера (0241) — повторно не выдаются
     def previous_numbers(self, instrument_ids: Sequence[UUID] | None = None) -> dict[UUID, list[str]]: ...
+    def record_number_change(self, instrument_id: UUID, old_number: str, new_number: str, *,
+                             renamed_at: datetime, actor: str) -> None: ...  # прежний номер → история (0241)
     def save(self, instrument: MeasurementInstrument) -> None: ...
     def serial_contexts(self, instrument_ids: Sequence[UUID]) -> dict[UUID, InstrumentSerialContext]: ...
 
@@ -170,6 +174,7 @@ def _audit(aggregate_id: UUID, event_type: str, actor: Actor, now: datetime, det
 
 INSTRUMENT_EDITABLE = frozenset(field.name for field in fields(MeasurementInstrument)) - {"id", "version", "warehouse_writeoff_id"}
 MAX_INSTRUMENT_FILE_SIZE = 20 * 1024 * 1024
+INSTRUMENT_RENUMBERED = "production.instrument_renumbered"  # то же событие пишет скрипт перенумерации ИО/ВО
 
 
 def next_instrument_number(repository: InstrumentRepository,
@@ -191,7 +196,10 @@ def _evidence(item: MeasurementInstrument) -> str:
     return "аттестации" if item.category is InstrumentCategory.TEST else "поверки"
 
 
-def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRepository) -> MeasurementInstrument:
+def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRepository, *,
+                          stored_number: str | None = None) -> MeasurementInstrument:
+    """`stored_number` — the number the record has now (None for a new record): an unchanged number is kept as it is
+    stored, a new or changed one is saved in its canonical spelling."""
     limits = {"inventory_number": 128, "name": 255, "instrument_type": 255, "serial_number": 128,
               "manufacturer": 255, "storage_location": 255, "warehouse_grn": 32,
               "article": 512, "measurement_category": 255}
@@ -201,6 +209,11 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         if not isinstance(value, str) or (key in limits and len(value.strip()) > limits[key]):
             raise ProductionValidationError("Некорректное текстовое поле СИ")
         cleaned[key] = value.strip()
+    if cleaned["inventory_number"] != stored_number:
+        # Новый или изменённый номер — в каноническом написании: «во.50» → «ВО.050» (иначе следующий номер серии и
+        # поиск видели бы два разных номера). Уже хранимый нестандартный номер («СИ.0035») правка других полей не трогает.
+        cleaned["inventory_number"] = (normalize_instrument_number(cleaned["inventory_number"])
+                                       or cleaned["inventory_number"])
     if not isinstance(item.custom_fields, dict) or any(
             not isinstance(key, str) or not key.strip() or not isinstance(value, str)
             for key, value in item.custom_fields.items()):
@@ -264,12 +277,20 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         if parent.kind is not InstrumentKind.MEASURING:
             raise ProductionValidationError("Родителем может быть только средство измерений")
         parent_id = parent.parent_id
-    duplicate = repository.by_inventory_number(item.inventory_number)
-    if duplicate is not None and duplicate.id != item.id:
-        if duplicate.inventory_number != item.inventory_number:
-            raise ProductionValidationError(f"Номер {item.inventory_number} — прежний номер {duplicate.inventory_number}; "
-                                            "прежние номера повторно не выдаются")
+    # Номера сравниваются без регистра, пробелов и ведущих нулей: «си.35» — тот же номер, что «СИ.035». Уже живущие
+    # пары разного написания («СИ.20» и «СИ.020») правке других полей не мешают — отказ только новому номеру.
+    key = instrument_number_key(item.inventory_number)
+    same = [other for other in repository.list()
+            if other.id != item.id and instrument_number_key(other.inventory_number) == key]
+    if any(other.inventory_number == item.inventory_number for other in same) or same and (
+            stored_number != item.inventory_number):
         raise ProductionValidationError("СИ с таким инвентарным номером уже есть")
+    owner = repository.by_inventory_number(item.inventory_number)
+    if owner is not None and instrument_number_key(owner.inventory_number) != key:
+        # Прежний номер (0241) не выдаётся снова — ни другой записи, ни своей: история только пополняется.
+        whose = "этой записи" if owner.id == item.id else f"записи {owner.inventory_number}"
+        raise ProductionValidationError(f"Номер {item.inventory_number} — прежний номер {whose}; "
+                                        "прежние номера повторно не выдаются")
     if item.serial_number and any(other.id != item.id and other.serial_number.strip() == item.serial_number
                                   for other in repository.list()):
         raise ProductionValidationError("СИ с таким заводским / собственным номером уже есть")
@@ -356,8 +377,20 @@ def update_instrument_in_transaction(command: UpdateInstrumentCommand, uow: Qual
             and item.kind is InstrumentKind.MEASURING and item.verification_number
             and item.verified_at is not None and item.verification_due is not None):
         item = replace(item, status=InstrumentStatus.ACTIVE)
-    item = _validated_instrument(item, uow.instruments)
+    item = _validated_instrument(item, uow.instruments, stored_number=current.inventory_number)
     uow.instruments.save(item)
+    if instrument_number_key(item.inventory_number) != instrument_number_key(current.inventory_number):
+        # Ручная смена номера (карточка, Excel «Инв. номер», переклассификация) — как скрипт перенумерации: прежний
+        # номер уходит в историю и остаётся псевдонимом записи, повторно не выдаётся. Другое написание того же
+        # номера («во.001» → «ВО.001») — не смена номера.
+        actor = (command.actor.name or "").strip()[:255] or str(command.actor.id)
+        uow.instruments.record_number_change(item.id, current.inventory_number, item.inventory_number,
+                                             renamed_at=command.now, actor=actor)
+        _audit(item.id, INSTRUMENT_RENUMBERED, command.actor, command.now, {
+            **context, "old": current.inventory_number, "new": item.inventory_number, "category": item.category.value,
+            "version": [current.version, item.version],
+            "message": f"Смена номера: {current.inventory_number} → {item.inventory_number}",
+        }, uow)
     _audit(item.id, "production.instrument_updated", command.actor, command.now, {
         **context, "before": instrument_snapshot(current), "after": instrument_snapshot(item),
         "version": [current.version, item.version],
@@ -383,7 +416,8 @@ def assign_instrument_serial(instrument_id: UUID, expected_version: int, actor: 
         assigned = assign_in_house_serial(current, now=now, context=context)
         if assigned is current:
             return current
-        item = _validated_instrument(replace(assigned, version=current.version + 1), uow.instruments)
+        item = _validated_instrument(replace(assigned, version=current.version + 1), uow.instruments,
+                                     stored_number=current.inventory_number)
         uow.instruments.save(item)
         _audit(item.id, "production.instrument_serial_assigned", actor, now, {
             "inventory_number": item.inventory_number, "serial_number": [current.serial_number, item.serial_number],
