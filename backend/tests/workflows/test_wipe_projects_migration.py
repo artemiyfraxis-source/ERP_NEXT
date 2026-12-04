@@ -130,7 +130,8 @@ def database(tmp_path, monkeypatch):
         # План задания (Цель 2, миграция после 0088): колонки задания, команда и сдачи площадки.
         for column in ("techcard_id CHAR(32)", "techcard_revision INTEGER", "flow_mode VARCHAR(16) NOT NULL DEFAULT 'mixed'",
                        "transfer_batch INTEGER", "early_quantity INTEGER", "launch_seq INTEGER",  # launch_seq — 0113
-                       "qc_norm_revision INTEGER"):  # 0228
+                       "qc_norm_revision INTEGER",  # 0228
+                       "finished_at DATETIME", "finished_by VARCHAR(255)", "finish_basis VARCHAR(16)"):  # 0239
             connection.execute(text(f"ALTER TABLE production_tasks ADD COLUMN {column}"))
         Base.metadata.tables["production_task_team"].create(connection)
         Base.metadata.tables["production_task_deliveries"].create(connection)

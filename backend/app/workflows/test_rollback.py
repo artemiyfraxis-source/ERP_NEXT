@@ -16,7 +16,8 @@
   входных коробок (штуки возвращаются в них) и списанное из выданного комплекта (строки расхода комплекта);
 * «взял»/«закончил» доли монтажника, поставленные тестовой работой (момент совпадает с тестовым нажатием);
 * простои, начатые тестирующим (удаляются), и закрытые им чужие (снова открыты);
-* «Выполнено» / «Вернуть в работу» / «Отменено» / «Вернуть» задания — статус «до» берётся из журнала действий;
+* «Выполнено» / «Вернуть в работу» / «Отменено» / «Вернуть» задания — статус «до» берётся из журнала действий
+  (возвращённое «Выполнено» — с моментом, автором и основанием закрытия из того же журнала, 0239);
 * подтверждение и возврат коробки мастером-тестирующим;
 * ручная смена этапа КБ (строки журнала проекта удаляются — этап снова прежний), если она ничего не закрыла.
 
@@ -46,7 +47,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.production.domain import ProductionStatus
+from app.modules.production.domain import FinishBasis, ProductionStatus
 from app.modules.production.downtime import REASON_NAMES, DowntimeReason, moscow
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow
 from app.modules.production.infrastructure import (
@@ -95,6 +96,8 @@ STATUS_AFTER = {
     "production.cancelled": ProductionStatus.CANCELLED.value,
     "production.restored": ProductionStatus.RUNNING.value,
 }
+# События, закрывшие задание «Выполнено»: из последнего до откатываемого берутся момент и автор закрытия (как 0239).
+CLOSING_TYPES = ("production.done", "production.delivered")
 # Чужие события по заданию после теста, которые опираются на сданное тестом.
 TASK_DEPENDENT_TYPES = frozenset({*STATUS_AFTER, "production.handed_over", "production.delivered"})
 BOX_AFTER = {
@@ -149,6 +152,8 @@ class Plan:
     downtime_deletes: set[UUID] = field(default_factory=set)
     downtime_reopens: set[UUID] = field(default_factory=set)
     task_status: dict[UUID, str] = field(default_factory=dict)  # задание → статус, к которому вернуть
+    # Задание, которому откат возвращает «Выполнено», → (момент, автор, основание) закрытия из журнала (CHECK 0239).
+    task_closure: dict[UUID, tuple[datetime, str, str]] = field(default_factory=dict)
     box_status: dict[UUID, str] = field(default_factory=dict)  # коробка → статус, к которому вернуть
     plan_event_ids: set[UUID] = field(default_factory=set)
     audit_ids: set[UUID] = field(default_factory=set)
@@ -698,6 +703,28 @@ def _previous_status(session, task_id: UUID, moment: datetime, event_id: UUID) -
     return previous
 
 
+def _closure(session, task: ProductionTaskRow, moment: datetime, event_id: UUID) -> tuple[datetime, str, str]:
+    """Закрытие, к которому возвращает откат «Вернуть в работу»: последнее «Выполнено» / «Сдано» до откатываемого
+    события — его момент, автор и основание (из события; без него — сдача у отданного площадке, иначе этапы). Без
+    события в журнале — как миграция 0239: момент создания задания."""
+    closing = None
+    for item in session.scalars(select(AuditEventRow).where(
+        AuditEventRow.aggregate_id == task.id, AuditEventRow.event_type.in_(CLOSING_TYPES),
+    ).order_by(AuditEventRow.occurred_at, AuditEventRow.id)):
+        if item.id == event_id or moscow(item.occurred_at) > moscow(moment):
+            break
+        closing = item
+    basis = FinishBasis.DELIVERY.value if task.handed_to else FinishBasis.STAGES.value
+    if closing is None:
+        return task.created_at, "ERP (откат теста)", basis
+    stored = (closing.details or {}).get("basis")
+    if stored in {item.value for item in FinishBasis}:
+        basis = stored
+    elif closing.event_type == "production.delivered":
+        basis = FinishBasis.DELIVERY.value
+    return closing.occurred_at, closing.actor_name or "ERP (откат теста)", basis
+
+
 def _plan_status_revert(session, scope: Scope, plan: Plan, read: _Reader, row, state) -> None:
     task = read.task(row.aggregate_id)
     if task is None:
@@ -718,6 +745,10 @@ def _plan_status_revert(session, scope: Scope, plan: Plan, read: _Reader, row, s
         return
     state[task.id] = before
     plan.task_status[task.id] = before
+    if before == ProductionStatus.DONE.value:
+        plan.task_closure[task.id] = _closure(session, task, row.occurred_at, row.id)
+    else:
+        plan.task_closure.pop(task.id, None)
     plan.tasks.add(task.id)
     plan.audit_ids.add(row.id)
     plan.lines.append(f"{label}: «{after}» → снова «{before}»")
@@ -753,13 +784,18 @@ def _plan_stage_revert(session, plan: Plan, row) -> None:
 # ── запись ───────────────────────────────────────────────────────────────
 
 
-def _bump(session: Session, task_ids: Iterable[UUID], status: dict[UUID, str]) -> None:
+def _bump(session: Session, task_ids: Iterable[UUID], status: dict[UUID, str],
+          closure: dict[UUID, tuple[datetime, str, str]]) -> None:
     for task_id in task_ids:
         task = session.get(ProductionTaskRow, task_id)
         if task is None:
             continue
         if task_id in status:
             task.status = status[task_id]
+            # Закрытие есть ровно у «Выполнено» (CHECK 0239): другой статус — без него, «Выполнено» — из журнала.
+            task.finished_at, task.finished_by, task.finish_basis = (
+                closure[task_id] if task.status == ProductionStatus.DONE.value else (None, None, None)
+            )
         task.version = task.version + 1
 
 
@@ -821,7 +857,7 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
             share.started_at = None
         if reset_finish:
             share.finished_at = None
-    _bump(session, plan.tasks, plan.task_status)
+    _bump(session, plan.tasks, plan.task_status, plan.task_closure)
     if plan.downtime_deletes:
         session.execute(delete(ProductionDowntimeRow).where(ProductionDowntimeRow.id.in_(plan.downtime_deletes)))
     if plan.downtime_reopens:
