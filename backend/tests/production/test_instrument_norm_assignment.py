@@ -159,7 +159,7 @@ def test_passport_reads_only_the_assignment():
     details = adapter(end("SMA"), end("SMA"), norm="escc-3402-003-sma")
     assert norm_for("Переходник", "", details).reference == "ESCC 3402/003"
     spec = item_spec("Переходник", "", details)
-    assert spec.title == "ESCC 3402/003" and spec.temp_min_c is None and spec.temp_source == ""
+    assert spec.title == "ESCC 3402/003" and spec.temp_min_c == -65 and "норма серии SMA" in spec.temp_source
 
 
 ROWS = [

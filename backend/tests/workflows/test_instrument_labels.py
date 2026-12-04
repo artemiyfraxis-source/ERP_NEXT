@@ -37,7 +37,7 @@ def test_label_workflow_classifies_new_legacy_and_vendor_serials(serial, prefix)
     ("Переход коаксиальный ADP1A-35F-35F", "ADP1A-35F-35F", "3.5mm", "adp1a-35", "Ресурс 3000 сочл. · −60…+85 °C"),  # tag
     # Unassigned VSWR norm: the SMA series' norm still gives resource and temperature (owner 04.12.2026).
     ("Переходник SMA female–SMA female S-322", "S-322", "SMA", "", "Ресурс 500 сочл. · −65…+165 °C"),
-    ("Переходник SMA female–SMA female S-322", "S-322", "SMA", "escc-3402-003-sma", "Ресурс 500 сочл."),  # ESCC: no temp
+    ("Переходник SMA female–SMA female S-322", "S-322", "SMA", "escc-3402-003-sma", "Ресурс 500 сочл. · −65…+165 °C"),  # ESCC: temp from the SMA series norm
     ("Переходник BNC B-312", "B-312", "BNC", "iec-61169-8-bnc", "Ресурс 500 сочл. · −40…+155 °C"),
     ("Переходник F-322", "F-322", "F", "", ""),  # no series norm for F: no row
     ("Нагрузка", "", "", "", ""),
