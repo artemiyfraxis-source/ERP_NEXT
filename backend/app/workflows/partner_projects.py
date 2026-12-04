@@ -36,13 +36,14 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import (
-    CalcKitset, Kitset, KitsetValidationError, customer_is_placeholder, project_key,
+    CalcKitset, Kitset, KitsetValidationError, KitsetVersionConflict, customer_is_placeholder, project_key,
 )
 from app.modules.techcards.partner_feed import (
     ADDED,
@@ -419,7 +420,9 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set
                                reserved=_holds(reserved or set()))
     saved = not _same_kitset(merge.kitset, current)
     if saved:
-        uow.kitsets.save(merge.kitset)
+        # Only over the version the merge was computed from: a ГРН a person bound meanwhile is never overwritten
+        # (`KitsetVersionConflict` — the project is retried on the next poll).
+        uow.kitsets.save(merge.kitset, expected_version=current.version)
     if not merge.changed:
         return merge, [], saved
     kbs = _changed_kbs(merge)
@@ -746,6 +749,12 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                             applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()),
                                                  first_contact=link.last_applied_version is None,
                                                  reserved=reserved.get(entry.ours, set()))
+                    except (KitsetVersionConflict, StaleDataError):
+                        # A person saved the card after the merge read it: nothing of this project is written (no
+                        # kitset, no audit, no `last_applied_version`, no reserve resync); the next poll retries.
+                        outcome.append(f"  проект {project.number}: изменён во время сверки, повтор в следующем опросе")
+                        applied_now = None
+                        failed = True
                     except Exception as error:  # noqa: BLE001
                         _log.exception("partner project %s: merge failed", project.number)
                         outcome.append(f"  проект {project.number}: не записан — {type(error).__name__}")

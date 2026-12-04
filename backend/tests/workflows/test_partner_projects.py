@@ -997,3 +997,73 @@ def test_full_first_contact_keeps_a_row_holding_a_reserve_without_a_grn(sessions
     ours = _state(sessions)[0]["591К.3"]
     assert _per(ours, "КБ1", "C") == 1  # the reserve keeps it: never zeroed on first contact
     assert "591К.3 КБ1 C: замена: наша строка с резервом оставлена" in text
+
+
+# ── optimistic check: the bridge writes a card only over the version its merge was computed from ──
+
+
+def test_the_repository_saves_over_the_expected_version_only(sessions):
+    from app.modules.techcards.kitsets import KitsetVersionConflict
+
+    _seed(sessions)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        current = uow.kitsets.get("708К.1")
+        with pytest.raises(KitsetVersionConflict):
+            uow.kitsets.save(replace(current, version=current.version + 1), expected_version=current.version + 5)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        current = uow.kitsets.get("708К.1")
+        uow.kitsets.save(replace(current, version=current.version + 1, customer="АО «Другой»"),
+                         expected_version=current.version)
+        uow.commit()
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        stored = uow.kitsets.get("708К.1")
+        assert (stored.version, stored.customer) == (2, "АО «Другой»")
+        with pytest.raises(KitsetVersionConflict):  # a card that does not exist is no expected version either
+            uow.kitsets.save(replace(stored, project="999К.1"), expected_version=1)
+
+
+def test_a_card_a_person_saves_during_the_poll_is_skipped_and_retried_on_the_next_poll(sessions, monkeypatch):
+    from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
+    from app.modules.techcards.kitsets import KitLot
+
+    _seed(sessions)
+    _reconcile(sessions, _feed(), pp.Mode.LINK)  # adopted, nothing applied yet
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        stale = uow.kitsets.get("591К.3")
+    # A person binds a ГРН to A after the bridge read the card (the stale snapshot is what the merge sees).
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-55")
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        current = uow.kitsets.get("591К.3")
+        kb1 = current.assembly("КБ1")
+        uow.kitsets.save(replace(current, version=current.version + 1, updated_by="Технолог", assemblies=tuple(
+            replace(item, components=tuple(
+                replace(row, lot=lot) if row.article == "A" else row for row in item.components))
+            if item.index == kb1.index else item for item in current.assemblies)))
+        uow.commit()
+    real_get = SqlAlchemyKitsetRepository.get
+    served = []
+
+    def get(self, project):
+        if project == "591К.3" and not served:
+            served.append(project)
+            return stale
+        return real_get(self, project)
+
+    monkeypatch.setattr(SqlAlchemyKitsetRepository, "get", get)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL, now=LATER)
+    kitsets, links, _ = _state(sessions)
+    assert served == ["591К.3"]
+    assert "проект 591К.3: изменён во время сверки, повтор в следующем опросе" in text
+    ours = kitsets["591К.3"]
+    assert ours.version == 2 and ours.updated_by == "Технолог"  # the person's save stands
+    assert next(row for row in ours.assembly("КБ1").components if row.article == "A").lot == lot
+    assert links["591К.3"].last_applied_version is None and _events(sessions) == []
+    assert links["708К.1"].last_applied_version == "w1"  # the others in the same poll apply
+
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL, now=datetime(2026, 12, 4, 12, 10))
+    kitsets, links, _ = _state(sessions)
+    ours = kitsets["591К.3"]
+    assert "изменён во время сверки" not in text and links["591К.3"].last_applied_version == "v1"
+    assert ours.version == 3 and ours.updated_by == pp.PARTNER_WHO
+    assert next(row for row in ours.assembly("КБ1").components if row.article == "A").lot == lot  # ГРН kept
+    assert [event["project"] for event in _events(sessions)] == ["591К.3"]

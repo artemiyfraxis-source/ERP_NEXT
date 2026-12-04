@@ -42,6 +42,11 @@ class KitsetValidationError(ValueError):
     pass
 
 
+class KitsetVersionConflict(RuntimeError):
+    """`save(expected_version=…)`: the stored card is not the version the change was computed from (someone saved it
+    in between). Not a validation error: the caller retries from a fresh read."""
+
+
 class KitsetNotFound(KitsetValidationError):
     """«Карточка набора не найдена» — not a failure: the tile outlived the card (SUPPLYMAP `gone`)."""
 
