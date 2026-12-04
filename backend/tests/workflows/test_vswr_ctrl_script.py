@@ -16,6 +16,7 @@ from tests.workflows.test_connector_inputs import (  # noqa: F401 - `prod` is a 
 
 SCRIPT = _module("etk-vswr-ctrl-1118", "apply_vswr_ctrl")
 PAYLOAD = SCRIPT.load_payload()
+TORQUES = {"short": "HFM Quad — до фиксации защёлки", "plain": "FAKRA — до фиксации защёлки; SMA — 0,56 Н·м"}
 LIBRARY = _json(DATA.parent.parent / "backend/data/techcard-library-erp.json")["templates"]
 
 
@@ -99,7 +100,9 @@ def test_apply_reissues_both_ends_once(prod):
         text = " ".join(step["text"] for step in steps)
         assert [step["kind"] for step in steps].count("Контроль") == 1
         assert "не менее 40 мин" in text and "30 мин" not in text and "S22" in text
-        assert any(step["tolerance"] == "N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м" for step in steps)
+        # The template still says «3,5 мм и SMA — 0,8–1,0»; the ETK gets the torque of the assembly's own connectors.
+        assert any(step["tolerance"] == TORQUES[key] for step in steps)
+        assert "0,8–1,0" not in json.dumps(steps, ensure_ascii=False)
     plain = " ".join(step["text"] for step in _vswr_steps(_row(prod, cards["plain"]).document))
     assert "по СТО ФРАК-002-2026" in plain and "навернуть согласованную нагрузку" not in plain
     with prod() as session:
