@@ -525,3 +525,19 @@ def test_the_58x30_built_ins_carry_the_stamp_design_and_its_revision(kind, categ
     # Values of the lower rows share one caption column.
     lower = [e for e in template.elements if e.caption and e.y_mm > 18]
     assert len({(e.x_mm + e.caption_mm) for e in lower}) == (1 if kind == "lot" else 0)
+
+
+@pytest.mark.parametrize("state, stamp", [(None, (True, "")), ("RELEASED", (True, "")), ("IQH", (False, "КАРАНТИН")),
+                                          ("REJECTED", (False, "НЕ ГОДЕН")), ("NOT_REQUIRED", (False, ""))])
+def test_an_intake_stamps_only_an_accepted_act(state, stamp):
+    data = GrnLabelData(grn="FRX.26.000012", sku="", item_name="Жгут", quantity="350", unit="шт",
+                        manufacturer_batch="", received_on=date(2026, 10, 22), quality_state=state)
+    content = intake_content(data, "533К.12", "КБ1")
+    assert (content.stamp.show, content.stamp.word) == stamp
+
+
+def test_an_instrument_stamp_must_carry_the_verdict_field():
+    with pytest.raises(TemplateError) as error:
+        parse_template(tpl({**STAMP, "sub": "ГОДЕН"}), "instrument", "58x30")
+    assert "{verdict_stamp}" in str(error.value)
+    parse_template(tpl({**STAMP, "sub": "{verdict_stamp}"}), "instrument", "58x30")

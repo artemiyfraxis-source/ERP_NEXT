@@ -75,8 +75,15 @@ const decimal = (value: number) => String(Math.round(value * 100) / 100).replace
 const KIND_NAMES: Record<ElementKind, string> = { field: "Поле", text: "Текст", qr: "QR-код", code128: "Code128", line: "Линия", box: "Рамка", logo: "Логотип", stamp: "Печать ОТК/ВК" };
 const ALIGNS: [TemplateElement["align"], string][] = [["left", "слева"], ["center", "по центру"], ["right", "справа"]];
 
+/** A new stamp per label kind: ВК on a lot, ОТК on an intake, ОТК with the verdict («ГОДЕН» / «ДО X ГГц») on an СИ. */
+const STAMP_DEFAULTS: Record<LabelKind, Pick<TemplateElement, "text" | "sub" | "ring">> = {
+  lot: { text: "ВК", sub: "ГОДЕН", ring: "FRAXIS · ВХОДНОЙ КОНТРОЛЬ" },
+  intake: { text: "ОТК", sub: "ГОДЕН", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ" },
+  instrument: { text: "ОТК", sub: "{verdict_stamp}", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ" },
+};
+
 /** A new element of `kind`, placed top-left inside a `width × height` label. */
-export function newElement(kind: ElementKind, elements: TemplateElement[], [width, height]: [number, number], field = ""): TemplateElement {
+export function newElement(kind: ElementKind, elements: TemplateElement[], [width, height]: [number, number], field = "", labelKind: LabelKind = "intake"): TemplateElement {
   let n = elements.length + 1;
   while (elements.some((element) => element.id === `el${n}`)) n += 1;
   const wide = Math.max(10, width - 4);
@@ -87,7 +94,7 @@ export function newElement(kind: ElementKind, elements: TemplateElement[], [widt
   const [w, h] = size[kind];
   return {
     id: `el${n}`, kind, ...(kind === "field" || kind === "qr" || kind === "code128" ? { field } : {}), ...(kind === "text" ? { text: "Текст" } : {}),
-    ...(kind === "stamp" ? { text: "ОТК", sub: "ГОДЕН", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ" } : {}),
+    ...(kind === "stamp" ? STAMP_DEFAULTS[labelKind] : {}),
     x_mm: 2, y_mm: 2, w_mm: w, h_mm: h, font_mm: 3, bold: false, align: "left", max_lines: 1, fit: "shrink", mono: false,
   };
 }
@@ -233,7 +240,7 @@ export function LabelDesigner({ initialKind, usedFormat = null, settingsVersion 
   const remove = (id: string) => { setDraft((list) => list.filter((element) => element.id !== id)); setSelected(""); };
   function add(elementKind: ElementKind, field = "") {
     if (!slot) return;
-    const element = newElement(elementKind, elements, [width, height], field || (elementKind === "field" ? "" : kindFields[0]?.key ?? ""));
+    const element = newElement(elementKind, elements, [width, height], field || (elementKind === "field" ? "" : kindFields[0]?.key ?? ""), kind);
     setDraft((list) => [...list, element]);
     setSelected(element.id);
   }
@@ -257,7 +264,9 @@ export function LabelDesigner({ initialKind, usedFormat = null, settingsVersion 
     const dx = (event.clientX - moving.x) / scale, dy = (event.clientY - moving.y) / scale;
     const start = moving.start;
     update(moving.id, moving.mode === "move" ? place(start, start.x_mm + dx, start.y_mm + dy)
-      : place(start, start.x_mm, start.y_mm, Math.min(start.w_mm + dx, width - start.x_mm), Math.min(start.h_mm + dy, height - start.y_mm)));
+      : start.kind === "stamp" // the stamp is round: it stays square
+        ? (() => { const side = Math.min(Math.max(start.w_mm + dx, start.h_mm + dy), width - start.x_mm, height - start.y_mm); return place(start, start.x_mm, start.y_mm, side, side); })()
+        : place(start, start.x_mm, start.y_mm, Math.min(start.w_mm + dx, width - start.x_mm), Math.min(start.h_mm + dy, height - start.y_mm)));
   }
   const pointerUp = () => { drag.current = null; };
 
@@ -465,7 +474,7 @@ function ElementProps({ element, fields, size: [width, height], readOnly, onChan
       </>}
       {element.kind === "stamp" && <>
         <label className="wide">В центре
-          <input value={element.text ?? ""} maxLength={4} onChange={(event) => onChange({ text: event.target.value })} /></label>
+          <input value={element.text ?? ""} maxLength={6} onChange={(event) => onChange({ text: event.target.value })} /></label>
         <label className="wide">Под надписью
           <input value={textShown(element.sub ?? "", fields)} onChange={(event) => onChange({ sub: textStored(event.target.value, fields) })} /></label>
         <label className="wide">По кругу

@@ -329,6 +329,8 @@ def check_template(template: LabelTemplate, kind: str, label_format: str) -> Lab
             unknown = [key for key in PLACEHOLDER.findall(f"{element.sub or ''} {element.ring or ''}") if key not in fields]
             if unknown:
                 raise TemplateError(f"{name}: в печати неизвестное поле {{{unknown[0]}}}")
+            if kind == "instrument" and "{verdict_stamp}" not in (element.sub or ""):
+                raise TemplateError(f"{name}: у печати СИ под надписью должно стоять поле {{verdict_stamp}} — «ГОДЕН» или «ДО X ГГц»")
         if element.x_mm + element.w_mm > width + EPSILON or element.y_mm + element.h_mm > height + EPSILON:
             raise TemplateError(f"{name} выходит за край этикетки {width:g} × {height:g} мм")
     return template
@@ -376,7 +378,7 @@ class LabelContent:
     grn_id: UUID | None = None
     grn_number: str = ""
     source: Mapping[str, Any] = field(default_factory=dict)
-    stamp: StampState = STAMP
+    stamp: StampState = NO_STAMP  # a builder that forgets the state prints no «ГОДЕН»
 
     def value(self, key: str) -> str:
         return self.values.get(key, "")
@@ -480,15 +482,15 @@ def lot_content(data: GrnLabelData) -> LabelContent:
 
 
 def intake_content(data: GrnLabelData, project: str, item_index: str) -> LabelContent:
-    """An act of «Приёмка с производства»: «проект КБ» rides where a lot has its article. Accepted by ОТК, so the
-    stamp always prints."""
+    """An act of «Приёмка с производства»: «проект КБ» rides where a lot has its article. Accepted by ОТК: the stamp prints
+    unless the act's lot carries another quality state (quarantine, reject) — then its word, as on a lot."""
     values = _common(data) | {
         "project": project,
         "item_index": item_index,
         "project_item": " ".join(part for part in (project, item_index) if part),
     }
     return LabelContent("intake", data.grn, values, data.category, data.grn_id, data.grn_number,
-                        _source(data), STAMP)
+                        _source(data), STAMP if data.quality_state in (None, "RELEASED") else lot_stamp(data.quality_state))
 
 
 def _source(data: GrnLabelData) -> dict:

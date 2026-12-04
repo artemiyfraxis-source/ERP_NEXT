@@ -271,10 +271,10 @@ it("edits a field's caption and caption width, and adds a stamp with its three t
   fireEvent.change(props().getByLabelText("Подпись"), { target: { value: "ГРН" } });
   fireEvent.change(props().getByLabelText("Ширина подписи, мм"), { target: { value: "12,5" } });
   fireEvent.click(screen.getByRole("button", { name: "+ Печать ОТК/ВК" }));
-  const stamp = screen.getByRole("button", { name: "Печать ОТК/ВК: ОТК" });
-  expect(props().getByLabelText("В центре")).toHaveValue("ОТК");
+  const stamp = screen.getByRole("button", { name: "Печать ОТК/ВК: ВК" });
+  expect(props().getByLabelText("В центре")).toHaveValue("ВК");  // a lot: the incoming-inspection stamp
   expect(props().getByLabelText("Под надписью")).toHaveValue("ГОДЕН");
-  expect(props().getByLabelText("По кругу")).toHaveValue("FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ");
+  expect(props().getByLabelText("По кругу")).toHaveValue("FRAXIS · ВХОДНОЙ КОНТРОЛЬ");
   expect(props().queryByLabelText("Подпись")).not.toBeInTheDocument();
   fireEvent.change(props().getByLabelText("В центре"), { target: { value: "ВК" } });
   expect(screen.getByRole("button", { name: "Печать ОТК/ВК: ВК" })).toBeInTheDocument();

@@ -123,7 +123,7 @@ def test_the_act_label_prints_the_saved_intake_template_not_the_lots(labels):
     assert dict(label.content.values) == {
         "grn": grn, "quantity": "100 шт", "name": "CCW-0,2 жгут", "project": "533К.12", "item_index": "КБ1",
         "project_item": "533К.12 КБ1", "place": "А-1", "warehouse": "ГП", "place_warehouse": "А-1 · ГП",
-        "received": "поступило 22.10.2026",
+        "received": "поступило 22.10.2026", "received_date": "22.10.2026", "batch": "", "customer_order": "",
     }
     assert label.content.kind == "intake"
     client.post(f"/api/shipping/intake/{grn}/label")

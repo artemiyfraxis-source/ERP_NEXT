@@ -74,7 +74,7 @@ def sample_content(kind: str, category: str = "") -> LabelContent:
                        sku="SMA-C174P", item_name="SMA-male RG-174", manufacturer="RUICHI",
                        manufacturer_batch="05364575", expiry_date=date(2027, 11, 22), quality_state="IQH",
                        context=context, owner="Заказчик")
-        return intake_content(data, "42", "КБ1") if kind == "intake" else lot_content(data)
+        return intake_content(replace(data, quality_state="RELEASED"), "42", "КБ1") if kind == "intake" else lot_content(data)
     if kind == "instrument":
         # The designer's sample: a measured adapter with every field of the identification card filled.
         from .labels.template import instrument_content
