@@ -1681,6 +1681,8 @@ export interface InstrumentFile {
   uploaded_by_name: string;
   /** Эталонная кривая СИ: с ней еженедельно сравнивают контрольную меру (СТО ФРАК-002-2026, разд. 14). */
   is_reference?: boolean;
+  /** false: запись журнала (замер ВАЦ) или эталонная кривая — удалять нельзя (СТО ФРАК-002-2026, 15.4). */
+  deletable?: boolean;
 }
 
 export interface ProductionInstrument {
@@ -4659,6 +4661,8 @@ export const productionPlanApi = {
     preview_token?: string;
     /** «Этап КБ»: человек подтвердил отмену заданий с выполненной работой (без него — 409 `worked_tasks`). */
     confirm_cancel?: boolean;
+    /** «ОТК», хотя не всё сделано: человек подтвердил (без него — 409 `not_ready`). */
+    confirm_not_ready?: boolean;
   }) => api<{ event: ProductionPlanEvent }>("/api/production/plan/events", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -5354,6 +5358,12 @@ export interface StagePreviewKb {
   /** Что смена закроет в этой КБ и что оставит (с причиной). */
   close?: StageCloseItem[];
   keep?: StageKeepItem[];
+  not_ready?: StageNotReadyItem[];
+}
+
+/** КБ, которая не готова к «ОТК»: сделано меньше тиража или ничего нет в коробках (`confirm_not_ready`). */
+export interface StageNotReadyItem {
+  item_index: string; label: string; name: string; planned: string; made: string; boxed: string; text: string;
 }
 
 /** Закрываемое ручной сменой вперёд: задание цеха, заявка на комплектацию, резерв техкарты. */
@@ -5363,11 +5373,13 @@ export interface StageCloseItem {
   worked?: boolean;
   work?: string;
 }
-/** 409 смены этапа: задания с выполненной работой не подтверждены к отмене (`ApiError.detail`). */
+/** 409 смены этапа: задания с выполненной работой не подтверждены к отмене (`worked_tasks`) или перевод в «ОТК»,
+ *  хотя не всё сделано (`not_ready`); при обоих — оба списка (`ApiError.detail`). */
 export interface StageWorkedConflict {
-  code: "worked_tasks";
+  code: "worked_tasks" | "not_ready";
   message: string;
   tasks: Array<{ id: string; number: string; name: string; work: string }>;
+  not_ready?: StageNotReadyItem[];
   preview_token: string;
 }
 export interface StageKeepItem { kind: string; label: string; reason: string }
@@ -5390,6 +5402,8 @@ export interface StagePreview {
   totals?: StageCascadeTotals;
   /** «Назад ничего не открывается» — для хода назад и «авто». */
   cascade_note?: string;
+  /** Перевод в «ОТК»: КБ, у которых сделано меньше тиража или ничего нет в коробках. */
+  not_ready?: StageNotReadyItem[];
   /** Уходит с записью: изменилось закрываемое с момента предпросмотра — сервер ответит 409. */
   preview_token?: string;
 }
@@ -5605,7 +5619,7 @@ export interface KitsetJournalEvent {
 }
 
 /** Смена статуса проекта в один клик (POST …/status): этап на все КБ, «авто», закрытие, блокер. */
-export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }
+export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }
   | { action: "block"; value: string; text: string }
   | { action: "unblock"; text?: string }
   | { action: "marker"; field: ProjectMarkerField; value: ProjectMarkerValue };
@@ -5814,7 +5828,7 @@ export const kitsetsApi = {
       `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline }) },
     ),
   remove: (project: string) => api<{ res: KitsetDeleteResult }>(kitsetPath(project), { method: "DELETE" }),
-  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }) =>
+  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }) =>
     api<{ msg: string }>(`${kitsetPath(project)}/marks`, { method: "POST", body: JSON.stringify(payload) }),
   stagePreview: (project: string, value: string, kb = "") =>
     api<StagePreview>(`${kitsetPath(project)}/status/preview?value=${encodeURIComponent(value)}&kb=${encodeURIComponent(kb)}`),

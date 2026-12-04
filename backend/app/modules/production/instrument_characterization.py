@@ -12,7 +12,7 @@ from .instrument_concessions import Concession
 from .instrument_serials import CONNECTOR_LETTERS, IN_HOUSE_SERIAL
 from .rf_interfaces import RfDetails, parse_interfaces
 from .instrument_norms import (REPEAT_CONNECTIONS, Assessment, LossAssessment, LossUncertainty, Norm, Uncertainty, assess,
-                              assess_loss, ghz_text, loss_db, norms_data, transfer_points, worst)
+                              assess_loss, ghz_text, loss_db, norms_data, transfer_points, vswr_spread, worst)
 from .traceability import InstrumentFile
 from .vna_characterization import is_characterization_file
 from .vna_files import VSWR_CEILING, VnaFileError, VnaTrace, _decode, parse_vna_traces
@@ -75,6 +75,7 @@ class Application:
     loss_check: LossAssessment | None = None
     # The owner's «Допущен с отклонением» on this measurement: the range becomes its fmax, the verdict stays as measured.
     concession: Concession | None = None
+    vswr_spread: float | None = None   # разброс худших КСВН повторных подключений; None - подключение одно
 
     @property
     def judged(self) -> bool:
@@ -194,7 +195,8 @@ def application(summary, series: tuple[str, ...] = (), norm: Norm | None = None,
     repeated = len(connections) >= REPEAT_CONNECTIONS
     check = worst([assess(m, norm, uncertainty, repeated=repeated) for m in connections])
     loss_check = worst([assess_loss(m, norm.loss if norm else None, loss_uncertainty, repeated=repeated) for m in connections])
-    return Application(tuple(steps), fit_ghz(check, loss_check), check, loss_check)
+    peaks = [max((v for pts in (m.points("S11"), m.points("S22")) for _, v in pts), default=None) for m in connections]
+    return Application(tuple(steps), fit_ghz(check, loss_check), check, loss_check, vswr_spread=vswr_spread(peaks))
 
 
 def number(value: float) -> str:

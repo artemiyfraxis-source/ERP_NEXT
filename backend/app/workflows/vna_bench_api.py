@@ -18,7 +18,7 @@ remain blocked until characterized standards and an independent physical bench c
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_CEILING, Decimal
 from heapq import nlargest
@@ -27,10 +27,11 @@ import hashlib
 import json
 import logging
 import re
+from time import monotonic
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import Integer, func, select
 from sqlalchemy.exc import IntegrityError
@@ -38,7 +39,7 @@ from sqlalchemy.orm import object_session
 
 from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
-from app.modules.production.api import techcards_uow_factory
+from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
@@ -61,6 +62,7 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
@@ -72,15 +74,21 @@ from app.modules.production.vna_checks import (CALIBRATION_ONLY_NOTE, LOAD_LIMIT
 from app.modules.production.vna_deembed import DEEMBED_FILE, cross_check, deembed_hash, erp_reference, network_file, port_networks
 from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, read_touchstone, resample, same_frequency,
                                             select_band, summary, vswr, write_touchstone)
+from app.modules.production.instrument_norms import Norm
+from app.modules.production.vna_pair_split import (INNER_FACE_NOTE, split_file_name, split_info, split_mark, split_pair,
+                                                   split_widening)
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, definition_of
 from app.modules.production.vna_screens import ItemLimits, ScreenDef, item_limits, number_text, screen as bench_screen
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
-from app.modules.production.vna_sessions import ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
+from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
+                                                               VnaSessionRow, protocol)
+from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel,
+                                                closed_unrestored, resolved_profile)
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
+from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed
@@ -96,6 +104,16 @@ from .vna_plan_api import vna_plan
 router = APIRouter(tags=["production"])
 PREFIX = "/api/production/vna-bench"
 Techcards = Annotated[Callable | None, Depends(techcards_uow_factory)]
+ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]   # GETs: no production write lock (prod 23.11)
+
+
+def recovery_uow_factory(request: Request) -> Callable:
+    """The WRITING unit of work, handed to a GET only for the lazy watchdog (`expire`): it is entered when a session
+    really is due for recovery (`expiry_due` is asked on the read unit of work first), never on an ordinary poll."""
+    return production_uow_factory(request)
+
+
+RecoveryFactory = Annotated[Callable, Depends(recovery_uow_factory)]
 Refs = Annotated[Callable | None, Depends(references_uow_factory)]
 MEASURING = ("instrument", "assembly", "kit_characterization", "adhoc")   # stopped by a failed weekly/monthly control (разд. 14)
 ITEMS = ("instrument", "assembly", "adhoc")
@@ -199,6 +217,9 @@ class Version(StrictModel):
     version: int = Field(ge=1, strict=True)
 
 
+MAX_FIXTURES = 3   # fixtures per side of a СИ: 3,5 F–F + a simple SMA adapter, one spare (owner 03.12.2026)
+
+
 class Fixture(StrictModel):
     instrument_id: UUID
     reversed: bool = False   # its side 2 faces VNA port 1
@@ -216,9 +237,10 @@ class Target(StrictModel):
     serial: str | int | None = None
     item: str = ""
     operation_id: UUID | None = None
-    # СИ only (12.2): the fixture chain and a lower upper frequency than the series/norm allow.
-    left: Fixture | None = None
-    right: Fixture | None = None
+    # СИ only (12.2): the fixture chain and a lower upper frequency than the series/norm allow. One fixture (old
+    # clients) or a list from the VNA port toward the item, at most MAX_FIXTURES per side (owner 03.12.2026).
+    left: Fixture | Annotated[list[Fixture], Field(max_length=MAX_FIXTURES)] | None = None
+    right: Fixture | Annotated[list[Fixture], Field(max_length=MAX_FIXTURES)] | None = None
     fmax_ghz: float | None = Field(default=None, gt=0, le=1000)
     # «Собрать сборку из базы» (adhoc): разъёмы сторон А и Б, кабель и длина из справочников.
     connector_a: str = Field(default="", max_length=120)
@@ -229,6 +251,9 @@ class Target(StrictModel):
     # planner's guess is only the default); it must be an adapter of the same kind as the plan's on that port.
     port1: UUID | None = None
     port2: UUID | None = None
+    # СИ of another series (T6, main 04.12.2026): the partner adapter B screwed to the item A by their foreign faces; the
+    # pair is measured SMA to SMA and split into two halves, each written to its own card.
+    pair_with: UUID | None = None
 
 
 class ItemInput(Version):
@@ -370,13 +395,10 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
     if vna is None:
         refusal = dict(code="station_setup", message="В реестре нет карточки ВАЦ S2VNA с заводским номером")
     else:
-        savepoint = uow.session.begin_nested()   # the station check locks the binding row: read-only here
-        try:
-            vna_jobs.control_station(uow.session, serial, now, methods={"acm"}, ops=set(bench.SESSION_OPS))
+        try:   # lock=False: the station check is read-only here (the binding row lock is a write)
+            vna_jobs.control_station(uow.session, serial, now, methods={"acm"}, ops=set(bench.SESSION_OPS), lock=False)
         except ScanJobClosed as error:
             refusal = dict(code=_agent_code(str(error)), message=str(error))
-        finally:
-            savepoint.rollback()
     if refusal and refusal["code"] == "vna_not_connected":
         seen = (f" Последний раз виден {as_utc(bench.aware(last_device.last_seen, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
                 f" на {last_pc.pc_name or last_pc.machine_id}." if last_device else "")
@@ -402,6 +424,59 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
                 warmup_min=reading.get("warmup_min"), temperatures=temperatures,
                 acm=dict(model=acm["model"], serial=acm["serial"]) if acm else None, refusal=refusal,
                 read_at=status.finished_at if status else None)
+
+
+# «Закрыть без ВАЦ» (04.12.2026): a stopped session whose VNA is gone, closed by an admin without the operator's backup.
+CLOSE_WITHOUT_VNA_AFTER = timedelta(minutes=10)
+CLOSE_WITHOUT_VNA_AGENT = "2.15.0"   # older agents drop owner.json on `aborted` without restoring the settings
+
+
+def _moscow(moment, now) -> str:
+    return f"{as_utc(bench.aware(moment, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+
+
+def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | None:
+    """Why «Закрыть без ВАЦ» is not allowed now (None — allowed): admin, `aborting`, nothing claimed by the agent, the VNA
+    off for ≥ 10 min on the session's PC and an agent there that restores the backup itself (≥ 2.15.0)."""
+    if not _admin(principal):
+        return Refusal("forbidden", "Закрыть без ВАЦ может только администратор", 403)
+    if row.purpose != "bench" or row.state != "aborting" or protocol(row) == 3:
+        return Refusal("stale", "Закрыть без ВАЦ можно только остановленный сеанс, который ждёт ВАЦ — экран обновлён")
+    open_commands = [c for c in commands if c.status in ("pending", "claimed")]
+    if any(c.status == "claimed" for c in open_commands):
+        return Refusal("device_busy", "Агент уже взял команду остановки — дождитесь её завершения")
+    live = lambda moment: moment is not None and as_utc(bench.aware(moment, now)) >= as_utc(now) - LIVE_FOR  # noqa: E731
+    agent = uow.session.get(ScanAgentRow, row.machine_id)
+    device = uow.session.get(DeviceRow, (row.machine_id, "s2vna", row.instrument_serial))
+    agent_online = bool(agent and not agent.legacy and live(agent.last_seen))
+    if agent_online and device and device.present and live(device.last_seen):
+        return Refusal("vna_online", "ВАЦ на связи — агент сам выполнит остановку и вернёт настройки")
+    # The VNA was last seen then; never seen on that PC — the stop has waited since it was queued.
+    since = device.last_seen if device else max((c.created_at for c in open_commands), default=row.updated_at)
+    if as_utc(bench.aware(since, now)) > as_utc(now) - CLOSE_WITHOUT_VNA_AFTER:
+        return Refusal("too_early", "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после "
+                       + _moscow(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
+    version = agent.version if agent else ""
+    if version_tuple(version) < version_tuple(CLOSE_WITHOUT_VNA_AGENT):
+        pc = (agent.pc_name or agent.machine_id) if agent else row.machine_id
+        return Refusal("agent_restore_old", f"Агент на ПК {pc} версии {version or 'неизвестной'} — нужна {CLOSE_WITHOUT_VNA_AGENT} или "
+                       "новее: старый агент снял бы владение прибором без возврата настроек")
+    return None
+
+
+def _restore_fence(uow, principal, vna) -> dict | None:
+    """The instrument's last session was closed without its VNA and its settings are not back yet: no new session opens
+    until the agent restores them (it does so itself when the VNA is connected) or an admin waives a lost backup."""
+    if vna is None:
+        return None
+    row = VnaSessionRepository(uow.session).unrestored(vna.id, (vna.serial_number or "").strip())
+    if row is None:
+        return None
+    unrestored = row.snapshot.get("unrestored") or {}
+    agent = uow.session.get(ScanAgentRow, row.machine_id)
+    return dict(session_id=str(row.id), version=row.version, closed_at=unrestored.get("at"), closed_by=unrestored.get("by"),
+                pc=(agent.pc_name or agent.machine_id) if agent else row.machine_id,
+                note="ждёт восстановления настроек прошлого сеанса", can_waive_restore=_admin(principal))
 
 
 def _calibration(row, now):
@@ -461,6 +536,8 @@ def _status(command) -> str:
 def _refusal(row, run, all_runs):
     """An unfinished run refused: the latest one shows the session's reason, an older one was left."""
     if all_runs and all_runs[-1]["run_id"] == run["run_id"]:
+        if row.error and row.error.startswith("Пару нельзя разделить"):   # vna_pair_split.SplitRefusal (T6)
+            return dict(code=PAIR_SPLIT_REFUSAL, message=row.error)
         return dict(code=bench.refusal_code(row.error), message=row.error) if row.error else None
     return dict(code="stopped", message="Прервано — начат следующий объект или проверка")
 
@@ -655,6 +732,27 @@ def _face_text(face: tuple[str, str]) -> str:
     return f"{face[0]} {face[1]}"
 
 
+def _end_face(rf: RfDetails | None, end: str) -> tuple[str, str] | None:
+    """The face of end А (interface 1) or Б (interface 2) of a two-connector card; None when the registry does not say."""
+    interfaces = rf.interfaces if rf is not None else ()
+    if len(interfaces) != 2:
+        return None
+    face = _face(interfaces[0 if end == "A" else 1])
+    return face if face[0] and face[1] in ("вилка", "розетка") else None
+
+
+def _toward_item(side: str, reversed_: bool) -> str:
+    """The end of a СИ fixture that faces the item: side 2 (Б) of a left fixture as measured, side 1 (А) of a right one
+    (both turned when `reversed` — its side 2 faces VNA port 1)."""
+    return "B" if (side == "left") != bool(reversed_) else "A"
+
+
+def _side_chain(target: Target, side: str) -> list[Fixture]:
+    """The fixtures of one side of a СИ, from the VNA port toward the item: an old client's single object or the list."""
+    value = getattr(target, side)
+    return [] if value is None else [value] if isinstance(value, Fixture) else list(value)
+
+
 
 
 def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
@@ -740,7 +838,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                               instrument_id=str(instrument_id), number=card.inventory_number, name=card.name,
                               reversed=reversed_, order=order, text=" – ".join(_face_text(f) for f in faces),
                               file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
-                              sha256=hashlib.sha256(file.content).hexdigest() if file else None))
+                              sha256=hashlib.sha256(file.content).hexdigest() if file else None,
+                              **(_split_mark_of(file.content) if file else {})))
             far[str(instrument_id)] = away if not reversed_ else toward
         return found
 
@@ -942,6 +1041,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         target = dict(kind="instrument", instrument_id=run["instrument_id"], number=run["number"], name=run["name"],
                       serial_number=run["serial"] or None,
                       ports=ports_text(rows[-1].result.get("ports") if rows else bench_ports(run)))
+        if pair := run.get("pair"):   # T6: the partner B of a split pair
+            target.update(pair_with=pair["instrument_id"], pair_number=pair["number"])
         border = bool(rows) and rows[0].verdict == "border"
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
@@ -991,6 +1092,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                        decision_needed=needed,
                        # Сверка поправки S2VNA на переходы с расчётом ERP по последнему подключению (владелец 02.12.2026).
                        instrument_check=_instrument_check_view(decided.result.get("instrument_check")))
+        if run.get("pair"):   # T6: each half's own verdict and widened U (the run's verdict is the worse half)
+            verdict.update(halves=decided.result.get("halves"), pair_series=run["pair"]["series"])
         if decision or verdict["decision_needed"]:
             # Решено контролёром или ждёт его решения: следующего подключения серии не будет.
             total = len(rows)
@@ -1011,13 +1114,19 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     recorded = [it.recorded_at for it in run_rows if it.recorded_at is not None]
     unfinished = not verdict or not verdict["final"]
     refusal = _refusal(row, run, all_runs) if unfinished and not busy else None
+    pair = run.get("pair") if run["kind"] == "instrument" else None
+    labels = ([run["instrument_id"]] + ([pair["instrument_id"]] if pair else [])
+              if recorded and run["kind"] == "instrument" else None)
     return dict(id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
                 recorded_at=max(recorded) if recorded else None,
-                recorded_to=(f"карточка {run['number']}" if run["kind"] == "instrument"
+                recorded_to=(f"карточки {run['number']} и {pair['number']}" if pair
+                             else f"карточка {run['number']}" if run["kind"] == "instrument"
                              else _unit_name(target)) if recorded else None,
                 # «Печать этикетки» after recording: POST /api/production/instruments/{id}/label {copies}.
-                label_instrument_id=run["instrument_id"] if recorded and run["kind"] == "instrument" else None)
+                label_instrument_id=run["instrument_id"] if recorded and run["kind"] == "instrument" else None,
+                # T6: a split pair is labelled on both cards.
+                label_instrument_ids=labels)
 
 
 def _instrument_check_view(check: dict | None) -> dict | None:
@@ -1116,6 +1225,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
                        can_release_unrestored=_admin(principal) and row.state == "recovery_required",
+                       **_close_without_vna_view(uow, principal, row, commands, now),
                        # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
@@ -1129,7 +1239,15 @@ def _state(uow, principal, now, vna=None, row=None):
     return dict(device=_device(uow, vna, row, commands, now,
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
-                due=_due(uow, vna, row, now), session=session)
+                due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna))
+
+
+def _close_without_vna_view(uow, principal, row, commands, now) -> dict:
+    """«Закрыть без ВАЦ» on the stopped-session banner: allowed, or why not (admins only; others see neither)."""
+    if row.state != "aborting" or not _admin(principal):
+        return dict(can_close_without_vna=False, close_without_vna_reason=None)
+    refusal = _close_without_vna_refusal(uow, principal, row, commands, now)
+    return dict(can_close_without_vna=refusal is None, close_without_vna_reason=refusal.message if refusal else None)
 
 
 def _profile_view(row) -> dict:
@@ -1146,15 +1264,38 @@ def _view_screen_id(row) -> str | None:
     return item.get("screen_id") if item.get("kind") == "view" else None
 
 
+EXPIRY_WARNING_EVERY_S = 600
+_expiry_warned: dict[UUID, float] = {}
+
+
+def _expiry_warning_due(session_id: UUID) -> bool:
+    """The /state expiry warning of a session at most once per 10 minutes (the screen polls every 2 s)."""
+    clock = monotonic()
+    for key in [k for k, at in _expiry_warned.items() if clock - at >= EXPIRY_WARNING_EVERY_S]:
+        del _expiry_warned[key]
+    if session_id in _expiry_warned:
+        return False
+    _expiry_warned[session_id] = clock
+    return True
+
+
 @router.get(PREFIX + "/state")
-def bench_state(principal: Person, now: Now, factory: Factory, instrument_id: UUID | None = None):
+def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: RecoveryFactory,
+                instrument_id: UUID | None = None):
     with _refusals():
         with factory() as uow:
             vna = _station(uow, instrument_id)
             row = _session_row(uow, vna.id if vna else None)
             session_id = row.id if row else None
-        if session_id:
-            _expire(factory, now, session_id=session_id)
+            due = bool(session_id) and VnaSessionRepository(uow.session).expiry_due(now, session_id=session_id)
+        if due:   # the writer (and its lock) only when a recovery is really due, not on every 2 s poll
+            try:
+                _expire(recovery, now, session_id=session_id)
+            except (ResourcesBusy, SessionConflict) as error:
+                # Safety net: a busy lock or a concurrent change — the next poll retries; the screen still gets its
+                # state instead of a 409/503 on every poll. Logged once per session per 10 minutes.
+                if _expiry_warning_due(session_id):
+                    LOG.warning("ВАЦ: просроченную сессию %s не перевели в восстановление: %s", session_id, error)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
 
@@ -1163,7 +1304,7 @@ HISTORY_LIMIT = 500
 
 
 @router.get(PREFIX + "/history")
-def history(_principal: Person, factory: Factory, instrument_id: UUID | None = None,
+def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None = None,
             date_from: date | None = None, date_to: date | None = None):
     """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по Москве."""
     if date_from and date_to and date_from > date_to:
@@ -1751,7 +1892,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
     adapter.update(correction=False, reason="", evidence="", gamma_bound=None, gamma_source="",
-                   file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
+                   split_gamma=None, split_partner=None, file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
                    sha256=hashlib.sha256(file.content).hexdigest() if file else None)
     data = None
     if file is not None:
@@ -1759,6 +1900,9 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
             data = read_touchstone(file.content, file.file_name)
         except VnaDataError:
             data = None
+    # T6: a split half (an estimate) widens U by its junction residual whether it is corrected or not (main 04.12.2026).
+    if file is not None:
+        adapter.update(_split_mark_of(file.content))
     if (getattr(card, "quantity", 1) or 1) > 1:
         adapter["reason"] = (f"карточка {card.inventory_number} общая на {card.quantity} шт. — файл не относится к "
                              "экземпляру (как в плане замера)")
@@ -1847,15 +1991,26 @@ def _adapter_widening(adapters, limit: float) -> tuple[Decimal, str]:
     """12.5.3 (изм. 1): the uncorrected adapters' |Γ| bounds add to the norm's Γ; the VSWR they reach above the norm is
     the widening of U (rounded up to 0,0001) and its reason for the record."""
     left = [a for a in adapters or () if not a.get("correction", True)]
-    if not left:
+    # T6: an adapter whose file is a split half adds its junction residual too, corrected or not (main 04.12.2026).
+    split = [a for a in adapters or () if a.get("split_gamma")]
+    if not left and not split:
         return Decimal("0"), ""
-    gamma = _gamma(limit) + sum(float(a["gamma_bound"]) for a in left)
+    gamma = (_gamma(limit) + sum(float(a["gamma_bound"]) for a in left)
+             + sum(float(a["split_gamma"]) for a in split))
     if gamma >= 1:
         widened = Decimal("1000")
     else:
         widened = (Decimal(str((1 + gamma) / (1 - gamma) - limit))).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
-    parts = [f"{a['inventory_number']} |Γ| ≤ {number_text(float(a['gamma_bound']), 4)} ({a['gamma_source']})" for a in left]
-    return widened, f"U расширена на ±{number_text(float(widened), 4)} за переходы без поправки: {'; '.join(parts)}"
+    reasons = []
+    if left:
+        parts = [f"{a['inventory_number']} |Γ| ≤ {number_text(float(a['gamma_bound']), 4)} ({a['gamma_source']})"
+                 for a in left]
+        reasons.append(f"за переходы без поправки: {'; '.join(parts)}")
+    if split:
+        parts = [f"{a['inventory_number']} — с {a['split_partner']}, |Γ| стыка ≤ {number_text(float(a['split_gamma']), 4)}"
+                 for a in split]
+        reasons.append(f"за переходы по делению пары (оценка): {'; '.join(parts)}")
+    return widened, f"U расширена на ±{number_text(float(widened), 4)} {'; '.join(reasons)}"
 
 
 def _refuse_awaiting_controller(uow, task_id: UUID, position: int) -> None:
@@ -1901,7 +2056,7 @@ def _item_adapters(row, meta: dict) -> list[dict]:
     СИ fixtures, ad-hoc adapters and the corrected КБ stand adapters (an uncorrected one stays in the КБ)."""
     kind = meta.get("kind")
     if kind == "instrument":
-        found = [dict(f, order=0) for f in meta.get("fixtures") or ()]
+        found = list(meta.get("fixtures") or ())   # their own `order` (an old run has none: 0)
     elif kind == "adhoc":
         found = [dict(a, order=0) for a in (meta.get("adhoc") or {}).get("adapters") or ()]
     elif kind == "assembly":
@@ -2102,6 +2257,58 @@ def release_unrestored(session_id: UUID, payload: Version, principal: Person, no
     return _act(factory, session_id, principal, now, action, recovery=True)
 
 
+def _instrument_state(uow, principal, now, row):
+    """The bench of the session's instrument after the session itself ended (no open session, maybe the fence)."""
+    return _state(uow, principal, now, vna=uow.session.get(ProductionInstrumentRow, row.instrument_id))
+
+
+@router.post(PREFIX + "/sessions/{session_id}/close-without-vna")
+def close_without_vna(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """Admin escape when a stopped session waits for a VNA that is gone (the stop never reached the agent): the session
+    ends `aborted` without the operator's backup. The agent (≥ 2.15.0) keeps its owner.json and loads the backup when
+    the VNA is back; until then no new session opens on the instrument. Journaled."""
+    with _refusals():
+        with factory() as uow:
+            _owned(uow, session_id, principal, admin_ok=True)
+        _expire(factory, now, session_id=session_id)
+        with factory() as uow:
+            row = _owned(uow, session_id, principal, admin_ok=True)
+            repository = VnaSessionRepository(uow.session)
+            repository.lock(row)
+            if not _admin(principal):
+                raise Refusal("forbidden", "Закрыть без ВАЦ может только администратор", 403)
+            _version(row, payload.version)
+            refusal = _close_without_vna_refusal(uow, principal, row, _commands(uow, row), now)
+            if refusal is not None:
+                raise refusal
+            _session_journal(uow, principal, row, now, "production.vna_bench_closed_without_vna", error=row.error or "")
+            repository.act(row, "close_without_vna", row.version, row.step, now, by=principal.actor.name)
+            state = _instrument_state(uow, principal, now, row)
+            uow.commit()
+            return state
+
+
+@router.post(PREFIX + "/sessions/{session_id}/waive-restore")
+def waive_restore(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """Admin: the backup of a session closed without its VNA is lost — lift the fence; S2VNA settings are checked by hand."""
+    with _refusals(), factory() as uow:
+        if not _admin(principal):
+            raise Refusal("forbidden", "Снять блокировку может только администратор", 403)
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        if row.purpose != "bench":
+            raise KeyError("Сеанс рабочего места ВАЦ не найден")
+        repository.lock(row)
+        _version(row, payload.version)
+        if not closed_unrestored(row.state, row.snapshot):
+            raise Refusal("stale", "Сеанс уже не ждёт восстановления настроек — экран обновлён")
+        _session_journal(uow, principal, row, now, "production.vna_bench_restore_waived")
+        repository.waive_restore(row, now, by=principal.actor.name)
+        state = _instrument_state(uow, principal, now, row)
+        uow.commit()
+        return state
+
+
 @router.post(PREFIX + "/sessions/{session_id}/close")
 def close(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
     def action(uow, repository, row):
@@ -2115,7 +2322,7 @@ def close(session_id: UUID, payload: Version, principal: Person, now: Now, facto
 # ---- objects ---------------------------------------------------------------------------------------------------------
 
 @router.get(PREFIX + "/targets")
-def targets(_principal: Person, factory: Factory):
+def targets(_principal: Person, factory: ReadFactory):
     """Registry RF targets; connection/band readiness remains the existing plan's decision."""
     with _refusals(), factory() as uow:
         repository = RfRepository(uow.session)
@@ -2264,6 +2471,223 @@ def _scale_text(trace) -> str:
 TRACE_NAMES = {"SWR": "КСВН", "MLOG": "Модуль", "PHAS": "Фаза", "GDEL": "ГВЗ", "SMIT": "Вольперт-Смит"}
 
 
+def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, today: date, top: float,
+                         model: str, ends: dict | None = None) -> list[dict] | tuple[str, str]:
+    """The fixtures of a СИ (12.2), per side from the VNA port toward the item, as the run keeps them — or the refusal
+    (code, text). СИ.006/007 sit inside the calibration: never the item, never a fixture; SMA F–F is never used; one
+    instance once; neighbouring faces mate where the registry knows both; each fixture's newest file covers the
+    session points up to `top` and still holds by СТО 15.3 / 12.5.2 (`_adapter_file_problem`). A ValueError is a
+    refusal too (`_plan`). `ends` — {side: (number, face)} the chains end on instead of the item's own sides (a pair, T6).
+    A fixture whose file is a split half (T6) carries its |Γ| residual (`split_gamma`): the item's norm is narrowed."""
+    permanent = _snapshot_permanent(row.snapshot)
+    registry = RfRepository(uow.session)
+    cards: dict[str, tuple] = {}
+    for chain in sides.values():
+        for fixture in chain:
+            key = str(fixture.instrument_id)
+            if key == str(item.id):
+                raise ValueError("Изделие и оснастка должны быть разными экземплярами")
+            fixture_card, fixture_rf = _card(uow, fixture.instrument_id)
+            number = fixture_card.inventory_number
+            if key in cards:
+                raise ValueError(f"Оснастка {number} указана дважды — один экземпляр стоит в цепочке один раз")
+            if key in permanent:
+                raise ValueError(f"{number} стоит на порту постоянно и входит в калибровку — оснасткой его не указывают")
+            if _is_sma_ff(fixture_rf):
+                raise ValueError(f"{number}: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм "
+                                 "розетка – розетка")
+            cards[key] = (fixture_card, fixture_rf)
+    mismatch = "{} не стыкуется с {} — проверьте порядок или «сторона 2 к ВАЦ»"
+    for index, side in enumerate(("left", "right")):
+        if not sides[side]:
+            continue
+        cable = row.snapshot["cables"][index]
+        plane = _plane_end(cable)
+        previous = ((cable.get("port_adapter") or cable).get("inventory_number") or f"портом {index + 1}",
+                    _end_face(registry.get(UUID(plane["instrument_id"])), plane["end"]))
+        for fixture in sides[side]:
+            fixture_card, fixture_rf = cards[str(fixture.instrument_id)]
+            inner = _toward_item(side, fixture.reversed)
+            outer = _end_face(fixture_rf, "A" if inner == "B" else "B")
+            if previous[1] and outer and not _mates(previous[1], outer):
+                raise ValueError(mismatch.format(fixture_card.inventory_number, previous[0]))
+            previous = (fixture_card.inventory_number, _end_face(fixture_rf, inner))
+        number, face = (ends or {}).get(side) or (item.inventory_number, _end_face(item_rf, "A" if side == "left" else "B"))
+        if previous[1] and face and not _mates(previous[1], face):
+            raise ValueError(mismatch.format(previous[0], number))
+    profile, fixtures = _profile(row), []
+    for side in ("left", "right"):
+        for order, fixture in enumerate(sides[side]):
+            fixture_card, fixture_rf = cards[str(fixture.instrument_id)]
+            file = _latest_file(uow, fixture.instrument_id)
+            if file is None:
+                return ("no_fixture_file", f"У оснастки {fixture_card.inventory_number} нет своего файла .s2p "
+                                           "— замер с ней не выполняют (СТО п. 12.2.2)")
+            _check_grid(read_touchstone(file.content, file.file_name), profile, top,
+                        f"Оснастка {fixture_card.inventory_number}")
+            if problem := _adapter_file_problem(uow, fixture_card, fixture_rf, file, today, top, model):
+                return ("adapter_uncharacterized",
+                        f"Сначала померьте переход {fixture_card.inventory_number} заново: {problem}")
+            fixtures.append(dict(side=side, order=order, instrument_id=str(fixture.instrument_id),
+                                 inventory_number=fixture_card.inventory_number, file_id=str(file.id),
+                                 file_name=file.file_name, sha256=hashlib.sha256(file.content).hexdigest(),
+                                 reversed=fixture.reversed, **_split_mark_of(file.content)))
+    return fixtures
+
+
+def _instrument_chain_text(row, fixtures: list[dict]) -> tuple[str, str]:
+    """(the run's chain, the connection hint) — as the operator sees the bench left to right: «слева СИ.008 → СИ.041
+    (обратно); справа СИ.042 → СИ.009». With the permanent port adapters the hint walks port 1 → item → port 2."""
+    def named(fixture):
+        return fixture["inventory_number"] + (" (обратно)" if fixture["reversed"] else "")
+    left = sorted((f for f in fixtures if f["side"] == "left"), key=lambda f: f.get("order", 0))
+    right = sorted((f for f in fixtures if f["side"] == "right"), key=lambda f: f.get("order", 0), reverse=True)
+    parts = ([f"слева {' → '.join(named(f) for f in left)}"] if left else []) + (
+        [f"справа {' → '.join(named(f) for f in right)}"] if right else [])
+    # One fixture per side keeps the old «слева X, справа Y» (its runs rebuild byte-identical files).
+    chain_text = ("; " if len(left) > 1 or len(right) > 1 else ", ").join(parts) or "напрямую"
+    numbers = _port_adapter_numbers(row.snapshot)
+    if len(numbers) == 2 and all(numbers):
+        return chain_text, (f"порт 1 ({numbers[0]}) → " + "".join(f"{named(f)} → " for f in left) + "сторона 1 изделия; "
+                            "сторона 2 → " + "".join(f"{named(f)} → " for f in right) + f"порт 2 ({numbers[1]})")
+    return chain_text, f"Цепочка «{chain_text}»: сторона 1 — к порту 1 ВАЦ, сторона 2 — к порту 2"
+
+
+# ---- an adapter of another series measured as a back-to-back pair (T6, main 04.12.2026) -------------------------------
+# No standards of the other series (BNC …) are bought yet: the item A (SMA → BNC) is screwed to a partner B (BNC → SMA)
+# by their foreign faces, the pair is measured SMA to SMA through the usual chains and split into halves by
+# `vna_pair_split` (matched junction — an estimate with a widened U); each half goes to its own card.
+
+class _PairRefusal(ValueError):
+    """A pair that cannot be measured as one: the plan's refusal `pair_invalid`."""
+
+
+PAIR_SPLIT_REFUSAL = "pair_split"   # the sweep of a pair could not be split (vna_pair_split.SplitRefusal)
+
+
+def _comment_lines(content: bytes) -> list[str]:
+    return [line[1:].strip() for line in bytes(content).decode("utf-8", "replace").splitlines() if line.startswith("!")]
+
+
+def _split_mark_of(content: bytes) -> dict:
+    """{split_gamma, split_partner} of a file that is a split half (T6), else {} — a direct file adds no key."""
+    info = split_info(_comment_lines(content))
+    return dict(split_gamma=info.gamma_res, split_partner=info.partner_number) if info else {}
+
+
+def _sma_and_foreign(rf: RfDetails | None) -> tuple[int, tuple[str, str]] | None:
+    """(index of the SMA / 3,5 мм face, the face of the other series) of a two-face card with exactly one SMA / 3,5 мм
+    face and one face of another series; None for any other card."""
+    interfaces = rf.interfaces if rf is not None else ()
+    if len(interfaces) != 2:
+        return None
+    faces = [_face(p) for p in interfaces]
+    sma = [index for index, face in enumerate(faces) if face[0] == "SMA"]
+    if len(sma) != 1:
+        return None
+    foreign = faces[1 - sma[0]]
+    return (sma[0], foreign) if foreign[0] and foreign[1] in ("вилка", "розетка") else None
+
+
+def _pair_choices(uow, row, item, rf: RfDetails) -> list[dict] | None:
+    """«Парный переход (деление пары)»: the registry adapters whose foreign face mates the item's and whose other face is
+    SMA / 3,5 мм. None — the item has no face of another series (its plan stays as before)."""
+    own = _sma_and_foreign(rf)
+    if own is None:
+        return None
+    permanent = _snapshot_permanent(row.snapshot)
+    details = RfRepository(uow.session).list()
+    ids = [i for i, d in details.items() if d.role == "adapter" and i != item.id and str(i) not in permanent
+           and (other := _sma_and_foreign(d)) is not None and _mates(own[1], other[1])]
+    if not ids:
+        return []
+    cards = uow.session.scalars(select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(ids))
+                                .order_by(ProductionInstrumentRow.inventory_number))
+    return [dict(instrument_id=str(c.id), number=c.inventory_number, name=c.name,
+                 text=" – ".join(_face_text(_face(p)) for p in details[c.id].interfaces)) for c in cards]
+
+
+def _pair_target(uow, row, item, rf: RfDetails, partner_id: UUID, sides: dict):
+    """The partner B of the item A validated (T6) → (the run's `pair`, the chain `ends`, B's card, B's details). Both are
+    different instances, neither sits on a port nor in a chain, neither is SMA F–F; each has one SMA / 3,5 мм face and one
+    face of the same other series, and those faces mate. `reversed_a` / `reversed_b`: the SMA face is A's side 2 / B's
+    side 1 (each SMA end looks toward its VNA port)."""
+    if partner_id == item.id:
+        raise _PairRefusal(f"Пару составляют два разных перехода — {item.inventory_number} выбран дважды")
+    partner, partner_rf = _card(uow, partner_id)
+    if str(partner.id) in _snapshot_permanent(row.snapshot):
+        raise _PairRefusal(f"{partner.inventory_number} стоит на порту постоянно и входит в калибровку — в пару его не "
+                           "ставят")
+    chained = {str(f.instrument_id) for chain in sides.values() for f in chain}
+    shapes = {}
+    for card_, details in ((item, rf), (partner, partner_rf)):
+        if str(card_.id) in chained:
+            raise _PairRefusal(f"{card_.inventory_number} входит в пару — оснасткой его не указывают")
+        if _is_sma_ff(details):
+            raise _PairRefusal(f"{card_.inventory_number}: переходы SMA розетка – розетка на стенде не применяют")
+        shape = _sma_and_foreign(details)
+        if shape is None:
+            raise _PairRefusal(f"{card_.inventory_number}: делят только пару переходов «SMA / 3,5 мм – другая серия» — "
+                               "у этого нет такой пары сторон")
+        shapes[card_.id] = shape
+    (a_sma, a_face), (b_sma, b_face) = shapes[item.id], shapes[partner.id]
+    if a_face[0] != b_face[0]:
+        raise _PairRefusal(f"Стороны пары разных серий: {item.inventory_number} — {_face_text(a_face)}, "
+                           f"{partner.inventory_number} — {_face_text(b_face)}")
+    if not _mates(a_face, b_face):
+        raise _PairRefusal(f"{item.inventory_number} и {partner.inventory_number} не свинчиваются: у обоих {_face_text(a_face)} "
+                           "— нужны вилка и розетка одной серии")
+    pair = dict(instrument_id=str(partner.id), number=partner.inventory_number, name=partner.name,
+                serial=partner.serial_number or "", reversed_a=a_sma == 1, reversed_b=b_sma == 0,
+                norm_id=partner_rf.norm_id, series=a_face[0])
+    ends = {"left": (item.inventory_number, _face(rf.interfaces[a_sma])),
+            "right": (partner.inventory_number, _face(partner_rf.interfaces[b_sma]))}
+    return pair, ends, partner, partner_rf
+
+
+def _split_fixture_notes(fixtures: list[dict]) -> str:
+    """«оснастка СИ.050 — по делению пары с СИ.051 (оценка): допуск изделия сужен на |Γ| 0,0123» per split fixture."""
+    return "; ".join(f"оснастка {f['inventory_number']} — по делению пары с {f['split_partner']} (оценка): допуск "
+                     f"изделия сужен на |Γ| {number_text(float(f['split_gamma']), 4)}" for f in fixtures if f.get("split_gamma"))
+
+
+def _guarded_vswr(limit: float, guard: float) -> float:
+    """The VSWR whose |Γ| is the limit's less `guard` (a guard band, СТО 12.5.3 by main 04.12.2026)."""
+    gamma = max(_gamma(limit) - guard, 0.0)
+    return (1 + gamma) / (1 - gamma)
+
+
+@dataclass(frozen=True)
+class _GuardedNorm(Norm):
+    """The item's norm narrowed by the |Γ| residuals of split-half fixtures (Γ_norm − ΣΓ_res): the bench verdict only."""
+    guard_gamma: float = 0.0
+
+    def limit(self, ghz: float) -> float | None:
+        value = super().limit(ghz)
+        return None if value is None else _guarded_vswr(value, self.guard_gamma)
+
+
+def _guarded(norm: Norm | None, fixtures) -> Norm | None:
+    guard = sum(float(f.get("split_gamma") or 0) for f in fixtures or ())
+    if norm is None or not guard:
+        return norm
+    return _GuardedNorm(**{field.name: getattr(norm, field.name) for field in fields(norm)}, guard_gamma=guard)
+
+
+def _pair_hint(row, fixtures: list[dict], pair: dict, number: str) -> str:
+    """«Пара СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчена по BNC; SMA СИ.050 — к порту 1 через СИ.008 → СИ.006, …»."""
+    numbers = _port_adapter_numbers(row.snapshot)
+
+    def via(side, index):
+        chain = sorted((f for f in fixtures if f["side"] == side), key=lambda f: f.get("order", 0))
+        names = ([numbers[index]] if len(numbers) == 2 and numbers[index] else []) + [
+            f["inventory_number"] + (" (обратно)" if f["reversed"] else "") for f in chain]
+        return f" через {' → '.join(reversed(names))}" if names else ""
+    series = pair["series"]
+    return (f"Пара {number} (SMA→{series}) + {pair['number']} ({series}→SMA), свинчена по {series}; SMA {number} — к "
+            f"порту 1{via('left', 0)}, SMA {pair['number']} — к порту 2{via('right', 1)}")
+
+
 def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime | None = None,
           kb_plan: dict | None = None) -> tuple[dict, dict | None]:
     _planar_only(row)
@@ -2311,6 +2735,11 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                 file = uow.session.get(ProductionInstrumentFileRow, UUID(adapter["file_id"]))
                 _check_grid(read_touchstone(file.content, file.file_name), profile, top, f"Переход {adapter['number']}")
             desc["adapters"] = chain
+            # Main 04.12.2026 (Q1): an adapter that is a split half narrows the norm by its residual (guard band).
+            if guard := sum(float(c.get("split_gamma") or 0) for c in chain):
+                desc["guard_gamma"] = guard
+                if limit is not None:
+                    limit = _guarded_vswr(limit, guard)
             if ports := _ports(target):
                 desc["ports"] = ports
             spec = _screen(uow, "assembly")
@@ -2324,6 +2753,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
                                           "Замер без допуска — вердикт ставит контролёр.")
             plan["adapters"] = _chain_view(chain)
             plan["adapter_choices"] = port_choices
+            if notes := _split_fixture_notes([dict(c, inventory_number=c["number"]) for c in chain]):
+                plan["adapter_note"] = notes.replace("допуск изделия", "допуск сборки")
             meta = bench.run("adhoc", adhoc=desc, plan=plan, screen=screen.model_dump(mode="json"))
             return plan, meta
         if target.kind == "instrument":
@@ -2332,39 +2763,56 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if row.snapshot["profile_kind"] != "adapter":
                 return refused("other_calibration", "Переход измеряют на сетке «ОТК — переход» — откройте сеанс без КБ")
             item, rf = _card(uow, target.instrument_id)
-            norm = norm_for(item.name, item.doc_designation or "", rf)
-            top = bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in rf.interfaces)), norm, profile,
-                                target.fmax_ghz)
-            fixtures, chain = [], []
-            for side, fixture in (("left", target.left), ("right", target.right)):
-                if fixture is None:
-                    continue
-                if fixture.instrument_id == target.instrument_id or any(f["instrument_id"] == str(fixture.instrument_id)
-                                                                        for f in fixtures):
-                    raise ValueError("Изделие и оснастка должны быть разными экземплярами")
-                fixture_card, _ = _card(uow, fixture.instrument_id)
-                file = _latest_file(uow, fixture.instrument_id)
-                if file is None:
-                    return refused("no_fixture_file", f"У оснастки {fixture_card.inventory_number} нет своего файла .s2p "
-                                                      "— замер с ней не выполняют (СТО п. 12.2.2)")
-                _check_grid(read_touchstone(file.content, file.file_name), profile, top,
-                            f"Оснастка {fixture_card.inventory_number}")
-                fixtures.append(dict(side=side, instrument_id=str(fixture.instrument_id),
-                                     inventory_number=fixture_card.inventory_number, file_id=str(file.id),
-                                     file_name=file.file_name, sha256=hashlib.sha256(file.content).hexdigest(),
-                                     reversed=fixture.reversed))
-                chain.append(f"{'слева' if side == 'left' else 'справа'} {fixture_card.inventory_number}"
-                             + (" (обратно)" if fixture.reversed else ""))
-            limits = item_limits(item.inventory_number, item.name, rf, stop_hz=top)
-            norm_vswr = max((max(line.start_value, line.stop_value) for line in limits.swr), default=None)
-            chain_text = ", ".join(chain) or "напрямую"
-            spec = _screen(uow, "adapter")
-            plan, screen = card(spec.name, bench_screen(spec, item=limits), (profile.start_hz, top), norm_vswr,
-                                getattr(norm, "reference", None) if norm else None,
-                                f"Цепочка «{chain_text}»: сторона 1 — к порту 1 ВАЦ, сторона 2 — к порту 2")
-            meta = bench.run("instrument", instrument_id=str(item.id), number=item.inventory_number, name=item.name,
-                             serial=item.serial_number or "", fmax_hz=top, norm_id=rf.norm_id, fixtures=fixtures,
-                             chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"))
+            choices = _pair_choices(uow, row, item, rf)
+
+            def instrument():
+                if str(item.id) in _snapshot_permanent(row.snapshot):
+                    raise ValueError(f"{item.inventory_number} стоит на порту постоянно и входит в калибровку — в этом "
+                                     "сеансе его не измеряют")
+                sides = {side: _side_chain(target, side) for side in ("left", "right")}
+                pair = ends = None
+                norm = norm_for(item.name, item.doc_designation or "", rf)
+                if target.pair_with is None:
+                    top = bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in rf.interfaces)), norm, profile,
+                                        target.fmax_ghz)
+                else:
+                    pair, ends, partner, partner_rf = _pair_target(uow, row, item, rf, target.pair_with, sides)
+
+                    def fmax(one, details, requested=None):
+                        return bench.fmax_hz(one.name, series_cap_ghz(tuple(p.series for p in details.interfaces)),
+                                             norm_for(one.name, one.doc_designation or "", details), profile, requested)
+                    # The band of the pair: up to the lower of both halves' upper frequencies (the operator may lower it).
+                    low = min(((item, rf), (partner, partner_rf)), key=lambda one: fmax(*one))
+                    top = fmax(*low, target.fmax_ghz)
+                fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(MOSCOW))
+                                                .astimezone(MOSCOW).date(), top=top, model=model, ends=ends)
+                if isinstance(fixtures, tuple):
+                    return refused(*fixtures)
+                chain_text, hint = _instrument_chain_text(row, fixtures)
+                if pair is not None:
+                    hint = _pair_hint(row, fixtures, pair, item.inventory_number)
+                limits = item_limits(item.inventory_number, item.name, rf, stop_hz=top)
+                norm_vswr = max((max(line.start_value, line.stop_value) for line in limits.swr), default=None)
+                spec = _screen(uow, "adapter")
+                plan, screen = card(spec.name, bench_screen(spec, item=limits), (profile.start_hz, top), norm_vswr,
+                                    getattr(norm, "reference", None) if norm else None, hint)
+                # Main 04.12.2026 (Q1): a fixture that is itself a split half narrows the item's norm by its residual.
+                if notes := _split_fixture_notes(fixtures):
+                    plan["adapter_note"] = notes
+                meta = bench.run("instrument", instrument_id=str(item.id), number=item.inventory_number, name=item.name,
+                                 serial=item.serial_number or "", fmax_hz=top, norm_id=rf.norm_id, fixtures=fixtures,
+                                 chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"),
+                                 **({"pair": pair} if pair is not None else {}))
+                return plan, meta
+            try:
+                plan, meta = instrument()
+            except _PairRefusal as error:
+                plan, meta = refused("pair_invalid", str(error))
+            except (ProductionValidationError, VnaDataError, ValueError) as error:
+                plan, meta = refused(bench.refusal_code(str(error), "invalid"), str(error))
+            if choices is not None:   # only an item with a face of another series: the plan of others stays as it was
+                # «оценка: U расширена — меры серии BNC ещё не закуплены»: the series of the pair's joint.
+                plan = {**plan, "pair_choices": choices, "pair_series": _sma_and_foreign(rf)[1][0]}
             return plan, meta
         assembly = row.snapshot.get("assembly")
         if not assembly and kb_plan is not None:
@@ -2756,7 +3204,8 @@ def next_connection(session_id: UUID, item_id: str, payload: Version, principal:
                 raise Refusal("stale", "Повтор не нужен: решение уже окончательное")
             group, number = (str(uuid4()), 1) if restarted else (str(last.group_id), len(rows) + 1)
             meta = {**head, "target": "dut", "group_id": group, "connection_no": number}
-            what = run["number"]
+            what = (f"пару {run['number']} + {run['pair']['number']} от кабелей (стык {run['pair']['series']} не "
+                    "разбирайте)" if run.get("pair") else run["number"])
         elif run["kind"] == "adhoc":
             if last.verdict != "border" or (len(rows) >= ADHOC_CONNECTIONS and not restarted):
                 raise Refusal("stale", "Перемер не нужен: решение уже окончательное или ждёт контролёра")
@@ -2804,39 +3253,83 @@ def _instrument_data(uow, run, raw: TwoPort):
     """The item itself: the sweep up to its upper frequency without its fixtures (T-matrices on the same grid)."""
     top = run["fmax_hz"]
     measured = select_band(raw, top)
-    sides = {"left": None, "right": None}
-    for fixture in run["fixtures"]:
+    sides = {"left": [], "right": []}   # each from the VNA port toward the item (vna_dsp.remove_fixture_chains)
+    for fixture in sorted(run["fixtures"], key=lambda f: f.get("order", 0)):
         data = _file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}")
         if fixture["reversed"]:
             data = bench.reversed_two_port(data)
         # СТО 12.5.3, изм. 1: the file's own points, phase-safe interpolation, the first point held down to 1 МГц.
-        sides[fixture["side"]] = resample(data, measured.frequencies, f"Оснастка {fixture['inventory_number']}").data
-    return bench.adapter_data(measured, top, sides["left"], sides["right"]), top
+        sides[fixture["side"]].append(resample(data, measured.frequencies, f"Оснастка {fixture['inventory_number']}").data)
+    return bench.assembly_without_adapters(measured, sides["left"], sides["right"]), top
 
 
 def _instrument_file(uow, row, run, item_row_or_none, raw, command, when, temperatures, calibration):
     """15.1: «Замер ВАЦ S50180, АКМ, <дата>, <СИ.…>.s2p» — rebuilt identically from the stored sweep."""
     data, top = _instrument_data(uow, run, raw)
-    snapshot = row.snapshot
-    model = snapshot.get("vna_model") or bench.VNA_MODEL
+    model = row.snapshot.get("vna_model") or bench.VNA_MODEL
     connection_no = item_row_or_none.connection_no if item_row_or_none is not None else command["connection_no"]
     file_name = f"Замер ВАЦ {model}, АКМ, {when:%d.%m.%Y}, {run['number']}.s2p"
-    comments = [f"{run['number']} {run['name']}; serial={run['serial']}",
+    comments = _file_comments(uow, row, run, data, top, command, when, temperatures, calibration, connection_no,
+                              f"{run['number']} {run['name']}; serial={run['serial']}",
+                              f"Chain: {run['chain']}; stored port 1 faces VNA port 1")
+    return file_name, write_touchstone(data, comments).encode(), data
+
+
+def _file_comments(uow, row, run, data, top, command, when, temperatures, calibration, connection_no, head: str,
+                   chain: str) -> list[str]:
+    """The comment lines of a СИ's bench file (15.1): who/what, the station, temperatures, the chain, the calibration,
+    the raw sweep, the U rule and how each fixture file met the sweep points."""
+    snapshot = row.snapshot
+    comments = [head,
                 f"VNA serial={row.instrument_serial}; ACM serial={snapshot['acm']['serial']}",
                 f"Temperatures VNA={'/'.join(str(t) for t in temperatures['vna_c'])}; ACM={temperatures['acm_c']} degC",
-                f"Chain: {run['chain']}; stored port 1 faces VNA port 1",
+                chain,
                 f"Operator={snapshot['operator']['name']}; tool=ERP bench session {row.id}; "
                 f"calibration={calibration['calibrated_at'] or ''}; check={calibration['check_id'] or ''}; "
                 f"load_check={calibration['load_check']}",
                 f"Raw=ERP command {command['id']}; captured={as_utc(when).isoformat()}; deembedding=T-matrix; "
                 f"fmax_Hz={top:g}; connection={connection_no}",
                 U_RED2_MARK]   # review #1082: the U rule this file is judged by, for ever
+    per_side = {side: sum(f["side"] == side for f in run["fixtures"]) for side in ("left", "right")}
     for fixture in run["fixtures"]:   # 12.5.3, изм. 1: how each fixture file met the sweep points
         found = resample(_file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}"),
                          data.frequencies, f"Оснастка {fixture['inventory_number']}")
-        comments.append(f"Fixture {fixture['inventory_number']}: file={fixture['file_name']}; sha256={fixture['sha256']}; "
-                        f"{found.evidence}")
-    return file_name, write_touchstone(data, comments).encode(), data
+        # The place in a chain of several (a single fixture's line stays as before: byte-identical rebuilds).
+        order = f"order={fixture.get('order', 0)}; " if per_side[fixture["side"]] > 1 else ""
+        comments.append(f"Fixture {fixture['inventory_number']}: {order}file={fixture['file_name']}; "
+                        f"sha256={fixture['sha256']}; {found.evidence}")
+    return comments
+
+
+def _pair_files(uow, row, run, item_row_or_none, raw, command, when, temperatures, calibration,
+                file_ids: tuple = (None, None)):
+    """T6: the pair's sweep without its chains, split into halves (`split_pair` on the pair's band, the lower of both
+    upper frequencies) → (split, [(name, content, data) of A, of B]). Each half's ports follow its card's sides (side 1 —
+    port 1 of the file): A's SMA end is port 1 of the split, B's — port 2; the inner face is 0, «не измерена отдельно».
+    `file_ids` — the files' own ids when they are written (each half's mark names its partner's file), else «-»."""
+    data, top = _instrument_data(uow, run, raw)
+    pair = run["pair"]
+    split = split_pair(data)
+    halves = (bench.reversed_two_port(split.a) if pair["reversed_a"] else split.a,
+              bench.reversed_two_port(split.b) if pair["reversed_b"] else split.b)
+    model = row.snapshot.get("vna_model") or bench.VNA_MODEL
+    connection_no = item_row_or_none.connection_no if item_row_or_none is not None else command["connection_no"]
+    own = ((run["number"], run["name"], run["serial"], pair["reversed_a"], 2),
+           (pair["number"], pair["name"], pair["serial"], pair["reversed_b"], 1))
+    partners = ((pair["number"], pair["instrument_id"], file_ids[1]), (run["number"], run["instrument_id"], file_ids[0]))
+    files = []
+    for half, (number, name, serial, reversed_, inner_side), partner in zip(halves, own, partners):
+        # The inner (other-series) face: side 2 of A / side 1 of B as split, the other way round when turned.
+        inner = 3 - inner_side if reversed_ else inner_side
+        comments = _file_comments(uow, row, run, half, top, command, when, temperatures, calibration, connection_no,
+                                  f"{number} {name}; serial={serial}",
+                                  f"Chain: {run['chain']}; pair {run['number']} + {pair['number']} joined by "
+                                  f"{pair['series']}; stored port 1 is side 1 of {number}")
+        comments.append(f"Сторона {inner} ({pair['series']}): {INNER_FACE_NOTE}")
+        comments += split_mark(*partner, split)
+        file_name = split_file_name(f"Замер ВАЦ {model}, АКМ, {when:%d.%m.%Y}, {number}.s2p", partner[0])
+        files.append((file_name, write_touchstone(half, comments).encode(), half))
+    return split, files
 
 
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/record")
@@ -2861,7 +3354,8 @@ def _record_series(uow, repository, row, run, items, actor_now: Actor, now):
     if not rows or (rows[0].verdict == "border" and len(rows) < bench.REPEATS):
         raise Refusal("not_final", "Решение ещё не окончательное — выполните все подключения")
     card, _ = _card(uow, UUID(run["instrument_id"]))
-    actor = _actor(row.snapshot)
+    if run.get("pair"):
+        return _record_pair(uow, repository, row, run, rows, card, actor_now, now)
     for it in rows:
         if it.recorded_file_id is not None:
             continue
@@ -2869,17 +3363,48 @@ def _record_series(uow, repository, row, run, items, actor_now: Actor, now):
         raw = read_touchstone(bytes(artifact.content), artifact.file_name)
         name, content, _ = _instrument_file(uow, row, run, it, raw, dict(id=str(it.command_id)), it.created_at,
                                             it.result["temperatures"], it.result["calibration"])
-        file = InstrumentFile(id=uuid4(), instrument_id=card.id, kind=InstrumentFileKind.OTHER, file_name=name,
-                              size=len(content), content=content, uploaded_at=as_utc(now), uploaded_by=actor.id,
-                              uploaded_by_name=actor.name)
-        uow.instrument_files.add(file)
-        uow.session.flush()
-        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=card.id, event_type="production.instrument_file_uploaded",
-                                 actor=Actor(id=actor_now.id, name=actor_now.name, department=actor_now.department),
-                                 occurred_at=now,
-                                 details={"file_id": str(file.id), "kind": file.kind.value, "file_name": name,
-                                          "size": file.size, "source": f"vna-bench:{it.command_id}"}))
-        repository.record_file(it, file.id, now)
+        file_id = _card_file(uow, row, card, uuid4(), name, content, actor_now, now, f"vna-bench:{it.command_id}")
+        repository.record_file(it, file_id, now)
+    return rows
+
+
+def _card_file(uow, row, card, file_id: UUID, name: str, content: bytes, actor_now: Actor, now, source: str) -> UUID:
+    """One bench file on a СИ card with its audit event (15.1)."""
+    actor = _actor(row.snapshot)
+    file = InstrumentFile(id=file_id, instrument_id=card.id, kind=InstrumentFileKind.OTHER, file_name=name,
+                          size=len(content), content=content, uploaded_at=as_utc(now), uploaded_by=actor.id,
+                          uploaded_by_name=actor.name)
+    uow.instrument_files.add(file)
+    uow.session.flush()
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=card.id, event_type="production.instrument_file_uploaded",
+                             actor=Actor(id=actor_now.id, name=actor_now.name, department=actor_now.department),
+                             occurred_at=now,
+                             details={"file_id": str(file.id), "kind": file.kind.value, "file_name": name,
+                                      "size": file.size, "source": source}))
+    return file.id
+
+
+def _record_pair(uow, repository, row, run, rows, card, actor_now: Actor, now):
+    """T6: each connection of the deciding series writes both halves in one unit of work — A's file to A's card
+    (`recorded_file_id`), B's to B's card (`result.pair_file_id`), each marked with its partner's file; a half already
+    written is kept (idempotent)."""
+    partner, _ = _card(uow, UUID(run["pair"]["instrument_id"]))
+    for it in rows:
+        own, other = it.recorded_file_id, (it.result or {}).get("pair_file_id")
+        if own is not None and other:
+            continue
+        ids = (own or uuid4(), UUID(other) if other else uuid4())
+        artifact = repository.artifact(it.command_id)
+        raw = read_touchstone(bytes(artifact.content), artifact.file_name)
+        _, files = _pair_files(uow, row, run, it, raw, dict(id=str(it.command_id)), it.created_at,
+                               it.result["temperatures"], it.result["calibration"], ids)
+        if own is None:
+            _card_file(uow, row, card, ids[0], files[0][0], files[0][1], actor_now, now, f"vna-bench:{it.command_id}")
+            repository.record_file(it, ids[0], now)
+        if not other:
+            _card_file(uow, row, partner, ids[1], files[1][0], files[1][1], actor_now, now,
+                       f"vna-bench:{it.command_id}:pair")
+            repository.record_pair_file(it, ids[1], now)
     return rows
 
 
@@ -2892,13 +3417,18 @@ def record_instrument_measurement(uow, session_id: UUID, instrument_id: UUID, ac
         raise KeyError("Сеанс рабочего места ВАЦ не найден")
     repository.lock(row)
     for run in reversed(_runs(row)):
-        if run["kind"] == "instrument" and run["instrument_id"] == str(instrument_id):
+        partner = (run.get("pair") or {}).get("instrument_id")
+        if run["kind"] == "instrument" and str(instrument_id) in (run["instrument_id"], partner):
             items = repository.items(row.id, run["run_id"])
             if items:
                 try:
-                    return _record_series(uow, repository, row, run, items, actor, now)
+                    rows = _record_series(uow, repository, row, run, items, actor, now)
                 except Refusal as refusal:
                     raise ProductionValidationError(refusal.message) from refusal
+                if run["instrument_id"] == str(instrument_id):
+                    return rows
+                # The partner B of a pair (T6): its half's files, as `recorded_file_id` reads for the concession.
+                return [SimpleNamespace(id=it.id, recorded_file_id=UUID(it.result["pair_file_id"])) for it in rows]
     raise ProductionValidationError("В этом сеансе нет замера этого СИ")
 
 
@@ -2951,7 +3481,7 @@ ADHOC_VERDICT_NAMES = {"pass": "Годно", "fail": "Не годно"}
 
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport")
-def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: Factory):
+def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory):
     """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
     «<дата>-<короткий id>», без заводского номера и номера заказа (задания нет); только после окончательного решения."""
     with _refusals(), factory() as uow:
@@ -3549,6 +4079,8 @@ def _peak(data: TwoPort) -> tuple[float, float]:
 def _instrument(uow, repository, row, command, artifact, item, data, now):
     """12.2 / 13.1 / 13.3: judged on the de-embedded file the card would get; with the earlier connections of the series
     after the 12.4 repeat. Matings are recorded at the sweep (10.7); the file goes to the card on «Записать»."""
+    if item.get("pair"):
+        return _instrument_pair(uow, repository, row, command, artifact, item, data, now)
     temperatures = command.result["temperatures"]
     name, content, result_data = _instrument_file(uow, row, item, None, data, dict(id=str(command.id), **item), now,
                                                   temperatures, _calibration_ref(row))
@@ -3566,7 +4098,8 @@ def _instrument(uow, repository, row, command, artifact, item, data, now):
                                                 previous.created_at, previous.result["temperatures"],
                                                 previous.result["calibration"])
         repeats.append(bench.characterize(p_name, p_content, card.id, snapshot["operator"], previous.created_at))
-    judged = application(current, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
+    judged = application(current, tuple(p.series for p in rf.interfaces),
+                         _guarded(norm_for(card.name, card.doc_designation or "", rf), item.get("fixtures")),
                          uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model),
                          repeats=tuple(repeats))
     verdict = bench.verdict_of(judged)
@@ -3580,11 +4113,77 @@ def _instrument(uow, repository, row, command, artifact, item, data, now):
     return {}
 
 
+VERDICT_RANK = {"pass": 0, "not_judged": 1, "border": 2, "fail": 3}
+
+
+def _split_u(split, judged) -> dict:
+    """The widened U of a half (main 04.12.2026, Q1): shown and stored, never fed into its verdict — the VNA's U at the
+    norm value plus the split widening (`split_widening`, as in the passport); None where the VNA gives no U."""
+    check, loss = judged.check, judged.loss_check
+    widening = split_widening(split, check.limit if check is not None and check.limit else 1.0)
+    vswr_u = check.uncertainty if check is not None else None
+    loss_u = loss.uncertainty_db if loss is not None else None
+    return dict(gamma_res=split.gamma_res, loss_res_db=split.loss_res_db, vswr_extra=float(widening.vswr),
+                loss_extra_db=float(widening.loss_db),
+                vswr=round(vswr_u + float(widening.vswr), 4) if vswr_u is not None else None,
+                loss_db=round(loss_u + float(widening.loss_db), 4) if loss_u is not None else None)
+
+
+def _instrument_pair(uow, repository, row, command, artifact, item, data, now):
+    """T6: the pair's sweep split into halves; each half is judged by its own card's norm with the VNA's U (13.3, with the
+    earlier connections of the series after the 12.4 repeat), its widened U is stored beside (`split_u`); the run's
+    verdict is the worse half. A pair that cannot be split refuses the sweep (`SplitRefusal`, a VnaDataError)."""
+    temperatures = command.result["temperatures"]
+    snapshot, model = row.snapshot, row.snapshot.get("vna_model") or bench.VNA_MODEL
+    split, files = _pair_files(uow, row, item, None, data, dict(id=str(command.id), **item), now, temperatures,
+                               _calibration_ref(row))
+    cards = [_card(uow, UUID(item["instrument_id"])), _card(uow, UUID(item["pair"]["instrument_id"]))]
+    repeats = ([], [])
+    for previous in repository.items(row.id, item["run_id"]):
+        if previous.group_id != UUID(item["group_id"]):
+            continue
+        stored = repository.artifact(previous.command_id)
+        raw = read_touchstone(bytes(stored.content), stored.file_name)
+        _, earlier = _pair_files(uow, row, item, previous, raw, dict(id=str(previous.command_id)), previous.created_at,
+                                 previous.result["temperatures"], previous.result["calibration"])
+        for index, (name, content, _) in enumerate(earlier):
+            repeats[index].append(bench.characterize(name, content, cards[index][0].id, snapshot["operator"],
+                                                     previous.created_at))
+    halves, judgements, raws = [], [], []
+    for index, ((name, content, half), (card, rf)) in enumerate(zip(files, cards)):
+        current = bench.characterize(name, content, card.id, snapshot["operator"], now)
+        judged = application(current, tuple(p.series for p in rf.interfaces),
+                             _guarded(norm_for(card.name, card.doc_designation or "", rf), item.get("fixtures")),
+                             uncertainty=uncertainty_for(model), loss_uncertainty=loss_uncertainty_for(model),
+                             repeats=tuple(repeats[index]))
+        worst_vswr, worst_mhz = _peak(half)
+        view = bench.application_view(judged)
+        raws.append(bench.verdict_of(judged))   # raw code ranks the halves; the view gets the screen's code
+        halves.append(dict(instrument_id=str(card.id), number=card.inventory_number, verdict=VERDICT_CODES[raws[-1]],
+                           worst_vswr=worst_vswr, worst_mhz=worst_mhz, vswr_line=view["vswr_line"],
+                           loss_line=view["loss_line"], range_line=view["range_line"], fit_ghz=view["fit_ghz"],
+                           file_name=name, split_u=_split_u(split, judged)))
+        judgements.append(judged)
+    deciding = max(range(2), key=lambda i: (VERDICT_RANK[raws[i]], -i))
+    worst = max(halves, key=lambda h: h["worst_vswr"])
+    pair_data, _ = _instrument_data(uow, item, data)
+    totals = summary(pair_data)
+    _add(repository, row, command, artifact.id, item, raws[deciding], dict(
+        file_name=files[0][0], fmax_hz=item["fmax_hz"], temperatures=temperatures, worst_vswr=worst["worst_vswr"],
+        worst_mhz=worst["worst_mhz"], ports=bench_ports(item),
+        vswr1=journal_number(totals.vswr1), vswr2=journal_number(totals.vswr2), loss_db=journal_number(totals.loss_db),
+        halves=halves, split=dict(gamma_res=split.gamma_res, loss_res_db=split.loss_res_db,
+                                  reciprocity=split.reciprocity, asymmetry=split.asymmetry),
+        **bench.application_view(judgements[deciding])), now)
+    return {}
+
+
 def bench_ports(run: dict) -> dict:
     """«На каком порту стоял» (owner 01.12.2026): the item's side 1 (end А, port 1 of its `.s2p`) on VNA port 1, side 2
     on port 2; each fixture on the port of its side, reversed or not. De-embedding reads the same `fixtures`."""
     return dict(side_1=1, side_2=2, fixtures=[dict(inventory_number=f["inventory_number"],
-                                                   port=1 if f["side"] == "left" else 2, reversed=bool(f["reversed"]))
+                                                   port=1 if f["side"] == "left" else 2, order=f.get("order", 0),
+                                                   reversed=bool(f["reversed"]))
                                               for f in run.get("fixtures") or ()])
 
 
@@ -3599,22 +4198,37 @@ def ports_text(ports: dict | None) -> str:
 
 
 def _instrument_matings(row, item):
-    """10.7: the item's both sides every connection; a fixture's inner side every connection and its outer side with
-    the cable once per item (it stays on the cable); without a fixture the cable end mates the item every time."""
-    entries = [dict(instrument_id=item["instrument_id"], end=end, delta=1, kind="measurement") for end in ("A", "B")]
-    fixtures = {f["side"]: f for f in item["fixtures"]}
+    """10.7: the item's both sides every connection; per side the item-facing end of the last fixture every connection,
+    and — with the first connection only (the chain stays on the port) — the plane end with fixture 0's port-facing end
+    and each later fixture's port-facing end with the previous one's item-facing end; without a fixture the plane mates
+    the item every time. A pair (T6): the SMA ends of A and B every connection (the 12.4 turn is at the SMA joints), their
+    joint of the other series with the first connection only (it stays screwed)."""
+    if pair := item.get("pair"):
+        a_sma, b_sma = ("B" if pair["reversed_a"] else "A"), ("A" if pair["reversed_b"] else "B")
+        entries = [dict(instrument_id=item["instrument_id"], end=a_sma, delta=1, kind="measurement"),
+                   dict(instrument_id=pair["instrument_id"], end=b_sma, delta=1, kind="measurement")]
+        if item["connection_no"] == 1:
+            entries += [dict(instrument_id=item["instrument_id"], end="A" if a_sma == "B" else "B", delta=1,
+                             kind="measurement"),
+                        dict(instrument_id=pair["instrument_id"], end="A" if b_sma == "B" else "B", delta=1,
+                             kind="measurement")]
+    else:
+        entries = [dict(instrument_id=item["instrument_id"], end=end, delta=1, kind="measurement") for end in ("A", "B")]
+
+    def entry(fixture, end):
+        return dict(instrument_id=fixture["instrument_id"], end=end, delta=1, kind="measurement")
     for index, side in enumerate(("left", "right")):
-        cable = row.snapshot["cables"][index]
-        cable_entry = dict(**_plane_end(cable), delta=1, kind="measurement")
-        fixture = fixtures.get(side)
-        if fixture is None:
+        cable_entry = dict(**_plane_end(row.snapshot["cables"][index]), delta=1, kind="measurement")
+        chain = sorted((f for f in item["fixtures"] if f["side"] == side), key=lambda f: f.get("order", 0))
+        if not chain:
             entries.append(cable_entry)
             continue
-        inner = "B" if (index == 0) != bool(fixture["reversed"]) else "A"
-        entries.append(dict(instrument_id=fixture["instrument_id"], end=inner, delta=1, kind="measurement"))
+        inner = [_toward_item(side, f["reversed"]) for f in chain]
+        entries.append(entry(chain[-1], inner[-1]))
         if item["connection_no"] == 1:
-            entries += [cable_entry, dict(instrument_id=fixture["instrument_id"], end="A" if inner == "B" else "B",
-                                          delta=1, kind="measurement")]
+            entries += [cable_entry, entry(chain[0], "A" if inner[0] == "B" else "B")]
+            for k in range(1, len(chain)):
+                entries += [entry(chain[k], "A" if inner[k] == "B" else "B"), entry(chain[k - 1], inner[k - 1])]
     return entries
 
 
@@ -3686,6 +4300,8 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
         measured = _remove_adapters(uow, desc["adapters"], measured, top)
     worst, mhz = _peak(measured)
     limit = _adhoc_limit(desc["norm"])
+    if limit is not None and desc.get("guard_gamma"):   # a split-half adapter in the chain (T6): the guard band
+        limit = _guarded_vswr(limit, float(desc["guard_gamma"]))
     if limit is None:
         _add(repository, row, command, artifact.id, item, "not_judged", dict(
             worst_vswr=worst, worst_mhz=mhz, norm_vswr=None, uncertainty=None, reason=NO_NORM_REASON, no_norm=True,
