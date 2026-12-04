@@ -18,7 +18,7 @@ from app.shared.clock import MOSCOW, moscow_now
 from app.shared.events import OutboxMessage
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOutboxRepository
 from app.workflows.shipped_tasks import (
-    backfill, covering_move, dispatch_next_goods_shipped_out, format_rows, shipped_out,
+    backfill, covering_move, dispatch_next_goods_shipped_out, format_rows, goods_shipped_out_pending, shipped_out,
 )
 from tests.shipping.test_project_ship import PDF, PROJECT, _body, _card, _decide, _ship, env  # noqa: F401 — фикстура
 
@@ -338,3 +338,78 @@ def test_backfill_takes_the_entered_shipment_date_too(env):
     assert [(row.number, row.at, row.shipment) for row in rows if row.closes] == [
         ("ПЗ-0001", BACKDATED_AT, shipment["number"])]
     assert _closure(_task(sessions, task_id)) == (ProductionStatus.DONE, FinishBasis.SHIPMENT, BACKDATED_AT, "Администратор")
+
+
+# --- ревью #1167 ----------------------------------------------------------------------------------------------------
+
+
+def test_an_idle_poll_opens_no_unit_of_work_and_takes_no_resources_lock(env):
+    _client, sessions = env
+
+    def locked_uow():
+        raise AssertionError("пустой опрос не должен открывать единицу работы с замком ресурсов")
+
+    assert goods_shipped_out_pending(sessions, SHIPPED_AT) is False
+    assert dispatch_next_goods_shipped_out(
+        SHIPPED_AT, locked_uow, pending=lambda: goods_shipped_out_pending(sessions, SHIPPED_AT)) is None
+
+
+def test_resources_busy_is_retried_without_counting_an_attempt(env, monkeypatch):
+    from app import outbox_worker
+    from app.modules.production.resource_claims import ResourcesBusy
+
+    _client, sessions = env
+    with sessions() as session:
+        SqlAlchemyOutboxRepository(session).add(OutboxMessage(
+            id=uuid4(), topic=GOODS_SHIPPED_OUT_TOPIC, idempotency_key="busy", created_at=SHIPPED_AT,
+            payload={"project": PROJECT, "item_index": "КБ1"}))
+        session.commit()
+    assert goods_shipped_out_pending(sessions, moscow_now()) is True
+
+    def busy(sessions):
+        raise ResourcesBusy("замок ресурсов занят")
+
+    monkeypatch.setattr(outbox_worker, "_goods_shipped_out", busy)
+    outbox_worker.dispatch_available(sessions)
+
+    (message,) = _messages(sessions)
+    assert (message.attempt_count, message.dead_lettered_at, message.published_at) == (0, None, None)
+
+
+def test_backfill_apply_skips_a_task_closed_before_its_lock(env, monkeypatch):
+    """Обработчик очереди закрыл задание между первым чтением и замком: досписание его не трогает, второго
+    события «Выполнено» нет."""
+    from sqlalchemy import update
+
+    from app.modules.production.infrastructure import ProductionTaskRow, SqlAlchemyProductionRepository
+
+    client, sessions = env
+    task_id = _launch(sessions, "ПЗ-0001")
+    good = _stock(client)
+    card = _card(client, shipping_point="Москва", upd_type="БУМАГА")
+    _decide(client)
+    _ship_now(client, card, [(good, "6")], "s-1")
+    assert _drain(sessions) == [("ПЗ-0001",)]
+    closed = _task(sessions, task_id)
+    with sessions() as session:  # то же задание снова «Запущено» в памяти первого чтения досписания
+        session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == task_id).values(
+            status="Запущено", finished_at=None, finished_by=None, finish_basis=None))
+        session.commit()
+    original = SqlAlchemyProductionRepository.lock_projects
+
+    def closed_meanwhile(self, *args, **kwargs):
+        # Первое чтение уже прошло; обработчик успел закрыть задание до замка досписания.
+        self.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == task_id).values(
+            status="Выполнено", finished_at=closed.finished_at, finished_by=closed.finished_by,
+            finish_basis="shipment", version=closed.version))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SqlAlchemyProductionRepository, "lock_projects", closed_meanwhile)
+    rows = backfill(_uow(sessions), SHIPPED_AT + timedelta(days=60), apply=True)
+
+    assert [row.number for row in rows if row.closes] == []
+    assert _task(sessions, task_id).version == closed.version
+    with sessions() as session:
+        done_events = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == task_id, AuditEventRow.event_type == "production.done")).all()
+    assert len(done_events) == 1

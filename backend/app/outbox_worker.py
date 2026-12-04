@@ -58,7 +58,12 @@ from app.workflows.arrival_kits import (
     dispatch_next_lot_arrived,
 )
 from app.workflows.etk_refresh import refresh_tick
-from app.workflows.shipped_tasks import PoisonShippedOutMessage, dispatch_next_goods_shipped_out
+from app.workflows.shipped_tasks import (
+    PoisonShippedOutMessage,
+    dispatch_next_goods_shipped_out,
+    goods_shipped_out_pending,
+)
+from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC
 from app.workflows.otk_passport_print import dispatch_next_box_accepted, dispatch_next_vswr_passed
 from app.modules.production.quality import QC_BOX_ACCEPTED_TOPIC
@@ -128,7 +133,9 @@ class _GroupRun:
 # pass retries it; the group's heartbeat records the error. A concurrent edit (IntegrityError / StaleDataError — a kit
 # request or a lot changed under the binding) is an attempt on the message like any crash: retried after the backoff,
 # dead-lettered only if it fails 5 times in a row.
-_TRANSIENT = (OperationalError, InterfaceError)
+# The production-resources lock held past its wait (ResourcesBusy) is the same: nobody's message is bad, the next pass
+# retries it without counting an attempt.
+_TRANSIENT = (OperationalError, InterfaceError, ResourcesBusy)
 
 
 @dataclass(frozen=True)
@@ -145,6 +152,14 @@ def _production_uow(sessions: sessionmaker[Session]):
 
     resources = production_resources if equipment_setup_enabled() else None
     return lambda: SqlAlchemyProductionUnitOfWork(sessions, resources)
+
+
+def _goods_shipped_out(sessions: sessionmaker[Session]):
+    """The resources lock is taken only when a message waits: an idle poll every couple of seconds takes no lock."""
+    now = moscow_now()
+    return dispatch_next_goods_shipped_out(
+        now, _production_uow(sessions), pending=lambda: goods_shipped_out_pending(sessions, now),
+    )
 
 
 def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
@@ -184,9 +199,8 @@ def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
         # Коробка принята ОТК партией → паспорта её изделий на принтер ОТК (владелец 03.12.2026).
         _Topic(QC_BOX_ACCEPTED_TOPIC, "qc box accepted", lambda: dispatch_next_box_accepted(moscow_now(), sessions), ()),
         # КБ уехала целиком → её «Запущено» задания «Выполнено» по отгрузке (0239), с замком ресурсов производства.
-        _Topic(GOODS_SHIPPED_OUT_TOPIC, "goods shipped out", lambda: dispatch_next_goods_shipped_out(
-            moscow_now(), _production_uow(sessions),
-        ), (PoisonShippedOutMessage,)),
+        _Topic(GOODS_SHIPPED_OUT_TOPIC, "goods shipped out", lambda: _goods_shipped_out(sessions),
+               (PoisonShippedOutMessage,)),
     )
 
 

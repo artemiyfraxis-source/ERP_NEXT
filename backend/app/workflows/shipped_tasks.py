@@ -27,12 +27,15 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from sqlalchemy import select
+
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.plan import kit_stage_key
 from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC, shipped_moment
 from app.modules.shipping.domain import FinishedGood, GoodMove, GoodsState, MoveKind
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.events import AuditEvent
+from app.shared.persistence import OutboxMessageRow
 from app.shared.identity import Actor
 
 DONE_EVENT = "production.done"
@@ -148,9 +151,26 @@ class ShippedOutOutcome:
     closed: tuple[str, ...]
 
 
-def dispatch_next_goods_shipped_out(now: datetime, uow_factory: Callable[[], object]) -> ShippedOutOutcome | None:
+def goods_shipped_out_pending(sessions, now: datetime) -> bool:
+    """Есть ли сообщение «КБ уехала целиком» к обработке — простое чтение, без замков: пустой опрос очереди не берёт
+    замок ресурсов производства."""
+    with sessions() as session:
+        return session.scalar(select(OutboxMessageRow.id).where(
+            OutboxMessageRow.topic == GOODS_SHIPPED_OUT_TOPIC,
+            OutboxMessageRow.published_at.is_(None),
+            OutboxMessageRow.dead_lettered_at.is_(None),
+            OutboxMessageRow.next_attempt_at.is_(None) | (OutboxMessageRow.next_attempt_at <= now),
+        ).limit(1)) is not None
+
+
+def dispatch_next_goods_shipped_out(
+    now: datetime, uow_factory: Callable[[], object], *, pending: Callable[[], bool] | None = None,
+) -> ShippedOutOutcome | None:
     """Одно сообщение «КБ уехала целиком»: закрытие заданий и отметка «обработано» — одной транзакцией, поэтому
-    повтор того же сообщения не закрывает второй раз. Испорченное сообщение — в карантин, без записи."""
+    повтор того же сообщения не закрывает второй раз. Испорченное сообщение — в карантин, без записи. `pending` —
+    проверка очереди без замков: нет сообщения — единица работы (и замок ресурсов) не открывается."""
+    if pending is not None and not pending():
+        return None
     uow = uow_factory()
     failure = ""
     with uow:
@@ -258,9 +278,17 @@ def backfill(uow_factory: Callable[[], object], now: datetime, *, apply: bool) -
             projects = sorted({task.project for task in uow.production.with_status(ProductionStatus.RUNNING)})
             if projects:
                 uow.production.lock_projects(projects=projects)
+            # Перечитать под замком: задание, закрытое обработчиком очереди до замка, уже не «Запущено».
+            uow.session.expire_all()
         rows, closing = _plan(uow)
         if apply and closing:
             for task, move, at in closing.values():
+                current = uow.production.get(task.id)
+                if current is None or current.status is not ProductionStatus.RUNNING:
+                    rows = [_with(row, reason="уже не «Запущено» — закрыто до записи") if row.task_id == task.id else row
+                            for row in rows]
+                    continue
+                task = current
                 actor = Actor(id=move.actor_id or BACKFILL_ACTOR_ID, name=move.actor.strip(), department="")
                 _close(uow, task, at, actor, {
                     "backfill": True, "recorded_at": now.isoformat(),

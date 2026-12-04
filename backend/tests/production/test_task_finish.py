@@ -165,6 +165,31 @@ def test_site_delivery_of_the_whole_run_stores_delivery_basis_and_cancelling_it_
     assert _closure(_stored(task["id"])) == (ProductionStatus.RUNNING, None, None, None)
 
 
+def test_cancelling_a_site_delivery_keeps_a_task_closed_by_shipment(production_api):
+    """Ревью #1167: отмена сдачи площадки не возвращает в работу задание, закрытое по отгрузке — его основание
+    отгрузка, а не сданное."""
+    client, _operator_id = production_api
+    task = _launch(client, "finish-shipment-site", quantity=10)
+    handed = client.post(f"/api/production/tasks/{task['id']}/handover", json={"version": task["version"], "site": "ЖУК"}).json()["task"]
+    delivered = client.post(f"/api/production/tasks/{task['id']}/deliveries",
+                            json={"version": handed["version"], "quantity": 4}).json()
+    assert delivered["task"]["status"] == "Запущено"
+    with app.state.production_uow_factory() as uow:
+        uow.production.add(uow.production.get(UUID(task["id"])).close_by_shipment(at=NOW, by="Кладовщик"))
+        uow.commit()
+    shipped = _stored(task["id"])
+
+    cancelled = client.post(
+        f"/api/production/tasks/{task['id']}/deliveries/{delivered['delivery']['id']}/cancel",
+        json={"version": shipped.version},
+    )
+
+    assert cancelled.status_code == 200, cancelled.text
+    stored = _stored(task["id"])
+    assert (stored.status, stored.finish_basis, stored.finished_by) == (ProductionStatus.DONE, FinishBasis.SHIPMENT, "Кладовщик")
+    assert stored.finished_at.replace(tzinfo=None) == NOW and stored.version == shipped.version + 1
+
+
 def test_shipment_closure_is_stored_and_plan_vs_fact_finishes_at_the_shipment_without_shortfall(production_api):
     client, operator_id = production_api
     task = launch_from_card(client, "finish-shipment", "591К.3", "КБ1", 10, [("CUT_WIRE+2crimp", "Резка", 60, 0)]).json()["task"]
