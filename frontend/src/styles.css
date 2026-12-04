@@ -781,9 +781,7 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-registry .instrument-due { font-variant-numeric: tabular-nums; }
 /* «ранее СИ.045» после номера — в строке реестра и в заголовке карточки. */
 .instrument-previous { margin-left: 2px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
-.instrument-registry .seg-tabs.instrument-views { margin-bottom: 8px; }
 @media (pointer: coarse) {
-  .instrument-registry .instrument-views button { min-height: 40px; }
   .instrument-registry .data-table tbody td { height: 40px; }
   /* The shared colgroup has an inline width; leave room for the full 40px touch target. */
   .instrument-registry .data-table table.selectable > colgroup > col:first-child { width: 48px !important; }
@@ -832,6 +830,96 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-vna-due-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .instrument-vna-due-item span { font-size: 13px; }
 .instrument-window .instrument-file span { color: var(--muted-foreground); font-size: 12px; }
+/* Карточка СИ — просмотр (владелец 04.12.2026): сведения сеткой, разъёмы, применение, замеры; справа этикетка и документы. */
+.instrument-card { padding: 0; }
+.instrument-card .instrument-card-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--border); }
+.instrument-card-title { min-width: 0; flex: 0 1 auto; }
+.instrument-card-title h2 { margin: 0; font-size: 18px; line-height: 24px; overflow-wrap: anywhere; }
+.instrument-card-title p { margin: 2px 0 0; font-size: 13px; }
+.instrument-card .instrument-card-chip { height: auto; min-height: 22px; white-space: normal; }
+.instrument-card-head .header-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.instrument-card-head .row-action-open { height: auto; min-height: 28px; padding: 4px 10px; border-color: var(--border); background: var(--card); color: var(--foreground); font-size: 14px; }
+.instrument-card > .error-banner, .instrument-card > .success-banner { margin: 12px 20px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.instrument-card-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; padding: 16px 20px 20px; align-items: start; }
+.instrument-card-main { display: grid; gap: 18px; min-width: 0; }
+.instrument-card-main > section > h3, .instrument-card-side h3, .instrument-card-section-head h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.instrument-card-section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; }
+.instrument-card-section-head h3 { margin: 0; }
+.instrument-card-section-head .muted-text { font-size: 13px; }
+.instrument-card-section-head .status-chip { align-self: center; }
+.instrument-section-link { margin-left: auto; padding: 0; font-size: 13px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.instrument-norm { overflow-wrap: anywhere; }
+.instrument-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--border); gap: 1px; }
+.instrument-facts > div { min-width: 0; padding: 7px 12px; background: var(--card); }
+.instrument-facts > div.wide { grid-column: 1 / -1; }
+.instrument-facts dt { margin: 0 0 2px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.instrument-facts dd { margin: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.instrument-missing { font-weight: 600; }
+.instrument-fill { padding: 0; font-size: 13px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.instrument-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.instrument-port { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.instrument-port-title { font-size: 14px; overflow-wrap: anywhere; }
+.instrument-port-count { grid-row: 1 / 3; grid-column: 2; display: grid; justify-items: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.instrument-port-count b { font-size: 18px; }
+.instrument-port-count small { color: var(--muted-foreground); font-size: 12px; }
+.instrument-port-detail { font-size: 13px; }
+.instrument-port-bar { grid-column: 1 / -1; height: 5px; overflow: hidden; border-radius: 3px; background: var(--seg-bg); }
+.instrument-port-bar i { display: block; height: 100%; background: var(--primary); }
+.instrument-port-count.tone-warn + .instrument-port-detail + .instrument-port-bar i { background: var(--tone-warn); }
+.instrument-port-count.tone-danger + .instrument-port-detail + .instrument-port-bar i { background: var(--tone-danger); }
+.instrument-orientation { margin: 8px 0 0; font-size: 13px; }
+.instrument-bands-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+.instrument-bands { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.instrument-bands th, .instrument-bands td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.instrument-bands th[scope="row"] { text-align: left; font-weight: 400; }
+.instrument-bands thead th { background: var(--table-head); color: var(--table-head-fg); font-weight: 600; }
+.instrument-bands tbody tr:last-child > * { border-bottom: 0; }
+.instrument-bands-norm > * { color: var(--muted-foreground); }
+.instrument-measurements { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.instrument-measurements th, .instrument-measurements td { height: var(--sheet-row); padding: 4px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.instrument-measurements thead th { background: var(--table-head); color: var(--table-head-fg); font-weight: 600; }
+.instrument-measurements tbody tr:nth-child(even) > td { background: var(--table-zebra); }
+.instrument-measurements tbody tr:last-child > td { border-bottom: 0; }
+.instrument-measurements .num { text-align: right; }
+.instrument-measurement-file { width: 1%; }
+.instrument-measurement-file a { color: var(--primary); }
+.visually-hidden-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.instrument-measurements tbody tr.instrument-reference-row > td { background: var(--sheet-selected); }
+.instrument-reference-tag { display: inline-block; padding: 0 6px; border-radius: 4px; color: var(--chip-success-fg); background: var(--chip-success-bg); font-size: 11.5px; font-weight: 700; line-height: 18px; }
+.instrument-measurements-foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 6px 0 0; font-size: 13px; }
+.instrument-measurements-foot .instrument-section-link { margin-left: 0; }
+.instrument-history { padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; }
+.instrument-history-toggle { padding: 2px 0; border: 0; background: transparent; color: var(--foreground); font-weight: 600; cursor: pointer; }
+.instrument-history-toggle:hover { color: var(--primary); }
+@media (pointer: coarse) { .instrument-history-toggle { min-height: 40px; } }
+.instrument-history p { margin: 4px 0; }
+.instrument-card-side { display: grid; gap: 16px; align-content: start; padding: 14px; border-radius: 12px; background: var(--panel-soft); min-width: 0; }
+.instrument-label-preview { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+.instrument-next-control { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.instrument-next-control .muted-text { font-size: 13px; }
+.instrument-next-control b { font-size: 17px; }
+.instrument-docs { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.instrument-docs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.instrument-doc-title { font-weight: 600; }
+.instrument-doc-files { grid-column: 1 / 2; display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; }
+.instrument-doc-file { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%; }
+.instrument-doc-file a, a.instrument-doc-file { overflow: hidden; color: var(--primary); text-overflow: ellipsis; white-space: nowrap; }
+.instrument-doc-remove { padding: 0 4px; border: 0; background: transparent; color: var(--muted-foreground); font-size: 15px; line-height: 1; }
+.instrument-doc-remove:hover:not(:disabled) { color: var(--tone-danger); }
+.instrument-doc-upload { grid-column: 2; grid-row: 1 / 3; align-self: center; padding: 0; font-size: 12.5px; font-weight: 600; }
+.instrument-reference-pick { display: grid; gap: 4px; margin: 8px 0; }
+.instrument-reference-pick label { display: grid; grid-template-columns: auto 136px 120px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.instrument-reference-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1279px) {
+  .instrument-card-body { grid-template-columns: minmax(0, 1fr); }
+  .instrument-card-side { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+}
+@media (max-width: 1099px) { .instrument-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .instrument-ports { grid-template-columns: minmax(0, 1fr); } }
+@media (pointer: coarse) {
+  .instrument-section-link, .instrument-fill, .instrument-doc-upload, .instrument-doc-remove { min-height: 40px; }
+  .instrument-reference-pick label { min-height: 44px; }
+}
 .instrument-window .instrument-lot-selected > td { background: var(--accent); }
 @media (max-width: 1599px) {
   .instrument-window .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

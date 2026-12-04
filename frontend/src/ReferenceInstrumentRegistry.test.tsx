@@ -56,6 +56,8 @@ function productionWindow(request: Request): Response | null {
   if (request.path.endsWith("/rf-interfaces")) return json({ rf: { version: 0, interfaces: [], role: "unknown", confirmed: false, source: "", f_min_ghz: null, max_points: null, kit_definition: "" } });
   if (request.path.endsWith("/matings")) return json({ instrument_id: "x", resource: null, status: "unknown", has_connectors: false, ends: [] });
   if (request.path.endsWith("/vna-checks")) return json({ instrument_id: "x", applicable: false, due: [], records: [] });
+  if (request.path.endsWith("/concession")) return json({ can_grant: false, margin: 0.1, orientation: "", orientation_mark: false,
+    ports: "", measured: null, active: null, preview: null, unrecorded: null, measurements: [], reference: null });
   if (request.path === `${production}/canonical` && request.method === "PATCH") {
     return json({ instrument: { ...instrument, ...request.body, version: 8 } });
   }
@@ -65,6 +67,13 @@ function productionWindow(request: Request): Response | null {
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/");
 });
+
+/* Карточка — просмотр; правка — окном «Изменить» поверх карточки (владелец 04.12.2026). */
+async function edit(number = "СИ.001") {
+  fireEvent.click(await screen.findByText(number));
+  fireEvent.click(within(screen.getByRole("dialog", { name: /^Средство измерений:/ })).getByRole("button", { name: "Изменить" }));
+  return screen.getByRole("dialog", { name: /^Изменить:/ });
+}
 
 it("lists all 118 canonical records without collapsing repeated models and counts their quantity", async () => {
   const rows = Array.from({ length: 118 }, (_, index) => ({
@@ -89,7 +98,7 @@ it.each([
   window.history.replaceState({}, "", `/?section=references&tab=ob_measuring&${parameter}=${encodeURIComponent(value)}`);
   const { requests } = setup();
   const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Линейка" });
-  expect(within(dialog).getByLabelText("Инв. №")).toHaveValue("СИ.001");
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("СИ.001 · Линейка");
   expect(new URLSearchParams(window.location.search).get("equipment")).toBe("canonical");
   if (parameter !== "si") expect(requests.some((request) => request.path === `${base}/${value}`)).toBe(true);
   expect(new URLSearchParams(window.location.search).has("instrument")).toBe(false);
@@ -123,7 +132,7 @@ it("opens the renamed record from an old label QR «?si=СИ.045» without askin
   window.history.replaceState({}, "", `/?section=quality&tab=instruments&si=${encodeURIComponent("СИ.045")}`);
   const { requests } = setup({ instruments: [other, renumbered], count: 2, quantity: 2 });
   const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Переход ADP1A" });
-  expect(within(dialog).getByLabelText("Инв. №")).toHaveValue("ВО.012");
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("ВО.012");
   expect(new URLSearchParams(window.location.search).get("equipment")).toBe("canonical");
   expect(new URLSearchParams(window.location.search).has("si")).toBe(false);
   expect(requests.filter((request) => request.path.startsWith(`${base}/`))).toEqual([]);
@@ -147,8 +156,7 @@ it("says the number was not found when neither the registry nor the server knows
 
 it("disables passport editing for a reference editor while retaining editable custom values", async () => {
   setup();
-  fireEvent.click(await screen.findByText("СИ.001"));
-  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  const dialog = await edit();
   expect(within(dialog).getByLabelText("Наименование")).toBeDisabled();
   expect(within(dialog).getByLabelText("Статус")).toBeDisabled();
   expect(within(dialog).getByText(/прав.*ОТК/)).toBeInTheDocument();
@@ -160,8 +168,9 @@ it("keeps all editing disabled with visible reasons when both capabilities are a
   expect(await screen.findByRole("button", { name: "+ Столбец" })).toBeDisabled();
   fireEvent.click(await screen.findByText("СИ.001"));
   const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
-  expect(within(dialog).getByLabelText("Наименование")).toBeDisabled();
-  expect(within(dialog).getByLabelText("Полка")).toBeDisabled();
+  expect(within(dialog).queryByRole("button", { name: "Изменить" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "указать" })).not.toBeInTheDocument();
+  expect(within(dialog).getByText("Полка").nextElementSibling).toHaveTextContent("Ячейка 2");
   expect(screen.getByText(/Столбцы и их значения доступны для просмотра/)).toBeInTheDocument();
 });
 
@@ -189,11 +198,12 @@ it("offers status filters only for states present in the registry", async () => 
 
 it("saves only custom values with the canonical version and preserves non-owned metadata", async () => {
   const { requests } = setup();
-  fireEvent.click(await screen.findByText("СИ.001"));
-  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  const dialog = await edit();
   fireEvent.change(within(dialog).getByLabelText("Полка"), { target: { value: "Ячейка 3" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
   await screen.findByText("Запись сохранена");
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByText("Полка", { selector: "dt" }).nextElementSibling).toHaveTextContent("Ячейка 3");
   expect(requests.filter((request) => request.method === "PATCH")).toEqual([{
     path: `${base}/canonical`, method: "PATCH", body: {
       version: 7, custom_fields: { Полка: "Ячейка 3", Источник: "Старый реестр" },
@@ -203,8 +213,7 @@ it("saves only custom values with the canonical version and preserves non-owned 
 
 it("explains version conflicts, retains the draft, and refreshes only through the scoped item endpoint", async () => {
   const { requests } = setup({}, (request) => request.method === "PATCH" ? json({ detail: "Version conflict" }, 409) : null);
-  fireEvent.click(await screen.findByText("СИ.001"));
-  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  const dialog = await edit();
   fireEvent.change(within(dialog).getByLabelText("Полка"), { target: { value: "Ячейка 3" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Запись изменил другой пользователь — обновите");
@@ -232,7 +241,12 @@ it.each([false, true])("shows article, measurement category and notes with ident
   const detailed = { ...instrument, article: "Л-150", measurement_category: "Линейные измерения", notes: "Беречь рабочую поверхность" };
   const { requests } = setup({ instruments: [detailed], can_edit_identity: editable }, editable ? productionWindow : undefined);
   fireEvent.click(await screen.findByText("СИ.001"));
-  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  const view = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  expect(within(view).getByText("Артикул").nextElementSibling).toHaveTextContent("Л-150");
+  expect(within(view).getByText("Категория измерений").nextElementSibling).toHaveTextContent("Линейные измерения");
+  expect(within(view).getByText("Примечание").nextElementSibling).toHaveTextContent("Беречь рабочую поверхность");
+  fireEvent.click(within(view).getByRole("button", { name: "Изменить" }));
+  const dialog = screen.getByRole("dialog", { name: /^Изменить:/ });
   const fields = [
     ["Артикул", "Л-150", "Л-300"],
     ["Категория измерений", "Линейные измерения", "Контроль размеров"],
@@ -248,7 +262,7 @@ it.each([false, true])("shows article, measurement category and notes with ident
   }
   if (editable) {
     fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
-    await within(dialog).findByText("Запись сохранена");
+    await within(view).findByText("Запись сохранена");
     expect(requests.filter((request) => request.method === "PATCH")).toEqual([{
       path: `${production}/canonical`, method: "PATCH", body: {
         version: 7, article: "Л-300", measurement_category: "Контроль размеров", notes: "Хранить в футляре",
@@ -273,7 +287,7 @@ it("reads files and combined legacy/canonical history through reference-scoped U
   const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
   expect(within(dialog).getByRole("link", { name: "Паспорт линейки.pdf" }))
     .toHaveAttribute("href", `${base}/canonical/files/passport`);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Показать историю" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /История изменений/ }));
   await within(dialog).findByText(/Иван · Изменение записи/);
   expect(within(dialog).getByText(/Ольга · Изменение записи/)).toBeInTheDocument();
   expect(within(dialog).queryByText(/ReferenceRecordEdited|InstrumentUpdated/)).not.toBeInTheDocument();
@@ -284,12 +298,11 @@ it("reads files and combined legacy/canonical history through reference-scoped U
 it("saves a custom-only change without revalidating an incomplete imported passport even with identity rights", async () => {
   const imported = { ...instrument, instrument_type: "" };
   const { requests } = setup({ instruments: [imported], can_edit_identity: true }, productionWindow);
-  fireEvent.click(await screen.findByText("СИ.001"));
-  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
+  const dialog = await edit();
   expect(within(dialog).getByLabelText("Тип")).toHaveValue("");
   fireEvent.change(within(dialog).getByLabelText("Полка"), { target: { value: "Ячейка 3" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
-  await within(dialog).findByText("Запись сохранена");
+  await within(screen.getByRole("dialog", { name: /^Средство измерений:/ })).findByText("Запись сохранена");
   expect(requests.filter((request) => request.method === "PATCH")).toEqual([{
     path: `${production}/canonical`, method: "PATCH", body: {
       version: 7, custom_fields: { Полка: "Ячейка 3", Источник: "Старый реестр" },
@@ -297,13 +310,13 @@ it("saves a custom-only change without revalidating an incomplete imported passp
   }]);
 });
 
-it("offers adding and label printing only to who edits the passport («ОТК»), and keeps the view toggle for everyone", async () => {
+it("offers adding and label printing only to who edits the passport («ОТК»), and shows one flat list to everyone", async () => {
   const view = setup({ can_edit_identity: false });
   await screen.findByText("СИ.001");
   expect(screen.queryByRole("button", { name: "+ Средство измерений" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Общая принадлежность" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Печать этикеток" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "По приборам" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "По приборам" })).not.toBeInTheDocument();
   expect(screen.getByText("просрочена")).toBeInTheDocument();
   view.unmount();
   setup({ can_edit_identity: true });

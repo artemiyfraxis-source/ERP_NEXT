@@ -3571,16 +3571,41 @@ def _record_series(uow, repository, row, run, items, actor_now: Actor, now):
     card, _ = _card(uow, UUID(run["instrument_id"]))
     if run.get("pair"):
         return _record_pair(uow, repository, row, run, rows, card, actor_now, now)
+    written = False
     for it in rows:
         if it.recorded_file_id is not None:
             continue
+        written = True
         artifact = repository.artifact(it.command_id)
         raw = read_touchstone(bytes(artifact.content), artifact.file_name)
         name, content, _ = _instrument_file(uow, row, run, it, raw, dict(id=str(it.command_id)), it.created_at,
                                             it.result["temperatures"], it.result["calibration"])
         file_id = _card_file(uow, row, card, uuid4(), name, content, actor_now, now, f"vna-bench:{it.command_id}")
         repository.record_file(it, file_id, now)
+    if written:   # a repeated «Записать в карточку» keeps a manual choice made since
+        _follow_reference(uow, card, rows[-1].recorded_file_id, rows[-1].verdict, actor_now, now)
     return rows
+
+
+def _follow_reference(uow, card, file_id: UUID | None, verdict: str | None, actor_now: Actor, now) -> None:
+    """Owner 04.12.2026 «эталон выбирается сам»: a card that keeps a reference curve (the control standard, СТО
+    разд. 14) moves it to the newest годный measurement just recorded; a manual choice made later stays until the next
+    recorded measurement. A card without a mark gets none: the weekly check finds the control standard by its mark,
+    and the card shows its newest measurement as the reference (`instrument_concessions_api._measurements`)."""
+    if file_id is None or verdict != "pass":
+        return
+    row = ProductionInstrumentFileRow
+    current = uow.session.scalar(select(row.id).where(row.instrument_id == card.id, row.is_reference.is_(True)))
+    if current is None or current == file_id:
+        return
+    uow.session.flush()
+    previous = uow.instrument_files.set_reference(card.id, file_id)
+    name = uow.session.scalar(select(row.file_name).where(row.id == file_id))
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=card.id, event_type="production.instrument_reference_curve_set",
+                             actor=Actor(id=actor_now.id, name=actor_now.name, department=actor_now.department),
+                             occurred_at=now,
+                             details={"file_id": str(file_id), "file_name": name,
+                                      "previous_file_id": str(previous) if previous else None, "auto": True}))
 
 
 def _card_file(uow, row, card, file_id: UUID, name: str, content: bytes, actor_now: Actor, now, source: str) -> UUID:
@@ -3604,10 +3629,12 @@ def _record_pair(uow, repository, row, run, rows, card, actor_now: Actor, now):
     (`recorded_file_id`), B's to B's card (`result.pair_file_id`), each marked with its partner's file; a half already
     written is kept (idempotent)."""
     partner, _ = _card(uow, UUID(run["pair"]["instrument_id"]))
+    written = False
     for it in rows:
         own, other = it.recorded_file_id, (it.result or {}).get("pair_file_id")
         if own is not None and other:
             continue
+        written = True
         ids = (own or uuid4(), UUID(other) if other else uuid4())
         artifact = repository.artifact(it.command_id)
         raw = read_touchstone(bytes(artifact.content), artifact.file_name)
@@ -3620,6 +3647,11 @@ def _record_pair(uow, repository, row, run, rows, card, actor_now: Actor, now):
             _card_file(uow, row, partner, ids[1], files[1][0], files[1][1], actor_now, now,
                        f"vna-bench:{it.command_id}:pair")
             repository.record_pair_file(it, ids[1], now)
+    if written:
+        last = rows[-1]
+        _follow_reference(uow, card, last.recorded_file_id, last.verdict, actor_now, now)
+        pair_file = (last.result or {}).get("pair_file_id")
+        _follow_reference(uow, partner, UUID(pair_file) if pair_file else None, last.verdict, actor_now, now)
     return rows
 
 
