@@ -17,14 +17,15 @@ from app.modules.production.traceability import MeasurementInstrument
 PreviousNumbers = Callable[[Session, MeasurementInstrument], Iterable[str]]
 
 
-def no_previous_numbers(session: Session, item: MeasurementInstrument) -> tuple[str, ...]:
-    """Seam for the number history (СИ → ИО/ВО, 04.12.2026): pass the item's earlier inventory numbers so the owner's
-    list, keyed by the original «СИ.» numbers, still finds renumbered items. Without a history — current number only."""
-    return ()
-
-
-def fill(session: Session, *, apply=False, emit=print, previous_numbers: PreviousNumbers = no_previous_numbers) -> int:
+def fill(session: Session, *, apply=False, emit=print, previous_numbers: PreviousNumbers | None = None) -> int:
+    """`previous_numbers` — the item's earlier inventory numbers; by default the number history (0241), so the owner's
+    list, keyed by the original «СИ.» numbers, still finds items renumbered to ИО/ВО (04.12.2026)."""
     instruments = SqlAlchemyInstrumentRepository(session)
+    if previous_numbers is None:
+        history = instruments.previous_numbers()
+
+        def previous_numbers(_session: Session, item: MeasurementInstrument) -> Iterable[str]:
+            return history.get(item.id, ())
     if apply:
         instruments.lock_tree()
     repository = RfRepository(session)
