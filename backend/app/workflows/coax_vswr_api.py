@@ -30,7 +30,10 @@ from sqlalchemy import select
 from app.modules.production.api import production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.vswr import (
-    VERDICT_NAMES,
+    CONFIRMATION_KEY,
+    CONFIRMATION_NAME,
+    awaits_confirmation,
+    verdict_name,
     VSWR_FILE_LIMIT,
     LossVerdict,
     RecordVswrCommand,
@@ -333,8 +336,10 @@ def vswr_decision(item: VswrMeasurement) -> dict[str, Any]:
     «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения. Затухание выше
     нормы (0226) — «fail», как КСВН."""
     status = item.outcome.value
-    return {"status": status, "uncertainty": _num(item.uncertainty),
-            "text": item.verdict_reason if status == "border" else ""}
+    text = item.verdict_reason if status == "border" else ""
+    if awaits_confirmation(item):
+        text = f"{CONFIRMATION_NAME}: {item.file_meta[CONFIRMATION_KEY]}"
+    return {"status": status, "uncertainty": _num(item.uncertainty), "text": text}
 
 
 def _loss_result(item: VswrMeasurement) -> dict[str, Any] | None:
@@ -353,7 +358,10 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "max_vswr": _num(item.max_vswr), "max_vswr_mhz": _num(item.max_vswr_mhz),
         "norm": item.norm, "norm_vswr_max": _num(item.norm_vswr_max),
         # «verdict» — готовность изделия: худшее из КСВН и затухания (0226); «vswr_verdict» — решение по одному КСВН.
-        "verdict": item.outcome.value, "verdict_name": VERDICT_NAMES[item.outcome],
+        "verdict": item.outcome.value, "verdict_name": verdict_name(item),
+        # «Годно» через переход без подтверждённых данных — ждёт подтверждения контролёра (СТО ФРАК-002, #1151).
+        "awaits_confirmation": awaits_confirmation(item),
+        "confirmation_required": (item.file_meta or {}).get(CONFIRMATION_KEY) or "",
         "vswr_verdict": item.verdict.value, "loss": _loss_result(item),
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
@@ -507,7 +515,7 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
                 "position": position, "serial_number": serial.serial_number if serial else None,
                 "factory_number": serial.factory_number if serial else None,
                 "verdict": item.outcome.value if item else None,
-                "verdict_name": VERDICT_NAMES[item.outcome] if item else None,
+                "verdict_name": verdict_name(item) if item else None,
                 "max_vswr": _num(item.max_vswr) if item else None,
             })
     return {"every": control["every"], "units": units}
@@ -862,7 +870,7 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
             measurement["points"] = points
         check = {
             "kind": "vswr", "title": "КСВН по ВАЦ", "verdict": latest.outcome.value,
-            "verdict_name": VERDICT_NAMES[latest.outcome], "vswr_verdict": latest.verdict.value,
+            "verdict_name": verdict_name(latest), "vswr_verdict": latest.verdict.value,
             "measurement": measurement,
             "instrument": instrument, "attempts": len(rows),
             "inspector": {"id": str(latest.inspector_id), "name": latest.inspector_name},

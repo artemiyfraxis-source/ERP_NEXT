@@ -892,6 +892,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : session?.items.at(-1) ? modeOf(session.items.at(-1)!.target) : null);
   const [methodOpen, setMethodOpen] = useState(false);
   const [passportError, setPassportError] = useState("");
+  // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.
+  const [confirmReason, setConfirmReason] = useState("");
   const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
   // Только последний запрос плана: ответ на устаревший (сменили оснастку, объект, сеанс) отбрасывается.
   const planRequest = useRef(0);
@@ -1067,16 +1069,23 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     : calibrationStep?.status === "refused" ? `Калибровка не выполнена: ${refusalText(calibrationStep.refusal ?? { code: "refused", message: "" })}`
       : stepsDone && !calibrationValid ? (state.calibration.reason ? `Калибровка недействительна: ${state.calibration.reason}` : "Калибровка недействительна. Откалибруйте заново.") : "";
   const decisionNeeded = Boolean(verdict?.decision_needed) && !running;
+  const confirmationNeeded = Boolean(verdict?.confirmation_needed) && !running;
+  useEffect(() => setConfirmReason(""), [item?.id]);
   const next = overview && target?.kind === "assembly" && overview.task.id === target.task_id
     ? nextSerial(overview.serials, target.position) : null;
   const finalUnit = Boolean(verdict?.final) && target !== null && target.kind !== "instrument" && action.kind === "measure";
   const passportReady = Boolean(verdict?.final) && target !== null && target.kind !== "instrument"
-    && (target.kind === "assembly" || verdict?.code !== "border");
+    && (target.kind === "assembly" || verdict?.code !== "border") && !verdict?.confirmation_needed;
   async function decide(decision: "accept" | "reject") {
     if (!session || !item || busy) return;
     const word = decision === "accept" ? "Принять изделие как годное" : "Отметить изделие браком";
     if (!window.confirm(`${word}? ${verdict?.code === "not_assessed" ? "Норма КСВН не определена" : "Перемер тоже на границе допуска"} — решение запишется в замеры изделия от вашего имени.`)) return;
     await act(`decide-${decision}`, () => vnaBenchApi.decide(session.id, item.id, session.version, decision));
+  }
+  async function confirmPass() {
+    const reason = confirmReason.trim();
+    if (!session || !item || busy || !reason) return;
+    await act("confirm-pass", () => vnaBenchApi.confirmPass(session.id, item.id, session.version, reason));
   }
   async function passport() {
     if (!target || target.kind === "instrument") return;
@@ -1096,6 +1105,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     }
   }
   const hint = running ? "Не трогайте изделие и кабели до конца развёртки."
+    : confirmationNeeded ? "Требует подтверждения контролёра: паспорт и приёмка — после подтверждения с причиной."
     : decisionNeeded ? (verdict?.code === "not_assessed" ? "Норма КСВН не определена — решите: годен или брак." : "Перемер тоже на границе допуска — решите: принять или брак.")
       : item && verdict?.code === "border" && !verdict.final ? (connectionPrompt(item) ?? "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова.")
         : null;
@@ -1136,6 +1146,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
     && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest);
   function primary(): ReactNode {
     if (!canEdit) return <p className="muted-text">Управлять ВАЦ может сотрудник ОТК с правом правки.</p>;
+    if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
+      <label>Причина подтверждения
+        <input name="confirm-reason" value={confirmReason} maxLength={500} autoComplete="off" required
+          placeholder="Например: переход проверен по паспорту поставщика" onChange={(event) => setConfirmReason(event.target.value)} />
+      </label>
+      <button type="submit" className="primary vna-big" disabled={busy || !confirmReason.trim()}>Подтвердить годность</button>
+    </form>;
     if (decisionNeeded) return <>
       <button type="button" className="primary vna-big" disabled={busy} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять"}</button>
       <button type="button" className="secondary vna-big" disabled={busy} onClick={() => void decide("reject")}>Брак</button>

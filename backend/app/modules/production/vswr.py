@@ -169,8 +169,43 @@ class VswrMeasurement:
     @property
     def outcome(self) -> VswrVerdict:
         """Готовность изделия по замеру — худшее из КСВН и затухания: затухание выше нормы — брак; затухание без
-        нормы не мешает."""
-        return VswrVerdict.FAIL if self.loss_verdict is LossVerdict.FAIL else self.verdict
+        нормы не мешает. «Годно» через переход без подтверждённых данных — совещательное (`awaits_confirmation`):
+        до подтверждения контролёра изделие не готово, как «на границе» (ни паспорта, ни приёмки)."""
+        if self.loss_verdict is LossVerdict.FAIL:
+            return VswrVerdict.FAIL
+        return VswrVerdict.BORDER if awaits_confirmation(self) else self.verdict
+
+
+# СТО ФРАК-002 (#1151): a КБ measured through a simple adapter whose maker data are unconfirmed (plan «Требуется
+# согласование метода») — the bench «Годно» is advisory: `file_meta[CONFIRMATION_KEY]` holds why, and only the ОТК
+# controller's confirmation with a reason (`confirm_pass`) makes it a pass. Fail and «на границе» are unaffected.
+CONFIRMATION_KEY = "confirmation_required"
+CONFIRMATION_NAME = "Требует подтверждения контролёра"
+
+
+HELD = "held"   # stored PASS waiting for the controller (`readiness`); never a stored verdict
+HELD_NAME = "Ждёт подтверждения контролёра"
+
+
+def readiness(verdict: str, loss_verdict: str, manual: bool, file_meta: Mapping[str, Any] | None) -> str:
+    """The one hold rule over the stored columns (row readers without the domain object — `latest_verdicts`, the
+    passports register, the products registry): «fail» — loss above its norm; «held» — a pass by the rule that waits for
+    the controller's confirmation (`CONFIRMATION_KEY`, not a manual verdict); otherwise the stored verdict."""
+    if loss_verdict == LossVerdict.FAIL.value:
+        return VswrVerdict.FAIL.value
+    if verdict == VswrVerdict.PASS.value and not manual and bool((file_meta or {}).get(CONFIRMATION_KEY)):
+        return HELD
+    return verdict
+
+
+def awaits_confirmation(measurement: "VswrMeasurement") -> bool:
+    """A pass by the rule that still waits for the controller (not a manual verdict, not a failed loss)."""
+    return readiness(measurement.verdict.value, measurement.loss_verdict.value, measurement.verdict_manual,
+                     measurement.file_meta) == HELD
+
+
+def verdict_name(measurement: "VswrMeasurement") -> str:
+    return CONFIRMATION_NAME if awaits_confirmation(measurement) else VERDICT_NAMES[measurement.outcome]
 
 
 class VswrRepository(Protocol):
@@ -453,6 +488,8 @@ class RecordVswrCommand:
     # Норма затухания сборки, дБ, на верхней частоте полосы замера (0226) — по комплектующим или заказчика; считает
     # слой workflows (`coax_vswr.measured_loss_norm`); None — нормы нет, решение по затуханию undefined.
     loss_norm_db: Decimal | None = None
+    # Why a pass by the rule is only advisory (`CONFIRMATION_KEY`); "" — an ordinary measurement.
+    confirmation_required: str = ""
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -712,6 +749,8 @@ def record_vswr(
                              uncertainty_extra_reason=command.extra_uncertainty_reason)
         if any(entry["capture_verified"] for entry in signature) and not complete:
             file_meta["capture_warnings"] = [item["reason"] for item in results if not item["complete"]]
+        if command.confirmation_required.strip():
+            file_meta[CONFIRMATION_KEY] = command.confirmation_required.strip()
         attempt = uow.vswr.next_attempt(serial.id)
         measurement = VswrMeasurement(
             id=uuid4(), serial_id=serial.id, attempt=attempt,
@@ -758,7 +797,8 @@ VSWR_PASSED_TOPIC = "production.vswr_passed"
 def publish_passed(uow, measurement: VswrMeasurement, task_id: UUID, position: int, actor: Actor, now: datetime) -> None:
     """В той же транзакции, что замер: годный замер — сообщение очереди; у UoW без очереди (тесты) — ничего."""
     outbox = getattr(uow, "outbox", None)
-    # Затухание без нормы («не оценено») — не автоматом: такой замер решает контролёр.
+    # Затухание без нормы («не оценено») — не автоматом: такой замер решает контролёр. «Годно», ждущее подтверждения
+    # контролёра (`awaits_confirmation`), — тоже: его `outcome` не PASS.
     if (outbox is None or measurement.outcome is not VswrVerdict.PASS or measurement.loss_verdict is not LossVerdict.PASS
             or not measurement.complete):
         return
@@ -826,6 +866,69 @@ def border_decision(
     ))
     publish_passed(uow, decision, task_id, position, actor, now)
     return decision
+
+
+CONFIRMATION_REASON_MAX = 500
+
+
+def confirmation_reason(reason: str) -> str:
+    """The controller's reason for confirming a held pass: required, one line, at most 500 characters."""
+    text = " ".join(str(reason or "").split())
+    if not text:
+        raise ProductionValidationError("Укажите причину подтверждения: почему замер через этот переход принимается")
+    if len(text) > CONFIRMATION_REASON_MAX:
+        raise ProductionValidationError(f"Причина — не длиннее {CONFIRMATION_REASON_MAX} символов")
+    return text
+
+
+def confirm_pass(
+    task_id: UUID, position: int, reason: str, actor: Actor, now: datetime, uow: QualityUnitOfWork,
+    expected_id: UUID | None = None,
+) -> VswrMeasurement:
+    """Подтверждение контролёра ОТК по «Годно» через переход без подтверждённых данных (`awaits_confirmation`) — как
+    решение по «на границе» (`border_decision`): новая попытка изделия с вердиктом «Годно» рукой контролёра и его
+    причиной (тот же текст причины, что согласование метода сессии ОТК — `qualification_reason`), запись в журнал и
+    сообщение очереди о годном замере (приёмка и паспорт — только теперь). Без причины, не ждущий замер — отказ."""
+    text = confirmation_reason(reason)
+    uow.vswr.lock_task(task_id)
+    serial = uow.serials.by_position(task_id, position)
+    if serial is None:
+        raise KeyError(f"Serial not found: task {task_id} #{position}")
+    if serial.status is not SerialStatus.IN_PROGRESS:
+        raise ProductionValidationError(f"Изделие {serial.serial_number} уже прошло ОТК («{serial.status.value}»)")
+    latest = uow.vswr.latest_for_serial(serial.id)
+    if latest is None or not awaits_confirmation(latest):
+        raise ProductionValidationError("Подтверждать нечего: последний замер изделия не ждёт подтверждения контролёра")
+    if expected_id is not None and latest.id != expected_id:
+        raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
+    stored = uow.vswr.file(latest.id)
+    if stored is None:
+        raise KeyError(f"VSWR measurement not found: {latest.id}")
+    why = latest.file_meta[CONFIRMATION_KEY]
+    verdict_reason = f"Подтверждение контролёра: {text} ({why})"
+    confirmed = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=uow.vswr.next_attempt(serial.id), instrument_id=latest.instrument_id,
+        band_from_mhz=latest.band_from_mhz, band_to_mhz=latest.band_to_mhz, max_vswr=latest.max_vswr,
+        max_vswr_mhz=latest.max_vswr_mhz, norm=latest.norm, norm_vswr_max=latest.norm_vswr_max,
+        verdict=VswrVerdict.PASS, verdict_manual=True, verdict_reason=verdict_reason,
+        inspector_id=actor.id, inspector_name=actor.name, measured_at=now, file_name=stored[0], points=latest.points,
+        file_meta={**latest.file_meta, "confirmation_of": str(latest.id), "confirmation_reason": text},
+        trace=latest.trace, serial_number=serial.serial_number,
+        evidence_key=sha256(f"pass-confirmation:{latest.id}".encode()).hexdigest(),
+        port_mapping=latest.port_mapping, required_ends=latest.required_ends, end_results=latest.end_results,
+        complete=latest.complete, uncertainty=latest.uncertainty, repeat_of=latest.repeat_of,
+        repeat_set=latest.repeat_set, loss_peak_db=latest.loss_peak_db, loss_peak_mhz=latest.loss_peak_mhz,
+        loss_norm_db=latest.loss_norm_db, loss_verdict=latest.loss_verdict,
+    )
+    uow.vswr.add(confirmed, stored[1])
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=serial.id, event_type="production.vswr_pass_confirmed", actor=actor, occurred_at=now,
+        details={"serial_number": serial.serial_number, "attempt": confirmed.attempt, "confirmation_of": str(latest.id),
+                 "verdict": confirmed.verdict.value, "max_vswr": str(latest.max_vswr), "reason": text,
+                 "held_because": why},
+    ))
+    publish_passed(uow, confirmed, task_id, position, actor, now)
+    return confirmed
 
 
 def list_vswr_for_task(task_id: UUID, uow: QualityUnitOfWork) -> Sequence[VswrMeasurement]:

@@ -211,6 +211,34 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   expect(within(action).getByRole("button", { name: "Измерить заново" })).toBeInTheDocument();
 });
 
+it("holds a pass through an unconfirmed adapter: «Требует подтверждения контролёра», a reason, then «Годен» and «Паспорт»", async () => {
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const why = "замер через переход СИ.054 без подтверждённых данных производителя — план «Требуется согласование метода»";
+  const held = { ...passedItem(), verdict: { ...passedItem().verdict!, confirmation_needed: true, confirmation_text: why } };
+  const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [held] }) }));
+  const confirmed = state({ session: session({ items: [{ ...held, verdict: { ...held.verdict, confirmation_needed: false,
+    confirmation_text: null, confirmed_by: { name: "Контролёр", reason: "Подтверждение контролёра: проверен по паспорту" } } }] }) });
+  const confirmPass = vi.spyOn(vnaBenchApi, "confirmPass").mockImplementation(async () => { read.mockResolvedValue(confirmed); return confirmed; });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("ЖДЁТ КОНТРОЛЁРА")).toBeInTheDocument();
+  expect(screen.getByText("Требует подтверждения контролёра: паспорт и приёмка — после подтверждения с причиной.")).toBeInTheDocument();
+  expect(screen.getByText(`Годен по замеру, но ${why}`)).toBeInTheDocument();
+  const action = screen.getByRole("region", { name: "Действие" });
+  expect(within(action).queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
+  await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalled());
+  const button = within(action).getByRole("button", { name: "Подтвердить годность" });
+  expect(button).toBeDisabled();   // no reason — no confirmation
+  fireEvent.change(within(action).getByLabelText("Причина подтверждения"), { target: { value: "проверен по паспорту" } });
+  await waitFor(() => {
+    if (!confirmPass.mock.calls.length) fireEvent.click(within(action).getByRole("button", { name: "Подтвердить годность" }));
+    expect(confirmPass).toHaveBeenCalledWith("s1", "i1", 7, "проверен по паспорту");
+  });
+  expect(await screen.findByText("ГОДЕН", {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(screen.getByText("Подтверждение контролёра: проверен по паспорту — Контролёр")).toBeInTheDocument();
+  expect(await within(screen.getByRole("region", { name: "Действие" })).findByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+});
+
 it("sends to the ОТК card when every item of the КБ is measured", async () => {
   const all: VswrTaskOverview = { ...overview, serials: overview.serials.map((row) => ({ ...row, latest: serial(1, true).latest })) };
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(all);

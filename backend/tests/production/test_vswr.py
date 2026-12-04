@@ -377,3 +377,51 @@ def test_a_loss_above_its_norm_leaves_no_accept_to_the_controller():
     decision = border_decision(uuid4(), 1, False, actor, datetime(2026, 12, 1, tzinfo=timezone.utc), uow)
     assert decision.verdict is VswrVerdict.FAIL and decision.loss_verdict is LossVerdict.FAIL
     assert (decision.loss_peak_db, decision.loss_norm_db) == (Decimal("2.4"), Decimal("2.3")) and added == [decision]
+
+
+def test_a_pass_held_for_the_controller_is_not_ready_and_confirm_needs_a_reason():
+    """СТО ФРАК-002 (#1151): «Годно» through an adapter without confirmed maker data is advisory — not ready for
+    «Годен» (acceptance_problems), no outbox; `confirm_pass` refuses without a reason and writes a manual pass."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.production.qc_items import acceptance_problems
+    from app.modules.production.traceability import SerialStatus
+    from app.modules.production.vswr import (
+        CONFIRMATION_KEY, VswrMeasurement, VswrVerdict, awaits_confirmation, confirm_pass, publish_passed, verdict_name,
+    )
+    from app.shared.identity import Actor
+
+    serial = SimpleNamespace(id=uuid4(), status=SerialStatus.IN_PROGRESS, serial_number="ПЗ-1-0001")
+    held = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=1, instrument_id=uuid4(), band_from_mhz=Decimal(1),
+        band_to_mhz=Decimal(6000), max_vswr=Decimal("1.05"), max_vswr_mhz=Decimal(3000), norm={}, norm_vswr_max=Decimal("2"),
+        verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="", inspector_id=uuid4(), inspector_name="К",
+        measured_at=datetime(2026, 12, 4, tzinfo=timezone.utc), file_name="a.s2p", points=2, complete=True,
+        file_meta={CONFIRMATION_KEY: "замер через переход СИ.054 без подтверждённых данных производителя"})
+    assert awaits_confirmation(held) and held.outcome is VswrVerdict.BORDER
+    assert verdict_name(held) == "Требует подтверждения контролёра"
+    review = SimpleNamespace(checks=[SimpleNamespace(required=True, kind="vswr", result="ok", title="КСВН")])
+    assert acceptance_problems(review, held) == [
+        "КСВН годен через переход без подтверждённых данных — нужно подтверждение контролёра"]
+    sent = []
+    publish_passed(SimpleNamespace(outbox=SimpleNamespace(add=sent.append)), held, uuid4(), 1,
+                   Actor(id=uuid4(), name="Оператор", department="ОТК"), datetime(2026, 12, 4, tzinfo=timezone.utc))
+    assert sent == []
+    added, events = [], []
+    vswr = SimpleNamespace(lock_task=lambda _task: None, latest_for_serial=lambda _id: held,
+                           file=lambda _id: ("a.s2p", b"x"), next_attempt=lambda _id: 2,
+                           add=lambda item, _content: added.append(item))
+    uow = SimpleNamespace(vswr=vswr, serials=SimpleNamespace(by_position=lambda _task, _pos: serial),
+                          audit=SimpleNamespace(add=events.append), outbox=SimpleNamespace(add=sent.append))
+    actor = Actor(id=uuid4(), name="Контролёр", department="ОТК")
+    with pytest.raises(ProductionValidationError, match="Укажите причину"):
+        confirm_pass(uuid4(), 1, "  ", actor, datetime(2026, 12, 4, tzinfo=timezone.utc), uow)
+    assert added == [] and events == []
+    confirmed = confirm_pass(uuid4(), 1, "проверен по паспорту", actor, datetime(2026, 12, 4, tzinfo=timezone.utc), uow)
+    assert confirmed.verdict is VswrVerdict.PASS and confirmed.verdict_manual and not awaits_confirmation(confirmed)
+    assert confirmed.verdict_reason.startswith("Подтверждение контролёра: проверен по паспорту (замер через переход СИ.054")
+    assert added == [confirmed] and events[0].event_type == "production.vswr_pass_confirmed"
+    assert events[0].details["reason"] == "проверен по паспорту"
+    assert acceptance_problems(review, confirmed) == []

@@ -365,3 +365,24 @@ def test_the_database_refuses_a_second_open_attempt_and_a_reject_without_its_num
         with pytest.raises(IntegrityError):
             uow.session.execute(update(ProductionSerialRow).where(ProductionSerialRow.id == serial_id).values(status="Потерян"))
             uow.session.flush()
+
+
+def test_a_held_bench_pass_is_not_accepted_by_hand_until_the_controller_confirms_it(production_api):  # noqa: F811
+    """СТО ФРАК-002 (#1151, review #1161): a «Годно» through an adapter without confirmed maker data waits for the
+    controller — «Годен» on the ОТК card is refused with the reason; after the confirmation it is accepted."""
+    from tests.workflows.test_coax_vswr_api import _confirm_held, _hold
+
+    client, _ = production_api
+    task = _coax_task(client, "qc-items-held", quantity=1)
+    _hand(task, 1)
+    caliper = _caliper(client)
+    analyser = _instrument(client)
+    [serial_id] = (item["serial_id"] for item in _items(_board(client), "waiting"))
+    version = _pass_manual_checks(client, serial_id, caliper)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    _hold(task)
+    refused = _decide(client, serial_id, version, "accept")
+    assert refused.status_code == 422 and "нужно подтверждение контролёра" in refused.json()["detail"], refused.text
+    _confirm_held(task)
+    accepted = _decide(client, serial_id, version, "accept")
+    assert accepted.status_code == 200 and accepted.json()["state"] == "accepted", accepted.text

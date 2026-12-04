@@ -879,3 +879,75 @@ def test_a_file_up_to_six_mib_passes_the_body_limit_and_a_larger_one_is_refused_
     assert fits.status_code != 413 and "больше 6 МБ" not in fits.text, fits.text[:200]
     over = client.post("/api/production/vswr", json=_body(task, instrument, b"1;1\n" * (13 * 1024 * 1024 // 8)))
     assert over.status_code == 422 and "больше 6 МБ" in over.json()["detail"], over.text[:200]
+
+
+def _hold(task, position=1):
+    """A bench pass through an adapter without confirmed maker data (СТО ФРАК-002, #1151): the stored verdict stays
+    «Годно», the record says why it waits for the controller (`confirmation_required`)."""
+    from sqlalchemy import select
+
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    with app.state.production_uow_factory() as uow:
+        serial = uow.serials.by_position(UUID(task["id"]), position)
+        row = uow.session.scalar(select(ProductionVswrMeasurementRow).where(
+            ProductionVswrMeasurementRow.serial_id == serial.id).order_by(ProductionVswrMeasurementRow.attempt.desc()))
+        row.file_meta = {**row.file_meta, "confirmation_required": "замер через переход СИ.054 без подтверждённых данных"}
+        uow.session.commit()
+        return serial.id, row.id
+
+
+def _confirm_held(task, reason="Переход СИ.054 проверен по паспорту поставщика", expected_id=None):
+    from app.modules.production.vswr import confirm_pass
+    with app.state.production_uow_factory() as uow:
+        confirmed = confirm_pass(UUID(task["id"]), 1, reason, Actor(id=uuid4(), name="Контролёр", department="ОТК"),
+                                 datetime(2026, 12, 4, 10), uow, expected_id=expected_id)
+        uow.commit()
+        return confirmed
+
+
+def test_a_held_pass_is_not_ready_in_the_passports_register_until_the_controller_confirms(production_api):  # noqa: F811
+    """Review #1161: the register reads the same readiness as the ОТК box (`readiness`) — a held «Годно» shows
+    «Ждёт подтверждения контролёра» without a print link; after the confirmation it is ready with the link."""
+    from app.modules.production.vswr import HELD_NAME, VswrVerdict
+
+    client, _ = production_api
+    _card_, task, instrument = _setup(client)
+    assert client.post("/api/production/vswr", json=_body(task, instrument, GOOD)).status_code == 200
+    serial_id, held_id = _hold(task)
+
+    def register():
+        return client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
+    item = register()
+    assert (item["status"], item["reason"], item["pdf_url"], item["public_url"]) == ("held", HELD_NAME, "", "")
+    with app.state.production_uow_factory() as uow:
+        assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.BORDER}
+    # A newer measurement meanwhile: the confirmation of the old one is refused.
+    from app.modules.production.domain import ProductionValidationError
+    with pytest.raises(ProductionValidationError, match="Замер изделия изменился"):
+        _confirm_held(task, expected_id=uuid4())
+    confirmed = _confirm_held(task, expected_id=held_id)
+    assert confirmed.verdict_manual and confirmed.outcome is VswrVerdict.PASS
+    item = register()
+    assert item["status"] == "ready" and item["pdf_url"].endswith("/serials/1/passport.pdf")
+
+
+def test_a_re_measure_after_a_held_pass_is_judged_afresh(production_api):  # noqa: F811
+    """A held pass is not final for the item: a later ordinary measurement replaces it (and a confirmation of the old
+    record is no longer possible — nothing waits)."""
+    from app.modules.production.domain import ProductionValidationError
+    from app.modules.production.vswr import VswrVerdict
+
+    client, _ = production_api
+    _card_, task, instrument = _setup(client)
+    assert client.post("/api/production/vswr", json=_body(task, instrument, GOOD)).status_code == 200
+    serial_id, _ = _hold(task)
+    better = _both([(900, 2.5), (1000, 1.08), (2400, 1.25), (3000, 1.15)])   # another sweep, not a replay of the first
+    again = client.post("/api/production/vswr", json=_body(task, instrument, better, name="sn1-2.csv"))
+    assert again.status_code == 200, again.text
+    assert again.json()["measurement"]["awaits_confirmation"] is False
+    with app.state.production_uow_factory() as uow:
+        assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.PASS}
+    with pytest.raises(ProductionValidationError, match="Подтверждать нечего"):
+        _confirm_held(task)
+    item = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
+    assert item["status"] == "ready"
