@@ -31,3 +31,25 @@ def test_unknown_type_is_kept_verbatim_and_marked():
     assert mapped.kind == "Гофротруба ПНД" == mapped.partner
     empty = map_partner_type(None)
     assert not empty.known and empty.kind == ""
+
+
+# Every type word of the live feed (04.12.2026), with its spelling variants.
+LIVE_KNOWN = {
+    "Соед": "Соед", "Соединитель": "Соед", "Разъем": "Соед", "Разъём": "Соед", "Разъёмы": "Соед", "Разъемы": "Соед",
+    "Терминал": "Терминал", "Терминалы": "Терминал",
+    "Провод": "Провод", "Монтажный провод": "Провод", "Монтажные провода": "Провод",
+    "Кабель": "Кабель", "Коаксиальный кабель": "Кабель",
+    "ТУТ": "ТУТ", "ТТК": "ТТК", "Маркировка": "Маркировка", "Др": "Др",
+}
+LIVE_UNKNOWN = ("Оболочка", "Корпус", "Расходник", "ЭКБ", "Компонент", None)
+
+
+def test_every_live_feed_spelling_maps_to_one_kind():
+    assert {word: map_partner_type(word).kind for word in LIVE_KNOWN} == LIVE_KNOWN
+    assert all(map_partner_type(word).known for word in LIVE_KNOWN)
+
+
+def test_mixed_live_words_stay_unknown_and_keep_the_word():
+    for word in LIVE_UNKNOWN:
+        mapped = map_partner_type(word)
+        assert not mapped.known and mapped.kind == (word or "")

@@ -17,14 +17,27 @@ OUR_KINDS = (
     "Соед", "Терминал", "Провод", "Кабель", "Шлейф", "ТУТ", "ТТК", "Оплётка", "Лента", "Маркировка", "Др",
 )
 
-# The partner's word → our kind. Keys are compared folded (`_fold`): case, «ё» and spaces do not matter.
+# The partner's word → our kind. Keys are compared folded (`_fold`): case, «ё» and spaces do not matter; singular and
+# plural are both listed. From the live feed (04.12.2026, 22 words): «Оболочка», «Корпус», «Расходник», «ЭКБ» and
+# «Компонент» mix things of different units (a shrink tube in metres beside a cable gland in pieces) — they stay
+# unknown: the row keeps the word, the report names it, and the unit is read from the row's own name.
 PARTNER_TYPES = {
     "Соединитель": "Соед",
+    "Соединители": "Соед",
     "Разъём": "Соед",
+    "Разъёмы": "Соед",
     "Терминал": "Терминал",
+    "Терминалы": "Терминал",
     "Контакт": "Терминал",
+    "Контакты": "Терминал",
     "Провод": "Провод",
+    "Провода": "Провод",
+    "Монтажный провод": "Провод",
+    "Монтажные провода": "Провод",
     "Кабель": "Кабель",
+    "Кабели": "Кабель",
+    "Коаксиальный кабель": "Кабель",
+    "Коаксиальные кабели": "Кабель",
     "Шлейф": "Шлейф",
     "Термоусадочная трубка": "ТУТ",
     "Трубка термоусадочная": "ТУТ",

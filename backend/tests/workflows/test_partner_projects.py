@@ -337,10 +337,14 @@ def _feed(v591="v1", a_per=2, b_per=5, extra=()):
             _kb("КБ3", _row("F", 1)),
         ]),
         _project("708К.", "w1", [_kb("КБ1", _row("X", 1))]),  # short form: ours is 708К.1
-        _project("800К.1", "n1", [_kb("КБ1", _row("P", 2), _row("Q", 1, tolling=True))], customer="АО «Новый»"),
+        # a repeated article, a row without «на 1 шт», a row without an article (live feed, 04.12.2026)
+        _project("800К.1", "n1", [_kb("КБ1", _row("P", 2), _row("Q", 1, tolling=True), _row("P", 3),
+                                      _row("MK", None, type_="Маркировка"), {**_row("", 1), "type": None})],
+                 customer="АО «Новый»"),
+        _project("99999К.1", "t1", [_kb("КБ1", _row("Y", 1))], customer="Тестовый контрагент"),
         _project("650К.1", "c1", [_kb("КБ1", _row("Y", 1))], customer="ООО «Бета»"),  # ours is ООО «Альфа»
         _project("000К.1", "z1", [_kb("КБ1", _row("Z", 1))]),  # a number against the rules
-        _project("660К.1", "d1", [_kb("КБ1", _row("R", 1), _row("R", 2))]),  # a duplicate article
+        _project("660К.1", "d1", [_kb("КБ1", _row("R", "много"))]),  # unreadable
         *extra,
     ]}
 
@@ -396,14 +400,16 @@ def test_report_and_dry_run_write_nothing_and_name_every_category(sessions, mode
     assert _state(sessions) == before and before[1] == {} and before[2] is None
     assert _events(sessions) == [] and _events(sessions, "techcards.kitset_loaded") == []
     assert "Совпали с нашими: 3, из них по короткому номеру 1: 708К. ↔ 708К.1" in text
-    assert "Только у партнёра (к заведению): 3: 000К.1, 660К.1, 800К.1" in text
+    assert "Только у партнёра (к заведению): 4: 000К.1, 660К.1, 800К.1, 99999К.1" in text
     assert "Только у нас (не трогаем): 1: 100К.1" in text
-    assert "С пометками: 4" in text
+    assert "С пометками: 5" in text and "99999К.1: тестовый заказчик «Тестовый контрагент»" in text
     assert "650К.1: заказчик: у партнёра «ООО «Бета»», у нас «ООО «Альфа»»" in text
     assert "000К.1: номер «000К.1» не по правилам" in text
     assert "591К.3: КБ: только у партнёра КБ3; только у нас КБ2" in text
     assert "Неизвестные типы партнёра: «Загадка» — 1 строка" in text
-    assert "Не разобраны: 1" in text and "660К.1: КБ1: артикул «R» дважды" in text
+    assert "Не разобраны: 1" in text and "660К.1: КБ1, строка 1: per» — не число" in text.replace("«КБ1", "КБ1")
+    assert "Без «на 1 шт» у партнёра (записано 0): 1 строка — 800К.1 КБ1 «MK»" in text
+    assert "Без артикула (в набор не взяты): 1 строка — 800К.1 КБ1 ×1" in text
     assert "Пропажи: новых нет" in text
 
 
@@ -413,12 +419,12 @@ def test_link_mode_links_every_parsed_project_and_adopts_only_the_unflagged_matc
     text = _reconcile(sessions, _feed(), pp.Mode.LINK)
     kitsets, links, state = _state(sessions)
     assert kitsets == kitsets_before
-    assert sorted(links) == ["000К.1", "591К.3", "650К.1", "708К.1", "800К.1"]
+    assert sorted(links) == ["000К.1", "591К.3", "650К.1", "708К.1", "800К.1", "99999К.1"]
     assert {key for key, link in links.items() if link.adopted_at} == {"591К.3", "708К.1"}
     assert all(link.last_applied_version is None and link.last_seen_at == NOW for link in links.values())
     assert links["708К.1"].partner_number == "708К." and links["591К.3"].version == "v1"
     assert links["591К.3"].stage == "Производство" and str(links["591К.3"].invoiced_at) == "2026-11-20"
-    assert state.previous_size == 6 and state.last_poll_at == NOW and state.last_nonempty_at == NOW
+    assert state.previous_size == 7 and state.last_poll_at == NOW and state.last_nonempty_at == NOW
     assert "взято на ведение сейчас: 2 (591К.3, 708К.)" in text
     assert _events(sessions) == []
 
@@ -478,6 +484,9 @@ def test_full_mode_creates_a_partner_only_project_through_the_calc_path_and_adop
     assert next(row for row in created.assembly("КБ1").components if row.article == "Q").tolling is True
     assert links["800К.1"].adopted_at == NOW and links["800К.1"].last_applied_version == "n1"
     assert "000К.1" not in kitsets and "660К.1" not in kitsets  # flagged / rejected: only reported
+    assert "99999К.1" not in kitsets  # the partner's test customer
+    assert [(row.article, row.per_unit) for row in created.assembly("КБ1").components] == [
+        ("P", 2), ("Q", 1), ("P", 3), ("MK", 0)]  # both P kept, MK at 0, the row without an article left out
     assert "000К.1" in links and "660К.1" not in links
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         assert "800К.1" in {project.project for project in uow.plan_projects.list()}
@@ -589,10 +598,10 @@ def test_the_worker_tick_in_full_mode_applies_the_feed_end_to_end(sessions):
     _seed(sessions)
     seen = []
     result = pp.partner_projects_tick(NOW, sessions, env={**ENV, pp.MODE_ENV: "full"}, client=_client(body=_feed(), seen=seen))
-    assert result.mode is pp.Mode.FULL and result.projects == 6 and len(seen) == 1
+    assert result.mode is pp.Mode.FULL and result.projects == 7 and len(seen) == 1
     kitsets, links, state = _state(sessions)
     assert kitsets["591К.3"].calc_source == "partner:591К.3" and "800К.1" in kitsets
-    assert links["591К.3"].last_applied_version == "v1" and state.previous_size == 6
+    assert links["591К.3"].last_applied_version == "v1" and state.previous_size == 7
     assert any("Состав обновлён партнёром: 1" in line for line in result.report)
 
 
@@ -699,3 +708,14 @@ def test_rows_a_merge_adds_without_a_name_go_to_the_names_queue(sessions):
     feed["projects"][0]["assemblies"][0]["components"].append(unnamed)
     _reconcile(sessions, feed, pp.Mode.FULL, now=LATER)
     assert KitsetNameQueue(sessions).items() == ["591К.3"]
+
+
+def test_a_repeated_article_blocks_nothing_and_both_copies_are_written(sessions):
+    _seed(sessions)
+    feed = _feed()
+    feed["projects"][0]["assemblies"][0]["components"].append(_row("A", 4))
+    text = _reconcile(sessions, feed, pp.Mode.FULL)
+    kitsets, links, _ = _state(sessions)
+    assert links["591К.3"].adopted_at == NOW and links["591К.3"].last_applied_version == "v1"
+    assert [row.per_unit for row in kitsets["591К.3"].assembly("КБ1").components if row.article == "A"] == [2, 4]
+    assert "591К.3: КБ: только у партнёра КБ3; только у нас КБ2" in text  # the only flag

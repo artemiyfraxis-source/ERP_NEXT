@@ -54,7 +54,9 @@ from app.modules.techcards.partner_feed import (
     PartnerFeedError,
     PartnerMerge,
     PartnerProject,
+    empty_articles,
     match_report,
+    missing_per,
     missing_poll,
     parse_feed,
     unknown_types,
@@ -206,8 +208,9 @@ PARTNER_ACTOR = Actor(uuid5(NAMESPACE_URL, "erp-next:partner-projects"), PARTNER
 CHANGED_EVENT = "techcards.kitset_partner_changed"
 AFTER_TK_FLAG = "Состав изменён партнёром после выдачи ТК"
 # A КБ-set difference alone does not stop adoption: the merge adds the partner's new КБ and zeroes the dropped ones.
-# Every other `match_report` flag does (a number against the rules, a project the feed could not be read for, another
-# customer; a duplicate article is a rejected project).
+# Every other `match_report` flag does (a number against the rules, a project the feed could not be read for, the
+# partner's test customer, a new project without a customer, another customer). A repeated article in a КБ is no flag:
+# the live feed has them, the merge keeps every copy.
 _KB_SET_FLAG = "КБ: "
 
 
@@ -284,6 +287,14 @@ def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mod
     if unknown:
         lines.append("Неизвестные типы партнёра: " + ", ".join(
             f"«{word or '(пусто)'}» — {_rows(count)}" for word, count in sorted(unknown.items())))
+    no_per = missing_per(feed.projects)
+    if no_per:
+        lines.append(f"Без «на 1 шт» у партнёра (записано 0): {_rows(len(no_per))} — " + _list(
+            f"{number} {index} «{art}»" for number, index, art in no_per))
+    no_art = empty_articles(feed.projects)
+    if no_art:
+        lines.append(f"Без артикула (в набор не взяты): {_rows(sum(count for _, _, count in no_art))} — " + _list(
+            f"{number} {index} ×{count}" for number, index, count in no_art))
     if feed.rejected:
         lines.append(f"Не разобраны: {len(feed.rejected)}")
         lines += [f"  {item.number or '(без номера)'}: {item.reason}" for item in feed.rejected]

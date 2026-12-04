@@ -86,6 +86,7 @@ def _component_json(component: KitComponent) -> dict[str, Any]:
         **({"in_kp": component.in_kp} if component.in_kp else {}),
         **({} if component.src_per is None else {"src_per": str(component.src_per)}),
         **({} if component.src_scrap is None else {"src_scrap": str(component.src_scrap)}),
+        **({"drawing_name": component.drawing_name} if component.drawing_name else {}),
     }
 
 
@@ -104,6 +105,7 @@ def _component(value: dict[str, Any]) -> KitComponent:
         supplier=value.get("supplier") or "", in_kp=value.get("in_kp") or "",
         src_per=None if value.get("src_per") is None else Decimal(value["src_per"]),
         src_scrap=None if value.get("src_scrap") is None else Decimal(value["src_scrap"]),
+        drawing_name=value.get("drawing_name") or "",
     )
 
 

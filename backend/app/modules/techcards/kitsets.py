@@ -133,6 +133,9 @@ class KitComponent:
     in_kp: str = ""
     src_per: Decimal | None = None
     src_scrap: Decimal | None = None
+    # «Наименование по КД» у партнёра: вместе с артикулом различает одинаковые артикулы одной КБ (живая лента
+    # 04.12.2026 — один артикул на разных местах жгута).
+    drawing_name: str = ""
 
     def __post_init__(self) -> None:
         if self.scrap_pct is None:

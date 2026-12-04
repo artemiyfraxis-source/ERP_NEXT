@@ -11,6 +11,10 @@ components: [{type, name, drawing_name, art, per, linear, scrap, link, supplier,
   of more than 30 % marks nothing.
 - `write_from_partner` merges one partner project into our kitset: the partner wins unless a person changed the value
   in ERP (it differs from the partner value stored with the row, `src_per` / `src_scrap`).
+
+From the live feed (04.12.2026): one article may stand several times in one КБ (different places of the harness) —
+rows match on КБ + article + «наименование по КД», then in order of occurrence; a row without an article is reported
+and left out; a row without «на 1 шт» is kept at 0 and reported; `linear` means nothing yet and is ignored.
 """
 
 from __future__ import annotations
@@ -19,11 +23,11 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import json
+import math
 import re
 from typing import Any, Collection, Iterable, Mapping
 
 from .kitsets import (
-    RUN_MAX,
     KitAssembly,
     KitComponent,
     Kitset,
@@ -48,6 +52,9 @@ ROW_TEXT_MAX = {"art": 255, "type": 255, "name": 1024, "drawing_name": 1024, "li
                 "in_kp": 255}
 # «На 1 шт» above this is a typo, not a composition; a number written longer than `NUMBER_TEXT_MAX` is not a quantity.
 PER_MAX = Decimal("100000")
+# A КБ run of the feed: the live feed orders up to 1 000 000 pieces of a marking КБ, and 0 for a КБ not ordered yet —
+# wider than `RUN_MAX`, the bound of a run typed by hand.
+FEED_RUN_MAX = Decimal("10000000")
 NUMBER_TEXT_MAX = 32
 MIN_EXPONENT = -9  # a non-zero quantity below 1e-9 is an absurd exponent, not a composition
 
@@ -67,7 +74,7 @@ class _Rejected(ValueError):
 class PartnerComponent:
     art: str
     type: str  # the partner's word as is; our kind — `map_partner_type(type)`
-    per: Decimal
+    per: Decimal | None  # None — the partner gave no «на 1 шт»: the row is written with 0 and reported
     scrap: Decimal | None  # percent; None — not given, the kind's default applies
     name: str = ""
     drawing_name: str = ""
@@ -75,7 +82,7 @@ class PartnerComponent:
     supplier: str = ""
     in_kp: str = ""
     tolling: bool = False  # customer material: never purchased, never issued from our stock
-    linear: Any = None  # kept as received: its meaning is not settled yet
+    linear: Any = None  # kept as received, never used: its meaning is not settled (1 on every live row)
 
 
 @dataclass(frozen=True)
@@ -84,6 +91,7 @@ class PartnerAssembly:
     name: str
     run: Decimal
     components: tuple[PartnerComponent, ...] = ()
+    empty_articles: int = 0  # rows without an article: reported, never a kit row
 
 
 @dataclass(frozen=True)
@@ -152,6 +160,8 @@ def _number(value: object, field: str, *, required: bool = True, maximum: Decima
         return None
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise _Rejected(f"«{field}» — не число")
+    if isinstance(value, float) and math.isfinite(value):
+        value = round(value, 9)  # 0.20999999999999996 from the partner's arithmetic is 0.21
     text = re.sub(r"\s", "", str(value)).replace(",", ".")
     shown = text if len(text) <= NUMBER_TEXT_MAX else text[:NUMBER_TEXT_MAX] + "…"
     if len(text) > NUMBER_TEXT_MAX:
@@ -219,15 +229,24 @@ def _art_key(value: object) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
 
 
-def _component(raw: object, where: str) -> PartnerComponent:
+def _drawing_key(value: object) -> str:
+    return _art_key(value)
+
+
+def _component(raw: object, where: str) -> PartnerComponent | None:
+    """One row; None — a row without an article (counted and reported by the assembly, never a kit row)."""
     data = _object(raw, where)
+
     def text(field: str, *, required: bool = False) -> str:
         return _text(data.get(field), f"{where}: {field}", required=required, limit=ROW_TEXT_MAX[field])
 
+    art = text("art")
+    if not art:
+        return None
     return PartnerComponent(
-        art=text("art", required=True),
+        art=art,
         type=text("type"),
-        per=_number(data.get("per"), f"{where}: per"),
+        per=_number(data.get("per"), f"{where}: per", required=False),
         scrap=_number(data.get("scrap"), f"{where}: scrap", required=False, maximum=Decimal("100")),
         name=text("name"),
         drawing_name=text("drawing_name"),
@@ -242,21 +261,17 @@ def _component(raw: object, where: str) -> PartnerComponent:
 def _assembly(raw: object, position: int) -> PartnerAssembly:
     data = _object(raw, f"сборка {position}")
     index = _index(_text(data.get("index"), f"сборка {position}: index", required=True, limit=INDEX_MAX))
-    components = tuple(
+    rows = [
         _component(item, f"{index}, строка {number}")
         for number, item in enumerate(_list(data.get("components"), f"{index}: components"), start=1)
-    )
-    seen: set[str] = set()
-    for component in components:
-        key = _art_key(component.art)
-        if key in seen:
-            raise _Rejected(f"{index}: артикул «{component.art}» дважды")
-        seen.add(key)
+    ]
+    # The same article twice in a КБ is real (the live feed: a connector at several places of one harness): kept.
     return PartnerAssembly(
         index=index,
         name=_text(data.get("name"), f"{index}: name", limit=ASSEMBLY_NAME_MAX),
-        run=_number(data.get("run"), f"{index}: run", maximum=Decimal(RUN_MAX), integer=True, positive=True),
-        components=components,
+        run=_number(data.get("run"), f"{index}: run", maximum=FEED_RUN_MAX, integer=True),
+        components=tuple(row for row in rows if row is not None),
+        empty_articles=sum(row is None for row in rows),
     )
 
 
@@ -318,6 +333,29 @@ def parse_feed(payload: object) -> PartnerFeed:
         projects=tuple(item for item in parsed if item.key not in twice),
         rejected=tuple(rejected),
     )
+
+
+def missing_per(projects: Iterable[PartnerProject]) -> list[tuple[str, str, str]]:
+    """(project, КБ, article) of every row the partner gave no «на 1 шт» for."""
+    return [
+        (project.number, assembly.index, component.art)
+        for project in projects for assembly in project.assemblies for component in assembly.components
+        if component.per is None
+    ]
+
+
+def empty_articles(projects: Iterable[PartnerProject]) -> list[tuple[str, str, int]]:
+    """(project, КБ, rows) of the rows without an article — left out of the kitset."""
+    return [
+        (project.number, assembly.index, assembly.empty_articles)
+        for project in projects for assembly in project.assemblies if assembly.empty_articles
+    ]
+
+
+def is_test_counterparty(customer: object) -> bool:
+    """The partner's test customer («Тестовый контрагент»): a word starting «тестов…» or «test». A name such as
+    «Тест-Прибор» (a real company name may start so) is not one."""
+    return bool(re.search(r"(?<![а-яёa-z])(тестов[а-яё]*|test)(?![а-яёa-z-])", _customer(customer)))
 
 
 def unknown_types(projects: Iterable[PartnerProject]) -> dict[str, int]:
@@ -388,7 +426,8 @@ def _customer(value: object) -> str:
 
 def match_report(feed: PartnerFeed, ours: Iterable[Kitset]) -> MatchReport:
     """The feed beside our kitsets, by `project_key`. Flags: a number failing `project_number_valid` («000К.1»),
-    a project the feed could not be read for, another customer (both named, names differ), another КБ set."""
+    a project the feed could not be read for, the partner's test customer, a partner-only project without a customer
+    («-» is a placeholder), another customer (both named, names differ), another КБ set."""
     our_by_key = {project_key(kitset.project): kitset for kitset in ours}
     entries: list[MatchEntry] = []
     for item in [*feed.projects, *feed.rejected]:
@@ -398,7 +437,11 @@ def match_report(feed: PartnerFeed, ours: Iterable[Kitset]) -> MatchReport:
             flags.append(f"номер «{item.number}» не по правилам" if item.number else "нет номера проекта")
         if isinstance(item, RejectedProject):
             flags.append(f"не разобран: {item.reason}")
+        if isinstance(item, PartnerProject) and is_test_counterparty(item.customer):
+            flags.append(f"тестовый заказчик «{item.customer}»")
         if kitset is None:
+            if isinstance(item, PartnerProject) and customer_is_placeholder(item.customer):
+                flags.append(f"заказчик не указан («{item.customer}»)" if item.customer else "заказчик не указан")
             entries.append(MatchEntry(item.key, PARTNER_ONLY, partner=item.number, flags=tuple(flags)))
             continue
         if isinstance(item, PartnerProject):
@@ -482,6 +525,7 @@ ASSEMBLY_DROPPED = "assembly_dropped"
 RUN = "run"
 RUN_KEPT = "run_kept"  # a run typed in ERP kept
 UNKNOWN_TYPE = "unknown_type"
+PER_MISSING = "per_missing"  # the partner gave no «на 1 шт»: written as 0
 
 COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
 
@@ -516,6 +560,30 @@ def _shown(value: Decimal | None) -> str:
     return text.replace(".", ",")
 
 
+def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, ...]) -> dict[int, int]:
+    """Our row position → the partner row position it is. First on article + «наименование по КД», in order of
+    occurrence among equal keys; then what is left on the article alone, in order (a calc-era row has no КД name, a
+    partner may rename one). Two rows with one article never collapse into one."""
+    matched: dict[int, int] = {}
+    for key_of_ours, key_of_theirs in (
+        (lambda row: (_art_key(row.article), _drawing_key(row.drawing_name)),
+         lambda row: (_art_key(row.art), _drawing_key(row.drawing_name))),
+        (lambda row: _art_key(row.article), lambda row: _art_key(row.art)),
+    ):
+        taken = set(matched.values())
+        waiting: dict[object, list[int]] = {}
+        for position, row in enumerate(theirs):
+            if position not in taken:
+                waiting.setdefault(key_of_theirs(row), []).append(position)
+        for position, row in enumerate(ours):
+            if position in matched:
+                continue
+            queue = waiting.get(key_of_ours(row))
+            if queue:
+                matched[position] = queue.pop(0)
+    return matched
+
+
 class _Merge:
     def __init__(self) -> None:
         self.changes: list[RowChange] = []
@@ -528,10 +596,16 @@ class _Merge:
         if not mapped.known:
             self.note(UNKNOWN_TYPE, index, partner.art, mapped.partner)
         scrap = partner.scrap if partner.scrap is not None else default_scrap(mapped.kind)
+        # No «на 1 шт» from the partner: 0, never a guessed 1 — nothing is bought or issued for it until someone types
+        # it; 0 is stored as the partner's value too, so a value the partner sends later still wins.
+        per = partner.per
+        if per is None:
+            self.note(PER_MISSING, index, partner.art, "у партнёра не указано «на 1 шт» — записано 0")
+            per = Decimal("0")
         return KitComponent(
             article=partner.art, type=mapped.kind, name=partner.name, link=partner.link,
-            per_unit=partner.per, scrap_pct=scrap, tolling=partner.tolling, supplier=partner.supplier,
-            in_kp=partner.in_kp, src_per=partner.per, src_scrap=scrap,
+            per_unit=per, scrap_pct=scrap, tolling=partner.tolling, supplier=partner.supplier,
+            in_kp=partner.in_kp, src_per=per, src_scrap=scrap, drawing_name=partner.drawing_name,
         )
 
     def _value(self, index: str, row: KitComponent, field: str, ours: Decimal, stored: Decimal | None,
@@ -583,20 +657,18 @@ class _Merge:
         return replace(row, per_unit=Decimal("0"), src_per=Decimal("0"))
 
     def assembly(self, previous: KitAssembly, partner: PartnerAssembly) -> KitAssembly:
-        incoming = {_art_key(component.art): component for component in partner.components}
-        taken: set[str] = set()
+        matched = _match_rows(previous.components, partner.components)
+        taken = set(matched.values())
         components = []
         # Строки остаются на своих местах (номера kit-N генератора не сдвигаются), новые встают в конец.
-        for row in previous.components:
-            key = _art_key(row.article)
-            found = incoming.get(key) if key not in taken else None
+        for position, row in enumerate(previous.components):
+            found = matched.get(position)
             if found is None:
                 components.append(self.dropped_row(previous.index, row))
                 continue
-            taken.add(key)
-            components.append(self.merged_row(previous.index, row, found))
-        for component in partner.components:
-            if _art_key(component.art) not in taken:
+            components.append(self.merged_row(previous.index, row, partner.components[found]))
+        for position, component in enumerate(partner.components):
+            if position not in taken:
                 components.append(self.new_row(previous.index, component))
                 self.note(ADDED, previous.index, component.art, f"на 1 шт {_shown(component.per)}")
         run = partner.run
@@ -644,7 +716,9 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
         ))
     kitset = Kitset(
         project=current.project if current is not None else project.number,
-        customer=project.customer or (current.customer if current is not None else ""),
+        # «-» from the partner is no customer: ours stays.
+        customer=(current.customer if current is not None and customer_is_placeholder(project.customer)
+                  else project.customer or (current.customer if current is not None else "")),
         calc_source=CALC_SOURCE_PREFIX + project.number,
         assemblies=tuple(assemblies),
         updated_at=now,

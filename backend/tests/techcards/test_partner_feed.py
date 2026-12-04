@@ -6,13 +6,13 @@ from decimal import Decimal
 import pytest
 
 from app.modules.techcards.kitsets import (
-    KitAssembly, KitComponent, KitLot, Kitset, SupplyRow, issue_tasks, supply_lines,
+    KitAssembly, KitComponent, KitLot, Kitset, SupplyRow, customer_is_placeholder, issue_tasks, supply_lines,
 )
 from app.modules.techcards.kitset_infrastructure import _component, _component_json
 from app.modules.techcards.partner_feed import (
     ADDED, ADOPTED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, DROPPED, KEPT, MATCHED, MATCHED_SHORT, OURS_ONLY,
-    PARTNER_ONLY, RUN, RUN_KEPT, UNKNOWN_TYPE, UPDATED, PartnerFeedError, match_report, missing_poll, parse_feed,
-    unknown_types, write_from_partner,
+    PARTNER_ONLY, PER_MISSING, RUN, RUN_KEPT, UNKNOWN_TYPE, UPDATED, PartnerFeedError, empty_articles,
+    is_test_counterparty, match_report, missing_per, missing_poll, parse_feed, unknown_types, write_from_partner,
 )
 
 NOW = datetime(2026, 12, 4, 12, 0)
@@ -67,18 +67,31 @@ def test_parse_reads_the_feed_and_ignores_extra_fields():
 
 def test_a_malformed_project_is_rejected_alone_with_its_reason():
     bad_per = project("710К.1", assemblies=[{"index": "КБ1", "name": "", "run": 1, "components": [component("A", per="много")]}])
-    no_art = project("711К.1", assemblies=[{"index": "КБ1", "name": "", "run": 1, "components": [component("")]}])
     no_version = project("712К.1", version=None)
-    twice = project("713К.1", assemblies=[{"index": "КБ1", "run": 1, "components": [component("A"), component(" a ")]}])
     tolling_word = project("714К.1", assemblies=[{"index": "КБ1", "run": 1, "components": [component("A", tolling="Да")]}])
-    parsed = parse_feed(feed(project(), bad_per, no_art, no_version, twice, tolling_word, "строка", {"customer": "Без номера"}))
+    parsed = parse_feed(feed(project(), bad_per, no_version, tolling_word, "строка", {"customer": "Без номера"}))
     assert [item.number for item in parsed.projects] == ["708К.1"]
     reasons = {item.number: item.reason for item in parsed.rejected}
-    assert "per" in reasons["710К.1"] and "art" in reasons["711К.1"] and "version" in reasons["712К.1"]
-    assert "дважды" in reasons["713К.1"] and "tolling" in reasons["714К.1"]
+    assert "per" in reasons["710К.1"] and "version" in reasons["712К.1"] and "tolling" in reasons["714К.1"]
     assert reasons[""]  # no number at all
     # A rejected project is still listed: it does not start counting as gone.
-    assert {"710К.1", "711К.1", "712К.1", "713К.1", "714К.1"} <= parsed.keys
+    assert {"710К.1", "712К.1", "714К.1"} <= parsed.keys
+
+
+def test_live_feed_rows_read_duplicates_empty_article_missing_per_and_float_noise():
+    rows = [component("A", drawing_name="X1"), component(" a ", drawing_name="X2"), component("", type=None, per=1),
+            component("", type=None), component("M", per=None, type="Расходник"), component("W", per=0.20999999999999996),
+            component("K", in_kp="-", linear=1)]
+    parsed = parse_feed(feed(project("900К.3", assemblies=_one_kb(*rows, run=0))))
+    (assembly,) = parsed.projects[0].assemblies
+    assert [row.art for row in assembly.components] == ["A", "a", "M", "W", "K"]  # the same article twice is kept
+    assert assembly.empty_articles == 2 and assembly.run == 0
+    assert [row.per for row in assembly.components][2:4] == [None, Decimal("0.21")]
+    assert assembly.components[4].in_kp == "-"
+    assert missing_per(parsed.projects) == [("900К.3", "КБ1", "M")]
+    assert empty_articles(parsed.projects) == [("900К.3", "КБ1", 2)]
+    big = parse_feed(feed(project("900К.М.1", assemblies=_one_kb(component("A"), run=1000000))))
+    assert big.projects[0].assemblies[0].run == 1000000
 
 
 def _one_kb(*rows, run=1, **extra):
@@ -96,9 +109,9 @@ def _one_kb(*rows, run=1, **extra):
     ({"assemblies": _one_kb(component("A", per=100001))}, "недопустимое число"),
     ({"assemblies": _one_kb(component("A", per=-1))}, "недопустимое число"),
     ({"assemblies": _one_kb(component("A", scrap=101))}, "scrap"),
-    ({"assemblies": _one_kb(component("A"), run=0)}, "run"),
     ({"assemblies": _one_kb(component("A"), run="1.5")}, "не целое"),
-    ({"assemblies": _one_kb(component("A"), run=100001)}, "run"),
+    ({"assemblies": _one_kb(component("A"), run=10000001)}, "run"),
+    ({"assemblies": _one_kb(component("A"), run=-1)}, "run"),
     ({"assemblies": _one_kb(component("A", name="я" * 1025))}, "name» длиннее 1024"),
     ({"assemblies": _one_kb(component("A" * 256))}, "art» длиннее 255"),
     ({"assemblies": [{"index": "К" * 65, "run": 1, "components": []}]}, "index» длиннее 64"),
@@ -379,8 +392,70 @@ def test_kitset_json_keeps_partner_fields_and_old_rows_read_as_before():
     plain = KitComponent(article="A", type="Соед", per_unit=Decimal("2"), scrap_pct=Decimal("0"))
     assert set(_component_json(plain)) == {"art", "type", "name", "link", "per", "scrap", "lot"}
     assert _component(_component_json(plain)) == plain
-    rich = replace(plain, tolling=True, supplier="Чип и Дип", in_kp="Да", src_per=Decimal("2"), src_scrap=Decimal("0"))
+    rich = replace(plain, tolling=True, supplier="Чип и Дип", in_kp="Да", src_per=Decimal("2"), src_scrap=Decimal("0"),
+                   drawing_name="X1")
     data = _component_json(rich)
-    assert (data["tolling"], data["supplier"], data["in_kp"], data["src_per"], data["src_scrap"]) == (
-        True, "Чип и Дип", "Да", "2", "0")
+    assert (data["tolling"], data["supplier"], data["in_kp"], data["src_per"], data["src_scrap"], data["drawing_name"]) == (
+        True, "Чип и Дип", "Да", "2", "0", "X1")
     assert _component(data) == rich
+
+
+# ── live feed (04.12.2026): repeated articles, missing «на 1 шт», test customer ──
+
+
+def _rows_of(kitset_, index="КБ1"):
+    return [(row.article, row.drawing_name, row.per_unit) for row in kitset_.assembly(index).components]
+
+
+def test_repeated_articles_with_different_drawing_names_never_collapse_and_match_by_name():
+    first = write_from_partner(partner(kb("КБ1", 10, component("A", drawing_name="X1", per=1),
+                                          component("A", drawing_name="X2", per=2))), None, who="Лента", now=NOW).kitset
+    assert _rows_of(first) == [("A", "X1", 1), ("A", "X2", 2)]
+    # The partner drops X1 and changes X2: X1 goes to 0, X2 follows — never the other way round.
+    again = write_from_partner(partner(kb("КБ1", 10, component("A", drawing_name="X2", per=5))), first,
+                               who="Лента", now=NOW).kitset
+    assert _rows_of(again) == [("A", "X1", 0), ("A", "X2", 5)]
+
+
+def test_identical_repeated_rows_match_in_order_and_a_dropped_copy_is_zeroed():
+    rows = [component("A", drawing_name=None, per=p) for p in (1, 2, 3)]
+    first = write_from_partner(partner(kb("КБ1", 10, *rows)), None, who="Лента", now=NOW).kitset
+    assert [row[2] for row in _rows_of(first)] == [1, 2, 3]
+    again = write_from_partner(partner(kb("КБ1", 10, *rows[:2])), first, who="Лента", now=NOW)
+    assert [row[2] for row in _rows_of(again.kitset)] == [1, 2, 0]
+    assert [(change.kind, change.article) for change in again.changes if change.kind == DROPPED] == [(DROPPED, "A")]
+    same = write_from_partner(partner(kb("КБ1", 10, *rows[:2])), again.kitset, who="Лента", now=NOW)
+    assert not same.changed
+
+
+def test_a_calc_era_row_without_a_drawing_name_still_matches_on_the_article():
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (row("A", "2"), row("A", "3")))])
+    merged = write_from_partner(partner(kb("КБ1", 10, component("A", drawing_name="X1", per=2),
+                                           component("A", drawing_name="X2", per=3))), current, who="Лента", now=NOW)
+    assert _rows_of(merged.kitset) == [("A", "X1", 2), ("A", "X2", 3)] and not merged.changed
+
+
+def test_a_row_without_per_is_kept_at_zero_and_reported_and_a_later_value_wins():
+    first = write_from_partner(partner(kb("КБ1", 10, component("M", per=None))), None, who="Лента", now=NOW)
+    (made,) = first.kitset.assembly("КБ1").components
+    assert (made.per_unit, made.src_per) == (0, 0)
+    assert [(change.kind, change.article) for change in first.changes if change.kind == PER_MISSING] == [(PER_MISSING, "M")]
+    later = write_from_partner(partner(kb("КБ1", 10, component("M", per=4))), first.kitset, who="Лента", now=NOW)
+    assert later.kitset.assembly("КБ1").components[0].per_unit == 4 and later.changed
+
+
+def test_the_partners_test_customer_is_flagged_but_a_real_test_named_company_is_not():
+    assert is_test_counterparty("Тестовый контрагент") and is_test_counterparty("ООО Test")
+    assert not is_test_counterparty('ООО "Тест-Прибор"') and not is_test_counterparty("ООО «Протестант»")
+    report = match_report(parse_feed(feed(project("99999К.1", customer="Тестовый контрагент"))), [])
+    assert report.entries[0].flags == ("тестовый заказчик «Тестовый контрагент»",)
+
+
+def test_a_dash_customer_is_a_placeholder_flagged_on_a_new_project_and_never_written_over_ours():
+    assert customer_is_placeholder("-")
+    # «П2599-1.2» is a valid ERP number (`project_number_valid` knows the П form); the dash customer flags it.
+    report = match_report(parse_feed(feed(project("П2599-1.2", customer="-"))), [])
+    assert report.entries[0].flags == ("заказчик не указан («-»)",)
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), ())])
+    merged = write_from_partner(partner(kb("КБ1", 10), customer="-"), current, who="Лента", now=NOW).kitset
+    assert merged.customer == "ООО «Ромашка»"
