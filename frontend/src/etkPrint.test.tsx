@@ -272,3 +272,12 @@ it("shows the set-up unit in a pool tooling row of a task ETK, on screen and in 
   expect(within(await screen.findByRole("region", { name: "Оснастка" })).getByText(/EW-50A — любой свободный ОБ\.027\.\* · Полуавтомат/)).toBeVisible();
   expect(buildPrintDocumentHtml("ЭТК", etkPrintPages(card, []))).toContain("любой свободный ОБ.027.*");
 });
+
+it("prints the same header chips as the screen: cut length only (owner 17.11), per-side strip boundaries out", () => {
+  const coax = { connector: "59K13O-1M4A4", cable: "RTK 031", l1: "3,0", l2: "4,6", l3: "9,7", dimensionOrder: "XYZ" };
+  const card = techcard({ code: "CUT_COAX+2strip", type: "coaxCut", fields: { coax, finishedLength: 4800, lPlusA: 30, lPlusB: 25, lengthKd: "4855мм", drawingTolerance: "0…+10 мм" } });
+  const printed = buildPrintDocumentHtml("ЭТК", etkPrintPages(card, []));
+  for (const chip of ["Длина реза: 4855мм", "Разъём:"]) expect(printed).toContain(chip);
+  expect(printed).not.toMatch(/L по КД|Припуски А\/Б|Допуск изделия/);
+  expect(printed).not.toContain("от торца:");
+});

@@ -10,7 +10,8 @@ from hashlib import sha256
 from typing import Callable, Protocol, Sequence
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from app.shared.events import AuditEvent
+from app.shared.clock import MOSCOW
+from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
@@ -1661,6 +1662,34 @@ def mark_shipped(command: ShipmentCommand, uow: UnitOfWork) -> ShippedResult:
         return result
 
 
+# КБ уехала целиком (владелец 03.12.2026: отгруженное задание не висит «Запущено»): сообщение очереди в той же
+# транзакции, что отгрузка; задания цеха этой КБ закрывает `workflows/shipped_tasks.py`. Только на переходе
+# «не целиком → целиком»: частичная отгрузка и отгрузка сверх уже уехавшей КБ сообщений не пишут.
+GOODS_SHIPPED_OUT_TOPIC = "shipping.goods_shipped_out"
+
+
+def shipped_moment(day: date | None, recorded: datetime) -> datetime:
+    """Момент отгрузки: введённая дата отгрузки («Отгрузить без данных» задним числом) со временем записи; без даты
+    или с датой записи — сам момент записи (координатор 04.12.2026: задание закрывается по факту отгрузки)."""
+    local = recorded.astimezone(MOSCOW) if recorded.tzinfo is not None else recorded
+    if day is None or day >= local.date():
+        return recorded
+    return datetime.combine(day, local.timetz())
+
+
+def _publish_shipped_out(good: FinishedGood, shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> None:
+    uow.outbox.add(OutboxMessage(
+        # Версия строки ГП различает повторную отгрузку той же КБ после отката «Отгружено».
+        id=uuid4(), topic=GOODS_SHIPPED_OUT_TOPIC,
+        idempotency_key=f"{GOODS_SHIPPED_OUT_TOPIC}:{shipment.id}:{good.id}:v{good.version}", created_at=now,
+        payload={
+            "good_id": str(good.id), "project": good.project, "item_index": good.item_index,
+            "shipment_id": str(shipment.id), "shipped_at": shipped_moment(shipment.shipped_at, now).isoformat(),
+            "actor_id": str(actor.id), "actor_name": actor.name, "actor_department": actor.department,
+        },
+    ))
+
+
 def _close_if_complete(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> Shipment:
     if shipment.status != ShipmentStatus.SHIPPED:
         return shipment
@@ -1699,7 +1728,10 @@ def _mark_shipped(
         good = uow.goods.get(good_id)
         if good is None:
             raise ShippingValidationError("Позиция готовой продукции больше не существует")
-        uow.goods.add(good.dispatch(quantity), _context(actor, now, shipment_id=shipment.id))
+        dispatched = good.dispatch(quantity)
+        uow.goods.add(dispatched, _context(actor, now, shipment_id=shipment.id))
+        if dispatched.shipped_out and not good.shipped_out:
+            _publish_shipped_out(dispatched, updated, actor, now, uow)
     _audit(shipment.id, "shipping.shipped", actor, now, {}, uow)
     if missing_reason is not None:
         _audit(shipment.id, "shipping.shipped_with_gaps", actor, now,

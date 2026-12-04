@@ -43,6 +43,19 @@ def test_marked_file_shows_the_method_line_with_widened_u():
     assert float(wide.vswr) > 0 and float(wide.loss_db) > 0
 
 
+def test_a_partner_of_any_category_is_named_in_the_method_line_and_the_download():
+    """Renumbering 04.12.2026: the pair partner may be «ВО.051» or «ИО.002» — the method line and the downloaded
+    file keep it as they kept «СИ.051»."""
+    for partner in ("ВО.051", "ИО.002"):
+        lines = split_mark(partner, uuid4(), None, _split())
+        header = HEADER + "".join(f"! {line}\n" for line in lines)
+        file = measured_file(header=header, name=f"Замер ВАЦ S50180, 16.11.2026, ВО.034, деление пары с {partner}.s2p")
+        passport = _passport(file)
+        assert _method(passport).startswith(f"по делению пары с {partner} (оценка)")
+        assert passport.measurement.method == lines[1]
+        assert f"! Способ: {lines[1]}" in public_measurement_download(file.content, passport.measurement).decode()
+
+
 def test_unmarked_file_has_no_method_line_and_identical_output():
     plain = measured_file()
     passport = _passport(plain)

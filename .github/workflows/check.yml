@@ -19,14 +19,15 @@ concurrency:
 
 jobs:
   # Backend and frontend run side by side; `check` below is the one status to read before a merge.
-  # Backend tests in 4 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs): ~4x shorter wall time.
+  # Backend tests in 8 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs), split by measured file time
+  # (scripts/backend-shards.mjs + backend-test-timings.json): at 4 shards the slowest took ~9.5 min.
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,16 +43,28 @@ jobs:
       - name: Script syntax
         run: |
           node --check scripts/run-backend-tests.mjs
+          node --check scripts/backend-shards.mjs
+          node --check scripts/refresh-backend-timings.mjs
       - name: Deploy scripts (update protocol)
         if: matrix.shard == 1
         run: npm run test:deploy
       - name: Architecture tests
         if: matrix.shard == 1
         run: npm test
-      - name: Backend tests (shard ${{ matrix.shard }}/4)
+      - name: Backend tests (shard ${{ matrix.shard }}/8)
         env:
-          ERP_TEST_SHARD: ${{ matrix.shard }}/4
+          ERP_TEST_SHARD: ${{ matrix.shard }}/8
+          ERP_TEST_JUNIT: junit.xml
         run: npm run test:backend
+      # Per-test times for scripts/refresh-backend-timings.mjs (the shard split by measured time).
+      - name: Upload test timings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-junit-${{ matrix.shard }}
+          path: backend/junit.xml
+          retention-days: 30
+          if-no-files-found: ignore
 
   # Frontend tests in 3 parallel shards (vitest --shard) plus the build as its own job: the single frontend job was the
   # longest one (~10 min) once the backend was sharded. (fsModuleCache measured 03.12: no gain — transform is ~2 %.)

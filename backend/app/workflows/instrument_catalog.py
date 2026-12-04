@@ -62,6 +62,7 @@ class ReferenceInstrumentCatalog:
         self._read_items = {}
         self._files = None
         self._serial_contexts = None
+        self._previous_numbers = None
 
     def _links(self):
         if self._bindings is None:
@@ -86,6 +87,12 @@ class ReferenceInstrumentCatalog:
             self._serial_contexts = self.catalog.uow.instruments.serial_contexts(
                 [item.id for item in rows if not item.serial_number.strip()])
         return self._serial_contexts
+
+    def previous_numbers(self, instrument_id):
+        """Прежние номера записи (0241); один запрос на весь список."""
+        if self._previous_numbers is None:
+            self._previous_numbers = self.catalog.uow.instruments.previous_numbers()
+        return self._previous_numbers.get(instrument_id, [])
 
     def resolve(self, record_id):
         instrument_id = self._links().get(record_id, record_id)

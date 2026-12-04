@@ -1,5 +1,6 @@
 """0205_vna_bench_sessions on a database that already holds ОТК (protocol v1) sessions."""
 
+from itertools import count
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -101,16 +102,18 @@ def test_command_ops_and_item_constraints(migrated):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("UPDATE production_vna_sessions SET state='recorded'")
         bench = _session(db, purpose="bench", task_id=None, operation_id=None, product_position=None, state="ready")
+        # UNIQUE (session_id, expected_version): distinct versions per command; a random pick collided in CI 04.12.
+        versions = count(10)
 
         def command_row(op):
             command_id = uuid4().hex
             db.execute("INSERT INTO production_vna_commands (id, session_id, expected_version, expected_step, op, args,"
                        " status, result, result_hash, created_at) VALUES (?, ?, ?, 0, ?, '{}', 'done', '{}', '', '2026-11-19')",
-                       (command_id, bench["id"], abs(hash(command_id)) % 10_000 + 10, op))
+                       (command_id, bench["id"], next(versions), op))
             return command_id
         for op in ("device_status", "apply_screen", "acm_confidence", "store_memory", "release", "read_kit"):
             command_row(op)
-        with pytest.raises(sqlite3.IntegrityError):
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
             command_row("scpi_text")
         capture = command_row("capture")
         artifact = uuid4().hex

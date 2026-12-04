@@ -1489,6 +1489,7 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).all()
         assert len(rows) == 2 and all(r.adhoc["cable"] == "RG-316" and r.adhoc["norm"]["vswrMax"] == 1.85 for r in rows)
         assert all(r.task_id is None and r.instrument_id is None and r.vswr_measurement_id is None for r in rows)
+        peaks = [r.result["worst_vswr"] for r in rows]
     assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration + two sweeps
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
@@ -1497,6 +1498,8 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
     assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+    # Two connections (first and the re-measure) — their spread goes into the passport (СТО-002 изм. 1 к ред. 3, 12.4.3).
+    assert passport["checks"][0]["measurement"]["vswr_spread"] == pytest.approx(max(peaks) - min(peaks))
 
 
 def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env, monkeypatch):
@@ -1527,6 +1530,7 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
     assert response.json()["verdict"] == "pass"
+    assert response.json()["checks"][0]["measurement"]["vswr_spread"] is None   # one connection — no spread
     assert response.json()["norm"]["status"] == "undefined" and response.json()["norm"]["vswr_max"] is None
 
 
@@ -1994,6 +1998,27 @@ def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(e
         found = post(env, "/resolve", {"query": query})["candidates"]
         assert [(c["kind"], c["position"], c["serial"]) for c in found] == [("assembly", 3, "FRX.831К.КБ1.3")]
     assert post(env, "/resolve", {"query": "FRX.831К.КБ1.9"})["candidates"] == []
+
+
+def test_resolve_finds_an_instrument_of_any_category_and_refuses_an_ambiguous_bare_number(env):
+    """Renumbering 04.12.2026: СИ, ИО and ВО number their own sequences. A bare number finds whichever card has it, a
+    prefix (typed in any case or with Latin «C/B/O») finds that card, two cards under one bare number are refused."""
+    with env["sessions"]() as session:
+        for number, kind, category in (("СИ.045", "Средство измерений", "СИ"), ("ВО.045", "Принадлежность", "ВО"),
+                                       ("ИО.007", "Средство измерений", "ИО"), ("ВО.012", "Принадлежность", "ВО")):
+            session.add(ProductionInstrumentRow(id=uuid4(), version=1, inventory_number=number, name=f"Запись {number}",
+                        instrument_type="Оснастка", kind=kind, category=category, status="Не используется",
+                        parent_id=None, serial_number=""))
+        session.commit()
+
+    def numbers(query):
+        return [c["number"] for c in post(env, "/resolve", {"query": query})["candidates"] if c["kind"] == "instrument"]
+
+    assert numbers("7") == ["ИО.007"] and numbers("12") == ["ВО.012"] and numbers("012") == ["ВО.012"]
+    assert numbers("во.12") == ["ВО.012"] and numbers("BO.012") == ["ВО.012"] and numbers("CИ.45") == ["СИ.045"]
+    assert numbers("ИО.7") == ["ИО.007"] and numbers("ВО.045") == ["ВО.045"] and numbers("99") == []
+    refused = post(env, "/resolve", {"query": "45"}, expect=409)["detail"]
+    assert refused["code"] == "ambiguous_number" and "СИ.045, ВО.045" in refused["message"]
 
 
 @pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])

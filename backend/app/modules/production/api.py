@@ -1,6 +1,6 @@
 """HTTP contract for production resource planning."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from typing import Annotated, Literal
@@ -1579,7 +1579,8 @@ def instrument_file_result(item) -> dict:
 
 
 def instrument_result(item, files=(), *, now: datetime,
-                      serial_context: InstrumentSerialContext = InstrumentSerialContext()) -> dict:
+                      serial_context: InstrumentSerialContext = InstrumentSerialContext(),
+                      previous_numbers: Sequence[str] = ()) -> dict:
     suggested_serial = None
     if not item.serial_number.strip():
         try:
@@ -1603,6 +1604,8 @@ def instrument_result(item, files=(), *, now: datetime,
         "verified_at": item.verified_at.isoformat() if item.verified_at is not None else None,
         "verification_due": item.verification_due.isoformat() if item.verification_due is not None else None,
         "status": item.status.value, "files": [instrument_file_result(file) for file in files],
+        # Прежние номера записи (0241): «ранее СИ.045» на экране и поиск по номеру со старой этикетки.
+        "previous_numbers": list(previous_numbers),
     }
 
 
@@ -1618,8 +1621,10 @@ def instruments(
         for file in uow.instrument_files.list():
             files.setdefault(file.instrument_id, []).append(file)
         contexts = uow.instruments.serial_contexts([item.id for item in rows if not item.serial_number.strip()])
+        previous = uow.instruments.previous_numbers()
         return {"instruments": [instrument_result(item, files.get(item.id, ()), now=now,
-                                                 serial_context=contexts.get(item.id, InstrumentSerialContext()))
+                                                 serial_context=contexts.get(item.id, InstrumentSerialContext()),
+                                                 previous_numbers=previous.get(item.id, ()))
                                 for item in rows]}
 
 
@@ -1661,7 +1666,8 @@ def edit_instrument(
     with uow_factory() as uow:
         files = [file for file in uow.instrument_files.list() if file.instrument_id == item.id]
         context = uow.instruments.serial_contexts([item.id])[item.id]
-        return {"instrument": instrument_result(item, files, now=now, serial_context=context)}
+        previous = uow.instruments.previous_numbers([item.id]).get(item.id, ())
+        return {"instrument": instrument_result(item, files, now=now, serial_context=context, previous_numbers=previous)}
 
 
 @router.post("/instruments/{instrument_id}/serial")
@@ -1677,7 +1683,8 @@ def assign_serial(
     ))
     with uow_factory() as uow:
         files = [file for file in uow.instrument_files.list() if file.instrument_id == item.id]
-    return {"instrument": instrument_result(item, files, now=now)}
+        previous = uow.instruments.previous_numbers([item.id]).get(item.id, ())
+    return {"instrument": instrument_result(item, files, now=now, previous_numbers=previous)}
 
 
 @router.post("/instruments/{instrument_id}/files")

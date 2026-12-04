@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type FromProductionRow } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate } from "./format";
-import { GOODS_STATES, GoodsStateBar, goodsPieces, sumPieces, type GoodsPieces } from "./FinishedGoodsStates";
+import { GOODS_STATES, goodsPieces, sumPieces, type GoodsPieces } from "./FinishedGoodsStates";
 
 /* «Склад → Готовая продукция» (владелец 12.10.2026): только просмотр — по проекту и КБ, сколько штук в каждом
    сквозном статусе. Принимают, упаковывают и отгружают на «Приёмке с производства». */
@@ -50,27 +50,22 @@ export function FinishedGoodsPanel() {
     const waiting = new Map(incoming.map((row) => [keyOf(row.project, row.item_index), num(row.remaining)]));
     return (goods ?? []).map((good) => ({ good, pieces: goodsPieces(good), waiting: waiting.get(keyOf(good.project, good.item_index)) ?? 0 }));
   }, [goods, incoming]);
-  const byProject = useMemo(() => {
-    const totals: Record<string, GoodsPieces> = {};
-    for (const project of new Set(rows.map((row) => row.good.project))) totals[project] = sumPieces(rows.filter((row) => row.good.project === project).map((row) => row.pieces));
-    return totals;
-  }, [rows]);
-
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!goods) return <div className="empty">Загрузка…</div>;
 
-  const count = (state: keyof GoodsPieces) => (row: Row) => row.pieces[state] > 0 ? row.pieces[state] : <span className="muted">—</span>;
+  const blank = <span className="muted" aria-hidden="true" />;
+  const count = (state: keyof GoodsPieces) => (row: Row) => row.pieces[state] > 0 ? row.pieces[state] : blank;
+  const anyWaiting = rows.some((row) => row.waiting > 0);
   const columns: DataColumn<Row>[] = [
     { key: "project", title: "Проект", value: (row) => row.good.project, hidden: true },
     { key: "kb", title: "КБ", value: (row) => row.good.item_index, render: (row) => <strong>{row.good.item_index}</strong> },
     { key: "name", title: "Наименование", value: (row) => row.good.name, wrap: true },
     { key: "ordered", title: "Заказано", value: (row) => num(row.good.ordered), numeric: true },
-    { key: "bar", title: "Статус КБ", value: (row) => row.pieces.accepted, render: (row) => <GoodsStateBar pieces={row.pieces} unit={row.good.unit} /> },
-    ...GOODS_STATES.map((state) => ({ key: state.key, title: state.label, value: (row: Row) => row.pieces[state.key], numeric: true, render: count(state.key), hidden: true })),
-    { key: "waiting", title: "Ждёт приёмки", value: (row) => row.waiting, numeric: true, hint: "Цех сдал, склад ещё не принял",
-      render: (row) => row.waiting > 0 ? <span className="tone-warn">{row.waiting}</span> : <span className="muted">—</span> },
-    { key: "grn", title: "ГРН", value: (row) => row.good.grn ?? "", render: (row) => row.good.grn ? <span className="goods-grn">{row.good.grn}</span> : <span className="muted">—</span> },
-    { key: "received_at", title: "Последняя приёмка", value: (row) => row.good.received_at ?? "", render: (row) => formatDate(row.good.received_at) || <span className="muted">—</span> },
+    ...GOODS_STATES.map((state) => ({ key: state.key, title: state.label, value: (row: Row) => row.pieces[state.key], numeric: true, render: count(state.key) })),
+    ...(anyWaiting ? [{ key: "waiting", title: "Ждёт приёмки", value: (row: Row) => row.waiting, numeric: true, hint: "Цех сдал, склад ещё не принял",
+      render: (row: Row) => row.waiting > 0 ? <span className="tone-warn">{row.waiting}</span> : blank }] : []),
+    { key: "grn", title: "ГРН", value: (row) => row.good.grn ?? "", render: (row) => row.good.grn ? <span className="goods-grn">{row.good.grn}</span> : blank },
+    { key: "received_at", title: "Последняя приёмка", value: (row) => row.good.received_at ?? "", render: (row) => formatDate(row.good.received_at) || blank },
   ];
   const customer = (project: string) => rows.find((row) => row.good.project === project && row.good.customer)?.good.customer ?? "";
   return <section className="goods-panel" aria-label="Готовая продукция">
@@ -82,14 +77,16 @@ export function FinishedGoodsPanel() {
     </p>
     <DataTable label="Готовая продукция" storageKey="stock-finished-goods" personalKey="stock.goods" rows={rows} columns={columns} rowKey={(row) => row.good.id}
       groupBy={(row) => row.good.project}
-      groupLabel={(project) => {
-        const total = byProject[project];
-        const parts = GOODS_STATES.map((state) => `${state.short} ${total?.[state.key] ?? 0}`).join(" · ");
-        return `${project}${customer(project) ? ` · ${customer(project)}` : ""} — ${parts}`;
+      groupLabel={(project, groupRows) => {
+        const total = sumPieces(groupRows.map((row) => row.pieces));
+        const parts = GOODS_STATES.filter((state) => total[state.key] > 0).map((state) => `${state.label.toLowerCase()} ${total[state.key]}`).join(" · ");
+        return `${project}${customer(project) ? ` · ${customer(project)}` : ""}${parts ? ` — ${parts}` : ""}`;
       }}
-      presets={[{ label: "На складе", test: (row) => row.pieces.accepted > 0 }, { label: "Ждёт приёмки", test: (row) => row.waiting > 0 },
+      defaultPreset="Нужно внимание"
+      presets={[{ label: "Нужно внимание", test: (row) => row.pieces.accepted > 0 || row.waiting > 0 || row.pieces.packed > 0 },
+        { label: "На складе", test: (row) => row.pieces.accepted > 0 }, { label: "Ждёт приёмки", test: (row) => row.waiting > 0 },
         { label: "Упаковано", test: (row) => row.pieces.packed > 0 }, { label: "В производстве", test: (row) => row.pieces.production > 0 }]}
       exportName="Готовая продукция" searchPlaceholder="Проект, КБ, наименование или ГРН"
-      emptyText="Готовой продукции пока нет — КБ встают сюда, когда проект заведён." />
+      emptyText="На складе и в приёмке ничего нет — нажмите «Все», чтобы увидеть КБ в производстве." />
   </section>;
 }
