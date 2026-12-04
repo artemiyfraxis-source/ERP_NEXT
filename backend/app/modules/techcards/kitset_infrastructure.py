@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.persistence import Base
 from app.shared.advisory_lock import lock_project_run
 
-from .kitsets import KitAssembly, KitComponent, KitDocument, KitLot, Kitset, project_key
+from .kitsets import KitAssembly, KitComponent, KitDocument, KitLot, Kitset, KitsetVersionConflict, project_key
 
 
 class KitsetRow(Base):
@@ -145,9 +145,21 @@ class SqlAlchemyKitsetRepository:
     def list(self) -> list[Kitset]:
         return [self._domain(row) for row in self.session.scalars(select(KitsetRow).order_by(KitsetRow.project))]
 
-    def save(self, kitset: Kitset) -> None:
+    def save(self, kitset: Kitset, *, expected_version: int | None = None) -> None:
+        """Write the card. `expected_version` — save only over that stored version (`KitsetVersionConflict`
+        otherwise): the row is re-read from the database under the project lock taken just before, in the
+        transaction of the write. On PostgreSQL every card save takes that advisory lock, so no other save can commit
+        between this read and our commit; on SQLite the database write lock serialises writers. The mapper's version
+        column (`UPDATE … WHERE version = <read>`) backs it up either way."""
         lock_project_run(self.session, kitset.project)
-        row = self.session.scalar(select(KitsetRow).where(KitsetRow.project_key == project_key(kitset.project)))
+        statement = select(KitsetRow).where(KitsetRow.project_key == project_key(kitset.project))
+        if expected_version is not None:
+            statement = statement.execution_options(populate_existing=True)
+        row = self.session.scalar(statement)
+        if expected_version is not None and (row is None or row.version != expected_version):
+            raise KitsetVersionConflict(
+                f"Карточка {kitset.project}: версия {row.version if row is not None else 'нет'}, "
+                f"ожидалась {expected_version}")
         if row is None:
             row = KitsetRow(project=kitset.project, project_key=project_key(kitset.project))
             self.session.add(row)
