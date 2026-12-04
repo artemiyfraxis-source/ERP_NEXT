@@ -61,6 +61,7 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
@@ -1228,7 +1229,12 @@ def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: Rec
             session_id = row.id if row else None
             due = bool(session_id) and VnaSessionRepository(uow.session).expiry_due(now, session_id=session_id)
         if due:   # the writer (and its lock) only when a recovery is really due, not on every 2 s poll
-            _expire(recovery, now, session_id=session_id)
+            try:
+                _expire(recovery, now, session_id=session_id)
+            except (ResourcesBusy, SessionConflict) as error:
+                # A busy lease or a session that moved on since the claim: the next poll retries; the screen still
+                # gets its state instead of a 409 on every poll.
+                LOG.warning("ВАЦ: просроченную сессию %s не перевели в восстановление: %s", session_id, error)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
 

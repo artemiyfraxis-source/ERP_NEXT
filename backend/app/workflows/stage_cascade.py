@@ -37,7 +37,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import event, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -68,10 +68,7 @@ from app.modules.production.infrastructure import (
     SqlAlchemyPlanProjectRepository,
     ReadOnlyProductionUnitOfWork,
     SqlAlchemyProductionReadUnitOfWork,
-    _read_only_transaction,
-    _refuse_flush,
-    _refuse_locks,
-    _writable_again,
+    open_read_only_session,
     SqlAlchemyProductionRepository,
 )
 from app.modules.production.plan import (
@@ -680,18 +677,7 @@ class SqlAlchemyStageCascadeReadUnitOfWork(SqlAlchemyStageCascadeUnitOfWork):
 
     def __enter__(self) -> SqlAlchemyStageCascadeReadUnitOfWork:
         self.committed = False
-        session = self.session = self.session_factory()
-        try:
-            engine = session.get_bind().engine
-            if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
-                event.listen(engine.pool, "checkin", _writable_again)
-            event.listen(session, "after_begin", _read_only_transaction)
-            event.listen(session, "before_flush", _refuse_flush)
-            event.listen(session, "do_orm_execute", _refuse_locks)
-            session.connection()
-        except Exception:
-            session.close()
-            raise
+        self.session = open_read_only_session(self.session_factory)
         self.resources = None
         self._bind_repositories()
         return self

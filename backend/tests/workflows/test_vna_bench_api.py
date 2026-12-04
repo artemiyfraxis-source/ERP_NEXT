@@ -942,6 +942,39 @@ def test_abort_returns_the_device_and_frees_the_lease(env):
     assert post(env, "/sessions")["session"]["status"] == "open"
 
 
+def _claimed_and_lost(env):
+    """A measurement command the agent claimed and never answered, past its lost-answer fence."""
+    view = measure(env, calibrate(env))
+    command = env["stub"].poll()
+    assert command is not None and command["session_id"] == view["session"]["id"]
+    env["clock"].now += timedelta(minutes=30)
+    return view, command
+
+
+def test_state_poll_turns_a_lost_claimed_command_into_recovery(env):
+    view, command = _claimed_and_lost(env)
+    after = state(env)
+    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
+    assert "Ответ ВАЦ потерян" in after["session"]["error"]
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
+
+
+def test_state_poll_survives_a_stale_version_during_expiry(env):
+    """The session moved on after the claim: the writer's version check refuses, yet the poll still shows the state
+    (it used to answer 409 on every poll)."""
+    view, command = _claimed_and_lost(env)
+    with env["sessions"]() as session:
+        row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
+        row.version += 1
+        before = row.state
+        session.commit()
+    after = state(env)
+    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == before != "recovery_required"
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "claimed"
+
+
 def _stuck(env, view, operator_id=None):
     with env["sessions"]() as session:
         row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
