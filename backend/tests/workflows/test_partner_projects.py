@@ -443,7 +443,7 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     # First contact: ours set and differing — ours kept, the partner's value stored for the next poll.
     assert _per(ours, "КБ1", "B") == 3
     assert next(row for row in ours.assembly("КБ1").components if row.article == "B").src_per == 5
-    assert _per(ours, "КБ1", "C") == 1  # first contact: a row of ours the partner does not list is reported, kept
+    assert _per(ours, "КБ1", "C") == 0  # first contact: a row of ours the partner does not list, no ГРН/reserve
     assert _per(ours, "КБ1", "M") == 1  # added by a technologist: kept
     assert _per(ours, "КБ2", "D") == 4  # first contact: a КБ only ours is reported, never zeroed
     assert _per(ours, "КБ3", "F") == 1 and _per(ours, "КБ1", "E") == 1  # a new КБ, a new row
@@ -457,7 +457,6 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     assert "flag" not in event and "КБ2" not in event["kbs"]
     assert "Состав обновлён партнёром: 1 — 591К.3" in text
     assert "Расхождение нормы (оставлено ERP): 1" in text and "Первый контакт: КБ только у нас (не обнулены): 1" in text
-    assert "Первый контакт: строки, не сопоставленные с партнёром (не обнулены): 1" in text
 
     versions = {project: kitset.version for project, kitset in kitsets.items()}
     loaded = len(_events(sessions, "techcards.kitset_loaded"))
@@ -478,7 +477,6 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     kitsets, links, _ = _state(sessions)
     assert _per(kitsets["591К.3"], "КБ1", "A") == 7 and _per(kitsets["591К.3"], "КБ1", "B") == 3
     assert _per(kitsets["591К.3"], "КБ3", "F") == 4 and _per(kitsets["591К.3"], "КБ2", "D") == 0
-    assert _per(kitsets["591К.3"], "КБ1", "C") == 0  # no longer the first contact: dropped
     assert links["591К.3"].last_applied_version == "v2" and len(_events(sessions)) == 2
 
 
@@ -535,11 +533,11 @@ def test_a_change_after_an_issued_tk_or_a_launched_task_is_flagged_and_the_task_
     [event] = _events(sessions)
     assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1"  # КБ2 kept on first contact
     assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1" in text
-    # Not the first contact now: КБ2 (the launched task) and C of КБ1 (the issued ТК) are dropped.
+    # Not the first contact now: КБ2 (the launched task) is dropped.
     text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)
     event = _events(sessions)[-1]
-    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1, КБ2"
-    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1, КБ2" in text
+    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ2"
+    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ2" in text
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         stored = uow.production.get(task.id)
     assert (stored.techcard_revision, stored.version) == (1, task.version)
@@ -669,12 +667,12 @@ def test_an_exception_in_one_merge_leaves_the_others_written(sessions, monkeypat
     _seed(sessions)
     real = pp._apply
 
-    def broken(uow, project, ours, now, launched, first_contact):
+    def broken(uow, project, ours, now, launched, first_contact, reserved=None):
         if project.number == "591К.3":
             uow.kitsets.save(replace(uow.kitsets.get(ours), customer="испорчено"))
             uow.session.flush()
             raise RuntimeError("boom")
-        return real(uow, project, ours, now, launched, first_contact)
+        return real(uow, project, ours, now, launched, first_contact, reserved)
 
     monkeypatch.setattr(pp, "_apply", broken)
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
@@ -925,3 +923,77 @@ def test_a_partner_calc_source_never_reaches_the_google_reader():
     kitset = replace(kitset, calc_source="partner:800К.1")
     assert read_calc_ops("partner:800К.1", ["КБ1"], reader) == {}
     assert assembly_calc_ops(kitset, kitset.assemblies[0], reader, techcards_uow=None) == []
+
+
+# ── first contact (owner rule via the coordinator, 04.12): no double purchase ──
+
+
+def _with_bound_row(sessions):
+    """591К.3 КБ1 gains G bound to a ГРН (the partner does not list G)."""
+    from app.modules.techcards.kitsets import KitLot
+
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        current = uow.kitsets.get("591К.3")
+        kb1 = current.assembly("КБ1")
+        bound = KitComponent("G", "Провод", per_unit=D(2), lot=KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-77"))
+        uow.kitsets.save(replace(current, version=current.version + 1, assemblies=tuple(
+            replace(item, components=(*item.components, bound)) if item.index == kb1.index else item
+            for item in current.assemblies)))
+        uow.commit()
+
+
+@pytest.mark.parametrize("mode", [pp.Mode.REPORT, pp.Mode.FULL])
+def test_report_and_dry_run_show_the_first_contact_rows_full_would_zero_and_keep_and_write_nothing(sessions, mode):
+    _seed(sessions)
+    _with_bound_row(sessions)
+    before = _state(sessions)
+    text = _reconcile(sessions, _feed(), mode, dry_run=True)
+    assert _state(sessions) == before and _events(sessions) == []
+    assert "Первый контакт (так сделает full): обнулится строк без ГРН и резерва — 1: 591К.3 КБ1 C" in text
+    assert "Первый контакт (так сделает full): оставлено строк с ГРН или резервом — 1" in text
+    assert "591К.3 КБ1 G: замена: наша строка с ГРН ГРН-77 оставлена" in text
+
+
+def test_link_mode_shows_the_first_contact_preview_and_merges_nothing(sessions):
+    _seed(sessions)
+    kitsets_before = _state(sessions)[0]
+    text = _reconcile(sessions, _feed(), pp.Mode.LINK)
+    assert _state(sessions)[0] == kitsets_before
+    assert "обнулится строк без ГРН и резерва — 1: 591К.3 КБ1 C" in text
+
+
+def test_full_first_contact_zeroes_a_free_row_and_keeps_one_bound_to_a_grn(sessions):
+    _seed(sessions)
+    _with_bound_row(sessions)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    ours = _state(sessions)[0]["591К.3"]
+    rows = [item.article for item in ours.assembly("КБ1").components]
+    assert rows.index("C") == 2 and rows.index("G") == 4  # places (kit-N) kept, partner rows after them
+    assert _per(ours, "КБ1", "C") == 0 and _per(ours, "КБ1", "G") == 2
+    assert next(item for item in ours.assembly("КБ1").components if item.article == "G").lot.grn == "ГРН-77"
+    assert "Первый контакт: замена — наша строка с ГРН или резервом оставлена: 1" in text
+    assert "591К.3 КБ1 G: замена: наша строка с ГРН ГРН-77 оставлена" in text
+
+
+def test_full_first_contact_keeps_a_row_holding_a_reserve_without_a_grn(sessions):
+    from app.modules.fulfillment.application import HoldKitReserveCommand, hold_kit_reserve
+    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+    from app.modules.warehouse.domain import StockLot
+
+    _seed(sessions)
+    stock = StockLot.create(
+        warehouse="ЦАР", grn="FRX.26.0000901", package="", name="Провод C", item_type="Комплектующие",
+        purpose="Склад", unit="шт", quantity=D(100), storage_location="1A1", source_receiving_ids=("receiving-c",),
+        article="C",
+    )
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        uow.warehouse.add(stock)
+        hold_kit_reserve(HoldKitReserveCommand(
+            project="591К.3", item_index="КБ1", article="C", lot_id=stock.id, quantity=D(10), unit="шт",
+            actor=pp.PARTNER_ACTOR, now=NOW,
+        ), uow)
+        uow.commit()
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    ours = _state(sessions)[0]["591К.3"]
+    assert _per(ours, "КБ1", "C") == 1  # the reserve keeps it: never zeroed on first contact
+    assert "591К.3 КБ1 C: замена: наша строка с резервом оставлена" in text

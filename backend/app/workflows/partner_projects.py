@@ -51,6 +51,7 @@ from app.modules.techcards.partner_feed import (
     ASSEMBLY_KEPT,
     COMPOSITION_CHANGES,
     DIVERGED,
+    DROPPED,
     LINKED,
     MATCHED,
     MATCHED_SHORT,
@@ -245,7 +246,7 @@ _MERGE_NOTES = (
     (AMBIGUOUS, "Написание артикула подходит к нескольким строкам (не сопоставлено)"),
     (REPLACED, "Замена — строка с ГРН убрана партнёром"),
     (ASSEMBLY_KEPT, "Первый контакт: КБ только у нас (не обнулены)"),
-    (ROW_KEPT, "Первый контакт: строки, не сопоставленные с партнёром (не обнулены)"),
+    (ROW_KEPT, "Первый контакт: замена — наша строка с ГРН или резервом оставлена"),
 )
 
 
@@ -406,14 +407,16 @@ def _count(merge: PartnerMerge) -> int:
 
 
 def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set[str],
-           first_contact: bool) -> tuple[PartnerMerge, list[str], bool] | None:
+           first_contact: bool, reserved: set[tuple[str, str]] | None = None,
+           ) -> tuple[PartnerMerge, list[str], bool] | None:
     """The partner composition over our kitset, saved like a calc refresh (only when it differs; the bool — saved). A
     composition change is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром
     после выдачи ТК» in that event. ETK and tasks are not touched. None — our kitset is gone."""
     current = uow.kitsets.get(ours)
     if current is None:
         return None
-    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact)
+    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact,
+                               reserved=_holds(reserved or set()))
     saved = not _same_kitset(merge.kitset, current)
     if saved:
         uow.kitsets.save(merge.kitset)
@@ -436,6 +439,60 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set
         details.update(after_tk=", ".join(hit), flag=AFTER_TK_FLAG)
     _audit(uow, current.project, now, details)
     return merge, hit, saved
+
+
+def _reserved_rows(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[tuple[str, str]]]:
+    """Our project → the rows (`kitset_reserve.row_key`: КБ, article) holding an active techcard reserve in
+    fulfillment — the same source `_resync_reserves` (`kitset_reserve.sync_rows`) releases from. Read before the
+    write transaction, as `_launched_kbs`."""
+    if not projects:
+        return {}
+    from app.modules.fulfillment.application import active_kit_reserves
+    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+    from app.workflows.kitset_reserve import row_key
+
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        return {
+            project: {row_key(reserve.item_index, reserve.article) for reserve in active_kit_reserves(uow, project)}
+            for project in projects
+        }
+
+
+def _holds(keys: set[tuple[str, str]]):
+    """`write_from_partner(reserved=…)`: does this row (КБ, article) hold a reserve."""
+    from app.workflows.kitset_reserve import row_key
+
+    return lambda index, article: row_key(index, article) in keys
+
+
+def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset],
+                           links: list[PartnerProjectLink], sessions: sessionmaker[Session] | None,
+                           now: datetime) -> list[str]:
+    """What full mode would do on first contact (nothing written): the rows of ours it would zero, the ones it keeps
+    for their ГРН or reserve. Only matched projects without a flag whose partner composition was never applied."""
+    applied = {link.project_key for link in links if link.last_applied_version is not None}
+    kitsets = {kitset.project: kitset for kitset in ours}
+    todo = [
+        (feed.project(entry.key), kitsets[entry.ours]) for entry in report.matched
+        if not entry.flags and entry.key not in applied and entry.ours in kitsets and feed.project(entry.key)
+    ]
+    if not todo:
+        return []
+    reserved = _reserved_rows([kitset.project for _, kitset in todo], sessions) if sessions is not None else {}
+    zeroed, kept = [], []
+    for project, kitset in todo:
+        merge = write_from_partner(project, kitset, who=PARTNER_WHO, now=now, first_contact=True,
+                                   reserved=_holds(reserved.get(kitset.project, set())))
+        for change in merge.changes:
+            if change.kind in (DROPPED, REPLACED):
+                zeroed.append(f"{kitset.project} {change.index} {change.article}")
+            elif change.kind == ROW_KEPT:
+                kept.append(f"{kitset.project} {change.index} {change.article}: {change.detail}")
+    lines = [f"Первый контакт (так сделает full): обнулится строк без ГРН и резерва — {len(zeroed)}" + (
+        f": {_list(zeroed, 50)}" if zeroed else "")]
+    lines.append(f"Первый контакт (так сделает full): оставлено строк с ГРН или резервом — {len(kept)}")
+    lines += [f"  {text}" for text in kept[:50]]
+    return lines
 
 
 def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[str]]:
@@ -623,7 +680,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     writes = sessions is not None and not dry_run and mode in (Mode.LINK, Mode.FULL)
     if not writes:
         return tuple(_report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True,
-                                   excluded, listed))
+                                   excluded, listed) + _first_contact_preview(report, feed, ours, links, sessions, now))
 
     entries = {entry.key: entry for entry in report.entries}
     known = {link.project_key: link for link in links}
@@ -631,6 +688,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     created: set[str] = set()
     unfinished: set[str] = set()  # created, the registry / deadline left for the next poll's merge
     launched: dict[str, set[str]] = {}
+    reserved: dict[str, set[tuple[str, str]]] = {}
     if mode is Mode.FULL:
         for project in feed.projects:
             entry = entries[project.key]
@@ -651,6 +709,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             and (known.get(project.key) is None or known[project.key].last_applied_version != project.version)
         ]
         launched = _launched_kbs(pending, sessions)
+        reserved = _reserved_rows(pending, sessions)
 
     adopted, applied, after_tk, ship, names = [], [], [], [], []
     merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
@@ -685,7 +744,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                         # One project's failure rolls back only its own savepoint; the poll and the links go on.
                         with uow.session.begin_nested():
                             applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()),
-                                                 first_contact=link.last_applied_version is None)
+                                                 first_contact=link.last_applied_version is None,
+                                                 reserved=reserved.get(entry.ours, set()))
                     except Exception as error:  # noqa: BLE001
                         _log.exception("partner project %s: merge failed", project.number)
                         outcome.append(f"  проект {project.number}: не записан — {type(error).__name__}")
@@ -734,6 +794,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         uow.commit()
 
     lines = _report_lines(feed, report, missing, mode, False, excluded, listed)
+    if mode is Mode.LINK:
+        lines += _first_contact_preview(report, feed, ours, links, sessions, now)
     lines.append(f"Связей с проектами партнёра: {len(feed.projects)}; взято на ведение сейчас: {len(adopted)}" + (
         f" ({_list(adopted)})" if adopted else ""))
     if mode is Mode.FULL:
