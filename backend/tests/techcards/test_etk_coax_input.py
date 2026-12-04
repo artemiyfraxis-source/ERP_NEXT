@@ -211,7 +211,9 @@ def test_shield_crimp_without_hex_in_the_base_says_so_instead_of_guessing():
 
 def test_shield_crimp_shows_the_hex_of_the_connector_on_its_cable():
     same = _shield(sideA={"article": "MMCX-Male", "crimpHex": "3,25"}, sideB={"article": "N-Male", "crimpHex": "3,25"})
-    assert _hex_step(same).endswith("Размер: HEX 3,25 мм.")
+    # Пакет ЭТК 04.12: a known HEX is the check's tolerance, not a sentence of its text.
+    hex_check = next(step for step in same["card"]["steps"] if "hex" in step["text"].casefold())
+    assert "Размер:" not in hex_check["text"] and hex_check["tolerance"].startswith("HEX 3,25 мм")
     assert _dies(same) == "Шестигранные матрицы — HEX 3,25 мм"
     mixed = _shield(sideA={"article": "MMCX-Male", "crimpHex": "3,25"}, sideB={"article": "N-Male"})
     assert _hex_step(mixed).endswith(

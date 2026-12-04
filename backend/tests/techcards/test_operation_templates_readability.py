@@ -279,10 +279,11 @@ def test_contact_depth_goes_to_the_measuring_check_and_stays_short(code):
     steps = _resolved(code, {"contactDepth": "5,33…5,84", "collet": False})["steps"]
     [first] = [step for step in steps if step["kind"] == "Контроль"][:1]
     assert first["text"].startswith("Измерить заглубление центрального контакта")
-    assert first["text"].endswith("Проверить заглубление контакта от торца корпуса: 5,33…5,84 мм.")
-    assert first["tolerance"].startswith("по КД; при отсутствии в КД — по интерфейсу серии")
+    # Пакет ЭТК 04.12: the БД.КОАКС value replaces the reference-only tolerance; the step text is not extended.
+    assert "5,33" not in first["text"]
+    assert first["tolerance"] == "заглубление 5,33…5,84 мм"
     assert all(len(step["text"]) <= 300 for step in steps)
-    assert sum("заглубление контакта от торца корпуса:" in step["text"] for step in steps) == 1
+    assert sum("5,33…5,84" in step["tolerance"] for step in steps) == 1
 
 
 def test_crimped_pin_wording_and_the_single_vswr_check_still_resolve():

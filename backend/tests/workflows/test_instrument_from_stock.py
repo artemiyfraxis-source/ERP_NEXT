@@ -45,7 +45,7 @@ def test_from_stock_and_return_commit_both_sides_and_block_warehouse_undo(produc
     assert result.status_code == 200, result.text
     item = result.json()["instrument"]
     assert item["kind"] == "Принадлежность" and item["parent_id"] == parent["id"]
-    assert item["inventory_number"] == "СИ.002" and item["name"] == lot.name and item["quantity"] == 3
+    assert item["inventory_number"] == "ВО.001" and item["name"] == lot.name and item["quantity"] == 3
     assert item["storage_location"] == "ОТК" and item["warehouse_grn"] == lot.grn and item["manufacturer"] == lot.manufacturer
     assert item["verification_number"] is None and item["status"] == "Действует"
     updated, entries, events = snapshot(sessions, lot.id)

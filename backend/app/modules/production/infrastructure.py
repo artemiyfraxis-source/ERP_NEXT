@@ -53,6 +53,7 @@ from .traceability import (
     MaterialConsumption,
     MaterialInput,
     MaterialSource,
+    InstrumentCategory,
     InstrumentStatus,
     InstrumentKind,
     InstrumentFile,
@@ -69,6 +70,7 @@ from .traceability import (
     WorkStatus,
     box_code_key,
     box_code_prefix,
+    default_category,
     factory_number_key,
     issue_box_number,
     issue_defect_number,
@@ -653,6 +655,18 @@ class ProductionSerialRow(Base):
     factory_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
+# 0240: категория СИ / ИО / ВО; СИ и ИО — средство измерений по виду, ВО — принадлежность или средство контроля.
+INSTRUMENT_CATEGORY_CHECK = "category IN ('СИ', 'ИО', 'ВО')"
+INSTRUMENT_CATEGORY_KIND_CHECK = (
+    "(kind = 'Средство измерений' AND category IN ('СИ', 'ИО')) OR (kind <> 'Средство измерений' AND category = 'ВО')"
+)
+
+
+def _default_instrument_category(context) -> str:
+    kind = context.get_current_parameters().get("kind") or InstrumentKind.MEASURING.value
+    return default_category(InstrumentKind(kind)).value
+
+
 class ProductionInstrumentRow(Base):
     __tablename__ = "production_instruments"
     __table_args__ = (
@@ -668,6 +682,8 @@ class ProductionInstrumentRow(Base):
         CheckConstraint("kind <> 'Принадлежность' OR (verification_number IS NULL AND verified_at IS NULL AND verification_due IS NULL AND status IN ('Действует', 'Не используется'))", name='ck_production_instruments_accessory'),
         CheckConstraint("vna_app IN ('', 'S2VNA', 'Arinst VL')", name="ck_production_instruments_vna_app"),
         CheckConstraint("vna_app = '' OR kind = 'Средство измерений'", name="ck_production_instruments_vna_measuring"),
+        CheckConstraint(INSTRUMENT_CATEGORY_CHECK, name="ck_production_instruments_category"),
+        CheckConstraint(INSTRUMENT_CATEGORY_KIND_CHECK, name="ck_production_instruments_category_kind"),
         CheckConstraint("json_type(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="sqlite"),
         CheckConstraint("json_typeof(custom_fields) = 'object'", name="ck_production_instruments_custom_fields_object").ddl_if(dialect="postgresql"),
         Index("uq_production_instruments_serial_number", "serial_number", unique=True,
@@ -693,6 +709,8 @@ class ProductionInstrumentRow(Base):
     notes: Mapped[str] = mapped_column(Text(), nullable=False, default="", server_default="")
     measurement_category: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     custom_fields: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    # Без значения по умолчанию в БД: строка без категории отклоняется; ORM-вставка без неё берёт категорию по виду.
+    category: Mapped[str] = mapped_column(String(2), nullable=False, default=_default_instrument_category)
     verification_number: Mapped[str | None] = mapped_column(String(255), nullable=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verification_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
@@ -2216,6 +2234,7 @@ class SqlAlchemyInstrumentRepository:
             warehouse_writeoff_id=row.warehouse_writeoff_id,
             vna_app=row.vna_app, article=row.article, notes=row.notes,
             measurement_category=row.measurement_category, custom_fields=dict(row.custom_fields),
+            category=InstrumentCategory(row.category),
         )
 
     def lock_tree(self) -> None:
@@ -2270,7 +2289,7 @@ class SqlAlchemyInstrumentRepository:
             "warehouse_writeoff_id",
             "vna_app", "article", "notes", "measurement_category", "custom_fields",
         )}
-        values.update(status=instrument.status.value, kind=instrument.kind.value)
+        values.update(status=instrument.status.value, kind=instrument.kind.value, category=instrument.category.value)
         if instrument.version == 1:
             self.session.add(ProductionInstrumentRow(id=instrument.id, **values))
         else:
