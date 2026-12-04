@@ -80,6 +80,12 @@ def _component_json(component: KitComponent) -> dict[str, Any]:
             "warehouse": lot.warehouse, "grn": lot.grn, "package": lot.package,
         },
         **({"manual": True} if component.manual else {}),
+        # Поля строки из ERP партнёра — только когда заданы: прежний JSON читается и пишется как был.
+        **({"tolling": True} if component.tolling else {}),
+        **({"supplier": component.supplier} if component.supplier else {}),
+        **({"in_kp": component.in_kp} if component.in_kp else {}),
+        **({} if component.src_per is None else {"src_per": str(component.src_per)}),
+        **({} if component.src_scrap is None else {"src_scrap": str(component.src_scrap)}),
     }
 
 
@@ -94,6 +100,10 @@ def _component(value: dict[str, Any]) -> KitComponent:
             warehouse=lot.get("warehouse", ""), grn=lot.get("grn", ""), package=lot.get("package", ""),
         ),
         manual=bool(value.get("manual")),
+        tolling=bool(value.get("tolling")),
+        supplier=value.get("supplier") or "", in_kp=value.get("in_kp") or "",
+        src_per=None if value.get("src_per") is None else Decimal(value["src_per"]),
+        src_scrap=None if value.get("src_scrap") is None else Decimal(value["src_scrap"]),
     )
 
 
