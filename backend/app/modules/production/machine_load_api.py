@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .api import production_uow_factory, techcards_uow_factory
+from .api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from .application import UnitOfWork, _shift
 from .autoplan_api import _techcards, _units, references_uow_factory
 from .autoplan_application import card_key
@@ -119,7 +119,7 @@ def load(
     date_to: date,
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
     references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
 ) -> dict:

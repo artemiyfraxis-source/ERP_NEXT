@@ -60,6 +60,8 @@ export interface NormFactFact {
 export interface NormFactReport {
   date_from: string;
   date_to: string;
+  /** С какого дня ведётся учёт (пробный период до него не считается). */
+  counted_since?: string;
   thresholds: { min_facts: number; slow: number; fast: number };
   templates: NormFactTemplate[];
   operators: NormFactOperator[];

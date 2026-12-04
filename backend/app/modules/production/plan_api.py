@@ -24,6 +24,7 @@ from app.workflows import project_kitset as stage_flow
 from app.workflows import stage_cascade
 from app.workflows.production_plan import build_production_plan
 
+from .api import production_read_uow_factory
 from .application import UnitOfWork
 from .domain import ProductionValidationError
 from .plan import (
@@ -84,6 +85,8 @@ class PlanEventPayload(BaseModel):
     preview_token: str = Field(default="", max_length=64)
     # «Этап КБ»: человек подтвердил отмену заданий с выполненной работой; без него — 409 со списком.
     confirm_cancel: bool = False
+    # «Этап КБ» «ОТК»: человек подтвердил перевод, хотя не всё сделано / не всё в коробках; без него — 409 `not_ready`.
+    confirm_not_ready: bool = False
 
 
 class KbProgressPayload(BaseModel):
@@ -171,7 +174,7 @@ def _processed(outputs) -> dict[UUID, Decimal]:
 def production_plan(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
     today: Annotated[date, Depends(moscow_today)],
-    production_uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
+    production_uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
     shipping_uow_factory: Annotated[Callable[[], ShippingUnitOfWork] | None, Depends(shipping_factory)],
@@ -304,21 +307,22 @@ def _known_projects(uow_factory, techcards_uow_factory) -> list[str]:
     return known_projects
 
 
-def _stage_state(project: str, kb: str, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory):
+def _stage_state(project: str, kb: str, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory,
+                 value: str = ""):
     if normalize_project_number(project) not in {
         normalize_project_number(item) for item in _known_projects(uow_factory, techcards_uow_factory)
     }:
         raise ProductionValidationError("Проект не найден в реестре.")
     return stage_flow.load_project_stage_state(
         project, production=uow_factory, techcards=techcards_uow_factory,
-        fulfillment=fulfillment_uow_factory, shipping=shipping_uow_factory, kb=kb,
+        fulfillment=fulfillment_uow_factory, shipping=shipping_uow_factory, kb=kb, value=value,
     )
 
 
 @router.get("/stage-preview")
 def stage_preview(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     techcards_uow_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_factory)],
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
     shipping_uow_factory: Annotated[Callable[[], ShippingUnitOfWork] | None, Depends(shipping_factory)],
@@ -329,7 +333,7 @@ def stage_preview(
     """Предпросмотр ручной смены этапа с «Производственного плана» — тот же ответ, что у карточки проекта: по КБ что
     закроется (`close`) и что останется с причиной (`keep`), итоги, `preview_token` для записи."""
     try:
-        state = _stage_state(project, kb, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory)
+        state = _stage_state(project, kb, uow_factory, techcards_uow_factory, fulfillment_uow_factory, shipping_uow_factory, value)
         return stage_flow.preview_project_stage(state, value, kb)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -343,7 +347,7 @@ def kb_progress(
     kb: Annotated[str, Query(min_length=1, max_length=64)],
 ) -> dict:
     try:
-        state = _stage_state(project, kb, production_factory(request), techcards_factory(request), fulfillment_factory(request), shipping_factory(request))
+        state = _stage_state(project, kb, production_read_uow_factory(request), techcards_factory(request), fulfillment_factory(request), shipping_factory(request))
         return stage_flow.preview_project_kb_progress(state, kb)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -383,12 +387,13 @@ def save_plan_event(
         try:
             state = _stage_state(
                 payload.project, payload.item_index, uow_factory, techcards_uow_factory,
-                fulfillment_uow_factory, shipping_uow_factory,
+                fulfillment_uow_factory, shipping_uow_factory, payload.value,
             )
             change = stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
                 project=payload.project, value=payload.value, kb=payload.item_index,
                 reason=payload.reason or payload.text, actor=principal.actor, now=now,
                 preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
+                confirm_not_ready=payload.confirm_not_ready,
             ), state, uow_factory)
         except StageChangeConflict as error:
             raise HTTPException(status_code=409, detail=stage_cascade.conflict_detail(error)) from error

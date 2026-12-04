@@ -249,6 +249,15 @@ def test_sample_one_of_three_inspects_samples_accepts_the_rest_and_prints_one_ba
     assert public_pdf.status_code == 200 and number in _text(public_pdf.content)
     assert len(_batch_archive()) == 2   # электронный паспорт без входа архив не пишет
 
+    # Перевыпуск паспорта на партию: версия 3 по тому же основанию, номер и состав прежние; PDF отдаётся новый.
+    _as(QUALITY)
+    assert client.post(f"/api/production/qc/tasks/{task['id']}/batch-passport/reissue", json={}).status_code == 422
+    done = client.post(f"/api/production/qc/tasks/{task['id']}/batch-passport/reissue", json={"reason": "Графики вне полосы"})
+    assert done.status_code == 200, done.text
+    assert (done.json()["old_version"], done.json()["new_version"]) == (2, 3)
+    assert [row[:3] for row in _batch_archive()] == [(number, 1, 2), (number, 2, 6), (number, 3, 6)]
+    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["archive"][-1]["version"] == 3
+
 
 def test_one_per_batch_accepts_everything_after_the_first(production_api):  # noqa: F811
     client, _ = production_api

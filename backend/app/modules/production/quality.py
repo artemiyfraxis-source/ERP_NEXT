@@ -404,9 +404,27 @@ def mark_reference_curve(instrument_id: UUID, file_id: UUID, actor: Actor, now: 
         return uow.instrument_files.get(instrument_id, file_id)
 
 
+def is_vna_journal_file(file_name: str) -> bool:
+    """Замер ВАЦ (.s2p) — запись журнала: на него ссылаются паспорта, этикетки, адаптеры и эталонная кривая (СТО ФРАК-002-2026, 15.4)."""
+    name = file_name.strip().lower()
+    return name.startswith("замер вац") and name.endswith(".s2p")
+
+
+def instrument_file_deletable(file_name: str, is_reference: bool) -> bool:
+    return not (is_reference or is_vna_journal_file(file_name))
+
+
 def delete_instrument_file(instrument_id: UUID, file_id: UUID, actor: Actor, now: datetime,
                            uow: QualityUnitOfWork) -> None:
     with uow:
+        item = uow.instrument_files.get(instrument_id, file_id)
+        if item is None:
+            raise KeyError("Документ СИ не найден")
+        if item.is_reference:
+            raise ProductionValidationError("Это эталонная кривая — сначала назначьте эталонной другой замер")
+        if is_vna_journal_file(item.file_name):
+            raise ProductionValidationError(
+                "Замер ВАЦ — запись журнала (СТО ФРАК-002-2026, 15.4), удалять нельзя; ошибочный замер перекрывается новым")
         if not uow.instrument_files.delete(instrument_id, file_id):
             raise KeyError("Документ СИ не найден")
         _audit(instrument_id, "production.instrument_file_deleted", actor, now, {"file_id": str(file_id)}, uow)

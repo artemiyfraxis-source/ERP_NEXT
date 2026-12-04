@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime
 from hashlib import sha256
 from typing import Annotated, Callable, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import Field, ValidationError, model_validator
@@ -18,7 +18,8 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.vna_bench_protocol import ARINST_WIRE_OPS, V2_OPS
 from app.modules.production.vna_session_infrastructure import VnaArtifactRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow, protocol
-from app.modules.production.vna_sessions import TERMINAL, Override, SessionConflict, StrictModel, ordered_steps, resolved_profile
+from app.modules.production.vna_sessions import (TERMINAL, Digest, Override, SessionConflict, StrictModel, closed_unrestored,
+                                                ordered_steps, resolved_profile)
 from app.modules.production.vswr import RecordVswrCommand, VswrFileInput, VswrVerdict, record_vswr
 from app.modules.references.coax_vswr import measured_loss_norm
 from app.modules.warehouse import devices, vna_jobs
@@ -26,6 +27,7 @@ from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed, agent_machine
 from app.modules.warehouse.scan_jobs_api import UowFactory, _queue, scan_agent_principal
 from app.shared.clock import moscow_now
+from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_quality_principal
 from app.shared.stored_files import file_response
 from .coax_vswr_api import CoaxRefs, _measurement_result, _task_etk, task_norm
@@ -385,9 +387,41 @@ def agent_session_status(session_id: UUID, request: Request,
             return dict(session_id=str(row.id), state=row.state, version=row.version, step=row.step,
                 lease_held=row.state not in TERMINAL, instrument_id=str(row.instrument_id),
                 instrument_serial=row.instrument_serial, kit_definitions=row.snapshot.get("kit_definitions", {}),
+                # Agent ≥ 2.15.0: closed without the VNA — keep owner.json and restore the backup when the VNA is back.
+                closed_unrestored=closed_unrestored(row.state, row.snapshot),
                 commands=[dict(command_id=str(c.id), status=c.status,
                                expected_version=c.expected_version, expected_step=c.expected_step)
                           for c in commands])
+
+
+class RestoredLocallyInput(StrictModel):
+    serial: str = Field(min_length=1, max_length=300)
+    sta_sha256: Digest
+    ckit_sha256: Digest
+
+
+@router.post("/api/stock/vna/sessions/{session_id}/restored-locally")
+def agent_restored_locally(session_id: UUID, payload: RestoredLocallyInput, request: Request,
+                           agent: Annotated[Principal, Depends(scan_agent_principal)], now: Now,
+                           uow_factory: UowFactory, production_factory: Factory):
+    """Agent ≥ 2.15.0: the operator's backup of a session closed without its VNA is loaded back (serial and backup
+    hashes checked against its owner.json) — the instrument's fence is lifted. Idempotent for the same report."""
+    machine_id = _queue(lambda: agent_machine(
+        uow_factory(), agent.actor.id, request.headers.get("x-agent-machine-id", "")))
+    with _errors(), production_factory() as uow:
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        if row.machine_id != machine_id:
+            raise HTTPException(403, "Сессия выдана другому ПК")
+        repository.lock(row)
+        if repository.restored_locally(row, now, serial=payload.serial, sta_sha256=payload.sta_sha256,
+                                       ckit_sha256=payload.ckit_sha256):
+            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_restored_locally",
+                                     actor=agent.actor, occurred_at=now,
+                                     details={"session_id": str(row.id), "machine_id": machine_id, **payload.model_dump()}))
+        response = dict(ok=True, session_id=str(row.id), restored_at=row.snapshot["restored_at"])
+        uow.commit()
+        return response
 
 
 @router.get("/api/stock/vna/sessions/{session_id}/deembed/{file_sha256}")

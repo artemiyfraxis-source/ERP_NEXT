@@ -88,3 +88,32 @@ def test_migration_adds_unmarked_column_with_constraints(tmp_path):
         columns = {row[1]: row for row in connection.execute("PRAGMA table_info(production_instrument_files)")}
         assert "is_reference" in columns and columns["is_reference"][3] == 1
     command.downgrade(config, "0199_equipment_setup_model")
+
+
+def test_vna_journal_files_and_reference_curve_cannot_be_deleted(production_api):
+    client, _ = production_api
+    _as({"quality": "edit", "production": "view"})
+    item = create(client, "СИ.011")
+    base = f"/api/production/instruments/{item['id']}/files"
+    journal = upload(client, item, "Замер ВАЦ 16.11.2026, СИ.005.s2p")
+    upper = upload(client, item, "  замер вац S50180, АКМ, 18.11.2026, СИ.011.S2P ")
+    hand = upload(client, item, "СИ.008.s2p")
+    passport = upload(client, item, "паспорт.pdf")
+    assert journal["deletable"] is False and upper["deletable"] is False
+    assert hand["deletable"] is True and passport["deletable"] is True
+    refused = client.delete(f"{base}/{journal['id']}")
+    assert refused.status_code == 422 and "запись журнала" in refused.json()["detail"] and "15.4" in refused.json()["detail"]
+    assert client.delete(f"{base}/{upper['id']}").status_code == 422
+    assert mark(client, item, hand).status_code == 200
+    reference = client.delete(f"{base}/{hand['id']}")
+    assert reference.status_code == 422 and "эталонная кривая" in reference.json()["detail"]
+    assert client.delete(f"{base}/{uuid4()}").status_code == 404
+    with app.state.production_uow_factory().session_factory() as session:
+        assert not session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.instrument_file_deleted")).all()
+    assert client.delete(f"{base}/{passport['id']}").status_code == 204
+    assert mark(client, item, journal).status_code == 200  # эталон перенесён — прежний обычный файл снова удаляется
+    assert client.delete(f"{base}/{hand['id']}").status_code == 204
+    assert client.delete(f"{base}/{journal['id']}").status_code == 422
+    with app.state.production_uow_factory().session_factory() as session:
+        events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.instrument_file_deleted")).all()
+    assert len(events) == 2

@@ -220,7 +220,26 @@ class VnaSessionRepository:
         return self.session.scalar(select(VnaSessionRow.id).where(
             match, VnaSessionRow.state.not_in(domain.TERMINAL)).limit(1)) is not None
 
+    def unrestored(self, instrument_id: UUID | None, serial: str = "") -> VnaSessionRow | None:
+        """The instrument's latest aborted session that was closed without its VNA and is still not restored or
+        waived (`domain.closed_unrestored`); otherwise None. Any such session counts, not only the newest aborted
+        one: a later abort on the same VNA must not hide an earlier unrestored backup."""
+        match = VnaSessionRow.instrument_id == instrument_id
+        if serial:
+            match = match | (VnaSessionRow.instrument_serial == serial)
+        # Only the aborted rows that carry `unrestored` (rare: each one was a close without the VNA) leave the DB.
+        rows = self.session.scalars(select(VnaSessionRow).where(
+            match, VnaSessionRow.state == "aborted", VnaSessionRow.snapshot["unrestored"].as_string().is_not(None))
+            .order_by(VnaSessionRow.updated_at.desc(), VnaSessionRow.created_at.desc()))
+        return next((row for row in rows if domain.closed_unrestored(row.state, row.snapshot)), None)
+
+    def refuse_unrestored(self, instrument_id: UUID | None, serial: str = "") -> None:
+        """The one fence of every new session (bench, Arinst, ОТК measurement — all go through `create`)."""
+        if self.unrestored(instrument_id, serial) is not None:
+            raise domain.SessionConflict(domain.UNRESTORED_FENCE)
+
     def create(self, *, now: datetime, **values) -> VnaSessionRow:
+        self.refuse_unrestored(values.get("instrument_id"), values.get("instrument_serial") or "")
         row = VnaSessionRow(id=uuid4(), state="draft", version=1, step=0,
                             created_at=now, updated_at=now, **values)
         self.session.add(row)
@@ -278,7 +297,7 @@ class VnaSessionRepository:
     def _executing(row, op):
         return bench.executing_state(op) if row.purpose == "bench" else domain.executing_state(op)
 
-    def act(self, row, action, version, step, now):
+    def act(self, row, action, version, step, now, *, by: str = ""):
         self.lock(row)
         self.expect(row, version, step)
         is_bench = row.purpose == "bench"
@@ -326,8 +345,42 @@ class VnaSessionRepository:
             self._change(row, now, steps=row.steps[:row.step] + [closing], state=bench.executing_state("release"),
                          error="")
             self._enqueue(row, "release", closing["args"], now)
+        elif action == "close_without_vna" and row.state == "aborting" and protocol(row) != 3:
+            # «Закрыть без ВАЦ»: the abort never reached the agent (the VNA is gone). The caller has checked the admin,
+            # the VNA's absence and the agent version; here — only nothing may be in the agent's hands.
+            open_commands = list(self.session.scalars(select(VnaCommandRow.status).where(
+                VnaCommandRow.session_id == row.id, VnaCommandRow.status.in_(("pending", "claimed")))))
+            if "claimed" in open_commands:
+                raise domain.SessionConflict("Агент уже взял команду остановки — дождитесь её завершения")
+            self.session.execute(update(VnaCommandRow).where(
+                VnaCommandRow.session_id == row.id, VnaCommandRow.status == "pending",
+            ).values(status="cancelled", finished_at=now))
+            snapshot = {**row.snapshot, "unrestored": dict(at=now.isoformat(), by=by, reason=domain.UNRESTORED_REASON)}
+            self._change(row, now, state="aborted", snapshot=snapshot, error=domain.UNRESTORED_ERROR)
         else:
             raise domain.SessionConflict("Действие недоступно на текущем шаге")
+
+    def restored_locally(self, row, now, *, serial: str, sta_sha256: str, ckit_sha256: str) -> bool:
+        """The agent restored the operator's backup of a session closed without its VNA. True — recorded now; False —
+        the same report again (idempotent). The server never had the backup hashes: the first report keeps them."""
+        unrestored = row.snapshot.get("unrestored")
+        if row.state != "aborted" or not unrestored:
+            raise domain.SessionConflict("Сеанс не закрывался без ВАЦ — восстанавливать нечего")
+        if serial != row.instrument_serial:
+            raise domain.SessionConflict("Серийный номер ВАЦ не совпадает с сеансом")
+        reported = dict(serial=serial, sta_sha256=sta_sha256, ckit_sha256=ckit_sha256)
+        if row.snapshot.get("restored_at"):
+            if row.snapshot.get("restored") != reported:
+                raise domain.SessionConflict("Сеанс уже восстановлен с другой резервной копией")
+            return False
+        self._change(row, now, snapshot={**row.snapshot, "restored_at": now.isoformat(), "restored": reported})
+        return True
+
+    def waive_restore(self, row, now, *, by: str) -> None:
+        """Admin: the backup of a session closed without its VNA is lost — the fence is lifted, settings checked by hand."""
+        if not domain.closed_unrestored(row.state, row.snapshot):
+            raise domain.SessionConflict("Сеанс не ждёт восстановления настроек — экран обновлён")
+        self._change(row, now, snapshot={**row.snapshot, "waived": dict(at=now.isoformat(), by=by)})
 
     def _abort(self, row, now):
         # act() holds the same row lock as claim(): pending cannot turn into claimed here.
@@ -353,6 +406,28 @@ class VnaSessionRepository:
 
     def expire(self, now, *, machine_id=None, session_id=None):
         self._expire_idle_bench(now, machine_id=machine_id, session_id=session_id)
+        for command in list(self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id))):
+            row = self.get(command.session_id)
+            if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
+                continue   # a long profile (А.2, up to the VNA's maximum) has more time
+            # No `expect` here: a session that moved on since the claim (version or step) would refuse it for good — the
+            # session never reached recovery and every abort/close answered 409. The answer is lost either way, so the
+            # command becomes uncertain and the session goes to recovery from its current version.
+            changes = dict(snapshot=bench.arinst_invalidated(row.snapshot, "Исход команды неизвестен")) if protocol(row) == 3 else {}
+            self._change(row, now, state="recovery_required", error="Ответ ВАЦ потерян; требуется остановка и восстановление", **changes)
+            command.status, command.finished_at = "uncertain", now
+        self.session.flush()
+
+    def expiry_due(self, now, *, machine_id=None, session_id=None) -> bool:
+        """Read-only twin of `expire`: would it change anything now? The 2 s bench poll asks this on the read unit of
+        work and takes the writer only when a recovery is really due."""
+        if self.session.scalar(self._idle_bench(now, machine_id, session_id).limit(1)) is not None:
+            return True
+        return any(bench.aware(command.claimed_at, now) < now - command_timeout(self.get(command.session_id))
+                   for command in self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id)))
+
+    @staticmethod
+    def _claimed_past_timeout(now, machine_id, session_id):
         query = select(VnaCommandRow).join(VnaSessionRow).where(
             VnaCommandRow.status == "claimed", VnaCommandRow.claimed_at < now - COMMAND_TIMEOUT,
             VnaSessionRow.state.not_in(domain.TERMINAL))
@@ -360,26 +435,22 @@ class VnaSessionRepository:
             query = query.where(VnaSessionRow.machine_id == machine_id)
         if session_id is not None:
             query = query.where(VnaSessionRow.id == session_id)
-        for command in list(self.session.scalars(query)):
-            row = self.get(command.session_id)
-            if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
-                continue   # a long profile (А.2, up to the VNA's maximum) has more time
-            self.expect(row, command.expected_version, command.expected_step)
-            changes = dict(snapshot=bench.arinst_invalidated(row.snapshot, "Исход команды неизвестен")) if protocol(row) == 3 else {}
-            self._change(row, now, state="recovery_required", error="Ответ ВАЦ потерян; требуется остановка и восстановление", **changes)
-            command.status, command.finished_at = "uncertain", now
-        self.session.flush()
+        return query
 
-    def _expire_idle_bench(self, now, *, machine_id=None, session_id=None):
-        """A forgotten workplace session must not hold the instrument for ever: idle in `ready` for 12 h → aborted.
-        Nothing is queued in `ready`, so no device work is left; the operator's S2VNA state is not restored."""
+    @staticmethod
+    def _idle_bench(now, machine_id, session_id):
         query = select(VnaSessionRow).where(VnaSessionRow.purpose == "bench", VnaSessionRow.state == "ready",
                                             VnaSessionRow.updated_at < now - BENCH_IDLE)
         if machine_id is not None:
             query = query.where(VnaSessionRow.machine_id == machine_id)
         if session_id is not None:
             query = query.where(VnaSessionRow.id == session_id)
-        for row in list(self.session.scalars(query)):
+        return query
+
+    def _expire_idle_bench(self, now, *, machine_id=None, session_id=None):
+        """A forgotten workplace session must not hold the instrument for ever: idle in `ready` for 12 h → aborted.
+        Nothing is queued in `ready`, so no device work is left; the operator's S2VNA state is not restored."""
+        for row in list(self.session.scalars(self._idle_bench(now, machine_id, session_id))):
             self._change(row, now, state="aborted", error="Сеанс рабочего места простоял больше 12 ч и закрыт; "
                                                           "настройки оператора на ВАЦ не восстанавливались")
         self.session.flush()
@@ -544,6 +615,15 @@ class VnaSessionRepository:
         """«Записать в карточку»: the connection's file is on the card — once (UNIQUE file, CHECK on kind)."""
         if item.recorded_file_id is None:
             item.recorded_file_id, item.recorded_at = file_id, now
+            self.session.flush()
+
+    def record_pair_file(self, item: VnaBenchItemRow, file_id, now):
+        """T6: the partner half of a split pair is on its own card — once, kept in the row's result (`pair_file_id`):
+        `recorded_file_id` holds the item A's half (the CHECK keeps it to kind instrument)."""
+        if item.recorded_file_id is None:   # A's half goes first (`record_file`); recorded_at belongs to it (CHECK)
+            raise ValueError("Сначала записывается половина изделия, затем его пары")
+        if not (item.result or {}).get("pair_file_id"):
+            item.result = {**(item.result or {}), "pair_file_id": str(file_id)}
             self.session.flush()
 
     def items(self, session_id, run_id=None) -> list[VnaBenchItemRow]:

@@ -85,6 +85,13 @@ export interface VnaBenchCommand { label: string; state: "queued" | "running"; s
 /** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1. */
 export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
 
+/** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
+export const MAX_FIXTURES_PER_SIDE = 3;
+export function fixtureChain(value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] {
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
 export type VnaBenchTarget =
   | {
     kind: "instrument"; instrument_id: string; number: string; name: string; serial_number: string | null;
@@ -93,7 +100,11 @@ export type VnaBenchTarget =
     /** Набор мер SMA-MF06: скан ведёт в «Характеристику мер», а не в замер перехода. */
     kit?: "SMA-MF06" | null;
     /** Цепочка оснастки и верхняя частота ниже, чем позволяют серия и норма; без них — «напрямую», по серии. */
-    left?: VnaBenchFixture | null; right?: VnaBenchFixture | null; fmax_ghz?: number | null;
+    left?: VnaBenchFixture[] | VnaBenchFixture | null; right?: VnaBenchFixture[] | VnaBenchFixture | null; fmax_ghz?: number | null;
+    /** Парный переход (деление пары): карточка второго перехода B; instrument_id — первый (A). Без поля — обычный замер. */
+    pair_with?: string | null;
+    /** Номер второго перехода пары (только в ответе сеанса). */
+    pair_number?: string | null;
   }
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;
@@ -144,6 +155,10 @@ export interface VnaBenchPlan {
   adapter_choices?: { port1: VnaBenchAdapterChoice[]; port2: VnaBenchAdapterChoice[] };
   /** Калибровка сеанса не годится КБ по шагу прил. А.2: шаг, на котором калибровать заново, МГц. */
   grid_step_mhz?: number | null;
+  /** Парный переход: чем можно дополнить выбранный переход (чужая серия стыкуется с его стороной); нет — выбора нет. */
+  pair_choices?: VnaBenchAdapterChoice[] | null;
+  /** Серия чужого разъёма пары («BNC») — для строки «меры серии … ещё не закуплены»; без неё — «этой серии». */
+  pair_series?: string | null;
 }
 
 export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
@@ -171,12 +186,34 @@ export interface VnaBenchVerdict {
   decision_needed?: boolean;
   /** Сверка поправки S2VNA на переходы стенда с расчётом ERP (владелец 02.12.2026); null — переходы не снимались. */
   instrument_check?: VnaInstrumentCheck | null;
+  /** Парный переход: по записи на половину пары; нет — обычный замер. */
+  halves?: VnaBenchPairHalf[] | null;
+  /** Серия чужого разъёма пары («BNC»). */
+  pair_series?: string | null;
 }
 
 /** «Сверка с поправкой ВАЦ: … — сходится» (ok) или предупреждение с портом/трассой (warn); error — сверка не выполнена. */
 export interface VnaInstrumentCheck {
   status: "ok" | "warn" | "error";
   line: string;
+}
+
+/** Расширенная неопределённость деления пары (verdict.halves[].split_u). */
+export interface VnaBenchSplitU { gamma_res: number; loss_res_db: number; vswr_extra: number; loss_extra_db: number; vswr: number | null; loss_db: number | null }
+
+/** Половина пары: свой номер, вердикт и худший КСВН (verdict.halves). */
+export interface VnaBenchPairHalf {
+  instrument_id: string;
+  number: string;
+  verdict: VnaBenchVerdictCode;
+  worst_vswr: number | null;
+  worst_mhz: number | null;
+  vswr_line?: string | null;
+  loss_line?: string | null;
+  range_line?: string | null;
+  fit_ghz?: number | null;
+  file_name?: string | null;
+  split_u?: VnaBenchSplitU | null;
 }
 
 export interface VnaBenchItem {
@@ -196,6 +233,8 @@ export interface VnaBenchItem {
   recorded_to: string | null;
   /** После записи СИ — его карточка для «Печать этикетки». */
   label_instrument_id?: string | null;
+  /** Парный переход: этикетки обеих карточек; когда есть — печатаем по каждой. */
+  label_instrument_ids?: string[] | null;
 }
 
 export interface VnaBenchCheckPhase {
@@ -232,6 +271,10 @@ export interface VnaBenchSession {
   can_recover?: boolean;
   /** Администратор: закрыть сеанс без восстановления настроек S2VNA, когда восстановление не проходит. */
   can_release_unrestored?: boolean;
+  /** Администратор: «Закрыть без ВАЦ» — остановленный сеанс ждёт выключенный ВАЦ ≥ 10 мин, агент ≥ 2.15.0. */
+  can_close_without_vna?: boolean;
+  /** Почему «Закрыть без ВАЦ» сейчас нельзя (только администратору; иначе null). */
+  close_without_vna_reason?: string | null;
   /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
   can_retry?: boolean;
   error?: string | null;
@@ -298,11 +341,25 @@ export interface KitView {
 }
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
 
+/** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
+export interface VnaRestoreFence {
+  session_id: string;
+  version: number;
+  closed_at: string | null;
+  closed_by: string | null;
+  /** ПК, агент которого вернёт настройки, когда ВАЦ снова подключат. */
+  pc: string;
+  note: string;
+  /** Администратор: копия настроек утеряна — снять блокировку. */
+  can_waive_restore: boolean;
+}
+
 export interface VnaBenchState {
   device: VnaBenchDevice;
   calibration: VnaBenchCalibration;
   due: VnaBenchDue[];
   session: VnaBenchSession | null;
+  restore_fence?: VnaRestoreFence | null;
 }
 
 /** Тело «Открыть сеанс»: без `assembly` — сетка «ОТК — переход» (СИ и проверки); с ним — полоса ЭТК задания. */
@@ -532,6 +589,12 @@ export const vnaBenchApi = {
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
+  /** Администратор: остановленный сеанс ждёт выключенный ВАЦ — закрыть без возврата настроек (вернёт агент, когда ВАЦ подключат). */
+  closeWithoutVna: (sessionId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/close-without-vna`, { version }),
+  /** Администратор: резервная копия настроек утеряна — снять блокировку прибора. */
+  waiveRestore: (sessionId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/waive-restore`, { version }),
   /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
    *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
   /** Переходы на кабелях порта 1 / 2 на весь сеанс (владелец 02.12.2026): следующие изделия берут их, если подходят. */

@@ -56,7 +56,29 @@ const session = (extra) => ({ id: "s1", version: 5, status: "open", state: "read
 
 // «Экраны» (S5b): шесть заводских экранов, как их сеет 0207_vna_screens, и один свой.
 const screens = [{"id": "sc-adapter", "name": "ОТК — переход", "purpose": "adapter", "split": 8, "traces": [{"param": "S11", "format": "SWR", "scale": "norm", "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S12", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "SWR", "scale": "norm", "limit": "norm", "fixed": null, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "замер переходника", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-assembly", "name": "ОТК — кабельная сборка", "purpose": "assembly", "split": 5, "traces": [{"param": "S11", "format": "SWR", "scale": {"pdiv": 0.05, "rlev": 1.0, "rpos": 0}, "limit": "etk", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 0.3, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "SWR", "scale": {"pdiv": 0.05, "rlev": 1.0, "rpos": 0}, "limit": "etk", "fixed": null, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "сборка с двух сторон, полоса и норма по ЭТК", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-one_port", "name": "ОТК — один порт", "purpose": "one_port", "split": 3, "traces": [{"param": "S11", "format": "SWR", "scale": {"pdiv": 0.05, "rlev": 1.0, "rpos": 0}, "limit": "etk", "fixed": null, "hidden": false, "memory": false}, {"param": "S11", "format": "MLOG", "scale": {"pdiv": 5.0, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "сборка с одной стороны, на другом конце нагрузка", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-load", "name": "Проверка калибровки (нагрузка)", "purpose": "load", "split": 3, "traces": [{"param": "S11", "format": "SWR", "scale": {"pdiv": 0.01, "rlev": 1.0, "rpos": 0}, "limit": "fixed", "fixed": {"kind": "upper", "value": 1.06}, "hidden": false, "memory": false}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": true, "memory": false}, {"param": "S12", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": true, "memory": false}, {"param": "S22", "format": "SWR", "scale": {"pdiv": 0.01, "rlev": 1.0, "rpos": 0}, "limit": "fixed", "fixed": {"kind": "upper", "value": 1.06}, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "нагрузка 6650F27 на каждом порту", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-flex", "name": "Проверка кабелей (шевеление)", "purpose": "flex", "split": 8, "traces": [{"param": "S11", "format": "SWR", "scale": {"pdiv": 0.01, "rlev": 1.0, "rpos": 0}, "limit": "none", "fixed": null, "hidden": false, "memory": true}, {"param": "S22", "format": "SWR", "scale": {"pdiv": 0.01, "rlev": 1.0, "rpos": 0}, "limit": "none", "fixed": null, "hidden": false, "memory": true}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 0.03, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": true}, {"param": "S21", "format": "PHAS", "scale": {"pdiv": 36.0, "rlev": 0.0, "rpos": 5}, "limit": "none", "fixed": null, "hidden": false, "memory": true}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "запомнить графики, изогнуть кабель, сравнить", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-engineer", "name": "Подробно (инженер)", "purpose": "engineer", "split": 15, "traces": [{"param": "S11", "format": "SWR", "scale": "norm", "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S12", "format": "MLOG", "scale": {"pdiv": 0.05, "rlev": 0.0, "rpos": 10}, "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "SWR", "scale": "norm", "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S11", "format": "SMIT", "scale": {"pdiv": 1.0, "rlev": null, "rpos": null}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "PHAS", "scale": {"pdiv": 36.0, "rlev": 0.0, "rpos": 5}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "GDEL", "scale": "auto", "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "SMIT", "scale": {"pdiv": 1.0, "rlev": null, "rpos": null}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S11", "format": "MLOG", "scale": {"pdiv": 5.0, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S21", "format": "MLOG", "scale": {"pdiv": 5.0, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S12", "format": "MLOG", "scale": {"pdiv": 5.0, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "MLOG", "scale": {"pdiv": 5.0, "rlev": 0.0, "rpos": 10}, "limit": "none", "fixed": null, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "все графики: КСВН, потери, Вольперт-Смит, фаза, ГВЗ, возвратные потери", "is_default": true, "active": true, "version": 1, "updated_by": null, "updated_at": "2026-11-20T00:00:00+00:00"}, {"id": "sc-wide", "name": "КСВН крупно (просмотр)", "purpose": "engineer", "split": 3, "traces": [{"param": "S11", "format": "SWR", "scale": "norm", "limit": "norm", "fixed": null, "hidden": false, "memory": false}, {"param": "S22", "format": "SWR", "scale": {"pdiv": 0.01, "rlev": 1.0, "rpos": 0}, "limit": "fixed", "fixed": {"kind": "upper", "value": 1.1}, "hidden": false, "memory": false}], "markers_hz": [1000000000.0, 3000000000.0, 6000000000.0, 12000000000.0, 18000000000.0], "note": "", "is_default": false, "active": true, "version": 2, "updated_by": "Артемий", "updated_at": "2026-11-20T09:12:00+03:00"}];
+const fixtureItem = (chain) => ({
+  id: "i1", version: 4, target: { ...target, ...chain }, plan, connections_total: 3, connections: [], trace,
+  verdict: { code: "pass", worst_vswr: 1.041, worst_mhz: 17200, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
+  refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null,
+});
+const fixtureList = [["si-008", "СИ.008", "Переход 3,5 мм розетка – розетка"], ["si-009", "СИ.009", "Переход 3,5 мм розетка – розетка"], ["si-041", "СИ.041", "Переход SMA вилка – вилка"],
+  ["si-042", "СИ.042", "Переход SMA вилка – розетка"], ["si-043", "СИ.043", "Переход SMA розетка – розетка"], ["si-035", "СИ.035", "Переход ADP1A 3,5 мм (розетка) — 3,5 мм (вилка)"]]
+  .map(([id, inventory_number, name]) => ({ id, inventory_number, name, files: [{ id: `${id}-f`, kind: "Прочее", file_name: `${inventory_number}.s2p`, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" }] }));
+// Парный переход (деление пары): СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчены по BNC; две половины с вердиктами.
+const pairPlan = { ...plan, band_mhz: [10, 4000], points: 801, norm_vswr: 1.15, norm_source: "по ДИ разъёмов BNC, до 4 ГГц", uncertainty: 0.02,
+  connection_hint: "Пара СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчена по BNC; SMA СИ.050 — к порту 1 через СИ.008, SMA СИ.051 — к порту 2.",
+  pair_series: "BNC", pair_choices: [{ instrument_id: "si-051", number: "СИ.051", name: "Переход SMA вилка — BNC вилка", text: "BNC" }] };
+const pairTarget = { ...target, instrument_id: "si-050", number: "СИ.050", name: "Переход SMA розетка — BNC розетка", serial_number: null, pair_with: "si-051" };
+const pairItem = { id: "i1", version: 4, target: pairTarget, plan: pairPlan, connections_total: 1,
+  connections: [{ no: 1, status: "passed", max_vswr: 1.121, max_mhz: 3100, measured_at: at("15:00") }], trace,
+  verdict: { code: "pass", worst_vswr: 1.121, worst_mhz: 3100, norm_vswr: 1.15, uncertainty: 0.02, reason: null, final: true },
+  refusal: null, recorded_at: at("15:04"), recorded_to: "карточки СИ.050 и СИ.051", label_instrument_id: "si-050",
+  label_instrument_ids: ["si-050", "si-051"] };
+pairItem.verdict.pair_series = "BNC";
+pairItem.verdict.halves = [{ instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.084, worst_mhz: 2800, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },
+  { instrument_id: "si-051", number: "СИ.051", verdict: "pass", worst_vswr: 1.121, worst_mhz: 3100, split_u: null }];
 const scenarios = {
+  pair: { device, calibration: validCal, due, session: session({ items: [pairItem] }) },
   idle: { device: { ...device, s2vna_ready: false, warmup_min: 28 }, calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "нет — сеанс не открыт", temperatures: null }, due, session: null },
   steps: { device, calibration: { ...validCal, valid: false, reason: "калибровка выполнена, проверка не закончена" }, due, session: session({
     steps: [allPassed[0], allPassed[1], step("load_port1", "failed", "КСВН 1,094 > 1,06 на 17 980 МГц"), step("load_port2", "pending")],
@@ -76,7 +98,27 @@ const scenarios = {
     trace, verdict: { code: "pass", worst_vswr: 1.061472, worst_mhz: 17200, norm_vswr: 1.08, uncertainty: 0.012, reason: null, final: true },
     refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null,
   }] }) },
+  // Оснастка на СИ: «fixture-single» — по одному переходу с каждой стороны (старый ответ: один объект), «fixture-chain» — цепочки 2 + 2.
+  "fixture-single": { device, calibration: validCal, due, session: session({ items: [fixtureItem({ left: { instrument_id: "si-008", reversed: false }, right: { instrument_id: "si-009", reversed: true } })] }) },
+  "fixture-chain": { device, calibration: validCal, due, session: session({ items: [fixtureItem({
+    left: [{ instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: true }],
+    right: [{ instrument_id: "si-042", reversed: false }, { instrument_id: "si-009", reversed: true }] })] }) },
   kb: { device, calibration: validCal, due, session: null },
+  // «Закрыть без ВАЦ» (04.12.2026): a stopped session waits for a switched-off VNA; the admin may close it without the VNA.
+  stopped: { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
+      refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:02 МСК на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
+    calibration: { ...validCal, valid: false, reason: "сеанс остановлен" }, due, session: session({ state: "aborting", owned: false, can_recover: true,
+      command: { label: "остановка", state: "queued", since: at("15:12") }, can_close_without_vna: true, close_without_vna_reason: null }) },
+  "stopped-early": { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
+      refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:10 МСК на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
+    calibration: { ...validCal, valid: false, reason: "сеанс остановлен" }, due, session: session({ state: "aborting", owned: false, can_recover: true,
+      command: { label: "остановка", state: "queued", since: at("15:12") }, can_close_without_vna: false,
+      close_without_vna_reason: "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после 19.11 15:20 МСК" }) },
+  fenced: { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
+      refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:02 МСК на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
+    calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "нет — сеанс не открыт", temperatures: null }, due, session: null,
+    restore_fence: { session_id: "s1", version: 7, closed_at: at("15:31"), closed_by: "Артемий", pc: "ОТК-121",
+      note: "ждёт восстановления настроек прошлого сеанса", can_waive_restore: true } },
   screens: { device, calibration: validCal, due, session: session({ view_screen_id: "sc-wide" }) },
   "screen-edit": { device, calibration: validCal, due, session: session({ view_screen_id: "sc-wide" }) },
   checks: { device, calibration: validCal, due: [due[0], { ...due[1], status: "overdue", due_at: at("00:00").replace("11-19", "11-18") }], session: session({ checks: [
@@ -110,10 +152,12 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   let scenario = "idle";
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
-    const body = url.pathname.endsWith("/resolve") ? { candidates: [scenario === "kb" ? kb : target] } : url.pathname.endsWith("/plan") ? plan
+    const body = url.pathname.endsWith("/resolve") ? { candidates: [scenario === "kb" ? kb : target] } : url.pathname.endsWith("/plan") ? (scenario === "pair" ? pairPlan : plan)
       : url.pathname.endsWith("/screens") ? { screens } : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
+  await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && scenario.startsWith("fixture-")
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ instruments: fixtureList }) }) : route.fallback());
   const names = (process.env.VNA_SCENARIOS || "idle,steps,border,checks,kb,screens,screen-edit").split(",");
   for (const name of names) {
     scenario = name;
@@ -124,6 +168,15 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();
       await (name === "kb" ? page.getByRole("button", { name: "Открыть сеанс для КБ" }) : page.getByText("На границе допуска")).waitFor();
+    }
+    if (name === "pair") {
+      await page.getByText(/^Оснастка и частота/).click();
+      await page.getByLabel("Парный переход (деление пары)").waitFor();
+      await page.getByRole("group", { name: "Половины пары" }).waitFor();
+    }
+    if (name.startsWith("fixture-")) {
+      await page.getByText(/^Оснастка и частота/).click();
+      await page.locator(".vna-bench-chain select").first().waitFor();
     }
     if (name === "checks") await page.getByRole("tab", { name: "Проверки" }).click();
     if (name === "screens" || name === "screen-edit") {

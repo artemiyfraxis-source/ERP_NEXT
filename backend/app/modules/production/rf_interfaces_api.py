@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
-from .api import instrument_result, production_uow_factory
+from .api import instrument_result, production_read_uow_factory, production_uow_factory
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .instrument_norm_assignment import kept_norm
@@ -53,7 +53,7 @@ def rf_result(details: RfDetails):
 
 @router.get("/{instrument_id}/rf-interfaces")
 def get_rf(instrument_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
-           factory: Annotated[Callable, Depends(production_uow_factory)]):
+           factory: Annotated[Callable, Depends(production_read_uow_factory)]):
     with factory() as uow:
         if uow.instruments.get(instrument_id) is None:
             raise HTTPException(404, "СИ не найдено")

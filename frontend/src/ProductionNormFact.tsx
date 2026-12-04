@@ -5,6 +5,7 @@ import { EMPTY, formatDay, formatMoment, formatNumber } from "./format";
 import { MachineSpeedReport } from "./MachineSpeedReport";
 import { openPlace } from "./navigation";
 import { PageWindow } from "./PageWindow";
+import { CountedSince } from "./CountedSince";
 import { normFactApi, type NormFactFact, type NormFactOperator, type NormFactReport, type NormFactTemplate } from "./normFactApi";
 import "./normFact.css";
 
@@ -159,6 +160,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
         })}
         <label>с<input type="date" aria-label="Начало периода" value={period.from} max={period.to} onChange={(event) => event.target.value && setPeriod({ ...period, from: event.target.value })} /></label>
         <label>по<input type="date" aria-label="Конец периода" value={period.to} min={period.from} onChange={(event) => event.target.value && setPeriod({ ...period, to: event.target.value })} /></label>
+        <CountedSince since={report?.counted_since} />
       </div>
       <ul className="nf-legend" aria-label="Цвета факт / норма">
         <li><span className="nf-ok">в норме</span> {ratioText(fast)}–{ratioText(slow)}</li>
