@@ -220,6 +220,8 @@ def test_current_customer_norm_overrides_pinned_profile_without_replacing_assemb
 def test_characterization_file_is_checked_and_one_port_profile_requires_both_orientations(production_api, monkeypatch, cables, content, deembed):
     client, _ = production_api
     params = _plan_setup(client, monkeypatch, series="BNC", cables=cables, split_adapters=True)
+    # The file's format is checked here; its validity (12 months / matings / applicability) has its own tests.
+    monkeypatch.setattr("app.workflows.vna_plan_api.adapter_file_problem", lambda *args: "")
     for adapter in client.get("/api/production/instruments").json()["instruments"]:
         if adapter["inventory_number"] in ("СИ.020", "СИ.021"):
             response = client.post(f"/api/production/instruments/{adapter['id']}/files", json={
@@ -241,6 +243,7 @@ def test_characterization_file_is_checked_and_one_port_profile_requires_both_ori
 def test_planner_never_falls_back_to_older_measurement(production_api, monkeypatch, replacement):
     client, _ = production_api
     params = _plan_setup(client, monkeypatch, series="BNC", split_adapters=True)
+    monkeypatch.setattr("app.workflows.vna_plan_api.adapter_file_problem", lambda *args: "")   # format only
     valid = b"# GHz S RI R 50\n.001 .1 0 .9 0 .9 0 .1 0\n18 .1 0 .9 0 .9 0 .1 0"
     contents = {"valid": valid, "broken": b"invalid", "narrow": valid.replace(b"18 .1", b"1 .1"),
                 "oversized": b"!" + b"x" * (2 * 1024 * 1024) + b"\n" + valid,
@@ -384,3 +387,21 @@ def test_gamma_basis_of_an_unconfirmed_adapter_needs_the_whole_band():
     assert _gamma_basis(adapter, {adapter.id}, (0.001, 26.5)) == "файл"
     bare = RfAsset(uuid4(), "СИ.030", RfDetails(sides, "adapter", False))
     assert _gamma_basis(bare, set(), (0.001, 6)) == ""
+
+
+def test_gamma_basis_follows_the_bench_rule_and_never_takes_a_pooled_file():
+    """`adapter_band`: file and norm together may bound the band; a pooled card's file is no piece's own."""
+    from uuid import uuid4
+
+    from app.modules.production.rf_interfaces import RfDetails, RfInterface
+    from app.modules.production.vna_planner import RfAsset
+    from app.workflows.vna_plan_api import _gamma_basis
+
+    sides = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
+    mil = RfAsset(uuid4(), "СИ.056", RfDetails(sides, "adapter", False, norm_id="mil-55339-55"), number="СИ.056",
+                  file_band_ghz=(0.001, 1))
+    assert _gamma_basis(mil, set(), (0.001, 6)) == "файл и норма"          # file below 1 ГГц, norm from 0,5 ГГц
+    assert _gamma_basis(replace(mil, file_band_ghz=None), set(), (0.001, 6)) == ""
+    own = replace(mil, rf=RfDetails(sides, "adapter", False), file_band_ghz=(0.001, 18))
+    assert _gamma_basis(own, set(), (0.001, 6)) == "файл"
+    assert _gamma_basis(replace(own, quantity=2), set(), (0.001, 6)) == ""

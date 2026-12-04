@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.shared.clock import moscow_now
-from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.http_auth import Principal, require_section
 
 from .application import AssignSetupCommand, ChangeSetupCommand, ConcurrentSetupUpdate, SetupAction, SetupPermissionError, SetupResourceConflict, assign_setup_task, change_setup_task
 from .domain import IssuedOperationRef, RecipeVersionRef
@@ -21,6 +21,16 @@ from .queries import list_executors, list_machines, list_recipes, list_tasks, li
 
 
 router = APIRouter(prefix="/api/production/equipment-setup", tags=["production"])
+
+# «Наладка оборудования» (`eqsetup`, owner 20.11.2026): its own section of «Доступы». The section opens the routes;
+# who may act on a task stays the rule of queries.py / application.py (the site master, the assigned technician, a
+# full level) on top of it. A token never passes (no scope), as with the session-only gate before.
+eqsetup_view_principal = require_section("eqsetup", "view", detail="Раздел «Наладка оборудования» вам не открыт.")
+eqsetup_edit_principal = require_section(
+    "eqsetup", "edit", detail="Раздел «Наладка оборудования» открыт вам только на просмотр.",
+)
+SetupReader = Annotated[Principal, Depends(eqsetup_view_principal)]
+SetupEditor = Annotated[Principal, Depends(eqsetup_edit_principal)]
 
 
 def setup_uow_factory(request: Request):
@@ -104,7 +114,7 @@ def _perform(action, serialize=task_payload):
 
 
 @router.post("/tasks")
-def assign(payload: AssignPayload, principal: Annotated[Principal, Depends(authenticated_principal)],
+def assign(payload: AssignPayload, principal: SetupEditor,
            factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = AssignSetupCommand(payload.idempotency_key, payload.expected_version,
@@ -115,7 +125,7 @@ def assign(payload: AssignPayload, principal: Annotated[Principal, Depends(authe
 
 
 @router.post("/tasks/{task_id}/transition")
-def transition(task_id: UUID, payload: ChangePayload, principal: Annotated[Principal, Depends(authenticated_principal)],
+def transition(task_id: UUID, payload: ChangePayload, principal: SetupEditor,
                factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = ChangeSetupCommand(payload.idempotency_key, payload.expected_version, task_id,
@@ -125,7 +135,7 @@ def transition(task_id: UUID, payload: ChangePayload, principal: Annotated[Princ
 
 
 @router.post("/recipes/{recipe_id}/versions")
-def publish(recipe_id: UUID, payload: PublishRecipePayload, principal: Annotated[Principal, Depends(authenticated_principal)],
+def publish(recipe_id: UUID, payload: PublishRecipePayload, principal: SetupEditor,
             factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = PublishRecipeCommand(recipe_id, payload.expected_version, payload.machine_id, payload.title,
@@ -143,7 +153,7 @@ def _trial_result(trial):
 
 @router.put("/tasks/{task_id}/trials/{measurement_id}")
 def trial(task_id: UUID, measurement_id: UUID, payload: TrialPayload,
-          principal: Annotated[Principal, Depends(authenticated_principal)],
+          principal: SetupEditor,
           factory: Annotated[Callable, Depends(setup_uow_factory)], now: Annotated[datetime, Depends(moscow_now)]):
     def run():
         command = RecordTrialCommand(measurement_id, task_id, payload.expected_version, payload.label, Decimal(payload.value), payload.unit)
@@ -152,13 +162,13 @@ def trial(task_id: UUID, measurement_id: UUID, payload: TrialPayload,
 
 
 @router.get("/tasks/{task_id}")
-def get_task(task_id: UUID, principal: Annotated[Principal, Depends(authenticated_principal)],
+def get_task(task_id: UUID, principal: SetupReader,
              factory: Annotated[Callable, Depends(setup_uow_factory)]):
     return _perform(lambda: read_task(task_id, factory(), principal=principal))
 
 
 @router.get("/tasks")
-def get_tasks(principal: Annotated[Principal, Depends(authenticated_principal)],
+def get_tasks(principal: SetupReader,
               factory: Annotated[Callable, Depends(setup_uow_factory)],
               limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_tasks(factory(), principal=principal, limit=limit, offset=offset),
@@ -170,13 +180,13 @@ def _page_result(limit, offset, serialize=task_payload):
 
 
 @router.get("/viewer")
-def get_viewer(principal: Annotated[Principal, Depends(authenticated_principal)],
+def get_viewer(principal: SetupReader,
                factory: Annotated[Callable, Depends(setup_uow_factory)]):
     return _perform(lambda: read_viewer(factory(), principal=principal))
 
 
 @router.get("/machines")
-def get_machines(principal: Annotated[Principal, Depends(authenticated_principal)],
+def get_machines(principal: SetupReader,
                  factory: Annotated[Callable, Depends(setup_uow_factory)],
                  limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_machines(factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
@@ -185,7 +195,7 @@ def get_machines(principal: Annotated[Principal, Depends(authenticated_principal
 @router.get("/assignment-context")
 def get_assignment_context(card_id: UUID, card_revision: Annotated[int, Query(ge=1)],
                            production_task_id: UUID, production_operation_id: UUID, etk_position: Annotated[int, Query(ge=1)],
-                           principal: Annotated[Principal, Depends(authenticated_principal)],
+                           principal: SetupReader,
                            factory: Annotated[Callable, Depends(setup_uow_factory)],
                            limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     def run():
@@ -196,7 +206,7 @@ def get_assignment_context(card_id: UUID, card_revision: Annotated[int, Query(ge
 
 @router.get("/executors")
 def get_executors(machine_id: UUID,
-                  principal: Annotated[Principal, Depends(authenticated_principal)],
+                  principal: SetupReader,
                   factory: Annotated[Callable, Depends(setup_uow_factory)],
                   limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_executors(machine_id, factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
@@ -204,7 +214,7 @@ def get_executors(machine_id: UUID,
 
 @router.get("/recipes")
 def get_recipes(machine_id: UUID,
-                principal: Annotated[Principal, Depends(authenticated_principal)],
+                principal: SetupReader,
                 factory: Annotated[Callable, Depends(setup_uow_factory)],
                 limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_recipes(machine_id, factory(), principal=principal, limit=limit, offset=offset), _page_result(limit, offset))
@@ -212,13 +222,13 @@ def get_recipes(machine_id: UUID,
 
 @router.get("/recipes/{recipe_id}/versions/{version}")
 def get_recipe(recipe_id: UUID, version: int,
-               principal: Annotated[Principal, Depends(authenticated_principal)],
+               principal: SetupReader,
                factory: Annotated[Callable, Depends(setup_uow_factory)]):
     return _perform(lambda: read_recipe(recipe_id, version, factory(), principal=principal))
 
 
 @router.get("/tasks/{task_id}/trials")
-def get_trials(task_id: UUID, principal: Annotated[Principal, Depends(authenticated_principal)],
+def get_trials(task_id: UUID, principal: SetupReader,
                factory: Annotated[Callable, Depends(setup_uow_factory)],
                limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0):
     return _perform(lambda: list_trials(task_id, factory(), principal=principal, limit=limit, offset=offset),
