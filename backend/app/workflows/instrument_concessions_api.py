@@ -94,9 +94,9 @@ def _measurements(session, instrument_id) -> tuple[list[dict], dict | None]:
         rows = session.scalars(select(item).where(or_(
             item.recorded_file_id.in_(ids), item.result["pair_file_id"].as_string().in_([str(i) for i in ids])))).all()
         sessions = dict(session.execute(select(VnaSessionRow.id, VnaSessionRow.instrument_id).where(
-            VnaSessionRow.id.in_({row.session_id for row in rows})))) if rows else {}
+            VnaSessionRow.id.in_({row.session_id for row in rows}))).all()) if rows else {}
         numbers = dict(session.execute(select(ProductionInstrumentRow.id, ProductionInstrumentRow.inventory_number).where(
-            ProductionInstrumentRow.id.in_(set(sessions.values()))))) if sessions else {}
+            ProductionInstrumentRow.id.in_(set(sessions.values())))).all()) if sessions else {}
         for row in rows:
             pair = (row.result or {}).get("pair_file_id")
             own = row.recorded_file_id if row.recorded_file_id in ids else UUID(pair)
