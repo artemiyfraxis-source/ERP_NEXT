@@ -251,3 +251,40 @@ def test_machine_is_named_by_unit_id_not_inventory_number(client, env):
     assert client.post("/api/production/equipment-setup/tasks", json=data).status_code == 422
     assert client.get("/api/production/equipment-setup/recipes", params={"machine_id": "ОБ.027.2"}).status_code == 422
     assert not env[0].tasks.items
+
+
+# «Наладка оборудования» — its own section (eqsetup, owner 20.11.2026): without it every setup route is closed; on view
+# the reads work and the writes do not; on edit — the rules as before (site master, assigned technician).
+SETUP_READS = ["/viewer", "/tasks", "/machines", f"/executors?machine_id={U2}", f"/recipes?machine_id={U2}"]
+
+
+@pytest.mark.parametrize("endpoint", SETUP_READS)
+def test_without_eqsetup_no_setup_route_opens(client, env, endpoint):
+    client.app.state.test_principal = principal(env[1], permissions={"production": "edit", "myops": "edit"})
+    response = client.get("/api/production/equipment-setup" + endpoint)
+    assert response.status_code == 403 and "Наладка оборудования" in response.json()["detail"]
+
+
+def test_without_eqsetup_no_setup_write_passes_even_for_the_site_master(client, env):
+    client.app.state.test_principal = principal(env[1], permissions={"production": "edit"})
+    response = client.post("/api/production/equipment-setup/tasks", json=payload(env))
+    assert response.status_code == 403 and "Наладка оборудования" in response.json()["detail"]
+    assert not env[0].tasks.items
+
+
+def test_eqsetup_on_view_reads_and_never_writes(client, env):
+    task = client.post("/api/production/equipment-setup/tasks", json=payload(env)).json()
+    client.app.state.test_principal = principal(env[1], permissions={"eqsetup": "view"})
+    for endpoint in SETUP_READS:
+        assert client.get("/api/production/equipment-setup" + endpoint).status_code == 200, endpoint
+    assert client.get(f"/api/production/equipment-setup/tasks/{task['id']}").status_code == 200
+    assert client.get("/api/production/equipment-setup/viewer").json()["writable"] is False
+    cancel = {"idempotency_key": "cancel", "expected_version": 1, "action": "cancel", "reason": "не нужна"}
+    response = client.post(f"/api/production/equipment-setup/tasks/{task['id']}/transition", json=cancel)
+    assert response.status_code == 403 and "только на просмотр" in response.json()["detail"]
+
+
+def test_a_full_level_passes_without_a_stored_eqsetup(client, env):
+    client.app.state.test_principal = principal(env[1], full_access=True, permissions={})
+    assert client.get("/api/production/equipment-setup/viewer").status_code == 200
+    assert client.post("/api/production/equipment-setup/tasks", json=payload(env)).status_code == 200

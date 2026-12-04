@@ -16,9 +16,12 @@ from app.main import app
 from app.modules.identity import domain
 from app.modules.identity.domain import ACCESS_LEVELS, FULL_ACCESS_LEVELS, LEVEL_SECTION_LABELS
 from app.modules.identity.level_migration import GATES, OLD_SECTIONS, passes_after
+from app.modules.equipment_setup import api as equipment_setup_api
 from app.modules.production import api as production_api
+from app.modules.references.add_rights import references_add_principal
 from app.modules.references.api import _map_rights
 from app.modules.shipping import api as shipping_api
+from app.modules.techcards import api as techcards_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
@@ -69,6 +72,12 @@ DEPENDENCIES = {
     "qc_norm": production_api.qc_norm_principal,
     # Печать паспортов на принтер ПК ОТК через ERP (0229, 02.12.2026): правка «ОТК» или «Производства» (PDF — passports_view).
     "passports_print": otk_passport_print.passport_queue_principal,
+    # Права наладчика (0238, 20.11.2026): «Справочник» rows added / edited without renames (`erpref` or `erprefadd` on
+    # edit), the ETK strip sizes (`techcards` or `etksizes` on edit), «Наладка оборудования» (`eqsetup`).
+    "references_add": references_add_principal,
+    "etk_sizes": techcards_api.etk_sizes_principal,
+    "eqsetup_view": equipment_setup_api.eqsetup_view_principal,
+    "eqsetup_edit": equipment_setup_api.eqsetup_edit_principal,
 }
 
 
@@ -183,8 +192,10 @@ def test_route_role_lists_are_gone():
 def test_level_sections_are_the_old_ones_without_staffdir_plus_the_split_sections():
     # «Кадры» (`hr`, 0089), «Сканирование документов» / «Печать документов» (`scan`, `print`, 0159), «Отгрузка без
     # УПД — разрешение» (`ship_no_upd`, 0162) came after the transfer: the matrix offers them, the transfer never saw them.
+    # The setter's sections (owner 20.11.2026, 0238): «ЭТК: правка размеров», «Справочник: добавление», «Наладка».
     assert set(LEVEL_SECTION_LABELS) == (set(OLD_SECTIONS) - {"staffdir"}) | {
-        "myops", "quality", "shipping_goods", "hr", "scan", "print", "ship_no_upd", "machine_control"}
+        "myops", "quality", "shipping_goods", "hr", "scan", "print", "ship_no_upd", "machine_control",
+        "etksizes", "erprefadd", "eqsetup"}
     # "admin" stays full only as the «Режим админа» session level; it is no level a person holds (14.10.2026).
     assert domain.FULL_ACCESS_LEVELS == {"superadmin", domain.ADMIN_MODE_LEVEL} == {"superadmin", "admin"}
     assert domain.LEVEL_LABELS == {
