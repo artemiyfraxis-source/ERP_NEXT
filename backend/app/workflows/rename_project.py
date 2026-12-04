@@ -154,7 +154,9 @@ _TABLES = frozenset(POLICIES) | {"audit_events", "shipments", "purchasing_intern
     "warehouse_grn_registry"}
 
 # Registration context is immutable provenance, not the current project display name.
-PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project")}
+# The partner link is keyed by the PARTNER's project number (0242): renaming our project does not rename theirs — the
+# link stays with the partner number and the next poll reports the pair as unmatched.
+PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project"), ("techcard_partner_projects", "project_key")}
 
 
 def rename_token(value: str, old: str, new: str, *, designation: bool = False) -> str:
