@@ -106,7 +106,8 @@ export const NAV: NavItem[] = [
   { id: "production", label: "Ресурсное планирование", sub: "назначение операторов · автоплан · график", permission: "production", block: "prod" },
   // «Наладка оборудования» живёт в карточке станка раздела «Оборудование» (владелец 19.11.2026): старая ссылка
   // ?section=equipmentsetup открывает «Оборудование»; пункт меню остаётся только тому, кому «Оборудование» закрыто.
-  { id: "equipmentsetup", label: "Наладка оборудования", sub: "станки · рецепты · пробные измерения", capability: "equipmentSetup", block: "prod", within: "machines", menuWithoutParent: true },
+  // Свой раздел «Доступов» — `eqsetup` (владелец 20.11.2026); сервер ещё подтверждает наладку (`capability`).
+  { id: "equipmentsetup", label: "Наладка оборудования", sub: "станки · рецепты · пробные измерения", permission: "eqsetup", capability: "equipmentSetup", block: "prod", within: "machines", menuWithoutParent: true },
   // «Оборудование» (бывшие «Станки», владелец 19.11.2026): станки цеха с управлением из ERP и без, их наладка, принтеры и
   // приборы агентов; читают мастер и монтажник.
   // ОТК (`quality`) открывает его тоже: рабочее место ВАЦ — в карточке анализатора цепей (владелец 20.11.2026).
@@ -237,7 +238,8 @@ export function runsTheSystem(principal: Principal): boolean {
 }
 
 export function hasNavAccess(principal: Principal, item: NavItem, capabilities: NavCapabilities = {}) {
-  if (item.capability) return capabilities[item.capability] === true;
+  // A capability the server confirmed is needed on top of the item's own key (`eqsetup` for «Наладка»).
+  if (item.capability && capabilities[item.capability] !== true) return false;
   if (item.fullAccessOnly) return hasFullAccess(principal);
   if (hasFullAccess(principal)) return true;
   if (item.alsoPermission?.some((key) => hasAccess(principal.permissions, key, item.minimum))) return true;

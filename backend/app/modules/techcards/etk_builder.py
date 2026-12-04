@@ -2168,12 +2168,56 @@ def _vswr_scope(control: Mapping[str, Any] | None) -> str:
 
 
 # Assembly VSWR method (СТО ФРАК-002-2026, 12.3; СТО ФРАК-003-2026, 5.8.1 (КСВН; прежний 4.8.16) «с двух концов»): a two-port sweep gives
-# S11 from side А and S22 from side Б; a one-port check with a matched load is only the agreed fallback. Torques —
-# СТО ФРАК-002-2026, appendix Б (Planar РЭ ч. 1 п. 4.6, РЭ АКМ п. 6.2.3–6.2.4). Warm-up — РЭ ч. 1, табл. 17.
+# S11 from side А and S22 from side Б; a one-port check with a matched load is only the agreed fallback. Warm-up —
+# РЭ ч. 1, табл. 17.
 VSWR_METHOD = "СТО ФРАК-002-2026"
 VSWR_TWO_ENDS = "с двух концов (S11 — сторона А, S22 — сторона Б)"
-VSWR_TORQUE = "N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м"
 VSWR_WARMUP = "не менее 40 мин"
+
+# Torque of the item's connectors mated to the ВАЦ bench — only a documented number, never a shop one (owner 04.12.2026).
+# СТО ФРАК-002-2026 ред. 3, прил. Б (Planar РЭ ч. 1 п. 4.5, 4.6; РЭ АКМ п. 6.3.3): N — 1,1–1,5 Н·м; any joint with an SMA
+# connector — 0,56 Н·м (the SMA series limit; 10.4.1 п. 3; RP-SMA too — the same 1/4"-36 nut and body, only the pin and
+# socket swapped, coordinator 04.12.2026); precision 3,5 / 2,92 / 2,4 мм mated with each other — 0,8–1,0 Н·м; BNC —
+# bayonet to the lock; TNC — by the maker's documentation. Snap-on series (MCX, SMB, FAKRA…) are not tightened. Any
+# other threaded series (UHF, F, СР-50, SSMC…) has no documented number — the maker's
+# documentation. The БД.КОАКС connector rows carry no torque column (04.12.2026), so nothing is read from them.
+TORQUE_BY_MAKER = "по документации изготовителя разъёма"
+VSWR_TORQUE = f"SMA — 0,56 Н·м; N — 1,1–1,5 Н·м; прочие — {TORQUE_BY_MAKER}"
+# The line the builder wrote before 04.12.2026 and the seed CTRL_VSWR_coax (and the production template delivered from it)
+# still carries — SMA 0,8–1,0 contradicts прил. Б. In a coaxVswr card it, like the generic line, becomes the torque of
+# the assembly's own connectors.
+VSWR_TORQUE_LEGACY = "N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м"
+_TORQUE_SERIES = (
+    (re.compile(r"^(?:RP-)?SMA\b", re.IGNORECASE), "0,56 Н·м"),
+    (re.compile(r"^N\b"), "1,1–1,5 Н·м"),
+    (re.compile(r"^(?:3[.,]5|2[.,]92|2[.,]4)\s*mm\b", re.IGNORECASE), "0,8–1,0 Н·м (в паре с SMA 0,56 Н·м)"),
+    (re.compile(r"^BNC\b", re.IGNORECASE), "байонет до фиксации"),
+    (re.compile(r"^(?:MCX|MMCX|SMB|SSMB|SMP|Fakra|HFM|MHF\d*|U\.FL|QMA)\b", re.IGNORECASE), "до фиксации защёлки"),
+)
+
+
+def _torque_series(kind: str) -> str:
+    """«SMA-male R/A» → «SMA», «RP-SMA-female» → «RP-SMA», «2.92mm-male» → «2,92 мм»."""
+    series = re.sub(r"[-\s]+(?:male|female|plug|jack)\b.*$", "", kind, flags=re.IGNORECASE).strip()
+    return re.sub(r"^(\d)[.,](\d+)\s*mm$", r"\1,\2 мм", series, flags=re.IGNORECASE)
+
+
+def vswr_torque(config: Mapping[str, Any]) -> str:
+    """The torque line of the «Подключить к ВАЦ» step for the assembly's own connector series (side А, then Б):
+    «SMA — 0,56 Н·м», «SMA — 0,56 Н·м; TNC — по документации изготовителя разъёма». No connector type known — the
+    generic прил. Б line `VSWR_TORQUE`."""
+    coax = _coax(config)
+    parts: list[str] = []
+    for key in ("sideA", "sideB"):
+        end = coax.get(key)
+        kind = coax_connector_kind(end)[0] if isinstance(end, Mapping) else ""
+        if not kind:
+            continue
+        value = next((torque for pattern, torque in _TORQUE_SERIES if pattern.search(kind)), TORQUE_BY_MAKER)
+        line = f"{_torque_series(kind) or kind} — {value}"
+        if line not in parts:
+            parts.append(line)
+    return "; ".join(parts) or VSWR_TORQUE
 
 
 def _norm_text(value: object) -> str:
@@ -3275,7 +3319,7 @@ def _short_vswr(config: Mapping[str, Any], fields: Mapping[str, Any]) -> list[di
         _step("Операция", "Подключить сторону А к порту 1, " + ("сторону В" if has_b else "второй конец")
               + " — к порту 2; резьбовые разъёмы затянуть динамометрическим ключом, защёлкивающиеся — до фиксации. "
               "Однопортовый замер с нагрузкой 50 Ом — только если сборку нельзя подключить двумя концами, с согласования "
-              "ОТК.", VSWR_TORQUE),
+              "ОТК.", vswr_torque(config)),
         _step("Контроль", check, limit or "решение ОТК"),
         _step("Операция", "Записать наибольший КСВН из S11 и S22 в графу «Факт/БРАК»; сборку с превышением нормы отложить в изолятор брака."),
     ]
@@ -3342,6 +3386,10 @@ def _typed_operation(
     if terminal_warning:
         warnings.append(terminal_warning)
     replacements = _placeholder_map(op, config, previous, result, wire_data, fields)
+    if op.get("type") == "coaxVswr":
+        # The connect step of CTRL_VSWR_coax: the torque of this assembly's connectors, not the generic line.
+        torque = vswr_torque(config)
+        replacements = {**replacements, VSWR_TORQUE_LEGACY: torque, VSWR_TORQUE: torque}
     operation = {
         "position": position, "code": code, "type": str(op.get("type") or ""),
         "side": str(op.get("side") or ""), "connector": connector,

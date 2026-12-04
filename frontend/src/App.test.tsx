@@ -208,7 +208,7 @@ it.each([404, 403, 503])("explains unavailable setup deep links (%s) without fet
   const requests: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
     const path = String(input); requests.push(path);
-    if (path === "/api/auth/me") return json(principal);
+    if (path === "/api/auth/me") return json({ ...principal, permissions: { ...principal.permissions, eqsetup: "edit" } });
     if (path.endsWith("/equipment-setup/viewer")) return json({ detail: "Сервис временно недоступен" }, status);
     return json({}, 404);
   });
@@ -220,6 +220,19 @@ it.each([404, 403, 503])("explains unavailable setup deep links (%s) without fet
   expect(requests.some(path => path.endsWith("/equipment-setup/tasks"))).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
   await waitFor(() => expect(requests.filter(path => path.endsWith("/equipment-setup/viewer"))).toHaveLength(2));
+});
+
+it("does not ask the server about setup without «Наладка оборудования» (eqsetup)", async () => {
+  const requests: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    const path = String(input); requests.push(path);
+    if (path === "/api/auth/me") return json(principal);
+    return json({}, 404);
+  });
+  window.history.replaceState({}, "", "/?section=equipmentsetup");
+  render(<App />);
+  expect(await screen.findByText("Наладка недоступна этому сотруднику.")).toBeInTheDocument();
+  expect(requests.some(path => path.includes("/equipment-setup/"))).toBe(false);
 });
 
 it("opens «Оборудование» for the old setup link of a person who sees it", async () => {
@@ -243,7 +256,7 @@ it("opens «Оборудование» for the old setup link of a person who se
 });
 
 it("discards setup discovery from the previous principal when admin mode changes", async () => {
-  const base = as("operator", {}, { can_admin_mode: true, admin_mode: false });
+  const base = as("operator", { eqsetup: "edit" }, { can_admin_mode: true, admin_mode: false });
   let releaseOld!: (value: Response) => void;
   const oldViewer = new Promise<Response>(resolve => { releaseOld = resolve; });
   let calls = 0;
