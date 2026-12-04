@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.passport_documents import RegisterItem, passport_register
 from app.modules.production.qc_items import SAMPLE_MODES, latest_reviews, vswr_withheld
+from app.modules.production.vswr import HELD as VSWR_HELD, HELD_NAME
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.shared.http_auth import Principal, section_allowed
 from app.shared.public_url import item_passport_url
@@ -37,9 +38,11 @@ passports_principal = passport_print_principal   # один вход: просм
 ISSUED, READY, REJECTED, UNMEASURED, NO_NUMBER = "issued", "ready", "rejected", "unmeasured", "no_number"
 NOT_ACCEPTED = "not_accepted"   # изделие без замера КСВН ещё не принято ОТК (паспорт — после приёмки)
 BORDER = "border"   # «на границе допуска» (СТО ФРАК-002-2026 п. 13.3): паспорта нет до перемера или решения контролёра
+# «Годно» через переход без подтверждённых данных (СТО ФРАК-002, #1151): паспорта нет до подтверждения контролёра.
+HELD = "held"
 ACCEPTED_OPEN_BOX = "accepted_open_box"   # принято по изделию, коробка ещё не принята: паспорт уже напечатан
 PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
-REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", UNMEASURED: "не измерено",
+REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан"}
 
 
@@ -96,9 +99,11 @@ def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[Reg
         if measured:
             if all(value == "pass" for value in measured):
                 return READY
-            return BORDER if "border" in measured and "fail" not in measured else REJECTED
+            if "fail" in measured:
+                return REJECTED
+            return BORDER if "border" in measured else HELD if VSWR_HELD in measured else REJECTED
     if verdict is not None:
-        return {"pass": READY, "border": BORDER}.get(verdict, REJECTED)
+        return {"pass": READY, "border": BORDER, VSWR_HELD: HELD}.get(verdict, REJECTED)
     if control is not None and control.get("mode") != "none" and vswr_in_sample(control, item.position):
         # ЭТК велит мерить это изделие: без годного замера паспорта нет, даже принятому ОТК (координатор 03.12.2026).
         return UNMEASURED

@@ -70,7 +70,7 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
           <button type="button" className="vna-kb-pick" aria-pressed={serial.position === current}
             onClick={() => onPick(otkTarget(task, serial))}>
             <strong>{serialName(serial)}</strong>
-            <span>{latest ? <><span className="status-chip" data-tone={VERDICT_TONES[latest.verdict]}>{VERDICT_WORDS[latest.verdict]}</span>
+            <span>{latest ? <><span className="status-chip" data-tone={VERDICT_TONES[latest.verdict]}>{latest.awaits_confirmation ? "Ждёт подтверждения" : VERDICT_WORDS[latest.verdict]}</span>
               {" "}<span className="num">{vswrText(latest.max_vswr)}</span></> : <span className="muted-text">ждёт замера</span>}</span>
           </button>
           {latest && <button type="button" className="secondary small" onClick={() => void passport(serial.position)}
@@ -99,7 +99,10 @@ export function VerdictBoard({ item, plan, running, hint }: {
 }) {
   const verdict = item?.verdict ?? null;
   const norm = verdict?.norm_vswr ?? plan?.norm_vswr ?? null;
-  const big = running ? { word: "ИДЁТ ЗАМЕР", tone: "neutral" } : verdict ? VERDICT_BIG[verdict.code] : { word: "ЖДЁТ ЗАМЕРА", tone: "neutral" };
+  // «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — совещательное: решает контролёр ОТК.
+  const big = running ? { word: "ИДЁТ ЗАМЕР", tone: "neutral" }
+    : verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
+      : verdict ? VERDICT_BIG[verdict.code] : { word: "ЖДЁТ ЗАМЕРА", tone: "neutral" };
   const margin = verdict?.worst_vswr != null && norm !== null ? norm - verdict.worst_vswr : null;
   return <section className="vna-verdict" data-tone={big.tone} aria-label="Результат замера">
     <div className="vna-verdict-head" role="status">
@@ -114,6 +117,9 @@ export function VerdictBoard({ item, plan, running, hint }: {
         </> : <span className="num">{norm !== null ? `Норма КСВН ≤ ${vswrText(norm)}` : "Норма не задана — вердикт не ставится"}
           {plan ? ` · ${mhzText(plan.band_mhz[0])}–${mhzText(plan.band_mhz[1])} МГц` : ""}</span>}
         {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+        {verdict?.confirmation_needed && verdict.confirmation_text
+          && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
+        {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}
         {verdict?.instrument_check && <InstrumentCheckLine check={verdict.instrument_check} />}
         {hint && <span className="vna-verdict-hint">{hint}</span>}
       </div>

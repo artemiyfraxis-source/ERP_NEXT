@@ -52,19 +52,30 @@ PORT_TO_END = {"1": "А", "2": "Б"}
 ARINST_COMMISSIONING = ("Сохранение Arinst заблокировано: требуется стендовое сравнение "
                         "с подтверждёнными характеристиками калибровочных мер")
 ARINST_RAW_EVIDENCE = "arinst-native-bench-2026-11-23"
+# СТО прил. Б: any joint with an SMA side — 0,56 Н·м (the SMA cable plug on a 3,5 мм ACM port included); a precision
+# 3,5 мм pair without SMA (the ACM on a 3,5 мм port adapter СИ.006/СИ.007) — 0,9 Н·м, the 6650F27 wrench.
+TORQUE_SMA = "0,56 Н·м"
+TORQUE_PRECISION = "0,9 Н·м"
 CONNECT_ACM = ("Подключите АКМ к концам обоих кабелей (порт 1 АКМ — к кабелю порта 1), не сдвигая кабели; "
-               "вилки SMA кабелей на портах АКМ затяните моментом SMA — 0,56 Н·м (СТО п. 11.2, прил. Б)")
+               f"вилки SMA кабелей на портах АКМ затяните моментом SMA — {TORQUE_SMA} (СТО п. 11.2, прил. Б)")
 
 
 def connect_acm_text(snapshot: dict) -> str:
-    """The ACM connection hint; with permanent port adapters (СИ.006/СИ.007, owner 03.12.2026) the ACM goes onto
-    their outer ends, the cables stay as they are. Old snapshots (no `port_adapter`) keep the cable-end text."""
+    """The ACM connection hint, port by port. A port whose cable carries a permanent port adapter (СИ.006/СИ.007, owner
+    03.12.2026) takes the ACM on the adapter's outer 3,5 мм end — 3,5 мм to 3,5 мм, 0,9 Н·м; a port without one takes it
+    on the SMA cable plug — 0,56 Н·м (СТО прил. Б). Old snapshots (no `port_adapter`) keep the cable-end text."""
     adapters = [(c.get("port_adapter") or {}).get("inventory_number") for c in snapshot.get("cables") or ()]
-    if len(adapters) != 2 or not all(adapters):
+    adapters = (adapters + [None, None])[:2]
+    if not any(adapters):
         return CONNECT_ACM
-    return (f"Подключите АКМ к внешним концам {adapters[0]} (порт 1) и {adapters[1]} (порт 2) — они постоянно стоят на "
-            "кабелях; порт 1 АКМ — к порту 1, не сдвигая кабели; разъёмы 3,5 мм затяните моментом SMA — 0,56 Н·м "
-            "(СТО п. 11.2, прил. Б)")
+    if all(adapters):
+        return (f"Подключите АКМ к внешним концам {adapters[0]} (порт 1) и {adapters[1]} (порт 2) — они постоянно стоят "
+                "на кабелях; порт 1 АКМ — к порту 1, не сдвигая кабели; соединения 3,5 мм — 3,5 мм затяните моментом "
+                f"{TORQUE_PRECISION} (ключ из набора 6650F27; СТО п. 11.2, прил. Б)")
+    ports = [f"порт {i} АКМ — к внешнему концу {number} (3,5 мм — 3,5 мм, {TORQUE_PRECISION}, ключ из набора 6650F27)"
+             if number else f"порт {i} АКМ — к кабелю порта {i} (вилка SMA, {TORQUE_SMA})"
+             for i, number in enumerate(adapters, start=1)]
+    return f"Подключите АКМ, не сдвигая кабели: {'; '.join(ports)} (СТО п. 11.2, прил. Б)"
 
 
 KIT_ORDER = tuple((kind, port) for port in (1, 2) for kind in ("OPEN", "SHORT", "LOAD")) + (("THRU", 0),)

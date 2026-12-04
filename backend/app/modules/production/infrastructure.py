@@ -75,7 +75,7 @@ from .traceability import (
     next_box_code,
     operator_short_code,
 )
-from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
+from .vswr import HELD, LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
@@ -2609,11 +2609,14 @@ class SqlAlchemyVswrRepository:
         rows = self.session.execute(select(
             ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
             ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
+            ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(list(serial_ids))))
         latest: dict[UUID, tuple[int, str]] = {}
-        for serial_id, attempt, verdict, loss in rows:
+        for serial_id, attempt, verdict, loss, manual, meta in rows:
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                latest[serial_id] = (attempt, VswrVerdict.FAIL.value if loss == LossVerdict.FAIL.value else verdict)
+                # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — as «на границе».
+                ready = readiness(verdict, loss, manual, meta)
+                latest[serial_id] = (attempt, VswrVerdict.BORDER.value if ready == HELD else ready)
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:

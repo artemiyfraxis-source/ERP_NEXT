@@ -49,7 +49,7 @@ from app.modules.production.qc_items import (
     vswr_withheld,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
-from app.modules.production.vswr import VERDICT_NAMES, LossVerdict, VswrMeasurement, VswrVerdict
+from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL
@@ -259,7 +259,7 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
     return {
         "id": str(item.id), "attempt": item.attempt, "max_vswr": float(item.max_vswr),
         "max_vswr_mhz": float(item.max_vswr_mhz), "norm_vswr_max": float(item.norm_vswr_max) if item.norm_vswr_max is not None else None,
-        "verdict": item.outcome.value, "verdict_name": VERDICT_NAMES[item.outcome], "measured_at": item.measured_at.isoformat(),
+        "verdict": item.outcome.value, "verdict_name": verdict_name(item), "measured_at": item.measured_at.isoformat(),
         "loss_verdict": item.loss_verdict.value,
         "inspector": item.inspector_name,
         "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
