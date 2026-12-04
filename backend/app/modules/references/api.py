@@ -20,6 +20,8 @@ from app.shared.http_auth import (
     references_maps_view_principal, references_view_principal, refuse_api_tokens,
 )
 
+from .add_rights import refuse_moves, refuse_renames, references_add_principal
+
 from .application import (
     ColumnCommand, CreateRecordCommand, EditRecordCommand, FieldEdit, ReferencePair, ReplaceMapsCommand, ReplaceSnapshotCommand, TechRecordInput,
     SetCoaxDiametersCommand, SetCoveringGroupCommand, StaleRecordError, UnitOfWork, create_record, edit_record, list_cables,
@@ -808,10 +810,15 @@ def put_covering_group(
 def edit_tech_record(
     record_id: UUID,
     payload: RecordEditPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
+    with uow_factory() as uow:
+        current = uow.tech_operations.get(record_id)
+    edits = [(item.field, item.value) for item in payload.edits]
+    refuse_renames(principal, current, edits)
+    refuse_moves(principal, current, edits)
     record = _run_edit(lambda: edit_record(EditRecordCommand(
         record_id=record_id,
         edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.edits),
@@ -895,7 +902,7 @@ def put_column_view(
 @router.post("/tech-operations", status_code=201)
 def create_tech_record(
     payload: RecordCreatePayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -980,7 +987,7 @@ def _tab_of(value: str | None) -> TechOperationTab | None:
 def link_stock(
     payload: StockLinkPayload,
     request: Request,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -991,6 +998,12 @@ def link_stock(
     article = read_stock_article(warehouse, payload.lot_id)
     if article is None:
         raise HTTPException(status_code=404, detail="Партия склада не найдена")
+    if payload.record_id is not None and payload.edits:
+        with uow_factory() as uow:
+            current = uow.tech_operations.get(payload.record_id)
+        edits = [(item.field, item.value) for item in payload.edits]
+        refuse_renames(principal, current, edits)
+        refuse_moves(principal, current, edits)
     result = _run_edit(lambda: link_stock_article(LinkStockCommand(
         article=article, actor=principal.actor, now=now, record_id=payload.record_id, tab=tab,
         fields=payload.fields, edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.edits),
@@ -1032,7 +1045,7 @@ def equipment_number(
 @router.post("/tech-operations/{record_id}/duplicate", status_code=201)
 def duplicate_tech_record(
     record_id: UUID,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1097,7 +1110,7 @@ def crimp_list(
 @router.post("/tech-operations/{record_id}/crimps/terminals/{terminal_id}")
 def crimp_add_terminal(
     record_id: UUID, terminal_id: UUID,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:
@@ -1118,7 +1131,7 @@ def crimp_remove_terminal(
 @router.post("/tech-operations/{record_id}/crimps/targets")
 def crimp_add_target(
     record_id: UUID, payload: TargetPayload,
-    principal: Annotated[Principal, Depends(references_edit_principal)],
+    principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
 ) -> dict:

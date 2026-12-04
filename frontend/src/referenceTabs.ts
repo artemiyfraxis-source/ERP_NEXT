@@ -67,3 +67,18 @@ export const REFERENCE_TAB_GROUPS: ReadonlyArray<{ title: string; tabs: TabDef[]
 export function referenceTabKey(tab: DbTab): "erptctpl" | "erpref" {
   return tab === "templates" || tab === "connectors" ? "erptctpl" : "erpref";
 }
+
+/** «Справочник: добавление (без переименования и удаления)» (`erprefadd`, владелец 20.11.2026): `edit` — rows are added
+ *  and their cells changed, `full` («Справочник» на правку) — also renamed, deleted, columns and file loads. */
+export function referenceRights(permissions: Partial<Record<string, string>>): { edit: boolean; full: boolean } {
+  const full = permissions.erpref === "edit";
+  return { full, edit: full || permissions.erprefadd === "edit" };
+}
+
+/** The cells that name a row (backend references/add_rights.py IDENTITY_FIELDS; the server decides, this only keeps
+ *  them read-only for an add-only editor): name, mark, article, number / code. */
+const IDENTITY_FIELDS = new Set(["Наименование", "Наменование", "Марка", "Для базы", "opName", "Артикул",
+  "Артикул поставщика", "terArticle", "terArticleBag", "coaxArticle", "opNumber", "Инв. номер", "Код в базе терминалов"]);
+export function isIdentityField(field: string): boolean {
+  return IDENTITY_FIELDS.has(field) || /^(артикул|наименование|наменование|марка|название|номер$)/i.test(field.trim());
+}

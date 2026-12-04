@@ -760,8 +760,8 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
   const [kdIndex, setKdIndex] = useState("");
   const [stagePick, setStagePick] = useState<{ assembly: KitsetAssembly; value: string } | null>(null);
   const [progressPick, setProgressPick] = useState<string | null>(null);
-  async function applyKbStage(assembly: KitsetAssembly, value: string, reason: string, previewToken: string, confirmCancel: boolean) {
-    const result = await kitsetsApi.mark(card.project, { kb: assembly.index, kind: "stage", value, text: "", reason, preview_token: previewToken, ...(confirmCancel ? { confirm_cancel: true } : {}) });
+  async function applyKbStage(assembly: KitsetAssembly, value: string, reason: string, previewToken: string, confirmCancel: boolean, confirmNotReady: boolean) {
+    const result = await kitsetsApi.mark(card.project, { kb: assembly.index, kind: "stage", value, text: "", reason, preview_token: previewToken, ...(confirmCancel ? { confirm_cancel: true } : {}), ...(confirmNotReady ? { confirm_not_ready: true } : {}) });
     setStagePick(null);
     setNote(result.msg || `${assembly.index}: этап — ${value === STAGE_AUTO ? "по фактам" : value}`);
     await reload();
@@ -927,7 +927,7 @@ function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openG
     {stagePick && <StageChangeDialog project={card.project} kb={stagePick.assembly.index}
       current={stagePick.assembly.stage?.status || "—"} value={stagePick.value}
       loadPreview={() => kitsetsApi.stagePreview(card.project, stagePick.value, stagePick.assembly.index)}
-      apply={(reason, token, confirmCancel) => applyKbStage(stagePick.assembly, stagePick.value, reason, token, confirmCancel)} onClose={() => setStagePick(null)} />}
+      apply={(reason, token, confirmCancel, confirmNotReady) => applyKbStage(stagePick.assembly, stagePick.value, reason, token, confirmCancel, confirmNotReady)} onClose={() => setStagePick(null)} />}
     {progressPick && <StageChangeDialog progressOnly project={card.project} kb={progressPick}
       loadProgress={() => kitsetsApi.kbProgress(card.project, progressPick)}
       applyProgress={async (changes, sequence, run) => {

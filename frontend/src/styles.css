@@ -2918,6 +2918,11 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .etk-op-head .etk-conn { color: var(--muted-foreground); font-weight: 500; }
 .etk-op-head small { color: var(--muted-foreground); font-size: 12px; }
 .etk-op-head code { color: var(--fg-teal-2); font-weight: 600; }
+/* «ЭТК: правка размеров» — the setter's strip inputs in the operation header, beside the strip values. */
+.etk-op-head > .etk-sizes { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px; }
+.etk-sizes label { display: grid; gap: 2px; }
+.etk-sizes input { width: 7.5rem; font-variant-numeric: tabular-nums; }
+.etk-sizes .error-banner { flex-basis: 100%; margin: 0; }
 .etk-op .etk-chips { margin: 0; }
 .etk-op .etk-flow { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 0; gap: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .etk-op .etk-block { border-radius: 0; background: none; padding: 10px 12px; font-size: 12.5px; border-left: 1px solid var(--border); }
@@ -4651,6 +4656,10 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .stage-dialog-body { display: grid; gap: 10px; max-height: calc(100vh - 240px); overflow-y: auto; overflow-x: hidden; padding-right: 2px; min-width: 0; }
 .stage-dialog-kbs { table-layout: auto; }
 .stage-dialog-kbs td, .stage-dialog-kbs th { overflow-wrap: anywhere; }
+.stage-dialog-ready .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stage-dialog-ready, .stage-dialog-ready th, .stage-dialog-ready td { background: transparent; color: var(--foreground); }
+.stage-dialog-ready thead th { color: var(--muted-foreground); }
+.stage-dialog-warn .stage-dialog-ready { margin: 4px 0 6px; }
 .stage-cascade { display: grid; gap: 6px; font-size: 13px; }
 .stage-cascade h3 { margin: 0 0 2px; font-size: 13px; font-weight: 600; }
 .stage-cascade ul { margin: 2px 0 0; padding-left: 18px; }
@@ -5515,9 +5524,11 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-chain { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 24px; }
 .vna-bench-chain label, .vna-bench-fmax { display: grid; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
 .vna-bench-fixture { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.vna-bench-fixture select { min-width: 260px; max-width: 420px; }
+.vna-bench-fixture select, .vna-bench-pair select { min-width: 280px; max-width: 340px; }
+.vna-bench-halves { display: grid; gap: 2px; font-size: 13px; }
+.vna-bench-halves p { margin: 0; }
 .vna-bench-fmax input { width: 120px; font-variant-numeric: tabular-nums; }
-.vna-bench-chain label.vna-bench-check { display: flex; align-items: center; gap: 4px; padding-bottom: 8px; font-size: 13px; color: var(--foreground); }
+.vna-bench-chain label.vna-bench-check { display: flex; align-items: center; gap: 4px; white-space: nowrap; padding-bottom: 8px; font-size: 13px; color: var(--foreground); }
 .vna-bench-recorded { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .vna-bench-body { display: grid; gap: 12px; min-width: 0; }
 .vna-bench-target > button, .vna-bench-result > button, .vna-bench-start > button { justify-self: start; }
@@ -5590,3 +5601,6 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .passport-actions .link-button { padding: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .passport-actions .link-button:hover { text-decoration: underline; }
 @media (pointer: coarse) { .passport-actions .link-button { display: inline-flex; align-items: center; min-height: 40px; } }
+.vna-bench-fixture-chain { display: grid; gap: 4px; align-content: start; }
+.vna-bench-side-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+.vna-bench-fixture-chain .link-button { padding: 0; justify-self: start; font-size: 13px; }

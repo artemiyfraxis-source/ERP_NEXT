@@ -31,6 +31,21 @@ class SessionConflict(ValueError):
     pass
 
 
+# «Закрыть без ВАЦ» (04.12.2026): a Planar session stopped while its VNA was gone ends `aborted` without the operator's
+# backup loaded. The agent (≥ 2.15.0) keeps its owner.json and restores the settings itself when the VNA is back; until
+# then — or an admin's waiver for a lost backup — no new session opens on that instrument.
+UNRESTORED_REASON = "Закрыто без ВАЦ"
+UNRESTORED_ERROR = "Закрыто без ВАЦ: настройки ВАЦ не восстановлены"
+UNRESTORED_FENCE = "ВАЦ ждёт восстановления настроек прошлого сеанса (закрыт без ВАЦ)"
+
+
+def closed_unrestored(state: str, snapshot: dict | None) -> bool:
+    """The session was closed without its VNA and the settings were neither restored by the agent nor waived."""
+    snapshot = snapshot or {}
+    return (state == "aborted" and bool(snapshot.get("unrestored"))
+            and not snapshot.get("restored_at") and not snapshot.get("waived"))
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 

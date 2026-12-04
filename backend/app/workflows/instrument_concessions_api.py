@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory
@@ -174,7 +174,11 @@ def grant_concession(instrument_id: UUID, payload: GrantPayload,
             result = _bound(item, rf, measured, payload.fmax_ghz)
             if not result.allowed:
                 raise ProductionValidationError(result.refusal)
-            bench_item = session.scalar(select(VnaBenchItemRow.id).where(VnaBenchItemRow.recorded_file_id == file_id))
+            # The bench row of the file: its own `recorded_file_id`, or — for the partner B of a split pair (T6) — the
+            # `pair_file_id` kept in the row's result (the row's instrument is the pair's item A).
+            bench_item = session.scalar(select(VnaBenchItemRow.id).where(or_(
+                VnaBenchItemRow.recorded_file_id == file_id,
+                VnaBenchItemRow.result["pair_file_id"].as_string() == str(file_id))).limit(1))
             row = InstrumentConcessionRow(
                 id=uuid4(), instrument_id=item.id, file_id=file_id, bench_item_id=bench_item,
                 fmax_ghz=payload.fmax_ghz, worst_vswr=result.worst_vswr, worst_vswr_ghz=result.worst_vswr_ghz,
