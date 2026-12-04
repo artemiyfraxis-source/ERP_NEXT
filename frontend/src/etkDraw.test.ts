@@ -526,7 +526,9 @@ describe("FAKRA cut parameters and strip sketches", () => {
       expect(drawing).toContain(label);
     const params = JSON.stringify(etkParams(operation));
     for (const value of ["12,7 ±0,4", "7,6 ±0,4", "13,3 ±0,4", "8,1 ±0,4"])
-      expect(params).toContain(value);
+      expect(params).not.toContain(value); // геометрия — только в эскизе
+    expect(params).not.toContain("от торца");
+    expect(params).toContain("Разъём");
     expect(drawing + params).not.toMatch(/Источник:|Исходные размеры|Контроль разделки|X =|Y =|Z =/);
     expect(JSON.stringify(operation)).toBe(before);
   });
@@ -553,7 +555,7 @@ describe("FAKRA cut parameters and strip sketches", () => {
   it("shows the cutter only the cut length, not the finished length or allowances (owner 17.11)", () => {
     const params = etkParams({ type: "coaxCut", fields: { finishedLength: 4800, lPlusA: 30, lPlusB: 25, lengthKd: "4855мм", cutTolerance: "0…+5 мм", drawingTolerance: "0…+10 мм" } });
     expect(JSON.stringify(params)).not.toContain("Длина готового изделия L");
-    expect(JSON.stringify(params)).not.toContain("Припуск");
+    expect(JSON.stringify(params)).not.toMatch(/Припуск|L по КД|Допуск изделия/);
     expect(JSON.stringify(params)).toContain("Длина реза");
     expect(JSON.stringify(params)).toContain("4855мм");
   });
