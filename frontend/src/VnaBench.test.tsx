@@ -580,12 +580,19 @@ it("records a final adapter verdict and prints its label", async () => {
     connections: [{ no: 1, status: "passed", max_vswr: 1.04, max_mhz: 18000, measured_at: null }],
     verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
   });
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [done] }) }));
+  // The server is one source of truth: a late plan makes the screen call «preview», which must answer the state as it is
+  // now (recorded or not) — a fixed unrecorded answer made the test depend on whether the plan beat the «Сохранить» click.
+  let server = state({ session: session({ steps: allPassed, items: [done] }) });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => server);
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => server);
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
-  const record = vi.spyOn(vnaBenchApi, "record").mockResolvedValue(state({ session: session({ steps: allPassed,
-    items: [{ ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" }] }) }));
+  const record = vi.spyOn(vnaBenchApi, "record").mockImplementation(async () => {
+    server = state({ session: session({ steps: allPassed,
+      items: [{ ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" }] }) });
+    return server;
+  });
   const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue({ status: "queued", job_ids: ["j1"] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
@@ -836,7 +843,11 @@ it("is switched on only when the server answers the bench state", async () => {
 it("measures the same object again after a final verdict, with its chain", async () => {
   const done = item({ connections: [{ no: 1, status: "failed", max_vswr: 1.2, max_mhz: 9000, measured_at: null }],
     verdict: { code: "fail", worst_vswr: 1.2, worst_mhz: 9000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true } });
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [done] }) }));
+  // The server is one source of truth: a late plan makes the screen call «preview», which must answer the state as it is
+  // now (recorded or not) — a fixed unrecorded answer made the test depend on whether the plan beat the «Сохранить» click.
+  let server = state({ session: session({ steps: allPassed, items: [done] }) });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => server);
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => server);
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
