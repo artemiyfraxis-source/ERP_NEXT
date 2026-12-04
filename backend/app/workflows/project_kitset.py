@@ -140,6 +140,7 @@ from app.workflows import stage_cascade
 from app.workflows.kitset_reserve import ConcurrentKitsetUpdate
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_calc import PROJECT_SHEET, SPEC_SHEET, parse_calc_sheets
+from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
 from app.modules.techcards.kitsets import (
     CalcKitset,
     KitAssembly,
@@ -259,6 +260,8 @@ def read_calc_ops(
     """Листы КБn расчёта одним чтением (`tcCalcOps_` на все сборки) → {КБn: строки}; лист, которого нет, — пусто.
     None — прочитать не удалось: генератор тогда не ждёт, а карточка помнит, что листы ещё не читались."""
     source = str(calc_source or "")
+    if source.startswith(CALC_SOURCE_PREFIX):
+        return {}  # a project from the partner's ERP has no Google calc: never read
     spreadsheet_id = spreadsheet_id_from_url(source) or source
     names = tuple(dict.fromkeys(str(index or "") for index in indexes if index))
     if not spreadsheet_id or not names:
@@ -279,6 +282,8 @@ def assembly_calc_ops(
     расчёта один раз, и результат запоминается в карточке: следующее открытие генератора Google не ждёт."""
     if assembly.calc_ops is not None:
         return [dict(row) for row in assembly.calc_ops]
+    if str(kitset.calc_source or "").startswith(CALC_SOURCE_PREFIX):
+        return []  # a project from the partner's ERP: no Google calc, nothing to cache
     ops = read_calc_ops(kitset.calc_source, [assembly.index], reader)
     if ops is None:
         return []

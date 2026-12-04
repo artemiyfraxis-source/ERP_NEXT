@@ -12,7 +12,7 @@ from app.modules.techcards.kitsets import (
 from app.modules.techcards.kitset_infrastructure import _component, _component_json
 from app.modules.techcards.partner_feed import (
     ADDED, ADOPTED, AMBIGUOUS, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, ASSEMBLY_KEPT, COMPOSITION_CHANGES, DIVERGED, DROPPED,
-    KEPT, LINKED, REPLACED, SPELLING, MATCHED, MATCHED_SHORT, OURS_ONLY,
+    KEPT, LINKED, REPLACED, ROW_KEPT, SPELLING, MATCHED, MATCHED_SHORT, OURS_ONLY,
     PARTNER_ONLY, PER_MISSING, RUN, RUN_KEPT, UNKNOWN_TYPE, UPDATED, PartnerFeedError, empty_articles,
     customer_key, is_test_counterparty, match_report, missing_per, missing_poll, parse_feed, unknown_types, write_from_partner,
 )
@@ -342,7 +342,7 @@ def test_first_contact_keeps_a_set_value_of_ours_and_takes_the_partner_value_onl
     ))])
     # A marker: the partner says 0,01 a piece, we have 1 — ours stays, the partner value is stored and reported.
     merge = write_from_partner(partner(kb("КБ1", 10, component("A", per="0.01"), component("Z", per=1))),
-                               current, who="Лента", now=NOW)
+                               current, who="Лента", now=NOW, first_contact=True)
     first, unset = merge.kitset.assemblies[0].components
     assert (first.per_unit, first.src_per, first.lot, first.name, first.link) == (
         Decimal("1"), Decimal("0.01"), lot, "Куплено так", "https://shop/a")
@@ -619,3 +619,56 @@ def test_a_malformed_deadline_rejects_only_its_project(value):
     parsed = parse_feed(feed(project("708К.1", deadline=value), project("709К.1")))
     assert [item.number for item in parsed.projects] == ["709К.1"]
     assert "deadline" in parsed.rejected[0].reason
+
+
+# ── round 5: dashes, first contact never zeroes a row of ours ──
+
+
+@pytest.mark.parametrize("dash", ["-", "‐", "‑", "‒", "–", "—", "―", "−", "－"])
+def test_any_dash_is_the_same_article(dash):
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (row("QX7-2S", "2", src="2"),))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component(f"QX7{dash}2S", per=2))), current, who="Лента", now=NOW)
+    (kept,) = merge.kitset.assemblies[0].components
+    assert kept.article == "QX7-2S" and kept.per_unit == 2 and merge.changes == ()
+
+
+@pytest.mark.parametrize("ours_art, theirs_art", [
+    ("KLM-4321", "KLM4321"), ("KLM4321", "KLM–4321"), ("KLM-43-21", "KLM4321"), ("KLM—4321", "klm4321"),
+])
+def test_a_dash_dropped_or_added_is_a_loose_spelling_of_the_same_row(ours_art, theirs_art):
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (row(ours_art, "5", src="5"),))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component(theirs_art, per=5))), current, who="Лента", now=NOW)
+    (kept,) = merge.kitset.assemblies[0].components
+    assert (kept.article, kept.per_unit) == (ours_art, 5)
+    assert [change.kind for change in merge.changes] == [SPELLING]
+
+
+def test_first_contact_keeps_rows_spelled_with_other_dashes_and_their_grn():
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-5")
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
+        row("QX7-2S", "2", lot=lot), row("KLM-4321", "5")))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("QX7–2S", per=1), component("KLM4321", per=1))),
+                               current, who="Лента", now=NOW, first_contact=True)
+    first, second = merge.kitset.assemblies[0].components
+    assert (first.article, first.per_unit, first.lot) == ("QX7-2S", 2, lot)
+    assert (second.article, second.per_unit) == ("KLM-4321", 5)
+    assert not any(change.kind in (ADDED, DROPPED, REPLACED) for change in merge.changes)
+
+
+def test_first_contact_never_zeroes_an_unmatched_or_ambiguous_row_of_ours_and_still_adds_the_partner_rows():
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-6")
+    long_, short_, other = (row("ТУТ 7/3,5ММ СИНЯЯ ДЛИННАЯ", "1", lot=lot), row("ТУТ 7/3,5ММ СИНЯЯ КОРОТКАЯ", "2"),
+                            row("RST-9001", "3", lot=lot))
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (long_, short_, other))])
+    partner_rows = (component("ТУТ 7/3,5ММ, СИНЯЯ", per=1), component("UVW-8002", per=4))
+    first = write_from_partner(partner(kb("КБ1", 10, *partner_rows)), current, who="Лента", now=NOW, first_contact=True)
+    components = first.kitset.assemblies[0].components
+    assert components[:3] == (long_, short_, other)  # ours exactly as they were: numbers, ГРН
+    assert [item.article for item in components[3:]] == ["ТУТ 7/3,5ММ, СИНЯЯ", "UVW-8002"]
+    kinds = [change.kind for change in first.changes]
+    assert kinds.count(ROW_KEPT) == 3 and kinds.count(AMBIGUOUS) == 2 and kinds.count(ADDED) == 2
+    assert REPLACED not in kinds and DROPPED not in kinds
+    # Not the first contact: the same rows are zeroed and the bound ones are a reported «замена».
+    later = write_from_partner(partner(kb("КБ1", 10, *partner_rows)), current, who="Лента", now=NOW)
+    assert [item.per_unit for item in later.kitset.assemblies[0].components[:3]] == [0, 0, 0]
+    assert [change.kind for change in later.changes].count(REPLACED) == 2

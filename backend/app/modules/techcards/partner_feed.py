@@ -249,9 +249,13 @@ def _index(value: object) -> str:
     return re.sub(r"\s+", "", str(value or "")).upper()
 
 
+# Every Unicode dash and minus a spelling may carry («DF13–2S», «DF13‑2S»): one «-» for the exact match.
+_DASHES = re.compile(r"[\u002d\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2043\u2212\ufe58\ufe63\uff0d]")
+
+
 def _art_key(value: object) -> str:
-    """Rows match on КБ + article; spacing and case of the article do not split a row in two."""
-    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+    """Rows match on КБ + article; spacing, case and the dash variant of the article do not split a row in two."""
+    return _DASHES.sub("-", re.sub(r"\s+", " ", str(value or "")).strip().casefold())
 
 
 def _drawing_key(value: object) -> str:
@@ -608,6 +612,7 @@ SPELLING = "art_spelling"  # matched on a loose spelling of the article: our art
 AMBIGUOUS = "art_ambiguous"  # a loose spelling fits several rows: nothing matched by it
 REPLACED = "replaced"  # «замена»: a row with a bound ГРН the partner no longer lists → 0
 ASSEMBLY_KEPT = "assembly_kept"  # first contact: a КБ only ours stays as it is
+ROW_KEPT = "row_kept"  # first contact: a row of ours the partner composition does not match stays as it is
 
 COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, REPLACED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
 
@@ -651,8 +656,10 @@ LOOSE_MIN = 4  # a shorter loose article («A», «X1») matches nothing loosely
 
 
 def _loose(value: object) -> str:
-    """The article for a loose match: case, «ё», spaces, commas and quotes out, a leading type word dropped."""
-    text = re.sub(r"[\s,;:\"'«»“”„()]+", " ", str(value or "").casefold().replace("ё", "е")).strip()
+    """The article for a loose match: case, «ё», spaces, commas, quotes and dashes out («ABC-1234» = «ABC1234»), a
+    leading type word dropped."""
+    text = _DASHES.sub("", str(value or "").casefold().replace("ё", "е"))
+    text = re.sub(r"[\s,;:\"'«»“”„()]+", " ", text).strip()
     for word in _TYPE_WORDS:
         if text.startswith(word + " "):
             return text[len(word) + 1:]
@@ -717,8 +724,9 @@ def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, 
 
 
 class _Merge:
-    def __init__(self) -> None:
+    def __init__(self, first_contact: bool = False) -> None:
         self.changes: list[RowChange] = []
+        self.first_contact = first_contact
 
     def note(self, kind: str, index: str, article: str = "", detail: str = "") -> None:
         self.changes.append(RowChange(kind, index, article, detail))
@@ -824,6 +832,14 @@ class _Merge:
         # Строки остаются на своих местах (номера kit-N генератора не сдвигаются), новые встают в конец.
         for position, row in enumerate(previous.components):
             found = matched.get(position)
+            if found is None and self.first_contact:
+                # First contact: a row of ours the partner does not match (another spelling, an ambiguous one) is
+                # reported and left exactly as it is — its number, ГРН and reserve too.
+                if not row.manual and row.per_unit != 0:
+                    self.note(ROW_KEPT, previous.index, row.article,
+                              "у партнёра не сопоставлена — оставлена как есть (первый контакт)")
+                components.append(row)
+                continue
             if found is None:
                 components.append(self.dropped_row(previous.index, row))
                 continue
@@ -856,9 +872,10 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     `tolling` rows are written with the flag — supply, issue and reserves skip them. Every assembly, a dropped one
     too, gets `calc_ops` () where none were read: a partner project never reads a Google calc.
 
-    `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours is reported and
-    left as it is, never zeroed (`ASSEMBLY_KEPT`)."""
-    merge = _Merge()
+    `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours (`ASSEMBLY_KEPT`)
+    and a row of ours the partner does not match in a shared КБ (`ROW_KEPT`) are reported and left as they are, never
+    zeroed; the partner's unmatched rows are still added."""
+    merge = _Merge(first_contact)
     assemblies: list[KitAssembly] = []
     for previous in current.assemblies if current is not None else ():
         partner = project.assembly(previous.index)

@@ -443,7 +443,7 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     # First contact: ours set and differing — ours kept, the partner's value stored for the next poll.
     assert _per(ours, "КБ1", "B") == 3
     assert next(row for row in ours.assembly("КБ1").components if row.article == "B").src_per == 5
-    assert _per(ours, "КБ1", "C") == 0  # dropped by the partner
+    assert _per(ours, "КБ1", "C") == 1  # first contact: a row of ours the partner does not list is reported, kept
     assert _per(ours, "КБ1", "M") == 1  # added by a technologist: kept
     assert _per(ours, "КБ2", "D") == 4  # first contact: a КБ only ours is reported, never zeroed
     assert _per(ours, "КБ3", "F") == 1 and _per(ours, "КБ1", "E") == 1  # a new КБ, a new row
@@ -457,6 +457,7 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     assert "flag" not in event and "КБ2" not in event["kbs"]
     assert "Состав обновлён партнёром: 1 — 591К.3" in text
     assert "Расхождение нормы (оставлено ERP): 1" in text and "Первый контакт: КБ только у нас (не обнулены): 1" in text
+    assert "Первый контакт: строки, не сопоставленные с партнёром (не обнулены): 1" in text
 
     versions = {project: kitset.version for project, kitset in kitsets.items()}
     loaded = len(_events(sessions, "techcards.kitset_loaded"))
@@ -477,6 +478,7 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     kitsets, links, _ = _state(sessions)
     assert _per(kitsets["591К.3"], "КБ1", "A") == 7 and _per(kitsets["591К.3"], "КБ1", "B") == 3
     assert _per(kitsets["591К.3"], "КБ3", "F") == 4 and _per(kitsets["591К.3"], "КБ2", "D") == 0
+    assert _per(kitsets["591К.3"], "КБ1", "C") == 0  # no longer the first contact: dropped
     assert links["591К.3"].last_applied_version == "v2" and len(_events(sessions)) == 2
 
 
@@ -533,10 +535,11 @@ def test_a_change_after_an_issued_tk_or_a_launched_task_is_flagged_and_the_task_
     [event] = _events(sessions)
     assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1"  # КБ2 kept on first contact
     assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1" in text
-    text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)  # КБ2 is dropped now: the launched task
+    # Not the first contact now: КБ2 (the launched task) and C of КБ1 (the issued ТК) are dropped.
+    text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)
     event = _events(sessions)[-1]
-    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ2"
-    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ2" in text
+    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1, КБ2"
+    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1, КБ2" in text
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         stored = uow.production.get(task.id)
     assert (stored.techcard_revision, stored.version) == (1, task.version)
@@ -831,3 +834,71 @@ def test_a_feed_without_the_optional_fields_writes_no_deadline(sessions):
     production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
     assert all(project_deadline(number, production) is None for number in ("591К.3", "708К.1", "800К.1"))
     assert "Дедлайн" not in text
+
+
+# ── round 5: a creation the busy production lock left half done, a plan date kept, no calc reads ──
+
+
+def test_a_busy_production_lock_after_the_kitset_commit_is_created_and_finished_on_the_next_poll(sessions, monkeypatch):
+    from datetime import date
+
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.production.resource_claims import ResourcesBusy
+    from app.workflows import project_kitset
+
+    _seed(sessions)
+    real = project_kitset.register_project
+    calls = []
+
+    def busy_once(kitset, *rest):
+        calls.append(kitset.project)
+        if kitset.project == "800К.1" and calls.count("800К.1") == 1:
+            raise ResourcesBusy("busy")
+        return real(kitset, *rest)
+
+    monkeypatch.setattr(project_kitset, "register_project", busy_once)
+    feed = _feed()
+    feed["projects"][2]["deadline"] = "2026-12-22"
+    text = _reconcile(sessions, feed, pp.Mode.FULL)
+    kitsets, links, _ = _state(sessions)
+    assert "800К.1: создан, реестр и дедлайн — на следующем опросе (производство занято)" in text
+    assert "не записан" not in text and "800К.1" in kitsets
+    assert links["800К.1"].adopted_at == NOW and links["800К.1"].last_applied_version is None
+
+    production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    text = _reconcile(sessions, feed, pp.Mode.FULL, now=LATER)
+    _, links, _ = _state(sessions)
+    assert links["800К.1"].last_applied_version == "n1"
+    with production() as uow:
+        assert "800К.1" in {item.project for item in uow.plan_projects.list()}
+    assert project_kitset.project_deadline("800К.1", production) == date(2026, 12, 22)
+
+
+def test_a_date_the_plan_already_holds_is_not_sent_with_a_creation(sessions):
+    from datetime import date
+
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.production.plan_application import AddPlanEventCommand, add_plan_event
+    from app.workflows.project_kitset import project_deadline
+
+    production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    add_plan_event(AddPlanEventCommand(
+        project="800К.1", kind="deadline", blocker="", text="вручную", deadline=date(2026, 12, 31),
+        known_projects=("800К.1",), actor=pp.PARTNER_ACTOR, now=NOW,
+    ), production())
+    feed = _feed()
+    feed["projects"][2]["deadline"] = "2026-12-22"
+    _reconcile(sessions, feed, pp.Mode.FULL)
+    assert project_deadline("800К.1", production) == date(2026, 12, 31)
+
+
+def test_a_partner_calc_source_never_reaches_the_google_reader():
+    from app.workflows.project_kitset import assembly_calc_ops, read_calc_ops
+
+    def reader():
+        raise AssertionError("Google must not be read for a partner project")
+
+    kitset = _kitset("800К.1", "АО «Новый»", KitAssembly("КБ1", "Жгут", D(1), (), calc_ops=None))
+    kitset = replace(kitset, calc_source="partner:800К.1")
+    assert read_calc_ops("partner:800К.1", ["КБ1"], reader) == {}
+    assert assembly_calc_ops(kitset, kitset.assemblies[0], reader, techcards_uow=None) == []

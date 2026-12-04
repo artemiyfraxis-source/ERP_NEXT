@@ -58,6 +58,7 @@ from app.modules.techcards.partner_feed import (
     PARTNER_ONLY,
     PER_MISSING,
     REPLACED,
+    ROW_KEPT,
     RUN,
     SPELLING,
     MatchEntry,
@@ -244,6 +245,7 @@ _MERGE_NOTES = (
     (AMBIGUOUS, "Написание артикула подходит к нескольким строкам (не сопоставлено)"),
     (REPLACED, "Замена — строка с ГРН убрана партнёром"),
     (ASSEMBLY_KEPT, "Первый контакт: КБ только у нас (не обнулены)"),
+    (ROW_KEPT, "Первый контакт: строки, не сопоставленные с партнёром (не обнулены)"),
 )
 
 
@@ -454,32 +456,47 @@ def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[
         }
 
 
-def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
-    """A partner-only project through the calc path: `load_kitset` registers it, queues shipping and the names."""
+CREATED, CREATED_PARTLY, NOT_CREATED = "created", "created_partly", "not_created"
+
+
+def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[str, list[str]]:
+    """A partner-only project through the calc path: `load_kitset` registers it, queues shipping and the names.
+
+    `CREATED_PARTLY` — the kitset is committed but the production lock was busy for the registry or the deadline
+    (`ResourcesBusy` comes only after that commit): the link stays without `last_applied_version`, so the next poll
+    merges it once more and finishes the registry and the deadline then."""
+    from app.modules.production.resource_claims import ResourcesBusy
     from app.workflows.kitset_names import KitsetNameQueue
-    from app.workflows.project_kitset import KitsetAlreadyExists, LoadKitsetCommand, load_kitset
+    from app.workflows.project_kitset import KitsetAlreadyExists, LoadKitsetCommand, load_kitset, project_deadline
 
     kitset = write_from_partner(project, None, who=PARTNER_WHO, now=now).kitset
     data = CalcKitset(project=kitset.project, customer=kitset.customer, calc_source=kitset.calc_source,
                       assemblies=kitset.assemblies)
+    production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    deadline = project.deadline
     try:
+        # A date the plan already holds for this number (an earlier registry import, a person) is never replaced.
+        if deadline is not None and project_deadline(project.number, production) is not None:
+            deadline = None
         result = load_kitset(
-            LoadKitsetCommand(data=data, number=project.number, deadline=project.deadline, ship={},
+            LoadKitsetCommand(data=data, number=project.number, deadline=deadline, ship={},
                               actor=PARTNER_ACTOR, now=now, create_only=True),
-            lambda: SqlAlchemyTechcardsUnitOfWork(sessions), lambda: SqlAlchemyProductionUnitOfWork(sessions),
+            lambda: SqlAlchemyTechcardsUnitOfWork(sessions), production,
             lambda: SqlAlchemyShippingUnitOfWork(sessions), KitsetNameQueue(sessions).enqueue,
         )
     except KitsetAlreadyExists:
         # A person loaded it from a calc since the poll read the kitsets: never overwritten, matched next poll.
-        return False, [f"  {project.number}: уже заведён — сверится на следующем опросе"]
+        return NOT_CREATED, [f"  {project.number}: уже заведён — сверится на следующем опросе"]
     except KitsetValidationError as error:
-        return False, [f"  проект {project.number}: не записан — {error}"]
+        return NOT_CREATED, [f"  проект {project.number}: не записан — {error}"]
+    except ResourcesBusy:
+        return CREATED_PARTLY, [f"  {project.number}: создан, реестр и дедлайн — на следующем опросе (производство занято)"]
     except Exception as error:  # noqa: BLE001 — one project never stops the poll
         _log.exception("partner project %s: create failed", project.number)
-        return False, [f"  проект {project.number}: не записан — {type(error).__name__}"]
+        return NOT_CREATED, [f"  проект {project.number}: не записан — {type(error).__name__}"]
     notes = [f"  {project.number}: {label} — {text}" for label, text in (
-        ("реестр", result.erp_error), ("отгрузка", result.ship_error)) if text]
-    return True, notes
+        ("реестр", result.erp_error), ("отгрузка", result.ship_error), ("дедлайн", result.deadline_error)) if text]
+    return CREATED, notes
 
 
 def _queue_shipping(kitsets: list[Kitset], now: datetime, sessions: sessionmaker[Session]) -> list[str]:
@@ -511,6 +528,20 @@ def _enqueue_names(projects: list[str], sessions: sessionmaker[Session]) -> list
             KitsetNameQueue(sessions).enqueue(project)
         except Exception as error:  # noqa: BLE001 — the names queue never undoes the composition, as in load_kitset
             notes.append(f"  {project}: очередь наименований — {type(error).__name__}")
+    return notes
+
+
+def _register(kitsets: list[Kitset], now: datetime, sessions: sessionmaker[Session]) -> list[str]:
+    """`register_project` (idempotent) after a first merge. Never fails the poll: errors become report lines."""
+    from app.workflows.project_kitset import register_project
+
+    notes = []
+    for kitset in kitsets:
+        try:
+            register_project(kitset, PARTNER_ACTOR, now, lambda: SqlAlchemyProductionUnitOfWork(sessions))
+        except Exception as error:  # noqa: BLE001 — one project never stops the poll
+            _log.exception("partner project %s: registry failed", kitset.project)
+            notes.append(f"  {kitset.project}: реестр — {type(error).__name__}")
     return notes
 
 
@@ -598,6 +629,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     known = {link.project_key: link for link in links}
     outcome: list[str] = []
     created: set[str] = set()
+    unfinished: set[str] = set()  # created, the registry / deadline left for the next poll's merge
     launched: dict[str, set[str]] = {}
     if mode is Mode.FULL:
         for project in feed.projects:
@@ -607,10 +639,12 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             if customer_is_placeholder(project.customer):
                 outcome.append(f"  {project.number}: не заведён — у партнёра не указан заказчик")
                 continue
-            ok, notes = _create(project, now, sessions)
+            status, notes = _create(project, now, sessions)
             outcome += notes
-            if ok:
+            if status != NOT_CREATED:
                 created.add(project.key)
+            if status == CREATED_PARTLY:
+                unfinished.add(project.key)
         pending = [
             entries[project.key].ours for project in feed.projects
             if entries[project.key].ours and not _blockers(entries[project.key])
@@ -621,6 +655,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     adopted, applied, after_tk, ship, names = [], [], [], [], []
     merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
     deadlines: list[tuple[str, date]] = []
+    register: list[Kitset] = []
     resync = [feed.project(key).number for key in sorted(created)]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         missing = _missing(full_feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now, exclude)
@@ -637,8 +672,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                            invoiced_at=project.invoiced_at, paid_at=project.paid_at, last_seen_at=now, updated_at=now)
             matched = entry.status in _MATCHED and not _blockers(entry)
             if project.key in created:
-                link = replace(link, adopted_at=link.adopted_at or now, last_applied_version=project.version,
-                               our_project_key=link.our_project_key or project.key)
+                link = replace(link, adopted_at=link.adopted_at or now, our_project_key=link.our_project_key or project.key,
+                               last_applied_version=None if project.key in unfinished else project.version)
                 adopted.append(project.number)
             elif matched:
                 if link.adopted_at is None or not link.our_project_key:
@@ -676,6 +711,10 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                             if _unnamed_rows_added(merge):
                                 names.append(merge.kitset.project)
                     if not failed:
+                        if link.last_applied_version is None and applied_now is not None:
+                            # The first merge: the project is in the plan registry (a creation the busy production
+                            # lock left half done is finished here; a registered one is left as it is).
+                            register.append(applied_now[0].kitset)
                         link = replace(link, last_applied_version=project.version)
                         if project.deadline is not None and applied_now is not None:
                             deadlines.append((applied_now[0].kitset.project, project.deadline))
@@ -704,6 +743,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                     lines.append(f"  … и ещё {len(merge_notes[kind]) - 50}")
         outcome += _queue_shipping(ship, now, sessions)
         outcome += _resync_reserves(resync, now, sessions)
+        outcome += _register(register, now, sessions)
         filled, failed_deadlines = _fill_deadlines(deadlines, now, sessions)
         lines += filled
         outcome += failed_deadlines
