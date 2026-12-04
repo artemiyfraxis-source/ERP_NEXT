@@ -50,12 +50,6 @@ export function FinishedGoodsPanel() {
     const waiting = new Map(incoming.map((row) => [keyOf(row.project, row.item_index), num(row.remaining)]));
     return (goods ?? []).map((good) => ({ good, pieces: goodsPieces(good), waiting: waiting.get(keyOf(good.project, good.item_index)) ?? 0 }));
   }, [goods, incoming]);
-  const byProject = useMemo(() => {
-    const totals: Record<string, GoodsPieces> = {};
-    for (const project of new Set(rows.map((row) => row.good.project))) totals[project] = sumPieces(rows.filter((row) => row.good.project === project).map((row) => row.pieces));
-    return totals;
-  }, [rows]);
-
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!goods) return <div className="empty">Загрузка…</div>;
 
@@ -83,9 +77,9 @@ export function FinishedGoodsPanel() {
     </p>
     <DataTable label="Готовая продукция" storageKey="stock-finished-goods" personalKey="stock.goods" rows={rows} columns={columns} rowKey={(row) => row.good.id}
       groupBy={(row) => row.good.project}
-      groupLabel={(project) => {
-        const total = byProject[project];
-        const parts = GOODS_STATES.filter((state) => (total?.[state.key] ?? 0) > 0).map((state) => `${state.label.toLowerCase()} ${total[state.key]}`).join(" · ");
+      groupLabel={(project, groupRows) => {
+        const total = sumPieces(groupRows.map((row) => row.pieces));
+        const parts = GOODS_STATES.filter((state) => total[state.key] > 0).map((state) => `${state.label.toLowerCase()} ${total[state.key]}`).join(" · ");
         return `${project}${customer(project) ? ` · ${customer(project)}` : ""}${parts ? ` — ${parts}` : ""}`;
       }}
       defaultPreset="Нужно внимание"

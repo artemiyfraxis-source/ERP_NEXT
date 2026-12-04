@@ -63,6 +63,20 @@ describe("Склад → Готовая продукция", () => {
     expect(screen.getByText("КБ9", { selector: "strong" })).toBeInTheDocument();
   });
 
+  it("sums the project header over the visible rows only", async () => {
+    const quiet = { ...good, id: "g3", item_index: "КБ9", name: "Только в цехе", ordered: "8", accepted: "0", shipped: "0", remaining: "0", sent: "0", grn: null, received_at: null };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/shipping/goods") return json({ goods: [good, quiet] });
+      if (url === "/api/shipping/finished-goods/from-production") return json({ rows: [] });
+      return json({});
+    }));
+    render(<FinishedGoodsPanel />);
+    expect(await screen.findByText("591К.3 · Заказчик — в производстве 10 · принято складом 18 · упаковано 7 · отгружено 5")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Все · 2" }));
+    expect(screen.getByText("591К.3 · Заказчик — в производстве 18 · принято складом 18 · упаковано 7 · отгружено 5")).toBeInTheDocument();
+  });
+
   it("links to the steps of «Приёмка с производства» (экран «Отгрузка» убран 29.10)", async () => {
     const moved = vi.fn();
     window.addEventListener("popstate", moved);
