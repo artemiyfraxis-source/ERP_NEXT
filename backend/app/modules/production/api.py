@@ -93,7 +93,7 @@ from .execution import (
     submit_work,
 )
 from .marking_sources import serial_designation
-from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
+from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
 from .worklog import SUMMARY_KEYS, WorkTimeEntry, percent, time_fact
@@ -109,7 +109,7 @@ from .quality import (
     delete_instrument_file,
     instrument_file_deletable,
     mark_reference_curve,
-    next_instrument_number,
+    next_instrument_numbers,
     update_instrument,
     MAX_INSTRUMENT_FILE_SIZE,
     decide_qc_rejection,
@@ -298,6 +298,7 @@ class RegisterInstrumentPayload(BaseModel):
     notes: str = ""
     measurement_category: str = Field(default="", max_length=255)
     custom_fields: dict[str, str] = Field(default_factory=dict)
+    category: InstrumentCategory | None = None  # не задана — по виду: средство измерений — СИ, прочее — ВО
 
 
 class UpdateInstrumentPayload(BaseModel):
@@ -323,6 +324,7 @@ class UpdateInstrumentPayload(BaseModel):
     notes: str | None = None
     measurement_category: str | None = Field(default=None, max_length=255)
     custom_fields: dict[str, str] | None = None
+    category: InstrumentCategory | None = None
 
 
 class InstrumentFilePayload(BaseModel):
@@ -1587,7 +1589,7 @@ def instrument_result(item, files=(), *, now: datetime,
     return {
         "id": str(item.id), "version": item.version,
         "inventory_number": item.inventory_number, "name": item.name,
-        "instrument_type": item.instrument_type, "kind": item.kind.value,
+        "instrument_type": item.instrument_type, "kind": item.kind.value, "category": item.category.value,
         "parent_id": str(item.parent_id) if item.parent_id else None,
         "serial_number": item.serial_number, "suggested_serial_number": suggested_serial,
         "manufacturer": item.manufacturer,
@@ -1627,7 +1629,8 @@ def next_number(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
-        return {"inventory_number": next_instrument_number(uow.instruments)}
+        numbers = next_instrument_numbers(uow.instruments)  # своя последовательность у СИ, ИО и ВО (0240)
+        return {"inventory_number": numbers[InstrumentCategory.MEASURING.value], "by_category": numbers}
 
 
 @router.post("/instruments")

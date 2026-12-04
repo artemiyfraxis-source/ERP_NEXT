@@ -316,7 +316,7 @@ const sortRows: ProductionInstrument[] = [
   { ...instrument, id: "b", inventory_number: "СИ.002", name: "Анализатор", doc_designation: "А", kind: "Принадлежность", serial_number: "2", verification_due: "2026-01-01", status: "Действует", storage_location: "Архив", files: [{ id: "f", kind: "Паспорт", file_name: "f.pdf", size: 1, uploaded_at: "2026-01-01", uploaded_by_name: "Иванов" }] },
 ];
 
-it.each(["Наименование", "Обозн.", "Вид", "Зав. №", "Поверка до", "Статус", "Место", "Файлы"])(
+it.each(["Наименование", "Обозн.", "Кат.", "Зав. №", "Поверка до", "Статус", "Место", "Файлы"])(
   "sorts the flat list by %s in both directions and clears sorting", async (title) => {
     await setup(sortRows);
     if (title === "Обозн.") {
@@ -418,6 +418,44 @@ it("prefills a new SI number and registers an unverified instrument without fabr
     status: "Поверка не подтверждена", verification_number: null, verified_at: null, verification_due: null } });
   await screen.findByText("Запись сохранена");
   expect(screen.getByLabelText("Загрузить файл")).toBeInTheDocument();
+});
+
+it("numbers a new record by its category and words test equipment evidence as attestation", async () => {
+  const numbers = { inventory_number: "СИ.119", by_category: { "СИ": "СИ.119", "ИО": "ИО.003", "ВО": "ВО.001" } };
+  const { requests } = await setup([], ({ path }) => path.endsWith("/next-number") ? json(numbers) : null);
+  fireEvent.click(screen.getByRole("button", { name: "+ Испытательное оборудование" }));
+  await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("ИО.003"));
+  expect(screen.getByLabelText("Категория")).toHaveValue("ИО");
+  expect(screen.queryByLabelText("Вид")).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Аттестация" })).toBeInTheDocument();
+  expect(screen.getByText("Аттестация не подтверждена", { selector: "p" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Добавить аттестацию" }));
+  expect(screen.getByLabelText("№ аттестата")).toBeInTheDocument();
+  expect(screen.getByLabelText("Аттестация до")).toBeInTheDocument();
+  fill("Наименование", "Машина разрывная"); fill("Тип", "Машина разрывная"); save();
+  expect(screen.getByRole("alert")).toHaveTextContent("Укажите номер аттестата и даты аттестации.");
+  // ВО: the kind is chosen among the non-measuring ones, no evidence section, the ВО sequence number.
+  fireEvent.change(screen.getByLabelText("Категория"), { target: { value: "ВО" } });
+  expect(screen.getByLabelText("Инв. №")).toHaveValue("ВО.001");
+  expect(screen.getByLabelText("Вид")).toHaveValue("Принадлежность");
+  expect(screen.queryByRole("heading", { name: "Аттестация" })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Вид"), { target: { value: "Средство контроля" } });
+  save();
+  await waitFor(() => expect(writes(requests)).toHaveLength(1));
+  expect(writes(requests)[0].body).toMatchObject({ inventory_number: "ВО.001", category: "ВО", kind: "Средство контроля", status: "Действует",
+    verification_number: null, verified_at: null, verification_due: null });
+});
+
+it("keeps a typed number when the category changes", async () => {
+  const numbers = { inventory_number: "СИ.119", by_category: { "СИ": "СИ.119", "ИО": "ИО.001", "ВО": "ВО.004" } };
+  await setup([], ({ path }) => path.endsWith("/next-number") ? json(numbers) : null);
+  fireEvent.click(screen.getByRole("button", { name: "+ Средство измерений" }));
+  await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.119"));
+  fireEvent.change(screen.getByLabelText("Категория"), { target: { value: "ИО" } });
+  expect(screen.getByLabelText("Инв. №")).toHaveValue("ИО.001");
+  fill("Инв. №", "ИО.050");
+  fireEvent.change(screen.getByLabelText("Категория"), { target: { value: "СИ" } });
+  expect(screen.getByLabelText("Инв. №")).toHaveValue("ИО.050");
 });
 
 it("shows and retries number-fetch failures while keeping the modal editable", async () => {
@@ -619,15 +657,24 @@ it("hides the parent column in tree view and restores it in list view", async ()
   expect(screen.getByRole("columnheader", { name: "Прибор" })).toBeInTheDocument();
 });
 
-it("keeps full kind and status values in filters while showing compact labels", async () => {
-  await setup([instrument, accessory, unverified]);
-  expect(screen.getByText("Принадл.")).toHaveAttribute("title", "Принадлежность");
+it("shows the category code with its full name and filters by category, kind and status", async () => {
+  const control: ProductionInstrument = { ...unverified, id: "tape", inventory_number: "СИ.010", name: "Рулетка", kind: "Средство контроля", status: "Действует" };
+  const machine: ProductionInstrument = { ...unverified, id: "pull", inventory_number: "ИО.001", name: "Машина разрывная", category: "ИО" };
+  await setup([instrument, accessory, unverified, control, machine]);
+  const codes = (code: string) => screen.getAllByText(code, { selector: "span[title]" });
+  expect(codes("ВО").map((cell) => cell.getAttribute("title"))).toEqual(["Вспомогательное оборудование", "Вспомогательное оборудование"]);
+  expect(codes("ИО")[0]).toHaveAttribute("title", "Испытательное оборудование");
+  expect(codes("СИ")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Фильтры" }));
+  const category = screen.getByRole("combobox", { name: "Фильтр: Кат." });
+  fireEvent.change(category, { target: { value: "ВО" } });
+  expect(inventoryOrder()).toEqual([accessory.inventory_number, control.inventory_number]);
+  fireEvent.change(category, { target: { value: "" } });
   const kind = screen.getByRole("combobox", { name: "Фильтр: Вид" });
   expect(within(kind).getByRole("option", { name: "Средство измерений" })).toBeInTheDocument();
   expect(within(kind).getByRole("option", { name: "Принадлежность" })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("combobox", { name: "Фильтр: Статус" }), { target: { value: "Поверка не подтверждена" } });
-  expect(inventoryOrder()).toEqual([unverified.inventory_number]);
+  expect(inventoryOrder()).toEqual([machine.inventory_number, unverified.inventory_number]);
 });
 
 it("hides designation by default but exports it with full kind and status labels", async () => {

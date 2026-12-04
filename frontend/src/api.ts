@@ -1672,6 +1672,8 @@ export interface PassportCertificate {
 }
 
 export type InstrumentKind = "Средство измерений" | "Принадлежность" | "Средство контроля";
+/** Категория реестра (0240): СИ — поверка, ИО — аттестация (в тех же полях), ВО — без поверки. */
+export type InstrumentCategory = "СИ" | "ИО" | "ВО";
 export type InstrumentStatus = "Действует" | "Не используется" | "Поверка не подтверждена";
 export type InstrumentFileKind = "Паспорт" | "Свидетельство о поверке" | "Руководство" | "Прочее";
 
@@ -1700,6 +1702,8 @@ export interface ProductionInstrument {
   name: string;
   instrument_type: string;
   kind: InstrumentKind;
+  /** Сервер отдаёт всегда; в старых снимках и тестовых данных её может не быть — тогда по виду (`instrumentCategory`). */
+  category?: InstrumentCategory;
   vna_app?: "" | "S2VNA" | "Arinst VL" | null;
   parent_id: string | null;
   serial_number: string;
@@ -4611,7 +4615,7 @@ export const productionApi = {
     api(`/api/production/qc/rejections/${inspectionId}/decide`, {
       method: "POST", body: JSON.stringify({ disposition, act_reference: actReference }),
     }),
-  nextInstrumentNumber: () => api<{ inventory_number: string }>("/api/production/instruments/next-number"),
+  nextInstrumentNumber: () => api<{ inventory_number: string; by_category?: Record<InstrumentCategory, string> }>("/api/production/instruments/next-number"),
   registerInstrument: (payload: InstrumentInput) =>
     api<{ instrument: ProductionInstrument }>("/api/production/instruments", {
       method: "POST", body: JSON.stringify(payload),
