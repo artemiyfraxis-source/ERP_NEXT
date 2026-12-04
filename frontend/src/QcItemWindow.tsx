@@ -37,6 +37,7 @@ export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): strin
     if (!check.required || check.kind === "passport") continue;
     if (check.kind === "vswr") {
       if (!card.vswr) problems.push("КСВН не померен");
+      else if (card.vswr.verdict === "held") problems.push("КСВН ждёт подтверждения ОТК");
       else if (card.vswr.verdict === "border") problems.push("КСВН на границе допуска — нужен повтор");
       else if (card.vswr.verdict !== "pass") problems.push("КСВН не годен");
     } else if (check.result !== "ok") problems.push(`«${check.title}» — ${check.result === "fail" ? "не годно" : "не проверено"}`);

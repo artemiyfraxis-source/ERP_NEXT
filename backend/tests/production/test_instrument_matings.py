@@ -109,6 +109,18 @@ def test_one_port_load_and_unknown_resource_have_only_side_a(production_api):
     assert refused.status_code == 422 and "Сторона B" in refused.json()["detail"]
 
 
+def test_counter_takes_the_series_norm_when_the_card_has_no_resource(production_api):
+    # Owner 04.12.2026: a no-name RP-SMA adapter counts against the SMA series' 500, not «Ресурс не указан».
+    client, _ = production_api
+    rp = [{"series": "RP-SMA", "body": "вилка", "center": "гнездо"}, {"series": "SMA", "body": "розетка", "center": "гнездо"}]
+    item = create(client, number="СИ.076", name="Переходник RP-SMA–SMA S-A311", interfaces=rp, resource=None)
+    snapshot = post(client, item, end="A", delta=400, kind="manual").json()
+    assert snapshot["resource"] == 500 and snapshot["status"] == "warning"
+    f = [{"series": "F", "body": "розетка", "center": "гнездо", "impedance_ohm": 75}] * 2
+    other = create(client, number="СИ.020", name="Переходник F-322", interfaces=f, resource=None)
+    assert client.get(f"/api/production/instruments/{other}/matings").json()["resource"] is None
+
+
 def test_viewer_reads_but_cannot_write(production_api):
     client, _ = production_api
     item = create(client)
@@ -239,7 +251,11 @@ def test_retry_after_inventory_number_reassignment_is_still_a_replay(production_
     version = next(i for i in client.get("/api/production/instruments").json()["instruments"] if i["id"] == cable)["version"]
     renamed = client.patch(f"/api/production/instruments/{cable}", json={"version": version, "inventory_number": "СИ.200"})
     assert renamed.status_code == 200, renamed.text
-    other = create(client, number="СИ.100", name="Другой кабель")
+    # 0241: прежний номер другой записи больше не выдаётся (история номеров), поэтому второй кабель — со своим номером.
+    reused = client.post("/api/production/instruments", json={"inventory_number": "СИ.100", "name": "Другой кабель",
+                                                               "kind": "Принадлежность"})
+    assert reused.status_code == 422 and "прежний номер записи СИ.200" in reused.json()["detail"]
+    other = create(client, number="СИ.101", name="Другой кабель")
     replay = client.post("/api/production/matings/batch", json=batch)
     assert replay.status_code == 200 and replay.json()["replayed"]
     assert [end["total"] for end in client.get(f"/api/production/instruments/{other}/matings").json()["ends"]] == [0, 0]

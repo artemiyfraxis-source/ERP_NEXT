@@ -178,11 +178,11 @@ export interface VnaBenchVerdict {
   worst_mhz: number | null;
   norm_vswr: number | null;
   uncertainty: number | null;
-  /** Причина «не оценивается» или пояснение «на границе». */
+  /** Причина решения: «не оценивается», решение контролёра, пояснение старого «на границе». */
   reason: string | null;
-  /** Окончательный (после трёх подключений или сразу) — можно записывать. */
+  /** Окончательный (сразу; у старых серий «на границе» — после всех подключений) — можно записывать. */
   final: boolean;
-  /** КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026). */
+  /** Решает контролёр — «Принять» или «Брак»: норма не определена или старая КБ «на границе» и после перемера. */
   decision_needed?: boolean;
   /** КБ через переход без подтверждённых данных (СТО ФРАК-002): «Годно» совещательное — паспорт и приёмка только после
    *  подтверждения контролёра ОТК с причиной. */
@@ -228,7 +228,7 @@ export interface VnaBenchItem {
   version: number;
   target: VnaBenchTarget;
   plan: VnaBenchPlan;
-  /** 1 — обычный замер; 3 — «на границе», повтор с поворотом на 120°. */
+  /** 1 — решает один замер; 2–3 — только старые серии «на границе» (до 04.12.2026). */
   connections_total: number;
   connections: VnaBenchConnection[];
   /** График худшего подключения: КСВН max(S11, S22) по частоте. */
@@ -574,10 +574,10 @@ export const vnaBenchApi = {
   /** Начать замер объекта (подключение 1). */
   measure: (sessionId: string, version: number, target: VnaBenchTarget) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items`, { version, target }),
-  /** Следующее подключение «на границе» (поворот на 120°). */
+  /** Следующее подключение старой серии «на границе» (поворот на 120°). */
   nextConnection: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }),
-  /** «Принять» / «Брак»: КБ «на границе» и после перемера — решение контролёра. */
+  /** «Принять» / «Брак» контролёра: норма не определена или старая КБ «на границе» после перемера. */
   decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
   /** «Подтвердить годность»: «Годно» через переход без подтверждённых данных — подтверждение контролёра с причиной. */

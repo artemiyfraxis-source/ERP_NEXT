@@ -44,10 +44,16 @@ _VSWR = Decimal("0.0001")
 class VswrVerdict(str, Enum):
     PASS = "pass"
     FAIL = "fail"
-    BORDER = "border"  # в пределах ±U ВАЦ от нормы — перемер, затем решение контролёра (СТО ФРАК-002-2026 п. 12.4, 13.3)
+    # «На границе допуска» — только у замеров до 04.12.2026 (владелец: «убрать понятие на границе»): новые замеры решает
+    # один замер по СТО ФРАК-002-2026 п. 13.3 (≤ норма + U — годно); старые строки читаются и решаются как прежде.
+    BORDER = "border"
+    # «Ждёт подтверждения ОТК» — «годно» через переход без подтверждённых данных до решения контролёра (`outcome`,
+    # `readiness`); только вычисляется, в базе не хранится (ck_production_vswr_verdict).
+    HELD = "held"
 
 
-VERDICT_NAMES = {VswrVerdict.PASS: "Годно", VswrVerdict.FAIL: "Не годно", VswrVerdict.BORDER: "На границе допуска"}
+VERDICT_NAMES = {VswrVerdict.PASS: "Годно", VswrVerdict.FAIL: "Не годно", VswrVerdict.BORDER: "На границе допуска",
+                 VswrVerdict.HELD: "Ждёт подтверждения ОТК"}
 
 # СТО ФРАК-002-2026 п. 11.1, 11.5 (РЭ ч. 1 п. 3.3.3; РЭ ч. 2, табл. 73): калибровка, пересчитанная на другую сетку
 # («К?» — интерполяция, «К!» — экстраполяция), замер без коррекции («Нет», коррекция выключена) и сглаживание трассы
@@ -170,10 +176,10 @@ class VswrMeasurement:
     def outcome(self) -> VswrVerdict:
         """Готовность изделия по замеру — худшее из КСВН и затухания: затухание выше нормы — брак; затухание без
         нормы не мешает. «Годно» через переход без подтверждённых данных — совещательное (`awaits_confirmation`):
-        до подтверждения контролёра изделие не готово, как «на границе» (ни паспорта, ни приёмки)."""
+        до подтверждения контролёра изделие не готово — «ждёт подтверждения ОТК» (`HELD`: ни паспорта, ни приёмки)."""
         if self.loss_verdict is LossVerdict.FAIL:
             return VswrVerdict.FAIL
-        return VswrVerdict.BORDER if awaits_confirmation(self) else self.verdict
+        return VswrVerdict.HELD if awaits_confirmation(self) else self.verdict
 
 
 # СТО ФРАК-002 (#1151): a КБ measured through a simple adapter whose maker data are unconfirmed (plan «Требуется
@@ -183,7 +189,7 @@ CONFIRMATION_KEY = "confirmation_required"
 CONFIRMATION_NAME = "Требует подтверждения контролёра"
 
 
-HELD = "held"   # stored PASS waiting for the controller (`readiness`); never a stored verdict
+HELD = VswrVerdict.HELD.value   # stored PASS waiting for the controller (`readiness`); never a stored verdict
 HELD_NAME = "Ждёт подтверждения контролёра"
 
 
@@ -354,7 +360,6 @@ def vna_uncertainty(instrument, mhz: Decimal, limit: Decimal) -> Decimal | None:
     return Decimal(str(found.for_value(float(mhz) / 1000, float(limit)))).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
-ASSEMBLY_REPEAT_TEXT = "нужен перемер: отключите сборку, поверните разъём примерно на 120° и подключите снова"
 CONTROLLER_DECISION_TEXT = "перемер тоже на границе допуска — решает контролёр ОТК: «Принять» или «Брак»"
 
 
@@ -362,8 +367,8 @@ AWAITING_CONTROLLER = "Перемер изделия тоже на границ�
 
 
 def awaiting_controller(latest: VswrMeasurement | None) -> bool:
-    """12.4.1: a re-measure again «на границе» waits for the controller (`border_decision`); no new measurement of the
-    position closes the series meanwhile. A loss above its norm (0226) already makes the item «брак» — nothing to
+    """Legacy (before 04.12.2026): a re-measure stored again «на границе» waits for the controller (`border_decision`);
+    no new measurement of the position closes the series meanwhile. A loss above its norm (0226) already makes the item «брак» — nothing to
     decide, «Принять» is never offered."""
     return (latest is not None and latest.verdict is VswrVerdict.BORDER and latest.repeat_of is not None
             and latest.loss_verdict is not LossVerdict.FAIL)
@@ -374,9 +379,9 @@ def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: De
     """СТО ФРАК-002-2026 ред. 3 п. 4.1, 13.3.1: every point is judged with the U of its own band (formula (1) up to
     10 ГГц, (2) above), for the norm value — as the СИ passport judges (`instrument_norms._decide`). The deciding point:
     the one that exceeds [Норма + U(f)] the most (брак, even when the peak sits in a coarser band within its own U);
-    else the highest point within ±U(f) of the norm («на границе»); else the peak with its own U (годен). Its U with
-    the peak in `decide_by_rule` gives that same verdict — a fail point lies under the peak, a border one at or below
-    it. `extra` — a stand adapter left in the КБ (12.5.4), added at every point. → (U, its frequency, МГц)."""
+    else the highest point within ±U(f) of the norm (the peak itself when it is above the norm); else the peak with its
+    own U (годен). Its U with the peak in `decide_by_rule` gives that same verdict — a fail point lies under the peak,
+    and a peak above the norm is within its own U. `extra` — a stand adapter left in the КБ (12.5.4), added at every point. → (U, its frequency, МГц)."""
     base = vna_uncertainty(instrument, mhz, limit)
     if base is None:
         return None, mhz
@@ -404,37 +409,34 @@ def decide_by_rule(
     peak: Decimal, mhz: Decimal, limit: Decimal, allowance: Decimal | None, previous: Sequence[VswrMeasurement],
     vna_allowance: Decimal | None = None,
 ) -> tuple[VswrVerdict, str, UUID | None, tuple[dict, ...]]:
-    """Правило решения СТО ФРАК-002-2026 ред. 2 п. 13.3 и 12.4.1 для замера сборки: наибольший КСВН в пределах ±U ВАЦ
-    от нормы — «на границе допуска», нужен один перемер (поворот разъёма ~120°). Перемер решает сам: ниже нормы − U —
-    годно, выше нормы + U — брак; снова в пределах ±U — «на границе», решение контролёра «Принять» / «Брак»
-    (`border_decision`). У СИ — свои три подключения (`instrument_norms`). U — у каждого замера своя, на частоте его
-    максимума; ВАЦ без известной U — простая приёмка по норме.
+    """Правило решения СТО ФРАК-002-2026 п. 13.3 для замера сборки (владелец 04.12.2026: «убрать понятие на границе»):
+    решает один замер — наибольший КСВН ≤ норма + U — годно, выше — брак; ни «на границе», ни перемера, ни решения
+    контролёра. U — у каждого замера своя, на частоте его максимума; ВАЦ без известной U — простая приёмка по норме.
+    Замер после старой серии «на границе» (до 04.12.2026, без перемера) ссылается на неё (`repeat_of`, набор повтора —
+    для разброса) и решает её тем же правилом.
     → (вердикт, причина, какой замер повторяем, набор повтора у решившего замера)."""
-    origin = next((item for item in reversed(previous) if item.verdict is VswrVerdict.BORDER and item.repeat_of is None), None)
-    repeats = [item for item in previous if origin is not None and item.repeat_of == origin.id]
-    if origin is not None and repeats:
-        origin = None  # перемер уже был (и, если он «на границе», решает контролёр) — этот замер новый
-    if origin is not None and allowance is not None:
-        done = ({"attempt": origin.attempt, "max_vswr": float(origin.max_vswr), "max_vswr_mhz": float(origin.max_vswr_mhz),
-                 "uncertainty": float(origin.uncertainty)},) if origin.uncertainty is not None else ()
-        current = {"attempt": None, "max_vswr": float(peak), "max_vswr_mhz": float(mhz), "uncertainty": float(allowance)}
-        spread = f", разброс {spread_text(vswr_spread((float(origin.max_vswr), float(peak))))}"
-        if peak > limit + allowance:
-            return (VswrVerdict.FAIL, f"Перемер: КСВН {_vswr_text(peak)} выше нормы {_vswr_text(limit)} "
-                    f"с погрешностью ВАЦ ±{_vswr_text(allowance)}{spread}", origin.id, (*done, current))
-        if peak < limit - allowance:
-            return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} "
-                    f"за вычетом погрешности ВАЦ ±{_vswr_text(allowance)}{spread}", origin.id, (*done, current))
-        return (VswrVerdict.BORDER, f"На границе допуска — {CONTROLLER_DECISION_TEXT}", origin.id, ())
-    # 13.3 п. 5 is about the VNA's own accuracy: an adapter's widening (`allowance` − `vna_allowance`) never turns the
-    # ±U zone off — that would let a cancelling reflection pass by the norm alone.
+    # 13.3 п. 4 is about the VNA's own accuracy: an adapter's widening (`allowance` − `vna_allowance`) never turns the
+    # U zone off — that would let a cancelling reflection pass by the norm alone.
     if allowance is not None and not vswr_resolvable(limit, vna_allowance if vna_allowance is not None else allowance):
         return ((VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL),
                 f"Норма {_vswr_text(limit)} ниже точности ВАЦ (норма − 1 < 2U, U ±{_vswr_text(allowance)}) — "
-                "решено по норме без зоны «на границе»", None, ())
-    if allowance is not None and abs(peak - limit) <= allowance:
-        return VswrVerdict.BORDER, f"На границе допуска — {ASSEMBLY_REPEAT_TEXT}", None, ()
-    return (VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL), "", None, ()
+                "решено прямым сравнением с нормой", None, ())
+    if allowance is None:
+        return (VswrVerdict.PASS if peak <= limit else VswrVerdict.FAIL), "", None, ()
+    verdict = VswrVerdict.PASS if peak <= limit + allowance else VswrVerdict.FAIL
+    reason = (f"КСВН {_vswr_text(peak)} выше нормы {_vswr_text(limit)} с погрешностью ВАЦ ±{_vswr_text(allowance)}"
+              if verdict is VswrVerdict.FAIL else
+              f"КСВН {_vswr_text(peak)} при норме {_vswr_text(limit)}, погрешность ВАЦ ±{_vswr_text(allowance)}"
+              if peak > limit else "")
+    origin = next((item for item in reversed(previous) if item.verdict is VswrVerdict.BORDER and item.repeat_of is None), None)
+    if origin is None or any(item.repeat_of == origin.id for item in previous) or previous[-1] is not origin:
+        return verdict, reason, None, ()
+    # Старая серия «на границе» (до 04.12.2026): этот замер — её перемер; решение то же, по одному замеру.
+    done = ({"attempt": origin.attempt, "max_vswr": float(origin.max_vswr), "max_vswr_mhz": float(origin.max_vswr_mhz),
+             "uncertainty": float(origin.uncertainty)},) if origin.uncertainty is not None else ()
+    current = {"attempt": None, "max_vswr": float(peak), "max_vswr_mhz": float(mhz), "uncertainty": float(allowance)}
+    spread = f"разброс {spread_text(vswr_spread((float(origin.max_vswr), float(peak))))}"
+    return verdict, f"Перемер: {reason or f'КСВН {_vswr_text(peak)} в норме'}, {spread}", origin.id, (*done, current)
 
 
 def _mhz_text(value: Decimal) -> str:
@@ -819,7 +821,8 @@ def border_decision(
     """Решение контролёра по сборке «на границе» после перемера (владелец 01.12.2026): если и перемер на границе, ОТК
     решает сам — «Принять» или «Брак». Решение — новая попытка изделия с вердиктом рукой контролёра и причиной (то же,
     что вердикт без нормы): максимум, полоса, норма и выгрузка — последнего перемера; повтор закрыт (`repeat_set`),
-    следующий замер начинает новую серию. Без перемера, не «на границе» или после приёмки — отказ."""
+    следующий замер начинает новую серию. Без перемера, не «на границе» или после приёмки — отказ. С 04.12.2026 новые
+    замеры «на границе» не получают (решает один замер, СТО п. 13.3) — решение остаётся для старых открытых серий."""
     uow.vswr.lock_task(task_id)
     serial = uow.serials.by_position(task_id, position)
     if serial is None:

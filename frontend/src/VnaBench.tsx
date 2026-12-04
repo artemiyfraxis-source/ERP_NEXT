@@ -27,7 +27,6 @@ import {
   type VnaBenchCheck,
   type VnaBenchCheckKind,
   type VnaBenchCheckPhase,
-  type VnaBenchConnection,
   type VnaBenchDue,
   type VnaBenchDevice,
   type VnaBenchFixture,
@@ -82,7 +81,7 @@ const STATUS: Record<VnaBenchStatus, { label: string; tone: string }> = {
   refused: { label: "Отказ", tone: "warning" },
 };
 
-/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен / на границе. */
+/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен; «на границе» — только у замеров до 04.12.2026. */
 const VERDICT_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "На границе", not_assessed: "Не оценивается" };
 
 export const VERDICTS: Record<VnaBenchVerdict["code"], { label: string; tone: string }> = {
@@ -1291,7 +1290,7 @@ function sessionInput(target: VnaBenchTarget | null): VnaBenchSessionInput | und
 const itemDone = (item: VnaBenchItem) => Boolean(item.verdict?.final)
   || (Boolean(item.refusal) && !item.connections.some((connection) => connection.status === "running"));
 
-/** Подпись подключения: у СИ — «2 из 3», у КБ — первое и три повтора «на границе». */
+/** Подпись подключения: решает одно подключение; «2 из 3» / «перемер» — только у старых серий «на границе». */
 const connectionName = (item: VnaBenchItem, no: number) => item.target.kind !== "instrument"
   ? (no === 1 ? "первое" : no === 2 ? "перемер" : `повтор ${no - 1}`) : `${no} из ${item.connections_total}`;
 
@@ -1302,15 +1301,6 @@ export function connectionPrompt(item: VnaBenchItem): string | null {
   if (!next || next.no === 1) return null;
   if (item.target.kind !== "instrument") return "Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.";
   return `Подключение ${next.no} из ${item.connections_total} — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.`;
-}
-
-/** Подключение выше нормы, но в пределах нормы + U — «в пределах нормы + U», не «Годен»: не спорит с «на границе». */
-function ConnectionChip({ item, connection }: { item: VnaBenchItem; connection: VnaBenchConnection }) {
-  const norm = item.plan?.norm_vswr ?? item.verdict?.norm_vswr ?? null;
-  if (connection.status === "passed" && norm !== null && connection.max_vswr !== null && connection.max_vswr > norm) {
-    return <span className="status-chip" data-tone="warning">в пределах нормы + U</span>;
-  }
-  return <Chip status={connection.status} />;
 }
 
 /** Разброс повторных подключений: наибольший минус наименьший из худших КСВН; только при двух и более измеренных. */
@@ -1392,7 +1382,7 @@ function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: bool
           ? (connection.max_vswr == null ? "—" : formatNumber(connection.max_vswr, { digits: 4, minDigits: 4 }))
           : vswr(connection.max_vswr)}</td>
         <td className="num">{connection.max_mhz != null ? formatNumber(connection.max_mhz, { digits: 0 }) : "—"}</td>
-        <td>{connection.status === "pending" ? <span className="muted-text">не измерено</span> : <ConnectionChip item={item} connection={connection} />}</td>
+        <td>{connection.status === "pending" ? <span className="muted-text">не измерено</span> : <Chip status={connection.status} />}</td>
       </tr>)}</tbody>
     </table>}
     {item.recorded_at

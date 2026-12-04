@@ -46,7 +46,9 @@ def test_mil_sheet_by_connector_pair_with_formula():
 def test_no_norm_unless_assigned_no_run_time_fallback(details):
     # Even an ADP1A by name or an SMA pair with a MIL sheet gets no norm until one is assigned to the item.
     assert norm_for("Переход ADP1A-35F-35F", "ADP1A-35F-35F", details) is None
-    assert item_spec("Переход ADP1A-35F-35F", "", details) is None
+    # Resource and temperature: only the connector series' norm (owner 04.12.2026), never the ADP1A maker's data by name.
+    spec = item_spec("Переход ADP1A-35F-35F", "", details)
+    assert spec is None or (spec.mating_resource, spec.temp_max_c) == (500, 165)
     assert assess(summary({0.01: 1.02, 18: 1.04}), None).verdict == \
         "Норма не назначена — заключение о соответствии не выдаётся"
 
@@ -60,27 +62,24 @@ def test_pass_fail_and_border_against_the_norm():
     assert failed.result_line == "КСВН 1,3 на 13 ГГц при норме ≤ 1,129"
 
 
-@pytest.mark.parametrize("offset,once_status,final_status", [
-    (-0.03, "pass", "pass"), (-0.0179, "pass", "pass"), (-0.0178, "border", "pass"), (-0.0177, "border", "pass"),
-    (0.0, "border", "pass"), (0.0177, "border", "pass"),
-    (0.0178, "border", "pass"),    # within limit + U: «пару соток» over the norm conform after the repeat
-    (0.0179, "fail", "fail"),      # beyond limit + U: a real excess, before and after the repeat
-    (0.03, "fail", "fail")])
-def test_vswr_decision_zone_is_the_limit_extended_by_the_uncertainty(offset, once_status, final_status):
-    # СТО ФРАК-002-2026 ред. 2, 13.3: |КСВН − предел| ≤ U triggers the 3-connection repeat of a СИ; after it the worst
-    # connection conforms when ≤ limit + U (ILAC-G8 zone extended by U). U for the norm value at the result's frequency
-    # (4.1, РЭ ч. 1 табл. 24): limit 1,09 at 6 GHz → 0,015 · 1,09² = 0,0178215 → 0,0178 (rounded half up to 0,0001).
+@pytest.mark.parametrize("offset,status", [
+    (-0.03, "pass"), (-0.0179, "pass"), (-0.0178, "pass"), (-0.0177, "pass"), (0.0, "pass"), (0.0177, "pass"),
+    (0.0178, "pass"),    # within limit + U: «пару соток» over the norm conform by this one measurement
+    (0.0179, "fail"),    # beyond limit + U: a real excess
+    (0.03, "fail")])
+def test_vswr_decision_zone_is_the_limit_extended_by_the_uncertainty(offset, status):
+    # СТО ФРАК-002-2026 п. 13.3 (owner 04.12.2026: «убрать понятие на границе»): one measurement decides — ≤ limit + U
+    # conforms (ILAC-G8 zone extended by U), above does not; no «на границе», no repeat. U for the norm value at the
+    # result's frequency (4.1, РЭ ч. 1 табл. 24): limit 1,09 at 6 GHz → 0,015 · 1,09² = 0,0178215 → 0,0178.
     norm, u = norm_by_id("mil-55339-54b"), uncertainty_for("S50180")
     measured = summary({0.01: 1.02, 3: 1.02, 6: round(norm.limit(6) + offset, 4)})
     once = assess(measured, norm, u)
-    assert once.status == once_status
-    if once_status == "border":
-        assert once.verdict == "На границе допуска выше 3 ГГц — нужен повторный замер (3 подключения с поворотом 120°)"
+    assert once.status == status
+    assert once.verdict == ("Соответствует норме в полосе 0,01–6 ГГц" if status == "pass"
+                            else "Не соответствует норме выше 3 ГГц")
+    assert "границ" not in once.verdict and "границ" not in once.short and "повтор" not in once.short
+    if status == "fail":
         assert once.brief.endswith("погрешность ±0,018")
-    final = assess(measured, norm, u, repeated=True)
-    assert final.status == final_status
-    assert final.verdict == ("Соответствует норме в полосе 0,01–6 ГГц" if final_status == "pass"
-                             else "Не соответствует норме выше 3 ГГц")
 
 
 def test_uncertainty_is_stored_per_vna_model_and_resolved_by_serial():
@@ -123,11 +122,40 @@ def test_item_spec_tag_over_datasheet_and_mil_default():
     assert (tag.temp_min_c, tag.temp_max_c, tag.mating_resource) == (-60, 85, 3000)
     assert tag.temperature_line == "−60…+85 °C" and "бирка на изделии" in tag.temp_source
     series = item_spec("ADP1A-35M-35F", "", pair("3.5mm", "3.5mm", norm="adp1a-35"))
-    assert (series.temp_max_c, series.mating_resource) == (110, 3000)
+    assert (series.temp_min_c, series.temp_max_c, series.mating_resource) == (-60, 85, 3000)  # РЭ табл. 2.6, not +110
+    assert "табл. 2.5–2.7" in series.temp_source
+    mixed = item_spec("ADP1A-NM-35F", "", pair("N", "3.5mm", norm="adp1a-n-35"))
+    assert (mixed.temp_max_c, mixed.mating_resource) == (85, 3000)  # РЭ табл. 2.7
+    assert item_spec("ADP1A-NM-NF", "", pair("N", "N", norm="adp1a-n")).mating_resource == 5000  # табл. 2.5
     stock = item_spec("Переходник S-322", "S-322", pair("SMA", "SMA", norm="mil-55339-55"))
     assert (stock.temp_min_c, stock.temp_max_c, stock.mating_resource) == (-65, 165, 500)
-    assert stock.temp_source == stock.mating_source == "MIL-PRF-55339/55"
-    assert item_spec("Переходник", "", pair("RP-SMA", "SMA")) is None
+    assert stock.temp_source == stock.mating_source == "норма серии: MIL-PRF-55339/55"
+
+
+def test_series_norm_fills_no_name_adapters_owner_0412():
+    rp = item_spec("Переходник S-A311", "", pair("RP-SMA", "SMA"))  # no VSWR norm, but the SMA series' resource
+    assert (rp.temp_min_c, rp.temp_max_c, rp.mating_resource) == (-65, 165, 500)
+    assert rp.mating_source.startswith("по серии SMA (RP-SMA — обратная полярность)") and "норма серии SMA" in rp.mating_source
+    assert norm_for("Переходник S-A311", "", pair("RP-SMA", "SMA")) is None
+    # ESCC 3402/003: no cycle count, temperature by variant (unknown) — resource from the series, temperature empty.
+    escc = item_spec("Переходник S-322", "", pair("SMA", "SMA", norm="escc-3402-003-sma"))
+    assert (escc.mating_resource, escc.temp_min_c, escc.temp_source) == (500, None, "")
+    assert escc.title == "ESCC 3402/003" and "MIL-PRF-55339" in escc.mating_source
+    bnc = item_spec("Переходник B-312", "", pair("BNC", "BNC", norm="iec-61169-8-bnc"))
+    assert (bnc.temp_min_c, bnc.temp_max_c, bnc.mating_resource) == (-40, 155, 500)
+    assert bnc.mating_source.startswith("норма серии: IEC 61169-8")
+    sb = item_spec("Переходник SB-312", "", pair("SMA", "BNC"))  # no MIL sheet for these genders: common range
+    assert (sb.temp_min_c, sb.temp_max_c, sb.mating_resource) == (-40, 155, 500)
+
+
+@pytest.mark.parametrize("details", [
+    pair("BNC", "BNC", ohm=75), pair("BNC", "BNC", ohm=None),   # 75 Ом or unknown — IEC 61169-8 is BNC 50 Ом only
+    pair("F", "F", ohm=75), pair("N", "тип III"), pair("SMA", "3.5mm"),   # a series without a norm leaves the pair empty
+    replace(pair("SMA", "SMA"), role="vna"),                      # only adapters take a series norm
+    pair("N", "тип III", norm="planar-c50nmiiim-2"), pair("SMA", "N", norm="planar-c50smnm-2")])  # maker: its passport only
+def test_series_norm_never_invents(details):
+    spec = item_spec("Переходник", "", details)
+    assert spec is None or (spec.mating_resource, spec.temp_min_c) == (None, None)
 
 
 def test_instrument_card_resource_wins_when_present():
@@ -211,16 +239,15 @@ def test_resolvable_loss_follows_the_same_decision_zone():
     loss, uncertainty = LossNorm("Лист", 0.0, (LossSegment(18, 0.5),)), loss_uncertainty_for("S50180")
     vswr = {0.01: 1.02, 3: 1.02, 9: 1.04}
 
-    def judged(at_nine, repeated=False):
-        return assess_loss(summary(vswr, {0.01: 0.01, 3: 0.02, 9: at_nine}), loss, uncertainty, repeated=repeated)
+    def judged(at_nine):
+        return assess_loss(summary(vswr, {0.01: 0.01, 3: 0.02, 9: at_nine}), loss, uncertainty)
 
     assert judged(0.3).status == "pass" and judged(0.3).brief == "потери ≤ 0,3 дБ (9 ГГц)"
-    assert judged(0.45).status == judged(0.55).status == judged(0.6).status == "border"
-    assert judged(0.55).short == "на границе допуска выше 3 ГГц — нужен повторный замер (3 подключения с поворотом 120°)"
-    assert judged(0.55).brief == "потери 0,55 дБ на 9 ГГц при норме ≤ 0,5 дБ, погрешность ±0,1 дБ"
-    assert judged(0.61).status == "fail" and judged(0.61).short == "не соответствует норме выше 3 ГГц"
-    # After the repeat: ≤ 0,5 + 0,1 dB conforms, above it does not.
-    assert [judged(value, repeated=True).status for value in (0.45, 0.55, 0.6, 0.61)] == ["pass", "pass", "pass", "fail"]
+    # One measurement decides (owner 04.12.2026): ≤ 0,5 + 0,1 dB conforms, above it does not — no «на границе».
+    assert [judged(value).status for value in (0.45, 0.55, 0.6, 0.61)] == ["pass", "pass", "pass", "fail"]
+    assert judged(0.55).short == "соответствует норме" and judged(0.55).brief == "потери ≤ 0,55 дБ (9 ГГц)"
+    assert judged(0.61).short == "не соответствует норме выше 3 ГГц"
+    assert judged(0.61).brief == "потери 0,61 дБ на 9 ГГц при норме ≤ 0,5 дБ, погрешность ±0,1 дБ"
 
 
 def test_vswr_limit_within_the_uncertainty_is_not_judged():
@@ -263,9 +290,9 @@ def test_vswr_uncertainty_is_computed_for_the_norm_value(limit, ghz, percent):
     expected = float(Decimal(f"{percent / 100 * limit * limit:.12g}").quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
     assert u.for_value(ghz, limit) == expected
     inside = assess(summary({0.01: 1.01, ghz: limit + expected - 1e-4}), norm, u)
-    assert inside.status == "border" and inside.uncertainty == pytest.approx(expected)
-    assert assess(summary({0.01: 1.01, ghz: limit + expected - 1e-4}), norm, u, repeated=True).status == "pass"
-    assert assess(summary({0.01: 1.01, ghz: limit + expected + 1e-4}), norm, u).status == "fail"
+    assert inside.status == "pass" and inside.uncertainty == pytest.approx(expected)
+    beyond = assess(summary({0.01: 1.01, ghz: limit + expected + 1e-4}), norm, u)
+    assert beyond.status == "fail" and beyond.uncertainty == pytest.approx(expected)
     assert assess(summary({0.01: 1.01, ghz: limit - expected - 1e-4}), norm, u).status == "pass"
 
 
@@ -317,9 +344,28 @@ def test_passport_conclusion_is_short_and_reports_an_unresolvable_loss():
     assert result.closing == ("Утвердил: Генеральный директор ______________ (подпись)   «____» __________ 20___ г.",)
 
 
+@pytest.mark.parametrize("measured_vswr,verdict", [(1.10, "Соответствует норме"), (1.15, "Соответствует норме"),
+                                                   (1.165, "Соответствует норме"), (1.175, "Не соответствует норме")])
+def test_one_connection_decides_an_adapter_within_limit_plus_u(measured_vswr, verdict):
+    """Owner 04.12.2026 («убрать понятие на границе»): an adapter between the norm and the norm + U conforms by its
+    one connection; above the norm + U it does not. /55 at 18 GHz: limit 1,14, U = 0,020 · 1,14² = ±0,026 → 1,166."""
+    from app.modules.production.instrument_characterization import characterization
+    from app.modules.production.instrument_public import conclusion, public_passport
+    from tests.production.test_instrument_passport import instrument, rf
+
+    def gamma(vswr):
+        return (vswr - 1) / (vswr + 1)
+
+    once = conclusion(public_passport(instrument(), rf(), characterization(
+        _s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, gamma(measured_vswr), 0.999)]))))
+    assert once.verdict.startswith(verdict)
+    assert "границ" not in once.verdict and "повтор" not in once.verdict
+    assert (dict(once.lines).get("") == "Пригоден до 18 ГГц") == (verdict == "Соответствует норме")
+
+
 @pytest.mark.parametrize("repeat_vswr,after", [(1.10, "Соответствует норме"), (1.165, "Соответствует норме"),
                                                 (1.175, "Не соответствует норме")])
-def test_a_border_asks_for_three_connections_then_the_worst_decides_within_limit_plus_u(repeat_vswr, after):
+def test_a_legacy_series_of_connections_is_judged_by_the_worst(repeat_vswr, after):
     from app.modules.production.instrument_characterization import characterization
     from app.modules.production.instrument_public import conclusion, public_passport
     from tests.production.test_instrument_passport import instrument, rf
@@ -328,20 +374,20 @@ def test_a_border_asks_for_three_connections_then_the_worst_decides_within_limit
         return (vswr - 1) / (vswr + 1)
 
     # /55 at 18 GHz: limit 1,14, U = 0,020 · 1,14² = ±0,026 → the decision zone ends at 1,166.
+    # A series of connections made before 04.12.2026 (the passport still reads it): the worst one decides.
     first = characterization(_s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, gamma(1.15), 0.999)]))
     once = conclusion(public_passport(instrument(), rf(), first))
-    assert once.verdict == "На границе допуска (КСВН) выше 9 ГГц — нужен повторный замер (3 подключения с поворотом 120°)"
+    assert once.verdict.startswith("Соответствует норме")
     repeat = characterization(_s2p([(0.01, 0.01, 0.999), (9, 0.01, 0.999), (18, gamma(repeat_vswr), 0.999)]))
     final = conclusion(public_passport(instrument(), rf(), first, repeats=(repeat, repeat)))
     assert final.verdict.startswith(after)
     assert "погрешност" not in final.verdict and "границ" not in final.verdict  # only the verdict, no extra wording
     assert (dict(final.lines).get("") == "Пригоден до 18 ГГц") == (after == "Соответствует норме")
     two = conclusion(public_passport(instrument(), rf(), first, repeats=(repeat,)))
-    # Two connections are not the three the rule asks for; a connection beyond limit + U fails at once.
-    assert two.verdict.startswith("На границе допуска" if repeat_vswr <= 1.166 else "Не соответствует норме")
+    assert two.verdict.startswith(after)
 
 
-def test_loss_failure_overrides_a_vswr_border():
+def test_loss_failure_fails_the_item_with_vswr_within_limit_plus_u():
     from app.modules.production.instrument_characterization import application
     from app.modules.production.instrument_norms import LossNorm, LossSegment, Norm, Segment
     from app.modules.production.instrument_public import combined_verdict
@@ -350,7 +396,7 @@ def test_loss_failure_overrides_a_vswr_border():
     measured = summary({0.01: 1.02, 3: 1.02, 9: 1.09}, {0.01: 0.01, 3: 0.02, 9: 0.9})
     usage = application(measured, (), norm, uncertainty=uncertainty_for("S50180"),
                         loss_uncertainty=loss_uncertainty_for("S50180"))
-    assert usage.check.status == "border" and usage.loss_check.status == "fail"
+    assert usage.check.status == "pass" and usage.loss_check.status == "fail"
     assert combined_verdict(usage.check, usage.loss_check) == "Не соответствует норме по вносимым потерям выше 3 ГГц"
     assert usage.fit_ghz == 3
 

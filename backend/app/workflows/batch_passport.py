@@ -65,6 +65,8 @@ from .coax_passport_pdf import (
     _panel,
     chart_axis,
     chart_panels,
+    above_norm,
+    allowance_text,
     number,
     peak_frequency,
 )
@@ -201,11 +203,13 @@ def _vswr_rows(number_text: str, measurement, instruments: Mapping[UUID, Any]) -
     """КСВН и затухание образца сборки — строки таблицы проверенных изделий."""
     tool = instrument_tool(instruments.get(measurement.instrument_id)) or "ВАЦ"
     when = day(_iso(_local(measurement.measured_at)))
-    value = f"пик {number(measurement.max_vswr, 2)}"
+    over = above_norm(measurement.max_vswr, measurement.norm_vswr_max)   # годна до нормы + U (СТО п. 13.3)
+    value = f"пик {number(measurement.max_vswr, 3 if over else 2)}"
     if measurement.max_vswr_mhz is not None:
         value += f" (на {peak_frequency(measurement.max_vswr_mhz)})"
     if measurement.norm_vswr_max is not None:
         value += f", норма ≤ {number(measurement.norm_vswr_max)}"
+    value += allowance_text(measurement.max_vswr, measurement.norm_vswr_max, measurement.uncertainty)
     rows = [{"kind": "vswr", "title": number_text, "criterion": f"КСВН: {value}",
              "result": {VswrVerdict.PASS: "pass", VswrVerdict.FAIL: "fail"}.get(measurement.verdict),
              "tool": f"{tool}, {when}" if when else tool}]

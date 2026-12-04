@@ -221,9 +221,11 @@ def test_next_number_ignores_legacy_and_malformed_numbers_and_does_not_reuse_gap
     url = "/api/production/instruments/next-number"
     number = lambda: client.get(url).json()["inventory_number"]  # noqa: E731 — the СИ sequence; ИО/ВО: test_instrument_category
     assert number() == "СИ.001"
-    for value in ("ВАЦ-01", "ОБ.086", "СИ-099", "СИ.99", "СИ.008х", "СИ.002", "СИ.007"):
+    for value in ("ВАЦ-01", "ОБ.086", "СИ-099", "СИ.008х", "СИ.002", "СИ.007"):
         create(client, value)
     assert number() == "СИ.008"
+    create(client, "си.99")  # сохраняется каноническим «СИ.099» и входит в серию
+    assert number() == "СИ.100"
     create(client, "СИ.999")
     assert number() == "СИ.1000"
     create(client, "СИ.1000")

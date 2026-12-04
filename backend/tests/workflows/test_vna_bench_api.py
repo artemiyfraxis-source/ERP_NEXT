@@ -483,6 +483,10 @@ def test_calibration_journal_item_record_and_close(env):
     assert item["recorded_to"] == "карточка СИ.035" and item["label_instrument_id"] == str(env["ids"]["dut"])
     assert item["label_status"] == "offline"
     assert item["label_message"] == "Принтер склада не на связи — этикетка не напечатана"
+    # The screen re-plans with the item's own target after a reload; its display keys must not make it «HTTP 422».
+    assert "ports" in item["target"]
+    replan = post(env, session_path(view, "/plan"), {"target": item["target"]})
+    assert replan["refusal"] is None and replan["norm_vswr"] == 1.06
     view = state(env)
     with env["sessions"]() as session:
         files = session.scalars(select(ProductionInstrumentFileRow).where(
@@ -501,11 +505,47 @@ def test_calibration_journal_item_record_and_close(env):
         assert session.scalar(select(VnaSessionRow.state)) == "recorded"
 
 
-def test_border_repeats_three_connections_then_records_every_file(env):
+@pytest.mark.parametrize("dut_vswr,code", [(1.065, "pass"), (1.09, "fail")])
+def test_one_connection_decides_an_adapter_by_norm_plus_u(env, dut_vswr, code):
+    """Owner 04.12.2026 («убрать понятие на границе»): 1,065 is above the 1,06 norm but within its U — годен by the
+    first connection; 1,09 is above norm + U — не годен. No repeat connections either way (СТО п. 13.3)."""
     view = calibrate(env)
-    env["stub"].dut_vswr = 1.065   # within ±U of the 1,06 norm: «на границе»
+    env["stub"].dut_vswr = dut_vswr
     measure(env, view)
     env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == code and item["verdict"]["final"] and item["connections_total"] == 1
+    assert [c["no"] for c in item["connections"]] == [1] and not item["verdict"].get("decision_needed")
+    view = state(env)
+    assert post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
+                409)["detail"]["code"] == "stale"
+    post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
+    with env["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(ProductionInstrumentFileRow).where(
+            ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])) == 1
+    assert matings(env, env["ids"]["dut"]) == 2
+
+
+def _legacy_border_item(env):
+    """A bench row stored «на границе» before 04.12.2026 (the old rule): not final then, so never recorded to the card
+    nor printed — undo what the automatic record of the new rule did at the sweep."""
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).order_by(VnaBenchItemRow.created_at.desc())).first()
+        row.verdict = "border"
+        file_id, row.recorded_at, row.recorded_file_id = row.recorded_file_id, None, None
+        row.result = {key: value for key, value in (row.result or {}).items() if key != "label"}
+        session.flush()
+        if file_id is not None:
+            session.delete(session.get(ProductionInstrumentFileRow, file_id))
+        session.commit()
+
+
+def test_a_legacy_border_series_of_an_adapter_still_takes_three_connections(env):
+    view = calibrate(env)
+    env["stub"].dut_vswr = 1.065
+    measure(env, view)
+    env["stub"].drive()
+    _legacy_border_item(env)
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and item["connections_total"] == 3
     assert item["recorded_at"] is None and item["label_status"] is None   # not final: nothing written, nothing printed
@@ -517,7 +557,7 @@ def test_border_repeats_three_connections_then_records_every_file(env):
         post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})
         env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"]   # worst ≤ norm + U after 12.4
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"]   # worst ≤ norm + U
     assert [c["no"] for c in item["connections"]] == [1, 2, 3]
     view = state(env)
     assert post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
@@ -1396,42 +1436,46 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
     assert refused["refusal"]["code"] == "other_calibration"
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["band_mhz"] == [1.0, 6000.0] and plan["norm_vswr"] == 1.5
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе», then one re-measure (СТО 12.4.1, record_vswr)
+    # 1,52: above the 1,5 norm, within norm + U (0,015 · 1,5² = 0,0338) — годно by this one measurement (owner
+    # 04.12.2026: «убрать понятие на границе»), no re-measure, no controller (СТО п. 13.3, record_vswr).
+    env["stub"].dut_vswr = 1.52
     measure(env, view, target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "border" and item["recorded_to"] == "изделие № 1"
-    assert item["connections_total"] == 2 and item["connections"][1]["status"] == "pending"
-    item = connect_next(env, item)
-    # The re-measure is again «на границе»: no third connection — the controller decides («Принять» / «Брак»).
-    assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and item["recorded_to"] == "изделие № 1"
+    assert item["connections_total"] == 1 and [c["status"] for c in item["connections"]] == ["passed"]
+    assert not item["verdict"]["decision_needed"] and item["verdict"]["uncertainty"] == pytest.approx(0.0338)
     view = state(env)
     refused = post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
                    expect=409)["detail"]
-    assert refused["code"] == "stale" and "решает контролёр ОТК" in refused["message"]
-    with env["sessions"]() as session:
-        rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")
-                               .order_by(VnaBenchItemRow.created_at)).all()
-        assert [r.connection_no for r in rows] == [1, 2] and all(r.vswr_measurement_id for r in rows)
-        assert len({r.group_id for r in rows}) == 1 and rows[1].result["repeat_of"] is not None
-    assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration (no LOAD since 26.11) + two sweeps
-    # Review #1082: while the re-measure waits for the controller, «Измерить» on that position is refused — only the
-    # controller's decision closes the series.
-    view = state(env)
-    refused = measure(env, view, target, expect=409)["detail"]
-    assert refused["code"] == "stale" and "ожидается решение контролёра" in refused["message"]
-    post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "accept"})
-    # «Измерить заново» after the decision: a new item of the same position starts a fresh series.
-    for _ in range(2):   # the first new item ends «на границе»; the second must not become its repeat
-        view = state(env)
-        measure(env, view, target)
-        env["stub"].drive()
-    new = state(env)["session"]["items"][-1]
-    assert new["verdict"]["code"] == "border" and new["connections_total"] == 2
+    assert refused["code"] == "stale"
     with env["sessions"]() as session:
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")).all()
-        last_two = sorted(rows, key=lambda r: r.result["attempt"])[-2:]
-        assert all(r.result["repeat_of"] is None for r in last_two)   # each new item is its own origin
+        assert [r.connection_no for r in rows] == [1] and rows[0].vswr_measurement_id
+        assert rows[0].result["repeat_of"] is None and "границ" not in rows[0].result["reason"]
+    assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the ACM calibration (no LOAD since 26.11) + one sweep
+    # «Измерить заново»: a new item of the same position decides by itself again.
+    env["stub"].dut_vswr = 1.6   # above norm + U — брак
+    measure(env, state(env), target)
+    env["stub"].drive()
+    new = state(env)["session"]["items"][-1]
+    assert new["verdict"]["code"] == "fail" and new["verdict"]["final"] and new["connections_total"] == 1
+    with env["sessions"]() as session:
+        rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")).all()
+        assert all(r.result["repeat_of"] is None for r in rows)
+
+
+def _legacy_border_assembly(env):
+    """The latest КБ bench row and its «Замер КСВН» stored «на границе» before 04.12.2026 (the old rule)."""
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly").order_by(
+            VnaBenchItemRow.created_at.desc(), VnaBenchItemRow.connection_no.desc())).first()
+        row.verdict = "border"
+        measurement = session.get(ProductionVswrMeasurementRow, row.vswr_measurement_id)
+        measurement.verdict, measurement.verdict_reason, measurement.repeat_set = "border", "На границе допуска", None
+        session.commit()
 
 
 def assembly_session(env, monkeypatch):
@@ -1462,23 +1506,28 @@ def assembly_session(env, monkeypatch):
 
 
 @pytest.mark.parametrize(("decision", "code"), [("accept", "pass"), ("reject", "fail")])
-def test_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypatch, decision, code):
-    """Владелец 01.12.2026: «на границе» → «Перемерить»; перемер тоже на границе → контролёр: «Принять» или «Брак»."""
+def test_a_legacy_border_after_the_re_measure_is_decided_by_the_controller(env, monkeypatch, decision, code):
+    """Серия до 04.12.2026: «на границе» → «Перемерить»; перемер тоже на границе → контролёр: «Принять» или «Брак».
+    Новых таких серий нет (решает один замер), но открытые старые решаются как прежде."""
     from app.modules.production.infrastructure import ProductionVswrMeasurementRow
 
     target = assembly_session(env, monkeypatch)
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    env["stub"].dut_vswr = 1.5   # exactly the norm: stored «на границе» by the old rule
     view = state(env)
     measure(env, view, target)
     env["stub"].drive()
+    _legacy_border_assembly(env)
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and not item["verdict"]["decision_needed"]
+    assert item["connections_total"] == 2 and item["connections"][1]["status"] == "pending"
     # No decision before the re-measure.
     refused = env["admin"].post(URL + session_path(state(env), f"/items/{item['id']}/decision"),
                                 json={"version": state(env)["session"]["version"], "decision": decision},
                                 headers=_csrf(env["admin"]))
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
-    item = connect_next(env, item)
+    connect_next(env, item)
+    _legacy_border_assembly(env)   # the old re-measure was again «на границе»
+    item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and not item["verdict"]["final"]
     # Ждёт решения контролёра: следующего подключения нет, «нужно ещё 2» не показывается.
     assert len(item["connections"]) == 2 and item["connections_total"] == 2 and item["verdict"]["reason"] is None
@@ -1536,9 +1585,63 @@ def test_adhoc_choices_and_norm_follow_the_generator_rule(env, monkeypatch):
                               "length_mm": 0}, expect=422)
 
 
-def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env, monkeypatch):
-    """«Собрать сборку из базы» (владелец 01.12.2026): без задания, норма по комплектующим, перемер «на границе»,
-    решение контролёра и «Паспорт качества № <дата>-<id>» без заводского номера и номера заказа."""
+@pytest.mark.parametrize("dut_vswr,code", [(1.85, "pass"), (1.9, "pass"), (2.0, "fail")])
+def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr, code):
+    """Сборка из базы (владелец 04.12.2026): решает один замер — ≤ норма 1,85 + U (0,015 · 1,85² = 0,0513) — годна,
+    выше — не годна; ни перемера, ни решения контролёра; паспорт — сразу."""
+    from app.workflows import vna_bench_api as bench_api
+
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
+    view = calibrate(env)
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    env["stub"].dut_vswr = dut_vswr
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][-1]
+    assert item["verdict"]["code"] == code and item["verdict"]["final"] and item["connections_total"] == 1
+    assert not item["verdict"]["decision_needed"] and [c["no"] for c in item["connections"]] == [1]
+    assert "границ" not in (item["verdict"]["reason"] or "")
+    view = state(env)
+    assert post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
+                409)["detail"]["code"] == "stale"
+    refused = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
+                                json={"version": view["session"]["version"], "decision": "accept"}, headers=_csrf(env["admin"]))
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
+    response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+    assert response.status_code == 200, response.text
+    assert response.json()["verdict"] == code
+
+
+def test_adhoc_judges_every_point_with_the_u_of_its_own_band():
+    """Review #1191: as a КБ of a task (`vswr.point_uncertainty`) — norm 1,30: 1,328 at 8 ГГц is above 1,30 + U 0,0254
+    (formula (1)) while the peak 1,330 at 12 ГГц is within its own U 0,0338 (formula (2)): брак, not a pass by the peak."""
+    from app.modules.production.instrument_norms import uncertainty_for
+    from app.workflows.vna_bench_api import _adhoc_uncertainty
+
+    def g(value):
+        return complex((value - 1) / (value + 1))
+
+    def sweep(at_eight):
+        reflection = (g(1.10), g(at_eight), g(1.33))
+        return TwoPort((1e9, 8e9, 12e9), reflection, (0.9 + 0j,) * 3, (0.9 + 0j,) * 3, reflection)
+
+    table = uncertainty_for("S50180")
+    assert _adhoc_uncertainty(table, sweep(1.328), 1.30, 12000.0) == (0.0254, True)
+    assert _adhoc_uncertainty(table, sweep(1.32), 1.30, 12000.0) == (0.0338, False)   # the peak's own U: годна
+    assert _adhoc_uncertainty(None, sweep(1.328), 1.30, 12000.0) == (None, False)
+
+
+def _legacy_border_adhoc(env):
+    with env["sessions"]() as session:
+        row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc").order_by(
+            VnaBenchItemRow.created_at.desc(), VnaBenchItemRow.connection_no.desc())).first()
+        row.verdict = "border"
+        session.commit()
+
+
+def test_a_legacy_adhoc_border_is_re_measured_decided_and_gets_a_passport(env, monkeypatch):
+    """«Собрать сборку из базы» (владелец 01.12.2026): серия до 04.12.2026 — перемер «на границе», решение контролёра и
+    «Паспорт качества № <дата>-<id>» без заводского номера и номера заказа."""
     from app.workflows import vna_bench_api as bench_api
 
     monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (ADHOC_ROWS, (), ()))
@@ -1547,15 +1650,18 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     plan = post(env, session_path(view, "/plan"), {"target": target})
     assert plan["refusal"] is None and plan["norm_vswr"] == 1.85 and plan["band_mhz"] == [1.0, 6000.0]   # «ОТК — переход» from 1 МГц (изм. 1)
     assert plan["connection_hint"].startswith("Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм: сторона А (SMA-C174P)")
-    env["stub"].dut_vswr = 1.85   # exactly the norm: «на границе»
+    env["stub"].dut_vswr = 1.85   # exactly the norm: stored «на границе» by the old rule
     measure(env, state(env), target)
     env["stub"].drive()
+    _legacy_border_adhoc(env)
     item = state(env)["session"]["items"][-1]
     assert item["target"]["kind"] == "adhoc" and item["target"]["name"] == "Сборка SMA-C174P – SMA-C316F, RG-316, 150 мм"
     assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and item["connections_total"] == 2
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 409 and response.json()["detail"]["code"] == "not_final"
-    item = connect_next(env, item)
+    connect_next(env, item)
+    _legacy_border_adhoc(env)   # the old re-measure was again «на границе»
+    item = state(env)["session"]["items"][-1]
     assert item["verdict"]["code"] == "border" and item["verdict"]["decision_needed"] and len(item["connections"]) == 2
     view = state(env)
     post(env, session_path(view, f"/items/{item['id']}/decision"), {"version": view["session"]["version"], "decision": "reject"})
@@ -1774,8 +1880,9 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
     assert len(env["stub"].downloads) == downloads
 
 
-def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_the_controller():
-    """Владелец 01.12.2026: перемер ясно ниже нормы − U — годно сам; решение контролёра — только если перемер в ±U."""
+def test_a_re_measure_of_a_legacy_border_decides_by_itself_by_norm_plus_u():
+    """Замер «на границе» до 04.12.2026: перемер решает сам по одному замеру — ≤ норма + U — годно, выше — брак;
+    контролёр больше не нужен."""
     from decimal import Decimal
     from types import SimpleNamespace
 
@@ -1785,23 +1892,30 @@ def test_a_clear_re_measure_decides_by_itself_and_only_a_second_border_goes_to_t
     first = SimpleNamespace(id=uuid4(), attempt=1, verdict=VswrVerdict.BORDER, repeat_of=None, repeat_set=(),
                             max_vswr=Decimal("1.32"), max_vswr_mhz=Decimal("5000"), uncertainty=u)
     verdict, reason, repeat_of, done = decide_by_rule(Decimal("1.20"), Decimal("4000"), norm, u, [first])
-    assert verdict is VswrVerdict.PASS and repeat_of == first.id and done and "ниже нормы" in reason
+    assert verdict is VswrVerdict.PASS and repeat_of == first.id and done and reason.startswith("Перемер: ")
     verdict, _, _, done = decide_by_rule(Decimal("1.40"), Decimal("4000"), norm, u, [first])
     assert verdict is VswrVerdict.FAIL and done
-    verdict, _, _, done = decide_by_rule(Decimal("1.31"), Decimal("4000"), norm, u, [first])
-    assert verdict is VswrVerdict.BORDER and not done   # in ±U again — the controller decides
+    verdict, reason, repeat_of, done = decide_by_rule(Decimal("1.31"), Decimal("4000"), norm, u, [first])
+    assert verdict is VswrVerdict.PASS and repeat_of == first.id and done and "границ" not in reason
+    # Without a legacy origin: a plain measurement, no repeat link.
+    assert decide_by_rule(Decimal("1.31"), Decimal("4000"), norm, u, [])[2:] == (None, ())
 
 
-def test_a_kb_re_measure_clearly_within_the_norm_is_good_without_a_decision(env, monkeypatch):
+def test_a_kb_re_measure_of_a_legacy_border_is_good_without_a_decision(env, monkeypatch):
     target = assembly_session(env, monkeypatch)
-    env["stub"].dut_vswr = 1.5   # exactly the norm: «на границе»
+    env["stub"].dut_vswr = 1.5
     measure(env, state(env), target)
     env["stub"].drive()
+    _legacy_border_assembly(env)
     item = state(env)["session"]["items"][0]
-    assert item["verdict"]["code"] == "border"
-    env["stub"].dut_vswr = 1.2   # the re-measure: clearly below norm − U
+    assert item["verdict"]["code"] == "border" and not item["verdict"]["final"]
+    env["stub"].dut_vswr = 1.52   # the re-measure: above the norm, within norm + U
     item = connect_next(env, item)
     assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and not item["verdict"]["decision_needed"]
+    with env["sessions"]() as session:
+        rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")
+                               .order_by(VnaBenchItemRow.created_at)).all()
+        assert rows[1].result["repeat_of"] == str(rows[0].vswr_measurement_id)
     view = state(env)
     refused = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/decision"),
                                 json={"version": view["session"]["version"], "decision": "accept"}, headers=_csrf(env["admin"]))
@@ -1840,6 +1954,7 @@ def test_refused_sweep_holds_no_connection_and_the_same_connection_is_taken_agai
     env["stub"].dut_vswr = 1.065
     measure(env, view)
     env["stub"].drive()
+    _legacy_border_item(env)   # a legacy 3-connection series (before 04.12.2026)
     item = state(env)["session"]["items"][0]
     env["stub"].corrupt = 1
     item = connect_next(env, item)
@@ -1859,11 +1974,12 @@ def test_refused_sweep_holds_no_connection_and_the_same_connection_is_taken_agai
             ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])) == 3
 
 
-def test_a_border_series_restarts_after_a_recalibration(env):
+def test_a_legacy_border_series_restarts_after_a_recalibration(env):
     view = calibrate(env)
     env["stub"].dut_vswr = 1.065
     measure(env, view)
     env["stub"].drive()
+    _legacy_border_item(env)   # a legacy 3-connection series (before 04.12.2026)
     item = connect_next(env, state(env)["session"]["items"][0])
     assert len(item["connections"]) == 3 and item["connections"][1]["status"] == "passed", (item["connections"], item["refusal"])
     view = state(env)
@@ -1879,8 +1995,8 @@ def test_a_border_series_restarts_after_a_recalibration(env):
         assert any("серия повтора начата заново" in s.get("label", "") for s in steps)
         first, last = rows[0].result["calibration"], rows[-1].result["calibration"]
         assert first["check_id"] != last["check_id"]
-    # The new series: its connection 1 measured, 2 and 3 still to do under the new calibration.
-    assert [c["status"] for c in item["connections"]] == ["passed", "pending", "pending"]
+    # The new series starts under the new calibration and its connection 1 decides by itself (СТО п. 13.3, 04.12.2026).
+    assert [c["status"] for c in item["connections"]] == ["passed"] and item["verdict"]["final"]
 
 
 def test_refused_phases_are_retaken_in_flex_and_monthly_checks(env):
@@ -2094,7 +2210,41 @@ def test_resolve_finds_an_instrument_of_any_category_and_refuses_an_ambiguous_ba
     assert numbers("во.12") == ["ВО.012"] and numbers("BO.012") == ["ВО.012"] and numbers("CИ.45") == ["СИ.045"]
     assert numbers("ИО.7") == ["ИО.007"] and numbers("ВО.045") == ["ВО.045"] and numbers("99") == []
     refused = post(env, "/resolve", {"query": "45"}, expect=409)["detail"]
-    assert refused["code"] == "ambiguous_number" and "СИ.045, ВО.045" in refused["message"]
+    assert refused["code"] == "ambiguous_number" and refused["message"] == "45: СИ.045 или ВО.045 — уточните номер с префиксом"
+
+
+def test_a_bare_number_prefers_the_live_card_over_a_previous_number(env):
+    """0241: СИ.055 стал ВО.001, а ВО.055 — другая живая запись. Пока этикетки не перепечатаны, «55» может значить и
+    прежний СИ.055, поэтому любой голый номер, совпавший с прежним, — отказ, в котором названы все смыслы; молча
+    берётся только одна живая запись без прежних совпадений. Номер с префиксом находит запись и по истории."""
+    from app.modules.production.instrument_number_history import record_number_change
+    when = datetime(2026, 12, 4)
+    with env["sessions"]() as session:
+        ids = {}
+        for number in ("ВО.001", "ВО.055", "ВО.002", "СИ.060", "ВО.060"):
+            ids[number] = uuid4()
+            kind, category = ("Средство измерений", "СИ") if number.startswith("СИ") else ("Принадлежность", "ВО")
+            session.add(ProductionInstrumentRow(id=ids[number], version=1, inventory_number=number, name=f"Запись {number}",
+                        instrument_type="Оснастка", kind=kind, category=category, status="Не используется",
+                        parent_id=None, serial_number=""))
+        session.flush()
+        record_number_change(session, ids["ВО.001"], "СИ.055", "ВО.001", renamed_at=when, actor="Перенумерация ИО/ВО")
+        record_number_change(session, ids["ВО.002"], "СИ.056", "ВО.002", renamed_at=when, actor="Перенумерация ИО/ВО")
+        record_number_change(session, ids["ВО.002"], "ИО.060", "СИ.056", renamed_at=when, actor="Перенумерация ИО/ВО")
+        session.commit()
+
+    def numbers(query):
+        return [c["number"] for c in post(env, "/resolve", {"query": query})["candidates"] if c["kind"] == "instrument"]
+
+    assert numbers("ВО.055") == ["ВО.055"] and numbers("СИ.055") == ["ВО.001"] and numbers("си.55") == ["ВО.001"]
+    assert numbers("1") == ["ВО.001"]  # одна живая запись, прежних совпадений нет
+    for query, message in (("55", "55: ВО.055 или прежний СИ.055 (теперь ВО.001) — уточните номер с префиксом"),
+                           ("56", "56: прежний СИ.056 (теперь ВО.002) — уточните номер с префиксом")):
+        refused = post(env, "/resolve", {"query": query}, expect=409)["detail"]
+        assert (refused["code"], refused["message"]) == ("ambiguous_number", message)
+    refused = post(env, "/resolve", {"query": "60"}, expect=409)["detail"]
+    assert refused["code"] == "ambiguous_number"
+    assert refused["message"] == "60: СИ.060 или ВО.060 или прежний ИО.060 (теперь ВО.002) — уточните номер с префиксом"
 
 
 @pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])
@@ -3114,7 +3264,7 @@ def test_a_pass_through_an_unconfirmed_adapter_is_held_for_the_controller(env, m
     [(attempt, stored, manual, _, meta)] = _measurements(env)
     assert stored == "pass" and not manual and "СИ.054" in meta["confirmation_required"]
     assert _passed_messages(env) == []
-    assert _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)   # neither auto-accept nor a box as good
+    assert _latest_ready(env, task_id) == (False, VswrVerdict.HELD)   # neither auto-accept nor a box as good
 
 
 def test_the_controller_confirms_a_held_pass_only_with_a_reason(env, monkeypatch):
@@ -3163,14 +3313,23 @@ def test_only_an_otk_controller_confirms_a_held_pass(env, monkeypatch, permissio
     assert len(_measurements(env)) == 1 and _passed_messages(env) == []
 
 
-@pytest.mark.parametrize("dut_vswr,code", [(4.0, "fail"), (2.0, "border")])
-def test_fail_and_border_through_an_unconfirmed_adapter_flow_as_before(env, monkeypatch, dut_vswr, code):
+def test_a_fail_through_an_unconfirmed_adapter_flows_as_before(env, monkeypatch):
     task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
-    env["stub"].dut_vswr = dut_vswr
+    env["stub"].dut_vswr = 4.0
     item = _measure_adapter_assembly(env, task_id)[3]
-    assert item["verdict"]["code"] == code and not item["verdict"]["confirmation_needed"], item["verdict"]
-    assert [(v, m) for _, v, m, _, _ in _measurements(env)] == [(code, False)]
+    assert item["verdict"]["code"] == "fail" and not item["verdict"]["confirmation_needed"], item["verdict"]
+    assert [(v, m) for _, v, m, _, _ in _measurements(env)] == [("fail", False)]
     assert _confirm(env, item, "годен", expect=409)["detail"]["code"] == "not_final"
+
+
+def test_a_pass_within_norm_plus_u_through_an_unconfirmed_adapter_is_held(env, monkeypatch):
+    """2,0 at the 2,0 norm (was «на границе» before 04.12.2026): годно by one measurement — through an unconfirmed
+    adapter that pass waits for the controller's confirmation, as every pass does."""
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    env["stub"].dut_vswr = 2.0
+    item = _measure_adapter_assembly(env, task_id)[3]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["confirmation_needed"], item["verdict"]
+    assert [(v, m) for _, v, m, _, _ in _measurements(env)] == [("pass", False)]
 
 
 def test_a_pass_through_confirmed_adapters_is_not_held(env, monkeypatch):
@@ -3321,7 +3480,7 @@ def test_a_held_pass_in_a_session_calibrated_on_the_si_grid_is_held_too(env, mon
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "pass" and item["verdict"]["confirmation_needed"], item["verdict"]
     assert "СИ.054" in item["verdict"]["confirmation_text"]
-    assert _passed_messages(env) == [] and _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)
+    assert _passed_messages(env) == [] and _latest_ready(env, task_id) == (False, VswrVerdict.HELD)
 
 
 def test_an_admin_confirms_a_held_pass_on_someone_elses_session(env, monkeypatch):

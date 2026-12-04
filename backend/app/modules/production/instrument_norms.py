@@ -64,7 +64,7 @@ def transfer_points(measured) -> tuple[tuple[float, float], ...]:
 
 # A test frequency outside the measured span by more than this is «no point»; inside, the nearest measured point is used.
 TEST_FREQUENCY_TOLERANCE_GHZ = 0.05
-# Without a VNA loss uncertainty (model unknown) an excess smaller than this is reported as a border, not a failure.
+# Without a VNA loss uncertainty (model unknown) an excess up to this still conforms (≤ limit + U, СТО п. 13.3).
 LOSS_BORDER_FALLBACK_DB = 0.05
 
 
@@ -305,18 +305,55 @@ def item_spec(name: str, model: str, rf: RfDetails = RfDetails()) -> ItemSpec | 
     return spec
 
 
+SERIES_NORM = "норма серии: "
+
+
+def _connector_norm(port, rows: list[dict]) -> dict | None:
+    """The series norm of one connector (rf-norms.json `series_norms`); a BNC needs its 50 Ом stated on the card."""
+    row = next((row for row in rows if row["series"] == port.series), None)
+    if row is None:
+        return None
+    if port.impedance_ohm is None:
+        return None if row.get("impedance_known") else row
+    return row if port.impedance_ohm == row["impedance_ohm"] else None
+
+
+def _joined(texts) -> str:
+    return "; ".join(dict.fromkeys(text for text in texts if text))
+
+
+def _by_series(rf: RfDetails, temperature: bool) -> ItemSpec | None:
+    """Series norm of a no-name adapter (owner 04.12.2026): both connectors must have one; the pair gets the smaller
+    resource and the common temperature range. Never a VSWR norm — that stays the assigned one."""
+    if rf.role != "adapter" or len(rf.interfaces) != 2:
+        return None
+    rows = [_connector_norm(port, norms_data().get("series_norms", [])) for port in rf.interfaces]
+    if None in rows:
+        return None
+    source = _joined(row["mating_source"] for row in rows)
+    spec = ItemSpec(source, mating_resource=min(row["mating_resource"] for row in rows), mating_source=source)
+    if temperature:
+        spec = replace(spec, temp_min_c=max(row["temp_min_c"] for row in rows), temp_max_c=min(row["temp_max_c"] for row in rows),
+                       temp_source=_joined(row["temp_source"] for row in rows))
+    return spec
+
+
 def _series_spec(name: str, model: str, rf: RfDetails) -> ItemSpec | None:
-    """Temperature and resource of the assigned norm's source; a maker's article tag beats its series data."""
+    """Temperature and resource of the assigned norm's source; a maker's article tag beats its series data. Without an
+    assigned norm, or a type norm without a cycle count, the connector series' norm (`series_norms`) fills the gap."""
     entry = catalog().get(getattr(rf, "norm_id", "") or "")
     if entry is None:
-        return None
+        return _by_series(rf, temperature=True)
     holder = entry.holder or {}
     if entry.level != "maker":
-        source = entry.norm.reference
+        source = SERIES_NORM + entry.norm.reference
         temp = holder.get("temp_min_c") is not None
         resource = holder.get("mating_resource")
-        return ItemSpec(source, holder.get("temp_min_c"), holder.get("temp_max_c"), source if temp else "",
+        spec = ItemSpec(entry.norm.reference, holder.get("temp_min_c"), holder.get("temp_max_c"), source if temp else "",
                         resource, source if resource else "")
+        # ESCC 3402/003 sets no cycle count and its temperature depends on the variant: only the resource is filled.
+        series = None if resource else _by_series(rf, temperature=False)
+        return replace(spec, mating_resource=series.mating_resource, mating_source=series.mating_source) if series else spec
     resource = (entry.group or {}).get("mating_resource")
     source = holder["source"]
     spec = dict(temp_min_c=holder.get("temp_min_c"), temp_max_c=holder.get("temp_max_c"),
@@ -414,10 +451,6 @@ def uncertainty_for(model: str, measured=None) -> Uncertainty | None:
                                              for s in entry["uncertainty"]), entry["source"])
 
 
-REPEAT_CONNECTIONS = 3  # «3 подключения с поворотом 120°» (owner decision 18.11)
-REPEAT_TEXT = "нужен повторный замер (3 подключения с поворотом 120°)"
-
-
 BELOW_ACCURACY = "ниже точности ВАЦ — не оценивается"
 
 
@@ -439,43 +472,30 @@ def vswr_resolvable(limit: float, uncertainty: float) -> bool:
     return float(limit) - 1 >= 2 * float(uncertainty) - 1e-12
 
 
-def _decide(judged, allowance, repeated: bool):
-    """One rule for VSWR and loss (owner decisions 18.11; stated in СТО ФРАК-002-2026): a point within ±U of the limit is
-    «на границе допуска» and triggers the 3-connection repeat. After the repeat the worst connection is judged with the
-    ILAC-G8 acceptance zone extended by the measurement uncertainty: ≤ limit + U conforms, > limit + U does not —
-    «пару соток» over the norm are tolerated, a real excess never is. U is the VNA uncertainty at that frequency for the
-    norm value (`Uncertainty.for_value`; loss: the stated transmission U).
+def _decide(judged, allowance):
+    """One rule for VSWR and loss (СТО ФРАК-002-2026 п. 13.3; owner 04.12.2026: «убрать понятие на границе»): one
+    measurement decides by the ILAC-G8 acceptance zone extended by the measurement uncertainty — ≤ limit + U conforms,
+    > limit + U does not («пару соток» over the norm are tolerated, a real excess never is). No «на границе допуска», no
+    repeat connections. U is the VNA uncertainty at that frequency for the norm value (`Uncertainty.for_value`; loss:
+    the stated transmission U); with U unknown — simple acceptance by the norm.
 
-    Returns (status, first non-pass point, last pass before it, peak point)."""
-    first_bad, last_pass, clear_fail, border = None, None, False, False
+    Returns (status, first failing point, last pass before it, peak point)."""
+    first_bad, last_pass = None, None
     for point in judged:
         ghz, value, limit = point
-        allowed = allowance(ghz)
-        if repeated:
-            if value <= limit + allowed + 1e-12:
-                if first_bad is None:
-                    last_pass = ghz
-                continue
-            clear_fail = True
-        elif value > limit + allowed + 1e-12:
-            clear_fail = True
-        elif abs(value - limit) <= allowed + 1e-12 and allowed > 0:
-            border = True
-        elif value <= limit:
+        if value <= limit + allowance(ghz) + 1e-12:
             if first_bad is None:
                 last_pass = ghz
             continue
-        else:  # above the limit with no stated uncertainty: simple acceptance
-            clear_fail = True
         if first_bad is None:
             first_bad = point
-    status = "fail" if clear_fail else "border" if border else "pass"
+    status = "fail" if first_bad is not None else "pass"
     return status, first_bad, last_pass, max(judged, key=lambda point: point[1])
 
 
 def _excess(judged, allowance):
-    """Applicability (owner 01.12.2026): only a clear excess — above the limit + U — ends «Применять до»; a point within
-    ±U of the norm («на границе») never cuts the range. Returns (first clear excess, last point before it), GHz."""
+    """Applicability (owner 01.12.2026): only an excess above the limit + U ends «Применять до» — the same point the
+    decision fails on (`_decide`). Returns (first excess, last point before it), GHz."""
     last = None
     for ghz, value, limit in judged:
         if value > limit + allowance(ghz) + 1e-12:
@@ -492,25 +512,24 @@ def _resolvable(judged, allowance, margin):
 
 @dataclass(frozen=True)
 class Assessment:
-    """Decision against the norm: pass below limit − U; «на границе допуска» within ±U until repeated; fail above."""
+    """Decision against the norm by one measurement (СТО ФРАК-002-2026 п. 13.3): pass ≤ limit + U, fail above."""
     norm: Norm | None
-    status: str                    # "pass" | "border" | "fail" | "below_accuracy" | "none" | "no_points"
+    status: str                    # "pass" | "fail" | "below_accuracy" | "none" | "no_points"
     start_ghz: float = 0.0
     stop_ghz: float = 0.0
-    at_ghz: float = 0.0            # the first point that is not a clean pass (border/fail)
+    at_ghz: float = 0.0            # the first point above limit + U (fail); else the peak
     vswr: float = 0.0
     limit: float = 0.0
     last_pass_ghz: float | None = None
     uncertainty: float | None = None
     peak_ghz: float = 0.0          # the worst measured value (what the passport quotes as «КСВН ≤ …»)
     peak: float = 0.0
-    repeated: bool = False
     excess_ghz: float | None = None   # the first point above limit + U: what ends the applicability
     within_ghz: float | None = None   # the last point before it, within limit + U
 
     @property
     def first_bad_ghz(self) -> float | None:
-        return self.at_ghz if self.status in ("border", "fail") else None
+        return self.at_ghz if self.status == "fail" else None
 
     @property
     def verdict(self) -> str:
@@ -523,8 +542,6 @@ class Assessment:
         if self.status == "pass":
             return f"Соответствует норме в полосе {ghz_text(self.start_ghz)}–{ghz_text(self.stop_ghz)} ГГц"
         above = f" выше {ghz_text(self.last_pass_ghz)} ГГц" if self.last_pass_ghz is not None else ""
-        if self.status == "border":
-            return f"На границе допуска{above} — {REPEAT_TEXT}"
         return f"Не соответствует норме{above}"
 
     @property
@@ -533,10 +550,10 @@ class Assessment:
 
     @property
     def brief(self) -> str:
-        """«КСВН ≤ 1,035 (13,04 ГГц)»; a border or a failure names its point, limit and, when known, the uncertainty."""
+        """«КСВН ≤ 1,035 (13,04 ГГц)»; a failure names its point, limit and, when known, the uncertainty."""
         if self.status == "pass":
             return f"КСВН ≤ {_num(self.peak, 3)} ({ghz_text(self.peak_ghz)} ГГц)"
-        if self.status in ("border", "fail"):
+        if self.status == "fail":
             text = f"КСВН {_num(self.vswr, 3)} на {ghz_text(self.at_ghz)} ГГц при норме ≤ {_num(self.limit, 3)}"
             return text + (f", погрешность ±{_num(self.uncertainty)}" if self.uncertainty else "")
         if self.status == "below_accuracy":
@@ -548,8 +565,6 @@ class Assessment:
         if self.status == "pass":
             return f"соответствует норме до {ghz_text(self.stop_ghz)} ГГц"
         above = f" выше {ghz_text(self.last_pass_ghz)} ГГц" if self.last_pass_ghz is not None else ""
-        if self.status == "border":
-            return f"на границе допуска{above} — {REPEAT_TEXT}"
         if self.status == "fail":
             return f"не соответствует норме{above}"
         if self.status == "below_accuracy":
@@ -557,7 +572,7 @@ class Assessment:
         return "норма не назначена" if self.status == "none" else "нет точек в полосе нормы"
 
 
-def assess(measured, norm: Norm | None, uncertainty: Uncertainty | None = None, *, repeated: bool = False) -> Assessment:
+def assess(measured, norm: Norm | None, uncertainty: Uncertainty | None = None) -> Assessment:
     """Both ports at every measured frequency within the norm's band (and the measurement's). Without a known VNA the
     uncertainty is unknown and the decision is simple acceptance."""
     if norm is None:
@@ -577,11 +592,11 @@ def assess(measured, norm: Norm | None, uncertainty: Uncertainty | None = None, 
         return Assessment(norm, "below_accuracy", judged[0][0], judged[-1][0], ghz, value, limit, None,
                           allowance(ghz) or None, ghz, value)
     judged = resolvable
-    status, bad, last_pass, peak = _decide(judged, allowance, repeated)
+    status, bad, last_pass, peak = _decide(judged, allowance)
     ghz, value, limit = bad or peak
     excess, within = _excess(judged, allowance)
     return Assessment(norm, status, judged[0][0], judged[-1][0], ghz, value, limit, last_pass,
-                      allowance(ghz) if uncertainty else None, peak[0], peak[1], repeated, excess, within)
+                      allowance(ghz) if uncertainty else None, peak[0], peak[1], excess, within)
 
 
 @dataclass(frozen=True)
@@ -615,7 +630,7 @@ class LossAssessment:
     """Insertion loss (the worse of |S21| and |S12|) against the loss norm by the same rule as VSWR; with the VNA unknown the uncertainty is
     LOSS_BORDER_FALLBACK_DB (owner decision 18.11)."""
     norm: LossNorm | None
-    status: str                    # "pass" | "border" | "fail" | "below_accuracy" | "none" | "no_points"
+    status: str                    # "pass" | "fail" | "below_accuracy" | "none" | "no_points"
     at_ghz: float = 0.0
     loss: float = 0.0
     limit: float = 0.0
@@ -623,21 +638,18 @@ class LossAssessment:
     uncertainty_db: float | None = None
     peak_ghz: float = 0.0
     peak: float = 0.0
-    repeated: bool = False
     excess_ghz: float | None = None   # the first point above limit + U: what ends the applicability
     within_ghz: float | None = None   # the last point before it, within limit + U
 
     @property
     def first_bad_ghz(self) -> float | None:
-        return self.at_ghz if self.status in ("border", "fail") else None
+        return self.at_ghz if self.status == "fail" else None
 
     @property
     def short(self) -> str:
         above = f" выше {ghz_text(self.last_pass_ghz)} ГГц" if self.last_pass_ghz is not None else ""
         if self.status == "pass":
             return "соответствует норме"
-        if self.status == "border":
-            return f"на границе допуска{above} — {REPEAT_TEXT}"
         if self.status == "fail":
             return f"не соответствует норме{above}"
         if self.status == "below_accuracy":
@@ -651,7 +663,7 @@ class LossAssessment:
     def brief(self) -> str:
         if self.status == "pass":
             return f"потери ≤ {_num(self.peak, 3)} дБ ({ghz_text(self.peak_ghz)} ГГц)"
-        if self.status in ("border", "fail"):
+        if self.status == "fail":
             text = f"потери {_num(self.loss, 3)} дБ на {ghz_text(self.at_ghz)} ГГц при норме ≤ {_num(self.limit, 3)} дБ"
             return text + (f", погрешность ±{_num(self.uncertainty_db)} дБ" if self.uncertainty_db is not None else "")
         if self.status == "below_accuracy":
@@ -675,8 +687,7 @@ def _judged_loss(measured, norm: LossNorm):
     return sorted(judged)
 
 
-def assess_loss(measured, norm: LossNorm | None, uncertainty: LossUncertainty | None = None, *,
-                repeated: bool = False) -> LossAssessment:
+def assess_loss(measured, norm: LossNorm | None, uncertainty: LossUncertainty | None = None) -> LossAssessment:
     """Every measured transmission point (worse of S21/S12) the banded norm covers, and the nearest point to each test frequency."""
     if norm is None:
         return LossAssessment(None, "none")
@@ -692,18 +703,18 @@ def assess_loss(measured, norm: LossNorm | None, uncertainty: LossUncertainty | 
         ghz, value, limit = max(judged, key=lambda point: point[1])
         return LossAssessment(norm, "below_accuracy", ghz, value, limit, None, allowance(ghz), ghz, value)
     judged = resolvable
-    status, bad, last_pass, peak = _decide(judged, allowance, repeated)
+    status, bad, last_pass, peak = _decide(judged, allowance)
     ghz, value, limit = bad or peak
     excess, within = _excess(judged, allowance)
     return LossAssessment(norm, status, ghz, value, limit, last_pass, uncertainty.at(ghz) if uncertainty else None,
-                          peak[0], peak[1], repeated, excess, within)
+                          peak[0], peak[1], excess, within)
 
 
-_ORDER = {"fail": 5, "border": 4, "pass": 3, "below_accuracy": 2, "no_points": 1, "none": 0}
+_ORDER = {"fail": 5, "pass": 3, "below_accuracy": 2, "no_points": 1, "none": 0}
 
 
 def worst(assessments):
-    """Across the repeated connections the worst result decides: the worst status, then the lowest first non-pass point,
-    then the highest peak."""
+    """Across the connections of a series (legacy 3-connection repeats, still read by the passport) the worst result
+    decides: the worst status, then the lowest first failing point, then the highest peak."""
     return max(assessments, key=lambda a: (_ORDER[a.status], -(a.first_bad_ghz if a.first_bad_ghz is not None else 1e9),
                                            a.peak))

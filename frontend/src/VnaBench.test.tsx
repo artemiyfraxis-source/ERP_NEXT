@@ -539,7 +539,27 @@ it("closes the adapter session and opens one for the КБ when the plan says the
   await waitFor(() => expect(start).toHaveBeenCalledWith({ assembly: { task_id: "t1", operation_id: "op-vswr" } }));
 });
 
-it("asks an adapter on the border for connection 2 of 3, turned by 120°", async () => {
+it("shows an adapter above the norm but within norm + U as Годен after one connection, without «на границе»", async () => {
+  const passed = item({
+    connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-12-04T15:00:00+03:00" }],
+    trace: [{ mhz: 10, vswr: 1.01 }, { mhz: 17200, vswr: 1.065 }, { mhz: 18000, vswr: 1.04 }],
+    verdict: { code: "pass", worst_vswr: 1.065, worst_mhz: 17200, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
+  });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [passed] }) }));
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
+  expect(screen.getByText("наибольший КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012")).toBeInTheDocument();
+  expect(screen.queryByRole("table", { name: "Подключения" })).not.toBeInTheDocument();   // one connection decides
+  expect(screen.queryByText(/на границе/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/в пределах нормы/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /из 3/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();   // the bench records by itself
+});
+
+it("asks a legacy adapter series on the border (before 04.12.2026) for connection 2 of 3, turned by 120°", async () => {
   const border = item({
     connections_total: 3,
     connections: [{ no: 1, status: "passed", max_vswr: 1.065, max_mhz: 17200, measured_at: "2026-11-19T15:00:00+03:00" },
@@ -557,15 +577,15 @@ it("asks an adapter on the border for connection 2 of 3, turned by 120°", async
   expect(screen.getByText("наибольший КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012")).toBeInTheDocument();
   expect(screen.getByText("Подключение 2 из 3 — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: /норма не более 1,06/ })).toBeInTheDocument();
-  expect(screen.getByText("Норма ± U 0,012")).toBeInTheDocument();
+  expect(screen.getByText("Норма + U 0,012")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
-  expect(within(screen.getByRole("table", { name: "Подключения" })).getByText("в пределах нормы + U")).toBeInTheDocument();
+  expect(within(screen.getByRole("table", { name: "Подключения" })).getByText("Годен")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Измерить заново" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Измерить: 2 из 3" }));
   await waitFor(() => expect(next).toHaveBeenCalledWith("s1", "i1", 3));
 });
 
-it("asks a КБ on the border to be re-measured, turned by 120°", () => {
+it("asks a legacy КБ on the border (before 04.12.2026) to be re-measured, turned by 120°", () => {
   const kbItem = item({ target: kb, connections_total: 2,
     connections: [{ no: 1, status: "passed", max_vswr: 1.33, max_mhz: 5400, measured_at: null }, { no: 2, status: "pending", max_vswr: null, max_mhz: null, measured_at: null }],
     verdict: { code: "border", worst_vswr: 1.33, worst_mhz: 5400, norm_vswr: 1.32, uncertainty: 0.02, reason: null, final: false } });

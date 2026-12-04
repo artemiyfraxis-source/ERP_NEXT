@@ -112,7 +112,11 @@ def test_shared_rewrite_and_registry_keep_uuids_and_frozen_documents_and_repeat_
     for table in ("equipment_unit_links", "equipment_operation_links", "techcard_revisions",
                   "production_resource_reservations", "production_active_resources"):
         assert after[table] == before[table]
-    assert [event for event in after["audit_events"] if event["event_type"] not in {AUDIT_EVENT, "production.instrument_updated"}] == before["audit_events"]
+    assert [event for event in after["audit_events"] if event["event_type"] not in {
+        AUDIT_EVENT, "production.instrument_updated", "production.instrument_renumbered"}] == before["audit_events"]
+    # Смена номера в реестре идёт обычной правкой записи: прежний номер — в истории (0241), событие перенумерации.
+    assert len([event for event in after["audit_events"] if event["event_type"] == "production.instrument_renumbered"]) == 1
+    assert len(after["production_instrument_number_history"]) == 1
     assert len([event for event in after["audit_events"] if event["event_type"] == AUDIT_EVENT]) == 1
     for old in before["techcard_projects"]:
         new = next(item for item in after["techcard_projects"] if item["id"] == old["id"])

@@ -26,8 +26,8 @@ from app.modules.production.instrument_concession_infrastructure import Instrume
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
-from tests.workflows.test_vna_bench_api import (calibrate, env, measure, port, post, session_path,  # noqa: F401
-                                                state)
+from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, port, post,  # noqa: F401
+                                                session_path, state)
 from tests.workflows.test_vna_fixture_chain import card, content_of, dut_network, mating_totals, network, profile_points
 
 TAU = 150e-12   # each half's delay
@@ -175,15 +175,28 @@ def test_a_pair_is_planned_measured_split_and_written_to_both_cards(env):
         assert [r.recorded_file_id for r in found] == [a_id]
 
 
-def test_halves_are_judged_by_their_own_norm_with_repeats_and_the_run_takes_the_worse(env):
-    """СИ.051's SMA end at VSWR 1,305 against 1,30 ± U: «на границе» → 12.4, three connections turned at the SMA joints;
-    the BNC joint stays screwed and is counted once."""
+def test_halves_are_judged_by_their_own_norm_in_one_connection(env):
+    """СИ.051's SMA end at VSWR 1,305 against 1,30: above the norm, within its U — годен by one connection (owner
+    04.12.2026, СТО п. 13.3); no repeat connections."""
     pair = pair_bench(env, gamma_b=0.305 / 2.305)
     measure(env, pair.view, pair.target)
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and item["connections_total"] == 1, item["verdict"]
+    assert [h["verdict"] for h in item["verdict"]["halves"]] == ["pass", "pass"]
+    assert mating_totals(env, {"СИ.050": pair.a, "СИ.051": pair.b}) == {
+        ("СИ.050", "B"): 1, ("СИ.050", "A"): 1, ("СИ.051", "B"): 1, ("СИ.051", "A"): 1}
+
+
+def test_a_legacy_border_pair_takes_three_connections_and_the_run_takes_the_worse(env):
+    """A pair series stored «на границе» before 04.12.2026: 12.4, three connections turned at the SMA joints; the BNC
+    joint stays screwed and is counted once."""
+    pair = pair_bench(env, gamma_b=0.305 / 2.305)
+    measure(env, pair.view, pair.target)
+    env["stub"].drive()
+    _legacy_border_item(env)
+    item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and item["connections_total"] == 3, item["verdict"]
-    assert [h["verdict"] for h in item["verdict"]["halves"]] == ["pass", "border"]
     for _ in range(2):
         view = state(env)
         post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]})

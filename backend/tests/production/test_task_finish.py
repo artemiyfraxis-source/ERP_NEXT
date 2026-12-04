@@ -213,8 +213,11 @@ def test_shipment_closure_is_stored_and_plan_vs_fact_finishes_at_the_shipment_wi
     stored = _stored(task["id"])
     assert (stored.status, stored.finish_basis, stored.finished_by) == (ProductionStatus.DONE, FinishBasis.SHIPMENT, "Кладовщик")
     assert row["status"] == "Выполнено" and row["finished"] is True
+    # Отгрузка на два дня позже плана — не «Закончено позже»: ни в строке, ни в счётчиках.
+    assert row["closed_by_shipment"] is True and row["late_finish"] is False and row["finish_delay_minutes"] is None
+    summary = client.get("/api/production/plan/baseline").json()["summary"]
+    assert summary["late_finish"] == 0
     assert datetime.fromisoformat(row["finished_at"]).replace(tzinfo=None) == shipped_at
-    assert row["finish_delay_minutes"] == int((shipped_at - planned_finish.replace(tzinfo=None)).total_seconds() // 60)
     assert row["done_quantity"] == "10" and row["short"] is False and row["shortfall"] == "0"
 
 

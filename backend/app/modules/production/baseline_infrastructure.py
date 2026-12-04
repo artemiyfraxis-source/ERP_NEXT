@@ -145,5 +145,8 @@ def _fact(task: ProductionTask, starts, cancelled, outputs, deliveries) -> TaskF
         if task.finish_basis is FinishBasis.SHIPMENT:
             # Отгружено заказчику — тираж сдан, хотя этапы отчитаны не полностью: недостачи нет.
             done = max(done, Decimal(task.quantity))
-    return TaskFact(status=task.status, started_at=started_at, finished_at=finished_at, done_quantity=done)
+    return TaskFact(
+        status=task.status, started_at=started_at, finished_at=finished_at, done_quantity=done,
+        by_shipment=task.status is ProductionStatus.DONE and task.finish_basis is FinishBasis.SHIPMENT,
+    )
 

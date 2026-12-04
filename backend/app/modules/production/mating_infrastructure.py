@@ -14,7 +14,9 @@ from app.shared.persistence import Base
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .instrument_characterization import Characterization, characterization
+from .infrastructure import ProductionInstrumentRow
 from .instrument_control import RECHECK_MATINGS, ControlDue, control_due, control_since
+from .instrument_norms import item_spec
 from .matings import end_names, status_for, validate_entry
 from .rf_infrastructure import RfRepository
 
@@ -121,6 +123,10 @@ class MatingRepository:
     def snapshot(self, instrument_id: UUID) -> dict:
         rf = RfRepository(self.session).get(instrument_id)
         resource = rf.mating_resource
+        if resource is None:  # the card's own figure wins; else the one the label prints (maker, norm or series norm)
+            item = self.session.get(ProductionInstrumentRow, instrument_id)
+            spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
+            resource = spec.mating_resource if spec else None
         ends = []
         for side in end_names(rf):
             seq, total, first_kind = self._last(instrument_id, side)
