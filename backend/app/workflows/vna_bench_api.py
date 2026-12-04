@@ -4414,6 +4414,25 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     return {}
 
 
+def _adhoc_uncertainty(table, measured: TwoPort, limit: float, peak_mhz: float) -> tuple[float | None, bool]:
+    """СТО п. 13.3.1, as the КБ of a task (`vswr.point_uncertainty`): every in-band point is judged with the U of its own
+    band for the norm value. The deciding U: the point exceeding [Норма + U(f)] the most (брак, even when the peak sits
+    in a coarser band within its own U); else the highest point within ±U(f) of the norm; else the U at the peak.
+    → (U, whether any point is above Норма + U(f)); without a known VNA U — (None, False)."""
+    if table is None:
+        return None, False
+    fail = near = None
+    for frequency, a, b in zip(measured.frequencies, measured.s11, measured.s22):
+        value, u = round(max(vswr(a), vswr(b)), 4), table.for_value(frequency / 1e9, limit)   # at the peak's precision
+        if value > limit + u + 1e-12:
+            if fail is None or value - limit - u > fail[0]:
+                fail = (value - limit - u, u)
+        elif value >= limit - u and (near is None or value > near[0]):
+            near = (value, u)
+    chosen = fail or near
+    return (chosen[1] if chosen else table.for_value(peak_mhz / 1000, limit)), fail is not None
+
+
 def _adhoc(uow, repository, row, command, artifact, item, data, now):
     """Сборка из базы: наибольший КСВН max(S11, S22) в полосе её нормы по комплектующим. Решает один замер (СТО п. 13.3,
     владелец 04.12.2026 — то же правило, что у КБ задания): ≤ норма + U ВАЦ — годна, выше — не годна; без перемера."""
@@ -4432,13 +4451,13 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
             band_mhz=plan_card["band_mhz"], temperatures=command.result["temperatures"]), now)
         return {}
     table = uncertainty_for(row.snapshot.get("vna_model") or bench.VNA_MODEL)
-    u = table.for_value(mhz / 1000, limit) if table else None
+    u, failing = _adhoc_uncertainty(table, measured, limit, mhz)
     reason = ""
     if u is not None and not vswr_resolvable(limit, u):
         verdict = "pass" if worst <= limit else "fail"
         reason = f"Норма {number_text(limit, 3)} ниже точности ВАЦ — решено прямым сравнением с нормой"
     elif u is not None:
-        verdict = "pass" if worst <= limit + u else "fail"
+        verdict = "fail" if failing else "pass"
     else:
         verdict = "pass" if worst <= limit else "fail"
     # СТО ФРАК-002 (#1151): «Годно» через переход без подтверждённых данных — совещательное, паспорт после подтверждения.

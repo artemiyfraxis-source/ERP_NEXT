@@ -1530,6 +1530,25 @@ def test_adhoc_assembly_is_decided_by_one_measurement(env, monkeypatch, dut_vswr
     assert response.json()["verdict"] == code
 
 
+def test_adhoc_judges_every_point_with_the_u_of_its_own_band():
+    """Review #1191: as a КБ of a task (`vswr.point_uncertainty`) — norm 1,30: 1,328 at 8 ГГц is above 1,30 + U 0,0254
+    (formula (1)) while the peak 1,330 at 12 ГГц is within its own U 0,0338 (formula (2)): брак, not a pass by the peak."""
+    from app.modules.production.instrument_norms import uncertainty_for
+    from app.workflows.vna_bench_api import _adhoc_uncertainty
+
+    def g(value):
+        return complex((value - 1) / (value + 1))
+
+    def sweep(at_eight):
+        reflection = (g(1.10), g(at_eight), g(1.33))
+        return TwoPort((1e9, 8e9, 12e9), reflection, (0.9 + 0j,) * 3, (0.9 + 0j,) * 3, reflection)
+
+    table = uncertainty_for("S50180")
+    assert _adhoc_uncertainty(table, sweep(1.328), 1.30, 12000.0) == (0.0254, True)
+    assert _adhoc_uncertainty(table, sweep(1.32), 1.30, 12000.0) == (0.0338, False)   # the peak's own U: годна
+    assert _adhoc_uncertainty(None, sweep(1.328), 1.30, 12000.0) == (None, False)
+
+
 def _legacy_border_adhoc(env):
     with env["sessions"]() as session:
         row = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc").order_by(
@@ -3163,7 +3182,7 @@ def test_a_pass_through_an_unconfirmed_adapter_is_held_for_the_controller(env, m
     [(attempt, stored, manual, _, meta)] = _measurements(env)
     assert stored == "pass" and not manual and "СИ.054" in meta["confirmation_required"]
     assert _passed_messages(env) == []
-    assert _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)   # neither auto-accept nor a box as good
+    assert _latest_ready(env, task_id) == (False, VswrVerdict.HELD)   # neither auto-accept nor a box as good
 
 
 def test_the_controller_confirms_a_held_pass_only_with_a_reason(env, monkeypatch):
@@ -3379,7 +3398,7 @@ def test_a_held_pass_in_a_session_calibrated_on_the_si_grid_is_held_too(env, mon
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "pass" and item["verdict"]["confirmation_needed"], item["verdict"]
     assert "СИ.054" in item["verdict"]["confirmation_text"]
-    assert _passed_messages(env) == [] and _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)
+    assert _passed_messages(env) == [] and _latest_ready(env, task_id) == (False, VswrVerdict.HELD)
 
 
 def test_an_admin_confirms_a_held_pass_on_someone_elses_session(env, monkeypatch):

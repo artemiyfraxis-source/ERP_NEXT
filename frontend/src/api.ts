@@ -1479,15 +1479,15 @@ export interface VswrMeasurement {
   norm: unknown;
   norm_vswr_max: number | null;
   /** «border» — «на границе допуска», только у замеров до 04.12.2026; новые решает один замер (≤ норма + U — pass). */
-  verdict: "pass" | "fail" | "border";
+  verdict: "pass" | "fail" | "border" | "held";
   verdict_name: string;
   /** «Годно» через переход без подтверждённых данных — ждёт подтверждения контролёра ОТК (СТО ФРАК-002); тогда
-   *  `verdict` — «border»: ни приёмки, ни паспорта. */
+   *  `verdict` — «held»: ни приёмки, ни паспорта. */
   awaits_confirmation?: boolean;
   verdict_manual: boolean;
   verdict_reason: string;
   /** Решение сервера по СТО ФРАК-002-2026 п. 13.3: ≤ норма + U — pass, выше — fail; «border» — замеры до 04.12.2026. */
-  decision?: { status: "pass" | "fail" | "border"; uncertainty: number | null; text: string };
+  decision?: { status: "pass" | "fail" | "border" | "held"; uncertainty: number | null; text: string };
   /** Замер «на границе», который этот замер повторяет; у решившего повтор — все подключения повтора. */
   repeat_of?: string | null;
   repeat_set?: Array<{ attempt: number; max_vswr: number; max_vswr_mhz: number; uncertainty: number }>;

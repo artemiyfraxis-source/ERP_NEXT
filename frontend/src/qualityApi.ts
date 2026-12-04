@@ -80,7 +80,7 @@ export interface QcItemCheck {
 
 export interface QcVswr {
   id: string; attempt: number; max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null;
-  verdict: "pass" | "fail" | "border"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
+  verdict: "pass" | "fail" | "border" | "held"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
 }
 
 export interface QcItemCard {

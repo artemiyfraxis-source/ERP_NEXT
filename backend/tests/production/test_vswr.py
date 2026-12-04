@@ -404,7 +404,7 @@ def test_a_pass_held_for_the_controller_is_not_ready_and_confirm_needs_a_reason(
         verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="", inspector_id=uuid4(), inspector_name="К",
         measured_at=datetime(2026, 12, 4, tzinfo=timezone.utc), file_name="a.s2p", points=2, complete=True,
         file_meta={CONFIRMATION_KEY: "замер через переход СИ.054 без подтверждённых данных производителя"})
-    assert awaits_confirmation(held) and held.outcome is VswrVerdict.BORDER
+    assert awaits_confirmation(held) and held.outcome is VswrVerdict.HELD
     assert verdict_name(held) == "Требует подтверждения контролёра"
     review = SimpleNamespace(checks=[SimpleNamespace(required=True, kind="vswr", result="ok", title="КСВН")])
     assert acceptance_problems(review, held) == [

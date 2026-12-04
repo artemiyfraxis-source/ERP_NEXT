@@ -331,12 +331,22 @@ def _num(value: Any) -> float | None:
     return float(value) if value is not None else None
 
 
+def _comma(value: Decimal) -> str:
+    """0.0254 → «0,0254»: КСВН и U — как записаны, без хвостовых нулей."""
+    text = format(value.normalize(), "f")
+    return text.replace(".", ",")
+
+
 def vswr_decision(item: VswrMeasurement) -> dict[str, Any]:
     """Решение по замеру сборки — как его записал сервер по правилу СТО ФРАК-002-2026 п. 13.3 (`vswr.decide_by_rule`):
     решает один замер (≤ норма + U — «pass», выше — «fail»); «border» — только у замеров до 04.12.2026, текст — причина
-    решения. Затухание выше нормы (0226) — «fail», как КСВН."""
+    решения; «годно» выше нормы — «выше нормы на …, в пределах U ВАЦ». Затухание выше нормы (0226) — «fail», как КСВН."""
     status = item.outcome.value
     text = item.verdict_reason if status == "border" else ""
+    if (item.verdict is VswrVerdict.PASS and not item.verdict_manual and item.norm_vswr_max is not None
+            and item.max_vswr > item.norm_vswr_max):
+        text = f"выше нормы на {_comma(item.max_vswr - item.norm_vswr_max)}, в пределах U ВАЦ" + (
+            f" ±{_comma(item.uncertainty)}" if item.uncertainty is not None else "")
     if awaits_confirmation(item):
         text = f"{CONFIRMATION_NAME}: {item.file_meta[CONFIRMATION_KEY]}"
     return {"status": status, "uncertainty": _num(item.uncertainty), "text": text}

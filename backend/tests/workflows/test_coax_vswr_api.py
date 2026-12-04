@@ -766,6 +766,10 @@ def test_one_measurement_decides_by_the_limit_plus_the_vna_uncertainty(productio
     assert "границ" not in measurement["verdict_reason"] and "перемер" not in measurement["verdict_reason"]
     if peak == 1.36:
         assert measurement["verdict_reason"] == "КСВН 1,36 при норме 1,35, погрешность ВАЦ ±0,0273"
+        # Review #1191: the chip tooltip says why a peak above the norm still passes.
+        assert measurement["decision"]["text"] == "выше нормы на 0,01, в пределах U ВАЦ ±0,0273"
+    elif peak < 1.35:
+        assert measurement["decision"]["text"] == ""
     serial = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"][0]
     assert serial["latest"]["verdict"] == verdict and serial["attempts"] == 1
 
@@ -927,7 +931,7 @@ def test_a_held_pass_is_not_ready_in_the_passports_register_until_the_controller
     item = register()
     assert (item["status"], item["reason"], item["pdf_url"], item["public_url"]) == ("held", HELD_NAME, "", "")
     with app.state.production_uow_factory() as uow:
-        assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.BORDER}
+        assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.HELD}
     # A newer measurement meanwhile: the confirmation of the old one is refused.
     from app.modules.production.domain import ProductionValidationError
     with pytest.raises(ProductionValidationError, match="Замер изделия изменился"):

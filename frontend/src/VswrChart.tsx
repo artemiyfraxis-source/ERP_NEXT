@@ -26,6 +26,9 @@ export interface VswrChartProps {
 
 const FONT = 'font-family="Arial, Helvetica, sans-serif"';
 const RED = "#c00000";
+const AMBER = "#e0b04a";
+const AMBER_FILL = "#fdf5e1";
+const AMBER_TEXT = "#8a5a00";
 
 const esc = (value: number) => String(Math.round(value * 100) / 100);
 const text = (value: number, digits = 2) => formatNumber(value, { digits });
@@ -101,8 +104,11 @@ export function vswrChartSvg(props: VswrChartProps): string {
   if (norm !== null && u !== null) {
     const yHigh = py(norm + u);
     const yLow = py(Math.max(yMin, norm));
-    parts.push(`<rect x="${left}" y="${esc(yHigh)}" width="${plotW}" height="${esc(yLow - yHigh)}" fill="#f4d7d7"/>`,
-      `<text x="${left + 6}" y="${esc(yHigh - 4)}" font-size="11" fill="${RED}">Норма + U ${text(u, 3)}</text>`);
+    // Норма…норма + U — зона приёмки (годен по одному замеру), не брак: нейтральная янтарная штриховка, не розовая.
+    parts.push(`<defs><pattern id="vswr-u-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`
+      + `<rect width="6" height="6" fill="${AMBER_FILL}"/><line x1="0" y1="0" x2="0" y2="6" stroke="${AMBER}" stroke-width="1.5"/></pattern></defs>`,
+      `<rect x="${left}" y="${esc(yHigh)}" width="${plotW}" height="${esc(yLow - yHigh)}" fill="url(#vswr-u-hatch)"/>`,
+      `<text x="${left + 6}" y="${esc(yHigh - 4)}" font-size="11" fill="${AMBER_TEXT}">Норма + U ${text(u, 3)}</text>`);
   }
   parts.push(`<polyline fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round" points="${trace.map((point) => `${esc(px(point.mhz))},${esc(py(point.vswr))}`).join(" ")}"/>`);
   if (norm !== null) {

@@ -27,7 +27,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 
 from app.shared.public_url import item_passport_url
-from app.workflows.coax_passport_pdf import coax_passport_pdf, document_designation
+from app.workflows.coax_passport_pdf import DRAFTS, coax_passport_pdf, document_designation
 from app.workflows.passport_sheet import item_passport_pdf
 
 ITEM = "item"   # `kind` паспорта любого изделия, принятого ОТК (без замера КСВН)
@@ -96,7 +96,10 @@ def passport_status(factory_number: str | None, passport: Mapping[str, Any] | No
         return ""
     verdicts = [check.get("verdict") for check in passport.get("checks") or ()] or [
         unit.get("verdict") for unit in sample.get("units") or () if unit.get("verdict")]
-    return "на границе — требуется перемер" if "border" in verdicts and "fail" not in verdicts else "не принято ОТК"
+    if "fail" in verdicts:
+        return "не принято ОТК"
+    reason = next((DRAFTS[verdict][0] for verdict in verdicts if verdict in DRAFTS), None)
+    return reason or "не принято ОТК"
 
 
 def passport_file_name(factory_number: str) -> str:

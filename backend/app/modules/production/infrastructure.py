@@ -78,7 +78,7 @@ from .traceability import (
     next_box_code,
     operator_short_code,
 )
-from .vswr import HELD, LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
+from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
@@ -2490,9 +2490,10 @@ class SqlAlchemySerialRepository:
         if len(rows) < accepted + rejected:
             raise ProductionValidationError("Недостаточно свободных серийных номеров задания")
         verdicts = SqlAlchemyVswrRepository(self.session).latest_verdicts([row.id for row in rows])
-        # «На границе допуска» (повтор не закончен) годным не принимается, в брак — после явного брака.
+        # «На границе допуска» (замер до 04.12.2026, повтор не закончен) и «ждёт подтверждения ОТК» годными не
+        # принимаются, в брак — после явного брака.
         failed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.FAIL] + [
-            row for row in rows if verdicts.get(row.id) is VswrVerdict.BORDER]
+            row for row in rows if verdicts.get(row.id) in (VswrVerdict.BORDER, VswrVerdict.HELD)]
         passed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.PASS]
         unmeasured = [row for row in rows if row.id not in verdicts]
         candidates = passed + unmeasured
@@ -2651,9 +2652,8 @@ class SqlAlchemyVswrRepository:
         latest: dict[UUID, tuple[int, str]] = {}
         for serial_id, attempt, verdict, loss, manual, meta in rows:
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — as «на границе».
-                ready = readiness(verdict, loss, manual, meta)
-                latest[serial_id] = (attempt, VswrVerdict.BORDER.value if ready == HELD else ready)
+                # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — «held».
+                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta))
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:

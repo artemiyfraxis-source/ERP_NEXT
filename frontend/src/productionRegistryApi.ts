@@ -34,7 +34,7 @@ export interface RegistryItem {
   checks: Partial<Record<CheckKind, RegistryCheckResult>>;
   vswr: {
     max_vswr: number | null; max_vswr_mhz: number | null; norm: number | null;
-    verdict: "pass" | "fail" | "border"; verdict_name: string;
+    verdict: "pass" | "fail" | "border" | "held"; verdict_name: string;
     loss_db: number | null; loss_norm_db: number | null; loss_verdict: string; loss_verdict_name: string;
     measured_at: string;
   } | null;

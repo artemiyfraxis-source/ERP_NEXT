@@ -47,9 +47,13 @@ class VswrVerdict(str, Enum):
     # «На границе допуска» — только у замеров до 04.12.2026 (владелец: «убрать понятие на границе»): новые замеры решает
     # один замер по СТО ФРАК-002-2026 п. 13.3 (≤ норма + U — годно); старые строки читаются и решаются как прежде.
     BORDER = "border"
+    # «Ждёт подтверждения ОТК» — «годно» через переход без подтверждённых данных до решения контролёра (`outcome`,
+    # `readiness`); только вычисляется, в базе не хранится (ck_production_vswr_verdict).
+    HELD = "held"
 
 
-VERDICT_NAMES = {VswrVerdict.PASS: "Годно", VswrVerdict.FAIL: "Не годно", VswrVerdict.BORDER: "На границе допуска"}
+VERDICT_NAMES = {VswrVerdict.PASS: "Годно", VswrVerdict.FAIL: "Не годно", VswrVerdict.BORDER: "На границе допуска",
+                 VswrVerdict.HELD: "Ждёт подтверждения ОТК"}
 
 # СТО ФРАК-002-2026 п. 11.1, 11.5 (РЭ ч. 1 п. 3.3.3; РЭ ч. 2, табл. 73): калибровка, пересчитанная на другую сетку
 # («К?» — интерполяция, «К!» — экстраполяция), замер без коррекции («Нет», коррекция выключена) и сглаживание трассы
@@ -172,10 +176,10 @@ class VswrMeasurement:
     def outcome(self) -> VswrVerdict:
         """Готовность изделия по замеру — худшее из КСВН и затухания: затухание выше нормы — брак; затухание без
         нормы не мешает. «Годно» через переход без подтверждённых данных — совещательное (`awaits_confirmation`):
-        до подтверждения контролёра изделие не готово, как «на границе» (ни паспорта, ни приёмки)."""
+        до подтверждения контролёра изделие не готово — «ждёт подтверждения ОТК» (`HELD`: ни паспорта, ни приёмки)."""
         if self.loss_verdict is LossVerdict.FAIL:
             return VswrVerdict.FAIL
-        return VswrVerdict.BORDER if awaits_confirmation(self) else self.verdict
+        return VswrVerdict.HELD if awaits_confirmation(self) else self.verdict
 
 
 # СТО ФРАК-002 (#1151): a КБ measured through a simple adapter whose maker data are unconfirmed (plan «Требуется
@@ -185,7 +189,7 @@ CONFIRMATION_KEY = "confirmation_required"
 CONFIRMATION_NAME = "Требует подтверждения контролёра"
 
 
-HELD = "held"   # stored PASS waiting for the controller (`readiness`); never a stored verdict
+HELD = VswrVerdict.HELD.value   # stored PASS waiting for the controller (`readiness`); never a stored verdict
 HELD_NAME = "Ждёт подтверждения контролёра"
 
 
