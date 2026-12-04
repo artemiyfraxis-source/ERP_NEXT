@@ -3001,3 +3001,136 @@ def test_canonical_series_prefers_most_common_then_uppercase():
 
     assert canonical_series(["Fakra", "Fakra", "FAKRA"]) == {"Fakra": "Fakra", "FAKRA": "Fakra"}
     assert canonical_series(["Sma", "SMA"]) == {"Sma": "SMA", "SMA": "SMA"}
+
+
+def test_a_held_pass_in_a_session_calibrated_on_the_si_grid_is_held_too(env, monkeypatch):
+    """Review #1161: a КБ measured in a session opened without a КБ (СИ grid «ОТК — переход») through an unconfirmed
+    adapter is held the same way — no outbox, not ready."""
+    from app.modules.production.vswr import VswrVerdict
+    from app.workflows import vna_bench_api as bench_api
+
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    _with_loss_norm(monkeypatch)
+    planned = bench_api.vna_plan
+
+    def coarse(*args):   # a short КБ: А.2 allows 20 МГц, the grid steps 9,0 МГц
+        data = planned(*args)
+        return {**data, "profile": {**data["profile"], "target_step_mhz": 20.0}}
+    monkeypatch.setattr(bench_api, "vna_plan", coarse)
+    env["stub"].dut_vswr = 1.0
+    view = _si_grid_session(env)
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None, plan
+    measure(env, view, target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass" and item["verdict"]["confirmation_needed"], item["verdict"]
+    assert "СИ.054" in item["verdict"]["confirmation_text"]
+    assert _passed_messages(env) == [] and _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)
+
+
+def test_an_admin_confirms_a_held_pass_on_someone_elses_session(env, monkeypatch):
+    """Review #1161: the administrator may confirm too (journaled under his name), like he may stop the session."""
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    _with_loss_norm(monkeypatch)
+    env["stub"].dut_vswr = 1.0
+    item = _measure_adapter_assembly(env, task_id)[3]
+    with env["sessions"]() as session:
+        session.scalar(select(VnaSessionRow)).operator_id = uuid4()   # the opener is someone else
+        session.commit()
+    done = _confirm(env, item, "Переход проверен по паспорту поставщика")
+    assert not done["session"]["items"][0]["verdict"]["confirmation_needed"]
+    assert len(_passed_messages(env)) == 1 and _latest_ready(env, task_id)[0]
+
+
+def test_a_re_measure_of_a_held_bench_pass_is_held_again_and_the_old_confirmation_is_refused(env, monkeypatch):
+    """A re-measure after a held pass is a new record (held again — the same adapters); confirming the item the
+    controller saw before the re-measure is refused as changed (`expected_id`), the new one is confirmed."""
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    _with_loss_norm(monkeypatch)
+    env["stub"].dut_vswr = 1.0
+    first = _measure_adapter_assembly(env, task_id)[3]
+    target = dict(kind="assembly", task_id=str(task_id), position=1)
+    env["stub"].dut_vswr = 1.05
+    measure(env, state(env), target)
+    env["stub"].drive()
+    second = state(env)["session"]["items"][-1]
+    assert second["id"] != first["id"] and second["verdict"]["confirmation_needed"], second["verdict"]
+    assert [(a, v, m) for a, v, m, _, _ in _measurements(env)] == [(1, "pass", False), (2, "pass", False)]
+    stale = _confirm(env, first, "Переход проверен", expect=422)["detail"]
+    assert "Замер изделия изменился" in stale["message"] and _passed_messages(env) == []
+    _confirm(env, second, "Переход проверен")
+    assert len(_passed_messages(env)) == 1
+
+
+def _unconfirmed_adhoc(env, monkeypatch, dut_vswr=1.2):
+    """«Своя сборка» through СИ.031 SMA m–m whose maker data are unconfirmed (no f_max) but has a good file (ideal
+    thru, measured yesterday) — planned and corrected, the «Годно» held for the controller."""
+    from app.workflows import vna_bench_api as bench_api
+
+    rows = ({**ADHOC_ROWS[0], "Тип/Серия": "SMA-female"}, {**ADHOC_ROWS[1], "Тип/Серия": "SMA-male"})
+    monkeypatch.setattr(bench_api, "_coax_refs", lambda _factory: (rows, (), ()))
+    adapter = uuid4()
+    loose = RfInterface("SMA", "вилка", "штырь", 50, None, False, "")
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentRow(id=adapter, version=1, inventory_number="СИ.031", name="Переходник SMA male–SMA male",
+                    instrument_type="Оснастка", kind="Принадлежность", status="Действует", serial_number=""))
+        session.flush()
+        RfRepository(session).save(adapter, RfDetails((loose, loose), "adapter", False, norm_id="escc-3402-003-sma"))
+        session.commit()
+    view = calibrate(env)
+    points = grid(dict(start_hz=10e6, stop_hz=18e9, points=1601))
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentFileRow(id=uuid4(), instrument_id=adapter, kind="Прочее",
+                    file_name=f"Замер ВАЦ S50180, АКМ, {env['clock'].now.date() - timedelta(days=1):%d.%m.%Y}, СИ.031.s2p",
+                    content=touchstone(points, [0j] * len(points), [1 + 0j] * len(points)), uploaded_at=env["clock"].now,
+                    uploaded_by=session.scalar(select(VnaSessionRow.operator_id))))
+        session.commit()
+    target = dict(kind="adhoc", connector_a="SMA-C174P", connector_b="SMA-C316F", cable="RG-316", length_mm=150)
+    plan = post(env, session_path(view, "/plan"), {"target": target})
+    assert plan["refusal"] is None, plan
+    env["stub"].dut_vswr = dut_vswr
+    measure(env, state(env), target)
+    env["stub"].drive()
+    return state(env)["session"]["items"][-1]
+
+
+def _adhoc_passport(env, item):
+    return env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
+
+
+def test_an_adhoc_pass_through_an_unconfirmed_adapter_gets_no_passport_until_the_controller_confirms(env, monkeypatch):
+    """Review #1161: «Своя сборка» too — the «Годно» is held, the passport is refused (409) with the reason, the
+    controller confirms with a reason (journaled); then the passport carries his confirmation."""
+    item = _unconfirmed_adhoc(env, monkeypatch)
+    verdict = item["verdict"]
+    assert verdict["code"] == "pass" and verdict["final"] and verdict["confirmation_needed"], verdict
+    assert "СИ.031" in verdict["confirmation_text"]
+    refused = _adhoc_passport(env, item)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_final"
+    assert refused.json()["detail"]["message"].startswith("Паспорт — после подтверждения контролёра: замер через переход СИ.031")
+    assert _confirm(env, item, "  ", expect=422)["detail"]["message"].startswith("Укажите причину")
+    done = _confirm(env, item, "Переход СИ.031 сверен с паспортом")["session"]["items"][-1]["verdict"]
+    assert not done["confirmation_needed"] and done["confirmed_by"]["reason"].startswith(
+        "Подтверждение контролёра: Переход СИ.031 сверен с паспортом")
+    with env["sessions"]() as session:
+        [event] = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.vswr_pass_confirmed")).all()
+        stored = session.scalar(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc"))
+        assert stored.result["confirmation"]["reason"].startswith("Подтверждение контролёра:")
+    assert event.details["reason"] == "Переход СИ.031 сверен с паспортом"
+    passport = _adhoc_passport(env, item)
+    assert passport.status_code == 200, passport.text
+    assert passport.json()["verdict"] == "pass"
+    assert passport.json()["checks"][0]["measurement"]["verdict_reason"].startswith("Подтверждение контролёра: Переход СИ.031")
+    assert _confirm(env, item, "ещё раз", expect=409)["detail"]["code"] == "stale"
+
+
+
+def test_an_adhoc_fail_through_an_unconfirmed_adapter_is_never_held(env, monkeypatch):
+    """Only a pass waits for the controller; a fail is final as before and there is nothing to confirm."""
+    item = _unconfirmed_adhoc(env, monkeypatch, dut_vswr=3.0)
+    assert item["verdict"]["code"] == "fail" and item["verdict"]["final"] and not item["verdict"]["confirmation_needed"]
+    assert _confirm(env, item, "годен", expect=409)["detail"]["code"] == "not_final"
+    assert _adhoc_passport(env, item).status_code == 200

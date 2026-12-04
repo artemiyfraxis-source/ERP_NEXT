@@ -1641,7 +1641,7 @@ export interface CableAssemblyPassport {
 
 /** «Производство» → «Паспорта»: строка на проект. */
 export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
-export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box";
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held";
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;

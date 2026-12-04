@@ -183,11 +183,25 @@ CONFIRMATION_KEY = "confirmation_required"
 CONFIRMATION_NAME = "Требует подтверждения контролёра"
 
 
+HELD = "held"   # stored PASS waiting for the controller (`readiness`); never a stored verdict
+HELD_NAME = "Ждёт подтверждения контролёра"
+
+
+def readiness(verdict: str, loss_verdict: str, manual: bool, file_meta: Mapping[str, Any] | None) -> str:
+    """The one hold rule over the stored columns (row readers without the domain object — `latest_verdicts`, the
+    passports register, the products registry): «fail» — loss above its norm; «held» — a pass by the rule that waits for
+    the controller's confirmation (`CONFIRMATION_KEY`, not a manual verdict); otherwise the stored verdict."""
+    if loss_verdict == LossVerdict.FAIL.value:
+        return VswrVerdict.FAIL.value
+    if verdict == VswrVerdict.PASS.value and not manual and bool((file_meta or {}).get(CONFIRMATION_KEY)):
+        return HELD
+    return verdict
+
+
 def awaits_confirmation(measurement: "VswrMeasurement") -> bool:
     """A pass by the rule that still waits for the controller (not a manual verdict, not a failed loss)."""
-    return (measurement.verdict is VswrVerdict.PASS and not measurement.verdict_manual
-            and measurement.loss_verdict is not LossVerdict.FAIL
-            and bool((measurement.file_meta or {}).get(CONFIRMATION_KEY)))
+    return readiness(measurement.verdict.value, measurement.loss_verdict.value, measurement.verdict_manual,
+                     measurement.file_meta) == HELD
 
 
 def verdict_name(measurement: "VswrMeasurement") -> str:
@@ -857,6 +871,16 @@ def border_decision(
 CONFIRMATION_REASON_MAX = 500
 
 
+def confirmation_reason(reason: str) -> str:
+    """The controller's reason for confirming a held pass: required, one line, at most 500 characters."""
+    text = " ".join(str(reason or "").split())
+    if not text:
+        raise ProductionValidationError("Укажите причину подтверждения: почему замер через этот переход принимается")
+    if len(text) > CONFIRMATION_REASON_MAX:
+        raise ProductionValidationError(f"Причина — не длиннее {CONFIRMATION_REASON_MAX} символов")
+    return text
+
+
 def confirm_pass(
     task_id: UUID, position: int, reason: str, actor: Actor, now: datetime, uow: QualityUnitOfWork,
     expected_id: UUID | None = None,
@@ -865,11 +889,7 @@ def confirm_pass(
     решение по «на границе» (`border_decision`): новая попытка изделия с вердиктом «Годно» рукой контролёра и его
     причиной (тот же текст причины, что согласование метода сессии ОТК — `qualification_reason`), запись в журнал и
     сообщение очереди о годном замере (приёмка и паспорт — только теперь). Без причины, не ждущий замер — отказ."""
-    text = " ".join(str(reason or "").split())
-    if not text:
-        raise ProductionValidationError("Укажите причину подтверждения: почему замер через этот переход принимается")
-    if len(text) > CONFIRMATION_REASON_MAX:
-        raise ProductionValidationError(f"Причина — не длиннее {CONFIRMATION_REASON_MAX} символов")
+    text = confirmation_reason(reason)
     uow.vswr.lock_task(task_id)
     serial = uow.serials.by_position(task_id, position)
     if serial is None:

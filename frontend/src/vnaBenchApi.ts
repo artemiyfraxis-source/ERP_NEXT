@@ -521,7 +521,9 @@ export const arinstBenchApi = {
 /** Строка «Журнала замеров» ВАЦ: один замер КСВН изделия (производственная карточка и заводской номер — как на этикетке). */
 export interface VnaHistoryRow {
   id: string; measured_at: string; factory_number: string | null; serial_number: string; product: string; item: string;
-  project: string; task_number: string; position: number; attempt: number; verdict: "pass" | "fail" | "border";
+  project: string; task_number: string; position: number; attempt: number;
+  /** «held» — «Годно» через переход без подтверждённых данных ждёт подтверждения контролёра. */
+  verdict: "pass" | "fail" | "border" | "held";
   max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
 }
 
