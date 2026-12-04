@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from itertools import product
 from uuid import UUID
 
+from .adapter_band import AdapterBand, adapter_band, pooled_file_text
+from .instrument_norms import norm_by_id
 from .rf_interfaces import RfDetails, RfInterface, mates
 from .vna_port_adapters import port_adapter_sides, select_port_adapters
 from .rf_kit_characterization import CHARACTERIZED_DEFINITION, LOADS_DEFINITION
@@ -27,8 +29,10 @@ class RfAsset:
     parent_id: UUID | None = None
     number: str = ""
     # Adapters with unconfirmed maker data only: what bounds their |Γ| over the whole band — "файл" (own measurement),
-    # "норма" (assigned norm) or "" (nothing: never planned). Set by the caller, which knows files and norms.
+    # "норма" (assigned norm), "файл и норма" or "" (nothing: never planned). Set by the caller, which knows files and norms.
     gamma_basis: str = ""
+    # The span (ГГц) of the card's newest «Замер ВАЦ» file, also for a pooled card (whose file belongs to no piece).
+    file_band_ghz: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -57,7 +61,7 @@ def _unconfirmed_adapter(asset, band, *, unbased=False):
     rf = asset.rf
     return (asset.available and asset.quantity >= 1 and rf.role == "adapter" and len(rf.interfaces) == 2
             and rf_data_unconfirmed(rf) and (rf.f_min_ghz is None or rf.f_min_ghz <= band[0])
-            and (unbased or asset.gamma_basis in ("файл", "норма"))
+            and (unbased or bool(asset.gamma_basis))
             and all(p.impedance_ohm == 50 and (p.f_max_ghz is None or p.f_max_ghz >= band[1]) for p in rf.interfaces))
 
 
@@ -73,6 +77,39 @@ def frequency_limit_note(rf: RfDetails) -> str:
 def _unconfirmed_note(asset):
     return (f"Переходник {asset.number or asset.label} — данные производителя не подтверждены: замер без поправки, "
             f"неопределённость расширена" + frequency_limit_note(asset.rf))
+
+
+def band_judgement(asset: RfAsset, band_ghz: tuple[float, float], corrected: bool = False) -> AdapterBand:
+    """The bench's rule (`adapter_band`) for one planned adapter: its file span, its assigned norm, its card's quantity."""
+    file_hz = (asset.file_band_ghz[0] * 1e9, asset.file_band_ghz[1] * 1e9) if asset.file_band_ghz else None
+    return adapter_band((band_ghz[0] * 1e9, band_ghz[1] * 1e9), file_hz=file_hz, norm=norm_by_id(asset.rf.norm_id),
+                        quantity=asset.quantity, corrected=corrected)
+
+
+def _band_refusals(paths, planes, band_ghz, cache: dict) -> list[str]:
+    """As the bench (`vna_bench_api._stand_adapters`) will judge the post-calibration adapters: from each VNA port
+    outward an adapter is corrected while it and every one before it have their own file over the band (confirmed data,
+    a card of one piece); an uncorrected one whose file and norm leave part of the band uncovered refuses the КБ.
+    `cache` — the reasons per (adapter, corrected) within one plan."""
+    refusals = []
+    for path, plane in zip(paths, planes):
+        blocked = False
+        for leg in path[plane:]:
+            corrected = not blocked and not rf_data_unconfirmed(leg.asset.rf) and _has_characterization(leg.asset)
+            blocked |= not corrected
+            key = (leg.asset.id, corrected)
+            if key not in cache:
+                judged = band_judgement(leg.asset, band_ghz, corrected)
+                cache[key] = "" if judged.covered else f"Переход стенда {leg.asset.number or leg.asset.label}: {judged.text}"
+            if cache[key] and cache[key] not in refusals:
+                refusals.append(cache[key])
+    return refusals
+
+
+def _pooled_notes(adapters) -> list[str]:
+    """A pooled card (quantity > 1) with a file: the file is not taken as the piece's own characterization."""
+    return [f"Переходник {a.number or a.label}: {pooled_file_text(a.quantity)}"
+            for a in {a.id: a for a in adapters}.values() if a.quantity > 1 and a.file_band_ghz is not None]
 
 
 def _precision_target(end, target):
@@ -203,7 +240,10 @@ def _visible(path, plane, permanent):
 
 def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
                      band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
-                     permanent=(None, None), unconfirmed=False, unbased=False) -> dict:
+                     permanent=(None, None), unconfirmed=False, unbased=False, band_rule=False) -> dict:
+    """`band_rule`: the caller set every asset's file span and characterization (`vna_plan_api`) — a chain whose
+    post-calibration adapter the bench would refuse (`_band_refusals`) is not planned; with no other chain the plan is
+    blocked with the bench's reason (`band_refusals`)."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     def blocked(message, **extra):
         return dict(status="blocked", problems=[message], calibration_connections=[], measurement_connections=[],
@@ -228,7 +268,8 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
         return blocked("Нет доступного подтверждённого АКМ или полного 6650F27 на всю полосу нормы")
     routes = [_port_routes(p, perm, d, links, limits) for p, d, perm in zip(instrument.rf.interfaces, dut, permanent)]
     truncated = any(result[1] for result in routes)
-    best = None
+    best = refused = None
+    judged = {}
     for paths in product(routes[0][0], routes[1][0]):
         counts = Counter(leg.asset.id for path in paths for leg in path)
         if any(counts[leg.asset.id] > leg.asset.quantity for path in paths for leg in path):
@@ -241,10 +282,13 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
             if any(leg.asset.id in unsure for path, n in zip(paths, planes) for leg in path[:n]):
                 continue
             ends = tuple(path[n - 1].end if n else port for path, n, port in zip(paths, planes, instrument.rf.interfaces))
+            refusals = None
             for kit in kits:
                 calibration = _kit_connections(kit, ends)
                 if calibration is None:
                     continue
+                if refusals is None:
+                    refusals = _band_refusals(paths, planes, band_ghz, judged) if band_rule else []
                 method, standards = calibration
                 after = sum(len(path) - n for path, n in zip(paths, planes))
                 cables = sum(any(leg.asset.rf.role == "test_cable" for leg in path) for path in paths)
@@ -252,8 +296,16 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
                 doubtful = sum(leg.asset.id in unsure for path in paths for leg in path)
                 normed = sum(leg.asset.id in unsure and leg.asset.gamma_basis != "файл" for path in paths for leg in path)
                 score = (doubtful, normed, after > 0, method != "АКМ", -cables, adapters, after, sum(map(len, paths)))
+                if refusals:
+                    # The chain this plan would have taken; the bench refuses it — its reason is the plan's.
+                    if refused is None or score < refused[0]:
+                        refused = (score, refusals)
+                    continue
                 if best is None or score < best[0]:
                     best = (score, paths, planes, ends, method, standards, kit)
+    if best is None and refused is not None:
+        return dict(blocked(refused[1][0], search_limited=truncated), problems=list(refused[1]),
+                    band_refusals=list(refused[1]))
     if best is None:
         return blocked("Не найдены две совместимые цепи с доступным количеством принадлежностей и калибровочным проходом",
                        search_limited=truncated)
@@ -279,7 +331,7 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
     post_adapters = [leg.asset for path, plane in zip(paths, planes) for leg in path[plane:]]
     doubtful = list({a.id: a for a in post_adapters if a.id in unsure}.values())
     characterized = bool(post_adapters) and not doubtful and all(_has_characterization(a) for a in post_adapters)
-    notes = [_unconfirmed_note(a) for a in doubtful]
+    notes = [_unconfirmed_note(a) for a in doubtful] + _pooled_notes(post_adapters)
     return dict(status="qualified" if qualified else "ready", mode="two_port", unconfirmed_adapters=[str(a.id) for a in doubtful], one_attempt=True, problems=[], search_limited=truncated,
                 method="с исключением переходника (де-эмбеддинг)" if characterized else "через переходник после калибровки" if qualified else method,
                 qualification="Характеризация требует применения и проверки" if characterized else "через переходник, вклад не исключён" if qualified else "На интерфейсах изделия",
@@ -356,20 +408,27 @@ def _one_orientation(port, measured, far_end, links, kits, loads, limits, perman
 
 
 def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], assets: list[RfAsset],
-                     band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96) -> dict:
+                     band_ghz: tuple[float, float], *, max_depth=4, max_states=4000, max_paths=96,
+                     band_rule=False) -> dict:
+    """`band_rule` (the API, which sets file spans and characterizations): the adapter band rule of the bench
+    (`adapter_band`) — the plan never takes a chain the bench would refuse, and says why when no other chain exists."""
     limits = dict(max_depth=max_depth, max_states=max_states, max_paths=max_paths)
     permanent, problem = _find_port_adapters(instrument, assets, band_ghz)
     if problem:
         return dict(status="blocked", problems=[problem], calibration_connections=[], measurement_connections=[],
                     calibration_plane=[], method=None, automatic_acceptance=False)
     permanent = permanent or (None, None)
-    two_port = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, **limits)
+    two_port = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, band_rule=band_rule, **limits)
     if two_port["status"] != "blocked":
         return two_port  # Two-port measurement is the owner's default, including qualified adapter methods.
     # No confirmed chain: a simple adapter with unconfirmed maker data may close it, qualified and uncorrected.
-    doubtful = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True, **limits)
+    doubtful = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True,
+                              band_rule=band_rule, **limits)
     if doubtful["status"] != "blocked":
         return doubtful
+    refusals = two_port.get("band_refusals") or doubtful.get("band_refusals") or []
+    if refusals and not two_port.get("band_refusals"):
+        two_port = {**two_port, "problems": [*two_port["problems"], *refusals], "band_refusals": refusals}
     # Name the unconfirmed adapters a two-port chain would need but whose |Γ| nothing bounds over the band.
     needed = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True, unbased=True, **limits)
     unbounded = [a for a in assets if str(a.id) in needed.get("unconfirmed_adapters", ()) and not a.gamma_basis]
@@ -378,7 +437,8 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
         names = ", ".join(a.number or a.label for a in unbounded)
         two_port = {**two_port, "problems": [*two_port["problems"], (
             f"Цепь возможна только через {names} — данные производителя не подтверждены, а ни файл замера, ни норма не "
-            f"покрывают полосу {band} ГГц: вклад перехода не оценить; охарактеризуйте переход (СТО п. 12.5.2)")]}
+            f"покрывают полосу {band} ГГц: вклад перехода не оценить; охарактеризуйте переход (СТО п. 12.5.2)"),
+            *_pooled_notes(unbounded)]}
     if (len(dut) != 2 or instrument.rf.role != "vna" or len(instrument.rf.interfaces) != 2 or
             not _covers(instrument, band_ghz) or any(p.impedance_ohm != 50 or p.f_max_ghz is None or p.f_max_ghz < band_ghz[1] for p in dut)):
         return two_port
@@ -398,6 +458,7 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     characterizations = []
     all_characterized = True
     has_post_adapters = False
+    post_all = []
     for index, (measured, far_end) in enumerate((dut, tuple(reversed(dut)))):
         best, limited = _one_orientation(instrument.rf.interfaces[0], measured, far_end, links, kits, loads, limits, permanent[0])
         truncated |= limited
@@ -411,6 +472,7 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
         slots[load.id] += 1
         allocations |= slots  # Orientations are sequential, unlike the two ends within each orientation.
         post_adapters = [leg.asset for leg in path[plane:]]
+        post_all.extend(post_adapters)
         has_post_adapters |= bool(post_adapters)
         characterizations.extend(_characterizations(post_adapters))
         all_characterized &= all(_has_characterization(a) for a in post_adapters)
@@ -434,5 +496,8 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
                 calibration_plane=[o["calibration_plane"] for o in orientations],
                 warnings=["Обе стороны измеряются с переворотом в одной попытке; сохраняйте состав оконечной нагрузки",
                           "Вклад оконечной нагрузки не исключён; автоматическая приёмка запрещена"] +
-                         (["Де-эмбеддинг запланирован; подтвердите ориентацию файлов, примените и проверьте коррекцию"] if deembed else []),
+                         (["Де-эмбеддинг запланирован; подтвердите ориентацию файлов, примените и проверьте коррекцию"] if deembed else []) +
+                         # the two-port chain the bench would refuse, and pooled files taken as no piece's own
+                         list(two_port.get("band_refusals") or ()) + _pooled_notes(post_all),
+                band_refusals=list(two_port.get("band_refusals") or ()),
                 allocations=[dict(instrument_id=str(key), quantity=value) for key, value in sorted(allocations.items(), key=lambda p: str(p[0]))])

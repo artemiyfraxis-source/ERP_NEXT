@@ -384,3 +384,21 @@ def test_gamma_basis_of_an_unconfirmed_adapter_needs_the_whole_band():
     assert _gamma_basis(adapter, {adapter.id}, (0.001, 26.5)) == "файл"
     bare = RfAsset(uuid4(), "СИ.030", RfDetails(sides, "adapter", False))
     assert _gamma_basis(bare, set(), (0.001, 6)) == ""
+
+
+def test_gamma_basis_follows_the_bench_rule_and_never_takes_a_pooled_file():
+    """`adapter_band`: file and norm together may bound the band; a pooled card's file is no piece's own."""
+    from uuid import uuid4
+
+    from app.modules.production.rf_interfaces import RfDetails, RfInterface
+    from app.modules.production.vna_planner import RfAsset
+    from app.workflows.vna_plan_api import _gamma_basis
+
+    sides = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
+    mil = RfAsset(uuid4(), "СИ.056", RfDetails(sides, "adapter", False, norm_id="mil-55339-55"), number="СИ.056",
+                  file_band_ghz=(0.001, 1))
+    assert _gamma_basis(mil, set(), (0.001, 6)) == "файл и норма"          # file below 1 ГГц, norm from 0,5 ГГц
+    assert _gamma_basis(replace(mil, file_band_ghz=None), set(), (0.001, 6)) == ""
+    own = replace(mil, rf=RfDetails(sides, "adapter", False), file_band_ghz=(0.001, 18))
+    assert _gamma_basis(own, set(), (0.001, 6)) == "файл"
+    assert _gamma_basis(replace(own, quantity=2), set(), (0.001, 6)) == ""

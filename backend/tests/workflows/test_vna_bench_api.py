@@ -2679,6 +2679,13 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
     """Prod 03.12.2026 (ПЗ-0084): every simple SMA adapter's maker data are unconfirmed (no f_max). The plan goes
     СИ.050/051 (3,5 F–F, with files) + an unconfirmed SMA m–m СИ.054/055 (no file, `norm_id`). → (task id, stand ids,
     port adapter ids, chains)."""
+    built = _sma_assembly(env, monkeypatch, norm_id)
+    return built["task_id"], built["stand"], built["permanent"], built["chains"]
+
+
+def _sma_assembly(env, monkeypatch, norm_id, *, confirmed=False):
+    """As `_unconfirmed_sma_assembly`; `confirmed` — СИ.054/055 have confirmed maker data (18 ГГц). The plan is built
+    without the band rule (as before it), the bench judges the adapters itself. → its parts and the planner input."""
     from dataclasses import replace
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
@@ -2689,8 +2696,10 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
 
     permanent = _port_adapters(env)
     ff_details = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
-    loose_ports = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
-    mm_details = RfDetails(loose_ports, "adapter", False, norm_id=norm_id)
+    loose_ports = ((RfInterface("SMA", "вилка", "штырь", 50, 18, True, "Паспорт"),) * 2 if confirmed else
+                   (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2)
+    mm_details = (RfDetails(loose_ports, "adapter", True, "Паспорт", 0, norm_id=norm_id) if confirmed
+                  else RfDetails(loose_ports, "adapter", False, norm_id=norm_id))
     stand = {number: _stand_card(env, number, "Переходник SMA–SMA S-311", details, thru_file=number in ("СИ.050", "СИ.051"))
              for number, details in (("СИ.050", ff_details), ("СИ.051", ff_details), ("СИ.054", mm_details),
                                      ("СИ.055", mm_details))}
@@ -2706,7 +2715,12 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
         rf = (RfDetails((plan_port("3.5mm", False),) * 2, "adapter", True, "Паспорт", 0) if number in ("СИ.050", "СИ.051")
               else mm_details)
         # The plan is built as if the norm covered the band; the bench judges the norm itself.
-        assets.append(RfAsset(card_id, number, rf, 1, number=number, gamma_basis="норма"))
+        asset_ = RfAsset(card_id, number, rf, 1, number=number, gamma_basis="" if confirmed else "норма")
+        if confirmed and number in ("СИ.050", "СИ.051"):
+            # as `vna_plan` reads the cards: the thru file 10 МГц – 18 ГГц corrects them, the norm ADP1A is theirs
+            asset_ = replace(asset_, rf=replace(rf, norm_id="adp1a-35"), file_band_ghz=(0.01, 18),
+                             characterization_file_id=uuid4())
+        assets.append(asset_)
     chains = plan_connections(vna, (plan_port("SMA", False), plan_port("SMA", False)), assets, (0.001, 6))
     assert chains["status"] == "qualified" and not chains["problems"], chains
     task_id, operation_id = uuid4(), uuid4()
@@ -2722,7 +2736,8 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
     monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
     monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
     monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
-    return task_id, stand, permanent, chains
+    return dict(task_id=task_id, stand=stand, permanent=permanent, chains=chains, vna=vna, assets=assets,
+                plan_data=plan_data)
 
 
 def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_without_their_correction(env, monkeypatch):
@@ -2753,7 +2768,64 @@ def test_an_unconfirmed_adapter_whose_norm_misses_part_of_the_band_is_refused(en
     task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "mil-55339-55")
     refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
     assert refused["code"] == "adapter_uncharacterized"
-    assert refused["message"].startswith("Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия (от 0,001 ГГц)")
+    assert refused["message"].startswith(
+        "Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия 1 МГц–6 ГГц: файла замера нет, норма "
+        "MIL-PRF-55339/55 — 0,5–27 ГГц; не покрыто 1 МГц–0,5 ГГц — вклад перехода в КСВН не оценить")
+
+
+def test_the_plan_gives_the_bench_refusal_for_a_confirmed_mil_55339_adapter(env, monkeypatch):
+    """Planner == bench: a CONFIRMED SMA m–m whose norm (MIL-PRF-55339/55) starts at 0,5 ГГц and with no file stays
+    uncorrected and unbounded below 0,5 ГГц. The bench refused it while the plan said «готово»; with the shared rule
+    (`adapter_band`) the plan refuses with the very text the bench gives, and the bench gives it from the plan."""
+    from app.modules.production.vna_planner import plan_connections
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_planner import port as plan_port
+
+    built = _sma_assembly(env, monkeypatch, "mil-55339-55", confirmed=True)
+    assert built["chains"]["status"] == "qualified" and not built["chains"].get("unconfirmed_adapters")
+    bench_refusal = post(env, "/sessions", {"assembly": {"task_id": str(built["task_id"])}}, expect=409)["detail"]
+    assert bench_refusal["code"] == "adapter_uncharacterized"
+    planned = plan_connections(built["vna"], (plan_port("SMA", False), plan_port("SMA", False)), built["assets"],
+                               (0.001, 6), band_rule=True)
+    assert planned["status"] == "blocked" and planned["problems"][:2] == planned["band_refusals"]
+    assert [r.split(":")[0] for r in planned["band_refusals"]] == ["Переход стенда СИ.054", "Переход стенда СИ.055"]
+    assert bench_refusal["message"] == planned["band_refusals"][0]
+    assert "не покрыто 1 МГц–0,5 ГГц" in bench_refusal["message"]
+    # the bench opened from the plan that refuses: the same code, the plan's reasons
+    plan_data = {**built["plan_data"], "status": "blocked", "chains": planned}
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    refused = post(env, "/sessions", {"assembly": {"task_id": str(built["task_id"])}}, expect=409)["detail"]
+    assert refused == dict(refused, code="adapter_uncharacterized", message="; ".join(planned["band_refusals"]))
+
+
+def test_a_pooled_card_file_neither_corrects_nor_bounds_a_stand_adapter(monkeypatch):
+    """The registry binds a file to a card, never to one of its pieces: on a card of 3 pieces the bench takes the file
+    neither for the correction nor for the |Γ| bound — with no norm the adapter is refused, naming the card."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.modules.production.adapter_band import pooled_file_text
+    from app.workflows import vna_bench_api as bench_api
+
+    points = grid(dict(start_hz=1e6, stop_hz=6e9, points=201))
+    file = SimpleNamespace(id=uuid4(), file_name="Замер ВАЦ S50180, АКМ, 01.12.2026, СИ.060.s2p",
+                           content=touchstone(points, [0.05 + 0j] * len(points), [1 + 0j] * len(points)))
+    monkeypatch.setattr(bench_api, "_latest_file", lambda _uow, _card_id: file)
+    rf = RfDetails((port(), port()), "adapter", False)          # unconfirmed: never corrected, bounded by its file
+
+    def judged(quantity):
+        adapter = {}
+        card = SimpleNamespace(id=uuid4(), inventory_number="СИ.060", quantity=quantity, name="Переход",
+                               doc_designation="")
+        bench_api._judge_adapter(None, adapter, card, rf, date(2026, 12, 4), (1e6, 6e9), points, None, "S50180")
+        return adapter
+
+    one = judged(1)
+    assert not one["correction"] and one["gamma_source"] == "файл" and one["gamma_bound"] > 0
+    pooled = judged(3)
+    assert not pooled["correction"] and pooled["reason"] == pooled_file_text(3) and pooled["gamma_bound"] is None
+    assert "файл карточки на 3 шт. не привязан к экземпляру, норма не назначена; не покрыто 1 МГц–6 ГГц" in (
+        bench_api._unbounded_text(pooled))
 
 
 def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, monkeypatch):

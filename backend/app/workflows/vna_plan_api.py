@@ -13,8 +13,8 @@ from app.modules.production.domain import ProductionValidationError
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_sessions import FILE_POINTS_MAX
-from app.modules.production.instrument_norms import norm_by_id
-from app.modules.production.vna_planner import RfAsset, plan_connections, rf_data_unconfirmed
+from app.modules.production.adapter_band import file_corrects
+from app.modules.production.vna_planner import RfAsset, band_judgement, plan_connections, rf_data_unconfirmed
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
 from app.modules.references.coax_vswr import cable_card, components_of, parse_number
@@ -75,14 +75,13 @@ def _available(item, registry, now):
 
 
 def _gamma_basis(asset, covered, band_ghz) -> str:
-    """What bounds the |Γ| of an adapter with unconfirmed maker data over the WHOLE band (review #1140): its own
-    measurement file, else its assigned norm; '' — nothing does, the adapter is not planned."""
+    """What bounds the |Γ| of an adapter with unconfirmed maker data over the WHOLE band (review #1140) — the bench's
+    rule (`adapter_band`): its own measurement file, else its assigned norm, else both together; '' — nothing does,
+    the adapter is not planned. A pooled card's file is no piece's own."""
     if asset.id in covered:
         return "файл"
-    norm = norm_by_id(asset.rf.norm_id)
-    if norm is not None and norm.from_ghz <= band_ghz[0] + 1e-9 and norm.to_ghz >= band_ghz[1] - 1e-9:
-        return "норма"
-    return ""
+    judged = band_judgement(asset, band_ghz)
+    return judged.source if judged.covered else ""
 
 
 def _calibration_kit_ids(chains) -> list[UUID]:
@@ -112,9 +111,9 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
         details = repository.list()
         # A filename alone is insufficient: require two-port data, 50 ohms and complete band coverage.
         characterizations = {}
-        # Adapters with unconfirmed maker data need their file only as the basis of their |Γ| bound (never corrected).
-        candidates = [key for key, rf in details.items() if rf.role == "adapter" and key in registry
-                      and (registry[key].quantity == 1 or rf_data_unconfirmed(rf))]
+        # Every adapter's newest file: a card of one piece may be corrected by it, an unconfirmed one bounded by it; a
+        # pooled card's file is read only to say it belongs to no piece (`adapter_band`).
+        candidates = [key for key, rf in details.items() if rf.role == "adapter" and key in registry]
         for item_id, file_id, content in repository.characterization_files(candidates):
             characterized_band = characterization_band(content)
             if characterized_band:
@@ -147,12 +146,18 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
     low, high = profile["band_mhz"]
     if not problems and low is not None and high is not None and 0 < low < high:
         band_ghz = (low / 1000, high / 1000)
-        covered = {key for key, (_, (start, stop)) in characterizations.items() if start <= band_ghz[0] and stop >= band_ghz[1]}
+        # The file corrects the adapter over the band as the bench resamples it (its first point held down to 1 МГц).
+        covered = {key for key, (_, (start, stop)) in characterizations.items()
+                   if file_corrects((start * 1e9, stop * 1e9), (low * 1e6, high * 1e6), registry[key].quantity)}
+        assets = [replace(a, file_band_ghz=characterizations[a.id][1] if a.id in characterizations else None) for a in assets]
+        # An uncorrected adapter is bounded by its file's own span only (no hold).
+        whole = {key for key, (_, (start, stop)) in characterizations.items()
+                 if registry[key].quantity == 1 and start <= band_ghz[0] and stop >= band_ghz[1]}
         assets = [replace(a, characterization_file_id=characterizations[a.id][0]
                           if a.id in covered and not rf_data_unconfirmed(a.rf) else None,
-                          gamma_basis=_gamma_basis(a, covered, band_ghz) if rf_data_unconfirmed(a.rf) else "")
+                          gamma_basis=_gamma_basis(a, whole, band_ghz) if rf_data_unconfirmed(a.rf) else "")
                   for a in assets]
-        chains = plan_connections(instrument, dut, assets, (low / 1000, high / 1000))
+        chains = plan_connections(instrument, dut, assets, (low / 1000, high / 1000), band_rule=True)
     else:
         chains = dict(status="blocked", problems=problems or ["Не задана полоса нормы"], method=None,
                       calibration_connections=[], measurement_connections=[], calibration_plane=[], automatic_acceptance=False)

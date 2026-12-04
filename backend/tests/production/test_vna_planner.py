@@ -441,3 +441,80 @@ def test_unconfirmed_adapter_never_goes_inside_the_calibration():
     # the same adapter confirmed would be calibrated through (plane on its SMA end)
     sure = asset("adapter", port("SMA", True), port("SMA", True), quantity=2, label="SMA m-m подтв.")
     assert tail_labels(plan(vna, (port("SMA", False),) * 2, cable, kit, sure)) == [[], []]
+
+
+# ---- the bench's band rule in the plan (`adapter_band`; `band_rule` — the API sets files and characterizations) ----
+
+GAP_TAIL = "— вклад перехода в КСВН не оценить, охарактеризуйте переход (СТО п. 12.5.2)"
+
+
+def sma_mf(number, *, quantity=2, norm_id="", file_band=None, characterized=False):
+    """A confirmed simple SMA m–f adapter card."""
+    rf = RfDetails((port("SMA", True), port("SMA", False)), "adapter", True, "Паспорт", 0, norm_id=norm_id)
+    return RfAsset(uuid4(), f"{number} · Переходник SMA", rf, quantity, number=number, file_band_ghz=file_band,
+                   characterization_file_id=uuid4() if characterized else None)
+
+
+def band_items(*simple):
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    ff35 = replace(ff35, rf=replace(ff35.rf, norm_id="adp1a-35"))   # 0–32 ГГц: bounds СИ.008/009 uncorrected
+    return vna, (cable, *permanent, kit, acm, ff35, *simple)
+
+
+def pieces(file_band):
+    """Two cards of one piece each, with their own files (characterized over the band as the bench resamples)."""
+    return [sma_mf(n, quantity=1, file_band=file_band, characterized=True) for n in ("СИ.060", "СИ.062")]
+
+
+def test_the_plan_refuses_a_confirmed_mil_55339_adapter_as_the_bench_does():
+    """The norm MIL-PRF-55339/55 starts at 0,5 ГГц, the КБ band at 1 МГц: the bench refuses the session — the plan now
+    says the same instead of planning the chain."""
+    vna, items = band_items(sma_mf("СИ.054", norm_id="mil-55339-55"))
+    dut = (port("SMA", True),) * 2
+    assert plan(vna, dut, *items)["status"] == "qualified"            # without the rule: planned
+    result = plan(vna, dut, *items, band_rule=True)
+    text = ("Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия 1 МГц–6 ГГц: файла замера нет, норма "
+            f"MIL-PRF-55339/55 — 0,5–27 ГГц; не покрыто 1 МГц–0,5 ГГц {GAP_TAIL}")
+    assert result["status"] == "blocked" and not result["automatic_acceptance"]
+    assert result["band_refusals"] == [text] and result["problems"][0] == text
+    # a norm over the whole band (ESCC 3402/003, 0–18 ГГц) — the same chain is planned
+    vna, items = band_items(sma_mf("СИ.054", norm_id="escc-3402-003-sma"))
+    assert plan(vna, dut, *items, band_rule=True)["status"] == "qualified"
+
+
+def test_a_corrected_adapter_needs_no_norm_but_one_behind_an_uncorrected_one_is_judged_by_its_own_span():
+    dut = (port("SMA", True),) * 2
+    # its own file from 1 МГц: covered whether corrected or not
+    vna, items = band_items(*pieces((0.001, 18)))
+    assert plan(vna, dut, *items, band_rule=True)["status"] == "qualified"
+    # a file from 10 МГц would correct it (the first point held down to 1 МГц), but СИ.008/009 before it stays
+    # uncorrected — so does it, and its file alone misses 1–10 МГц (as `_stand_adapters` blocks the chain)
+    vna, items = band_items(*pieces((0.01, 18)))
+    result = plan(vna, dut, *items, band_rule=True)
+    assert result["status"] == "blocked"
+    assert result["band_refusals"] == [
+        f"Переход стенда {number}: ни файл, ни норма не покрывают полосу изделия 1 МГц–6 ГГц: файл замера — 10 МГц–18 ГГц, "
+        f"норма не назначена; не покрыто 1–10 МГц {GAP_TAIL}" for number in ("СИ.060", "СИ.062")]
+
+
+def test_a_pooled_card_file_is_never_the_piece_own():
+    """A card on 2 pieces (the registry binds files to cards, not pieces): its file neither corrects nor bounds it."""
+    from app.modules.production.adapter_band import pooled_file_text
+
+    vna, items = band_items(sma_mf("СИ.061", file_band=(0.001, 18)))
+    dut = (port("SMA", True),) * 2
+    result = plan(vna, dut, *items, band_rule=True)
+    assert result["status"] == "blocked"
+    assert result["band_refusals"] == [
+        "Переход стенда СИ.061: ни файл, ни норма не покрывают полосу изделия 1 МГц–6 ГГц: файл карточки на 2 шт. не "
+        f"привязан к экземпляру, норма не назначена; не покрыто 1 МГц–6 ГГц {GAP_TAIL}"]
+    # with a norm over the band it is planned uncorrected, and the plan says why its file is not used
+    vna, items = band_items(sma_mf("СИ.061", file_band=(0.001, 18), norm_id="escc-3402-003-sma"))
+    result = plan(vna, dut, *items, band_rule=True)
+    assert result["status"] == "qualified" and "де-эмбеддинг" not in result["method"]
+    assert f"Переходник СИ.061: {pooled_file_text(2)}" in result["warnings"]
+    # an unconfirmed pooled card named for lack of a basis says the same about its file
+    vna, cable, permanent, kit, acm, ff35 = port_fixture()
+    loose = replace(unconfirmed(True, False, basis="", number="СИ.057"), file_band_ghz=(0.001, 18))
+    result = plan(vna, dut, cable, *permanent, kit, acm, ff35, loose, band_rule=True)
+    assert result["status"] == "blocked" and f"Переходник СИ.057: {pooled_file_text(2)}" in result["problems"]

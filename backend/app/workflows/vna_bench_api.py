@@ -40,6 +40,7 @@ from sqlalchemy.orm import object_session
 from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
+from app.modules.production.adapter_band import adapter_band, pooled_file_text
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
@@ -1696,6 +1697,9 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             chains = plan["chains"]
             if plan["profile"]["status"] != "ready":
                 raise Refusal("no_band", "План замера КБ не готов: " + "; ".join(plan["profile"]["problems"]))
+            if refusals := chains.get("band_refusals"):
+                # The plan judged the stand adapters by the bench's own rule (`adapter_band`) and found no chain.
+                raise Refusal("adapter_uncharacterized", "; ".join(refusals))
             # 6.3, 12.5: a КБ connector that does not mate the cable end goes through a stand adapter after the ACM
             # calibration; ERP removes it by its file — the plan is «qualified» only for that reason.
             through_adapters = (plan["status"] == "qualified" and chains.get("status") == "qualified"
@@ -1856,9 +1860,9 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
             data = read_touchstone(file.content, file.file_name)
         except VnaDataError:
             data = None
-    if (getattr(card, "quantity", 1) or 1) > 1:
-        adapter["reason"] = (f"карточка {card.inventory_number} общая на {card.quantity} шт. — файл не относится к "
-                             "экземпляру (как в плане замера)")
+    quantity = getattr(card, "quantity", 1) or 1
+    if quantity > 1:
+        adapter["reason"] = pooled_file_text(quantity)
     elif rf_data_unconfirmed(rf):
         # Coordinator 03.12.2026: such an adapter is planned only as a last resort and never corrected; its norm (or
         # file) bound below still widens U.
@@ -1877,25 +1881,27 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
             adapter["reason"] = str(error).removeprefix(f"{what}: ")
     if adapter["correction"]:
         return
-    # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative).
+    # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative). A pooled
+    # card's file belongs to no piece: it bounds nothing either (`adapter_band`).
+    own = data if quantity <= 1 else None
     bounds = []
-    if data is not None:
-        inside = [max(abs(a), abs(b)) for f, a, b in zip(data.frequencies, data.s11, data.s22) if low_hz - 1 <= f <= high_hz + 1]
+    if own is not None:
+        inside = [max(abs(a), abs(b)) for f, a, b in zip(own.frequencies, own.s11, own.s22) if low_hz - 1 <= f <= high_hz + 1]
         if inside:
             bounds.append(("файл", max(inside)))
     norm = norm_for(card.name, card.doc_designation or "", rf)
-    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > low_hz + 1):
+    if norm is not None and (own is None or own.frequencies[-1] < high_hz - 1 or own.frequencies[0] > low_hz + 1):
         limits = [norm.limit(f / 1e9) for f in grid if low_hz - 1 <= f <= high_hz + 1]
         limits = [value for value in limits if value is not None]
         if limits:
             bounds.append(("норма", _gamma(max(limits))))
     # Review #1140: a point of the band that neither the file nor the norm covers (a norm stops at its to_ghz) leaves
-    # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band.
-    span = (data.frequencies[0] - 1, data.frequencies[-1] + 1) if data is not None and data.frequencies else None
-    gaps = [f for f in grid if low_hz - 1 <= f <= high_hz + 1 and not (span and span[0] <= f <= span[1])
-            and (norm is None or norm.limit(f / 1e9) is None)]
-    if gaps:
-        adapter["gamma_gap_ghz"] = round(gaps[0] / 1e9, 3)
+    # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band. The same
+    # rule refuses the КБ plan (`vna_planner`).
+    span = (data.frequencies[0], data.frequencies[-1]) if data is not None and data.frequencies else None
+    judged = adapter_band(band_hz, file_hz=span, norm=norm, quantity=quantity, points=grid)
+    if not judged.covered:
+        adapter.update(gamma_gap_ghz=round(judged.first_gap_hz / 1e9, 3), gamma_gap_text=judged.text)
     elif bounds:
         source, gamma = max(bounds, key=lambda pair: pair[1])
         adapter.update(gamma_bound=round(gamma, 6), gamma_source=source)
@@ -1903,6 +1909,8 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
 
 def _unbounded_text(adapter: dict) -> str:
     """Why an uncorrected adapter's contribution cannot be bounded (it is refused then, СТО 12.5.2)."""
+    if text := adapter.get("gamma_gap_text"):
+        return text   # `adapter_band`: the band, the file and the norm, and the stretch none of them covers
     gap = adapter.get("gamma_gap_ghz")
     head = ("ни файл, ни норма не покрывают полосу изделия (от " + number_text(gap, 3) + " ГГц)" if gap is not None
             else "нет ни файла, ни нормы")
@@ -2700,6 +2708,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
             raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
                                 "калибровка на полосе этой КБ")
         raise _GridMismatch(f"{text} — нужна калибровка на более частой сетке", need)
+    if refusals := chains.get("band_refusals"):
+        raise Refusal("adapter_uncharacterized", "; ".join(refusals))   # the bench's own rule, applied by the plan
     through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
                and chains.get("mode") == "two_port"
                and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
