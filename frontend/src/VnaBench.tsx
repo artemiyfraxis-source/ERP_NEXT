@@ -1249,7 +1249,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       {!wrongCalibration && <div className={item ? "vna-measure-grid" : ""}>
         <VerdictBoard item={item} plan={plan} running={running} hint={hint} />
         {item && <div className="vna-commands" aria-label="Подключения">
-          <ItemResult item={item} busy={busy || blockedStart} />
+          <ItemResult item={item} busy={busy || blockedStart} retryLabel={session && canEdit
+            ? () => act("label", () => vnaBenchApi.printLabel(session.id, item.id, item.version)) : undefined} />
         </div>}
       </div>}
       {target.kind === "assembly" && <TaskTiles taskId={target.task_id} current={target.position}
@@ -1350,17 +1351,22 @@ function PairHalves({ item }: { item: VnaBenchItem }) {
 }
 
 /** Под кнопками замера: отказ, подключения серии, запись в карточку СИ и этикетка; вердикт и график — в VerdictBoard. */
-function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
+function ItemResult({ item, busy, retryLabel }: { item: VnaBenchItem; busy: boolean; retryLabel?: () => Promise<void> }) {
   const [printing, setPrinting] = useState(false);
   const [printed, setPrinted] = useState("");
   const [printError, setPrintError] = useState("");
   const verdict = item.verdict;
 
   const labelIds = item.label_instrument_ids?.length ? item.label_instrument_ids : item.label_instrument_id ? [item.label_instrument_id] : [];
+  const labelQueued = item.label_status === "queued";
+  const labelFailed = item.label_status === "offline" || item.label_status === "failed";
 
   async function printLabel(ids: string[]) {
     setPrinting(true); setPrinted(""); setPrintError("");
     try {
+      // Замер записан и этикетка поставлена в очередь сервером (владелец 04.12.2026): повтор — через сеанс, чтобы
+      // строка «не напечатана» сменилась ответом сервера; без сеанса — напрямую по карточке.
+      if (retryLabel && item.label_status) { await retryLabel(); return; }
       for (const id of ids) await productionApi.printInstrumentLabel(id, 1);
       setPrinted("Этикетка отправлена на принтер.");
     } catch (reason) {
@@ -1391,10 +1397,14 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
     </table>}
     {item.recorded_at
       ? <div className="vna-bench-recorded">
-        <span className="tone-ok">Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}</span>
+        <span className="tone-ok">Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}{
+          labelQueued ? ` · ${labelIds.length > 1 ? "этикетки напечатаны" : "этикетка напечатана"}` : ""}</span>
         {labelIds.length > 0 && <button type="button" className="secondary" disabled={printing || busy}
-          onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки"}</button>}
+          onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : labelFailed ? "Повторить печать"
+            : labelQueued ? "Напечатать ещё раз" : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки"}</button>}
       </div> : null}
+    {(labelFailed || item.label_status === "record_failed") && item.label_message
+      && <div className="error-banner" role="alert">{item.label_message}</div>}
     {printed && <div className="success-banner" role="status">{printed}</div>}
     {printError && <div className="error-banner" role="alert">{printError}</div>}
   </div>;

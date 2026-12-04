@@ -15,7 +15,7 @@ from app.modules.production.api import production_uow_factory
 from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository
 from app.modules.production.instrument_serials import article_of
 from app.modules.production.instrument_characterization import (
-    application, characterization, connector_line, impedance_warning, number,
+    STEP_TOLERANCE_GHZ, Application, application, characterization, connector_line, impedance_warning, number,
 )
 from app.modules.production.instrument_concession_infrastructure import concession_for
 from app.modules.production.instrument_norms import (item_spec, loss_uncertainty_for, norm_for, resolve_vna,
@@ -25,6 +25,7 @@ from app.modules.production.mating_infrastructure import MatingRepository, instr
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name
 from app.modules.production.traceability import InstrumentKind
+from app.modules.production.vna_bench import verdict_of
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings
 from app.modules.warehouse.label_jobs import LabelAgentRow, add_job
 from app.modules.warehouse.labels.layout import label_png
@@ -153,6 +154,24 @@ def _application(item, rf: RfDetails, measured, repeats=(), concession=None):
     return replace(judged, concession=concession) if concession is not None else judged
 
 
+def label_verdict(steps: Application | None) -> str:
+    """The label's verdict on the current measurement (owner 04.12.2026): «Годен»; «Годен до 6 ГГц» when the range it
+    may be used in stops below the measured band; «Не годен»; «Не оценивается» without a norm; «Не измерен»."""
+    if steps is None:
+        return "Не измерен"
+    if steps.concession is not None:
+        return f"Допущен до {number(steps.concession.fmax_ghz)} ГГц"
+    code = verdict_of(steps)
+    if code == "not_judged":
+        return "Не оценивается"
+    limit, top = steps.limit_ghz, (steps.steps[-1].stop_ghz if steps.steps else None)
+    if limit and top is not None and limit < top - STEP_TOLERANCE_GHZ:
+        return f"Годен до {number(limit)} ГГц"
+    if code == "pass" and limit:
+        return "Годен"
+    return "На границе допуска" if code == "border" else "Не годен"
+
+
 def _content(item, session=None, today=None):
     rf = RfRepository(session).get(item.id) if session is not None else RfDetails()
     file_id, measured = current_measurement(session, item.id) if session is not None else (None, None)
@@ -185,6 +204,8 @@ def _content(item, session=None, today=None):
         mating_resource=spec.mating_resource if spec else None, mating_count=None,
         temp_min_c=spec.temp_min_c if spec else None, temp_max_c=spec.temp_max_c if spec else None,
         concession_line=concession.label_line if concession else "",
+        # A bench result not yet on the card keeps its range on the dates line, without a verdict of its own.
+        verdict_line=label_verdict(steps) if steps is not None or not bench else "",
     )
 
 
@@ -192,32 +213,46 @@ def _settings(session):
     return effective_label_settings(SqlAlchemyLabelSettings(session).load(), "instrument")
 
 
+class LabelAgentOffline(Exception):
+    """The warehouse label agent has not been seen within AGENT_TIMEOUT: nothing is queued."""
+
+
 def enqueue_instrument_labels(sessions, ids: list[UUID], copies: int, actor, now: datetime) -> dict:
     # Validate before opening a transaction also for callers outside HTTP.
-    payload = InstrumentLabelsPayload(ids=ids, copies=copies)
+    InstrumentLabelsPayload(ids=ids, copies=copies)
     with sessions.begin() as session:
-        if not label_agent_in(session, now)["online"]:
-            raise HTTPException(status_code=409, detail=OFFLINE)
-        repository = SqlAlchemyInstrumentRepository(session)
-        settings = _settings(session)
-        jobs = []
-        audit = SqlAlchemyAuditRepository(session)
-        for item_id in payload.ids:
-            item = repository.get(item_id)
-            if item is None:
-                raise KeyError("СИ не найдено")
-            tspl = tspl_job(layout_in(session, _content(item, session), settings), settings, 1)
-            item_jobs = [add_job(session, tspl=tspl, copies=1, kind="instrument", lot_id=None,
-                                 created_by=actor.name, now=now) for _ in range(copies)]
-            jobs.extend(item_jobs)
-            audit.add(AuditEvent(
-                id=uuid4(), aggregate_id=item.id, event_type="production.instrument_label_queued",
-                actor=actor, occurred_at=now,
-                details={"inventory_number": item.inventory_number, "copies": copies,
-                         "job_ids": [str(job) for job in item_jobs],
-                         "message": f"Этикетки {item.inventory_number}: {copies} — в очереди принтера"},
-            ))
-        return {"status": "queued", "job_ids": [str(job) for job in jobs], "copies": copies}
+        try:
+            return queue_instrument_labels_in(session, ids, copies, actor, now)
+        except LabelAgentOffline as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+def queue_instrument_labels_in(session, ids: list[UUID], copies: int, actor, now: datetime, today=None) -> dict:
+    """The labels of `ids` into the printer queue inside the caller's transaction (the bench prints a card's new label
+    in the unit of work that wrote its files). LabelAgentOffline — the printer is not on line, nothing queued."""
+    payload = InstrumentLabelsPayload(ids=ids, copies=copies)
+    if not label_agent_in(session, now)["online"]:
+        raise LabelAgentOffline(OFFLINE)
+    repository = SqlAlchemyInstrumentRepository(session)
+    settings = _settings(session)
+    jobs = []
+    audit = SqlAlchemyAuditRepository(session)
+    for item_id in payload.ids:
+        item = repository.get(item_id)
+        if item is None:
+            raise KeyError("СИ не найдено")
+        tspl = tspl_job(layout_in(session, _content(item, session, today), settings), settings, 1)
+        item_jobs = [add_job(session, tspl=tspl, copies=1, kind="instrument", lot_id=None,
+                             created_by=actor.name, now=now) for _ in range(copies)]
+        jobs.extend(item_jobs)
+        audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=item.id, event_type="production.instrument_label_queued",
+            actor=actor, occurred_at=now,
+            details={"inventory_number": item.inventory_number, "copies": copies,
+                     "job_ids": [str(job) for job in item_jobs],
+                     "message": f"Этикетки {item.inventory_number}: {copies} — в очереди принтера"},
+        ))
+    return {"status": "queued", "job_ids": [str(job) for job in jobs], "copies": copies}
 
 
 def _rendered(operation):

@@ -200,3 +200,34 @@ def test_control_by_date_and_matings_always_fits_the_label_of_a_long_adapter(lab
     assert data.value("dates_line") == line
     assert line in layout.texts and not any(text.endswith("…") for text in layout.texts)
     assert not layout.overflow and not layout.skipped
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+@pytest.mark.parametrize("label_format", ["58x30", "58x40"])
+def test_verdict_sits_above_the_grid_and_an_unmeasured_card_prints_no_empty_rules(label_format, dpi):
+    """Owner 04.12.2026: the verdict always keeps the last line under the connectors; without a measurement the grid's
+    three rules are not printed and «Не измерен» is said once."""
+    width, height = FORMATS[label_format]
+    settings = PrintSettings(width_mm=width, height_mm=height, dpi=dpi, code_type="qr")
+    template = default_template("instrument", label_format, "qr")
+    measured = instrument_content("СИ.009", "Переход коаксиальный ADP1A-35F-35F", **{
+        **SI009, "mating_resource": 3000, "temp_min_c": -60, "temp_max_c": 85, "verdict_line": "Годен до 6 ГГц",
+        "control_short": "Контроль: до 04.12.2027 или на 112-м сочл."})
+    assert [measured.value(f"info_{n}") for n in (1, 2, 3)] == [
+        "Зав. № N8B140", "Ресурс 3000 сочл. · −60…+85 °C", "Годен до 6 ГГц"]
+    layout = render(template, measured, settings)
+    assert "Годен до 6 ГГц" in layout.texts and "Контроль: до 04.12.2027 или на 112-м сочл." in layout.texts
+    assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
+    blank = instrument_content("СИ.012", "Переход коаксиальный S-322", serial_number="S-322.1", accessory=True,
+                               model_line="S-322", connector_line="SMA розетка – SMA розетка", mating_resource=500,
+                               range_line="Не измерен", verdict_line="Не измерен")
+    assert blank.value("info_3") == "Не измерен" and blank.value("dates_line") == ""
+    unmeasured = render(template, blank, settings)
+    assert unmeasured.texts.count("Не измерен") == 1 and not unmeasured.overflow
+    ruled = render(template, measured, settings).image.convert("L")
+    bare = unmeasured.image.convert("L")
+    rows = [round(e.y_mm * dpi / 25.4) for e in template.elements if e.id.startswith("rule_")]
+    for y in rows:   # a rule's row is solid ink across the label when measured, blank without a measurement
+        line = range(round(5 * dpi / 25.4), round((width - 5) * dpi / 25.4))
+        assert min(ruled.getpixel((x, y + 1)) for x in line) == 0
+        assert all(bare.getpixel((x, y + 1)) == 255 for x in line)

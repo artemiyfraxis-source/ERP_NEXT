@@ -574,7 +574,7 @@ it("asks a КБ on the border to be re-measured, turned by 120°", () => {
   expect(connectionPrompt(item())).toBeNull();
 });
 
-it("records a final adapter verdict and prints its label", async () => {
+it("shows a final adapter verdict recorded and its label printed by itself; a reprint goes through the session", async () => {
   const done = item({
     trace: [{ mhz: 10, vswr: 1.01 }, { mhz: 18000, vswr: 1.04 }],
     connections: [{ no: 1, status: "passed", max_vswr: 1.04, max_mhz: 18000, measured_at: null }],
@@ -588,20 +588,27 @@ it("records a final adapter verdict and prints its label", async () => {
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
-  const record = vi.spyOn(vnaBenchApi, "record").mockImplementation(async () => {
-    server = state({ session: session({ steps: allPassed,
-      items: [{ ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" }] }) });
+  const recorded = { ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" };
+  server = state({ session: session({ steps: allPassed, items: [{ ...recorded, label_status: "offline",
+    label_message: "Принтер склада не на связи — этикетка не напечатана" }] }) });
+  const record = vi.spyOn(vnaBenchApi, "record");
+  const reprint = vi.spyOn(vnaBenchApi, "printLabel").mockImplementation(async () => {
+    server = state({ session: session({ steps: allPassed, items: [{ ...recorded, label_status: "queued", label_message: "Этикетка напечатана" }] }) });
     return server;
   });
-  const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue({ status: "queued", job_ids: ["j1"] });
+  const print = vi.spyOn(productionApi, "printInstrumentLabel");
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(record).toHaveBeenCalledWith("s1", "i1", 3));
-  expect(await screen.findByText("Записано: карточка СИ.035, 19.11 15:10")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Печать этикетки" }));
-  await waitFor(() => expect(print).toHaveBeenCalledWith("si-035", 1));
-  expect(await screen.findByText("Этикетка отправлена на принтер.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+  expect(screen.getByText("Записано: карточка СИ.035, 19.11 15:10")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Принтер склада не на связи — этикетка не напечатана");
+  fireEvent.click(screen.getByRole("button", { name: "Повторить печать" }));
+  await waitFor(() => expect(reprint).toHaveBeenCalledWith("s1", "i1", 3));
+  expect(await screen.findByText("Записано: карточка СИ.035, 19.11 15:10 · этикетка напечатана")).toBeInTheDocument();
+  expect(screen.queryByText(/этикетка не напечатана/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Напечатать ещё раз" })).toBeInTheDocument();
+  expect(record).not.toHaveBeenCalled();
+  expect(print).not.toHaveBeenCalled();
 });
 
 it("lets a viewer and a colleague read the bench but not act", async () => {

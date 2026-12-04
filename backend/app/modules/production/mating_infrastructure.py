@@ -14,7 +14,7 @@ from app.shared.persistence import Base
 from .application import ConcurrentProductionUpdate
 from .domain import ProductionValidationError
 from .instrument_characterization import Characterization, characterization
-from .instrument_control import ControlDue, control_due, control_since
+from .instrument_control import RECHECK_MATINGS, ControlDue, control_due, control_since
 from .matings import end_names, status_for, validate_entry
 from .rf_infrastructure import RfRepository
 
@@ -88,7 +88,9 @@ def instrument_control(session, instrument_id: UUID, today: date,
     measured = measured or latest_characterization(session, instrument_id)
     if measured is None:
         return None
-    return control_due(measured.measured_on, MatingRepository(session).matings_since(instrument_id, measured.measured_on), today)
+    matings = MatingRepository(session)
+    return control_due(measured.measured_on, matings.matings_since(instrument_id, measured.measured_on), today,
+                       matings.control_threshold(instrument_id, measured.measured_on))
 
 
 def control_result(control: ControlDue | None) -> dict | None:
@@ -143,6 +145,23 @@ class MatingRepository:
             .where(row.instrument_id == instrument_id, row.created_at >= control_since(measured_on), row.kind != "initial")
             .group_by(row.side)).all()
         return max((max(0, int(total or 0)) for _, total in totals), default=0)
+
+    def control_threshold(self, instrument_id: UUID, measured_on: date) -> int:
+        """The counter value at which the mating limit of control is reached (owner 04.12.2026: «на 112-м сочл.»):
+        per side, its counter at the start of the measurement day plus RECHECK_MATINGS; the side that reaches it first
+        (fewest left, then the lower value). Without any counter entry — RECHECK_MATINGS."""
+        row = InstrumentMatingRow
+        since = dict(self.session.execute(
+            select(row.side, func.sum(row.delta))
+            .where(row.instrument_id == instrument_id, row.created_at >= control_since(measured_on), row.kind != "initial")
+            .group_by(row.side)).all())
+        sides = sorted(self.session.scalars(select(row.side).where(row.instrument_id == instrument_id).distinct()))
+        candidates = []
+        for side in sides:
+            _, total, _ = self._last(instrument_id, side)
+            done = max(0, int(since.get(side) or 0))
+            candidates.append((RECHECK_MATINGS - done, total - done + RECHECK_MATINGS))
+        return min(candidates)[1] if candidates else RECHECK_MATINGS
 
     def append(self, instrument_id: UUID, *, end: str, delta: int, kind: str, note: str, source: str | None,
                actor: str, now: datetime, version: int | None = None) -> InstrumentMatingRow:

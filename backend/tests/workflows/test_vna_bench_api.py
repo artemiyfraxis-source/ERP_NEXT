@@ -31,6 +31,7 @@ from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, 
                                                                VnaSessionRow)
 from app.modules.production.vna_sessions import Profile
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow
+from app.modules.warehouse.label_jobs import LabelAgentRow, LabelJobRow
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
@@ -475,12 +476,14 @@ def test_calibration_journal_item_record_and_close(env):
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "pass" and item["verdict"]["final"] and item["connections_total"] == 1
-    assert item["trace"] and item["recorded_at"] is None
     assert matings(env, env["ids"]["dut"]) == 2
-    view = state(env)
-    view = post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
-    item = view["session"]["items"][0]
+    # Owner 04.12.2026: the final verdict writes the card at once and prints the label — no «Сохранить»; the printer
+    # is off line here, the record stands and the screen says so.
+    assert item["trace"] and item["recorded_at"] is not None
     assert item["recorded_to"] == "карточка СИ.035" and item["label_instrument_id"] == str(env["ids"]["dut"])
+    assert item["label_status"] == "offline"
+    assert item["label_message"] == "Принтер склада не на связи — этикетка не напечатана"
+    view = state(env)
     with env["sessions"]() as session:
         files = session.scalars(select(ProductionInstrumentFileRow).where(
             ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])).all()
@@ -488,6 +491,9 @@ def test_calibration_journal_item_record_and_close(env):
         assert files[0].file_name.endswith(", СИ.035.s2p")
     again = post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
     assert again["session"]["items"][0]["recorded_at"] == item["recorded_at"]   # idempotent: no second file
+    with env["sessions"]() as session:
+        assert session.scalar(select(func.count()).select_from(ProductionInstrumentFileRow).where(
+            ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])) == 1
     post(env, session_path(again, "/close"), {"version": again["session"]["version"]})
     env["stub"].drive()
     assert state(env)["session"] is None
@@ -502,6 +508,7 @@ def test_border_repeats_three_connections_then_records_every_file(env):
     env["stub"].drive()
     item = state(env)["session"]["items"][0]
     assert item["verdict"]["code"] == "border" and not item["verdict"]["final"] and item["connections_total"] == 3
+    assert item["recorded_at"] is None and item["label_status"] is None   # not final: nothing written, nothing printed
     view = state(env)
     assert post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]},
                 409)["detail"]["code"] == "not_final"
@@ -515,11 +522,80 @@ def test_border_repeats_three_connections_then_records_every_file(env):
     view = state(env)
     assert post(env, session_path(view, f"/items/{item['id']}/connections"), {"version": view["session"]["version"]},
                 409)["detail"]["code"] == "stale"
+    assert item["recorded_at"] is not None   # the third connection made it final: all three files written by itself
+    count = select(func.count()).select_from(ProductionInstrumentFileRow).where(
+        ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])
+    with env["sessions"]() as session:
+        assert session.scalar(count) == 3
     post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
     with env["sessions"]() as session:
-        assert session.scalar(select(func.count()).select_from(ProductionInstrumentFileRow).where(
-            ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])) == 3
+        assert session.scalar(count) == 3
     assert matings(env, env["ids"]["dut"]) == 6
+
+
+def label_agent(env, online=True):
+    with env["sessions"]() as session:
+        agent = session.get(LabelAgentRow, 1)
+        seen = env["clock"].now if online else env["clock"].now - timedelta(minutes=10)
+        if agent is None:
+            session.add(LabelAgentRow(id=1, last_seen=seen, host="Склад", printer="TSC"))
+        else:
+            agent.last_seen = seen
+        session.commit()
+
+
+def label_jobs(env):
+    with env["sessions"]() as session:
+        return session.scalars(select(LabelJobRow.id).where(LabelJobRow.kind == "instrument")).all()
+
+
+def test_final_instrument_verdict_prints_its_new_label_once(env):
+    """Owner 04.12.2026: the label prints by itself after the record — once; «Повторить печать» queues it again."""
+    label_agent(env)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["recorded_at"] is not None and item["label_status"] == "queued"
+    assert item["label_message"] == "Этикетка напечатана"
+    jobs = label_jobs(env)
+    assert len(jobs) == 1
+    with env["sessions"]() as session:
+        stored = session.scalar(select(VnaBenchItemRow)).result["label"]
+        assert stored["job_ids"] == [str(jobs[0])]
+    view = state(env)
+    post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
+    assert len(label_jobs(env)) == 1   # recording again prints nothing
+    view = post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]})
+    assert view["session"]["items"][0]["label_status"] == "queued" and len(label_jobs(env)) == 2
+
+
+def test_printer_offline_keeps_the_record_and_retry_prints(env):
+    label_agent(env, online=False)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["recorded_at"] is not None and item["label_status"] == "offline" and label_jobs(env) == []
+    label_agent(env)
+    view = state(env)
+    view = post(env, session_path(view, f"/items/{item['id']}/label"), {"version": view["session"]["version"]})
+    item = view["session"]["items"][0]
+    assert item["label_status"] == "queued" and len(label_jobs(env)) == 1
+
+
+def test_failed_label_render_keeps_the_record(env, monkeypatch):
+    import app.workflows.vna_bench_api as bench_api
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("код не помещается")
+    monkeypatch.setattr(bench_api, "queue_instrument_labels_in", broken)
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["recorded_at"] is not None and item["label_status"] == "failed"
+    assert item["label_message"] == "Этикетка не напечатана: код не помещается"
 
 
 def test_refusals_before_and_during_items(env):

@@ -49,6 +49,9 @@ class ControlDue:
     due_on: date | None
     matings_since: int | None   # None — the counter was not read (e.g. a passport rendered without a database)
     today: date
+    # The card's counter value at which control is due (owner 04.12.2026): «на 112-м сочл.» never goes stale on a
+    # printed label, unlike «через 97». The side that reaches it first; None — the counter was not read.
+    threshold: int | None = None
 
     @property
     def matings_left(self) -> int | None:
@@ -92,12 +95,14 @@ class ControlDue:
 
     @property
     def label_line(self) -> str:
-        """The printed label's long line: «следующий контроль: 16.11.2027 или через 87 сочленений»; the count is what
-        is left at the print, so the operator sees both limits (owner 02.12.2026)."""
+        """The printed label's long line: «следующий контроль: 16.11.2027 или на 112-м сочленении» — the counter value
+        at which control is due, which stays true however long the label hangs (owner 04.12.2026)."""
         if self.overdue:
             return "контроль просрочен"
         due = f"{_date(self.due_on)} или " if self.due_on else ""
-        return f"следующий контроль: {due}через {self._left_on_label} сочленений"
+        if self.threshold is None:
+            return f"следующий контроль: {due}через {self._left_on_label} сочленений"
+        return f"следующий контроль: {due}на {self.threshold}-м сочленении"
 
     @property
     def _left_on_label(self) -> int:
@@ -105,16 +110,19 @@ class ControlDue:
 
     @property
     def short(self) -> str:
-        """The label's one-line next control by both limits: «Контроль: до 02.12.2027 или через 100 сочл.»
-        (the matings left at the print) or «КОНТРОЛЬ ПРОСРОЧЕН». It fits the 58 mm label's bottom line on its own."""
+        """The label's one-line next control by both limits: «Контроль: до 04.12.2027 или на 112-м сочл.» (the card's
+        counter value, owner 04.12.2026; «через 100 сочл.» only when the counter was not read) or «КОНТРОЛЬ ПРОСРОЧЕН».
+        It fits the 58 mm label's bottom line on its own."""
         if self.overdue:
             return "КОНТРОЛЬ ПРОСРОЧЕН"
         date_part = f"до {_date(self.due_on)} или " if self.due_on else ""
-        return f"Контроль: {date_part}через {self._left_on_label} сочл."
+        if self.threshold is None:
+            return f"Контроль: {date_part}через {self._left_on_label} сочл."
+        return f"Контроль: {date_part}на {self.threshold}-м сочл."
 
 
-def control_due(measured_on: date, matings_since: int | None, today: date) -> ControlDue:
-    return ControlDue(measured_on, next_control_date(measured_on), matings_since, today)
+def control_due(measured_on: date, matings_since: int | None, today: date, threshold: int | None = None) -> ControlDue:
+    return ControlDue(measured_on, next_control_date(measured_on), matings_since, today, threshold)
 
 
 def recheck_text() -> str:

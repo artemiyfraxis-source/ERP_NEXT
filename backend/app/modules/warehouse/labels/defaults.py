@@ -285,8 +285,9 @@ def _instrument_narrow(width: float, height: float) -> list[dict]:
     for index, (head_id, prefix) in enumerate((("table_band_head", "table_band"), ("table_vswr_head", "table_vswr"),
                                                ("table_loss_head", "table_loss"))):
         # A 2-dot hairline across the boundary, in the empty space under one row's baseline and over the next capitals.
-        elements.append({"id": f"rule_{index + 1}", "kind": "line", "x_mm": left, "y_mm": round(y - 0.1, 2),
-                         "w_mm": round(right - left, 2), "h_mm": 0.17})
+        # Drawn only with a grid (`field`): an unmeasured card prints no empty ruled rows (owner 04.12.2026).
+        elements.append({"id": f"rule_{index + 1}", "kind": "line", "field": "table_band_head", "x_mm": left,
+                         "y_mm": round(y - 0.1, 2), "w_mm": round(right - left, 2), "h_mm": 0.17})
         elements.append(_line(head_id, left, y + pad / 2, label_w, base, head_id))
         for n in range(1, GRID_COLUMNS + 1):
             cell_x = left + label_w + (n - 1) * column
@@ -361,7 +362,7 @@ def _instrument_wide(width: float, height: float) -> list[dict]:
     elements += rows
     elements.append(_code("qr", "qr", round(right - qr_side, 1), 15.2, qr_side, qr_side))
     top = round(max(bottom, 15.2 + qr_side) + 0.5, 1)
-    elements.append(_text("range_line", x0, top, round(right - x0, 1), 1.5, field="range_line", bold=True))
+    elements.append(_text("range_line", x0, top, round(right - x0, 1), 1.5, field="result_line", bold=True))
     table_top = round(top + _height(1.5) + 0.2, 1)
     table, table_bottom = _stack(x0, table_top, round(right - x0, 1), [
         (0, {"id": "table_bands_long", "font_mm": 1.45, "field": "table_bands_long", "mono": True, "fit": "ellipsis"}),

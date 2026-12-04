@@ -306,7 +306,8 @@ def render(template: LabelTemplate, content: LabelContent, settings: PrintSettin
                 bar_module_dots = module
         elif element.kind == "logo":
             _draw_logo(canvas, element)
-        else:
+        elif not element.field or content.value(element.field):
+            # A rule or box bound to a field is drawn only when the field has a value (an empty grid has no rules).
             _draw_rule(canvas, element)
     if content.category and overflow:
         raise ValueError("Данные ГРН не помещаются: " + ", ".join(overflow)
