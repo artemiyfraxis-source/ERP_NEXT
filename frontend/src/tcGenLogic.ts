@@ -509,6 +509,8 @@ export function coaxLengthConfirmation(coax: GenState["coax"]): string {
 const MARK_TUBE_PRINTED_ = "Маркировочная трубка, принтер Supvan TP80E (ОБ.057)";
 /** Coax marks that no operation prints (708К. КБ11–14, 04.12): the save is blocked with this text. */
 export const COAX_MARKS_UNPRINTED_ = "Метки заданы, но не печатаются — выберите «лента» или включите заводской номер";
+/** The same for FAKRA/HFM: their path prints only on tape (no factory-number switch there). */
+export const COAX_MARKS_UNPRINTED_FAKRA_ = "Метки заданы, но не печатаются — выберите «лента»";
 /** Operations the factory number adds to an ordinary coax card (print, clear cover, label or marking tube). */
 const SERIAL_OP_KEYS_ = new Set(["coaxPrintLabel", "coaxProtectCut", "coaxProtectIns", "coaxInsLabel", "coaxHeat", "coaxInsMarkTube", "coaxHeatMarkTube"]);
 
@@ -4845,7 +4847,7 @@ export function makeGen(D: GenData, S: GenState) {
     // 708К. КБ11–14 (04.12): метки заданы, а носитель «трубка» без заводского номера ни одной операцией их не печатает —
     // ЭТК теряла метки, а прозрачная ТУТ становилась обычной. Стоп, пока метки не попадут в операцию печати.
     if (S.tab === "coax" && S.coax.marks?.some((mark) => mark.text.trim()) && !getActiveOps().some((op) => op.coaxMarks?.length))
-      return { cfg: {} as Record<string, unknown>, error: COAX_MARKS_UNPRINTED_, warnings: [] as string[] };
+      return { cfg: {} as Record<string, unknown>, error: isFakra_() ? COAX_MARKS_UNPRINTED_FAKRA_ : COAX_MARKS_UNPRINTED_, warnings: [] as string[] };
     const lengthProblem = S.tab === "coax" ? coaxLengthProblem(S.coax) : "";
     if (lengthProblem) return { cfg: {} as Record<string, unknown>, error: lengthProblem, warnings: [lengthProblem] };
     const missingCards = fakraTemplateProblem_();
