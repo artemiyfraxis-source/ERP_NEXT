@@ -876,9 +876,10 @@ def project_stage_state(
 
 def load_project_stage_state(
     project: str, *, production, techcards=None, fulfillment=None, shipping=None,
-    item_indexes: Iterable[str] | None = None, kb: str = "",
+    item_indexes: Iterable[str] | None = None, kb: str = "", value: str = "",
 ) -> ProjectStageState:
     """Reads the stages of a project from the modules (``item_indexes`` None — the kitset's assemblies, if any).
+    ``value`` — the stage about to be picked: «ОТК» also reads what is made and boxed per КБ.
     The journal version is read first, so a row added while the facts are read refuses the change."""
     canon = normalize_project_number(project)
     with production() as uow:
@@ -891,7 +892,10 @@ def load_project_stage_state(
                 kitset = kitsets.get(project) if kitsets is not None else None
         item_indexes = [assembly.index for assembly in kitset.assemblies] if kitset is not None else []
     facts = kitset_facts(techcards, production, fulfillment, shipping)
-    cascade = stage_cascade.load_cascade_facts(stage_cascade.cascade_uow_factory(production), project)
+    cascade = stage_cascade.load_cascade_facts(
+        stage_cascade.cascade_uow_factory(production), project,
+        with_readiness=str(value or "").strip() == stage_cascade.QC_STAGE,
+    )
     return project_stage_state(project, item_indexes, facts, sequence=sequence, kb=kb, cascade=cascade)
 
 
@@ -952,7 +956,7 @@ def stage_change_payload(
     move closes (`close`) and keeps with the reason (`keep`), totals; `preview_token` — the version the apply is
     checked against. ``cascade`` — what an apply actually closed (the preview plans it over ``state``)."""
     if cascade is None:
-        cascade = stage_cascade.plan_cascade(state.project, plan, state.cascade)
+        cascade = stage_cascade.plan_cascade(state.project, plan, state.cascade, runs=state.runs)
     changed = {change.item_index: change for change in plan.changes}
     kept = {item.item_index: item for item in plan.kept}
     kbs = []
@@ -1005,6 +1009,8 @@ class ChangeProjectStageCommand:
     reason: str = ""
     preview_token: str = ""
     confirm_cancel: bool = False
+    # Перевод в «ОТК», хотя не всё сделано / не всё в коробках: подтверждён человеком (без него — 409 `not_ready`).
+    confirm_not_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -1039,7 +1045,7 @@ def change_project_stage(
         return ProjectStageChange(change_stage(change, uow_factory()), plan, state)
     events, cascade = stage_cascade.apply_stage_change(
         change, cascade_factory(), preview_token=str(command.preview_token or "").strip(),
-        confirm_cancel=command.confirm_cancel,
+        confirm_cancel=command.confirm_cancel, confirm_not_ready=command.confirm_not_ready, runs=state.runs,
     )
     return ProjectStageChange(events, plan, state, cascade)
 
@@ -1065,6 +1071,7 @@ class ChangeProjectStatusCommand:
     field: str = ""
     # Этап: подтверждена отмена заданий с выполненной работой (`ChangeProjectStageCommand.confirm_cancel`).
     confirm_cancel: bool = False
+    confirm_not_ready: bool = False
 
 
 def change_project_status(
@@ -1106,11 +1113,12 @@ def change_project_status(
         raise KitsetValidationError(f"Неизвестный статус проекта: {value}")
     state = load_project_stage_state(
         project, production=uow_factory, techcards=techcards, fulfillment=fulfillment, shipping=shipping,
-        item_indexes=command.item_indexes,
+        item_indexes=command.item_indexes, value=value,
     )
     return change_project_stage(ChangeProjectStageCommand(
         project=project, value=value, actor=command.actor, now=command.now, reason=command.text,
         preview_token=command.preview_token, confirm_cancel=command.confirm_cancel,
+        confirm_not_ready=command.confirm_not_ready,
     ), state, uow_factory)
 
 
