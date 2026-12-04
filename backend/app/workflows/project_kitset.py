@@ -397,6 +397,10 @@ def load_kitset(
             f"№ проекта в расчёте (ЗКЗ!B2) «{shown}» не подходит — впишите правильный № в поле „№ проекта“"
         )
     with techcards_uow() as uow:
+        if command.create_only:
+            # Take the project lock BEFORE the existence check (PostgreSQL): a calc load holding it commits first and
+            # is then seen here, instead of being overwritten by our save (which re-reads under the same lock).
+            lock_project_run(uow.session, data.project)
         current = uow.kitsets.get(data.project)
         if current is not None and command.create_only:
             raise KitsetAlreadyExists(f"Проект {current.project} уже заведён")
