@@ -1488,6 +1488,8 @@ export interface VswrMeasurement {
   /** Замер «на границе», который этот замер повторяет; у решившего повтор — все подключения повтора. */
   repeat_of?: string | null;
   repeat_set?: Array<{ attempt: number; max_vswr: number; max_vswr_mhz: number; uncertainty: number }>;
+  /** Разброс повторных подключений (наибольший минус наименьший из пиков КСВН подключений); null — одно подключение. */
+  vswr_spread?: number | null;
   inspector: { id: string; name: string };
   measured_at: string;
   file_name: string;
