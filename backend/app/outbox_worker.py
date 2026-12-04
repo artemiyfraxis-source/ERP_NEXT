@@ -62,6 +62,8 @@ from app.workflows.otk_passport_print import dispatch_next_box_accepted, dispatc
 from app.modules.production.quality import QC_BOX_ACCEPTED_TOPIC
 from app.modules.production.vswr import VSWR_PASSED_TOPIC
 from app.workflows.kitset_names import kitset_names_tick
+from app.workflows.partner_projects import INTERVAL_SECONDS as PARTNER_PROJECTS_INTERVAL_SECONDS
+from app.workflows.partner_projects import partner_projects_tick
 from app.workflows.leave_calendar import leave_calendar_tick
 from app.workflows.procurement_autofill import AUTOFILL_TICK_CAP, procurement_autofill_tick
 from app.workflows.procurement_invoice_registry import invoice_status_tick
@@ -92,6 +94,10 @@ _last_invoice_status = float("-inf")
 AUTOFILL_INTERVAL_SECONDS = 3.0
 _last_autofill = float("-inf")
 _autofill_thread: threading.Thread | None = None
+# The partner's project feed (PARTNER_PROJECTS_* in the server env; off by default): its own thread, so a slow partner
+# server (20 s timeout) never holds the dispatch loop or the tail group.
+_last_partner_projects = float("-inf")
+_partner_projects_thread: threading.Thread | None = None
 
 
 class _GroupRun:
@@ -102,9 +108,14 @@ class _GroupRun:
         self.sessions = sessions
         self.group = group
         self.errors: list[str] = []
+        self.warnings: list[str] = []
 
     def failed(self, job: str, error: BaseException) -> None:
         self.errors.append(f"{job}: {type(error).__name__}: {error}"[:300])
+
+    def warned(self, job: str, message: str) -> None:
+        """The job worked but reports a condition (the partner feed is off): a warning on the heartbeat, not a failure."""
+        self.warnings.append(f"{job}: {message}"[:300])
 
     def __enter__(self) -> _GroupRun:
         self.started_at = as_utc(moscow_now())
@@ -118,6 +129,7 @@ class _GroupRun:
             duration_ms = int((time.perf_counter() - self._t0) * 1000)
             SqlAlchemyWorkerHeartbeats(self.sessions).record(
                 self.group, self.started_at, duration_ms, "; ".join(self.errors) or None,
+                warning="; ".join(self.warnings) or None,
             )
         return False
 
@@ -412,6 +424,37 @@ def start_autofill_job(sessions: sessionmaker[Session]) -> bool:
     return True
 
 
+def run_partner_projects_job(sessions: sessionmaker[Session]) -> int:
+    """One poll of the partner's project feed. A failure (config, 401, transport) is logged and stamped, never raised;
+    a switched-off feed (503) is stamped as a warning."""
+    with _GroupRun(sessions, "partner_projects") as run:
+        try:
+            result = partner_projects_tick(moscow_now(), sessions)
+        except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
+            logging.exception("Partner projects poll failed; retrying next beat")
+            run.failed("partner projects", error)
+            return 0
+        if result.warning:
+            logging.warning("Partner projects: %s", result.warning)
+            run.warned("partner projects", result.warning)
+        return result.projects
+
+
+def start_partner_projects_job(sessions: sessionmaker[Session]) -> bool:
+    """Start the partner poll on a background thread, at most every PARTNER_PROJECTS_INTERVAL_SECONDS, never two at a
+    time."""
+    global _last_partner_projects, _partner_projects_thread
+    if _partner_projects_thread is not None and _partner_projects_thread.is_alive():
+        return False
+    if time.monotonic() - _last_partner_projects < PARTNER_PROJECTS_INTERVAL_SECONDS:
+        return False
+    _last_partner_projects = time.monotonic()
+    _partner_projects_thread = threading.Thread(
+        target=run_partner_projects_job, args=(sessions,), name="partner-projects", daemon=True)
+    _partner_projects_thread.start()
+    return True
+
+
 def drain_available(sessions: sessionmaker[Session], *, limit: int = 100) -> int:
     total = 0
     while True:
@@ -442,6 +485,7 @@ def main() -> None:
             run_timers(sessions)
             run_tail_jobs(sessions)
             run_autofill_job(sessions, cap=args.limit)
+            run_partner_projects_job(sessions)
             drain_available(sessions, limit=args.limit)
             return
         while True:
@@ -449,6 +493,7 @@ def main() -> None:
                 run_timers(sessions)
                 start_tail_jobs(sessions)
                 start_autofill_job(sessions)
+                start_partner_projects_job(sessions)
                 dispatch_available(sessions, limit=args.limit)
             except Exception:  # noqa: BLE001 — every group stamps its own failure; the loop itself keeps turning
                 logging.exception("Worker pass failed; next pass in %.1f s", args.interval)
