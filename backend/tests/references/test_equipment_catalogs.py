@@ -264,6 +264,7 @@ def test_equipment_catalogs_order_by_current_number_before_limit_and_search(refe
     suffixes = ("1", "2", "9", "10", "70", "71", "103", "104") if tab == "ob_applicators" else (
         "001", "2", "009", "010", "070.2", "070.10", "103", "104")
     numbers = [prefix + number for number in suffixes]
+    from app.modules.production.traceability import normalize_instrument_number
     with factory() as uow:
         for index, number in enumerate(reversed(numbers)):
             if tab == "ob_measuring":
@@ -287,7 +288,9 @@ def test_equipment_catalogs_order_by_current_number_before_limit_and_search(refe
                 if selected is None and not query:
                     continue  # the unfiltered list of every tab keeps the SQL order and limit (no full read)
                 found = uow.tech_operations.list(tab=selected, query=query, limit=100)
-                expected = [numbers[-1]] if query == "Прибор 0" else numbers
+                # The registry saves a typed number in its canonical spelling (0241 follow-up): «СИ.2» → «СИ.002».
+                stored = [normalize_instrument_number(n) or n for n in numbers] if tab == "ob_measuring" else numbers
+                expected = [stored[-1]] if query == "Прибор 0" else stored
                 assert [row.fields["Инв. номер"] for row in found] == expected
                 assert uow.tech_operations.list(tab=selected, query=query, limit=3) == found[:3]
 

@@ -251,6 +251,74 @@ def test_apply_rewrites_live_text_in_the_same_transaction_and_leaves_issued_docu
     assert _numbers(engine)[ids["СИ.035"]] == ("ВО.001", 3)
 
 
+def test_an_old_number_spelled_like_a_live_one_refuses_the_whole_run(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО"), _row("ВО.010", "ВО"), _row("СИ.002"))
+    with Session(engine) as session, session.begin():
+        session.add(InstrumentNumberHistoryRow(id=uuid4(), instrument_id=ids["ВО.010"], old_number="си.2",
+                                               new_number="ВО.010", renamed_at=T0, actor="Ручная правка"))
+    before = snapshot(engine)
+    for apply in (False, True):
+        with pytest.raises(ValueError, match="прежний си.2 — живой СИ.002"):
+            run(engine, apply=apply)
+    assert snapshot(engine) == before
+
+
+def test_apply_queues_the_etk_refresh_itself_and_once(engine):
+    """Перенумерация без единой строки живого текста всё равно ставит запрос обновления ЭТК (номер виден в ЭТК через
+    справочник); уже ожидающий запрос той же причины не дублируется; без перенумерации запроса нет."""
+    _seed(engine, _row("СИ.035", "ВО"), _row("СИ.002"))
+    run(engine, apply=True)
+    with Session(engine) as session:
+        requests = session.scalars(select(RefreshRequestRow)).all()
+        assert [(row.reason, row.payload["tables"]) for row in requests] == [("reference", ["production_instruments"])]
+    _seed(engine, _row("СИ.036", "ВО"))
+    run(engine, apply=True)
+    run(engine, apply=True)  # нечего перенумеровывать
+    with Session(engine) as session:
+        assert len(session.scalars(select(RefreshRequestRow)).all()) == 1
+
+
+def test_issued_card_inputs_and_overrides_are_rewritten_but_its_document_is_not(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО", "Переход SMA"))
+    document = {"operations": [{"card": {"rows": [["Оборудование", "Переход СИ.035"]]}}]}
+    with Session(engine) as session, session.begin():
+        card = ProjectTechcardRow(id=uuid4(), version=4, project="ПР1", item_index="КБ1", product_name="Сборка",
+            source_calculation="", status=TechcardStatus.ISSUED.value, revision=3, document=document,
+            manual_operation_keys=[], created_at=T0, updated_at=T0, issued_at=T0, derived_hash="old-hash",
+            inputs={"ops": [{"tool": {"inventory": "СИ.035"}}]}, overrides={"steps": {"k": {"text": "Переход СИ.035"}}})
+        session.add(card)
+        session.flush()
+        session.add(TechcardRevisionRow(id=uuid4(), project_card_id=card.id, revision=3, reason="Выпуск",
+            actor_name="Технолог", occurred_at=T0, document=document, source="manual"))
+        card_id = card.id
+    revisions = snapshot(engine)["techcard_revisions"]
+    planned = run(engine)
+    assert planned.text.issued_documents_to_refresh == 1
+    assert any(key == str(card_id) for _table, key, _what in planned.text_rows)
+    run(engine, apply=True)
+    with Session(engine) as session:
+        stored = session.get(ProjectTechcardRow, card_id)
+        assert stored.document == document and stored.revision == 3 and stored.status == TechcardStatus.ISSUED.value
+        assert stored.inputs == {"ops": [{"tool": {"inventory": "ВО.001"}}]}
+        assert "СИ.035" not in str(stored.overrides) and "ВО.001" in str(stored.overrides)
+        assert stored.version == 5
+    assert snapshot(engine)["techcard_revisions"] == revisions
+    assert _numbers(engine)[ids["СИ.035"]][0] == "ВО.001"
+
+
+def test_rewrite_boundaries_in_the_renumber_context(engine):
+    """Меняется только целый номер: «СИ.0101» — не СИ.101, «СИ.035.1» — другой номер (без семейных суффиксов), а
+    «СИ.035-1» — номер СИ.035 и дефис (общее правило `equipment_inventory_rewrite`: дефис — разделитель)."""
+    _seed(engine, _row("СИ.035", "ВО"), _row("СИ.101", "ВО"))
+    note = "СИ.0101; СИ.035.1; СИ.035-1; (СИ.035), СИ.101."
+    with Session(engine) as session, session.begin():
+        session.add(unit(session, "ОБ.200", kind="Оборудование", **{"Примечание": note}))
+    run(engine, apply=True)
+    with Session(engine) as session:
+        fields = session.scalars(select(EquipmentRecordRow)).one().fields
+        assert fields["Примечание"] == "СИ.0101; СИ.035.1; ВО.001-1; (ВО.001), ВО.002."
+
+
 def test_cli_reports_a_concurrent_change_cleanly(monkeypatch, capsys):
     import app.database
     import app.workflows.instrument_renumber as script

@@ -14,8 +14,9 @@
 В той же транзакции живой текст со старыми номерами (БД.ОБ, оборудование шаблонов БД.ТК, шаблоны и черновики
 операционных карт, черновики генератора и сборок, невыданные выдачи ТД и черновики ЭТК) переписывается «прежний →
 новый» общим механизмом `equipment_inventory_rewrite`; проверка без записи показывает, что изменится. Выданные ЭТК не
-правятся на месте: их документы и ревизии заморожены, запись шаблонов и справочников ставит запрос автоматического
-обновления ЭТК (`etk_refresh`), и оно выпускает новые ревизии. Архивные строки, паспорта, сеансы и проверки ВАЦ и байты
+правятся на месте: их документы и ревизии заморожены; перенумерация (и запись шаблонов и справочников) ставит запрос
+автоматического обновления ЭТК (`etk_refresh`), и оно выпускает новые ревизии. Если прежний номер из истории совпадает
+с живым (другое написание), скрипт отказывает и ничего не пишет. Архивные строки, паспорта, сеансы и проверки ВАЦ и байты
 этикеток не меняются. Отчёт перечисляет напечатанные этикетки со старым номером (перепечатать) и сомнительные задания.
 """
 
@@ -40,7 +41,8 @@ from app.modules.production.instrument_number_history import (
     TABLE as HISTORY_TABLE, InstrumentNumberHistoryRow, record_number_change,
 )
 from app.modules.production.quality import INSTRUMENT_RENUMBERED
-from app.modules.production.traceability import InstrumentCategory, MeasurementInstrument
+from app.modules.production.traceability import InstrumentCategory, MeasurementInstrument, instrument_number_key
+from app.modules.techcards.infrastructure import RefreshRequestRow
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -48,6 +50,7 @@ from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
 from app.workflows.equipment_inventory_rewrite import (
     LIVE_COLUMNS, InventoryChange, Replacements, Report as TextReport, apply_patches, begin_transaction, plan_rewrites,
 )
+from app.workflows.etk_refresh import REASON_REFERENCE
 
 AUDIT_EVENT = INSTRUMENT_RENUMBERED
 LABEL_EVENT = "production.instrument_label_queued"
@@ -201,6 +204,7 @@ def run(engine: Engine, *, apply: bool = False) -> RenumberReport:
             repository.lock_tree()
         instruments = repository.list()
         history = list(session.scalars(select(InstrumentNumberHistoryRow)))
+        _refuse_alias_clashes(instruments, history)
         report = RenumberReport()
         report.renames, report.skipped = plan_renames(instruments, [row.old_number for row in history])
         by_id = {item.id: item for item in instruments}
@@ -231,8 +235,31 @@ def run(engine: Engine, *, apply: bool = False) -> RenumberReport:
                          "message": f"Перенумерация по категории {rename.category}: {rename.old} → {rename.new}"},
             ))
         apply_patches(patches)
+        if report.renames:
+            _enqueue_etk_refresh(session, now, len(report.renames))
         session.commit()
         return report
+
+
+def _refuse_alias_clashes(instruments: Sequence[MeasurementInstrument], history: Sequence[InstrumentNumberHistoryRow]) -> None:
+    """Прежний номер, совпадающий с живым («си.035» в истории и живой «СИ.035»), делает псевдоним двусмысленным —
+    перезапись текста и поиск по номеру не знают, чей он. Такой реестр не перенумеровывается: пары — в отказе."""
+    live = {instrument_number_key(item.inventory_number): item.inventory_number for item in instruments}
+    clashes = [f"прежний {row.old_number} — живой {live[key]}" for row in history
+               if (key := instrument_number_key(row.old_number)) in live]
+    if clashes:
+        raise ValueError("Прежние номера совпадают с живыми, исправьте вручную: " + "; ".join(sorted(clashes)))
+
+
+def _enqueue_etk_refresh(session: Session, now: datetime, renamed: int) -> None:
+    """Номер записи реестра виден в ЭТК (оборудование операции): перенумерация сама ставит запрос автоматического
+    обновления ЭТК — как любая правка справочника, одна ожидающая заявка на причину."""
+    pending = session.scalar(select(RefreshRequestRow.id).where(
+        RefreshRequestRow.reason == REASON_REFERENCE, RefreshRequestRow.processed_at.is_(None)).limit(1))
+    if pending is None and not any(isinstance(item, RefreshRequestRow) and item.reason == REASON_REFERENCE
+                                   for item in session.new):
+        session.add(RefreshRequestRow(id=uuid4(), reason=REASON_REFERENCE, created_at=now, payload={
+            "tables": [ProductionInstrumentRow.__tablename__], "renumbered": renamed}))
 
 
 def format_report(report: RenumberReport, *, applied: bool = False) -> str:

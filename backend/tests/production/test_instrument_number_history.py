@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
+from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.instrument_number_history import InstrumentNumberHistoryRow, record_number_change
 from app.modules.production.quality import INSTRUMENT_RENUMBERED, next_instrument_number, next_instrument_numbers
 from app.shared.persistence import AuditEventRow
@@ -84,22 +85,44 @@ def test_manual_number_change_records_the_old_number_like_the_script(production_
     moved = client.patch(f"{URL}/{adapter['id']}", json={"version": 1, "inventory_number": "во.050"})
     assert moved.status_code == 200, moved.text
     assert moved.json()["instrument"]["previous_numbers"] == ["ВО.001"]
+    assert moved.json()["instrument"]["inventory_number"] == "ВО.050"  # каноническое написание
     spelled = client.patch(f"{URL}/{adapter['id']}", json={"version": 2, "inventory_number": "ВО.050"})
     assert spelled.status_code == 200 and spelled.json()["instrument"]["previous_numbers"] == ["ВО.001"]
     with app.state.production_uow_factory() as uow:
         rows = uow.session.scalars(select(InstrumentNumberHistoryRow)).all()
         assert [(row.instrument_id, row.old_number, row.new_number) for row in rows] == [
-            (UUID(adapter["id"]), "ВО.001", "во.050")]
+            (UUID(adapter["id"]), "ВО.001", "ВО.050")]
         events = uow.session.scalars(select(AuditEventRow).where(
             AuditEventRow.event_type == INSTRUMENT_RENUMBERED)).all()
         assert [(event.details["old"], event.details["new"], event.details["source"]) for event in events] == [
-            ("ВО.001", "во.050", "quality")]
+            ("ВО.001", "ВО.050", "quality")]
         assert uow.instruments.by_inventory_number("ВО.001").id == UUID(adapter["id"])
         assert next_instrument_number(uow.instruments, InstrumentCategory.AUXILIARY) == "ВО.051"
     for target, version, whose in ((other["id"], 1, "записи ВО.050"), (adapter["id"], 3, "этой записи")):
         reused = client.patch(f"{URL}/{target}", json={"version": version, "inventory_number": "ВО.1"})
         assert reused.status_code == 422, reused.text
-        assert reused.json()["detail"].startswith(f"Номер ВО.1 — прежний номер {whose};")
+        assert reused.json()["detail"].startswith(f"Номер ВО.001 — прежний номер {whose};")
+
+
+def test_a_new_or_changed_number_is_saved_in_its_canonical_spelling(production_api):
+    """«во.7» сохраняется как «ВО.007»: следующий номер серии и поиск видят один номер. Нестандартный номер, который уже
+    хранится, правка других полей не меняет."""
+    client, _ = production_api
+    _as({"quality": "edit", "production": "view"})
+    assert _create(client, "  во.7 ")["inventory_number"] == "ВО.007"
+    assert _create(client, "CИ.12", kind="Средство измерений", instrument_type="Прибор", status="Поверка не подтверждена")["inventory_number"] == "СИ.012"  # латинская «C»
+    odd = _create(client, "ВО-014")
+    assert odd["inventory_number"] == "ВО-014"
+    with app.state.production_uow_factory() as uow:
+        assert next_instrument_numbers(uow.instruments) == {"СИ": "СИ.013", "ИО": "ИО.001", "ВО": "ВО.008"}
+    legacy = _create(client, "ВО.050")
+    with app.state.production_uow_factory() as uow:  # номер, записанный до 04.12.2026 нестандартно
+        row = uow.session.get(ProductionInstrumentRow, UUID(legacy["id"]))
+        row.inventory_number = "ВО.0050"
+        uow.commit()
+    edited = client.patch(f"{URL}/{legacy['id']}", json={"version": 1, "notes": "без смены номера"})
+    assert edited.status_code == 200 and edited.json()["instrument"]["inventory_number"] == "ВО.0050", edited.text
+    assert edited.json()["instrument"]["previous_numbers"] == []
 
 
 def test_payload_lists_previous_numbers(production_api):
