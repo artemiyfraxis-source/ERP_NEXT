@@ -242,24 +242,6 @@ it("finds shared accessories in the flat list without confusing missing parents 
   expect(inventoryOrder()).toEqual([shared.inventory_number]);
 });
 
-it("puts shared accessories in a separate searchable tree group and retains linked children", async () => {
-  await setup([shared, accessory, instrument, kit]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  const group = screen.getByRole("region", { name: "Общие принадлежности" });
-  expect(within(group).getByText(shared.inventory_number)).toBeInTheDocument();
-  expect(within(group).queryByText(instrument.inventory_number)).not.toBeInTheDocument();
-  const mainTable = screen.getByText(instrument.inventory_number, { selector: "td.key .instrument-cell" }).closest("table")!;
-  expect(within(mainTable).getByText(accessory.inventory_number)).toBeInTheDocument();
-  expect(within(mainTable).queryByText(shared.inventory_number)).not.toBeInTheDocument();
-  fireEvent.click(within(mainTable).getByRole("button", { name: "Наименование" }));
-  expect(within(mainTable).getAllByRole("row").slice(1).map(row => row.querySelector("td.key")?.textContent))
-    .toEqual([instrument.inventory_number, kit.inventory_number, accessory.inventory_number]);
-  fireEvent.change(screen.getByLabelText("Найти общую принадлежность"), { target: { value: "нет такого" } });
-  expect(within(group).getByText("Общие принадлежности не найдены.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(screen.queryByRole("heading", { name: "Общие принадлежности" })).not.toBeInTheDocument();
-});
-
 it("creates a shared accessory directly without any measuring instruments", async () => {
   const { requests } = await setup([]);
   fireEvent.click(screen.getByRole("button", { name: "+ Общая принадлежность" }));
@@ -275,23 +257,6 @@ it("creates a shared accessory directly without any measuring instruments", asyn
   } });
 });
 
-it("keeps shared group sorting independent of instrument tree sorting", async () => {
-  await setup([instrument, accessory, { ...shared, name: "Ящик переходников" },
-    { ...shared, id: "another", inventory_number: "СИ.006", name: "Адаптер" }]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  const group = screen.getByRole("region", { name: "Общие принадлежности" });
-  const main = screen.getByRole("region", { name: "Средства измерений" });
-  const order = () => within(group).getAllByRole("row").slice(1).map(row => row.querySelector("td.key")?.textContent);
-  fireEvent.click(within(main).getByRole("button", { name: "Наименование" }));
-  expect(order()).toEqual(["СИ.004", "СИ.006"]);
-  expect(within(group).getByRole("columnheader", { name: "Наименование" })).toHaveAttribute("aria-sort", "none");
-  const header = within(group).getByRole("button", { name: "Наименование" });
-  fireEvent.click(header);
-  expect(order()).toEqual(["СИ.006", "СИ.004"]);
-  fireEvent.click(header); fireEvent.click(header);
-  expect(order()).toEqual(["СИ.004", "СИ.006"]);
-});
-
 it("detaches a parented accessory through an explicit null and can attach a shared one", async () => {
   const { requests } = await setup([instrument, accessory]); edit(accessory.inventory_number);
   fill("В составе прибора", ""); save();
@@ -305,14 +270,14 @@ it("detaches a parented accessory through an explicit null and can attach a shar
   expect(writes(requests)[1]).toMatchObject({ method: "PATCH", body: { version: accessory.version + 1, parent_id: instrument.id } });
 });
 
-it("keeps accessories and calibration kits below their parent with indentation and accessory quantity", async () => {
+it("lists accessories and calibration kits flat with the accessory quantity — no «По приборам» view (owner 04.12.2026)", async () => {
   await setup([accessory, kit, instrument]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
+  expect(screen.queryByRole("button", { name: "По приборам" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Списком" })).not.toBeInTheDocument();
   const rows = screen.getAllByRole("row").slice(1);
   expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.003"]);
-  expect(within(rows[1]).getByText(/Переходник/)).toHaveStyle({ paddingLeft: "16px" });
   expect(within(rows[1]).getByText(/2 шт/)).toBeInTheDocument();
-  expect(within(rows[2]).getByText(/Набор калибровки/)).toHaveStyle({ paddingLeft: "16px" });
+  expect(within(rows[2]).getByText(/Набор калибровки/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Найти средство измерений"), { target: { value: "Набор" } });
   expect(screen.getByText(/Набор калибровки/)).toBeInTheDocument();
   expect(screen.queryByText("СИ.002")).not.toBeInTheDocument();
@@ -329,9 +294,7 @@ it("defaults to a flat list with alphabetic prefixes and natural inventory numbe
     { ...instrument, id: "equipment", inventory_number: "ОБ.040" },
     accessory,
   ]);
-  expect(screen.getByRole("button", { name: "Списком" })).toHaveAttribute("aria-pressed", "true");
   expect(inventoryOrder()).toEqual(["ОБ.040", "СИ.002", "СИ.010", "СИ.100"]);
-  expect(screen.getByText(/Переходник/, { selector: ".instrument-name" })).toHaveStyle({ paddingLeft: "0px" });
   fireEvent.click(screen.getByRole("button", { name: "Инв. №" }));
   expect(inventoryOrder()).toEqual(["ОБ.040", "СИ.002", "СИ.010", "СИ.100"]);
   expect(screen.getByRole("columnheader", { name: /Инв/ })).toHaveAttribute("aria-sort", "ascending");
@@ -385,56 +348,24 @@ it("shows neither «Прибор» nor «Место» (owner 04.12.2026) and sti
   expect(text).toContain("СИ.001 · Анализатор цепей");
 });
 
-it("sorts parents and siblings in tree mode without separating descendants", async () => {
-  const other = { ...instrument, id: "other", inventory_number: "СИ.010", name: "Анализатор А" };
-  await setup([instrument, accessory, other, { ...kit, inventory_number: "СИ.020" }]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.020", "СИ.010"]);
-  fireEvent.click(screen.getByRole("button", { name: "Наименование" }));
-  expect(inventoryOrder()).toEqual(["СИ.010", "СИ.001", "СИ.020", "СИ.002"]);
-  fireEvent.click(screen.getByRole("button", { name: /Наименование/ }));
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.020", "СИ.010"]);
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(inventoryOrder()).toEqual(["СИ.002", "СИ.020", "СИ.001", "СИ.010"]);
-});
-
-it("remembers the view and restores saved sorting in tree mode", async () => {
-  const { unmount } = await setup([instrument, accessory, kit]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  fireEvent.click(screen.getByRole("button", { name: "Наименование" }));
-  unmount();
-  await setup([instrument, accessory, kit]);
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.003", "СИ.002"]);
-  expect(screen.getByRole("columnheader", { name: /Наименование/ })).toHaveAttribute("aria-sort", "ascending");
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(localStorage.getItem("quality-instruments-view")).toBe("list");
-});
-
 it("keeps the registry usable when browser storage is blocked", async () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("Blocked"); });
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Blocked"); });
   await setup([accessory, instrument]);
-  expect(screen.getByRole("button", { name: "Списком" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
   expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002"]);
 });
 
-it("replaces the previous column layout with compact defaults while preserving tree view", async () => {
+it("replaces the previous column layout with compact defaults and ignores a saved tree view", async () => {
   localStorage.setItem("quality-instruments-view", "tree");
   localStorage.setItem("erp-table:quality-instruments-v2", JSON.stringify({
     hidden: [], known: ["inventory_number", "name", "parentLabel", "doc_designation", "kind", "serial_number", "verification_due", "status", "storage_location", "files"],
     widths: { name: 80, status: 300, storage_location: 300 },
   }));
   await setup([instrument, accessory]);
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
+  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002"]);
   expect(screen.queryByRole("columnheader", { name: "Обозн." })).not.toBeInTheDocument();
   expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: "Статус" })).toHaveStyle({ width: "144px" });
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(screen.queryByRole("columnheader", { name: "Обозн." })).not.toBeInTheDocument();
-  expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
 });
 
 it("marks overdue and near-due verification dates, and uses the existing pending-verification tone", async () => {
@@ -721,14 +652,6 @@ it("offers no delete for VNA journal measurements and the reference curve, only 
 it("shows passport presence and file counts in the registry", async () => {
   await setup([{ ...instrument, files: [{ id: "p", kind: "Паспорт", file_name: "паспорт.pdf", size: 12, uploaded_at: "2026-11-12", uploaded_by_name: "Иванов" }] }]);
   expect(screen.getByText("1 · паспорт")).toBeInTheDocument();
-});
-
-it("keeps the tree view indentation without a parent column in either view", async () => {
-  await setup([instrument, accessory]);
-  expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
-  expect(screen.getByText("Переходник", { exact: false, selector: ".instrument-name" })).toHaveStyle({ paddingLeft: "16px" });
 });
 
 it("shows the category code with its full name and filters by category, kind and status", async () => {

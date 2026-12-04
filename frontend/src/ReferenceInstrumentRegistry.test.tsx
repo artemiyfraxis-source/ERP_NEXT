@@ -310,13 +310,13 @@ it("saves a custom-only change without revalidating an incomplete imported passp
   }]);
 });
 
-it("offers adding and label printing only to who edits the passport («ОТК»), and keeps the view toggle for everyone", async () => {
+it("offers adding and label printing only to who edits the passport («ОТК»), and shows one flat list to everyone", async () => {
   const view = setup({ can_edit_identity: false });
   await screen.findByText("СИ.001");
   expect(screen.queryByRole("button", { name: "+ Средство измерений" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Общая принадлежность" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Печать этикеток" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "По приборам" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "По приборам" })).not.toBeInTheDocument();
   expect(screen.getByText("просрочена")).toBeInTheDocument();
   view.unmount();
   setup({ can_edit_identity: true });
