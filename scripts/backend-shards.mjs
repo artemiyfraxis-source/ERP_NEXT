@@ -31,20 +31,23 @@ export const WORKERS = 4;
 // A shard's wall time ≈ max(summed seconds / workers, its heaviest file): a file never leaves its worker (--dist loadfile).
 const wall = (sum, heaviest, workers) => Math.max(sum / workers, heaviest);
 
+// Shard 1 of the CI matrix also runs the deploy-script and architecture tests before pytest (check.yml): ~35 s.
+export const FIRST_SHARD_EXTRA = 35;
+
 // files: [{ path, size }], seconds: { path: measured seconds } → array of `count` path lists, heaviest file first, so
 // xdist starts the long files first and fills the workers with short ones — except that the files right in tests/ go
 // before all others: pytest 9 drops tests/techcards/conftest.py's autouse login for a techcards file reached after a
 // tests/*.py file that itself follows a techcards file (techcards/a, test_x.py, techcards/c → c gets 401, #1180).
-export function planShards(files, seconds, count, workers = WORKERS) {
+export function planShards(files, seconds, count, workers = WORKERS, firstExtra = FIRST_SHARD_EXTRA) {
   const measured = (file) => Object.hasOwn(seconds, file.path);
   const timed = files.filter(measured);
   const timedBytes = timed.reduce((sum, file) => sum + file.size, 0);
   const rate = timedBytes > 0 ? timed.reduce((sum, file) => sum + seconds[file.path], 0) / timedBytes : 1;
   const weighted = files.map((file) => ({ path: file.path, cost: measured(file) ? seconds[file.path] : file.size * rate }));
   weighted.sort((a, b) => b.cost - a.cost || a.path.localeCompare(b.path));
-  const loads = Array.from({ length: count }, () => ({ sum: 0, heaviest: 0, files: [] }));
+  const loads = Array.from({ length: count }, (_, index) => ({ extra: index === 0 && count > 1 ? firstExtra : 0, sum: 0, heaviest: 0, files: [] }));
   for (const file of weighted) {
-    const after = (load) => wall(load.sum + file.cost, Math.max(load.heaviest, file.cost), workers);
+    const after = (load) => load.extra + wall(load.sum + file.cost, Math.max(load.heaviest, file.cost), workers);
     const best = loads.reduce((pick, load) => (after(load) < after(pick) || (after(load) === after(pick) && load.sum < pick.sum) ? load : pick));
     best.sum += file.cost;
     best.heaviest = Math.max(best.heaviest, file.cost);
