@@ -1,0 +1,211 @@
+"""Перенумерация ИО/ВО (workflows/instrument_renumber): сопоставление, применение, повтор, отчёт перепечатки."""
+
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session
+
+import app.main  # noqa: F401 — все таблицы приложения (задания печати и их внешние ключи)
+from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyInstrumentRepository
+from app.modules.production.instrument_number_history import InstrumentNumberHistoryRow
+from app.modules.production.quality import next_instrument_numbers
+from app.modules.production.traceability import InstrumentCategory, InstrumentKind, InstrumentStatus, MeasurementInstrument
+from app.modules.warehouse.label_jobs import LabelJobRow
+from app.shared.persistence import AuditEventRow
+from app.workflows.instrument_renumber import (
+    ACTOR, AUDIT_EVENT, LABEL_EVENT, format_report, main, plan_renames, run,
+)
+from tests.workflows.test_applicator_inventory_fix import engine, snapshot, unit  # noqa: F401 — фикстура
+from tests.workflows.test_machines_api import machines_api, tokens_api  # noqa: F401 — фикстуры
+
+T0 = datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc)
+KINDS = {"СИ": "Средство измерений", "ИО": "Средство измерений", "ВО": "Принадлежность"}
+
+
+def _item(number, category="СИ", name="Прибор"):
+    kind = InstrumentKind.MEASURING if category != "ВО" else InstrumentKind.ACCESSORY
+    return MeasurementInstrument(id=uuid4(), version=1, inventory_number=number, name=name, instrument_type="Тип",
+                                 verification_number=None, verified_at=None, verification_due=None,
+                                 status=InstrumentStatus.INACTIVE, kind=kind, category=InstrumentCategory(category))
+
+
+def _row(number, category="СИ", name="Прибор", version=2):
+    return ProductionInstrumentRow(id=uuid4(), version=version, inventory_number=number, name=name,
+                                   instrument_type="Тип", kind=KINDS[category], category=category,
+                                   status="Не используется", verification_number=None, verified_at=None,
+                                   verification_due=None)
+
+
+def _seed(engine, *rows):
+    ids = {row.inventory_number: row.id for row in rows}
+    with Session(engine) as session, session.begin():
+        session.add_all(rows)
+    return ids
+
+
+def _numbers(engine):
+    with Session(engine) as session:
+        return {row.id: (row.inventory_number, row.version) for row in session.scalars(select(ProductionInstrumentRow))}
+
+
+# --- сопоставление -------------------------------------------------------------------------------------------------
+
+
+def test_mapping_follows_old_number_order_and_category_prefix():
+    items = [_item("СИ.113", "ИО"), _item("СИ.002"), _item("СИ.118", "ВО"), _item("СИ.035", "ВО"),
+             _item("СИ.112", "ИО"), _item("СИ.1000", "ВО"), _item("ВО.007", "ИО")]
+    renames, skipped = plan_renames(items, [])
+    # По прежнему номеру: префикс, затем число (СИ.1000 после СИ.118). ВО.007 остаётся занятым и в серии ВО.
+    assert [(item.old, item.new, item.category) for item in renames] == [
+        ("ВО.007", "ИО.001", "ИО"),
+        ("СИ.035", "ВО.008", "ВО"), ("СИ.112", "ИО.002", "ИО"), ("СИ.113", "ИО.003", "ИО"),
+        ("СИ.118", "ВО.009", "ВО"), ("СИ.1000", "ВО.010", "ВО"),
+    ]
+    assert skipped == []
+
+
+def test_mapping_skips_non_standard_numbers_and_continues_after_retired_ones():
+    odd = _item("СИ-014", "ВО", name="Нагрузка")
+    renames, skipped = plan_renames([odd, _item("СИ-015"), _item("СИ.050", "ВО"), _item("СИ.20")],
+                                    ["ВО.004", "СИ.060"])
+    assert [(item.old, item.new) for item in renames] == [("СИ.050", "ВО.005")]
+    # «СИ-015» категории СИ и «СИ.20» — нестандартны, но префикс совпадает: не трогаются и не шумят в отчёте.
+    assert [(item.number, item.category) for item in skipped] == [("СИ-014", "ВО")]
+    assert "нестандартный номер" in skipped[0].reason
+
+
+@pytest.mark.parametrize("numbers, retired, message", [
+    (["СИ.035", "во.001 "], [], "ВО.001 для СИ.035 уже занят"),
+    (["СИ.035"], ["СИ.035"], "СИ.035 уже записан в истории"),
+])
+def test_collision_guard_refuses_the_whole_plan(numbers, retired, message):
+    items = [_item(numbers[0], "ВО")] + [_item(number, "СИ") for number in numbers[1:]]
+    with pytest.raises(ValueError, match=message):
+        plan_renames(items, retired)
+
+
+# --- применение ----------------------------------------------------------------------------------------------------
+
+
+def test_dry_run_writes_nothing_and_apply_renumbers_once(engine):
+    ids = _seed(engine, _row("СИ.002"), _row("СИ.035", "ВО", "Переход SMA"), _row("СИ.112", "ИО", "Машина разрывная"),
+                _row("СИ.113", "ИО", "Камера климатическая"), _row("СИ.118", "ВО", "Нагрузка"), _row("СИ-014", "ВО"))
+    before = snapshot(engine)
+    writes = []
+
+    def record(_connection, _cursor, statement, _params, _context, _many):
+        if statement.lstrip().split()[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
+            writes.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    planned = run(engine)
+    event.remove(engine, "before_cursor_execute", record)
+    assert writes == [] and snapshot(engine) == before
+    plan = [(item.old, item.new) for item in planned.renames]
+    assert plan == [("СИ.035", "ВО.001"), ("СИ.112", "ИО.001"), ("СИ.113", "ИО.002"), ("СИ.118", "ВО.002")]
+    text = format_report(planned)
+    assert "Проверка без записи" in text and "СИ.035 → ВО.001" in text and "Перенумеровать: 4 (СИ 0, ИО 2, ВО 2)" in text
+    assert "Пропущено (нестандартный номер): 1" in text and "СИ-014" in text
+
+    applied = run(engine, apply=True)
+    assert [(item.old, item.new) for item in applied.renames] == plan
+    numbers = _numbers(engine)
+    assert numbers[ids["СИ.002"]] == ("СИ.002", 2)  # СИ не трогается
+    assert numbers[ids["СИ.035"]] == ("ВО.001", 3) and numbers[ids["СИ.113"]] == ("ИО.002", 3)
+    assert numbers[ids["СИ-014"]] == ("СИ-014", 2)
+    with Session(engine) as session:
+        history = {row.old_number: (row.instrument_id, row.new_number, row.actor)
+                   for row in session.scalars(select(InstrumentNumberHistoryRow))}
+        events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == AUDIT_EVENT)).all()
+        repository = SqlAlchemyInstrumentRepository(session)
+        assert repository.by_inventory_number("СИ.118").id == ids["СИ.118"]
+        assert next_instrument_numbers(repository) == {"СИ": "СИ.119", "ИО": "ИО.003", "ВО": "ВО.003"}
+    assert history == {old: (ids[old], new, ACTOR.name) for old, new in plan}
+    assert sorted((item.details["old"], item.details["new"]) for item in events) == sorted(plan)
+    assert {item.actor_id for item in events} == {ACTOR.id}
+    assert all(item.details["version"] == [2, 3] for item in events)
+
+    after = snapshot(engine)
+    again = run(engine, apply=True)
+    assert again.renames == [] and snapshot(engine) == after
+
+
+# --- отчёт: этикетки и живой текст ---------------------------------------------------------------------------------
+
+
+def _job(session, status, at):
+    job = LabelJobRow(id=uuid4(), created_at=at, created_by="ОТК", kind="instrument", copies=1, tspl=b"TSPL",
+                      status=status, taken_at=at if status != "pending" else None,
+                      lease_until=at + timedelta(minutes=1) if status == "taken" else None,
+                      finished_at=at if status == "printed" else None)
+    session.add(job)
+    return job.id
+
+
+def _queued(session, instrument_id, number, at, *job_ids):
+    session.add(AuditEventRow(id=uuid4(), aggregate_id=instrument_id, event_type=LABEL_EVENT, actor_id=uuid4(),
+                              actor_name="ОТК", actor_department="ОТК", occurred_at=at,
+                              details={"inventory_number": number, "copies": len(job_ids),
+                                       "job_ids": [str(job) for job in job_ids]}))
+
+
+def test_report_lists_printed_labels_doubtful_jobs_and_live_text(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО"), _row("СИ.036", "ВО"), _row("СИ.037", "ВО"), _row("СИ.002"))
+    with Session(engine) as session, session.begin():
+        printed = _job(session, "printed", T0)
+        pending = _job(session, "pending", T0)
+        _queued(session, ids["СИ.035"], "СИ.035", T0, printed)
+        _queued(session, ids["СИ.036"], "СИ.036", T0, uuid4())  # задание уже удалено — сомнительно
+        _queued(session, ids["СИ.037"], "СИ.037", T0, pending)
+        _queued(session, ids["СИ.002"], "СИ.002", T0, _job(session, "printed", T0))  # СИ не перенумеровано
+        session.add(unit(session, "ОБ.200", kind="Оборудование", **{"Примечание": "переход СИ.036 на стойке"}))
+
+    report = run(engine)
+    assert [(item.number, item.current, item.job_id) for item in report.reprint] == [("СИ.035", "ВО.001", printed)]
+    assert [(item.number, item.status) for item in report.doubtful] == [("СИ.036", "не найдено")]
+    assert [(item.number, item.job_id) for item in report.queued] == [("СИ.037", pending)]
+    assert sum(counts.changed for counts in report.text.tables.values()) == 1
+    text = format_report(report)
+    assert "Перепечатать: " in text and "этикетка СИ.035 → сейчас ВО.001" in text
+    assert "Живой текст со старыми номерами" in text and "ОБ.200" in text
+
+    run(engine, apply=True)
+    # После применения повторная проверка продолжает показывать этикетку и текст: их меняют отдельно.
+    later = run(engine)
+    assert later.renames == [] and [item.number for item in later.reprint] == ["СИ.035"]
+    assert sum(counts.changed for counts in later.text.tables.values()) == 1
+    with Session(engine) as session, session.begin():
+        _queued(session, ids["СИ.035"], "ВО.001", T0 + timedelta(days=1), _job(session, "printed", T0 + timedelta(days=1)))
+    assert run(engine).reprint == []  # перепечатали с новым номером
+
+
+def test_cli_requires_the_database_url(monkeypatch, capsys):
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    assert main([]) == 2
+    assert "ERP_DATABASE_URL" in capsys.readouterr().err
+
+
+# --- карточка по номеру (QR «?si=» со старой этикетки) -------------------------------------------------------------
+
+
+def test_reference_card_opens_by_uuid_current_and_old_number(machines_api):
+    from tests.workflows.test_machines_api import _instrument
+    sessions, _clock, admin, _, _ = machines_api
+    with sessions.begin() as session:
+        _instrument(session, "СИ.035", "Переход SMA", "")
+    engine = sessions.kw["bind"]
+    with sessions.begin() as session:
+        row = session.scalar(select(ProductionInstrumentRow).where(ProductionInstrumentRow.inventory_number == "СИ.035"))
+        row.category = "ИО"  # средство измерений, ставшее ИО, — уходит в свою серию
+        instrument_id = str(row.id)
+    run(engine, apply=True)
+    url = "/api/references/instruments/"
+    for key in (instrument_id, "ИО.001", "СИ.035", " СИ.035 "):
+        answer = admin.get(url + key)
+        assert answer.status_code == 200, (key, answer.text)
+        card = answer.json()["instrument"]
+        assert (card["id"], card["inventory_number"], card["previous_numbers"]) == (instrument_id, "ИО.001", ["СИ.035"])
+    assert admin.get(url + "СИ.036").status_code == 404
+    assert admin.get(url + str(uuid4())).status_code == 404

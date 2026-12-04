@@ -340,7 +340,7 @@ it("says why the calibration is invalid and why the device is refused, in Russia
   render(<VnaBench canEdit />);
   expect(await screen.findByText("Сеанс не открыт")).toBeInTheDocument();
   expect(screen.getByText("Не готов — прогрев 12 из 40 мин")).toBeInTheDocument();
-  expect(document.getElementById("vna-action-reason")).toHaveTextContent("Заводской номер ВАЦ не совпал с карточкой СИ.002");
+  expect(document.getElementById("vna-action-reason")).toHaveTextContent("Заводской номер ВАЦ не совпал с его карточкой в реестре");
   expect(screen.getByRole("button", { name: "Открыть сеанс" })).toBeDisabled();
 });
 
@@ -792,7 +792,7 @@ it("lists the weekly and monthly checks with due dates and guides a monthly chec
   const list = within(await screen.findByRole("dialog", { name: "Проверки ВАЦ" })).getByRole("table", { name: "Проверки ВАЦ" });
   expect(within(list).queryByText("Шевеление кабелей")).toBeNull();
   expect(within(list).getAllByRole("button", { name: "Начать" })).toHaveLength(2);
-  expect(within(list).getByText("Еженедельная — контрольная мера СИ.009")).toBeInTheDocument();
+  expect(within(list).getByText("Еженедельная — контрольный переход ADP1A")).toBeInTheDocument();
   expect(within(list).getByText("Ежемесячная — меры 6650F27")).toBeInTheDocument();
   expect(within(list).getByText("до 23.11")).toBeInTheDocument();
   expect(screen.getByText("Наверните меру LOAD из набора 6650F27 на кабель порта 1 и затяните ключом. Подключение 2 из 3 — отключите, поверните меру на 120° и подключите снова."))
@@ -827,7 +827,10 @@ it("words the server's flex, weekly and monthly phases and the due states", () =
     ({ key, label, status: "pending" as const, connection_no: no, connections_total: no ? 3 : null, result_text: null });
   expect(phaseHint("flex", phase("load_p2"))).toMatch(/^Перенесите LOAD на кабель порта 2/);
   expect(phaseHint("flex", phase("thru_flex"))).toBe("Изогните кабели в рабочих пределах — S21 должен меняться не больше чем на ±0,05 дБ.");
-  expect(phaseHint("weekly", phase("si009"))).toMatch(/^Подключите контрольный переход СИ.009/);
+  // Номер меры — из метки фазы сервера, не из текста экрана (перенумерация СИ → ВО).
+  expect(phaseHint("weekly", phase("si009", "Контрольная мера ВО.009"))).toBe(
+    "Подключите контрольный переход (Контрольная мера ВО.009): сторона 1 — к кабелю порта 1, сторона 2 — к кабелю порта 2. Кабели не двигайте.");
+  expect(phaseHint("weekly", phase("si009"))).toMatch(/^Подключите контрольный переход: сторона 1/);
   expect(phaseHint("monthly", phase("thru", "MA6666B (THRU), перемычка", 1)))
     .toBe("Соедините концы кабелей перемычкой из набора (MA6666B (THRU), перемычка). Подключение 1 из 3.");
   expect(dueText({ kind: "weekly", due_at: null, last_at: null, status: "due" }).text).toBe("ещё не выполнялась");
@@ -938,7 +941,7 @@ it("shows «Настроить экраны» and «Проверки ВАЦ» on
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Настроить экраны" }));
   expect(await screen.findByRole("dialog", { name: "Экраны ВАЦ" })).toBeInTheDocument();
-  expect(screen.getByText(/раз в неделю эталонный переход СИ\.009, раз в месяц меры 6650F27/)).toBeInTheDocument();
+  expect(screen.getByText(/раз в неделю контрольный переход ADP1A, раз в месяц меры 6650F27/)).toBeInTheDocument();
 });
 
 it("hints «пора проверить ВАЦ» without blocking and words the monthly check at −5 дБм", async () => {

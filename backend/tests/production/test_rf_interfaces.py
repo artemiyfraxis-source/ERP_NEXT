@@ -66,6 +66,16 @@ def test_known_assets_are_unconfirmed_and_identity_checked():
     assert propose_details("СИ.100", "C50SMNM.2").interfaces[0].f_max_ghz is None
 
 
+def test_known_assets_are_found_by_an_earlier_number_after_renumbering():
+    """04.12.2026: the owner's list keys items by the original «СИ.» numbers; a renumbered item («ВО.020», earlier
+    «СИ.098») still matches through its previous numbers — and still only together with its model."""
+    assert propose_details("ВО.020", "C50NMIIIM.2", ("СИ.098",)).role == "test_cable"
+    assert propose_details("ВО.003", "ADP1A-35M-35F", ["СИ.007"]).role == "adapter"
+    assert propose_details("ВО.020", "C50NMIIIM.2").role == "unknown"            # no history — the current number only
+    assert propose_details("ВО.020", "Другой кабель", ("СИ.098",)).role == "unknown"
+    assert propose_details("ВО.021", "C50SMNM.2", ("СИ.101",)).interfaces[0].series == "SMA"
+
+
 def test_known_75_ohm_models_are_not_inferred_as_50():
     proposal = propose_details("СИ.044", "Переходник BNC female–F male B-311")
     assert all(p.impedance_ohm == 75 for p in proposal.interfaces)
