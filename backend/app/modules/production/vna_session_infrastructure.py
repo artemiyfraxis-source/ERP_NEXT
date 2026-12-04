@@ -220,7 +220,23 @@ class VnaSessionRepository:
         return self.session.scalar(select(VnaSessionRow.id).where(
             match, VnaSessionRow.state.not_in(domain.TERMINAL)).limit(1)) is not None
 
+    def unrestored(self, instrument_id: UUID | None, serial: str = "") -> VnaSessionRow | None:
+        """The instrument's latest aborted session, when it was closed without its VNA and is still not restored or
+        waived (`domain.closed_unrestored`); otherwise None."""
+        match = VnaSessionRow.instrument_id == instrument_id
+        if serial:
+            match = match | (VnaSessionRow.instrument_serial == serial)
+        row = self.session.scalar(select(VnaSessionRow).where(match, VnaSessionRow.state == "aborted")
+                                  .order_by(VnaSessionRow.updated_at.desc(), VnaSessionRow.created_at.desc()).limit(1))
+        return row if row is not None and domain.closed_unrestored(row.state, row.snapshot) else None
+
+    def refuse_unrestored(self, instrument_id: UUID | None, serial: str = "") -> None:
+        """The one fence of every new session (bench, Arinst, ОТК measurement — all go through `create`)."""
+        if self.unrestored(instrument_id, serial) is not None:
+            raise domain.SessionConflict(domain.UNRESTORED_FENCE)
+
     def create(self, *, now: datetime, **values) -> VnaSessionRow:
+        self.refuse_unrestored(values.get("instrument_id"), values.get("instrument_serial") or "")
         row = VnaSessionRow(id=uuid4(), state="draft", version=1, step=0,
                             created_at=now, updated_at=now, **values)
         self.session.add(row)
@@ -278,7 +294,7 @@ class VnaSessionRepository:
     def _executing(row, op):
         return bench.executing_state(op) if row.purpose == "bench" else domain.executing_state(op)
 
-    def act(self, row, action, version, step, now):
+    def act(self, row, action, version, step, now, *, by: str = ""):
         self.lock(row)
         self.expect(row, version, step)
         is_bench = row.purpose == "bench"
@@ -326,8 +342,42 @@ class VnaSessionRepository:
             self._change(row, now, steps=row.steps[:row.step] + [closing], state=bench.executing_state("release"),
                          error="")
             self._enqueue(row, "release", closing["args"], now)
+        elif action == "close_without_vna" and row.state == "aborting" and protocol(row) != 3:
+            # «Закрыть без ВАЦ»: the abort never reached the agent (the VNA is gone). The caller has checked the admin,
+            # the VNA's absence and the agent version; here — only nothing may be in the agent's hands.
+            open_commands = list(self.session.scalars(select(VnaCommandRow.status).where(
+                VnaCommandRow.session_id == row.id, VnaCommandRow.status.in_(("pending", "claimed")))))
+            if "claimed" in open_commands:
+                raise domain.SessionConflict("Агент уже взял команду остановки — дождитесь её завершения")
+            self.session.execute(update(VnaCommandRow).where(
+                VnaCommandRow.session_id == row.id, VnaCommandRow.status == "pending",
+            ).values(status="cancelled", finished_at=now))
+            snapshot = {**row.snapshot, "unrestored": dict(at=now.isoformat(), by=by, reason=domain.UNRESTORED_REASON)}
+            self._change(row, now, state="aborted", snapshot=snapshot, error=domain.UNRESTORED_ERROR)
         else:
             raise domain.SessionConflict("Действие недоступно на текущем шаге")
+
+    def restored_locally(self, row, now, *, serial: str, sta_sha256: str, ckit_sha256: str) -> bool:
+        """The agent restored the operator's backup of a session closed without its VNA. True — recorded now; False —
+        the same report again (idempotent). The server never had the backup hashes: the first report keeps them."""
+        unrestored = row.snapshot.get("unrestored")
+        if row.state != "aborted" or not unrestored:
+            raise domain.SessionConflict("Сеанс не закрывался без ВАЦ — восстанавливать нечего")
+        if serial != row.instrument_serial:
+            raise domain.SessionConflict("Серийный номер ВАЦ не совпадает с сеансом")
+        reported = dict(serial=serial, sta_sha256=sta_sha256, ckit_sha256=ckit_sha256)
+        if row.snapshot.get("restored_at"):
+            if row.snapshot.get("restored") != reported:
+                raise domain.SessionConflict("Сеанс уже восстановлен с другой резервной копией")
+            return False
+        self._change(row, now, snapshot={**row.snapshot, "restored_at": now.isoformat(), "restored": reported})
+        return True
+
+    def waive_restore(self, row, now, *, by: str) -> None:
+        """Admin: the backup of a session closed without its VNA is lost — the fence is lifted, settings checked by hand."""
+        if not domain.closed_unrestored(row.state, row.snapshot):
+            raise domain.SessionConflict("Сеанс не ждёт восстановления настроек — экран обновлён")
+        self._change(row, now, snapshot={**row.snapshot, "waived": dict(at=now.isoformat(), by=by)})
 
     def _abort(self, row, now):
         # act() holds the same row lock as claim(): pending cannot turn into claimed here.

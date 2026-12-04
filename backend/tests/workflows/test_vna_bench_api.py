@@ -1013,6 +1013,184 @@ def test_an_admin_recovers_someone_elses_stuck_session_once(env):
     assert state(env)["session"] is None
 
 
+# ---- «Закрыть без ВАЦ» (04.12.2026): a stopped session whose VNA is gone --------------------------------------------
+
+def _vna_gone(env, *, minutes=11, version="2.15.0"):
+    """The VNA is unplugged on the session's PC for `minutes`; the agent there keeps reporting (with `version`)."""
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version)
+    assert TestClient(app).post(HEARTBEAT, json=data, headers=env["agent"]).status_code == 200
+    env["clock"].now += timedelta(minutes=minutes)
+    assert TestClient(app).post(HEARTBEAT, json=data, headers=env["agent"]).status_code == 200
+
+
+def _stopped(env):
+    """A calibrated session stopped by «Прервать»: `aborting`, its abort queued and never taken."""
+    view = calibrate(env)
+    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    assert view["session"]["state"] == "aborting" and view["session"]["command"]["state"] == "queued"
+    return view
+
+
+def _agent_status(env, session_id):
+    response = TestClient(app).get(f"/api/stock/vna/sessions/{session_id}",
+                                   headers={**env["agent"], "X-Agent-Machine-Id": "pc-1"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _restored_locally(env, session_id, serial=SERIAL, sta="a" * 64, ckit="b" * 64):
+    return TestClient(app).post(f"/api/stock/vna/sessions/{session_id}/restored-locally",
+                                json=dict(serial=serial, sta_sha256=sta, ckit_sha256=ckit),
+                                headers={**env["agent"], "X-Agent-Machine-Id": "pc-1"})
+
+
+def _close_without_vna(env, view, expect=200):
+    return post(env, session_path(view, "/close-without-vna"), {"version": view["session"]["version"]}, expect)
+
+
+def test_a_stopped_session_waiting_for_a_gone_vna_is_closed_without_it_and_fences_the_instrument(env):
+    view = _stopped(env)
+    session_id = view["session"]["id"]
+    _vna_gone(env)
+    view = state(env)
+    assert view["device"]["vna_online"] is False
+    assert view["session"]["can_close_without_vna"] is True and view["session"]["close_without_vna_reason"] is None
+    closed = _close_without_vna(env, view)
+    assert closed["session"] is None
+    fence = closed["restore_fence"]
+    assert fence["session_id"] == session_id and fence["can_waive_restore"] is True and fence["closed_by"]
+    assert fence["note"] == "ждёт восстановления настроек прошлого сеанса" and fence["pc"] == "ОТК-ВАЦ"
+    with env["sessions"]() as db:
+        row = db.get(VnaSessionRow, UUID(session_id))
+        assert row.state == "aborted" and row.error == "Закрыто без ВАЦ: настройки ВАЦ не восстановлены"
+        assert row.snapshot["unrestored"]["reason"] == "Закрыто без ВАЦ"
+        assert {c.op: c.status for c in db.scalars(select(VnaCommandRow).where(VnaCommandRow.op == "abort"))} == {"abort": "cancelled"}
+    assert _events(env, "production.vna_bench_closed_without_vna") == 1
+    status = _agent_status(env, session_id)
+    assert status["state"] == "aborted" and status["lease_held"] is False and status["closed_unrestored"] is True
+    # The VNA is back, but a new session waits for the agent to restore the old one's settings.
+    control_heartbeat(env["agent"], version="2.15.0")
+    refused = post(env, "/sessions", expect=409)
+    assert refused["detail"] == {"code": "vna_unrestored",
+                                 "message": "ВАЦ ждёт восстановления настроек прошлого сеанса (закрыт без ВАЦ)"}
+    assert _restored_locally(env, session_id).status_code == 200
+    assert _agent_status(env, session_id)["closed_unrestored"] is False
+    assert state(env)["restore_fence"] is None
+    assert _events(env, "production.vna_bench_restored_locally") == 1
+    assert post(env, "/sessions")["session"]["status"] == "open"
+
+
+@pytest.mark.parametrize("case", ["not_admin", "not_aborting", "claimed", "vna_online", "under_10_min", "old_agent"])
+def test_close_without_vna_refuses_each_unmet_condition(env, monkeypatch, case):
+    view = calibrate(env) if case == "not_aborting" else _stopped(env)
+    if case == "claimed":
+        assert env["stub"].poll()["op"] == "abort"   # the agent took the stop: it is in its hands now
+    if case not in ("vna_online", "claimed", "not_aborting"):
+        _vna_gone(env, minutes=5 if case == "under_10_min" else 11, version="2.14.3" if case == "old_agent" else "2.15.0")
+    view = state(env)
+    expected = {"not_admin": (403, "forbidden"), "not_aborting": (409, "stale"), "claimed": (409, "device_busy"),
+                "vna_online": (409, "vna_online"), "under_10_min": (409, "too_early"), "old_agent": (409, "agent_restore_old")}[case]
+    if case == "not_admin":
+        controller = Actor(id=uuid4(), name="Контролёр", department="ОТК")
+        with env["sessions"]() as db:   # the controller's own session: he reaches the admin gate, not a 404
+            db.get(VnaSessionRow, UUID(view["session"]["id"])).operator_id = controller.id
+            db.commit()
+        monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+            actor=controller, email="qc@example.test", roles=frozenset({"qc"}), permissions={"quality": "edit"}))
+    else:
+        assert view["session"]["can_close_without_vna"] is False
+        if case != "not_aborting":
+            assert view["session"]["close_without_vna_reason"]
+    refused = _close_without_vna(env, view, expect=expected[0])
+    assert refused["detail"]["code"] == expected[1], refused
+    if case == "old_agent":
+        assert "2.15.0" in refused["detail"]["message"] and "2.14.3" in refused["detail"]["message"]
+    if case == "under_10_min":
+        assert "после" in refused["detail"]["message"]
+    assert _events(env, "production.vna_bench_closed_without_vna") == 0
+
+
+def test_a_vna_never_seen_on_the_pc_counts_from_the_queued_stop(env):
+    view = _stopped(env)
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    env["clock"].now += timedelta(minutes=5)
+    control_heartbeat(env["agent"], version="2.15.0")
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    assert state(env)["session"]["close_without_vna_reason"].startswith("ВАЦ пропал меньше 10 минут назад")
+    env["clock"].now += timedelta(minutes=6)
+    control_heartbeat(env["agent"], version="2.15.0")
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    assert state(env)["session"]["can_close_without_vna"] is True
+    assert _close_without_vna(env, view := state(env))["restore_fence"]["session_id"] == view["session"]["id"]
+
+
+def test_restored_locally_checks_the_session_serial_and_is_idempotent(env):
+    view = calibrate(env)
+    session_id = view["session"]["id"]
+    assert _restored_locally(env, session_id).status_code == 409   # an open session was never closed without its VNA
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    _vna_gone(env)
+    _close_without_vna(env, state(env))
+    assert _restored_locally(env, session_id, serial="other").status_code == 409
+    assert _restored_locally(env, session_id, sta="A" * 64).status_code == 422   # the agent sends lower-case hex
+    assert _restored_locally(env, session_id).status_code == 200
+    assert _restored_locally(env, session_id).status_code == 200   # a lost answer: the same report again
+    assert _restored_locally(env, session_id, ckit="c" * 64).status_code == 409
+    assert _events(env, "production.vna_bench_restored_locally") == 1
+    with env["sessions"]() as db:
+        restored = db.get(VnaSessionRow, UUID(session_id)).snapshot["restored"]
+        assert restored == dict(serial=SERIAL, sta_sha256="a" * 64, ckit_sha256="b" * 64)
+    other_pc = TestClient(app).post(f"/api/stock/vna/sessions/{session_id}/restored-locally",
+                                    json=dict(serial=SERIAL, sta_sha256="a" * 64, ckit_sha256="b" * 64),
+                                    headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
+    assert other_pc.status_code in (403, 404, 409), other_pc.text
+
+
+def test_only_an_admin_waives_a_lost_backup_and_the_waiver_lifts_the_fence(env, monkeypatch):
+    _stopped(env)
+    _vna_gone(env)
+    fence = _close_without_vna(env, state(env))["restore_fence"]
+    body = {"version": fence["version"]}
+    with monkeypatch.context() as patch:
+        patch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+            actor=Actor(id=uuid4(), name="Контролёр", department="ОТК"), email="qc@example.test",
+            roles=frozenset({"qc"}), permissions={"quality": "edit"}))
+        assert env["admin"].get(URL + "/state").json()["restore_fence"]["can_waive_restore"] is False
+        refused = post(env, f"/sessions/{fence['session_id']}/waive-restore", body, expect=403)
+        assert refused["detail"]["code"] == "forbidden"
+    assert post(env, f"/sessions/{fence['session_id']}/waive-restore", {"version": fence["version"] + 5}, expect=409)
+    waived = post(env, f"/sessions/{fence['session_id']}/waive-restore", body)
+    assert waived["restore_fence"] is None
+    assert post(env, f"/sessions/{fence['session_id']}/waive-restore", body, expect=409)["detail"]["code"] == "stale"
+    assert _events(env, "production.vna_bench_restore_waived") == 1
+    assert _agent_status(env, fence["session_id"])["closed_unrestored"] is False
+    control_heartbeat(env["agent"], version="2.15.0")
+    assert post(env, "/sessions")["session"]["status"] == "open"
+
+
+def test_the_fence_holds_for_every_way_a_session_opens(env):
+    """One helper in `create`: the bench, Arinst and the ОТК measurement session all go through it."""
+    _stopped(env)
+    _vna_gone(env)
+    _close_without_vna(env, state(env))
+    with env["sessions"]() as db:
+        repository = VnaSessionRepository(db)
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления настроек прошлого сеанса"):
+            repository.create(now=env["clock"].now, operator_id=db.scalar(select(VnaSessionRow.operator_id)),
+                              machine_id="pc-1", purpose="bench", instrument_id=UUID(S2_INSTRUMENT),
+                              instrument_serial=SERIAL, task_id=None, operation_id=None, product_position=None,
+                              snapshot={}, steps=[])
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления"):   # the same serial on another card
+            repository.refuse_unrestored(uuid4(), SERIAL)
+        repository.refuse_unrestored(uuid4(), "other")
+
+
 def test_a_lost_device_answer_is_recovered_from_the_card(env):
     """24.11: a session stuck in recovery_required had no command, so the card offered no way out."""
     view = calibrate(env)

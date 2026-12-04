@@ -645,6 +645,65 @@ it("shows a stopped session that waits for the switched-off VNA instead of a cal
   expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
 });
 
+// «Закрыть без ВАЦ» (04.12.2026): остановленный сеанс ждёт выключенный ВАЦ — администратор закрывает его без прибора.
+const stopped = (extra: Partial<VnaBenchSession> = {}) => state({
+  device: { ...state().device, vna_online: false },
+  session: session({ state: "aborting", owned: false, can_recover: true,
+    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" }, ...extra }),
+});
+
+it("offers an administrator «Закрыть без ВАЦ» on the stopped-session banner, with a confirm", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: true, close_without_vna_reason: null }));
+  const closeWithoutVna = vi.spyOn(vnaBenchApi, "closeWithoutVna").mockResolvedValue(state({ session: null }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
+  expect(closeWithoutVna).not.toHaveBeenCalled();
+  expect(confirm.mock.calls[0][0]).toBe("Сеанс будет закрыт без возврата настроек прибора. Настройки вернутся автоматически, "
+    + "когда ВАЦ снова подключат; до этого новый сеанс на этом приборе не откроется.");
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
+  await waitFor(() => expect(closeWithoutVna).toHaveBeenCalledWith("s1", 3));
+});
+
+it("shows an administrator why «Закрыть без ВАЦ» is not available yet, and nothing to others", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false,
+    close_without_vna_reason: "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после 03.12 15:22 МСК" }));
+  const { unmount } = render(<VnaBench canEdit />);
+  expect(await screen.findByText(/закрыть без ВАЦ можно после 03.12 15:22 МСК/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
+  unmount();
+  // Не администратор: сервер не даёт ни флага, ни причины — на баннере только ожидание ВАЦ.
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false, close_without_vna_reason: null }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/закрыть без ВАЦ можно/)).not.toBeInTheDocument();
+});
+
+it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets an administrator waive a lost backup", async () => {
+  const fence = { session_id: "s0", version: 7, closed_at: "2026-12-03T15:31:00+03:00", closed_by: "Артемий", pc: "ОТК-121",
+    note: "ждёт восстановления настроек прошлого сеанса", can_waive_restore: true };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: fence }));
+  const waive = vi.spyOn(vnaBenchApi, "waiveRestore").mockResolvedValue(state({ session: null, restore_fence: null }));
+  const { unmount } = render(<VnaBench canEdit />);
+  expect(await screen.findByText(/ВАЦ ждёт восстановления настроек прошлого сеанса: сеанс закрыт без ВАЦ 03.12 15:31 \(Артемий\)/))
+    .toBeInTheDocument();
+  expect(screen.getByText(/когда ВАЦ подключат к ПК ОТК-121/)).toBeInTheDocument();
+  const label = "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)";
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(waive).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(waive).toHaveBeenCalledWith("s0", 7));
+  unmount();
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: { ...fence, can_waive_restore: false } }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/ВАЦ ждёт восстановления настроек прошлого сеанса/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
+});
+
 it("lists the weekly and monthly checks with due dates and guides a monthly check by the server's phases", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
     id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,
