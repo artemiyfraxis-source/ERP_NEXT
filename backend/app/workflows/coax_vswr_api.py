@@ -40,6 +40,7 @@ from app.modules.production.vswr import (
     list_vswr_for_serial,
     list_vswr_for_task,
     record_vswr,
+    repeat_spread,
     required_ends,
     vswr_file,
 )
@@ -357,6 +358,7 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
         "repeat_of": str(item.repeat_of) if item.repeat_of is not None else None, "repeat_set": list(item.repeat_set),
+        "vswr_spread": repeat_spread(item.repeat_set),
         "inspector": {"id": str(item.inspector_id), "name": item.inspector_name},
         "measured_at": item.measured_at.isoformat(),
         "file_name": item.file_name, "points": item.points, "file_meta": item.file_meta,

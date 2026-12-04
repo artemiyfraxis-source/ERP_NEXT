@@ -19,6 +19,8 @@ import math
 import re
 from typing import Any
 
+from app.modules.production.instrument_norms import spread_text
+from app.modules.production.vswr import repeat_spread
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
 from app.workflows.passport_sheet import (  # noqa: F401 — общий лист паспорта; имена — и для прежних импортов отсюда
@@ -750,6 +752,9 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
         results.append(("КСВН", f"{value}{state}{manual}", _options(vswr)))
+        spread = repeat_spread(measurement.get("repeat_set"))
+        if spread is not None:
+            results.append(("Разброс повторных подключений", spread_text(spread), ()))
         loss = loss_outcome(check, norm)
         if loss is not None:
             text = f"пик {number(loss['peak_db'])}{NBSP}дБ (на {peak_frequency(loss['peak_mhz'])})"

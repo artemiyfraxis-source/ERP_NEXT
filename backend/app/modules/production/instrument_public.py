@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from .instrument_control import CONTROL_INTERVAL_MONTHS, RECHECK_MATINGS, ControlDue, control_due, recheck_text
 from .instrument_characterization import Application, Characterization, application, connector_line, impedance_warning, number
 from .instrument_norms import (Assessment, ItemSpec, LossAssessment, LossUncertainty, Uncertainty, ghz_text, item_spec,
-                               REPEAT_TEXT, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
+                               REPEAT_TEXT, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
 from .instrument_serials import article_of
 from .rf_interfaces import RfDetails, ROLE_LABELS, is_adapter_name, parse_interfaces
 from .traceability import InstrumentKind, MeasurementInstrument
@@ -216,6 +216,8 @@ def conclusion(passport: PublicPassport) -> PassportConclusion | None:
     result = "; ".join(filter(None, (check.brief, loss.brief if loss else "")))
     if result:
         lines.append(("Результат", result))
+    if usage.vswr_spread is not None:
+        lines.append(("Разброс повторных подключений", spread_text(usage.vswr_spread)))
     if usage.fit_line:
         lines.append(("", usage.fit_line))
     lines.append(("Методика", norms_data()["method"]["code"]))
