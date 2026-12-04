@@ -4,7 +4,8 @@
 //   - making the repo public                     -> deny (private repo, owner's data and pins)
 //   - force-push / hard reset / clean / discard  -> ask  (destroys work no tree can restore)
 //   - live stock import without --dry-run        -> ask  (writes the warehouse into a real DB)
-//   - alembic downgrade                          -> ask  (drops columns/tables with their data)
+//   - alembic downgrade                          -> ask  (drops columns/tables with their data); allowed without asking
+//     inside an isolated prod-copy rehearsal (each downgrading segment names compose project erp-reh*) — owner 04.12.2026
 //   - not the owner's git identity: direct push to main, push.ps1, server ssh -> deny; unknown identity also
 //     can't merge PRs or request a server update (main auto-deploys; Витя releases via PR — .claude/team/RULES.md)
 import { execSync } from "node:child_process";
@@ -39,7 +40,15 @@ if (/git\s+(push[^|;&]*(--force(?!-with-lease)|\s-f\b|\s\+[\w/.-]+)|reset\s+--ha
 if (/import_stock(?![^|;&]*--dry-run)/.test(cmd)) {
   decide("ask", "Live stock import (WH-IMPORT) without --dry-run writes the warehouse into the database in ERP_DATABASE_URL. The real import is the owner's cut-over step: confirm the target DB.");
 }
-if (/alembic(\.exe)?\s+downgrade/.test(cmd)) {
+// A prod-copy rehearsal checks the downgrade on a throwaway compose project (RULES.md «Live-data protocol»). Exempt only
+// when every command segment that downgrades names that project itself (`-p erp-reh*` / COMPOSE_PROJECT_NAME=erp-reh*);
+// the live project `erp` / erp.sh is never exempt.
+const downgrades = cmd.split(/&&|\|\||[;|\n]/).filter((s) => /alembic(\.exe)?\s+downgrade/.test(s));
+const rehearsal =
+  downgrades.length > 0 &&
+  downgrades.every((s) => /(?:\s-p|--project-name)[\s=]+["']?erp-reh[\w-]*|COMPOSE_PROJECT_NAME=["']?erp-reh[\w-]*/.test(s)) &&
+  !/erp\.sh|(?:\s-p|--project-name)[\s=]+["']?erp(?![\w-])/.test(cmd);
+if (/alembic(\.exe)?\s+downgrade/.test(cmd) && !rehearsal) {
   decide("ask", "alembic downgrade drops columns/tables together with their data. Confirm the target DB is a throwaway one.");
 }
 
