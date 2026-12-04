@@ -23,9 +23,18 @@ MARGIN = 1.0
 CAP_TO_PITCH = 1.676  # a line of text takes 1.17 em, and capitals are 0.698 em (render.py)
 SLACK_PER_LINE = 0.25  # whole-dot rounding of a line at 203 dpi
 
-# Software design revisions are independent of an approved form's number/revision/date.
-GRN_DESIGN_REVISIONS = {category: f"grn-{category.lower()}-1" for category in
+# Software design revisions are independent of an approved form's number/revision/date. «-2»: the 58 × 30 built-in
+# with the caption column and the round stamp (owner approved the renders 04.12.2026).
+GRN_DESIGN_REVISIONS = {category: f"grn-{category.lower()}-2" for category in
                         ("PPM", "PAM", "GOS", "SUB", "CSM", "FRX", "R&D")}
+# What a print or the designer records for a built-in template: the stamp design or the one before it.
+BUILTIN_REVISION = "builtin:stamps-1"
+LEGACY_REVISION = "builtin:legacy-1"
+
+
+def builtin_revision(template: LabelTemplate) -> str:
+    """The built-in design a template is: the 04.12.2026 one carries a stamp."""
+    return BUILTIN_REVISION if any(element.kind == "stamp" for element in template.elements) else LEGACY_REVISION
 
 
 def grn_template(category: str, kind: str, label_format: str) -> LabelTemplate:
@@ -202,13 +211,96 @@ def _wide(kind: str, width: float, height: float, code_type: str) -> list[dict]:
     return elements
 
 
-def default_template(kind: str, label_format: str, code_type: str) -> LabelTemplate:
-    """The built-in template of a kind × format for the settings' type of code (qr | code128 | both)."""
+def default_template(kind: str, label_format: str, code_type: str, category: str = "") -> LabelTemplate:
+    """The built-in template of a kind × format for the settings' type of code (qr | code128 | both). 58 × 30 with the
+    QR alone is the 04.12.2026 stamp design (a customer's lot, CSM, names its owner and order); bars do not fit it, so
+    a 58 × 30 with Code128 keeps the layout before it."""
     width, height = FORMATS[label_format]
     if kind == "instrument":
         return LabelTemplate.model_validate({"elements": _instrument(width, height)})
+    if label_format == "58x30" and code_type == "qr":
+        build = _lot_58x30(category) if kind == "lot" else _intake_58x30()
+        return LabelTemplate.model_validate({"elements": build})
     build = _wide if width >= 90 else _narrow
     return LabelTemplate.model_validate({"elements": build(kind, width, height, code_type)})
+
+
+# --- The 58 × 30 stamp design (owner approved the renders 04.12.2026) ---------------------------------------------------
+# Geometry from the mockup (docs/design/label-editor-2026-12-04): the mockup's `em` is a CSS font size, capitals 0.7 of
+# it, so font_mm = 0.7 · em. The wordmark over the QR on the left; captioned rows on the right and under a rule.
+
+CAPTION_COLUMN_TOP = 6.2  # «ГРН», «Арт.», «Наим.», «Изд.», «КБ» beside the QR
+CAPTION_COLUMN_LOW = 14.0  # «Производитель», «Поступило», «Партия» under the rule
+STAMP_RING_INCOMING = "FRAXIS · ВХОДНОЙ КОНТРОЛЬ"
+STAMP_RING_TECHNICAL = "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ"
+
+
+def _cell(id_: str, x: float, y: float, w: float, h: float, font_mm: float, *, field: str | None = None,
+          text: str | None = None, caption: str | None = None, caption_mm: float = 0.0, bold: bool = True,
+          mono: bool = False, lines: int = 1, fit: str = "shrink", align: str = "left") -> dict:
+    element = {"id": id_, "kind": "field" if field else "text", "x_mm": x, "y_mm": y, "w_mm": w, "h_mm": h,
+               "font_mm": font_mm, "bold": bold, "align": align, "max_lines": lines, "fit": fit, "mono": mono}
+    element.update({"field": field} if field else {"text": text})
+    if caption:
+        element.update(caption=caption, caption_mm=caption_mm)
+    return element
+
+
+def _stamp(id_: str, x: float, y: float, text: str, sub: str, ring: str, side: float = 10.2) -> dict:
+    return {"id": id_, "kind": "stamp", "x_mm": x, "y_mm": y, "w_mm": side, "h_mm": side, "text": text, "sub": sub,
+            "ring": ring}
+
+
+def _grn_head() -> list[dict]:
+    """The wordmark, the QR under it, «ГРН» beside them: shared by the lot and the intake label."""
+    return [
+        {"id": "logo", "kind": "logo", "x_mm": 1, "y_mm": 1, "w_mm": 12.6, "h_mm": 3.4, "align": "left"},
+        # As big as the mockup's code: a 2-module light field (a short ГРН is a 21-module code) gives 6 dots a module
+        # at 300 dpi and 4 at 203 dpi — a 10.6 mm symbol where the standard 4-module field left 8 mm.
+        _code("qr", "qr", 1, 4.6, 12.7, 12.7) | {"quiet_modules": 2},
+        _cell("grn", 15, 0.7, 42, 3.8, 2.1, field="grn", caption="ГРН", caption_mm=CAPTION_COLUMN_TOP, mono=True,
+              fit="ellipsis"),
+    ]
+
+
+def _lot_58x30(category: str) -> list[dict]:
+    """ГРН, article and the name (two lines) beside the QR; under a rule the maker, the date and the maker's batch
+    in a 14 mm caption column, the incoming-inspection stamp at the bottom right. No place, no warehouse: the label
+    stays true when the box moves. A customer's lot (CSM) names its owner and the order instead."""
+    customer = category == "CSM"
+    return [
+        *_grn_head(),
+        _cell("article", 15, 4.9, 42, 3.6, 1.8, field="article", caption="Арт.", caption_mm=CAPTION_COLUMN_TOP),
+        _cell("name", 15, 9.1, 42, 6.0, 1.6, field="name", caption="Наим.", caption_mm=CAPTION_COLUMN_TOP, lines=2),
+        {"id": "rule", "kind": "line", "x_mm": 1, "y_mm": 17.9, "w_mm": 56, "h_mm": 0.3},
+        _cell("owner" if customer else "manufacturer", 1, 18.6, 44, 3.4, 1.75,
+              field="owner" if customer else "manufacturer", caption="Владелец" if customer else "Производитель",
+              caption_mm=CAPTION_COLUMN_LOW),
+        _cell("received_date", 1, 22.1, 44, 3.4, 1.75, field="received_date", caption="Поступило",
+              caption_mm=CAPTION_COLUMN_LOW),
+        _cell("customer_order" if customer else "batch", 1, 25.6, 44, 3.4, 1.75,
+              field="customer_order" if customer else "batch", caption="Заказ" if customer else "Партия",
+              caption_mm=CAPTION_COLUMN_LOW),
+        _stamp("stamp", 46.3, 18.6, "ВК", "ГОДЕН", STAMP_RING_INCOMING),
+    ]
+
+
+def _intake_58x30() -> list[dict]:
+    """Finished goods accepted from production: the product's name big (two lines) and its project and КБ beside the
+    QR; under a rule the accepted count big, a vertical rule, the acceptance date and the ОТК stamp."""
+    return [
+        *_grn_head(),
+        _cell("name", 15, 4.9, 42, 8.1, 2.3, field="name", caption="Изд.", caption_mm=CAPTION_COLUMN_TOP, lines=2),
+        _cell("project_item", 15, 13.4, 42, 3.4, 1.7, field="project_item", caption="КБ",
+              caption_mm=CAPTION_COLUMN_TOP),
+        {"id": "rule", "kind": "line", "x_mm": 1, "y_mm": 17.9, "w_mm": 56, "h_mm": 0.3},
+        _cell("quantity_caption", 1, 18.6, 26, 2.4, 1.15, text="Количество", bold=False, fit="ellipsis"),
+        _cell("quantity", 1, 21.1, 26, 7.5, 3.9, field="quantity"),
+        {"id": "rule_vertical", "kind": "line", "x_mm": 28.3, "y_mm": 18.6, "w_mm": 0.3, "h_mm": 10.4},
+        _cell("received_caption", 30, 19.6, 15.4, 2.6, 1.2, text="Принято", bold=False, fit="ellipsis"),
+        _cell("received_date", 30, 22.4, 15.4, 3.6, 1.9, field="received_date"),
+        _stamp("stamp", 46.3, 18.6, "ОТК", "ГОДЕН", STAMP_RING_TECHNICAL),
+    ]
 
 
 def _instrument(width: float, height: float) -> list[dict]:
@@ -217,11 +309,63 @@ def _instrument(width: float, height: float) -> list[dict]:
 
     The QR includes its quiet zone and fits an HTTPS passport link at two dots/module at 203 dpi.
     """
-    large = width >= 90
-    compact = height <= 30
-    if large:
+    if width >= 90:
         return _instrument_wide(width, height)
+    if height <= 30:
+        return _instrument_58x30(width, height)
     return _instrument_narrow(width, height)
+
+
+def _instrument_58x30(width: float, height: float) -> list[dict]:
+    """The 04.12.2026 stamp design (owner approved the render): the wordmark over the QR on the left; the number big
+    beside them and the ОТК stamp top right («ГОДЕН» or the band «ДО 6 ГГц»; another verdict in a word instead); the
+    kind and model, the connectors and the three lines of today's label (serial, maker, resource, verification — no
+    empty rows); the band grid and the next control at the bottom. Rows stack in boxes that hold their line at 203 and
+    300 dpi; to keep every data line of the label the body is 1.5 mm capitals and the number 2.8 mm (the mockup's
+    1.6–1.75 and 3.2 left no room for the maker's line)."""
+    right = width - 1.0
+    left = 2.0  # the grid and the bottom line keep clear of the printer's unprintable left edge
+    # A passport link (~104 characters, a 41-module QR with its light field) needs 12.5 mm for 2 dots a module at
+    # 203 dpi and 3 at 300 dpi; the mockup's 11 mm would refuse it.
+    qr_side = 12.5
+    text_x = round(1.0 + qr_side + 0.2, 2)
+    stamp_side = 10.2
+    stamp_x = round(right - stamp_side - 0.1, 2)
+    # The number's capitals start ~1.1 mm under its box: the box may touch the label's top edge.
+    number = _line("inventory_number", text_x, 0.0, stamp_x - 0.4 - text_x, 2.8, "inventory_number", fit="shrink")
+    body = 1.5
+    elements: list[dict] = [
+        {"id": "logo", "kind": "logo", "x_mm": 1.0, "y_mm": 1.0, "w_mm": qr_side, "h_mm": 3.4, "align": "left"},
+        number,
+        _stamp("stamp", stamp_x, 1.0, "ОТК", "{verdict_stamp}", STAMP_RING_TECHNICAL, stamp_side),
+        _code("qr", "qr", 1.0, 4.5, qr_side, qr_side),
+    ]
+    y = round(number["y_mm"] + number["h_mm"], 2)
+    stamp_bottom = 1.0 + stamp_side
+    for id_ in ("type_model_line", "connector_line", "info_1", "info_2", "info_3"):
+        # Beside the stamp a row stops short of it; below it, it runs to the margin. The kind before the model and a long
+        # serial or note shrink rather than lose a character.
+        w = (stamp_x - 0.5 if y < stamp_bottom else right) - text_x
+        elements.append(_line(id_, text_x, y, w, body, id_, fit="shrink"))
+        y = round(y + _row(body), 2)
+    # The band grid: a title column, then GRID_COLUMNS right-aligned numbers; a rule under the frequencies and a thinner
+    # one under the VSWR, in the air between the rows. Drawn only with a grid (`field`): an unmeasured card has none.
+    label_w = 17.5
+    column = (right - left - label_w) / GRID_COLUMNS
+    grid = body
+    for index, (head_id, prefix) in enumerate((("table_band_head", "table_band"), ("table_vswr_head", "table_vswr"),
+                                               ("table_loss_head", "table_loss"))):
+        elements.append(_line(head_id, left, y, label_w, grid, head_id))
+        for n in range(1, GRID_COLUMNS + 1):
+            cell_x = left + label_w + (n - 1) * column
+            elements.append(_line(f"{prefix}_{n}", cell_x, y, column, grid, f"{prefix}_{n}", align="right"))
+        y = round(y + _row(grid), 2)
+        if index < 2:
+            elements.append({"id": f"rule_{index + 1}", "kind": "line", "field": "table_band_head", "x_mm": left,
+                             "y_mm": round(y - (0.05 if index == 0 else 0.0), 2), "w_mm": round(right - left, 2),
+                             "h_mm": 0.25 if index == 0 else 0.15})
+    elements.append(_line("dates_line", left, y, right - left, body, "dates_line", fit="shrink"))
+    return elements
 
 
 def _row(font_mm: float) -> float:

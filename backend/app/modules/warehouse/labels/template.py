@@ -6,7 +6,8 @@ A template is a list of elements placed in millimetres on one label format; `ren
 designer screen works against:
 
 - `LabelTemplate {elements: [Element]}`; an element is a field of the label's data, a free text with `{field}`
-  placeholders, the QR or the Code128 of the ГРН, a line or a box. Unknown keys are refused, in Russian.
+  placeholders, the QR or the Code128 of the ГРН, a line, a box or a round stamp («ВК», «ОТК»). A field or a text may
+  carry a caption in its own column («Производитель  KAWEEI»). Unknown keys are refused, in Russian.
 - `FIELDS` — the registry for «lot» (warehouse lot), «intake» (finished-goods receipt) and «instrument» (СИ/accessory).
   Codes carry the ГРН or inventory number, so they take no field.
 - `LabelContent` — the values a label is drawn with: `lot_content` / `intake_content` build them from `GrnLabelData`."""
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from .layout import GrnLabelData
 
 TemplateKind = Literal["lot", "intake", "instrument"]
-ElementKind = Literal["field", "text", "qr", "code128", "line", "box", "logo"]
+ElementKind = Literal["field", "text", "qr", "code128", "line", "box", "logo", "stamp"]
 
 TEMPLATE_KINDS: tuple[str, ...] = ("lot", "intake", "instrument")
 KIND_LABELS: dict[str, str] = {"lot": "Партия склада", "intake": "Приёмка с производства", "instrument": "СИ и принадлежности"}
@@ -33,6 +34,11 @@ KIND_LABELS: dict[str, str] = {"lot": "Партия склада", "intake": "П
 FORMATS: dict[str, tuple[float, float]] = {"58x30": (58, 30), "58x40": (58, 40), "100x50": (100, 50)}
 ELEMENTS_MAX = 40
 TEXT_MAX = 200
+CAPTION_MAX = 40
+STAMP_TEXT_MAX = 6  # «ВК», «ОТК»: a stamp's centre is one short mark
+STAMP_SUB_MAX = 40  # «ГОДЕН», «ДО 6 ГГц» or a {field}
+STAMP_RING_MAX = 40
+STAMP_MIN_MM = 8.0  # the ring text of a smaller stamp is under 4 dots high at 203 dpi
 # Floats from a screen: 58.00000001 is still the label's edge.
 EPSILON = 1e-6
 
@@ -95,6 +101,7 @@ FIELDS: dict[str, dict[str, str]] = {
         "concession_line": "Допущен с отклонением (до … ГГц, КСВН, потери)",
         "verdict_line": "Заключение по замеру (Годен, Годен до … ГГц, Не годен, Не измерен)",
         "verdict_badge": "Заключение заглавными (КОНТРОЛЬ ПРОСРОЧЕН, если просрочен) — для белого на чёрном",
+        "verdict_stamp": "Строка печати ОТК (ГОДЕН или ДО … ГГц)",
         "type_model_line": "Вид изделия и модель одной строкой",
         "result_line": "Заключение и частотный диапазон одной строкой",
         "table_band_head": "Сетка: «Частота до, ГГц»",
@@ -119,6 +126,10 @@ GRN_FIELDS = {
     "article": "Артикул", "manufacturer": "Производитель", "series": "Партия изготовителя",
     "purpose": "Назначение",
     "article_quantity": "Артикул",  # kept for old saved templates: the article only, never a number
+    # The captioned rows of the 58 × 30 design (04.12.2026): the value alone, the caption says what it is.
+    "received_date": "Дата (только дата)",
+    "batch": "Партия изготовителя (только номер)",
+    "customer_order": "Заказ заказчика",
 }
 for _kind in ("lot", "intake"):
     FIELDS[_kind].update(GRN_FIELDS)
@@ -157,6 +168,17 @@ class Element(BaseModel):
     mono: bool = False  # monospace (the ГРН)
     # White on black: a black box hugging the text (the instrument verdict in the header, owner 04.12.2026).
     invert: bool = False
+    # Field / text: a caption before the value, regular and smaller («Производитель», «Арт.»), on the value's first
+    # baseline; the value starts `caption_mm` from the box's left (0 — right after the caption), so rows with one
+    # `caption_mm` line their values up in one column. An empty value prints no caption either.
+    caption: str | None = Field(default=None, max_length=CAPTION_MAX)
+    caption_mm: float = Field(default=0.0, ge=0, le=40, allow_inf_nan=False)
+    # Stamp: `text` in the centre («ВК», «ОТК»), `sub` under it («ГОДЕН», «{verdict_stamp}»), `ring` around it.
+    sub: str | None = Field(default=None, max_length=STAMP_SUB_MAX)
+    ring: str | None = Field(default=None, max_length=STAMP_RING_MAX)
+    # QR: the light field around the symbol inside the box, in modules — 4 by the standard; 2 lets a short ГРН's code
+    # fill a small box (the 58 × 30 design: a 21-module code beside a white margin and a wordmark above).
+    quiet_modules: int = Field(default=4, ge=2, le=4)
 
     @field_validator("id")
     @classmethod
@@ -172,6 +194,23 @@ class Element(BaseModel):
             raise ValueError("у элемента «поле» не выбрано поле")
         if self.kind == "text" and not (self.text or "").strip():
             raise ValueError("у элемента «текст» пустой текст")
+        if (self.caption is not None or self.caption_mm) and self.kind not in ("field", "text"):
+            raise ValueError("подпись бывает только у поля или текста")
+        if self.caption_mm and self.caption_mm >= self.w_mm:
+            raise ValueError("колонка подписи шире самого элемента")
+        if self.quiet_modules != 4 and self.kind != "qr":
+            raise ValueError("свободное поле задаётся только у QR-кода")
+        if (self.sub is not None or self.ring is not None) and self.kind != "stamp":
+            raise ValueError("строка под текстом и текст по кругу бывают только у печати")
+        if self.kind == "stamp":
+            if not (self.text or "").strip():
+                raise ValueError("у печати пустой текст в центре")
+            if len(self.text.strip()) > STAMP_TEXT_MAX:
+                raise ValueError(f"в центре печати не больше {STAMP_TEXT_MAX} знаков")
+            if abs(self.w_mm - self.h_mm) > 0.05:
+                raise ValueError("печать круглая: ширина и высота должны быть равны")
+            if self.w_mm < STAMP_MIN_MM:
+                raise ValueError(f"печать меньше {STAMP_MIN_MM:g} мм не читается")
         if self.kind == "line":
             if self.w_mm <= 0 and self.h_mm <= 0:
                 raise ValueError("у линии нулевая длина")
@@ -198,7 +237,9 @@ class LabelTemplate(BaseModel):
 _NAMES = {
     "elements": "элементы", "id": "id", "kind": "тип", "field": "поле", "text": "текст", "x_mm": "X", "y_mm": "Y",
     "w_mm": "ширина", "h_mm": "высота", "font_mm": "высота букв", "bold": "жирный", "align": "выравнивание",
-    "max_lines": "строк", "fit": "вписывание", "mono": "моноширинный",
+    "max_lines": "строк", "fit": "вписывание", "mono": "моноширинный", "invert": "белым по чёрному",
+    "caption": "подпись", "caption_mm": "колонка подписи", "sub": "строка под текстом печати",
+    "ring": "текст по кругу", "quiet_modules": "свободное поле QR, модулей",
 }
 
 
@@ -284,6 +325,12 @@ def check_template(template: LabelTemplate, kind: str, label_format: str) -> Lab
             unknown = [key for key in PLACEHOLDER.findall(element.text or "") if key not in fields]
             if unknown:
                 raise TemplateError(f"{name}: в тексте неизвестное поле {{{unknown[0]}}}")
+        if element.kind == "stamp":
+            unknown = [key for key in PLACEHOLDER.findall(f"{element.sub or ''} {element.ring or ''}") if key not in fields]
+            if unknown:
+                raise TemplateError(f"{name}: в печати неизвестное поле {{{unknown[0]}}}")
+            if kind == "instrument" and "{verdict_stamp}" not in (element.sub or ""):
+                raise TemplateError(f"{name}: у печати СИ под надписью должно стоять поле {{verdict_stamp}} — «ГОДЕН» или «ДО X ГГц»")
         if element.x_mm + element.w_mm > width + EPSILON or element.y_mm + element.h_mm > height + EPSILON:
             raise TemplateError(f"{name} выходит за край этикетки {width:g} × {height:g} мм")
     return template
@@ -299,6 +346,28 @@ def parse_template(raw: Any, kind: str, label_format: str) -> LabelTemplate:
 
 
 @dataclass(frozen=True)
+class StampState:
+    """What a «stamp» element prints on this label (owner 04.12.2026): the stamp itself (`show`), a bold word in its
+    box instead (`word`: «КАРАНТИН», «НЕ ГОДЕН»), or nothing at all (neither)."""
+
+    show: bool = False
+    word: str = ""
+
+
+STAMP = StampState(show=True)
+NO_STAMP = StampState()
+
+# The lot's incoming-inspection state → the stamp: released lots carry «ВК · ГОДЕН», quarantine and rejects say so in
+# a word, «not required» or unknown prints nothing.
+_LOT_STAMPS = {"RELEASED": STAMP, "IQH": StampState(word="КАРАНТИН"), "QTN": StampState(word="КАРАНТИН"),
+               "PNC": StampState(word="НЕ ГОДЕН"), "REJECTED": StampState(word="НЕ ГОДЕН")}
+
+
+def lot_stamp(quality_state: str | None) -> StampState:
+    return _LOT_STAMPS.get(quality_state or "", NO_STAMP)
+
+
+@dataclass(frozen=True)
 class LabelContent:
     """What one label is drawn with: its kind, what the codes carry (the ГРН) and the text of every field."""
 
@@ -309,6 +378,7 @@ class LabelContent:
     grn_id: UUID | None = None
     grn_number: str = ""
     source: Mapping[str, Any] = field(default_factory=dict)
+    stamp: StampState = NO_STAMP  # a builder that forgets the state prints no «ГОДЕН»
 
     def value(self, key: str) -> str:
         return self.values.get(key, "")
@@ -337,6 +407,9 @@ def _common(data: GrnLabelData) -> dict[str, str]:
         "place_warehouse": " · ".join(part for part in (data.place, data.warehouse, _customer_tag(data)) if part),
         "received": _received(data),
         **(_grn_values(data) if data.category else {}),
+        "received_date": data.received_on.strftime("%d.%m.%Y") if data.received_on else "",
+        "batch": data.manufacturer_batch,
+        "customer_order": str((data.context or {}).get("customer_order") or "").strip(),
     }
 
 
@@ -405,18 +478,19 @@ def lot_content(data: GrnLabelData) -> LabelContent:
     # Owner 01.12: a lot's quantity is dynamic and is never printed, even by an old saved template that asks for it.
     values["quantity"] = ""
     return LabelContent("lot", data.grn, values, data.category, data.grn_id, data.grn_number,
-                        _source(data))
+                        _source(data), lot_stamp(data.quality_state))
 
 
 def intake_content(data: GrnLabelData, project: str, item_index: str) -> LabelContent:
-    """An act of «Приёмка с производства»: «проект КБ» rides where a lot has its article."""
+    """An act of «Приёмка с производства»: «проект КБ» rides where a lot has its article. Accepted by ОТК: the stamp prints
+    unless the act's lot carries another quality state (quarantine, reject) — then its word, as on a lot."""
     values = _common(data) | {
         "project": project,
         "item_index": item_index,
         "project_item": " ".join(part for part in (project, item_index) if part),
     }
     return LabelContent("intake", data.grn, values, data.category, data.grn_id, data.grn_number,
-                        _source(data))
+                        _source(data), STAMP if data.quality_state in (None, "RELEASED") else lot_stamp(data.quality_state))
 
 
 def _source(data: GrnLabelData) -> dict:
@@ -459,6 +533,17 @@ def _caps_keep_units(text: str) -> str:
     """Capitals for the header box, units as written: «Годен до 6 ГГц» → «ГОДЕН ДО 6 ГГц»."""
     words = text.split()
     return " ".join(word if word in UNITS else word.upper() for word in words)
+
+
+def _instrument_stamp(verdict: str, overdue: bool, badge: str) -> tuple[StampState, str]:
+    """(the stamp state, its line under «ОТК»): «Годен» → «ГОДЕН», «Годен до 6 ГГц» → «ДО 6 ГГц»; any other verdict
+    and an overdue control print the verdict in a word instead of the stamp (owner 04.12.2026), no verdict — nothing."""
+    if not overdue:
+        if verdict == "Годен":
+            return STAMP, "ГОДЕН"
+        if verdict.startswith("Годен до "):
+            return STAMP, _caps_keep_units(verdict[len("Годен "):])
+    return (StampState(word=badge) if badge else NO_STAMP), ""
 
 
 def _verdict_with_range(verdict: str, bands: tuple[tuple[str, str, str], ...]) -> str:
@@ -536,6 +621,7 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     kept = [key for key in ("serial", "footer", "resource", "maker") if lines[key]][:3]
     info = [lines[key] for key in ("serial", "maker", "resource", "footer") if key in kept]
     values.update({f"info_{n}": (info[n - 1] if n <= len(info) else "") for n in range(1, 4)})
+    stamp, values["verdict_stamp"] = _instrument_stamp(values["verdict_line"], control_overdue, values["verdict_badge"])
     cells = grid_bands(bands)
     # The bottom line carries the next control by both limits alone: with the measurement date before it the line did not
     # fit 58 mm and ended in «…» (owner 02.12.2026); the control date is the measurement's plus 12 months.
@@ -558,4 +644,4 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     for n in range(1, GRID_COLUMNS + 1):
         band = cells[n - first] if n >= first else ("", "", "")
         values.update({f"table_band_{n}": band[0], f"table_vswr_{n}": band[1], f"table_loss_{n}": band[2]})
-    return LabelContent("instrument", card_url or values["inventory_number"], values)
+    return LabelContent("instrument", card_url or values["inventory_number"], values, stamp=stamp)

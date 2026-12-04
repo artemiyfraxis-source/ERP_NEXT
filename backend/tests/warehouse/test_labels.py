@@ -89,11 +89,17 @@ def test_a_series_too_long_for_the_date_line_is_cut_and_the_date_stays():
 def test_a_low_label_58x30_puts_the_manufacturer_on_the_place_line():
     long = GrnLabelData("FRX.26.0000041", "510210200", "Соединитель PicoBlade 2pin (MOLEX) в корпусе", "338", "шт", "12/2026",
                         date(2026, 9, 25), "1F4", "ЦАР", "JST")
-    for code_type in ("qr", "both"):
-        label = builtin(long, height_mm=30, code_type=code_type)
-        assert label.image.size == (685, 354) and not label.overflow
-        assert label.texts[2] == "510210200", "the article is big beside the QR"
-        assert "JST · 1F4 · ЦАР" in label.texts and label.texts[-1].startswith("поступило 25.09.2026")
+    # With bars (they do not fit the stamp design) 58 × 30 keeps the layout before it.
+    label = builtin(long, height_mm=30, code_type="both")
+    assert label.image.size == (685, 354) and not label.overflow
+    assert label.texts[2] == "510210200", "the article is big beside the QR"
+    assert "JST · 1F4 · ЦАР" in label.texts and label.texts[-1].startswith("поступило 25.09.2026")
+    # QR alone: the 04.12.2026 design — captioned rows, no place (owner: the label stays true when the box moves).
+    label = builtin(long, height_mm=30, code_type="qr")
+    assert label.image.size == (685, 354) and not label.overflow
+    assert label.texts[:4] == ("ГРН", "FRX.26.0000041", "Арт.", "510210200")
+    assert ("Производитель", "JST", "Поступило", "25.09.2026", "Партия", "12/2026") == label.texts[-6:]
+    assert not any("1F4" in text or "ЦАР" in text for text in label.texts)
     # Where it has room (58 × 40) the manufacturer has its own line.
     assert builtin(long).texts[-3:-1] == ("JST", "1F4 · ЦАР")
 

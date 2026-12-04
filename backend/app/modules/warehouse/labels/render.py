@@ -5,7 +5,7 @@ Rules the designer relies on:
 - every element is drawn inside its own box and cut at its edges — nothing spills onto a neighbour;
 - text: the capital letters are `font_mm` high; lines stack from the box's top, `max_lines` at most and as many as the
   box's height holds; «shrink» lowers the size down to half to fit, then ends the last line with «…»;
-- QR: whole dots per module and the 4-module light field inside the box, as big as the box's shorter side allows,
+- QR: whole dots per module and the light field (`quiet_modules`, 4 by default) inside the box, as big as the box's shorter side allows,
   centred vertically, placed by `align` horizontally; fewer than 2 dots a module → ValueError;
 - Code128 (set B): bars the full height of the box, whole dots per module (0.25 mm at most, less when the box is
   narrow) and the 10-module light fields inside the box, placed by `align`; fewer than 2 dots a module → ValueError;
@@ -18,11 +18,11 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from .code128 import QUIET_MODULES as CODE128_QUIET_MODULES, encode_code128
 from .layout import (
-    MONO_BOLD, QR_QUIET_MODULES, SANS, SANS_SEMIBOLD, LabelLayout, font, js_round, qr_matrix, text_width, wrap_text,
+    MONO_BOLD, SANS, SANS_SEMIBOLD, LabelLayout, font, js_round, qr_matrix, text_width, wrap_text,
 )
 from .settings import PrintSettings
 from .template import Element, LabelContent, LabelTemplate
@@ -148,6 +148,8 @@ class _Canvas:
 
 
 INVERT_PAD_MM = 0.5
+CAPTION_SCALE = 0.64  # a caption's size to its value's (the approved 04.12.2026 mockup)
+CAPTION_GAP_EM = 0.4  # the least air between a caption and its value, in the value's em
 
 
 def _offset(align: str, room: int, used: int) -> int:
@@ -158,6 +160,23 @@ def _offset(align: str, room: int, used: int) -> int:
     return 0
 
 
+def _caption(element: Element, dots_per_mm: float) -> tuple[str, int, int]:
+    """(caption, its size in dots, dots from the box's left to the value): the caption is regular and CAPTION_SCALE of
+    the value's size; in a fixed column (`caption_mm`) it shrinks rather than touch the value."""
+    caption = " ".join((element.caption or "").split())
+    if not caption:
+        return "", 0, 0
+    base = font_dots(element.font_mm, dots_per_mm)
+    size = font_dots(element.font_mm * CAPTION_SCALE, dots_per_mm)
+    gap = max(2, js_round(CAPTION_GAP_EM * base))
+    if not element.caption_mm:
+        return caption, size, text_width(caption, font(SANS, size)) + gap
+    shift = js_round(element.caption_mm * dots_per_mm)
+    while size > MIN_FONT_DOTS and text_width(caption, font(SANS, size)) > shift - gap:
+        size -= 1
+    return caption, size, shift
+
+
 def _draw_text(canvas: _Canvas, element: Element, text: str, texts: list[str], overflow: list[str], *, strict=False) -> None:
     x0, y0, x1, y1 = canvas.box(element)
     width, height = x1 - x0, y1 - y0
@@ -165,7 +184,8 @@ def _draw_text(canvas: _Canvas, element: Element, text: str, texts: list[str], o
         return
     # An inverted field keeps a margin of black around its text inside the box.
     pad = max(2, js_round(INVERT_PAD_MM * canvas.dots_per_mm)) if element.invert else 0
-    width -= 2 * pad
+    caption, caption_size, shift = _caption(element, canvas.dots_per_mm)
+    width -= 2 * pad + shift
     if width <= 0:
         return
     if element.mono and element.max_lines == 1 and "  " in text.rstrip():
@@ -181,13 +201,17 @@ def _draw_text(canvas: _Canvas, element: Element, text: str, texts: list[str], o
     face = font(_face(element), size)
     top, pitch = line_metrics(size)
     # Drawn on the element's own piece: whatever does not fit is cut at the box's edge.
-    piece = Image.new("L", (width + 2 * pad, height), 255)
+    piece = Image.new("L", (width + 2 * pad + shift, height), 255)
     draw = ImageDraw.Draw(piece)
+    if caption:
+        # On the value's first baseline, at the box's left: the values of one column start at one x.
+        draw.text((0, top), caption, font=font(SANS, caption_size), fill=0, anchor="ls")
+        texts.append(caption)
     for index, line in enumerate(lines):
         if not line:
             continue
         used = text_width(line, face)
-        x = pad + _offset(element.align, width, used)
+        x = shift + pad + _offset(element.align, width, used)
         if element.invert:   # the black box hugs the text: the full row height, `pad` either side
             draw.rectangle((x - pad, 0, x + used + pad - 1, height - 1), fill=0)
         draw.text((x, top + index * pitch), line, font=face, fill=255 if element.invert else 0, anchor="ls")
@@ -199,12 +223,13 @@ def _draw_qr(canvas: _Canvas, element: Element, code: str) -> tuple[int, int]:
     x0, y0, x1, y1 = canvas.box(element)
     matrix = qr_matrix(code)
     size = len(matrix)
-    module = min(x1 - x0, y1 - y0) // (size + 2 * QR_QUIET_MODULES)
+    quiet = element.quiet_modules
+    module = min(x1 - x0, y1 - y0) // (size + 2 * quiet)
     if module < MIN_MODULE_DOTS:
         raise ValueError(f"QR-код не помещается в элемент «{element.id}»: увеличьте его")
-    side = module * (size + 2 * QR_QUIET_MODULES)
-    left = x0 + _offset(element.align, x1 - x0, side) + QR_QUIET_MODULES * module
-    upper = y0 + _offset("center", y1 - y0, side) + QR_QUIET_MODULES * module
+    side = module * (size + 2 * quiet)
+    left = x0 + _offset(element.align, x1 - x0, side) + quiet * module
+    upper = y0 + _offset("center", y1 - y0, side) + quiet * module
     for row, cells in enumerate(matrix):
         for column, dark in enumerate(cells):
             if dark:
@@ -252,6 +277,148 @@ def _draw_code128(canvas: _Canvas, element: Element, code: str) -> int | None:
             canvas.fill(x, y0, x + bar * module, y1)
         x += bar * module
     return module
+
+
+# The round stamp, in units of a 100-unit square (the approved 04.12.2026 mockup's SVG): outer ring r 47.5 stroke 4,
+# inner ring r 33 stroke 2, the ring text on r 36.3 centred at the top, the centre text 24 units on the baseline y 52,
+# the line under it 10.5 units on y 68.
+STAMP_SUPERSAMPLE = 8
+STAMP_OUTER = (47.5, 4.0)
+STAMP_INNER = (33.0, 2.0)
+STAMP_RING_RADIUS = 36.3
+STAMP_RING_EM = (9.6, 7.0)  # the ring text's size: as big as fits the arc, down to the second
+STAMP_RING_ARC_DEG = 290  # the most of the circle the ring text may take (a gap stays at the bottom)
+STAMP_RING_AIR = 1.2  # units kept clear between the ring text's ink and either ring
+STAMP_CENTRE = (24.0, 52.0, 54.0)  # em, baseline y, the widest it may be
+STAMP_SUB = (10.5, 68.0, 46.0)
+STAMP_MIN_STROKE_DOTS = 2
+STAMP_MIN_STEM_DOTS = 1.3
+STEM_EM = 0.12  # IBM Plex Sans SemiBold's stem, in em
+# The word printed instead of the stamp: bold, centred, the biggest that fits the box, capitals at most this high.
+STAMP_WORD_MAX_MM = 2.4
+STAMP_WORD_PAD_MM = 0.3
+
+
+def _stamp_box(canvas: _Canvas, element: Element) -> tuple[int, int, int]:
+    """(left, top, side) of the stamp's square in dots, centred in the element's box."""
+    x0, y0, x1, y1 = canvas.box(element)
+    side = min(x1 - x0, y1 - y0)
+    return x0 + (x1 - x0 - side) // 2, y0 + (y1 - y0 - side) // 2, side
+
+
+def _fitted(text: str, name: str, em: float, limit: float) -> ImageFont.FreeTypeFont:
+    """The face of `name` at `em` (pixels), smaller until `text` is at most `limit` wide."""
+    size = max(1, round(em))
+    while size > 4 and text_width(text, font(name, size)) > limit:
+        size -= 1
+    return font(name, size)
+
+
+def _stroke(units: float, unit: float) -> float:
+    """A ring's stroke in supersampled pixels: as drawn, never under STAMP_MIN_STROKE_DOTS printer dots."""
+    return max(units * unit, STAMP_MIN_STROKE_DOTS * STAMP_SUPERSAMPLE)
+
+
+def _draw_ring_text(piece: Image.Image, text: str, unit: float, grow: int) -> None:
+    """The text on a circle centred at the top of the stamp, reading clockwise, letters upright along it at their natural
+    advance (never stretched to fill), its ink — thickened by `grow` pixels later — kept inside the band between the
+    rings with at least a printer dot of air."""
+    centre = piece.width / 2
+    air = max(STAMP_RING_AIR * unit, grow + STAMP_SUPERSAMPLE)
+    band_low = STAMP_INNER[0] * unit + _stroke(STAMP_INNER[1], unit) / 2 + air
+    band_high = STAMP_OUTER[0] * unit - _stroke(STAMP_OUTER[1], unit) / 2 - air
+    em, floor = STAMP_RING_EM
+    size = round(em * unit)
+    while True:
+        face = font(SANS_SEMIBOLD, size)
+        _left, top, _right, bottom = face.getbbox(text, anchor="ls")
+        radius = min(STAMP_RING_RADIUS * unit, band_high + top)  # top < 0: the ink above the baseline
+        radius = max(radius, band_low + max(0, bottom))
+        length = face.getlength(text)
+        if size <= round(floor * unit) or (
+                length <= math.radians(STAMP_RING_ARC_DEG) * radius and radius - top <= band_high + 0.5):
+            break
+        size -= 1
+    advance = 0.0
+    for char in text:
+        width = face.getlength(char)
+        if char.strip():
+            angle = (advance + width / 2 - length / 2) / radius  # radians clockwise from the top
+            glyph = Image.new("L", (size * 3, size * 3), 255)
+            ImageDraw.Draw(glyph).text((size * 1.5, size * 1.5), char, font=face, fill=0, anchor="ms")
+            glyph = glyph.rotate(-math.degrees(angle), resample=Image.BICUBIC, center=(size * 1.5, size * 1.5),
+                                 fillcolor=255)
+            x = centre + radius * math.sin(angle) - size * 1.5
+            y = centre - radius * math.cos(angle) - size * 1.5
+            area = (round(x), round(y), round(x) + glyph.width, round(y) + glyph.height)
+            piece.paste(ImageChops.darker(piece.crop(area), glyph), area)
+        advance += width
+
+
+def _draw_stamp(canvas: _Canvas, element: Element, content: LabelContent, texts: list[str]) -> None:
+    """The round stamp, drawn big (STAMP_SUPERSAMPLE) and brought down to the printer's dots; rings at least
+    STAMP_MIN_STROKE_DOTS thick so they never break up at 203 dpi."""
+    left, top, side = _stamp_box(canvas, element)
+    if side < 8:
+        return
+    big = side * STAMP_SUPERSAMPLE
+    unit = big / 100
+    piece = Image.new("L", (big, big), 255)
+    draw = ImageDraw.Draw(piece)
+    centre = big / 2
+    for radius, stroke in (STAMP_OUTER, STAMP_INNER):
+        width = _stroke(stroke, unit)
+        outer = radius * unit + width / 2
+        draw.ellipse((centre - outer, centre - outer, centre + outer, centre + outer), outline=0, width=round(width))
+    # The ring text and the line under the centre are under a millimetre high: their strokes (~0.12 em) are thickened
+    # to STAMP_MIN_STEM_DOTS on a layer of their own so a 203 dpi head still prints every letter whole.
+    stem = STEM_EM * STAMP_RING_EM[0] * unit / STAMP_SUPERSAMPLE  # in printer dots
+    grow = round(max(0.0, STAMP_MIN_STEM_DOTS - stem) / 2 * STAMP_SUPERSAMPLE)
+    small_text = Image.new("L", (big, big), 255)
+    ring = content.substitute(element.ring or "").strip()
+    if ring:
+        _draw_ring_text(small_text, ring, unit, grow)
+        texts.append(ring)
+    for text, (em, baseline, widest), layer in ((content.substitute(element.text or "").strip(), STAMP_CENTRE, piece),
+                                                (content.substitute(element.sub or "").strip(), STAMP_SUB, small_text)):
+        if text:
+            face = _fitted(text, SANS_SEMIBOLD, em * unit, widest * unit)
+            ImageDraw.Draw(layer).text((centre, baseline * unit), text, font=face, fill=0, anchor="ms")
+            texts.append(text)
+    if grow:
+        small_text = small_text.filter(ImageFilter.MinFilter(2 * grow + 1))
+    piece = ImageChops.darker(piece, small_text)
+    small = piece.resize((side, side), Image.BOX)
+    canvas.paste_darker(small.point(lambda value: 0 if value < 128 else 255), left, top)
+
+
+def _draw_stamp_word(canvas: _Canvas, element: Element, word: str, texts: list[str]) -> None:
+    """Instead of the stamp, the word («КАРАНТИН», «НЕ ГОДЕН») bold and centred in the stamp's box, wrapped at its spaces
+    and as big as fits (capitals up to STAMP_WORD_MAX_MM)."""
+    left, top, side = _stamp_box(canvas, element)
+    pad = js_round(STAMP_WORD_PAD_MM * canvas.dots_per_mm)
+    room = side - 2 * pad
+    words = word.split()
+    if room <= 0 or not words:
+        return
+    size = font_dots(STAMP_WORD_MAX_MM, canvas.dots_per_mm)
+    while True:
+        face = font(SANS_SEMIBOLD, size)
+        lines = wrap_text(" ".join(words), room, face, 10)
+        pitch = line_metrics(size)[1]
+        whole = all(text_width(w, face) <= room for w in words)
+        if size <= MIN_FONT_DOTS or (whole and len(lines) * pitch <= room):
+            break
+        size -= 1
+    ascent = math.ceil(CAP_HEIGHT_EM * size)
+    gap = pitch - ascent
+    block = len(lines) * ascent + (len(lines) - 1) * gap
+    y = top + (side - block) // 2 + ascent
+    for line in lines:
+        x = left + (side - text_width(line, face)) // 2
+        canvas.draw.text((x, y), line, font=face, fill=0, anchor="ls")
+        texts.append(line)
+        y += pitch
 
 
 def _draw_rule(canvas: _Canvas, element: Element) -> None:
@@ -317,6 +484,11 @@ def render(template: LabelTemplate, content: LabelContent, settings: PrintSettin
                 bar_module_dots = module
         elif element.kind == "logo":
             _draw_logo(canvas, element)
+        elif element.kind == "stamp":
+            if content.stamp.word:
+                _draw_stamp_word(canvas, element, content.stamp.word, texts)
+            elif content.stamp.show:
+                _draw_stamp(canvas, element, content, texts)
         elif not element.field or content.value(element.field):
             # A rule or box bound to a field is drawn only when the field has a value (an empty grid has no rules).
             _draw_rule(canvas, element)

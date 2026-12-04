@@ -259,9 +259,31 @@ it("the preview is asked once after a burst of edits, with the latest template",
 
 it("switches the kind: «Приёмка с производства» loads its own templates", async () => {
   await designer();
-  fireEvent.click(screen.getByRole("tab", { name: "Приёмка с производства" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Собственная продукция (FRX)" }));
   await waitFor(() => expect(calls.some((call) => call.path === "/api/stock/labels/templates/intake")).toBe(true));
-  expect(screen.getByRole("tab", { name: "Приёмка с производства" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Собственная продукция (FRX)" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("этикетка ГП — при проведении акта приёмки с производства")).toBeInTheDocument();
+});
+
+it("edits a field's caption and caption width, and adds a stamp with its three texts", async () => {
+  await designer();
+  fireEvent.click(screen.getByRole("button", { name: "Поле: ГРН" }));
+  fireEvent.change(props().getByLabelText("Подпись"), { target: { value: "ГРН" } });
+  fireEvent.change(props().getByLabelText("Ширина подписи, мм"), { target: { value: "12,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "+ Печать ОТК/ВК" }));
+  const stamp = screen.getByRole("button", { name: "Печать ОТК/ВК: ВК" });
+  expect(props().getByLabelText("В центре")).toHaveValue("ВК");  // a lot: the incoming-inspection stamp
+  expect(props().getByLabelText("Под надписью")).toHaveValue("ГОДЕН");
+  expect(props().getByLabelText("По кругу")).toHaveValue("FRAXIS · ВХОДНОЙ КОНТРОЛЬ");
+  expect(props().queryByLabelText("Подпись")).not.toBeInTheDocument();
+  fireEvent.change(props().getByLabelText("В центре"), { target: { value: "ВК" } });
+  expect(screen.getByRole("button", { name: "Печать ОТК/ВК: ВК" })).toBeInTheDocument();
+  expect(stamp).toHaveStyle({ width: `${10.2 * FALLBACK_SCALE}px` });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+  const saved = (calls.find((call) => call.method === "PUT")?.body?.template as { elements: TemplateElement[] }).elements;
+  expect(saved[0]).toMatchObject({ caption: "ГРН", caption_mm: 12.5 });
+  expect(saved[1]).toMatchObject({ kind: "stamp", text: "ВК", sub: "ГОДЕН", w_mm: 10.2, h_mm: 10.2 });
 });
 
 it("a viewer sees the template but no palette, «Сохранить» or «Сбросить»", async () => {

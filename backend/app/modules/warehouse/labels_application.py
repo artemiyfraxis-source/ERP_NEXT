@@ -22,7 +22,7 @@ from .label_jobs import COPIES_MAX, QUEUED
 from .label_templates import (
     FormMetadata, StoredTemplate, reset_template, save_template, stored_template, stored_template_in, stored_templates,
 )
-from .labels.defaults import GRN_DESIGN_REVISIONS, default_template
+from .labels.defaults import GRN_DESIGN_REVISIONS, builtin_revision, default_template
 from .labels.layout import GrnLabelData, LabelLayout, label_png
 from .labels.render import render
 from .labels.settings import CODE_TYPE_LABELS, DEFAULT_PRINT_SETTINGS, PrintSettings
@@ -48,10 +48,11 @@ SAMPLE = GrnLabelData(
     place="1F4",
     warehouse="ЦАР",
     manufacturer="JST",
+    quality_state="RELEASED",  # the designer shows the stamp of a released lot
 )
-# The sample of an act of «Приёмка с производства» (ГРН «ГП.YY.NNNNNNN», «проект КБ» in the article's place).
+# The sample of an act of «Приёмка с производства» (ГРН «FRX.YY.NNNNNN», «проект КБ» in the article's place).
 SAMPLE_INTAKE = intake_content(GrnLabelData(
-    grn="ГП.26.0000012",
+    grn="FRX.26.000012",
     sku="533К.12 КБ1",
     item_name="Жгут CCW-0,2 питания блока",
     quantity="350",
@@ -73,7 +74,7 @@ def sample_content(kind: str, category: str = "") -> LabelContent:
                        sku="SMA-C174P", item_name="SMA-male RG-174", manufacturer="RUICHI",
                        manufacturer_batch="05364575", expiry_date=date(2027, 11, 22), quality_state="IQH",
                        context=context, owner="Заказчик")
-        return intake_content(data, "42", "КБ1") if kind == "intake" else lot_content(data)
+        return intake_content(replace(data, quality_state="RELEASED"), "42", "КБ1") if kind == "intake" else lot_content(data)
     if kind == "instrument":
         # The designer's sample: a measured adapter with every field of the identification card filled.
         from .labels.template import instrument_content
@@ -235,16 +236,16 @@ def _builtin_render(content: LabelContent, settings: PrintSettings) -> tuple[Lab
     # the category designs stay in labels/defaults.py but are not the built-in fallback. A saved template wins.
     # `render` applies the strict category rules (both codes, passport fields) only to category content, so the legacy
     # layout draws the same values without the category; the code stays the full ГРН.
-    content = replace(content, category="")
+    category, content = content.category, replace(content, category="")
     if settings.code_type != "qr":
         try:
-            template = default_template(content.kind, label_format, settings.code_type)
+            template = default_template(content.kind, label_format, settings.code_type, category)
             layout = render(template, content, settings)
             if not layout.skipped:
                 return layout, template
         except ValueError:
             pass
-    template = default_template(content.kind, label_format, "qr")
+    template = default_template(content.kind, label_format, "qr", category)
     return render(template, content, settings), template
 
 
@@ -294,11 +295,12 @@ def prepare_label_in(session, content: LabelContent, settings: PrintSettings):
     stored = selected_template_in(session, content, settings)
     content = with_form(content, stored.form if stored else None)
     template = stored.template if stored and stored.template else None
-    revision = f"db:{stored.version}" if template else "builtin:legacy-1"
+    revision = f"db:{stored.version}" if template else ""
     if template:
         layout = render_saved(template, content, settings)
     else:
         layout, template = _builtin_render(content, settings)
+        revision = builtin_revision(template)
     source = dict(content.source)
     if content.grn_id:
         from .grn_registry import GrnRegistryRow
@@ -349,7 +351,7 @@ def _template_view(template: LabelTemplate, stored: StoredTemplate | None, label
         "updated_at": stored.updated_at.isoformat() if saved else None,
         "updated_by": stored.updated_by if saved else None,
         "category": category,
-        "design_revision": f"db:{stored.version}" if saved else "builtin:legacy-1",
+        "design_revision": f"db:{stored.version}" if saved else builtin_revision(template),
         "form": stored.form.model_dump(mode="json") if stored and stored.form else None,
     }
 
@@ -362,7 +364,7 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
     for label_format in FORMATS:
         saved = stored.get(label_format)
         template = saved.template if saved is not None and saved.template is not None else \
-            default_template(kind, label_format, settings.code_type)
+            default_template(kind, label_format, settings.code_type, category)
         formats[label_format] = _template_view(template, saved, label_format, category)
     return {
         "kind": kind,
@@ -400,7 +402,7 @@ def reset_label_template(uow, kind: str, label_format: str, settings: PrintSetti
                    expected_version=expected_version)
     stored = stored_template(uow, kind, label_format, category, settings.printer_name if category else "")
     template = stored.template if stored and stored.template else (
-        default_template(kind, label_format, settings.code_type))
+        default_template(kind, label_format, settings.code_type, category))
     return _template_view(template, stored, label_format, category)
 
 
