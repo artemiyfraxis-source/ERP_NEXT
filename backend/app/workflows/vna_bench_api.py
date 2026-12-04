@@ -51,7 +51,7 @@ from app.modules.production.infrastructure import (ProductionInstrumentFileRow, 
 from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
-from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
+from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from app.modules.production.mating_api import record_batch
 from app.modules.production.matings import end_names
 from app.modules.production.kit_characterization_data import CharacterizationCurve
@@ -3587,7 +3587,9 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
                            max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
                            norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
-                           verdict_manual=decision is not None, verdict_reason=reason)
+                           verdict_manual=decision is not None, verdict_reason=reason,
+                           # СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3: разброс серии (первое подключение и перемер) — в паспорт.
+                           vswr_spread=vswr_spread(it.result["worst_vswr"] for it in group))
         cable = desc["norm"].get("cable") or {}
         length_m = round(desc["length_mm"] / 1000, 4)
         parameters = [dict(label="Разъём (сторона 1)", value=desc["connector_a"]),

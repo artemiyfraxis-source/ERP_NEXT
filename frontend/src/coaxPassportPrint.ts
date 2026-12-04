@@ -87,6 +87,9 @@ function electricalTable(passport: CableAssemblyPassport): string {
   const measuredBand = measurement?.band_mhz && measurement.band_mhz[0] !== null && measurement.band_mhz[1] !== null
     ? `${ghz(measurement.band_mhz[0])} – ${ghz(measurement.band_mhz[1])}` : "";
   const rows: [string, string, string][] = [["КСВН", normText, measured]];
+  // Разброс повторных подключений — от двух подключений, на решение не влияет (СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3).
+  const spread = measurement?.vswr_spread;
+  if (spread !== null && spread !== undefined) rows.push(["Разброс повторных подключений", "", formatNumber(spread, { digits: 4, minDigits: 4 })]);
   if (band || measuredBand) rows.push(["Диапазон рабочих частот, ГГц", band || DASH, measuredBand]);
   for (const row of passport.certificate?.electrical ?? []) rows.push([row.label, row.value, ""]);
   const body = rows.map(([label, value, fact]) => `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td><td>${escapeHtml(fact)}</td></tr>`).join("");

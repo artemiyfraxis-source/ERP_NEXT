@@ -99,6 +99,15 @@ it("escapes names and uses black on white with no inline style", () => {
   expect(html).toContain("background: #fff");
 });
 
+it("prints the spread of repeat connections under КСВН only when there are two or more", () => {
+  const repeated: PassportCheck = { ...check, measurement: { ...check.measurement!, vswr_spread: 0.0002 } };
+  expect(flat(buildCoaxPassportHtml(passport([repeated])))).toContain(
+    "(наибольший, на 1,813 ГГц)</td></tr><tr><td>Разброс повторных подключений</td><td></td><td>0,0002</td></tr>");
+  const single: PassportCheck = { ...check, measurement: { ...check.measurement!, vswr_spread: null } };
+  expect(buildCoaxPassportHtml(passport([single]))).not.toContain("Разброс");
+  expect(buildCoaxPassportHtml(passport())).not.toContain("Разброс");
+});
+
 it("states an undefined norm with its reason and a hand-set verdict", () => {
   const manual: PassportCheck = { ...check, verdict: "fail", verdict_name: "Не годно", measurement: { ...check.measurement!, verdict: "fail", verdict_name: "Не годно", verdict_manual: true, verdict_reason: "Нет КСВ у разъёма", norm_vswr_max: null } };
   const html = buildCoaxPassportHtml(passport([manual], { norm: { status: "undefined", reason: "у разъёма нет КСВ", vswr_max: null, band_mhz: null, basis: "ЭТК 716К.1.КБ2, ревизия 3" } }));

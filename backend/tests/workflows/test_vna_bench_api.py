@@ -1489,6 +1489,7 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "adhoc")).all()
         assert len(rows) == 2 and all(r.adhoc["cable"] == "RG-316" and r.adhoc["norm"]["vswrMax"] == 1.85 for r in rows)
         assert all(r.task_id is None and r.instrument_id is None and r.vswr_measurement_id is None for r in rows)
+        peaks = [r.result["worst_vswr"] for r in rows]
     assert matings(env, env["ids"]["cable1"]) == 1 + 2   # the ACM calibration + two sweeps
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
@@ -1497,6 +1498,8 @@ def test_adhoc_assembly_is_measured_re_measured_decided_and_gets_a_passport(env,
     assert passport["product"]["factory_number"] is None and passport["certificate"]["order_number"] == ""
     assert passport["verdict"] == "fail" and passport["checks"][0]["measurement"]["verdict_manual"]
     assert [row["value"] for row in passport["certificate"]["parameters"]] == ["SMA-C174P", "SMA-C316F", "0,15", "RG-316"]
+    # Two connections (first and the re-measure) — their spread goes into the passport (СТО-002 изм. 1 к ред. 3, 12.4.3).
+    assert passport["checks"][0]["measurement"]["vswr_spread"] == pytest.approx(max(peaks) - min(peaks))
 
 
 def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env, monkeypatch):
@@ -1527,6 +1530,7 @@ def test_adhoc_without_a_defined_norm_is_measured_and_the_controller_decides(env
     response = env["admin"].get(URL + session_path(state(env), f"/items/{item['id']}/passport"))
     assert response.status_code == 200, response.text
     assert response.json()["verdict"] == "pass"
+    assert response.json()["checks"][0]["measurement"]["vswr_spread"] is None   # one connection — no spread
     assert response.json()["norm"]["status"] == "undefined" and response.json()["norm"]["vswr_max"] is None
 
 
