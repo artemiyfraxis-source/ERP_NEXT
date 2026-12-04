@@ -344,3 +344,16 @@ def test_customer_material_names_its_order_after_the_place():
     texts = render_builtin(lot_content(data), PrintSettings(width_mm=58, height_mm=30)).texts
     assert texts[6:12] == ("Владелец", "ООО НПК РТС", "Поступило", "25.09.2026", "Заказ", "663К.2"), texts
     assert data.item_name in texts and not any("для" in line or "3A1A" in line for line in texts)
+
+
+@pytest.mark.parametrize("category, state, show, text", [
+    ("FRX", "NOT_REQUIRED", True, "ОТК"), ("R&D", None, True, "ОТК"), ("FRX", "RELEASED", True, "ОТК"),
+    ("FRX", "QTN", False, "ОТК"), ("PPM", "RELEASED", True, "ВК"), ("PPM", "NOT_REQUIRED", False, "ВК")])
+def test_own_production_lots_carry_the_otk_stamp_not_the_incoming_one(category, state, show, text):
+    # Owner 04.12.2026: «почему на готовой продукции ВК если там ОТК».
+    from app.modules.warehouse.labels.template import lot_content
+    stamp = next(e for e in default_template("lot", "58x30", "qr", category).elements if e.kind == "stamp")
+    assert stamp.text == text
+    data = GrnLabelData(grn=f"{category}.26.000012", sku="", item_name="Жгут", quantity="1", unit="шт",
+                        manufacturer_batch="", received_on=date(2026, 12, 4), category=category, quality_state=state)
+    assert lot_content(data).stamp.show is show

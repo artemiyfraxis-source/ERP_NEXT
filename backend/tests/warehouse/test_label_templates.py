@@ -515,7 +515,7 @@ def test_the_58x30_built_ins_carry_the_stamp_design_and_its_revision(kind, categ
     from app.modules.warehouse.labels.defaults import BUILTIN_REVISION, LEGACY_REVISION, builtin_revision
     template = default_template(kind, "58x30", "qr", category)
     stamp = next(e for e in template.elements if e.kind == "stamp")
-    assert (stamp.text, stamp.sub) == (("ВК", "ГОДЕН") if kind == "lot" else ("ОТК", "ГОДЕН"))
+    assert (stamp.text, stamp.sub) == (("ВК", "ГОДЕН") if kind == "lot" and category != "FRX" else ("ОТК", "ГОДЕН"))
     assert builtin_revision(template) == BUILTIN_REVISION
     assert builtin_revision(default_template(kind, "58x40", "qr", category)) == LEGACY_REVISION
     fields = {e.field for e in template.elements}

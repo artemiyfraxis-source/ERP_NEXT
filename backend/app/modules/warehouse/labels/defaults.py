@@ -233,6 +233,9 @@ CAPTION_COLUMN_TOP = 6.2  # «ГРН», «Арт.», «Наим.», «Изд.»,
 CAPTION_COLUMN_LOW = 14.0  # «Производитель», «Поступило», «Партия» under the rule
 STAMP_RING_INCOMING = "FRAXIS · ВХОДНОЙ КОНТРОЛЬ"
 STAMP_RING_TECHNICAL = "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ"
+# Own production (FRX, R&D) passed ОТК at acceptance, not incoming inspection (owner 04.12.2026: «на готовой продукции
+# ОТК»): its lot label carries the ОТК stamp.
+OWN_PRODUCTION = frozenset({"FRX", "R&D"})
 
 
 def _cell(id_: str, x: float, y: float, w: float, h: float, font_mm: float, *, field: str | None = None,
@@ -281,7 +284,8 @@ def _lot_58x30(category: str) -> list[dict]:
         _cell("customer_order" if customer else "batch", 1, 25.6, 44, 3.4, 1.75,
               field="customer_order" if customer else "batch", caption="Заказ" if customer else "Партия",
               caption_mm=CAPTION_COLUMN_LOW),
-        _stamp("stamp", 46.3, 18.6, "ВК", "ГОДЕН", STAMP_RING_INCOMING),
+        _stamp("stamp", 46.3, 18.6, *(("ОТК", "ГОДЕН", STAMP_RING_TECHNICAL) if category in OWN_PRODUCTION
+                                      else ("ВК", "ГОДЕН", STAMP_RING_INCOMING))),
     ]
 
 

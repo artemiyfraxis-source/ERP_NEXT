@@ -363,6 +363,14 @@ _LOT_STAMPS = {"RELEASED": STAMP, "IQH": StampState(word="КАРАНТИН"), "Q
                "PNC": StampState(word="НЕ ГОДЕН"), "REJECTED": StampState(word="НЕ ГОДЕН")}
 
 
+def _own_production_stamp(data: GrnLabelData) -> StampState | None:
+    """FRX / R&D lots come from an accepted act (ОТК passed) and need no incoming inspection: «не требуется» or no
+    state still prints the ОТК stamp; quarantine and rejects keep their word."""
+    if data.category in ("FRX", "R&D") and data.quality_state in (None, "NOT_REQUIRED", "RELEASED"):
+        return STAMP
+    return None
+
+
 def lot_stamp(quality_state: str | None) -> StampState:
     return _LOT_STAMPS.get(quality_state or "", NO_STAMP)
 
@@ -478,7 +486,7 @@ def lot_content(data: GrnLabelData) -> LabelContent:
     # Owner 01.12: a lot's quantity is dynamic and is never printed, even by an old saved template that asks for it.
     values["quantity"] = ""
     return LabelContent("lot", data.grn, values, data.category, data.grn_id, data.grn_number,
-                        _source(data), lot_stamp(data.quality_state))
+                        _source(data), _own_production_stamp(data) or lot_stamp(data.quality_state))
 
 
 def intake_content(data: GrnLabelData, project: str, item_index: str) -> LabelContent:
