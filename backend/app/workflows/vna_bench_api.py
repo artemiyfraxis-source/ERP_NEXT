@@ -40,6 +40,8 @@ from sqlalchemy.orm import object_session
 from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
 from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
+from app.modules.production.adapter_band import adapter_band, pooled_file_text
+from app.modules.production.adapter_files import adapter_file_problem
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
@@ -50,10 +52,7 @@ from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
 from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
-from app.modules.production.instrument_concession_infrastructure import concession_for
-from app.modules.production.instrument_control import RECHECK_MATINGS, control_since, next_control_date
 from app.modules.production.mating_api import record_batch
-from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.matings import end_names
 from app.modules.production.kit_characterization_data import CharacterizationCurve
 from app.modules.production.rf_infrastructure import RfDetailsRow, RfInterfaceRow, RfRepository
@@ -756,38 +755,8 @@ def _side_chain(target: Target, side: str) -> list[Fixture]:
 
 
 def _adapter_file_problem(uow, card, rf, file, today: date, top_hz: float | None, model: str) -> str:
-    """СТО ред. 3 п. 12.5.2: the adapter's file holds while its next control (15.3: 12 calendar months or 100 matings,
-    `instrument_control` — the same date as on the card and label) has not come and the item's band is within the
-    adapter's applicability by 13.1. '' — the file holds."""
-    measured = characterization(uow.instrument_files.get(card.id, file.id))
-    if measured is None:
-        return f"файл перехода {card.inventory_number} не читается как замер ВАЦ"
-    when = measured.measured_on
-    due = next_control_date(when)
-    if due is not None and due < today:
-        return (f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. (контроль до "
-                f"{due:%d.%m.%Y}) — следующий контроль (СТО 15.3)")
-    since = control_since(when)
-    matings = uow.session.execute(select(InstrumentMatingRow.side, func.sum(InstrumentMatingRow.delta)).where(
-        InstrumentMatingRow.instrument_id == card.id, InstrumentMatingRow.created_at >= since)
-        .group_by(InstrumentMatingRow.side)).all()
-    used = max((int(total or 0) for _, total in matings), default=0)
-    if used >= RECHECK_MATINGS:
-        return (f"после замера перехода {card.inventory_number} от {when:%d.%m.%Y} — {used} сочленений, контроль — каждые "
-                f"{RECHECK_MATINGS} (СТО 15.3)")
-    if top_hz is not None:
-        judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
-                             uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
-        fit = judged.fit_ghz
-        concession = concession_for(uow.session, card.id, file.id)  # owner's «допущен до N ГГц» extends the usable band
-        if concession is not None and concession.fmax_ghz > (fit or 0.0):
-            fit = concession.fmax_ghz
-        if not fit:
-            return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
-        if top_hz / 1e9 > fit + 1e-9:
-            return (f"переход {card.inventory_number} пригоден до {number_text(fit, 2)} ГГц, а полоса изделия — до "
-                    f"{number_text(top_hz / 1e9, 2)} ГГц (СТО 12.5.3)")
-    return ""
+    """СТО ред. 3 п. 12.5.2 — `adapter_file_problem`, shared with the КБ plan. '' — the file holds."""
+    return adapter_file_problem(uow, card, rf, file.id, today, top_hz, model)
 
 
 def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | None = None,
@@ -1740,6 +1709,9 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
             chains = plan["chains"]
             if plan["profile"]["status"] != "ready":
                 raise Refusal("no_band", "План замера КБ не готов: " + "; ".join(plan["profile"]["problems"]))
+            if chains.get("status") == "blocked" and (refusals := chains.get("band_refusals")):
+                # The plan judged the stand adapters by the bench's own rule (`adapter_band`) and found no chain.
+                raise Refusal("adapter_uncharacterized", "; ".join(refusals))
             # 6.3, 12.5: a КБ connector that does not mate the cable end goes through a stand adapter after the ACM
             # calibration; ERP removes it by its file — the plan is «qualified» only for that reason.
             through_adapters = (plan["status"] == "qualified" and chains.get("status") == "qualified"
@@ -1903,9 +1875,10 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     # T6: a split half (an estimate) widens U by its junction residual whether it is corrected or not (main 04.12.2026).
     if file is not None:
         adapter.update(_split_mark_of(file.content))
-    if (getattr(card, "quantity", 1) or 1) > 1:
-        adapter["reason"] = (f"карточка {card.inventory_number} общая на {card.quantity} шт. — файл не относится к "
-                             "экземпляру (как в плане замера)")
+    quantity = getattr(card, "quantity", 1) or 1
+    file_problem = ""
+    if quantity > 1 and file is not None:   # a pooled card without a file is judged as any card without one
+        adapter["reason"] = pooled_file_text(quantity)
     elif rf_data_unconfirmed(rf):
         # Coordinator 03.12.2026: such an adapter is planned only as a last resort and never corrected; its norm (or
         # file) bound below still widens U.
@@ -1915,7 +1888,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     elif file is None:
         adapter["reason"] = "нет файла .s2p «Замер ВАЦ …» в карточке (СТО п. 12.5.2)"
     elif problem := _adapter_file_problem(uow, card, rf, file, today, high_hz, model):
-        adapter["reason"] = problem
+        adapter["reason"] = file_problem = problem
     else:
         try:
             found = bench.oriented_adapter(data, False, grid, what)
@@ -1924,25 +1897,27 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
             adapter["reason"] = str(error).removeprefix(f"{what}: ")
     if adapter["correction"]:
         return
-    # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative).
+    # 12.5.3 (изм. 1): the adapter stays in the КБ — its worst |Γ| over the band widens U (conservative). A pooled
+    # card's file belongs to no piece: it bounds nothing either (`adapter_band`).
+    own = data if quantity <= 1 else None
     bounds = []
-    if data is not None:
-        inside = [max(abs(a), abs(b)) for f, a, b in zip(data.frequencies, data.s11, data.s22) if low_hz - 1 <= f <= high_hz + 1]
+    if own is not None:
+        inside = [max(abs(a), abs(b)) for f, a, b in zip(own.frequencies, own.s11, own.s22) if low_hz - 1 <= f <= high_hz + 1]
         if inside:
             bounds.append(("файл", max(inside)))
     norm = norm_for(card.name, card.doc_designation or "", rf)
-    if norm is not None and (data is None or data.frequencies[-1] < high_hz - 1 or data.frequencies[0] > low_hz + 1):
+    if norm is not None and (own is None or own.frequencies[-1] < high_hz - 1 or own.frequencies[0] > low_hz + 1):
         limits = [norm.limit(f / 1e9) for f in grid if low_hz - 1 <= f <= high_hz + 1]
         limits = [value for value in limits if value is not None]
         if limits:
             bounds.append(("норма", _gamma(max(limits))))
     # Review #1140: a point of the band that neither the file nor the norm covers (a norm stops at its to_ghz) leaves
-    # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band.
-    span = (data.frequencies[0] - 1, data.frequencies[-1] + 1) if data is not None and data.frequencies else None
-    gaps = [f for f in grid if low_hz - 1 <= f <= high_hz + 1 and not (span and span[0] <= f <= span[1])
-            and (norm is None or norm.limit(f / 1e9) is None)]
-    if gaps:
-        adapter["gamma_gap_ghz"] = round(gaps[0] / 1e9, 3)
+    # the adapter's contribution unknown there — no bound at all rather than a bound over part of the band. The same
+    # rule refuses the КБ plan (`vna_planner`).
+    span = (data.frequencies[0], data.frequencies[-1]) if data is not None and data.frequencies else None
+    judged = adapter_band(band_hz, file_hz=span, norm=norm, quantity=quantity, points=grid, file_problem=file_problem)
+    if not judged.covered:
+        adapter.update(gamma_gap_ghz=round(judged.first_gap_hz / 1e9, 3), gamma_gap_text=judged.text)
     elif bounds:
         source, gamma = max(bounds, key=lambda pair: pair[1])
         adapter.update(gamma_bound=round(gamma, 6), gamma_source=source)
@@ -1950,6 +1925,8 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
 
 def _unbounded_text(adapter: dict) -> str:
     """Why an uncorrected adapter's contribution cannot be bounded (it is refused then, СТО 12.5.2)."""
+    if text := adapter.get("gamma_gap_text"):
+        return text   # `adapter_band`: the band, the file and the norm, and the stretch none of them covers
     gap = adapter.get("gamma_gap_ghz")
     head = ("ни файл, ни норма не покрывают полосу изделия (от " + number_text(gap, 3) + " ГГц)" if gap is not None
             else "нет ни файла, ни нормы")
@@ -2999,6 +2976,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
             raise _GridMismatch(f"{text}; на полной сетке это больше {bench.FULL_GRID_MAX_POINTS} точек — нужна "
                                 "калибровка на полосе этой КБ")
         raise _GridMismatch(f"{text} — нужна калибровка на более частой сетке", need)
+    if chains.get("status") == "blocked" and (refusals := chains.get("band_refusals")):
+        raise Refusal("adapter_uncharacterized", "; ".join(refusals))   # the bench's own rule, applied by the plan
     through = (kb_plan["status"] == "qualified" and chains.get("status") == "qualified" and not chains.get("problems")
                and chains.get("mode") == "two_port"
                and any(c.get("after_calibration") for c in chains.get("measurement_connections") or ()))
