@@ -219,15 +219,19 @@ def test_verdict_is_white_on_black_in_the_header_and_an_unmeasured_card_prints_n
     assert [measured.value(f"info_{n}") for n in (1, 2, 3)] == [
         "Зав. № N8B140", "Изготовитель: Планар", "Ресурс 3000 сочл. · −60…+85 °C"]
     layout = render(template, measured, settings)
-    for text in ("ГОДЕН ДО 6 ГГЦ", "Переход коаксиальный ADP1A-35F-35F", "Изготовитель: Планар",
+    assert measured.value("verdict_badge") == "ГОДЕН ДО 6 ГГц"   # capitals, the unit as written
+    for text in ("ГОДЕН ДО 6 ГГц", "Переход коаксиальный ADP1A-35F-35F", "Изготовитель: Планар",
                  "Контроль: до 04.12.2027 или на 112-м сочл."):
         assert text in layout.texts
     assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
     # The longest badge fits the header too.
     overdue = instrument_content("СИ.009", "x", **{**SI009, "verdict_line": "Годен", "control_overdue": True})
     assert overdue.value("verdict_badge") == "КОНТРОЛЬ ПРОСРОЧЕН"
+    # The bottom line says what the stale measurement found instead of repeating the box.
+    assert overdue.value("dates_line") == "Замер 16.11.2026: годен до 18 ГГц"
     late = render(template, overdue, settings)
-    assert "КОНТРОЛЬ ПРОСРОЧЕН" in late.texts and not late.overflow
+    assert "КОНТРОЛЬ ПРОСРОЧЕН" in late.texts and "Замер 16.11.2026: годен до 18 ГГц" in late.texts
+    assert not late.overflow and not any(text.endswith("…") for text in late.texts)
     # White text inside the box: the badge's box holds black and white dots.
     image = layout.image.convert("L")
     x0, y0 = round(badge.x_mm * dpi / 25.4), round(badge.y_mm * dpi / 25.4)

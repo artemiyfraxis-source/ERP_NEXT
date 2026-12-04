@@ -452,6 +452,22 @@ def resource_line(mating_resource: int | None = None, mating_count: int | None =
     return " · ".join(parts)
 
 
+UNITS = ("ГГц", "МГц", "кГц", "Гц", "дБ", "мм")
+
+
+def _caps_keep_units(text: str) -> str:
+    """Capitals for the header box, units as written: «Годен до 6 ГГц» → «ГОДЕН ДО 6 ГГц»."""
+    words = text.split()
+    return " ".join(word if word in UNITS else word.upper() for word in words)
+
+
+def _verdict_with_range(verdict: str, bands: tuple[tuple[str, str, str], ...]) -> str:
+    """The verdict in lower case with its range: a plain «Годен» gains the top band («годен до 18 ГГц»)."""
+    if verdict == "Годен" and bands:
+        verdict = f"Годен до {bands[-1][0]} ГГц"
+    return verdict[:1].lower() + verdict[1:]
+
+
 def instrument_content(inventory_number: str, name: str, serial_number: str = "", verification_due: date | None = None,
                        *, model: str = "", accessory: bool = False, in_house_serial: bool = False,
                        connector_line: str = "", parameters_line: str = "", loss_line: str = "",
@@ -507,7 +523,7 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
         "impedance_warning": impedance_warning,
         "concession_line": concession_line.strip(),
         "verdict_line": verdict_line.strip(),
-        "verdict_badge": ("КОНТРОЛЬ ПРОСРОЧЕН" if control_overdue else verdict_line.strip()).upper(),
+        "verdict_badge": _caps_keep_units("КОНТРОЛЬ ПРОСРОЧЕН" if control_overdue else verdict_line.strip()),
         "type_model_line": " ".join(filter(None, (type_line.strip(), model_line.strip() or model.strip()))),
     }
     values["result_line"] = " · ".join(dict.fromkeys(filter(None, (values["verdict_line"], values["range_line"]))))
@@ -527,6 +543,10 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     if values["concession_line"]:
         # The owner's concession is what the bench must see first: it takes the bottom line (58 mm holds no more).
         values["dates_line"] = values["concession_line"]
+    elif control_overdue and measured_on and values["verdict_line"]:
+        # «КОНТРОЛЬ ПРОСРОЧЕН» is in the header box; the bottom line says what the stale measurement found
+        # («Замер 04.12.2026: годен до 18 ГГц», owner 04.12.2026) instead of repeating it.
+        values["dates_line"] = f"Замер {measured_on:%d.%m.%Y}: {_verdict_with_range(values['verdict_line'], bands)}"
     elif not cells and values["range_line"]:
         # No measured bands: the grid stays empty (its rules too), the state («Не измерен», «Не годен…») goes on the
         # dates line — unless the verdict in the header says it already.
