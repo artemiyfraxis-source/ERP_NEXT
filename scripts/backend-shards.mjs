@@ -25,21 +25,30 @@ export function readTimings(file = TIMINGS_FILE) {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).seconds ?? {} : {};
 }
 
-// files: [{ path, size }], seconds: { path: measured seconds } → array of `count` sorted path lists.
-export function planShards(files, seconds, count) {
+// pytest-xdist workers per CI shard (`-n auto` on the 4-vCPU ubuntu-latest runner).
+export const WORKERS = 4;
+
+// A shard's wall time ≈ max(summed seconds / workers, its heaviest file): a file never leaves its worker (--dist loadfile).
+const wall = (sum, heaviest, workers) => Math.max(sum / workers, heaviest);
+
+// files: [{ path, size }], seconds: { path: measured seconds } → array of `count` path lists, heaviest file first —
+// pytest collects in argument order, so xdist starts the long files first and fills the workers with short ones.
+export function planShards(files, seconds, count, workers = WORKERS) {
   const measured = (file) => Object.hasOwn(seconds, file.path);
   const timed = files.filter(measured);
   const timedBytes = timed.reduce((sum, file) => sum + file.size, 0);
   const rate = timedBytes > 0 ? timed.reduce((sum, file) => sum + seconds[file.path], 0) / timedBytes : 1;
   const weighted = files.map((file) => ({ path: file.path, cost: measured(file) ? seconds[file.path] : file.size * rate }));
   weighted.sort((a, b) => b.cost - a.cost || a.path.localeCompare(b.path));
-  const loads = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
+  const loads = Array.from({ length: count }, () => ({ sum: 0, heaviest: 0, files: [] }));
   for (const file of weighted) {
-    const lightest = loads.reduce((best, load) => (load.cost < best.cost ? load : best));
-    lightest.cost += file.cost;
-    lightest.files.push(file.path);
+    const after = (load) => wall(load.sum + file.cost, Math.max(load.heaviest, file.cost), workers);
+    const best = loads.reduce((pick, load) => (after(load) < after(pick) || (after(load) === after(pick) && load.sum < pick.sum) ? load : pick));
+    best.sum += file.cost;
+    best.heaviest = Math.max(best.heaviest, file.cost);
+    best.files.push(file.path);
   }
-  return loads.map((load) => load.files.sort());
+  return loads.map((load) => load.files);
 }
 
 // spec "i/N" → the files of shard i; anything else → the whole suite.

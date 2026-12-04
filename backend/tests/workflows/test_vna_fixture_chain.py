@@ -172,7 +172,7 @@ def test_one_fixture_per_side_keeps_the_plan_the_file_and_the_matings(env, as_li
 
 def test_one_fixture_per_side_with_port_adapters_keeps_the_file_and_the_matings(env):
     """With СИ.006/007 the hint names the ports (T5); the file and the matings stay base's."""
-    from tests.workflows.test_vna_bench_api import _port_adapters
+    from tests.workflows.test_vna_bench_api_more import _port_adapters
     one, two = _port_adapters(env)
     view = calibrate(env)
     points = profile_points(env)
@@ -201,7 +201,7 @@ def test_one_fixture_per_side_with_port_adapters_keeps_the_file_and_the_matings(
 def chain_bench(env):
     """СИ.006/007 on the ports (3,5 вилка outside); left: СИ.008 (3,5 F–F) → СИ.041 (SMA, listed розетка–вилка, turned);
     right from port 2: СИ.019 (3,5 F–F) → СИ.042 (SMA M–M); the item СИ.035 (3,5 вилка А – розетка Б)."""
-    from tests.workflows.test_vna_bench_api import _port_adapters
+    from tests.workflows.test_vna_bench_api_more import _port_adapters
     one, two = _port_adapters(env)
     view = calibrate(env)
     points = profile_points(env)
