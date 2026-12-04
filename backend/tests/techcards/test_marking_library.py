@@ -1,6 +1,7 @@
 """The marking payload and ERP seed have identical stable, documented cards."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -27,6 +28,9 @@ PREP_CODES = {"INS_FAKRA_ST_PREP", "INS_FAKRA_RA_PREP"}
 # «Вход:» / «Результат:» pseudo-steps, and its marker rows say «по ЭТК / КД» instead of «BOM»; the rest is this delivery.
 READABLE = {item["code"]: item for item in json.loads(
     (ROOT / "docs/data/operation-templates-etk-readability/payload.json").read_text(encoding="utf-8"))}
+# Пакет ЭТК 04.12.2026: the seed's PRINT_MARK_LABEL no longer names the next operation by its internal code (normcontrol
+# «internal_code» blocks it); the delivered payload keeps its historical text.
+RENAMED = ("отдельная операция INS_MARK_LABEL.", "отдельная операция «Наклейка этикеток».")
 NEUTRAL_LINE = ("Если кабель уже разделан при резке, надеть предварительные детали, не нарушая оплётку "
                 "и не повреждая уплотнение; сохранить ориентацию деталей.")
 
@@ -38,9 +42,11 @@ def test_payload_matches_the_seed_card_and_has_stable_identity(item):
     card = CARDS[item["code"]]
     assert card.source_id == make_template_id(f"{item['code']} | {edit.name}", ())
     readable = normalize_record_edit(READABLE[item["code"]]["record"]) if item["code"] in READABLE else edit
+    steps = tuple(replace(step, text=step.text.replace(*RENAMED)) for step in readable.steps)
     assert (card.name, card.safety, card.defects, card.revision, card.steps, card.tooling) == (
-        edit.name, edit.safety, edit.defects, edit.revision, readable.steps, readable.tooling,
+        edit.name, edit.safety, edit.defects, edit.revision, steps, readable.tooling,
     )
+    assert not any("INS_MARK_LABEL" in step.text for step in card.steps)
     if item["code"] not in READABLE:
         assert card.steps[0].text.startswith("Вход: ")
         assert card.steps[-1].text.startswith("Результат: ")

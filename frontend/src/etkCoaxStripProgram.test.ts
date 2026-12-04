@@ -13,9 +13,11 @@ it.each(programs)("renders the backend $kind program in the sketch and ETK field
   expect(svg).toContain('data-part="break"');
   for (const b of program.boundaries) {
     expect(svg).toContain(`${b.value} ${b.tolerance}`);
-    expect(params).toContain(`${b.label} от торца`);
-    expect(params).toContain(`${b.value} ${b.tolerance} мм`);
   }
+  // Геометрия разделки — только в эскизе: в шапке нет плашек «… от торца», остаётся «Разъём».
+  expect(params).not.toContain("от торца");
+  expect(params).toContain("Разъём");
+  expect(etkDrawCoax(operation)).not.toMatch(/не задан/);
   expect(params).not.toContain(program.source);
   expect(params).not.toContain(program.note);
   expect(svg).not.toContain(program.source);

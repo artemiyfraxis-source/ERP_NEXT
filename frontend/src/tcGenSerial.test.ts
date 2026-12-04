@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { coaxSerialPatch, initState, makeGen, withCoaxVswrFromConfig, type GenData, type GenState } from "./tcGenLogic";
+import { COAX_MARKS_UNPRINTED_, coaxSerialPatch, initState, makeGen, restoreCoaxState, withCoaxVswrFromConfig, type GenData, type GenState } from "./tcGenLogic";
 import { coaxCoverLengths, coaxMarkDefaults, coaxSerialKb, coaxSerialProductFromName, coaxSerialText } from "./tcGenMarks";
 import fixture from "./__fixtures__/coaxSerialConfigs.json";
+import kb11 from "./__fixtures__/fakra708Kb11Marks.json";
 
 // 831К. КБ1 (27.11): SMA/RG58 without FAKRA parts, black end TUT in the kit; the clear cover TUT is added for the labels.
 const components = [
@@ -212,5 +213,88 @@ describe("паспорт по ВАЦ на каждое изделие (влад�
     const back = withCoaxVswrFromConfig(initState(D), config);
     expect(back.coax).toMatchObject({ vswrMode: "all", vswrPassport: true });
     expect(withCoaxVswrFromConfig(initState(D), { coax: { vswrControl: { mode: "all", every: null } } }).coax.vswrPassport).toBe(false);
+  });
+});
+
+// 708К. КБ11–14 (04.12): метки заданы (FRX… в середине, «TBOX…» у А), носитель «трубка» без заводского номера —
+// ни одна операция их не печатала, а прозрачная ТУТ 2×20 мм уходила в обычные операции ТУТ.
+describe("708К. КБ11: метки, которые ничто не печатает", () => {
+  const D11: GenData = {
+    ...D, components: kb11.components, projectNo: kb11.project, itemIndex: kb11.kb,
+    assemblyInfo: { "Индекс": kb11.kb, "Наименование": kb11.config.assemblyName, "Кол-во": String(kb11.config.partQty) },
+    templates: [...D.templates, { id: "PRS_PIN_coax", title: "PRS_PIN_coax | PRS_PIN_coax", category: "Прочее" }],
+    // БД.КОАКС rows of both connectors as the saved card carries them.
+    coaxRecords: [kb11.config.coax.sideA, kb11.config.coax.sideB].map((end) => ({ article: end.article, type: end.type, wire: end.wire,
+      mfr: end.mfr, program: end.program, l1: end.l1, l2: end.l2, l3: end.l3, lPlus: end.lPlus, lMinus: end.lMinus,
+      pinType: end.pinType, shieldType: end.shield, connArticle: end.article })),
+  };
+  const saved = (patch: Partial<GenState["coax"]> = {}): GenState => {
+    const S = initState(D11);
+    return withCoax(S, { ...restoreCoaxState(S.coax, kb11.state.coax as Partial<GenState["coax"]>), ...patch });
+  };
+  const validated = (S0: GenState) => {
+    let S = S0;
+    for (let i = 0; i < 10; i++) {
+      const next = makeGen(D11, S).stickTemplates();
+      if (!next) break;
+      S = { ...S, selectedTemplates: next };
+    }
+    return makeGen(D11, S).validate();
+  };
+
+  it("сохранённое состояние КБ11 (трубка, без номера) — сохранение остановлено", () => {
+    const S = saved();
+    expect(S.coax).toMatchObject({ markMaterial: "tube", markProtect: true, tutEnabled: true });
+    expect(S.coax.serialMark).toBeFalsy();
+    // Прежний рецепт: ни печати, ни наклейки — только обычная ТУТ ×2.
+    expect(makeGen(D11, S).getActiveOps().map((op) => [op.opKey, op.units ?? 1, !!op.coaxMarks])).toEqual([
+      ["coaxCutStrip", 1, false], ["coaxCutTut", 2, false], ["coaxPinCrimpA", 1, false], ["coaxPinB", 1, false],
+      ["coaxInsTut", 2, false], ["coaxInsSleeve", 2, false], ["coaxHousingA", 1, false], ["coaxHousingB", 1, false],
+      ["coaxShield", 2, false], ["coaxHeat", 2, false], ["coaxVswr", 1, false]]);
+    expect(validated(S).error).toBe(COAX_MARKS_UNPRINTED_);
+    expect(COAX_MARKS_UNPRINTED_).toBe("Метки заданы, но не печатаются — выберите «лента» или включите заводской номер");
+    // Пустые метки — не повод для стопа.
+    expect(validated(saved({ marks: [] })).error).toBe("");
+  });
+
+  it("лента: печать, прозрачная ТУТ, наклейка и защитная усадка — как у КБ1–10", () => {
+    const S = saved({ markMaterial: "tape" });
+    const result = validated(S);
+    expect(result.error).toBe("");
+    const ops = makeGen(D11, S).getActiveOps();
+    expect(ops.map((op) => [op.opKey, op.type, op.tmplHint, op.units ?? 1])).toEqual([
+      ["coaxCutStrip", "coaxCut", "CUT_COAX+2strip", 1],
+      ["coaxPrintLabel", "coaxCutTut", "PRINT_MARK_LABEL", 2],
+      ["coaxProtectCut", "coaxCutTut", "CUT_TUT_short", 2],
+      ["coaxPinCrimpA", "coaxPinCrimp", "PRS_PIN_coax", 1],
+      ["coaxPinB", "coaxPin", "SDR_COAX_pin", 1],
+      ["coaxProtectIns", "coaxInsTut", "INS_TUT", 2],
+      ["coaxInsSleeve", "coaxInsSleeve", "INS_SLEEVE_coax", 2],
+      ["coaxHousingA", "coaxHousing", "INS_housing_COAX", 1],
+      ["coaxHousingB", "coaxHousing", "INS_housing_COAX", 1],
+      ["coaxShield", "coaxShield", "PRS_SLEEVE_coax", 2],
+      // Обычный коакс: наклейка после монтажа корпусов, перед усадкой прозрачной ТУТ (как у 831К. с номером).
+      ["coaxInsLabel", "coaxInsTut", "INS_MARK_LABEL", 2],
+      ["coaxHeat", "coaxHeat", "HEAT_TYT_short", 2],
+      ["coaxVswr", "coaxVswr", "CTRL_VSWR_coax", 1]]);
+    expect(ops.filter((op) => op.protective).map((op) => op.opKey)).toEqual(["coaxProtectCut", "coaxProtectIns", "coaxHeat"]);
+    expect(ops.filter((op) => op.coaxMarks).map((op) => [op.opKey, op.markMaterial, op.markPhase]))
+      .toEqual([["coaxPrintLabel", "tape", "print"], ["coaxInsLabel", "tape", "install"]]);
+    const config = result.cfg as Record<string, any>;
+    const byKey = Object.fromEntries((config.ops as any[]).map((op) => [op.opKey, op]));
+    const marks = kb11.state.coax.marks;
+    expect(byKey.coaxPrintLabel).toMatchObject({ type: "coaxCutTut", side: "", units: 2, templateId: "PRINT_MARK_LABEL", opNum: "",
+      marks, markMaterial: "tape", markPhase: "print" });
+    expect(byKey.coaxProtectCut).toMatchObject({ type: "coaxCutTut", units: 2, templateId: "CUT_TUT_short", protective: true,
+      shrinkMaterials: [{ art: "ТУТ 4/2мм, прозрачная", name: kb11.config.coax.tutName }] });
+    expect(byKey.coaxProtectIns).toMatchObject({ type: "coaxInsTut", units: 2, templateId: "INS_TUT", protective: true });
+    expect(byKey.coaxInsLabel).toMatchObject({ type: "coaxInsTut", units: 2, templateId: "INS_MARK_LABEL", marks, markMaterial: "tape", markPhase: "install" });
+    expect(byKey.coaxHeat).toMatchObject({ type: "coaxHeat", units: 2, templateId: "HEAT_TYT_short", protective: true });
+    // Без номера операции сохраняют имя карты — своё название в конфиг не уходит.
+    expect(["coaxPrintLabel", "coaxProtectCut", "coaxProtectIns", "coaxInsLabel", "coaxHeat"].map((key) => byKey[key].label)).toEqual([
+      undefined, undefined, undefined, undefined, undefined]);
+    expect(config.coax).toMatchObject({ markMaterial: "tape", markProtect: true, marks, tutLengths: { A: 35, B: 35, middle: 55 },
+      tutArt: "ТУТ 4/2мм, прозрачная" });
+    expect(config.coax).not.toHaveProperty("tutLength");
   });
 });

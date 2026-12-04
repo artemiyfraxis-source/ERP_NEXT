@@ -121,9 +121,11 @@ def test_housing_gets_the_contact_depth_of_its_connector_on_the_sketch_and_in_th
     assert male["fields"]["coaxEnd"]["contactDepth"] == "0,38…1,14" and male["fields"]["contactDepth"] == "0,38…1,14"
     assert female["fields"]["coaxEnd"]["contactDepth"] == "1,88…2,41"
     for operation, depth in ((male, "0,38…1,14"), (female, "1,88…2,41")):
-        control = [step["text"] for step in operation["card"]["steps"] if step["kind"] == "Контроль"]
-        assert len(control) == 1 and control[0].endswith(f"Проверить заглубление контакта от торца корпуса: {depth} мм.")
-        assert "дюйм" not in control[0] and "″" not in control[0]
+        control = [step for step in operation["card"]["steps"] if step["kind"] == "Контроль"]
+        # Пакет ЭТК 04.12: the step names the check, the value is its tolerance (no longer the IPC reference).
+        assert len(control) == 1 and control[0]["text"].endswith("Проверить заглубление контакта от торца корпуса.")
+        assert control[0]["tolerance"] == f"заглубление {depth} мм"
+        assert "дюйм" not in control[0]["tolerance"] and "″" not in control[0]["tolerance"]
 
 
 def test_one_sided_and_nominal_depth_are_worded_as_they_are():
@@ -131,8 +133,8 @@ def test_one_sided_and_nominal_depth_are_worded_as_they_are():
     for stored, phrase in (("не менее 2,50", "не менее 2,50 мм"), ("не более 2,65", "не более 2,65 мм"),
                            ("9,14 (номинал)", "9,14 мм (номинал)")):
         male, _ = _housings(stored, stored)
-        control = [step["text"] for step in male["card"]["steps"] if step["kind"] == "Контроль"]
-        assert len(control) == 1 and control[0].endswith(f"Проверить заглубление контакта от торца корпуса: {phrase}.")
+        control = [step["tolerance"] for step in male["card"]["steps"] if step["kind"] == "Контроль"]
+        assert control == [f"заглубление {phrase}"]
 
 
 def test_housing_without_a_depth_draws_and_says_nothing():

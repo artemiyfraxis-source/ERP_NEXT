@@ -1,0 +1,451 @@
+{
+ "_note": "708К. КБ11 as saved (build_config from fakra708Configs.json + the saved coax mark fields; state.coax = gen_state.S.coax of the 18.11 pin rollback snapshot). Marks set, markMaterial tube, no serialMark: nothing prints them. BOM quantities: cable/TTK from the config, clear TUT = 2 × 20 mm, Маркировка = 2.",
+ "project": "708К.",
+ "kb": "КБ11",
+ "components": [
+  {
+   "id": "kit-0",
+   "type": "Разъем",
+   "name": "73403-6270",
+   "art": "73403-6270",
+   "qty": 1
+  },
+  {
+   "id": "kit-1",
+   "type": "Разъем",
+   "name": "901-9610-3",
+   "art": "901-9610-3",
+   "qty": 1
+  },
+  {
+   "id": "kit-2",
+   "type": "ТТК",
+   "name": "ТТК 6/2мм, черная",
+   "art": "ТТК 6/2мм, черная",
+   "qty": "0.06"
+  },
+  {
+   "id": "kit-3",
+   "type": "ТУТ",
+   "name": "ТУТ (HF)-4/2 прозр КВТ- Трубка термоусадочная ТУТ (HF)-4/2 прозр (КВТ) купить - цена, фото, характеристики - Доставка по Москве и РФ",
+   "art": "ТУТ 4/2мм, прозрачная",
+   "qty": "0.04"
+  },
+  {
+   "id": "kit-4",
+   "type": "Маркировка",
+   "name": "Маркировка",
+   "art": "Маркировка",
+   "qty": 2
+  },
+  {
+   "id": "kit-5",
+   "type": "Кабель",
+   "name": "Компания Крокс. Разработка, производство и продажа антенн для беспроводной связи стандартов 3G, 4G(LTE), 5G, GSM, WiFi.",
+   "art": "LMR-100",
+   "qty": "2.25"
+  }
+ ],
+ "config": {
+  "ops": [
+   {
+    "tOp": "10.50",
+    "side": "",
+    "type": "coaxCut",
+    "opKey": "coaxCutStrip",
+    "opNum": "CUT_COAX+2strip",
+    "tPrep": "1200",
+    "units": 1,
+    "machine": {
+     "name": "Автомат резки и зачистки коаксиального кабеля",
+     "model": "BZW-886+Q2",
+     "inventory": "ОБ.094",
+     "equipment_model_id": "72bd7949-5bd9-4cfa-8114-edb7f669a430"
+    },
+    "tMachine": "10.50",
+    "stripSides": [
+     "A",
+     "B"
+    ],
+    "templateId": "cut-coax-2strip-резка-с-разделкой",
+    "linearTiming": {
+     "toolOps": "3",
+     "rollSpeed": "3",
+     "toolSeconds": "4,0"
+    },
+    "equipmentTools": [
+     {
+      "name": "BZW-886+Q2 | Автомат резки и зачистки коаксиального кабеля — кабель Ø до 5,5 мм",
+      "tool": "BZW-886+Q2 | Станок резки провода с роторной зачисткой мал. — кабель Ø до 5,5 мм",
+      "position": 4,
+      "inventory": "ОБ.094",
+      "inventory_number": "ОБ.094",
+      "equipment_model_id": "72bd7949-5bd9-4cfa-8114-edb7f669a430"
+     },
+     {
+      "name": "BZW-50X | Автомат резки и роторной зачистки кабеля до 50 мм² — кабель Ø свыше 5,5 мм",
+      "tool": "BZW-50X | Станок резки провода с роторной зачисткой больш. — кабель Ø свыше 5,5 мм",
+      "position": 5,
+      "inventory": "ОБ.095",
+      "inventory_number": "ОБ.095",
+      "equipment_model_id": "a4feed2a-c297-4134-9b96-fc1a1022142f"
+     }
+    ]
+   },
+   {
+    "tOp": "1.00",
+    "side": "",
+    "type": "coaxCutTut",
+    "opKey": "coaxCutTut",
+    "opNum": "CUT_TUT_short",
+    "tPrep": "300",
+    "units": 2,
+    "tMachine": "1.00",
+    "templateId": "cut-tut-short-резка",
+    "linearTiming": {
+     "toolOps": "1",
+     "rollSpeed": "3",
+     "toolSeconds": "0,5"
+    },
+    "equipmentTools": [
+     {
+      "name": "Автомат мерной резки гофрированных и термоусаживаемых трубок",
+      "tool": "Автомат мерной резки гофрированных и термоусаживаемых трубок",
+      "position": 3,
+      "inventory": "ОБ.018",
+      "inventory_number": "ОБ.018",
+      "equipment_model_id": "ca5c4991-bc75-4e36-998a-012d325064c8"
+     }
+    ]
+   },
+   {
+    "tOp": "8.00",
+    "side": "A",
+    "type": "coaxPinCrimp",
+    "opKey": "coaxPinCrimpA",
+    "opNum": "PRS_SLEEVE_coax",
+    "tPrep": "120",
+    "units": 1,
+    "tMachine": "2.00",
+    "templateId": "prs-sleeve-coax-опрессовка",
+    "equipmentTools": [
+     {
+      "name": "SR-16M | Пресс пневматический для опрессовки кабельных контактов и наконечников",
+      "tool": "SR-16M | Пресс пневматический для опрессовки кабельных контактов и наконечников",
+      "position": 0,
+      "inventory": "ОБ.006.1",
+      "inventory_number": "ОБ.006.1",
+      "equipment_model_id": "62111d5e-17a7-4139-8396-7ac74a253531"
+     }
+    ]
+   },
+   {
+    "tOp": "25.00",
+    "side": "B",
+    "type": "coaxPin",
+    "opKey": "coaxPinB",
+    "opNum": "SDR_COAX_pin",
+    "tPrep": "120",
+    "units": 1,
+    "tMachine": "3.00",
+    "templateId": "sdr-coax-pin-пайка",
+    "equipmentTools": [
+     {
+      "name": "T21(R) | Станция паяльная",
+      "tool": "T21(R) | Станция паяльная",
+      "position": 3,
+      "inventory": "ОБ.071.X",
+      "inventory_number": "ОБ.071.X",
+      "equipment_model_id": "47b63e05-8092-4900-8713-6d50d8f38f0e"
+     }
+    ]
+   },
+   {
+    "tOp": "3.00",
+    "side": "",
+    "type": "coaxInsTut",
+    "opKey": "coaxInsTut",
+    "opNum": "INS_TUT",
+    "tPrep": "120",
+    "units": 2,
+    "tMachine": "0.00",
+    "templateId": "ins-tut-монтаж"
+   },
+   {
+    "tOp": "3.00",
+    "side": "",
+    "type": "coaxInsSleeve",
+    "opKey": "coaxInsSleeve",
+    "opNum": "INS_SLEEVE_coax",
+    "tPrep": "0",
+    "units": 2,
+    "tMachine": "0.00",
+    "templateId": "ins-sleeve-coax-монтаж"
+   },
+   {
+    "tOp": "10.00",
+    "side": "A",
+    "type": "coaxHousing",
+    "opKey": "coaxHousingA",
+    "opNum": "INS_housing_COAX",
+    "tPrep": "120",
+    "units": 1,
+    "tMachine": "0.00",
+    "templateId": "ins-housing-coax-монтаж-корпуса"
+   },
+   {
+    "tOp": "10.00",
+    "side": "B",
+    "type": "coaxHousing",
+    "opKey": "coaxHousingB",
+    "opNum": "INS_housing_COAX",
+    "tPrep": "120",
+    "units": 1,
+    "tMachine": "0.00",
+    "templateId": "ins-housing-coax-монтаж-корпуса"
+   },
+   {
+    "tOp": "8.00",
+    "side": "",
+    "type": "coaxShield",
+    "opKey": "coaxShield",
+    "opNum": "PRS_SLEEVE_coax",
+    "tPrep": "120",
+    "units": 2,
+    "tMachine": "2.00",
+    "templateId": "prs-sleeve-coax-опрессовка",
+    "equipmentTools": [
+     {
+      "name": "SR-16M | Пресс пневматический для опрессовки кабельных контактов и наконечников",
+      "tool": "SR-16M | Пресс пневматический для опрессовки кабельных контактов и наконечников",
+      "position": 0,
+      "inventory": "ОБ.006.1",
+      "inventory_number": "ОБ.006.1",
+      "equipment_model_id": "62111d5e-17a7-4139-8396-7ac74a253531"
+     }
+    ]
+   },
+   {
+    "tOp": "9.00",
+    "side": "",
+    "type": "coaxHeat",
+    "opKey": "coaxHeat",
+    "opNum": "HEAT_TYT_short",
+    "tPrep": "120",
+    "units": 2,
+    "tMachine": "5.00",
+    "templateId": "heat-tyt-short-усадка",
+    "equipmentTools": [
+     {
+      "name": "8620DX-Pro(R) | Станция паяльная термовоздушная",
+      "tool": "8620DX-Pro(R) | Станция паяльная термовоздушная",
+      "position": 1,
+      "inventory": "ОБ.070.X",
+      "inventory_number": "ОБ.070.X",
+      "equipment_model_id": "318e317d-1c01-4504-b5c2-e120c774cbbf"
+     }
+    ]
+   },
+   {
+    "tOp": "",
+    "side": "",
+    "type": "coaxVswr",
+    "opKey": "coaxVswr",
+    "opNum": "",
+    "tPrep": "",
+    "units": 1,
+    "tMachine": "",
+    "templateId": "ctrl-vswr-coax-контроль-ксвн",
+    "vswrControl": {
+     "mode": "all",
+     "every": null
+    }
+   }
+  ],
+  "tab": "coax",
+  "coax": {
+   "sideA": {
+    "d1": "0,46",
+    "d2": "1,52",
+    "d3": "1,8",
+    "l1": "2,84",
+    "l2": "4,21",
+    "l3": "8,41",
+    "mfr": "Molex",
+    "type": "FAKRA-male (тип Z)",
+    "wire": "LMR-100",
+    "lPlus": "",
+    "lMinus": "",
+    "shield": "обжим",
+    "article": "73403-6270",
+    "pinType": "обжим",
+    "program": "",
+    "connName": "73403-6270",
+    "crimpHex": "3,25"
+   },
+   "sideB": {
+    "d1": "0,46",
+    "d2": "1,52",
+    "d3": "1,8",
+    "l1": "2,8",
+    "l2": "8,6",
+    "l3": "15,5",
+    "mfr": "Amphenol RF",
+    "type": "SMA-female bulkhead",
+    "wire": "LMR-100",
+    "lPlus": "",
+    "lMinus": "",
+    "shield": "обжим",
+    "article": "901-9610-3",
+    "pinType": "пайка",
+    "program": "",
+    "connName": "901-9610-3",
+    "crimpHex": "3,25",
+    "contactDepth": "1,88…2,23"
+   },
+   "tutArt": "ТУТ 4/2мм, прозрачная",
+   "tutName": "ТУТ (HF)-4/2 прозр КВТ- Трубка термоусадочная ТУТ (HF)-4/2 прозр (КВТ) купить - цена, фото, характеристики - Доставка по Москве и РФ",
+   "cableArt": "LMR-100",
+   "vswrNorm": {
+    "ends": [
+     {
+      "side": "A",
+      "vswr": null,
+      "maxGhz": 6.0,
+      "article": "73403-6270",
+      "vswrText": ""
+     },
+     {
+      "side": "B",
+      "vswr": null,
+      "maxGhz": 12.4,
+      "article": "901-9610-3",
+      "vswrText": ""
+     }
+    ],
+    "cable": {
+     "name": "LMR-100",
+     "lossDbM": null
+    },
+    "s21Db": null,
+    "reason": "у 73403-6270, 901-9610-3 нет КСВ в БД.КОАКС",
+    "status": "undefined",
+    "bandMhz": [
+     1.0,
+     6000.0
+    ],
+    "control": {
+     "mode": "all",
+     "every": null
+    },
+    "lengthM": 2.25,
+    "vswrMax": null
+   },
+   "cableName": "Компания Крокс. Разработка, производство и продажа антенн для беспроводной связи стандартов 3G, 4G(LTE), 5G, GSM, WiFi.",
+   "sleeveArt": "",
+   "tutLength": 20,
+   "shieldType": "обжим",
+   "sleeveName": "",
+   "cableLength": 2250,
+   "vswrControl": {
+    "mode": "all",
+    "every": null
+   },
+   "lengthBasis": "finished",
+   "finishedLength": 2200,
+   "lPlusA": 25,
+   "lPlusB": 25,
+   "finishedLengthFrom": "user",
+   "markMaterial": "tube",
+   "markProtect": true,
+   "marks": [
+    {
+     "text": "FRX.708К.121538AA.{№}",
+     "place": "middle",
+     "minMm": 100
+    },
+    {
+     "text": "TBOX 5G1-1 (LTE_1)",
+     "place": "A",
+     "minMm": 100
+    }
+   ],
+   "connColor": {
+    "method": "none",
+    "color": "",
+    "code": "",
+    "art": ""
+   },
+   "shortCards": true
+  },
+  "mode": "coax",
+  "partQty": 15,
+  "assemblyName": "Кабельная сборка 121537/AA  121538AA TBOX 5G1-1 (LTE_1)",
+  "assemblyIndex": "КБ11"
+ },
+ "state": {
+  "coax": {
+   "len": "2250",
+   "tutEnabled": true,
+   "tutLen": "20",
+   "pinA": "обжим",
+   "pinB": "пайка",
+   "coverA": "",
+   "coverB": "",
+   "stripB": true,
+   "shield": "обжим",
+   "sideA": {
+    "art": "73403-6270",
+    "name": "73403-6270"
+   },
+   "sideB": {
+    "art": "901-9610-3",
+    "name": "901-9610-3"
+   },
+   "stripMode": "machine",
+   "machine": "small",
+   "vswrMode": "all",
+   "vswrEvery": "50",
+   "shieldB": "обжим",
+   "fakraCutStrip": false,
+   "lengthBasis": "finished",
+   "finishedLength": "2200",
+   "finishedLengthFrom": "user",
+   "lPlusA": "25",
+   "lPlusB": "25",
+   "markMaterial": "tube",
+   "markProtect": true,
+   "marks": [
+    {
+     "text": "FRX.708К.121538AA.{№}",
+     "place": "middle",
+     "minMm": 100
+    },
+    {
+     "text": "TBOX 5G1-1 (LTE_1)",
+     "place": "A",
+     "minMm": 100
+    }
+   ],
+   "connColor": {
+    "method": "none",
+    "color": "",
+    "code": "",
+    "art": ""
+   }
+  },
+  "selectedTemplates": {
+   "coaxCutStrip": "cut-coax-2strip-резка-с-разделкой",
+   "coaxCutTut": "cut-tut-short-резка",
+   "coaxPinCrimpA": "prs-sleeve-coax-опрессовка",
+   "coaxPinB": "sdr-coax-pin-пайка",
+   "coaxInsTut": "ins-tut-монтаж",
+   "coaxInsSleeve": "ins-sleeve-coax-монтаж",
+   "coaxHousingA": "ins-housing-coax-монтаж-корпуса",
+   "coaxHousingB": "ins-housing-coax-монтаж-корпуса",
+   "coaxShield": "prs-sleeve-coax-опрессовка",
+   "coaxHeat": "heat-tyt-short-усадка",
+   "coaxVswr": "ctrl-vswr-coax-контроль-ксвн"
+  }
+ }
+}

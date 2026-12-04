@@ -32,15 +32,12 @@ describe("разделка коакса: каждая сторона назва�
     expect(sketch).not.toMatch(/SMA-C174P|SMA-C316F|вилка|розетка/);
   });
 
-  it("в шапке операции у каждой стороны — разъём и ступени L1–L3", () => {
+  it("в шапке операции у каждой стороны — только разъём; ступени L1–L3 — на эскизе (пакет ЭТК 04.12.2026)", () => {
     const { sides } = etkParams(operations[0]);
     const find = (end: string, label: string) => sides.find((side) => side.end === end)?.items.find((item) => item[0] === label)?.[1];
     expect(find("A", "Разъём")).toBe("SMA-Male (вилка), SMA-C174P");
     expect(find("B", "Разъём")).toBe("SMA-Female bulkhead (розетка), SMA-C316F");
-    expect(find("A", "Диэлектрик / жила от торца")).toBe("2,5 мм");
-    expect(find("A", "Оплётка от торца")).toBe("3,5 мм");
-    expect(find("A", "Оболочка от торца")).toBe("7,5 мм");
-    expect(find("B", "Оболочка от торца")).toBe("10 мм");
+    for (const side of sides) expect(side.items.map((item) => item[0]).filter((label) => /от торца/.test(label))).toEqual([]);
   });
 
   it("выданный ЭТК без готовых имён: половина считается по типу из БД.КОАКС", () => {

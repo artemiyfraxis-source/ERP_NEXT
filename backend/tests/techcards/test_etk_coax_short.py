@@ -92,8 +92,12 @@ def test_cut_tolerance_binds_length_and_strip_program_of_each_side():
                                     "А: диэлектрик 3 ±0,2; оплётка 7,6 ±0,4; оболочка 12,7 ±0,4 мм от торца жилы; "
                                     "В: диэлектрик 3 ±0,2; оплётка 7,6 ±0,4; оболочка 12,7 ±0,4 мм от торца жилы")
     assert "по КД" not in control["tolerance"]
+    # Пакет ЭТК 04.12 (item 5): set-up nominals live in the header fields, not in the step text.
     first = steps[0]["text"]
-    assert "Lрез = 4855 мм" in first and "L = 4800 мм" in first and "0…+10 мм" in first and "А 30, В 25" in first
+    assert "Lрез по шапке операции" in first and "по эскизу операции" in first
+    assert all(value not in first for value in ("4855", "4800", "0…+10", "А 30"))
+    assert (cut["fields"]["lengthKd"], cut["fields"]["finishedLength"], cut["fields"]["lPlusA"], cut["fields"]["lPlusB"],
+            cut["fields"]["drawingTolerance"], cut["fields"]["cutTolerance"]) == ("4855мм", 4800, 30, 25, "0…+10 мм", "0…+5 мм")
     assert not any(step["text"].startswith("Сторона") for step in steps)  # sizes are in the sketch and the tolerance
     assert "штангенциркул" in control["text"].casefold()
 
@@ -101,8 +105,12 @@ def test_cut_tolerance_binds_length_and_strip_program_of_each_side():
 def test_cut_keeps_blocking_notes_for_unconfirmed_strip_programs():
     hfm = _build(deepcopy(BATCH["КБ3"]))["operations"][0]
     text = " ".join(step["text"] for step in hfm["card"]["steps"])
-    assert text.count("размер обрезки прямой оплётки до отворота не задан") == 2
-    assert "Опорную гильзу обжать после полной разделки" in text
+    # Пакет ЭТК 04.12 (item 3): the HFM braid gap is said once — the blocking «не задано» of the cut's tolerance.
+    assert "до отворота" not in text
+    [control] = [step for step in hfm["card"]["steps"] if step["kind"] == "Контроль"]
+    assert control["tolerance"].endswith("; HFM, стороны А и В: длина прямой оплётки до отворота — не задано")
+    assert json.dumps(hfm, ensure_ascii=False).count("до отворота") == 1
+    assert "Стороны А и В (HFM): опорную гильзу обжать после полной разделки" in text
     assert "4 кабеля на сборку" in text
     unknown = _build(deepcopy(FRESH["КБ1"]))["operations"][0]  # fixture X/Y/Z cannot form a program
     control = next(step for step in unknown["card"]["steps"] if step["kind"] == "Контроль")
@@ -119,18 +127,30 @@ def test_labels_and_protective_tube_are_resolved_once():
     assert "по таблице «Результат»" in printed[0]["text"]
     assert not any(mark["text"] in printed[0]["text"] for mark in config["coax"]["marks"])
     assert "Номер программы и параметры печати — не задано" in printed[0]["text"]
-    assert printed[-1]["tolerance"] == "СТО ФРАК-001-2026, раздел 4.6"
+    # Пакет ЭТК 04.12: what to compare the print with — kinds and pieces of the result table, the tape.
+    assert printed[-1]["tolerance"] == "по таблице «Результат» (3 вида, 3 шт. на изделие); лента 18 мм; СТО ФРАК-001-2026, раздел 4.6"
     label = ops["INS_MARK_LABEL"]["card"]["steps"]
-    assert "у разъёма А, не ближе 100 мм от разъёма" in label[0]["text"]
-    assert "прозрачную ТУТ" in label[1]["text"]
-    assert label[-1]["tolerance"] == "не ближе 100 мм от разъёма; СТО ФРАК-001-2026, раздел 4.6"
+    assert label[0]["text"] == ("Наклеить этикетки на чистую сухую оболочку ровной обёрткой, без складок и отслоения краёв: "
+                                "среднюю — на середину кабеля; концевые — у разъёмов А и В, не ближе 100 мм от разъёма.")
+    assert not any(mark["text"] in step["text"] for mark in config["coax"]["marks"] for step in label)
+    assert label[1]["text"].startswith("Надвинуть предварительно надетую прозрачную ТУТ по центру каждой этикетки "
+                                       "(центральную 55 мм — на среднюю этикетку, концевые 35 мм — на концевые)")
+    assert label[-1]["tolerance"] == (
+        "средняя — L/2 = 2400 ±50 мм от конца сборки (принято технологом по умолчанию 04.12.2026); "
+        "концевые — не ближе 100 мм от разъёма; этикетка ≤ 25 мм (концевые), ≤ 45 мм (средняя); ТУТ перекрывает её "
+        "≥ 5 мм с каждой стороны (принято технологом по умолчанию 04.12.2026); СТО ФРАК-001-2026, раздел 4.6")
     put_on = ops["INS_TUT"]["card"]["steps"]
-    assert put_on[-1]["tolerance"] == ("ТУТ 4/2мм, прозрачная: 2 отрезка по 35 мм (концевые), "
-                                       "1 отрезок по 55 мм (центральные) на сборку")
+    assert put_on[-1]["tolerance"] == "3 шт. на сборку (35 мм ×2, 55 мм ×1); надрывы и проколы не допускаются"
     cut = ops["CUT_TUT_short"]["card"]["steps"]
     assert [step["text"] for step in cut[1:3]] == ["Нарезать ТУТ 4/2мм, прозрачная: 30 отрезков по 35 мм (концевые).",
                                                     "Нарезать ТУТ 4/2мм, прозрачная: 15 отрезков по 55 мм (центральные)."]
-    assert "допуск длины не задан" in cut[3]["tolerance"]
+    assert cut[3]["tolerance"] == ("35 мм (концевые); 55 мм (центральные); "
+                                   "±1 мм (принято технологом по умолчанию 04.12.2026)")
+    heat = ops["HEAT_TYT_short"]["card"]["steps"]
+    assert heat[-1]["tolerance"].startswith("этикетка ≤ 25 мм (концевые), ≤ 45 мм (средняя); ТУТ перекрывает её ≥ 5 мм")
+    assert all("не задан" not in step["tolerance"] for code in ("CUT_TUT_short", "INS_TUT", "INS_MARK_LABEL",
+                                                                "HEAT_TYT_short", "PRINT_MARK_LABEL")
+               for step in ops[code]["card"]["steps"] if step["kind"] == "Контроль")
 
 
 def test_heat_keeps_the_material_requirement_and_splits_label_and_joint():
@@ -155,7 +175,7 @@ def test_plain_tube_uses_the_article_and_the_saved_length():
     ops = _build(config)["operations"]
     put_on = next(op for op in ops if op["type"] == "coaxInsTut")
     assert put_on["card"]["steps"][0]["text"] == "Надеть ТУТ 4/2мм, прозрачная до монтажа разъёмов: 2 отрезка по 20 мм на сборку."
-    assert put_on["card"]["steps"][-1]["tolerance"] == "ТУТ 4/2мм, прозрачная: 20 мм ×2"
+    assert put_on["card"]["steps"][-1]["tolerance"] == "2 шт. по 20 мм на сборку; надрывы и проколы не допускаются"
     steps = json.dumps([op["card"]["steps"] for op in ops if op["type"] in COMMON], ensure_ascii=False)
     assert "купить" not in steps and "Доставка" not in steps
     heat = next(op for op in ops if op["type"] == "coaxHeat")
