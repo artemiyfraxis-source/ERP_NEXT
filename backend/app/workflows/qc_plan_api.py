@@ -21,7 +21,7 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.launchable import stage_name
 from app.modules.production.traceability import InstrumentKind
-from app.modules.production.vswr import VERDICT_NAMES, VswrMeasurement, VswrVerdict, list_vswr_for_task
+from app.modules.production.vswr import VswrMeasurement, VswrVerdict, list_vswr_for_task, verdict_name
 from app.modules.techcards.etk_builder import VSWR_METHOD, vswr_in_sample
 from app.modules.techcards.td_sto import section_designation, sto_defects, sto_reference, sto_section_defects
 from app.shared.clock import moscow_now
@@ -132,7 +132,7 @@ def _vswr_progress(uow_factory, task, control: Mapping[str, Any], norm: Mapping[
             measured += position in required
             units.append({"position": position, "serial_number": serial.serial_number,
                           "factory_number": serial.factory_number, "verdict": item.outcome.value,
-                          "verdict_name": VERDICT_NAMES[item.outcome], "max_vswr": _num(item.max_vswr),
+                          "verdict_name": verdict_name(item), "max_vswr": _num(item.max_vswr),
                           "instrument_id": str(item.instrument_id)})
     peaks = [unit["max_vswr"] for unit in units if unit["max_vswr"] is not None]
     shown = _norm_result(norm)

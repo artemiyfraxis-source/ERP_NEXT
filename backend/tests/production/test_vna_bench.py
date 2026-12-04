@@ -29,6 +29,26 @@ def test_session_steps_follow_the_agent_order():
     assert "0,56 Н·м" in steps[1]["label"]   # SMA cable plug on the 3,5 mm ACM port: the SMA torque (11.2)
 
 
+def _cables(*numbers):
+    return [dict(instrument_id=f"c{i}", end="B", **({"port_adapter": dict(instrument_id=f"p{i}", inventory_number=n,
+                                                                            end="A")} if n else {}))
+            for i, n in enumerate(numbers)]
+
+
+def test_acm_torque_follows_the_port_adapters_in_the_calibration():
+    """СТО прил. Б: the ACM on the 3,5 мм port adapters СИ.006/СИ.007 — 3,5 мм to 3,5 мм, 0,9 Н·м; on the SMA cable
+    plugs — 0,56 Н·м; each port by its own cable."""
+    both = bench.calibration_steps({**SNAPSHOT, "cables": _cables("СИ.006", "СИ.007")})[1]["label"]
+    assert "СИ.006 (порт 1) и СИ.007 (порт 2)" in both and "0,9 Н·м" in both and "0,56" not in both
+    none = bench.connect_acm_text({**SNAPSHOT, "cables": _cables(None, None)})
+    assert none == bench.CONNECT_ACM and "0,56 Н·м" in none and "0,9" not in none
+    mixed = bench.connect_acm_text({**SNAPSHOT, "cables": _cables("СИ.006", None)})
+    assert "порт 1 АКМ — к внешнему концу СИ.006 (3,5 мм — 3,5 мм, 0,9 Н·м" in mixed
+    assert "порт 2 АКМ — к кабелю порта 2 (вилка SMA, 0,56 Н·м)" in mixed
+    other = bench.connect_acm_text({**SNAPSHOT, "cables": _cables(None, "СИ.007")})
+    assert "порт 1 АКМ — к кабелю порта 1 (вилка SMA, 0,56 Н·м)" in other and "СИ.007 (3,5 мм — 3,5 мм, 0,9 Н·м" in other
+
+
 def test_item_screens_carry_every_traced_parameter():
     steps = bench.item_steps(bench.adapter_profile(), screen("adapter"), "Развёртка", bench.run("instrument"))
     applied = steps[1]["args"]

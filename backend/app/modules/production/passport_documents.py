@@ -331,7 +331,7 @@ class RegisterItem:
     techcard_revision: int | None
     position: int
     factory_number: str | None
-    verdict: str | None          # вердикт последнего замера; None — не измерено
+    verdict: str | None          # готовность последнего замера (`vswr.readiness`: pass|fail|border|held); None — не измерено
     measured_at: datetime | None
     document: PassportDocument | None
     measurement_id: UUID | None = None   # id последнего замера (основание паспорта сборки)
@@ -351,6 +351,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     )
     from .qc_items import ReviewState
     from .traceability import DefectDisposition, SerialStatus
+    from .vswr import readiness
 
     measured = select(ProductionSerialRow.task_id).join(
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
@@ -375,14 +376,15 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     latest: dict[UUID, tuple[int, str, datetime]] = {}
     latest_id: dict[UUID, UUID] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, verdict, loss, at, measurement_id in session.execute(select(
+        for serial_id, attempt, verdict, loss, at, measurement_id, manual, meta in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
                 ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
                 ProductionVswrMeasurementRow.measured_at, ProductionVswrMeasurementRow.id,
+                ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                # Готовность — худшее из КСВН и затухания (0226).
-                latest[serial_id] = (attempt, "fail" if loss == "fail" else verdict, at)
+                # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
+                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta), at)
                 latest_id[serial_id] = measurement_id
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}

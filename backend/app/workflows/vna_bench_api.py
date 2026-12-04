@@ -82,8 +82,9 @@ from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, 
                                                                VnaSessionRow, protocol)
 from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel,
                                                 closed_unrestored, resolved_profile)
-from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
-                                         border_decision, record_vswr)
+from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, RecordVswrCommand, VswrFileInput,
+                                         awaiting_controller, awaits_confirmation, border_decision, confirm_pass,
+                                         confirmation_reason, readiness, record_vswr)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
@@ -639,6 +640,32 @@ def _controller_decision(uow, decided):
         .order_by(measurement.attempt).limit(1)).first()
 
 
+def _confirmation_required(adapters) -> str:
+    """СТО ФРАК-002 (#1151): why a КБ pass through these stand adapters is only advisory — a simple adapter whose maker
+    data are not confirmed (the plan's «Требуется согласование метода»); "" — none. Old sessions: by the adapter reason."""
+    numbers = [a.get("inventory_number") or a.get("number") for a in adapters or ()
+               if a.get("unconfirmed") or str(a.get("reason") or "").startswith("данные производителя не подтверждены")]
+    if not numbers:
+        return ""
+    return (f"замер через переход {', '.join(numbers)} без подтверждённых данных производителя — "
+            "план «Требуется согласование метода»")
+
+
+def _pass_confirmation(uow, decided):
+    """The controller's confirmation (`confirm_pass`) of a КБ pass held for it: the manual attempt after the bench
+    item's measurement that names it in `confirmation_of`; None — not confirmed yet."""
+    if decided.verdict != "pass" or not decided.result.get("confirmation_required") or decided.vswr_measurement_id is None:
+        return None
+    measurement = ProductionVswrMeasurementRow
+    source = uow.session.get(measurement, decided.vswr_measurement_id)
+    if source is None:
+        return None
+    later = uow.session.scalars(select(measurement).where(
+        measurement.serial_id == source.serial_id, measurement.verdict_manual.is_(True),
+        measurement.attempt > source.attempt).order_by(measurement.attempt))
+    return next((m for m in later if (m.file_meta or {}).get("confirmation_of") == str(source.id)), None)
+
+
 # ---- adapters between the stand's cables and the item (owner, 01.12.2026) ------------------------------------------------
 # The stand always works with its two test cables (SMA ends); any other item connector goes through an adapter from the
 # registry, and ERP removes the adapter by its own characterization file `.s2p` (T-matrices, СТО 12.2.2). An adapter
@@ -805,6 +832,8 @@ def _adapter_chain(uow, row, ends: list[tuple[str, str]], rows, today: date | No
                                                   row.snapshot.get("vna_model") or bench.VNA_MODEL))
             found.append(dict(problem=problem, side="left" if index == 0 else "right", end=ends[index][0],
                               instrument_id=str(instrument_id), number=card.inventory_number, name=card.name,
+                              # СТО ФРАК-002 (#1151): maker data not confirmed — the «Годно» is held for the controller.
+                              unconfirmed=rf_data_unconfirmed(details[instrument_id]),
                               reversed=reversed_, order=order, text=" – ".join(_face_text(f) for f in faces),
                               file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
                               sha256=hashlib.sha256(file.content).hexdigest() if file else None,
@@ -970,6 +999,14 @@ class _Decision:
         self.verdict, self.verdict_reason = data["verdict"], data["reason"]
 
 
+class _Confirmation:
+    """The controller's confirmation of an ad-hoc assembly's held pass (`result.confirmation`), shaped like the КБ's
+    confirmed attempt for the view."""
+
+    def __init__(self, data: dict):
+        self.inspector_name, self.verdict_reason = data["by"], data["reason"]
+
+
 def _adhoc_decision(decided):
     data = decided.result.get("decision") if decided.kind == "adhoc" else None
     return _Decision(data) if data else None
@@ -1046,6 +1083,11 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         decision = (_controller_decision(uow, decided) if run["kind"] == "assembly"
                     else _adhoc_decision(decided) if run["kind"] == "adhoc" else None)
         unjudged = run["kind"] == "adhoc" and decided.verdict == "not_judged" and decided.result.get("no_norm")
+        confirmation = (_pass_confirmation(uow, decided) if run["kind"] == "assembly"
+                        else _Confirmation(decided.result["confirmation"]) if run["kind"] == "adhoc"
+                        and decided.result.get("confirmation") else None)
+        held = (run["kind"] in ("assembly", "adhoc") and decided.verdict == "pass" and confirmation is None
+                and bool(decided.result.get("confirmation_required")))
         needed = (decision is None and decided.verdict == "border"
                   and (decided.result.get("repeat_of") is not None if run["kind"] == "assembly"
                        else run["kind"] == "adhoc" and len(rows) >= ADHOC_CONNECTIONS)) or (decision is None and bool(unjudged))
@@ -1059,6 +1101,12 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                        final=final or decision is not None,
                        # КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026).
                        decision_needed=needed,
+                       # «Годно» через переход без подтверждённых данных (СТО ФРАК-002, #1151): совещательное — паспорт и
+                       # приёмка только после подтверждения контролёра с причиной.
+                       confirmation_needed=held,
+                       confirmation_text=decided.result.get("confirmation_required") if held else None,
+                       confirmed_by=(dict(name=confirmation.inspector_name, reason=confirmation.verdict_reason)
+                                     if confirmation is not None else None),
                        # Сверка поправки S2VNA на переходы с расчётом ERP по последнему подключению (владелец 02.12.2026).
                        instrument_check=_instrument_check_view(decided.result.get("instrument_check")))
         if run.get("pair"):   # T6: each half's own verdict and widened U (the run's verdict is the worse half)
@@ -1284,7 +1332,8 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
             return {"rows": [], "truncated": False}
         m, s, t = ProductionVswrMeasurementRow, ProductionSerialRow, ProductionTaskRow
         # Only the journal's columns: no curve (`trace`, `traces`) or file bodies of up to 500 measurements.
-        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.loss_verdict, m.max_vswr, m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
+        query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.loss_verdict, m.verdict_manual, m.file_meta, m.max_vswr,
+                        m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
                         s.factory_number, s.serial_number, s.position, t.name, t.item, t.project, t.number)
                  .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
@@ -1296,7 +1345,8 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
         rows = [dict(id=str(r.id), measured_at=as_utc(r.measured_at), factory_number=r.factory_number,
                      serial_number=r.serial_number, product=r.name, item=r.item, project=r.project,
                      task_number=r.number, position=r.position, attempt=r.attempt,
-                     verdict="fail" if r.loss_verdict == "fail" else r.verdict,
+                     # «held» — «Годно», ждущее подтверждения контролёра (`vswr.readiness`).
+                     verdict=readiness(r.verdict, r.loss_verdict, r.verdict_manual, r.file_meta),
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
                      operator=r.inspector_name) for r in found[:HISTORY_LIMIT]]
@@ -1312,15 +1362,16 @@ RECOVERY_TEXT = ("Ответ ВАЦ потерян — нажмите «Восс
                  "настройки оператора")
 
 
-def _act(factory, session_id, principal, now, action, *, recovery=False):
+def _act(factory, session_id, principal, now, action, *, recovery=False, admin_ok=False):
     """Run one session change under the session lock and answer the full state.
-    A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored."""
+    A session whose device answer was lost accepts only recovery (the abort endpoint) until it is restored.
+    `admin_ok`: an administrator may act on someone else's session too (journaled under his name)."""
     with _refusals():
         with factory() as uow:
-            _owned(uow, session_id, principal, admin_ok=recovery)
+            _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
         _expire(factory, now, session_id=session_id)
         with factory() as uow:
-            row = _owned(uow, session_id, principal, admin_ok=recovery)
+            row = _owned(uow, session_id, principal, admin_ok=recovery or admin_ok)
             repository = VnaSessionRepository(uow.session)
             repository.lock(row)
             if row.state == "recovery_required" and not recovery:
@@ -1863,7 +1914,9 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     low_hz, high_hz = band_hz
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
+    # СТО ФРАК-002 (#1151): an adapter without confirmed maker data makes the bench «Годно» advisory (`_assembly`).
     adapter.update(correction=False, reason="", evidence="", gamma_bound=None, gamma_source="",
+                   unconfirmed=rf_data_unconfirmed(rf),
                    split_gamma=None, split_partner=None, file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
                    sha256=hashlib.sha256(file.content).hexdigest() if file else None)
     data = None
@@ -3456,6 +3509,48 @@ def decide(session_id: UUID, item_id: str, payload: DecisionInput, principal: Pe
     return _act(factory, session_id, principal, now, action)
 
 
+class ConfirmInput(Version):
+    # The same reason text as the ОТК session's method agreement (`vna_measurement_api.StartInput.qualification_reason`).
+    reason: str = Field(default="", max_length=CONFIRMATION_REASON_MAX)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/confirm")
+def confirm(session_id: UUID, item_id: str, payload: ConfirmInput, principal: Person, now: Now, factory: Factory):
+    """«Подтвердить годность» (СТО ФРАК-002, #1151): КБ через простой переход без подтверждённых данных — «Годно» стенда
+    совещательное; контролёр ОТК (право правки ОТК, как у сессии ОТК) подтверждает его с причиной — попытка изделия с
+    вердиктом рукой контролёра (`confirm_pass`), запись в журнал; только тогда приёмка по замеру и паспорт."""
+    def action(uow, repository, row):
+        _planar_only(row)
+        _version(row, payload.version)
+        run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] in ("assembly", "adhoc")), None)
+        if run is None:
+            raise KeyError("Изделие сеанса не найдено")
+        rows = repository.items(row.id, item_id)
+        last = rows[-1] if rows else None
+        if last is None or last.verdict != "pass" or not last.result.get("confirmation_required"):
+            raise Refusal("not_final", "Подтверждать нечего: замер изделия не ждёт подтверждения контролёра")
+        actor = Actor(id=principal.actor.id, name=principal.actor.name, department=principal.actor.department)
+        if run["kind"] == "adhoc":
+            # Сборка из базы — без задания и без попытки в «Замерах КСВН»: подтверждение хранится на её строке, как решение.
+            if last.result.get("confirmation"):
+                raise Refusal("stale", "Годность этой сборки уже подтверждена")
+            text = confirmation_reason(payload.reason)
+            reason = f"Подтверждение контролёра: {text} ({last.result['confirmation_required']})"
+            last.result = {**last.result, "confirmation": dict(by=actor.name, at=as_utc(now).isoformat(), reason=reason)}
+            uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vswr_pass_confirmed",
+                                     actor=actor, occurred_at=now,
+                                     details={"run_id": item_id, "item_id": str(last.id), "reason": text,
+                                              "held_because": last.result["confirmation_required"]}))
+            uow.session.flush()
+            return
+        if _pass_confirmation(uow, last) is not None:
+            raise Refusal("stale", "Годность этого изделия уже подтверждена")
+        confirm_pass(UUID(run["task_id"]), run["product_position"], payload.reason, actor, now, uow,
+                     expected_id=last.vswr_measurement_id)
+    # Не только тот, кто мерил: подтверждает и администратор (как остановку чужого сеанса) — запись в журнале от его имени.
+    return _act(factory, session_id, principal, now, action, admin_ok=True)
+
+
 ADHOC_VERDICT_NAMES = {"pass": "Годно", "fail": "Не годно"}
 
 
@@ -3476,6 +3571,10 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         verdict = decision.verdict if decision else last.verdict
         if verdict not in ADHOC_VERDICT_NAMES:
             raise Refusal("not_final", "Паспорт — после окончательного решения по сборке")
+        confirmation = last.result.get("confirmation")
+        if not decision and last.result.get("confirmation_required") and not confirmation:
+            raise Refusal("not_final", "Паспорт — после подтверждения контролёра: "
+                                       + last.result["confirmation_required"])
         worst = max(group, key=lambda it: it.result["worst_vswr"])
         desc, measured_at = run["adhoc"], as_utc(last.created_at).astimezone(MOSCOW)
         norm = {**_norm_result(desc["norm"]), "basis": ADHOC_BASIS}
@@ -3484,7 +3583,7 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         ends = [dict(side=end["side"], article=end["article"], vswr_text=end["vswrText"], vswr=end["vswr"],
                      max_ghz=end["maxGhz"]) for end in desc["norm"]["ends"]]
         inspector = dict(id=row.snapshot["operator"]["id"], name=row.snapshot["operator"]["name"])
-        reason = decision.verdict_reason if decision else ""
+        reason = decision.verdict_reason if decision else (confirmation or {}).get("reason", "")
         measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
                            max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
                            norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
@@ -4226,6 +4325,9 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     assembly = _run_assembly(row, item)
     adapters = assembly.get("adapters") or []
     notes = [_adapter_note(a) for a in adapters if not a.get("correction", True)]
+    held = _confirmation_required(adapters)
+    if held:
+        settings["automatic_acceptance"] = False
     if adapters:
         # 12.5.4: the adapter files and their SHA-256 go with the record; an adapter not corrected is said so (изм. 1).
         provenance = [dict(side=a["side"], order=a["order"], inventory_number=a["inventory_number"],
@@ -4257,10 +4359,13 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
         loss_norm_db=measured_loss_norm(assembly["norm"]),
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
-        reason=assembly.get("band_note") or "",
+        reason=assembly.get("band_note") or "", confirmation_required=held,
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
-    # Результат изделия на стенде — худшее из КСВН и затухания (0226).
-    _add(repository, row, command, artifact.id, item, measurement.outcome.value, dict(
+    # Результат изделия на стенде — худшее из КСВН и затухания (0226); «Годно», ждущее контролёра, остаётся «Годно» на
+    # стенде с пометкой (его `outcome` для приёмки — не годен, пока контролёр не подтвердит).
+    waiting = awaits_confirmation(measurement)
+    _add(repository, row, command, artifact.id, item, "pass" if waiting else measurement.outcome.value, dict(
+        **({"confirmation_required": held} if waiting else {}),
         measurement_id=str(measurement.id), attempt=measurement.attempt, max_vswr=float(measurement.max_vswr),
         max_vswr_mhz=float(measurement.max_vswr_mhz),
         reason="; ".join(filter(None, (measurement.verdict_reason, *notes))),
@@ -4300,9 +4405,11 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
                   else "На границе допуска — перемерьте: поверните разъём на 120° и подключите снова")
     else:
         verdict = "pass" if worst <= limit else "fail"
+    # СТО ФРАК-002 (#1151): «Годно» через переход без подтверждённых данных — совещательное, паспорт после подтверждения.
+    held = _confirmation_required(desc.get("adapters")) if verdict == "pass" else ""
     _add(repository, row, command, artifact.id, item, verdict, dict(
         worst_vswr=worst, worst_mhz=mhz, norm_vswr=limit, uncertainty=u, reason=reason, band_mhz=plan_card["band_mhz"],
-        temperatures=command.result["temperatures"]), now)
+        temperatures=command.result["temperatures"], **({"confirmation_required": held} if held else {})), now)
     return {}
 
 

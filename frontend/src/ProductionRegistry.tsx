@@ -23,7 +23,7 @@ const STATUS_TONE: Record<RegistryStatus, Tone> = {
   "В работе": "neutral", "Принято ОТК": "success", "Сдано на ГП": "info", "Брак": "danger", "На доработке": "warning",
   [CANCELLED_STATUS]: "neutral",
 };
-const VERDICT_TONE: Record<string, Tone> = { pass: "success", border: "warning", fail: "danger" };
+const VERDICT_TONE: Record<string, Tone> = { pass: "success", border: "warning", fail: "danger", held: "warning" };
 /** Методики строки плана («ОТК → Методики»): СТО, названные в «Основании» строки (так коаксиальный осмотр сам приводит к
  *  СТО ФРАК-003-2026); КСВН и паспорт — всегда метод СТО ФРАК-002 и критерии СТО ФРАК-003; прочее без названия — СТО ФРАК-001. */
 const DOC_BY_NUMBER = { "001": "sto-001", "002": "sto-002", "003": "sto-003" } as const;

@@ -1481,6 +1481,9 @@ export interface VswrMeasurement {
   /** «border» — на границе допуска (±U ВАЦ от нормы), решение после повтора в 3 подключениях. */
   verdict: "pass" | "fail" | "border";
   verdict_name: string;
+  /** «Годно» через переход без подтверждённых данных — ждёт подтверждения контролёра ОТК (СТО ФРАК-002); тогда
+   *  `verdict` — «border»: ни приёмки, ни паспорта. */
+  awaits_confirmation?: boolean;
   verdict_manual: boolean;
   verdict_reason: string;
   /** Решение сервера по СТО ФРАК-002-2026 п. 13.3: «border» — КСВН в пределах ±U ВАЦ от нормы, нужен повтор (3 подключения). */
@@ -1640,7 +1643,7 @@ export interface CableAssemblyPassport {
 
 /** «Производство» → «Паспорта»: строка на проект. */
 export interface PassportProject { project: string; customer: string | null; items: number; passports: number; issued: number; last_date: string | null }
-export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box";
+export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "unmeasured" | "no_number" | "not_accepted" | "accepted_open_box" | "held";
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;

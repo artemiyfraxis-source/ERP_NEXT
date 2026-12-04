@@ -36,7 +36,7 @@ from .traceability import (
     SerialUnit,
     factory_number_key,
 )
-from .vswr import VswrMeasurement, VswrVerdict
+from .vswr import VswrMeasurement, VswrVerdict, awaits_confirmation
 
 
 class ReviewState(str, Enum):
@@ -376,6 +376,8 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
                 problems.append("КСВН на границе допуска — нужен повтор")
             elif vswr.verdict is not VswrVerdict.PASS:
                 problems.append("КСВН не годен")
+            elif awaits_confirmation(vswr):
+                problems.append("КСВН годен через переход без подтверждённых данных — нужно подтверждение контролёра")
             elif vswr.outcome is not VswrVerdict.PASS:
                 problems.append("Затухание выше нормы")
         elif item.result != "ok":

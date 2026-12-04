@@ -77,7 +77,22 @@ const pairItem = { id: "i1", version: 4, target: pairTarget, plan: pairPlan, con
 pairItem.verdict.pair_series = "BNC";
 pairItem.verdict.halves = [{ instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.084, worst_mhz: 2800, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },
   { instrument_id: "si-051", number: "СИ.051", verdict: "pass", worst_vswr: 1.121, worst_mhz: 3100, split_u: null }];
+// КБ через переход без подтверждённых данных (СТО ФРАК-002, #1151): «held-before» — ответ сервера до правки (без полей
+// подтверждения), «held» — «Требует подтверждения контролёра», «held-confirmed» — подтверждено с причиной.
+const kbPlan = { ...plan, screen_name: "ОТК — кабельная сборка", band_mhz: [1, 6000], points: 573, norm_vswr: 2.0, norm_source: "ЭТК 591К.3.КБ1",
+  uncertainty: 0.78, connection_hint: "Изделие ПЗ-0001/3: сторона А — к порту 1 через СИ.050 и СИ.054, сторона Б — к порту 2 через СИ.051 и СИ.055." };
+const heldWhy = "замер через переход СИ.054, СИ.055 без подтверждённых данных производителя — план «Требуется согласование метода»";
+const kbItem = (verdict) => ({ id: "i1", version: 6, target: kb, plan: kbPlan, connections_total: 1,
+  connections: [{ no: 1, status: "passed", max_vswr: 1.08, max_mhz: 5400, measured_at: at("15:00") }],
+  trace: trace.filter((p) => p.mhz <= 6000).map((p) => ({ ...p, vswr: p.vswr + 0.03 })),
+  verdict: { code: "pass", worst_vswr: 1.08, worst_mhz: 5400, norm_vswr: 2.0, uncertainty: 0.78,
+    reason: "поправка на переход СИ.054 не внесена: данные производителя не подтверждены — неопределённость расширена", final: true, ...verdict },
+  refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null });
 const scenarios = {
+  "held-before": { device, calibration: validCal, due, session: session({ items: [kbItem({})] }) },
+  held: { device, calibration: validCal, due, session: session({ items: [kbItem({ confirmation_needed: true, confirmation_text: heldWhy })] }) },
+  "held-confirmed": { device, calibration: validCal, due, session: session({ items: [kbItem({ confirmation_needed: false, confirmation_text: null,
+    confirmed_by: { name: "Артемий", reason: `Подтверждение контролёра: переходы проверены по паспорту поставщика (${heldWhy})` } })] }) },
   pair: { device, calibration: validCal, due, session: session({ items: [pairItem] }) },
   idle: { device: { ...device, s2vna_ready: false, warmup_min: 28 }, calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "нет — сеанс не открыт", temperatures: null }, due, session: null },
   steps: { device, calibration: { ...validCal, valid: false, reason: "калибровка выполнена, проверка не закончена" }, due, session: session({
@@ -152,7 +167,9 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   let scenario = "idle";
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
-    const body = url.pathname.endsWith("/resolve") ? { candidates: [scenario === "kb" ? kb : target] } : url.pathname.endsWith("/plan") ? (scenario === "pair" ? pairPlan : plan)
+    const kbScenario = scenario === "kb" || scenario.startsWith("held");
+    const body = url.pathname.endsWith("/resolve") ? { candidates: [kbScenario ? kb : target] } : url.pathname.endsWith("/plan")
+      ? (scenario === "pair" ? pairPlan : scenario.startsWith("held") ? kbPlan : plan)
       : url.pathname.endsWith("/screens") ? { screens } : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
@@ -168,6 +185,12 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();
       await (name === "kb" ? page.getByRole("button", { name: "Открыть сеанс для КБ" }) : page.getByText("На границе допуска")).waitFor();
+    }
+    if (name.startsWith("held")) {
+      await page.getByLabel("Скан этикетки или номер").fill("ПЗ-0001/3");
+      await page.getByRole("button", { name: "Найти" }).click();
+      await page.locator(".vna-verdict-word").waitFor();
+      if (name === "held") await page.getByLabel("Причина подтверждения").fill("переходы проверены по паспорту поставщика");
     }
     if (name === "pair") {
       await page.getByText(/^Оснастка и частота/).click();

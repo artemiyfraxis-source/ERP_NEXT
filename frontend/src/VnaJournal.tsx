@@ -10,6 +10,7 @@ import "./VnaJournal.css";
 
 const VERDICT: Record<VnaHistoryRow["verdict"], { text: string; tone: string }> = {
   pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" }, border: { text: "на границе", tone: "tone-warn" },
+  held: { text: "ждёт подтверждения контролёра", tone: "tone-warn" },
 };
 
 /** Момент замера по Москве (сервер отдаёт UTC): «27.11 12:10». */

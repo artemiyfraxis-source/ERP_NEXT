@@ -287,6 +287,8 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_serials", "status"): "В работе",
     # 0228: a seeded task judges ОТК by its pinned revision (no «Обновить норму ОТК»; CHECK: newer than the pin).
     ("production_tasks", "qc_norm_revision"): None,
+    # 0239: a seeded task is not «Выполнено» — no closure moment, author or basis (CHECK: all three only when done).
+    **{("production_tasks", name): None for name in ("finished_at", "finished_by", "finish_basis")},
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",
