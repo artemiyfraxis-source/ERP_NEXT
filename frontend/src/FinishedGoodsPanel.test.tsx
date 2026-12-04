@@ -35,14 +35,32 @@ describe("Склад → Готовая продукция", () => {
 
   it("shows pieces per state by project and КБ, read-only, with what waits for acceptance", async () => {
     render(<FinishedGoodsPanel />);
-    expect(await screen.findByText("591К.3 · Заказчик — в пр-ве 10 · принято 18 · упак. 7 · отгр. 5")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "в производстве 10 шт, принято складом 18 шт, упаковано 7 шт, отгружено 5 шт" })).toBeInTheDocument();
+    expect(await screen.findByText("591К.3 · Заказчик — в производстве 10 · принято складом 18 · упаковано 7 · отгружено 5")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: /Принято складом/ })).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.getByText("ГП.26.0000001")).toBeInTheDocument();
     expect(screen.getByText("4", { selector: ".tone-warn" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Принять|Упаковать|Отгрузить/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Ждёт приёмки · 1" }));
     expect(screen.queryByText("ГП.26.0000001")).not.toBeInTheDocument();
     expect(screen.getByText("КБ7", { selector: "strong" })).toBeInTheDocument();
+  });
+
+  it("opens on what needs attention; «Все» brings back КБ that are only in production, and no column of dashes", async () => {
+    const quiet = { ...good, id: "g3", item_index: "КБ9", name: "Только в цехе", ordered: "8", accepted: "0", shipped: "0", remaining: "0", sent: "0", grn: null, received_at: null };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/shipping/goods") return json({ goods: [good, quiet] });
+      if (url === "/api/shipping/finished-goods/from-production") return json({ rows: [] });
+      return json({});
+    }));
+    render(<FinishedGoodsPanel />);
+    expect(await screen.findByText("КБ1", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.queryByText("КБ9", { selector: "strong" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: /Ждёт приёмки/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("—")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Все · 2" }));
+    expect(screen.getByText("КБ9", { selector: "strong" })).toBeInTheDocument();
   });
 
   it("links to the steps of «Приёмка с производства» (экран «Отгрузка» убран 29.10)", async () => {
