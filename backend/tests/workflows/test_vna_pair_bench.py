@@ -22,7 +22,8 @@ from app.modules.production import vna_bench as bench
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
 from app.workflows import vna_bench_api as bench_api
-from tests.identity.test_api_tokens import tokens_api  # noqa: F401
+from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
+from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_api import production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import capture  # noqa: F401
 from tests.workflows.test_vna_bench_api import (calibrate, env, measure, port, post, session_path,  # noqa: F401
@@ -53,7 +54,7 @@ def pair_card(env, number, faces, name="Переход коаксиальный 
     return card_id
 
 
-def pair_bench(env, gamma_a=0.01, gamma_b=0.008, *, asymmetric=0.0):
+def pair_bench(env, gamma_a=0.01, gamma_b=0.008, *, asymmetric=0.0, b_above_3_5_ghz=None):
     """СИ.050 (BNC вилка – SMA вилка: its SMA is side 2, turned) + СИ.051 (BNC розетка – SMA розетка), screwed by BNC
     and swept SMA to SMA straight on the cables (no fixtures)."""
     view = calibrate(env)
@@ -65,7 +66,11 @@ def pair_bench(env, gamma_a=0.01, gamma_b=0.008, *, asymmetric=0.0):
     def sweep(profile):
         from tests.workflows.test_vna_bench_api import grid
         f = grid(profile)
-        joined = cascade([half(f, gamma_a, 1), half(f, gamma_b, 2)])
+        b = half(f, gamma_b, 2)
+        if b_above_3_5_ghz is not None:   # B's SMA end worse at the top of the band
+            b = TwoPort(b.frequencies, b.s11, b.s21, b.s12, tuple(
+                complex(b_above_3_5_ghz) if hz > 3.5e9 else v for hz, v in zip(b.frequencies, b.s22)))
+        joined = cascade([half(f, gamma_a, 1), b])
         if asymmetric:
             joined = TwoPort(joined.frequencies, joined.s11, joined.s21, tuple(v + asymmetric for v in joined.s12),
                              joined.s22)
@@ -95,10 +100,11 @@ def test_a_pair_is_planned_measured_split_and_written_to_both_cards(env):
     pair = pair_bench(env)
     plan = post(env, session_path(pair.view, "/plan"), {"target": {**pair.target, "pair_with": None}})
     assert [c["number"] for c in plan["pair_choices"]] == ["СИ.051"]
-    assert plan["pair_choices"][0]["text"] == "BNC розетка – SMA розетка"
+    assert plan["pair_choices"][0]["text"] == "BNC розетка – SMA розетка" and plan["pair_series"] == "BNC"
     plan = post(env, session_path(pair.view, "/plan"), {"target": pair.target})
     assert plan["refusal"] is None, plan
     assert plan["band_mhz"][1] == 4000 and plan["pair_choices"][0]["instrument_id"] == str(pair.b)
+    assert plan["pair_series"] == "BNC"
     assert plan["connection_hint"] == ("Пара СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчена по BNC; SMA СИ.050 — к порту 1, "
                                        "SMA СИ.051 — к порту 2")
     measure(env, pair.view, pair.target)
@@ -106,6 +112,7 @@ def test_a_pair_is_planned_measured_split_and_written_to_both_cards(env):
     item = state(env)["session"]["items"][0]
     assert item["refusal"] is None and item["verdict"]["code"] == "pass" and item["verdict"]["final"], item
     assert (item["target"]["pair_with"], item["target"]["pair_number"]) == (str(pair.b), "СИ.051")
+    assert item["verdict"]["pair_series"] == "BNC"
     halves = item["verdict"]["halves"]
     assert [(h["number"], h["verdict"]) for h in halves] == [("СИ.050", "pass"), ("СИ.051", "pass")]
     assert halves[0]["worst_vswr"] == pytest.approx(1.0202, abs=2e-4)
@@ -299,3 +306,22 @@ def test_a_kb_through_a_split_adapter_gets_a_wider_u(env, monkeypatch):
     assert settings["deembedding"] == "T-matrix" and settings["uncertainty_extra"] > 0
     assert settings["uncertainty_extra_reason"].startswith("U расширена на ±")
     assert "за переходы по делению пары (оценка): СИ.020 — с СИ.099, |Γ| стыка ≤ 0,02" in settings["uncertainty_extra_reason"]
+
+
+def test_a_concession_on_the_partner_carries_the_bench_row_of_its_file(env):
+    """СИ.051's SMA end at VSWR 1,36 above 3,5 ГГц: a clear excess over 1,30 + U, within the 0,10 margin of a concession.
+    The run fails (the worse half); «Допуск до 4 ГГц» on СИ.051 with the session finds the run and B's own file."""
+    pair = pair_bench(env, b_above_3_5_ghz=0.36 / 2.36)
+    measure(env, pair.view, pair.target)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert [h["verdict"] for h in item["verdict"]["halves"]] == ["pass", "fail"] and item["verdict"]["code"] == "fail"
+    response = env["admin"].post(f"/api/production/instruments/{pair.b}/concession", headers=_csrf(env["admin"]),
+                                 json=dict(fmax_ghz=4, session_id=state(env)["session"]["id"]))
+    assert response.status_code == 200, response.text
+    (b_id, _, _), = files_of(env, pair.b)
+    with env["sessions"]() as session:
+        bench_row = session.scalar(select(VnaBenchItemRow))
+        concession = session.scalar(select(InstrumentConcessionRow).where(InstrumentConcessionRow.instrument_id == pair.b))
+        assert bench_row.result["pair_file_id"] == str(b_id)
+        assert (concession.file_id, concession.bench_item_id) == (b_id, bench_row.id)

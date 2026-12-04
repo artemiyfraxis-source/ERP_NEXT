@@ -1035,7 +1035,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                        # Сверка поправки S2VNA на переходы с расчётом ERP по последнему подключению (владелец 02.12.2026).
                        instrument_check=_instrument_check_view(decided.result.get("instrument_check")))
         if run.get("pair"):   # T6: each half's own verdict and widened U (the run's verdict is the worse half)
-            verdict["halves"] = decided.result.get("halves")
+            verdict.update(halves=decided.result.get("halves"), pair_series=run["pair"]["series"])
         if decision or verdict["decision_needed"]:
             # Решено контролёром или ждёт его решения: следующего подключения серии не будет.
             total = len(rows)
@@ -2671,7 +2671,8 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             except (ProductionValidationError, VnaDataError, ValueError) as error:
                 plan, meta = refused(bench.refusal_code(str(error), "invalid"), str(error))
             if choices is not None:   # only an item with a face of another series: the plan of others stays as it was
-                plan = {**plan, "pair_choices": choices}
+                # «оценка: U расширена — меры серии BNC ещё не закуплены»: the series of the pair's joint.
+                plan = {**plan, "pair_choices": choices, "pair_series": _sma_and_foreign(rf)[1][0]}
             return plan, meta
         assembly = row.snapshot.get("assembly")
         if not assembly and kb_plan is not None:
