@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "./api";
-import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StagePreview, StageWorkedConflict } from "./api";
+import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StageNotReadyItem, StagePreview, StageWorkedConflict } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 
 export const STAGE_AUTO = "авто";
@@ -48,10 +48,28 @@ function ClosePart({ items }: { items: StageCloseItem[] }) {
   </ul>;
 }
 
-/** 409 смены этапа со списком заданий с выполненной работой (сервер ждёт `confirm_cancel`). */
+/** 409 смены этапа со списком: задания с выполненной работой (сервер ждёт `confirm_cancel`) и/или КБ, не готовые к «ОТК»
+ *  (`confirm_not_ready`). */
 function workedConflict(reason: unknown): StageWorkedConflict | null {
   const detail = reason instanceof ApiError && reason.status === 409 ? reason.detail as Partial<StageWorkedConflict> | undefined : undefined;
-  return detail?.code === "worked_tasks" && Array.isArray(detail.tasks) ? detail as StageWorkedConflict : null;
+  if (detail?.code !== "worked_tasks" && detail?.code !== "not_ready") return null;
+  return Array.isArray(detail.tasks) ? detail as StageWorkedConflict : null;
+}
+
+/** КБ, не готовые к «ОТК»: из предпросмотра, а если он их не показал — из 409. */
+function notReadyRows(preview: StagePreview | null, conflict: StageWorkedConflict | null): StageNotReadyItem[] {
+  const shown = preview?.not_ready ?? [];
+  return shown.length > 0 ? shown : conflict?.not_ready ?? [];
+}
+
+function NotReadyPart({ rows }: { rows: StageNotReadyItem[] }) {
+  return <table className="stage-dialog-kbs stage-dialog-ready" aria-label="КБ, не готовые к ОТК">
+    <thead><tr><th>КБ</th><th>Изделие</th><th className="num" title="Годные последней операции">Сделано (посл. операция)</th><th className="num">Тираж</th><th className="num">В коробках</th></tr></thead>
+    <tbody>{rows.map((row) => <tr key={row.item_index}>
+      <th scope="row">{row.label || row.item_index}</th><td>{row.name || "—"}</td>
+      <td className="num">{row.made}</td><td className="num">{row.planned}</td><td className="num">{row.boxed}</td>
+    </tr>)}</tbody>
+  </table>;
 }
 
 /** «ПЗ-0083 · Жгут (операции: 12 шт сдано, коробки: 2)» — задание с выполненной работой в подтверждении. */
@@ -80,8 +98,9 @@ type StageDialogProps = {
   value: string;
   loadPreview: () => Promise<StagePreview>;
   /** `previewToken` — из предпросмотра: изменилось закрываемое с тех пор → сервер ответит 409. `confirmCancel` —
-   *  человек подтвердил отмену заданий с выполненной работой (без него сервер отвечает 409 со списком). */
-  apply: (reason: string, previewToken: string, confirmCancel: boolean) => Promise<void>;
+   *  человек подтвердил отмену заданий с выполненной работой (без него сервер отвечает 409 со списком).
+   *  `confirmNotReady` — перевод в «ОТК», хотя не всё сделано / не всё в коробках (иначе 409 `not_ready`). */
+  apply: (reason: string, previewToken: string, confirmCancel: boolean, confirmNotReady: boolean) => Promise<void>;
   onClose: () => void;
   progressOnly?: false;
 };
@@ -107,29 +126,31 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   const [busy, setBusy] = useState(false);
   // Отмена заданий с выполненной работой — только с отметкой человека; 409 со списком — та же отметка.
   const [confirmed, setConfirmed] = useState(false);
+  const [readyConfirmed, setReadyConfirmed] = useState(false);
   const [conflict, setConflict] = useState<StageWorkedConflict | null>(null);
   const loader = useRef(loadPreview);
   loader.current = loadPreview;
 
   const load = useCallback(async () => {
-    setPreview(null); setLoadError(""); setConfirmed(false);
+    setPreview(null); setLoadError(""); setConfirmed(false); setReadyConfirmed(false);
     try { setPreview(await loader.current()); }
     catch (cause) { setLoadError(failure(cause, "Предпросмотр не получен")); }
   }, []);
   useEffect(() => { setConflict(null); void load(); }, [load, project, kb, value]);
 
   const worked = workedLines(preview, conflict);
+  const notReady = notReadyRows(preview, conflict);
   const needReason = Boolean(preview?.reason_required);
   const blocked = !preview || Boolean(preview.error) || preview.direction === "none" || (needReason && !reason.trim())
-    || (worked.length > 0 && !confirmed);
+    || (worked.length > 0 && !confirmed) || (notReady.length > 0 && !readyConfirmed);
 
   async function submit() {
     if (busy || blocked) return;
     setBusy(true); setError("");
-    const flagged = (preview?.close ?? []).some((item) => item.worked);
+    const flagged = (preview?.close ?? []).some((item) => item.worked) || (preview?.not_ready ?? []).length > 0;
     // Токен 409 — когда список пришёл только с отказом (предпросмотр его не показал).
     const token = !flagged && conflict ? conflict.preview_token : preview?.preview_token ?? "";
-    try { await apply(reason.trim(), token, worked.length > 0 && confirmed); }
+    try { await apply(reason.trim(), token, worked.length > 0 && confirmed, notReady.length > 0 && readyConfirmed); }
     catch (cause) {
       const refused = workedConflict(cause);
       // Задания с выполненной работой — то же подтверждение со списком; иначе этапы могли измениться (409):
@@ -177,6 +198,12 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
           <div>Чтобы задания остались, выберите «ОТК» — изделия пойдут в ОТК по коробкам.</div>
           <label className="inline-check"><input type="checkbox" checked={confirmed} disabled={busy}
             onChange={(event) => setConfirmed(event.target.checked)} /> Отменить задания с выполненной работой</label>
+        </div>}
+        {notReady.length > 0 && <div className="warning-inline stage-dialog-warn" role="alert" aria-label="КБ, не готовые к ОТК">
+          <b>Не всё сделано для ОТК:</b>
+          <NotReadyPart rows={notReady} />
+          <label className="inline-check"><input type="checkbox" checked={readyConfirmed} disabled={busy}
+            onChange={(event) => setReadyConfirmed(event.target.checked)} /> Перевести в ОТК, хотя не всё сделано</label>
         </div>}
         {(closing.length > 0 || keeping.length > 0 || note || (forward && closing.length === 0)) && <div className="stage-cascade">
           {closing.length > 0 && <section><h3>Будет закрыто</h3><ClosePart items={closing} /></section>}
