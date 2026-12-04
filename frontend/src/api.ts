@@ -1481,6 +1481,9 @@ export interface VswrMeasurement {
   /** «border» — на границе допуска (±U ВАЦ от нормы), решение после повтора в 3 подключениях. */
   verdict: "pass" | "fail" | "border";
   verdict_name: string;
+  /** «Годно» через переход без подтверждённых данных — ждёт подтверждения контролёра ОТК (СТО ФРАК-002); тогда
+   *  `verdict` — «border»: ни приёмки, ни паспорта. */
+  awaits_confirmation?: boolean;
   verdict_manual: boolean;
   verdict_reason: string;
   /** Решение сервера по СТО ФРАК-002-2026 п. 13.3: «border» — КСВН в пределах ±U ВАЦ от нормы, нужен повтор (3 подключения). */

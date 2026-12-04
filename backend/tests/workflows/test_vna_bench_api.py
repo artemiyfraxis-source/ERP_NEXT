@@ -2675,10 +2675,10 @@ def test_a_sma_assembly_goes_through_a_35_ff_and_a_simple_sma_adapter_both_corre
     assert item["verdict"]["code"] in ("pass", "border")
 
 
-def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
+def _unconfirmed_sma_assembly(env, monkeypatch, norm_id, vswr_max=None):
     """Prod 03.12.2026 (ПЗ-0084): every simple SMA adapter's maker data are unconfirmed (no f_max). The plan goes
     СИ.050/051 (3,5 F–F, with files) + an unconfirmed SMA m–m СИ.054/055 (no file, `norm_id`). → (task id, stand ids,
-    port adapter ids, chains)."""
+    port adapter ids, chains). `vswr_max`: another КБ norm (1,5 by default) — the widened U leaves room for a pass."""
     from dataclasses import replace
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
@@ -2695,6 +2695,10 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
              for number, details in (("СИ.050", ff_details), ("СИ.051", ff_details), ("СИ.054", mm_details),
                                      ("СИ.055", mm_details))}
     plan_data, _ = session_plan("acm")
+    if vswr_max is not None:
+        from tests.production.test_vna_sessions import derive_profile
+        plan_data["profile"] = derive_profile(dict(status="ok", bandMhz=[1, 6000], vswrMax=vswr_max), length_m=1,
+                                              velocity_factor=.7, max_points=200001, instrument_band_ghz=(.0001, 18))
     vna, cable, _ = fixture()
     cable = replace(cable, rf=replace(cable.rf, interfaces=(plan_port("N", True), plan_port("3.5mm", True))))
     acm = asset("auto_calibration", plan_port("3.5mm", False), plan_port("3.5mm", False))
@@ -2754,6 +2758,136 @@ def test_an_unconfirmed_adapter_whose_norm_misses_part_of_the_band_is_refused(en
     refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
     assert refused["code"] == "adapter_uncharacterized"
     assert refused["message"].startswith("Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия (от 0,001 ГГц)")
+
+
+def _passed_messages(env):
+    from app.modules.production.vswr import VSWR_PASSED_TOPIC
+    from app.shared.persistence import OutboxMessageRow
+
+    with env["sessions"]() as session:
+        return list(session.scalars(select(OutboxMessageRow).where(OutboxMessageRow.topic == VSWR_PASSED_TOPIC)))
+
+
+def _measurements(env):
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    with env["sessions"]() as session:
+        return [(m.attempt, m.verdict, m.verdict_manual, m.verdict_reason, dict(m.file_meta)) for m in session.scalars(
+            select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.attempt))]
+
+
+def _confirm(env, item, reason, client=None, expect=200):
+    view = state(env)
+    client = client or env["admin"]
+    response = client.post(URL + session_path(view, f"/items/{item['id']}/confirm"),
+                           json={"version": view["session"]["version"], "reason": reason}, headers=_csrf(client))
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def _with_loss_norm(monkeypatch):
+    """A loss norm (1 дБ) so a good КБ is a full pass: only then `production.vswr_passed` goes to the outbox."""
+    from decimal import Decimal
+
+    from app.workflows import vna_bench_api as bench_api
+    monkeypatch.setattr(bench_api, "measured_loss_norm", lambda norm: Decimal("1.000"))
+
+
+def _latest_ready(env, task_id):
+    from app.modules.production.vswr import VswrVerdict
+
+    with app.state.production_uow_factory() as uow:
+        serial = uow.serials.by_position(task_id, 1)
+        latest = uow.vswr.latest_for_serial(serial.id)
+        verdicts = uow.vswr.latest_verdicts([serial.id])
+        return latest.outcome is VswrVerdict.PASS, verdicts[serial.id]
+
+
+def test_a_pass_through_an_unconfirmed_adapter_is_held_for_the_controller(env, monkeypatch):
+    """СТО ФРАК-002 (#1151): a КБ through a simple adapter without confirmed maker data (plan «Требуется согласование
+    метода») — the bench «Годно» is advisory: no `production.vswr_passed` (no auto-acceptance, no passport), the item is
+    not ready for acceptance until the ОТК controller confirms it with a reason."""
+    from app.modules.production.vswr import VswrVerdict
+
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    _with_loss_norm(monkeypatch)
+    env["stub"].dut_vswr = 1.0
+    _, _, _, item, _, settings, _ = _measure_adapter_assembly(env, task_id)
+    verdict = item["verdict"]
+    assert verdict["code"] == "pass" and verdict["final"] and verdict["confirmation_needed"], verdict
+    assert "СИ.054" in verdict["confirmation_text"] and "Требуется согласование метода" in verdict["confirmation_text"]
+    assert settings["automatic_acceptance"] is False
+    [(attempt, stored, manual, _, meta)] = _measurements(env)
+    assert stored == "pass" and not manual and "СИ.054" in meta["confirmation_required"]
+    assert _passed_messages(env) == []
+    assert _latest_ready(env, task_id) == (False, VswrVerdict.BORDER)   # neither auto-accept nor a box as good
+
+
+def test_the_controller_confirms_a_held_pass_only_with_a_reason(env, monkeypatch):
+    from app.modules.production.vswr import VswrVerdict
+
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    _with_loss_norm(monkeypatch)
+    env["stub"].dut_vswr = 1.0
+    item = _measure_adapter_assembly(env, task_id)[3]
+    assert _passed_messages(env) == []
+    refused = _confirm(env, item, "   ", expect=422)["detail"]
+    assert "Укажите причину" in refused["message"] and len(_measurements(env)) == 1
+    done = _confirm(env, item, "Переход СИ.054 проверен по паспорту поставщика")
+    confirmed = done["session"]["items"][0]["verdict"]
+    assert not confirmed["confirmation_needed"] and confirmed["code"] == "pass"
+    assert confirmed["confirmed_by"]["reason"].startswith("Подтверждение контролёра: Переход СИ.054 проверен")
+    measurements = _measurements(env)
+    assert [(a, v, m) for a, v, m, _, _ in measurements] == [(1, "pass", False), (2, "pass", True)]
+    assert measurements[1][4]["confirmation_reason"] == "Переход СИ.054 проверен по паспорту поставщика"
+    assert _latest_ready(env, task_id) == (True, VswrVerdict.PASS)
+    with env["sessions"]() as session:
+        events = list(session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.vswr_pass_confirmed")))
+    assert len(events) == 1 and events[0].details["reason"] == "Переход СИ.054 проверен по паспорту поставщика"
+    # Only now the outbox carries the pass (auto-acceptance and the passport print of #1095), for the confirmed attempt.
+    [message] = _passed_messages(env)
+    with app.state.production_uow_factory() as uow:
+        latest = uow.vswr.latest_for_serial(uow.serials.by_position(task_id, 1).id)
+    assert message.payload["measurement_id"] == str(latest.id) and latest.verdict_manual
+    assert _confirm(env, item, "ещё раз", expect=409)["detail"]["code"] == "stale"
+
+
+@pytest.mark.parametrize("permissions", [{"quality": "view"}, {"production": "edit"}, {}])
+def test_only_an_otk_controller_confirms_a_held_pass(env, monkeypatch, permissions):
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    env["stub"].dut_vswr = 1.0
+    item = _measure_adapter_assembly(env, task_id)[3]
+    view = state(env)
+    monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+        actor=Actor(id=uuid4(), name="Наладчик", department="Цех"), email="fitter@example.test",
+        roles=frozenset(), permissions=permissions))
+    response = env["admin"].post(URL + session_path(view, f"/items/{item['id']}/confirm"),
+                                 json={"version": view["session"]["version"], "reason": "годен"},
+                                 headers=_csrf(env["admin"]))
+    assert response.status_code == 403, response.text
+    assert len(_measurements(env)) == 1 and _passed_messages(env) == []
+
+
+@pytest.mark.parametrize("dut_vswr,code", [(4.0, "fail"), (2.0, "border")])
+def test_fail_and_border_through_an_unconfirmed_adapter_flow_as_before(env, monkeypatch, dut_vswr, code):
+    task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma", vswr_max=2.0)
+    env["stub"].dut_vswr = dut_vswr
+    item = _measure_adapter_assembly(env, task_id)[3]
+    assert item["verdict"]["code"] == code and not item["verdict"]["confirmation_needed"], item["verdict"]
+    assert [(v, m) for _, v, m, _, _ in _measurements(env)] == [(code, False)]
+    assert _confirm(env, item, "годен", expect=409)["detail"]["code"] == "not_final"
+
+
+def test_a_pass_through_confirmed_adapters_is_not_held(env, monkeypatch):
+    task_id, *_ = _adapter_assembly(env, monkeypatch)
+    _with_loss_norm(monkeypatch)
+    item = _measure_adapter_assembly(env, task_id)[3]
+    assert item["verdict"]["code"] == "pass" and not item["verdict"]["confirmation_needed"]
+    assert item["verdict"]["confirmation_text"] is None
+    [(_, _, _, _, meta)] = _measurements(env)
+    assert "confirmation_required" not in meta and _latest_ready(env, task_id)[0]
+    assert len(_passed_messages(env)) == 1
 
 
 def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, monkeypatch):

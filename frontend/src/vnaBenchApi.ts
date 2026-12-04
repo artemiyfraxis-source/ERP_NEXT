@@ -184,6 +184,13 @@ export interface VnaBenchVerdict {
   final: boolean;
   /** КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026). */
   decision_needed?: boolean;
+  /** КБ через переход без подтверждённых данных (СТО ФРАК-002): «Годно» совещательное — паспорт и приёмка только после
+   *  подтверждения контролёра ОТК с причиной. */
+  confirmation_needed?: boolean;
+  /** Почему нужно подтверждение («замер через переход СИ.054 без подтверждённых данных производителя — …»). */
+  confirmation_text?: string | null;
+  /** Кто подтвердил и с какой причиной; null — не подтверждено или не требовалось. */
+  confirmed_by?: { name: string; reason: string } | null;
   /** Сверка поправки S2VNA на переходы стенда с расчётом ERP (владелец 02.12.2026); null — переходы не снимались. */
   instrument_check?: VnaInstrumentCheck | null;
   /** Парный переход: по записи на половину пары; нет — обычный замер. */
@@ -566,6 +573,9 @@ export const vnaBenchApi = {
   /** «Принять» / «Брак»: КБ «на границе» и после перемера — решение контролёра. */
   decide: (sessionId: string, itemId: string, version: number, decision: "accept" | "reject") =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/decision`, { version, decision }),
+  /** «Подтвердить годность»: «Годно» через переход без подтверждённых данных — подтверждение контролёра с причиной. */
+  confirmPass: (sessionId: string, itemId: string, version: number, reason: string) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/confirm`, { version, reason }),
   /** «Паспорт качества» сборки из базы (без задания): номер «дата-короткий номер», без заводского № и заказа. */
   adhocPassport: (sessionId: string, itemId: string) =>
     api<CableAssemblyPassport>(`${BASE}/sessions/${id(sessionId)}/items/${id(itemId)}/passport`),
