@@ -128,7 +128,7 @@ def test_labels_and_protective_tube_are_resolved_once():
     assert not any(mark["text"] in printed[0]["text"] for mark in config["coax"]["marks"])
     assert "Номер программы и параметры печати — не задано" in printed[0]["text"]
     # Пакет ЭТК 04.12: what to compare the print with — kinds and pieces of the result table, the tape.
-    assert printed[-1]["tolerance"] == "по таблице «Результат» (3 вида, 45 шт.); лента 18 мм; СТО ФРАК-001-2026, раздел 4.6"
+    assert printed[-1]["tolerance"] == "по таблице «Результат» (3 вида, 3 шт. на изделие); лента 18 мм; СТО ФРАК-001-2026, раздел 4.6"
     label = ops["INS_MARK_LABEL"]["card"]["steps"]
     assert label[0]["text"] == ("Наклеить этикетки на чистую сухую оболочку ровной обёрткой, без складок и отслоения краёв: "
                                 "среднюю — на середину кабеля; концевые — у разъёмов А и В, не ближе 100 мм от разъёма.")

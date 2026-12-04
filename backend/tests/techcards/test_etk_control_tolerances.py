@@ -126,3 +126,20 @@ def test_marks_nobody_prints_are_a_document_warning():
         "материал меток в генераторе и пересохраните вход."]
     assert not any(w.startswith("Метки заданы") for w in _build(deepcopy(FRESH["КБ1"]))["warnings"])
     assert not any(w.startswith("Метки заданы") for w in _build(deepcopy(BATCH["КБ3"]))["warnings"])
+
+
+def test_cover_without_known_cover_tubes_states_no_limit():
+    config = deepcopy(FRESH["КБ1"])
+    config["ops"] = [op for op in config["ops"] if not op.get("protective")]
+    [check] = _controls(_op(_build(config), "INS_MARK_LABEL"))
+    assert "ТУТ перекрывает" not in check["tolerance"] and "; ;" not in check["tolerance"]
+    assert check["tolerance"].endswith("; СТО ФРАК-001-2026, раздел 4.6")
+
+
+def test_print_count_is_per_item_so_the_card_text_does_not_depend_on_the_batch():
+    def printed(quantity):
+        config = deepcopy(FRESH["КБ1"])
+        config["partQty"] = quantity
+        return _controls(_op(_build(config), "PRINT_MARK_LABEL"))[0]["tolerance"]
+
+    assert printed(15) == printed(20) == "по таблице «Результат» (3 вида, 3 шт. на изделие); лента 18 мм; СТО ФРАК-001-2026, раздел 4.6"

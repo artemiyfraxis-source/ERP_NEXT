@@ -2771,7 +2771,7 @@ def _resolve_card(
     steps = []
     depth_checked = vswr_checked = False
     filled: set[str] = set()
-    parts_fields =fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
+    parts_fields = fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
     for step in card.steps:
         text = substitute(step.text)
         if card.code.startswith("CUT_COAX") and fields.get("lengthKd"):
@@ -3185,10 +3185,11 @@ def _short_cut(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping
 
 
 def _print_quantity(marks: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> str:
-    """«по таблице «Результат» (3 вида, 45 шт.)» — kinds and the batch count of the printed marks."""
+    """«по таблице «Результат» (3 вида, 3 шт. на изделие)» — kinds and the per-item count of the printed marks. Per item,
+    not per batch: the card text keys the cutting groups (production.cutting), which must not split by batch size."""
     cables = _coax_cables(config)
-    total = sum((Decimal(1) if mark.get("scope") == "assembly" else cables) for mark in marks) * _part_quantity(config)
-    return f"по таблице «Результат» ({_count_text(len(marks), 'вид', 'вида', 'видов')}, {_format(total)} шт.)"
+    per_item = sum((Decimal(1) if mark.get("scope") == "assembly" else cables) for mark in marks)
+    return f"по таблице «Результат» ({_count_text(len(marks), 'вид', 'вида', 'видов')}, {_format(per_item)} шт. на изделие)"
 
 
 def _short_print(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]] | None:
@@ -3254,9 +3255,11 @@ def _cover_tolerance(config: Mapping[str, Any], what: str) -> str:
     """The clear cover over a label or the number tube: the mark is at most cover − 10 мм (owner 20.11) and the cover
     overlaps it ≥ 5 мм each side (default 04.12.2026)."""
     groups = _cover_groups(config)
+    if not groups:
+        return ""  # no clear cover tubes known — no length limit to state
     limits = ", ".join(f"≤ {_format(group['length'] - COAX_COVER_EXTRA_MM)} мм "
                        f"({'средняя' if group['place'] == 'middle' else 'концевые'})" for group in groups)
-    return (f"{what}" + (f" {limits}" if limits else "") + f"; ТУТ перекрывает её ≥ {COVER_OVERLAP_MM} мм с каждой стороны "
+    return (f"{what} {limits}; ТУТ перекрывает её ≥ {COVER_OVERLAP_MM} мм с каждой стороны "
             f"({TECHNOLOGIST_DEFAULT})")
 
 
@@ -3285,7 +3288,7 @@ def _short_label(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[
         steps.append(_step("Операция", "Надвинуть предварительно надетую прозрачную ТУТ по центру каждой этикетки"
                                        + (f" ({pieces})" if pieces else "") + " без смещения и смятия; усадка — отдельной "
                                        "операцией."))
-        cover = [_cover_tolerance(config, "этикетка")]
+        cover = [part for part in (_cover_tolerance(config, "этикетка"),) if part]
     steps.append(_step("Контроль", "Проверить текст, сторону, место и читаемость каждой этикетки"
                        + (" через прозрачную ТУТ" if protect else "") + ".",
                        "; ".join([*position, *cover, _STO_MARKING])))
