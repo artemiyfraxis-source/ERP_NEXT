@@ -291,18 +291,19 @@ def _count(merge: PartnerMerge) -> int:
 
 
 def _apply(uow, project: PartnerProject, ours: str, now: datetime,
-           launched: set[str]) -> tuple[PartnerMerge, list[str]] | None:
-    """The partner composition over our kitset, saved like a calc refresh (only when it differs). A composition change
-    is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром после выдачи ТК» in
-    that event. ETK and tasks are not touched. None — our kitset is gone."""
+           launched: set[str]) -> tuple[PartnerMerge, list[str], bool] | None:
+    """The partner composition over our kitset, saved like a calc refresh (only when it differs; the bool — saved). A
+    composition change is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром
+    после выдачи ТК» in that event. ETK and tasks are not touched. None — our kitset is gone."""
     current = uow.kitsets.get(ours)
     if current is None:
         return None
     merge = write_from_partner(project, current, who=PARTNER_WHO, now=now)
-    if not _same_kitset(merge.kitset, current):
+    saved = not _same_kitset(merge.kitset, current)
+    if saved:
         uow.kitsets.save(merge.kitset)
     if not merge.changed:
-        return merge, []
+        return merge, [], saved
     kbs = _changed_kbs(merge)
     issued = {
         card.item_index.strip().upper() for card in uow.techcards.for_project(current.project)
@@ -319,7 +320,7 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime,
     if hit:
         details.update(after_tk=", ".join(hit), flag=AFTER_TK_FLAG)
     _audit(uow, current.project, now, details)
-    return merge, hit
+    return merge, hit, saved
 
 
 def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[str]]:
@@ -366,6 +367,28 @@ def _queue_shipping(kitsets: list[Kitset], now: datetime, sessions: sessionmaker
             queue_kitset_shipping(kitset, PARTNER_ACTOR, now, lambda: SqlAlchemyShippingUnitOfWork(sessions))
         except Exception as error:  # noqa: BLE001 — the queue never undoes the composition, as in load_kitset
             notes.append(f"  {kitset.project}: отгрузка — {error}")
+    return notes
+
+
+def _resync_reserves(projects: list[str], now: datetime, sessions: sessionmaker[Session]) -> list[str]:
+    """After the commit, as the calc load API does after `load_kitset`: the rows holding a ГРН reserve follow the
+    stored kitset (a zeroed row releases, a changed run re-counts). Never fails the poll: errors become report lines."""
+    if not projects:
+        return []
+    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+    from app.workflows import kitset_reserve as reserve_flow
+    from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
+    from app.workflows.project_kitset import material_units, reference_records
+
+    units = material_units(reference_records(lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions)))
+    notes = []
+    for project in projects:
+        error = reserve_flow.resync_project(
+            project, PARTNER_ACTOR, now, lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+            lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), reference_units=units,
+        )
+        if error:
+            notes.append(f"  {project}: резервы — {error}")
     return notes
 
 
@@ -417,6 +440,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         launched = _launched_kbs(pending, sessions)
 
     adopted, applied, after_tk, ship = [], [], [], []
+    resync = [feed.project(key).number for key in sorted(created)]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         missing = _missing(feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now)
         for project in feed.projects:
@@ -441,7 +465,9 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                 if mode is Mode.FULL and link.last_applied_version != project.version:
                     applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()))
                     if applied_now is not None:
-                        merge, hit = applied_now
+                        merge, hit, saved = applied_now
+                        if saved:
+                            resync.append(merge.kitset.project)
                         if merge.changed:
                             applied.append(f"{merge.kitset.project} ({_count(merge)})")
                             if hit:
@@ -467,6 +493,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         if after_tk:
             lines.append(f"{AFTER_TK_FLAG}: {_list(after_tk)}")
         outcome += _queue_shipping(ship, now, sessions)
+        outcome += _resync_reserves(resync, now, sessions)
     if outcome:
         lines.append("Не всё прошло:")
         lines += outcome

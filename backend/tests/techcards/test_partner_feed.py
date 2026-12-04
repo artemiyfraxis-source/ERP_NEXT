@@ -300,6 +300,17 @@ def test_an_assembly_the_partner_drops_stays_with_rows_zeroed():
     assert [change.kind for change in merge.changes] == [ASSEMBLY_DROPPED, DROPPED]
 
 
+def test_a_dropped_assembly_of_a_partner_project_never_falls_back_to_the_google_calc():
+    ops = ({"op": "резка"},)
+    current = kitset(assemblies=[
+        KitAssembly("КБ1", "Жгут", Decimal("10"), (row("A", "2", src="2"),)),
+        KitAssembly("КБ2", "Кабель", Decimal("3"), (row("B", "2", src="2"),)),  # calc_ops None: not read yet
+        KitAssembly("КБ3", "Кабель", Decimal("3"), (row("C", "2", src="2"),), calc_ops=ops),
+    ])
+    merged = write_from_partner(partner(kb("КБ1", 10, component("A"))), current, who="Лента", now=NOW).kitset
+    assert [assembly.calc_ops for assembly in merged.assemblies] == [(), (), ops]
+
+
 def test_unknown_type_is_kept_and_reported_not_turned_into_pieces():
     merge = write_from_partner(partner(kb("КБ1", 10, component("G", type="Гофротруба"))), None, who="Лента", now=NOW)
     (item,) = merge.kitset.assemblies[0].components

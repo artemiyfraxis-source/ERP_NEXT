@@ -61,7 +61,8 @@ def row_wants(kitset: Kitset | None, reference_units: Mapping[str, str] | None =
         return wants
     for assembly in kitset.assemblies:
         for component in assembly.components:
-            if is_printer_label_tape(component):
+            # Customer material (partner `tolling`) is never ours to hold, even with a ГРН a person bound.
+            if component.tolling or is_printer_label_tape(component):
                 continue
             key = row_key(assembly.index, component.article)
             if key[1] and key not in wants:

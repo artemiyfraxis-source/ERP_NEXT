@@ -549,3 +549,25 @@ def test_an_unreadable_feed_fails_the_run():
 
     with pytest.raises(PartnerFeedError):
         pp.reconcile({"projects": "x"}, pp.Mode.REPORT, NOW, None, True)
+
+
+def test_reserves_are_resynced_after_a_changed_merge_and_a_creation_but_not_after_an_unchanged_poll(sessions, monkeypatch):
+    from app.workflows import kitset_reserve
+
+    calls = []
+    real = kitset_reserve.resync_project
+
+    def spy(project, actor, now, techcards_uow, fulfillment_uow, *, reference_units=None):
+        calls.append((project, actor, reference_units is not None))
+        return real(project, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)
+
+    monkeypatch.setattr(kitset_reserve, "resync_project", spy)
+    _seed(sessions)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    assert sorted(project for project, _, _ in calls) == ["591К.3", "708К.1", "800К.1"]
+    assert all(actor == pp.PARTNER_ACTOR and units for _, actor, units in calls) and "резервы" not in text
+    calls.clear()
+    _reconcile(sessions, _feed(), pp.Mode.FULL, now=LATER)
+    assert calls == []
+    _reconcile(sessions, _feed(v591="v2", b_per=6), pp.Mode.FULL, now=LATER)
+    assert [project for project, _, _ in calls] == ["591К.3"]

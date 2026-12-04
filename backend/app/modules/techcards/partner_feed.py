@@ -587,8 +587,8 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     partner value stored with the row (`src_per` / `src_scrap`) — a person changed it, it stays. A row the partner
     no longer lists gets «на 1 шт» 0 (never removed, rows keep their places); rows a technologist added (`manual`)
     and a run typed in ERP (`run_manual`) stay. A КБ the partner no longer lists stays with its rows zeroed.
-    `tolling` rows are written with the flag — supply and issue skip them. The assemblies get `calc_ops` () where
-    none were read: a partner project never reads a Google calc."""
+    `tolling` rows are written with the flag — supply, issue and reserves skip them. Every assembly, a dropped one
+    too, gets `calc_ops` () where none were read: a partner project never reads a Google calc."""
     merge = _Merge()
     assemblies: list[KitAssembly] = []
     for previous in current.assemblies if current is not None else ():
@@ -597,9 +597,10 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
             assemblies.append(merge.assembly(previous, partner))
             continue
         merge.note(ASSEMBLY_DROPPED, previous.index)
+        # A dropped КБ of a partner project never falls back to the Google calc either.
         assemblies.append(replace(previous, components=tuple(
             merge.dropped_row(previous.index, row) for row in previous.components
-        )))
+        ), calc_ops=previous.calc_ops if previous.calc_ops is not None else ()))
     have = {_index(assembly.index) for assembly in assemblies}
     for partner in project.assemblies:
         if partner.index in have:
