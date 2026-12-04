@@ -12,7 +12,11 @@
 - счётчик пропусков не отрицательный, и «нет в ленте с …» стоит тогда и только тогда, когда счётчик больше нуля;
 - применённая версия состава бывает только у проекта, взятого на ведение (adopted_at).
 
-DESTRUCTIVE = False: создаётся пустая таблица, данные не меняются. Откат удаляет только эту таблицу.
+Рядом — `techcard_partner_feed_state`, состояние ленты в одну строку (id = 1): размер последней непустой ленты
+(`previous_size` ≥ 0 — защита от «пропало больше 30 % разом»), время и итог последнего опроса, время последней непустой
+ленты.
+
+DESTRUCTIVE = False: создаются пустые таблицы, данные не меняются. Откат удаляет только эти таблицы.
 """
 
 from typing import Sequence
@@ -29,6 +33,7 @@ depends_on: str | Sequence[str] | None = None
 DESTRUCTIVE = False
 
 TABLE = "techcard_partner_projects"
+STATE_TABLE = "techcard_partner_feed_state"
 
 
 def upgrade() -> None:
@@ -63,7 +68,18 @@ def upgrade() -> None:
             name="ck_techcard_partner_projects_applied_adopted",
         ),
     )
+    op.create_table(
+        STATE_TABLE,
+        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=False),
+        sa.Column("previous_size", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("last_poll_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("last_status", sa.Text(), nullable=False, server_default=""),
+        sa.Column("last_nonempty_at", sa.DateTime(timezone=True), nullable=True),
+        sa.CheckConstraint("id = 1", name="ck_techcard_partner_feed_state_single_row"),
+        sa.CheckConstraint("previous_size >= 0", name="ck_techcard_partner_feed_state_previous_size"),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table(STATE_TABLE)
     op.drop_table(TABLE)

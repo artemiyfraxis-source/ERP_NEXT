@@ -2,7 +2,10 @@
 
 Строка на проект партнёра по № для сравнения (`project_key`, как у набора). Ограничения — в базе: строка одна на
 проект, счётчик пропусков не отрицательный и согласован с «нет в ленте с …», применённая версия только у проекта,
-взятого на ведение."""
+взятого на ведение.
+
+Рядом — состояние ленты одной строкой (`techcard_partner_feed_state`, id = 1): размер последней непустой ленты и итог
+последнего опроса."""
 
 from __future__ import annotations
 
@@ -10,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, Date, DateTime, Integer, String, UniqueConstraint, Uuid, select
+from sqlalchemy import CheckConstraint, Date, DateTime, Integer, String, Text, UniqueConstraint, Uuid, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
@@ -106,3 +109,49 @@ class SqlAlchemyPartnerProjectRepository:
 
     def flush(self) -> None:
         self.session.flush()
+
+
+@dataclass(frozen=True)
+class PartnerFeedState:
+    """Состояние ленты партнёра между опросами (одна строка)."""
+
+    previous_size: int = 0  # проектов в последней непустой ленте
+    last_poll_at: datetime | None = None
+    last_status: str = ""
+    last_nonempty_at: datetime | None = None
+
+
+class PartnerFeedStateRow(Base):
+    __tablename__ = "techcard_partner_feed_state"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_techcard_partner_feed_state_single_row"),
+        CheckConstraint("previous_size >= 0", name="ck_techcard_partner_feed_state_previous_size"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    previous_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str] = mapped_column(Text(), nullable=False, server_default="")
+    last_nonempty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+_STATE_FIELDS = ("previous_size", "last_poll_at", "last_status", "last_nonempty_at")
+_STATE_ID = 1
+
+
+class SqlAlchemyPartnerFeedStateRepository:
+    def __init__(self, session: Session):
+        self.session = session
+
+    def get(self) -> PartnerFeedState | None:
+        """None — лента ещё ни разу не опрашивалась."""
+        row = self.session.get(PartnerFeedStateRow, _STATE_ID)
+        return PartnerFeedState(**{field: getattr(row, field) for field in _STATE_FIELDS}) if row is not None else None
+
+    def put(self, state: PartnerFeedState) -> None:
+        row = self.session.get(PartnerFeedStateRow, _STATE_ID)
+        if row is None:
+            self.session.add(PartnerFeedStateRow(id=_STATE_ID, **{field: getattr(state, field) for field in _STATE_FIELDS}))
+            return
+        for field in _STATE_FIELDS:
+            setattr(row, field, getattr(state, field))
