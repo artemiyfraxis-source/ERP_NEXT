@@ -27,6 +27,8 @@ const PRINT_STATUS: Record<DocumentPrint["status"], [string, Tone]> = {
   pending: ["В очереди", "neutral"], taken: ["Печатает", "neutral"], spooled: ["Отправлено на МФУ", "ok"], failed: ["Ошибка", "danger"],
   unknown: ["Не подтверждено", "warn"], cancelled: ["Отменено", "neutral"],
 };
+/** Отдано Windows, но лежит в очереди ПК (агент 2.15.1): МФУ ещё не взяло задание. */
+const WAITING_IN_PC: [string, Tone] = ["Ждёт в очереди ПК", "warn"];
 // Печать (02.12.2026): цветная или ч/б, всегда в наибольшем качестве; выбор помнится для каждого ПК в этом браузере.
 const PRINT_MODES: [boolean, string][] = [[true, "Цветная"], [false, "Ч/б"]];
 
@@ -219,6 +221,9 @@ function LabelPrinterCard({ title, close }: { title: string; close: () => void }
 
 // --- МФУ -------------------------------------------------------------------------------------------------------
 
+/** Аппарат, что печатает: очередь с драйвером производителя (не другая очередь того же МФУ), найденная в Windows. */
+const mfpPrinter = (view: MfpView) => view.printers.find((item) => item.present && !item.alias);
+
 function mfpStatus(view: MfpView): { title: string; tone: Tone; hint?: string } {
   const pc = view.pc.name;
   if (!view.online) return { title: "Нет связи с ПК", tone: "danger", hint: `Включите ПК ${pc} — МФУ подключено к нему, и проверьте, что агент ERP запущен` };
@@ -226,6 +231,13 @@ function mfpStatus(view: MfpView): { title: string; tone: Tone; hint?: string } 
   if (scanning) return { title: "Сканирует", tone: "neutral", hint: "Лист на стекле МФУ, крышка закрыта — скан появится ниже" };
   const printing = view.prints.find((job) => job.status === "pending" || job.status === "taken");
   if (printing) return { title: `Печатает «${printing.title}»`, tone: "neutral", hint: `${printing.pages} стр. × ${printing.copies}` };
+  // ПК ОТК, 04.12.2026: очередь Windows осталась, а МФУ хаб потерял — задания копились в очереди ПК.
+  if (mfpPrinter(view)?.connected === false) {
+    const waiting = view.prints.filter((job) => job.in_pc_queue).length;
+    return { title: "МФУ не подключено к ПК", tone: "danger",
+      hint: "Windows не видит МФУ по USB — проверьте питание МФУ и кабель (лучше прямо в ПК, без хаба). Задания ждут в очереди ПК"
+        + ` и напечатаются после подключения${waiting ? ` · в очереди: ${waiting}` : ""}` };
+  }
   const scanner = view.scanners.some((item) => item.present);
   const printer = view.printers.some((item) => item.present);
   if (!scanner && view.scanners.length) return { title: "Сканер МФУ не найден", tone: "warn", hint: "Проверьте, что МФУ включено и подключено к ПК кабелем USB" };
@@ -408,7 +420,8 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
       : <div className="device-table-wrap"><table className="machine-table device-table">
         <thead><tr><th>Когда</th><th>Документ</th><th className="num">Стр. × коп.</th><th>Кто</th><th>Состояние</th></tr></thead>
         <tbody>{prints.map((job) => {
-          const [text, tone] = PRINT_STATUS[job.status] ?? [job.status, "neutral"];
+          const [text, tone] = job.status === "spooled" && job.in_pc_queue ? WAITING_IN_PC
+            : PRINT_STATUS[job.status] ?? [job.status, "neutral"];
           return <tr key={job.id}>
             <td className="machine-mono nowrap">{moment(job.at)}</td>
             <td className="device-name" title={job.title}>{job.title}{job.source === "scan" && <span className="machine-muted"> · копия скана</span>}
@@ -428,6 +441,7 @@ function PrintList({ prints, reload }: { prints: DocumentPrint[]; reload: () => 
 
 export function MfpCardView({ view, reload, machineId }: { view: MfpView; reload: () => void; machineId: string }) {
   const status = mfpStatus(view);
+  const usb = mfpPrinter(view)?.connected;
   const [printColor, setPrintColor] = usePrintColor(machineId);
   const link = [`ПК ${view.pc.name}`, view.pc.last_seen ? `связь ${formatMoment(view.pc.last_seen)}` : "агент ещё не выходил на связь"].join(" · ");
   return <>
@@ -442,7 +456,8 @@ export function MfpCardView({ view, reload, machineId }: { view: MfpView; reload
       ["Последний сигнал", view.pc.last_seen ? formatMoment(view.pc.last_seen) : ""],
       ["Сканер", view.scanners.map((item) => `${item.name}${item.present ? "" : " (не найден)"}`).join("; ")],
       ["Принтер", view.printers.map((item) => `${item.name}${item.driver && item.driver !== item.name ? ` · ${item.driver}` : ""}${item.alias ? " (та же очередь другого драйвера)" : ""}${item.present ? "" : " (не найден)"}`).join("; ")
-        || (olderThan(view.pc.version, DOCUMENT_AGENT) ? `агент до ${DOCUMENT_AGENT} принтер МФУ не сообщает` : "")]]} />
+        || (olderThan(view.pc.version, DOCUMENT_AGENT) ? `агент до ${DOCUMENT_AGENT} принтер МФУ не сообщает` : "")],
+      ...(typeof usb === "boolean" ? [["МФУ по USB", usb ? "подключено" : "не подключено"] as [string, string]] : [])]} />
   </>;
 }
 
