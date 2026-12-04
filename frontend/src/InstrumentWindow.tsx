@@ -24,6 +24,21 @@ const categories = Object.keys(instrumentCategoryTitles) as InstrumentCategory[]
 /** Категория записи; без неё в ответе — по виду, как на сервере (средство измерений — СИ, прочее — ВО). */
 export const instrumentCategory = (item: Pick<ProductionInstrument, "kind" | "category">): InstrumentCategory =>
   item.category ?? (item.kind === "Средство измерений" ? "СИ" : "ВО");
+/** Прежние инвентарные номера записи (перенумерация СИ → ИО/ВО, 04.12.2026); сервер без истории их не отдаёт — тогда []. */
+export const previousNumbers = (item: ProductionInstrument): string[] =>
+  ((item as ProductionInstrument & { previous_numbers?: string[] | null }).previous_numbers ?? []).filter((number) => number.trim());
+/** «ранее СИ.045, СИ.046» рядом с номером; без прежних номеров — ничего. */
+export function PreviousNumbers({ item }: { item: ProductionInstrument }) {
+  const numbers = previousNumbers(item);
+  return numbers.length ? <>{" "}<small className="instrument-previous">ранее {numbers.join(", ")}</small></> : null;
+}
+/** Запись по номеру со ссылки или этикетки: живой номер, иначе прежний («СИ.045» находит ставший «ВО.012»). */
+export function findByNumber<T extends ProductionInstrument>(items: readonly T[], number: string): T | undefined {
+  const key = number.trim().toLocaleUpperCase("ru");
+  if (!key) return undefined;
+  const same = (value: string) => value.trim().toLocaleUpperCase("ru") === key;
+  return items.find((item) => same(item.inventory_number)) ?? items.find((item) => previousNumbers(item).some(same));
+}
 /** У ИО номер и даты в полях поверки — аттестация. */
 const evidenceWords = (category: InstrumentCategory) => category === "ИО"
   ? { title: "Аттестация", add: "Добавить аттестацию", number: "№ аттестата", done: "Аттестовано", due: "Аттестация до",
@@ -212,7 +227,7 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
   const newTitle = accessory ? "принадлежность" : instrumentCategoryTitles[category].toLocaleLowerCase("ru");
   return <PageWindow label={record ? `Средство измерений: ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
     <div className="panel instrument-window" aria-busy={busy}>
-      <header className="page-head"><h2>{record ? `${record.inventory_number} · ${record.name}` : `Новая запись: ${newTitle}`}</h2>
+      <header className="page-head"><h2>{record ? <>{record.inventory_number} · {record.name}<PreviousNumbers item={record} /></> : `Новая запись: ${newTitle}`}</h2>
         <div className="header-actions">
           {record && source === "production" && <a className="primary small instrument-passport" href={productionApi.instrumentPassportUrl(record.id)}
           target="_blank" rel="noopener noreferrer">Паспорт (PDF)</a>}
