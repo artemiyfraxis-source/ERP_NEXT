@@ -107,6 +107,7 @@ from .quality import (
     assign_instrument_serial,
     attach_instrument_file,
     delete_instrument_file,
+    instrument_file_deletable,
     mark_reference_curve,
     next_instrument_number,
     update_instrument,
@@ -1568,7 +1569,7 @@ def decide_execution_defect(
 def instrument_file_result(item) -> dict:
     return {"id": str(item.id), "kind": item.kind.value, "file_name": item.file_name, "size": item.size,
             "uploaded_at": item.uploaded_at.isoformat(), "uploaded_by_name": item.uploaded_by_name,
-            "is_reference": item.is_reference}
+            "is_reference": item.is_reference, "deletable": instrument_file_deletable(item.file_name, item.is_reference)}
 
 
 def instrument_result(item, files=(), *, now: datetime,
