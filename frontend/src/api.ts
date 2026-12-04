@@ -1681,6 +1681,8 @@ export interface InstrumentFile {
   uploaded_by_name: string;
   /** Эталонная кривая СИ: с ней еженедельно сравнивают контрольную меру (СТО ФРАК-002-2026, разд. 14). */
   is_reference?: boolean;
+  /** false: запись журнала (замер ВАЦ) или эталонная кривая — удалять нельзя (СТО ФРАК-002-2026, 15.4). */
+  deletable?: boolean;
 }
 
 export interface ProductionInstrument {
