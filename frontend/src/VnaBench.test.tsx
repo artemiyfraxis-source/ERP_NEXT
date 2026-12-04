@@ -1014,11 +1014,13 @@ it("has no pair select when the plan offers no choices; the key carries the pair
 it("shows one verdict line per half, the muted estimate line and the server's recorded_to", async () => {
   const paired: VnaBenchTarget = { ...si035, pair_with: "si-051" };
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
-    target: paired, plan: pairPlan, verdict: pairVerdict, recorded_at: "2026-12-04T10:00:00+03:00", recorded_to: "карточки СИ.050 и СИ.051",
-    result: { halves: [
-      { number: "СИ.050", verdict: "pass", worst_vswr: 1.081, worst_mhz: 3100, split_u: 0.021 },
-      { number: "СИ.051", verdict: "fail", worst_vswr: 1.23, worst_mhz: 2400 }] },
+    target: { ...paired, pair_number: "СИ.051" }, plan: pairPlan, recorded_at: "2026-12-04T10:00:00+03:00", recorded_to: "карточки СИ.050 и СИ.051",
+    label_instrument_ids: ["si-050", "si-051"],
+    verdict: { ...pairVerdict, pair_series: "BNC", halves: [
+      { instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.081, worst_mhz: 3100, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },
+      { instrument_id: "si-051", number: "СИ.051", verdict: "fail", worst_vswr: 1.23, worst_mhz: 2400 }] },
   })] }) }));
+  const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue(undefined as never);
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(pairPlan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
@@ -1029,6 +1031,18 @@ it("shows one verdict line per half, the muted estimate line and the server's re
   expect(halves).toHaveTextContent("СИ.051 Не годен · КСВН 1,23 · 2 400 МГц");
   expect(within(halves).getByText("оценка: U расширена — меры серии BNC ещё не закуплены")).toBeInTheDocument();
   expect(screen.getByText(/Записано: карточки СИ.050 и СИ.051/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Печать этикеток" }));
+  await waitFor(() => expect(print.mock.calls.map((call) => call[0])).toEqual(["si-050", "si-051"]));
+});
+
+it("shows the server text of pair_invalid and pair_split refusals", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    target: { ...si035, pair_with: "si-051" }, refusal: { code: "pair_split", message: "Пару нельзя разделить: фаза неоднозначна" } })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...pairPlan, refusal: { code: "pair_invalid", message: "Пара не стыкуется по BNC" } });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("Пару нельзя разделить: фаза неоднозначна")).toBeInTheDocument();
+  expect((await screen.findAllByText("Пара не стыкуется по BNC")).length).toBeGreaterThan(0);
 });
 
 it("renders an unpaired run unchanged", async () => {

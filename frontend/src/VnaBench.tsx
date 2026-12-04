@@ -1290,9 +1290,9 @@ function verdictNumbers(verdict: VnaBenchVerdict, item: VnaBenchItem): string {
 
 /** Парный переход: по строке на половину пары (номер, вердикт, худший КСВН) и одна приглушённая про расширенную U. */
 function PairHalves({ item }: { item: VnaBenchItem }) {
-  const halves = item.result?.halves;
+  const halves = item.verdict?.halves;
   if (!item.target || item.target.kind !== "instrument" || !item.target.pair_with || !halves?.length) return null;
-  const series = item.plan?.pair_series ?? item.result?.series;
+  const series = item.verdict?.pair_series ?? item.plan?.pair_series;
   return <div className="vna-bench-halves" role="group" aria-label="Половины пары">
     {halves.map((half) => {
       const tone = { pass: "tone-ok", border: "tone-warn", fail: "tone-danger", not_assessed: "muted-text" }[half.verdict];
@@ -1313,10 +1313,12 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   const [printError, setPrintError] = useState("");
   const verdict = item.verdict;
 
-  async function printLabel(id: string) {
+  const labelIds = item.label_instrument_ids?.length ? item.label_instrument_ids : item.label_instrument_id ? [item.label_instrument_id] : [];
+
+  async function printLabel(ids: string[]) {
     setPrinting(true); setPrinted(""); setPrintError("");
     try {
-      await productionApi.printInstrumentLabel(id, 1);
+      for (const id of ids) await productionApi.printInstrumentLabel(id, 1);
       setPrinted("Этикетка отправлена на принтер.");
     } catch (reason) {
       setPrintError(failureText(reason, "Этикетка не напечатана"));
@@ -1347,8 +1349,8 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
     {item.recorded_at
       ? <div className="vna-bench-recorded">
         <span className="tone-ok">Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}</span>
-        {item.label_instrument_id && <button type="button" className="secondary" disabled={printing || busy}
-          onClick={() => void printLabel(item.label_instrument_id as string)}>{printing ? "Печать…" : "Печать этикетки"}</button>}
+        {labelIds.length > 0 && <button type="button" className="secondary" disabled={printing || busy}
+          onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки"}</button>}
       </div> : null}
     {printed && <div className="success-banner" role="status">{printed}</div>}
     {printError && <div className="error-banner" role="alert">{printError}</div>}
