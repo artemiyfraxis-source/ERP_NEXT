@@ -64,7 +64,21 @@ const fixtureItem = (chain) => ({
 const fixtureList = [["si-008", "СИ.008", "Переход 3,5 мм розетка – розетка"], ["si-009", "СИ.009", "Переход 3,5 мм розетка – розетка"], ["si-041", "СИ.041", "Переход SMA вилка – вилка"],
   ["si-042", "СИ.042", "Переход SMA вилка – розетка"], ["si-043", "СИ.043", "Переход SMA розетка – розетка"], ["si-035", "СИ.035", "Переход ADP1A 3,5 мм (розетка) — 3,5 мм (вилка)"]]
   .map(([id, inventory_number, name]) => ({ id, inventory_number, name, files: [{ id: `${id}-f`, kind: "Прочее", file_name: `${inventory_number}.s2p`, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" }] }));
+// Парный переход (деление пары): СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчены по BNC; две половины с вердиктами.
+const pairPlan = { ...plan, band_mhz: [10, 4000], points: 801, norm_vswr: 1.15, norm_source: "по ДИ разъёмов BNC, до 4 ГГц", uncertainty: 0.02,
+  connection_hint: "Пара СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA), свинчена по BNC; SMA СИ.050 — к порту 1 через СИ.008, SMA СИ.051 — к порту 2.",
+  pair_series: "BNC", pair_choices: [{ instrument_id: "si-051", number: "СИ.051", name: "Переход SMA вилка — BNC вилка", text: "BNC" }] };
+const pairTarget = { ...target, instrument_id: "si-050", number: "СИ.050", name: "Переход SMA розетка — BNC розетка", serial_number: null, pair_with: "si-051" };
+const pairItem = { id: "i1", version: 4, target: pairTarget, plan: pairPlan, connections_total: 1,
+  connections: [{ no: 1, status: "passed", max_vswr: 1.121, max_mhz: 3100, measured_at: at("15:00") }], trace,
+  verdict: { code: "pass", worst_vswr: 1.121, worst_mhz: 3100, norm_vswr: 1.15, uncertainty: 0.02, reason: null, final: true },
+  refusal: null, recorded_at: at("15:04"), recorded_to: "карточки СИ.050 и СИ.051", label_instrument_id: "si-050",
+  label_instrument_ids: ["si-050", "si-051"] };
+pairItem.verdict.pair_series = "BNC";
+pairItem.verdict.halves = [{ instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.084, worst_mhz: 2800, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },
+  { instrument_id: "si-051", number: "СИ.051", verdict: "pass", worst_vswr: 1.121, worst_mhz: 3100, split_u: null }];
 const scenarios = {
+  pair: { device, calibration: validCal, due, session: session({ items: [pairItem] }) },
   idle: { device: { ...device, s2vna_ready: false, warmup_min: 28 }, calibration: { valid: false, calibrated_at: null, valid_until: null, reason: "нет — сеанс не открыт", temperatures: null }, due, session: null },
   steps: { device, calibration: { ...validCal, valid: false, reason: "калибровка выполнена, проверка не закончена" }, due, session: session({
     steps: [allPassed[0], allPassed[1], step("load_port1", "failed", "КСВН 1,094 > 1,06 на 17 980 МГц"), step("load_port2", "pending")],
@@ -138,7 +152,7 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   let scenario = "idle";
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
-    const body = url.pathname.endsWith("/resolve") ? { candidates: [scenario === "kb" ? kb : target] } : url.pathname.endsWith("/plan") ? plan
+    const body = url.pathname.endsWith("/resolve") ? { candidates: [scenario === "kb" ? kb : target] } : url.pathname.endsWith("/plan") ? (scenario === "pair" ? pairPlan : plan)
       : url.pathname.endsWith("/screens") ? { screens } : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
@@ -154,6 +168,11 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();
       await (name === "kb" ? page.getByRole("button", { name: "Открыть сеанс для КБ" }) : page.getByText("На границе допуска")).waitFor();
+    }
+    if (name === "pair") {
+      await page.getByText(/^Оснастка и частота/).click();
+      await page.getByLabel("Парный переход (деление пары)").waitFor();
+      await page.getByRole("group", { name: "Половины пары" }).waitFor();
     }
     if (name.startsWith("fixture-")) {
       await page.getByText(/^Оснастка и частота/).click();

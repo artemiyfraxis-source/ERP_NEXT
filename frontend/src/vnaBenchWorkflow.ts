@@ -17,7 +17,7 @@ export type BenchAction = {
   band?: KitBand;
 };
 
-export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instrument" ? `si:${target.instrument_id}`
+export const benchTargetKey = (target: VnaBenchTarget) => target.kind === "instrument" ? `si:${target.instrument_id}${target.pair_with ? `+${target.pair_with}` : ""}`
   : target.kind === "adhoc" ? `adhoc:${target.connector_a}|${target.connector_b}|${target.cable}|${target.length_mm}`
     : `kb:${target.task_id}:${target.position}`;
 
