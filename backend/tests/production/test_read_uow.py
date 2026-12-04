@@ -112,10 +112,6 @@ NOT_YET_SWITCHED = {
     "/api/production/instruments/{kit_id}/standards/manifest",  # workflows/rf_kit_standards_api
     "/api/shipping/forecast",  # workflows/shipping_forecast_api
     "/api/production/my/tasks/{task_id}/operations/{operation_id}/etk/machine-actions",  # workflows/task_machine_actions
-    "/api/production/vna-bench/sessions/{session_id}/items/{item_id}/passport",  # workflows/vna_bench_api
-    "/api/production/vna-bench/state",  # workflows/vna_bench_api
-    "/api/production/vna-bench/history",  # workflows/vna_bench_api
-    "/api/production/vna-bench/targets",  # workflows/vna_bench_api
     "/api/stock/vna/sessions/{session_id}/deembed/{file_sha256}",  # workflows/vna_measurement_api
     "/api/production/vna-sessions/{session_id}/artifacts/{artifact_id}",  # workflows/vna_measurement_api
     "/api/production/vna-sessions/{session_id}",  # workflows/vna_measurement_api
@@ -360,6 +356,7 @@ def seeded_app(engine, resources=None):
         yield client, {
             "task_id": task["id"], "operation_id": task["operations"][0]["id"], "box_id": submitted.json()["box"]["id"],
             "instrument_id": instrument["id"], "file_id": file.json()["file"]["id"], "operation_key": "1",
+            "session_id": str(UUID(int=99)), "item_id": "none",  # the bench passport of a session that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)
@@ -445,5 +442,50 @@ def test_every_switched_get_runs_read_only_on_seeded_sqlite(tmp_path):
         create_schema(engine)
         with seeded_app(engine) as (client, ids):
             sweep_switched_gets(client, ids)
+    finally:
+        engine.dispose()
+
+
+# --- the stage cascade of the plan previews and the VNA bench GETs take no production lock ---------------------------
+
+
+def test_stage_previews_and_bench_gets_take_no_production_lock(tmp_path):
+    """stage-preview / kb-progress used to build the WRITING cascade unit of work (BEGIN IMMEDIATE + the production
+    resources lock) over the read factory's session factory. VNA bench GETs: state, history, targets, passport."""
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'cascade.db'}", connect_args={"check_same_thread": False})
+    statements: list[str] = []
+    try:
+        create_schema(engine)
+        event.listen(engine, "before_cursor_execute", lambda _c, _cur, statement, *_rest: statements.append(statement))
+        with seeded_app(engine, resources=RecordingResources) as (client, ids):
+            RecordingResources.acquired = 0
+            statements.clear()
+            for path, params in (
+                ("/api/production/plan/stage-preview", QUERY["/api/production/plan/stage-preview"]),
+                ("/api/production/plan/kb-progress", QUERY["/api/production/plan/kb-progress"]),
+                ("/api/production/vna-bench/state", {}), ("/api/production/vna-bench/history", {}),
+                ("/api/production/vna-bench/targets", {}),
+                (f"/api/production/vna-bench/sessions/{ids['session_id']}/items/none/passport", {}),
+            ):
+                _as(MASTER, {"superadmin"}, {})
+                response = client.get(path, params=params)
+                assert response.status_code < 500, (path, response.status_code, response.text[:300])
+                assert response.status_code not in {401, 403}, (path, response.status_code)
+            assert RecordingResources.acquired == 0
+            assert not [item for item in statements if "IMMEDIATE" in item.upper() or "pg_advisory" in item]
+            # The writer, by contrast, still takes the lock: this is what the previews used to do.
+            from app.workflows import stage_cascade
+            writer = SqlAlchemyProductionUnitOfWork(sessionmaker(bind=engine), RecordingResources)
+            with stage_cascade.cascade_uow_factory(lambda: writer)():
+                pass
+            assert RecordingResources.acquired == 1
+            read = ProbedReadUnitOfWork(sessionmaker(bind=engine), RecordingResources)
+            cascade = stage_cascade.cascade_uow_factory(lambda: read)
+            assert cascade is not None
+            with cascade() as uow:
+                assert isinstance(uow, stage_cascade.SqlAlchemyStageCascadeReadUnitOfWork)
+                with pytest.raises(ReadOnlyProductionUnitOfWork):
+                    uow.commit()
+            assert RecordingResources.acquired == 1
     finally:
         engine.dispose()
