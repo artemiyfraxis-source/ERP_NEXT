@@ -2176,9 +2176,10 @@ VSWR_WARMUP = "не менее 40 мин"
 
 # Torque of the item's connectors mated to the ВАЦ bench — only a documented number, never a shop one (owner 04.12.2026).
 # СТО ФРАК-002-2026 ред. 3, прил. Б (Planar РЭ ч. 1 п. 4.5, 4.6; РЭ АКМ п. 6.3.3): N — 1,1–1,5 Н·м; any joint with an SMA
-# connector — 0,56 Н·м (the SMA series limit; 10.4.1 п. 3); precision 3,5 / 2,92 / 2,4 мм mated with each other —
-# 0,8–1,0 Н·м; BNC — bayonet to the lock; TNC — by the maker's documentation. Snap-on series (MCX, SMB, FAKRA…) are
-# not tightened. Any other threaded series (RP-SMA, UHF, F, СР-50, SSMC…) has no documented number — the maker's
+# connector — 0,56 Н·м (the SMA series limit; 10.4.1 п. 3; RP-SMA too — the same 1/4"-36 nut and body, only the pin and
+# socket swapped, coordinator 04.12.2026); precision 3,5 / 2,92 / 2,4 мм mated with each other — 0,8–1,0 Н·м; BNC —
+# bayonet to the lock; TNC — by the maker's documentation. Snap-on series (MCX, SMB, FAKRA…) are not tightened. Any
+# other threaded series (UHF, F, СР-50, SSMC…) has no documented number — the maker's
 # documentation. The БД.КОАКС connector rows carry no torque column (04.12.2026), so nothing is read from them.
 TORQUE_BY_MAKER = "по документации изготовителя разъёма"
 VSWR_TORQUE = f"SMA — 0,56 Н·м; N — 1,1–1,5 Н·м; прочие — {TORQUE_BY_MAKER}"
@@ -2187,7 +2188,7 @@ VSWR_TORQUE = f"SMA — 0,56 Н·м; N — 1,1–1,5 Н·м; прочие — {T
 # the assembly's own connectors.
 VSWR_TORQUE_LEGACY = "N — 1,1–1,5 Н·м; 3,5 мм и SMA — 0,8–1,0 Н·м"
 _TORQUE_SERIES = (
-    (re.compile(r"^SMA\b", re.IGNORECASE), "0,56 Н·м"),
+    (re.compile(r"^(?:RP-)?SMA\b", re.IGNORECASE), "0,56 Н·м"),
     (re.compile(r"^N\b"), "1,1–1,5 Н·м"),
     (re.compile(r"^(?:3[.,]5|2[.,]92|2[.,]4)\s*mm\b", re.IGNORECASE), "0,8–1,0 Н·м (в паре с SMA 0,56 Н·м)"),
     (re.compile(r"^BNC\b", re.IGNORECASE), "байонет до фиксации"),

@@ -227,13 +227,14 @@ def test_short_vswr_measures_both_ends_after_warm_up_with_documented_torques():
     assert "30 мин" not in joined and "OSL" not in joined
 
 
-
 @pytest.mark.parametrize("short", [True, False], ids=["short", "template"])
 @pytest.mark.parametrize(("types", "torque"), [
     (("SMA-male R/A", "N-female"), "SMA — 0,56 Н·м; N — 1,1–1,5 Н·м"),
     (("SMA-male", "SMA-female bulkhead"), "SMA — 0,56 Н·м"),
     (("3.5mm-male", "BNC-male"), "3,5 мм — 0,8–1,0 Н·м (в паре с SMA 0,56 Н·м); BNC — байонет до фиксации"),
-    (("TNC-male", "RP-SMA-female"), "TNC — по документации изготовителя разъёма; RP-SMA — по документации изготовителя разъёма"),
+    (("TNC-male", "UHF-female"), "TNC — по документации изготовителя разъёма; UHF — по документации изготовителя разъёма"),
+    # RP-SMA: the SMA coupling nut and body (1/4"-36), only pin and socket swapped — the SMA torque (coordinator 04.12.2026)
+    (("RP-SMA-male", "RP-SMA-female"), "RP-SMA — 0,56 Н·м"),
     (("", ""), "SMA — 0,56 Н·м; N — 1,1–1,5 Н·м; прочие — по документации изготовителя разъёма"),
 ])
 def test_vswr_torque_is_only_a_documented_number_for_the_assemblys_own_connectors(types, torque, short):
@@ -249,6 +250,7 @@ def test_vswr_torque_is_only_a_documented_number_for_the_assemblys_own_connector
     assert connect["tolerance"] == torque
     assert ("через измерительные кабели" in connect["text"]) is not short  # the template card, not the short one
     assert "3,5 мм и SMA" not in json.dumps(vswr, ensure_ascii=False)
+
 
 def test_printed_marking_tubes_keep_their_own_cards():
     config = deepcopy(BATCH["КБ3"])
