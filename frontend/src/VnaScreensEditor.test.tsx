@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { ScreenSwitcher, VnaScreensEditor, allowed, draftOf, fieldsOf, showBlock, yRange } from "./VnaScreensEditor";
+import { ViewSwitch, VnaScreensEditor, allowed, draftOf, fieldsOf, screenFor, showBlock, yRange } from "./VnaScreensEditor";
 import { vnaScreensApi, type VnaBenchSession, type VnaScreen } from "./vnaBenchApi";
 
 /* Формы — как отвечает сервер `backend/app/workflows/vna_screens_api.py` (S5b). */
@@ -133,17 +133,24 @@ it("form helpers: number typing, scale range and the VNA block reasons", () => {
   expect(showBlock(session(), true)).toBe("");
 });
 
-it("the switcher on «Замер» shows only active screens and reports a refusal", async () => {
-  vi.spyOn(vnaScreensApi, "list").mockResolvedValue({ screens: [adapter, engineer, off] });
+it("«Вид на ВАЦ»: three buttons apply at once, «ОТК» follows the object, a refusal is shown", async () => {
+  const assembly: VnaScreen = { ...adapter, id: "sc-asm", name: "ОТК — кабельная сборка", purpose: "assembly" };
+  const onePort: VnaScreen = { ...adapter, id: "sc-one", name: "ОТК — один порт", purpose: "one_port" };
+  const screens = [adapter, assembly, onePort, engineer];
+  expect(screenFor(screens, "adapter")?.id).toBe("sc-adapter");
+  expect(screenFor([{ ...adapter, is_default: false, id: "x" }, adapter], "adapter")?.id).toBe("sc-adapter");
   const show = vi.fn().mockResolvedValue("Калибровка истекла (4 часа или конец смены) — откалибруйте заново.");
-  render(<ScreenSwitcher session={session()} disabled={false} show={show} />);
-  const select = await screen.findByLabelText("Вид на ВАЦ — сохранённый экран, без развёртки");
-  expect(within(select as HTMLElement).getAllByRole("option").map((o) => o.textContent))
-    .toEqual(["Выберите экран", "ОТК — переход", "Подробно (инженер)"]);
-  fireEvent.change(select, { target: { value: "sc-eng" } });
-  fireEvent.click(screen.getByRole("button", { name: "Показать на ВАЦ" }));
+  const { rerender } = render(<ViewSwitch session={session()} screens={screens} assembly={false} disabled={false} show={show} />);
+  const group = screen.getByRole("group", { name: "Вид на ВАЦ — переключается сразу" });
+  expect(within(group).getAllByRole("button").map((b) => b.textContent)).toEqual(["ОТК", "Один порт", "Инженер"]);
+  expect(within(group).getByRole("button", { name: "ОТК" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(within(group).getByRole("button", { name: "Инженер" }));
   await waitFor(() => expect(show).toHaveBeenCalledWith("sc-eng"));
   expect((await screen.findByRole("alert")).textContent).toMatch(/Калибровка истекла/);
+  rerender(<ViewSwitch session={session({ view_screen_id: "sc-one" })} screens={screens} assembly disabled={false} show={show} />);
+  expect(screen.getByRole("button", { name: "Один порт" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", { name: "ОТК" }));
+  await waitFor(() => expect(show).toHaveBeenLastCalledWith("sc-asm"));
 });
 
 it("refuses before saving what the server refuses: graph count, flex memory, markers, bounds, name", () => {

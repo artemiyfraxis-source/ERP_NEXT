@@ -2989,12 +2989,55 @@ export class ApiError extends Error {
   }
 }
 
+/** Почему поле не принято — по типу ошибки Pydantic; своё сообщение сервера («Value error, …») — как есть. */
+const VALIDATION_TEXT: Record<string, (ctx: Record<string, unknown>) => string> = {
+  missing: () => "не заполнено",
+  greater_than: (ctx) => `должно быть больше ${String(ctx.gt)}`,
+  greater_than_equal: (ctx) => `должно быть не меньше ${String(ctx.ge)}`,
+  less_than: (ctx) => `должно быть меньше ${String(ctx.lt)}`,
+  less_than_equal: (ctx) => `должно быть не больше ${String(ctx.le)}`,
+  string_too_long: (ctx) => `не длиннее ${String(ctx.max_length)} знаков`,
+  string_too_short: () => "не может быть пустым",
+  too_long: (ctx) => `не больше ${String(ctx.max_length)} записей`,
+  too_short: () => "нужна хотя бы одна запись",
+  int_parsing: () => "должно быть целым числом",
+  int_type: () => "должно быть целым числом",
+  float_parsing: () => "должно быть числом",
+  float_type: () => "должно быть числом",
+  uuid_parsing: () => "неверный идентификатор — обновите страницу",
+  uuid_type: () => "неверный идентификатор — обновите страницу",
+  bool_parsing: () => "должно быть «да» или «нет»",
+  literal_error: () => "недопустимое значение",
+  enum: () => "недопустимое значение",
+  extra_forbidden: () => "лишнее поле — обновите страницу",
+  date_from_datetime_parsing: () => "неверная дата",
+  date_parsing: () => "неверная дата",
+};
+
+/** 422 Pydantic ({loc, msg, type}[]) словами: «Сервер не принял запрос: поле «target.left» — не заполнено». */
+export function validationText(detail: unknown): string {
+  if (!Array.isArray(detail)) return "";
+  const parts = detail.map((entry) => {
+    const item = (entry ?? {}) as { loc?: unknown[]; msg?: unknown; type?: unknown; ctx?: Record<string, unknown> };
+    const own = typeof item.msg === "string" && item.msg.startsWith("Value error, ") ? item.msg.slice("Value error, ".length) : "";
+    const reason = own || (typeof item.type === "string" && VALIDATION_TEXT[item.type]?.(item.ctx ?? {})) || "недопустимое значение";
+    const field = (item.loc ?? []).filter((part) => part !== "body" && part !== "query" && part !== "path" && typeof part === "string").join(".");
+    return field ? `поле «${field}» — ${reason}` : reason;
+  });
+  return parts.length ? `Сервер не принял запрос: ${[...new Set(parts)].join("; ")}` : "";
+}
+
 function errorMessage(detail: unknown, status: number): string {
   if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object" && typeof (detail as { message?: unknown }).message === "string") {
     return (detail as { message: string }).message;
   }
-  return `HTTP ${status}`;
+  const validation = validationText(detail);
+  if (validation) return validation;
+  if (status >= 500) return `Ошибка сервера (код ${status}) — повторите позже или сообщите администратору`;
+  if (status === 404) return "Не найдено на сервере — обновите страницу";
+  if (status === 403) return "Нет прав на это действие";
+  return `Сервер не принял запрос (код ${status})`;
 }
 
 export function manualRatePrompt(error: unknown): ManualRatePrompt | null {

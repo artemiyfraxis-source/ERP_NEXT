@@ -480,28 +480,50 @@ export function VnaScreensEditor({ session, calibrationValid, canEdit, show }: {
   </div>;
 }
 
-/** На вкладке «Замер»: вывести на ВАЦ другой сохранённый экран во время работы (только смена вида, без развёртки). */
-export function ScreenSwitcher({ session, disabled, show }: {
-  session: VnaBenchSession; disabled: boolean; show: (id: string) => Promise<string>;
-}) {
+/** Действующие сохранённые экраны ВАЦ — для «Вида на ВАЦ» и редких проверок в меню рабочего места. */
+export function useActiveScreens(enabled: boolean): VnaScreen[] {
   const [screens, setScreens] = useState<VnaScreen[]>([]);
-  const [chosen, setChosen] = useState("");
-  const [error, setError] = useState("");
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     vnaScreensApi.list().then((data) => { if (active) setScreens(data.screens.filter((screen) => screen.active)); })
       .catch(() => { if (active) setScreens([]); });
     return () => { active = false; };
-  }, []);
-  if (!screens.length) return null;
-  const value = chosen || session.view_screen_id || "";
-  return <div className="panel vna-screen-switch">
-    <label>Вид на ВАЦ — сохранённый экран, без развёртки<select value={value} onChange={(event) => { setChosen(event.target.value); setError(""); }}>
-      <option value="" disabled>Выберите экран</option>
-      {screens.map((screen) => <option key={screen.id} value={screen.id}>{screen.name}</option>)}
-    </select></label>
-    <button type="button" className="secondary small" disabled={disabled || !value}
-      onClick={() => void show(value).then(setError)}>Показать на ВАЦ</button>
+  }, [enabled]);
+  return screens;
+}
+
+/** Основной экран назначения: «основной» первым, иначе первый действующий. */
+export const screenFor = (screens: VnaScreen[], purpose: VnaScreenPurpose): VnaScreen | null =>
+  screens.filter((screen) => screen.purpose === purpose).sort((a, b) => Number(b.is_default) - Number(a.is_default))[0] ?? null;
+
+/** «Вид на ВАЦ» (владелец 04.12.2026): три кнопки, вид меняется сразу по нажатию, без развёртки. «ОТК» — экран
+ *  перехода или сборки по тому, что меряем; остальные сохранённые экраны ставят их проверки и «Настроить экраны». */
+export function ViewSwitch({ session, screens, assembly, disabled, show }: {
+  session: VnaBenchSession; screens: VnaScreen[]; assembly: boolean; disabled: boolean; show: (id: string) => Promise<string>;
+}) {
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState("");
+  const views = [
+    { key: "otk", title: "ОТК", screen: screenFor(screens, assembly ? "assembly" : "adapter") },
+    { key: "one", title: "Один порт", screen: screenFor(screens, "one_port") },
+    { key: "eng", title: "Инженер", screen: screenFor(screens, "engineer") },
+  ];
+  if (!views.some((view) => view.screen)) return null;
+  const current = session.view_screen_id ?? null;
+  // Экран замера ставит сам замер: пока оператор не выбрал вид, на приборе — «ОТК».
+  const on = views.find((view) => view.screen && view.screen.id === current)?.key ?? (current ? "" : "otk");
+  return <div className="vna-view-switch">
+    <span className="vna-view-label" aria-hidden="true">Вид на ВАЦ<span className="vna-view-hint"> — переключается сразу</span></span>
+    <div className="seg-tabs" role="group" aria-label="Вид на ВАЦ — переключается сразу">
+      {views.map((view) => <button key={view.key} type="button" className={on === view.key ? "on" : ""} aria-pressed={on === view.key}
+        disabled={disabled || !view.screen || Boolean(sending)} title={view.screen?.name}
+        onClick={() => {
+          if (!view.screen) return;
+          setError(""); setSending(view.key);
+          void show(view.screen.id).then(setError).finally(() => setSending(""));
+        }}>{view.title}</button>)}
+    </div>
     {error && <span className="tone-danger" role="alert">{error}</span>}
   </div>;
 }

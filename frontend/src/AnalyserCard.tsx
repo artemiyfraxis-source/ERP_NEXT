@@ -208,8 +208,11 @@ export function ArinstWork({ row, canQuality }: { row: MachineRow; canQuality: b
  *  `row` null — рабочее место открыто ссылкой, а прибора в списке агентов нет. `benchNumber`: null — ещё проверяем,
  *  «» — рабочее место на сервере не отвечает. */
 /** Planar: рабочее место ВАЦ; «Журнал замеров» — не вкладка, а окно из шапки карточки (владелец 01.12.2026). */
-function PlanarWork({ row, canQuality, otkSerial }: { row: MachineRow | null; canQuality: boolean; otkSerial?: string }) {
-  return <VnaBench canEdit={canQuality} otkSerial={otkSerial} connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />;
+function PlanarWork({ row, canQuality, otkSerial, close, onJournal }: {
+  row: MachineRow | null; canQuality: boolean; otkSerial?: string; close: () => void; onJournal: () => void;
+}) {
+  return <VnaBench canEdit={canQuality} otkSerial={otkSerial} close={close} onJournal={onJournal}
+    connection={row ? (device) => <AnalyserConnection row={row} device={device} embedded /> : undefined} />;
 }
 
 export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }: {
@@ -222,15 +225,16 @@ export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }:
   const work = planar && canQuality && bench;
   return <PageWindow label={title} close={close} width={planar || row?.vna === "arinst" ? 1280 : 960}>
     <section className="panel machine-card analyser-card">
-      <header className="machine-card-head">
+      {/* Рабочее место ВАЦ ведёт свою шапку одной строкой: прибор, сеанс, «Журнал замеров», «···», «Закрыть» (04.12.2026). */}
+      {!(work && planar) && <header className="machine-card-head">
         <h2>{title}</h2>
         <span className="analyser-head-actions">
           {work && <button type="button" className="secondary small" onClick={() => setJournal(true)}>Журнал замеров</button>}
           <button type="button" className="secondary small" onClick={close}>Закрыть</button>
         </span>
-      </header>
+      </header>}
       {planar && (!canQuality ? <p className="machine-muted">Рабочее место ВАЦ открыто сотрудникам с «ОТК» на правку.</p>
-        : bench ? <PlanarWork row={row} canQuality={canQuality} otkSerial={otkSerial} />
+        : bench ? <PlanarWork row={row} canQuality={canQuality} otkSerial={otkSerial} close={close} onJournal={() => setJournal(true)} />
           : benchNumber === null ? <p className="empty" role="status">Загрузка…</p>
             : benchNumber === "" ? <p className="warning-inline" role="status">Рабочее место ВАЦ на сервере сейчас не отвечает — обновите страницу позже.</p>
               : <p className="machine-muted">Рабочее место ВАЦ ведёт {benchNumber}; этим прибором оно не управляет.</p>)}

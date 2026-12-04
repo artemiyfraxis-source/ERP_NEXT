@@ -66,18 +66,22 @@ it("opens the VNA workplace in the Planar card, keeps the passport folded in «�
   render(<MachinesPage canQuality />);
   fireEvent.click(await screen.findByText("СИ.002"));
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
-  expect(await within(card).findByText("Калибровки нет")).toBeTruthy();
+  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 · Planar S50180" })).toBeTruthy();
   expect(within(card).getByRole("button", { name: "Открыть сеанс" })).toBeEnabled();
-  // Владелец 01.12.2026: без вкладок; журнал — кнопка у «Закрыть», подключение — за «ⓘ».
+  // Владелец 04.12.2026: шапка рабочего места одна — «Журнал замеров · ··· · Закрыть»; подключение — «··· → Справка».
   expect(within(card).queryByRole("tab")).toBeNull();
-  const head = card.querySelector(".machine-card-head")!;
+  expect(card.querySelector(".machine-card-head")).toBeNull();
+  const head = card.querySelector(".vna-head")!;
   expect(within(head as HTMLElement).getByRole("button", { name: "Журнал замеров" })).toBeTruthy();
-  const connection = within(card).getByLabelText("Подключение ВАЦ").closest("details")!;
-  expect(connection.open).toBe(false);
+  expect(screen.queryByRole("dialog", { name: "Подключение ВАЦ" })).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Справка: подключение и прибор" }));
+  const connection = await screen.findByRole("dialog", { name: "Подключение ВАЦ" });
+  expect(within(connection).getByText("Калибровки нет")).toBeTruthy();
   expect(within(connection).getByText("Planar, S50180, 26030095, 26.2.2/2")).toBeTruthy();
   expect(within(connection).queryByText("DESKTOP-5O46RH6 — не найден")).toBeNull();
   expect(new URLSearchParams(window.location.search).get("tab")).toBe("vna");
-  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(connection).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(head as HTMLElement).getByRole("button", { name: "Закрыть" }));
   expect(new URLSearchParams(window.location.search).get("tab")).toBeNull();
 });
 
@@ -88,8 +92,9 @@ it.each([true, false])("header and connection use the bound agent when its onlin
     refusal: { code: online ? "vna_not_connected" : "agent_offline", message: "ВАЦ не подключён. Последний раз виден на DESKTOP-PTA57QF. Включите ВАЦ, подключите USB и запустите S2VNA." },
   } } });
   render(<AnalyserCard row={PLANAR} benchNumber="СИ.002" canQuality close={() => {}} />);
-  expect(await screen.findByText(online ? "Агент на связи" : "Агент не на связи")).toBeTruthy();
-  const connection = screen.getByLabelText("Подключение ВАЦ").closest("details")!;
+  fireEvent.click(await screen.findByRole("button", { name: "Справка: подключение и прибор" }));
+  const connection = await screen.findByRole("dialog", { name: "Подключение ВАЦ" });
+  expect(within(connection).getByText(online ? "Агент на связи" : "Агент не на связи")).toBeTruthy();
   expect(within(connection).getByText("2.12.0")).toBeTruthy();
   expect(within(connection).getAllByText("DESKTOP-5O46RH6").length).toBeGreaterThan(0);
   expect(within(connection).getByText("192.168.1.99")).toBeTruthy();
@@ -102,7 +107,7 @@ it("an old «ОТК → ВАЦ» bookmark opens the analyser card the workplace 
   serve([]);
   render(<MachinesPage canQuality />);
   const card = await screen.findByRole("dialog", { name: /СИ\.002/ });
-  expect(await within(card).findByText("Калибровки нет")).toBeTruthy();
+  expect(await within(card).findByRole("heading", { name: "ВАЦ СИ.002 · Planar S50180" })).toBeTruthy();
 });
 
 it("without ОТК on edit the Planar card says who runs the workplace and never asks the bench", async () => {

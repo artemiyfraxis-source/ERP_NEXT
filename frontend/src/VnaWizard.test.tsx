@@ -103,7 +103,7 @@ it("has no step bar: after the session «Что меряем» is on top and the
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: pending }), calibration: noCalibration }));
   const run = vi.spyOn(vnaBenchApi, "runStep").mockResolvedValue(state());
   render(<VnaBench canEdit />);
-  expect(await screen.findByRole("region", { name: "Что меряем" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Объект замера" })).toBeInTheDocument();
   expect(screen.queryByRole("list", { name: "Шаги работы на ВАЦ" })).not.toBeInTheDocument();
   const action = screen.getByRole("region", { name: "Действие" });
   expect(within(action).getByText("Калибровки ещё нет — сеанс открыт в 09:50.")).toBeInTheDocument();
@@ -119,6 +119,7 @@ it("picks an ОТК item by project, КБ and factory number in one row; then sh
   vi.spyOn(productionApi, "vswrTask").mockResolvedValue(overview);
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
   const project = await screen.findByLabelText("Проект");
   // 708К. без контроля КСВН в выборе нет.
@@ -157,6 +158,7 @@ it("builds an own assembly with the two-step pickers: the norm line, picked with
       { side: "B", article: "SMA-C316P", vswrText: "1,35", vswr: 1.35, maxGhz: 6 }] });
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, band_mhz: [1, 6000], norm_vswr: 1.85 });
   render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
   fireEvent.click(await screen.findByRole("button", { name: "Своя сборка" }));
   expect(document.querySelector("datalist")).toBeNull();   // no raw browser list (owner 02.12.2026)
   pick(await screen.findByRole("button", { name: /^Тип кабеля/ }), "RG-316");
@@ -205,10 +207,11 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   });
   expect(confirm).toHaveBeenCalled();
   expect(await screen.findByText("ГОДЕН", {}, { timeout: 3000 })).toBeInTheDocument();
-  const action = screen.getByRole("region", { name: "Действие" });
-  expect(await within(action).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
-  expect(within(action).getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
-  expect(within(action).getByRole("button", { name: "Измерить заново" })).toBeInTheDocument();
+  const result = screen.getByRole("region", { name: "Замер" });
+  expect(await within(result).findByRole("button", { name: "Измерить следующее: FRX.831К.КБ1.4" })).toBeInTheDocument();
+  expect(within(result).getByRole("button", { name: "Открыть паспорт" })).toBeInTheDocument();
+  expect(within(result).getByRole("button", { name: "Перемерить" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Действие" })).not.toBeInTheDocument();
 });
 
 it("holds a pass through an unconfirmed adapter: «Требует подтверждения контролёра», a reason, then «Годен» and «Паспорт»", async () => {
@@ -225,7 +228,7 @@ it("holds a pass through an unconfirmed adapter: «Требует подтвер
   expect(screen.getByText("Требует подтверждения контролёра: паспорт и приёмка — после подтверждения с причиной.")).toBeInTheDocument();
   expect(screen.getByText(`Годен по замеру, но ${why}`)).toBeInTheDocument();
   const action = screen.getByRole("region", { name: "Действие" });
-  expect(within(action).queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть паспорт" })).not.toBeInTheDocument();
   await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalled());
   const button = within(action).getByRole("button", { name: "Подтвердить годность" });
   expect(button).toBeDisabled();   // no reason — no confirmation
@@ -236,7 +239,7 @@ it("holds a pass through an unconfirmed adapter: «Требует подтвер
   });
   expect(await screen.findByText("ГОДЕН", {}, { timeout: 3000 })).toBeInTheDocument();
   expect(screen.getByText("Подтверждение контролёра: проверен по паспорту — Контролёр")).toBeInTheDocument();
-  expect(await within(screen.getByRole("region", { name: "Действие" })).findByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+  expect(await within(screen.getByRole("region", { name: "Замер" })).findByRole("button", { name: "Открыть паспорт" })).toBeInTheDocument();
 });
 
 it("sends to the ОТК card when every item of the КБ is measured", async () => {
@@ -245,10 +248,10 @@ it("sends to the ОТК card when every item of the КБ is measured", async () 
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [passedItem()] }) }));
   render(<VnaBench canEdit />);
-  const action = await screen.findByRole("region", { name: "Действие" });
-  expect(await within(action).findByRole("button", { name: "К карточке ОТК" })).toBeInTheDocument();
-  expect(within(action).queryByRole("button", { name: /Измерить следующее/ })).not.toBeInTheDocument();
-  expect(within(action).getByRole("button", { name: "Паспорт" })).toBeInTheDocument();
+  const result = await screen.findByRole("region", { name: "Замер" });
+  expect(await within(result).findByRole("button", { name: "К карточке ОТК" })).toBeInTheDocument();
+  expect(within(result).queryByRole("button", { name: /Измерить следующее/ })).not.toBeInTheDocument();
+  expect(within(result).getByRole("button", { name: "Открыть паспорт" })).toBeInTheDocument();
 });
 
 it("says why the calibration does not serve the chosen КБ and recalibrates on the finer grid it needs", async () => {
@@ -337,13 +340,14 @@ it("names the adapters to the stand's SMA cables, blocks an uncharacterized one 
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText(/^Сначала померьте переход СИ\.031/)).toBeInTheDocument();
-  expect(screen.getByText("Через переходы: СИ.031 (SMA вилка – SMA вилка)")).toBeInTheDocument();
+  const chain = screen.getByRole("group", { name: "Цепочка подключения" });
+  expect(within(chain).getByText("СИ.031")).toBeInTheDocument();
+  expect(within(chain).getByText("SMA вилка – SMA вилка")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Измерить" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Померить переход СИ.031" }));
   await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { kind: "instrument", instrument_id: "si-031", number: "СИ.031",
     name: "Переходник SMA male–SMA male", serial_number: null }));
-  expect(await screen.findByRole("button", { name: "СИ (переход)" })).toHaveAttribute("aria-pressed", "true");
-  expect(await screen.findByText(/^СИ\.031 · Переходник SMA male–SMA male/)).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "СИ.031 · Переходник SMA male–SMA male" })).toBeInTheDocument();
 });
 
 it("says the adapter correction is taken into account when every adapter has its file", async () => {
@@ -354,8 +358,8 @@ it("says the adapter correction is taken into account when every adapter has its
   vi.spyOn(vnaBenchApi, "adhocChoices").mockResolvedValue({ connectors: [], cables: [] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...plan, adapters: [adapter] });
   render(<VnaBench canEdit />);
-  expect(await screen.findByText("Поправка на переходы — учтена")).toBeInTheDocument();
-  expect(screen.getByText("Через переходы: СИ.034 (SMA розетка – SMA розетка)")).toBeInTheDocument();
+  expect(await screen.findByText("✓ Поправка на переходы СИ.034 учтена")).toBeInTheDocument();
+  expect(within(screen.getByRole("group", { name: "Цепочка подключения" })).getByText("SMA розетка – SMA розетка")).toBeInTheDocument();
 });
 
 it("explains a plan refusal from the registry in plain words next to the main button", async () => {

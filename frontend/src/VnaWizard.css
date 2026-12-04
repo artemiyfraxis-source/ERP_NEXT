@@ -197,3 +197,121 @@
 .vna-pick-none { padding: 8px; font-size: 13px; color: var(--muted-foreground); }
 .vna-bench .vna-pick-same { flex: none; height: 36px; }
 @media (pointer: coarse) { .vna-bench .vna-pick-button, .vna-bench .vna-pick-same { height: 44px; } .vna-pick-row { min-height: 44px; } }
+
+/* Рабочее место по экранам 04.12.2026 (docs/design/vna-bench-2026-12-04): шапка одной строкой, объект, цепочка
+   подключения прямоугольниками, строка действия с «Видом на ВАЦ», итог слева и график справа, настройки одной строкой. */
+.vna-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.vna-head-title { display: grid; gap: 2px; min-width: 0; }
+.vna-bench .vna-head-title h2 { margin: 0; font-size: 18px; font-weight: 700; }
+.vna-head-title .machine-muted { font-size: 13px; }
+.vna-head-hints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.vna-head-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.vna-head-actions > button, .vna-head-actions .vna-more > summary { min-height: 40px; }
+.vna-head .vna-more-menu { width: 280px; gap: 2px; padding: 6px; }
+.vna-more-menu > button { display: block; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 6px; background: none;
+  text-align: left; font-size: 14px; color: var(--foreground); cursor: pointer; }
+.vna-more-menu > button:hover:not(:disabled), .vna-more-menu > button:focus-visible { background: var(--accent); }
+.vna-more-menu > button:disabled { color: var(--muted-foreground); cursor: default; }
+.vna-more-menu > button.danger-text { color: var(--tone-danger); }
+.vna-more-menu > hr { margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.vna-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 10px; border-radius: 999px; font-size: 13px;
+  border: 1px solid var(--border); background: var(--panel-soft); color: var(--foreground); white-space: nowrap; }
+.vna-chip[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); color: var(--tone-warn); }
+.vna-chip[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); color: var(--tone-danger); }
+.vna-chip[data-tone="ok"] { background: var(--bg-green-3); border-color: var(--bg-green-7); color: var(--tone-ok); }
+.vna-chip .link-button { padding: 0; min-height: 0; font-size: inherit; color: inherit; text-decoration: underline; }
+
+.vna-object { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 8px 24px; align-items: center; }
+.vna-object .vna-bench-find { margin: 0; flex-wrap: nowrap; align-items: center; }
+.vna-object .vna-bench-find input { flex: 1 1 auto; width: auto; min-width: 0; height: 40px; font-size: 15px; }
+.vna-object .vna-bench-find button { min-height: 40px; }
+.vna-object-chosen { display: grid; gap: 2px; min-width: 0; }
+.vna-bench .vna-object-chosen h2 { margin: 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.vna-bench .vna-object-chosen h2.machine-muted { font-weight: 500; font-size: 16px; }
+.vna-object-chosen p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.vna-object-chosen .link-button { padding: 0; min-height: 0; font-size: 14px; }
+
+.vna-chain { display: flex; flex-wrap: nowrap; align-items: stretch; padding: 12px; border-radius: 8px; background: var(--panel-soft); min-width: 0; }
+.vna-chain-step { display: flex; align-items: stretch; flex: 1 1 0; min-width: 0; }
+.vna-chain-step:last-child { flex: none; }
+.vna-chain-step > .vna-chain-box { flex: 1 1 auto; }
+.vna-chain-arrow { display: flex; align-items: center; flex: none; padding: 0 6px; color: var(--muted-foreground); font-size: 16px; }
+.vna-chain-port { display: grid; align-content: center; justify-items: center; flex: none; min-width: 64px; padding: 8px 12px; border-radius: 6px;
+  background: var(--foreground); color: var(--card); }
+.vna-chain-port b { font-size: 15px; }
+.vna-chain-port span { font-size: 11px; opacity: .8; }
+.vna-chain-box { display: grid; align-content: start; gap: 2px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--card); font-size: 13px; }
+.vna-chain-box b { font-size: 15px; }
+.vna-chain-label { font-size: 12px; color: var(--muted-foreground); }
+.vna-chain-text { color: var(--muted-foreground); overflow-wrap: anywhere; }
+.vna-chain-number { display: flex; align-items: baseline; gap: 8px; }
+.vna-chain-step:has(.vna-chain-item) { flex-grow: 1.4; }
+.vna-chain-item { border: 2px solid var(--primary); background: var(--bg-green-1); }
+.vna-chain-direct { border-style: dashed; background: none; }
+.vna-chain-box .vna-chip { justify-self: start; margin-top: 4px; font-size: 12px; }
+.vna-replace { position: relative; }
+.vna-replace > summary { list-style: none; cursor: pointer; font-size: 12px; color: var(--primary); text-decoration: underline; white-space: nowrap; }
+.vna-replace > summary::-webkit-details-marker { display: none; }
+.vna-replace-menu { position: absolute; left: 0; top: calc(100% + 6px); z-index: 6; display: grid; gap: 2px; width: 440px; padding: 6px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
+.vna-replace-menu > button { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 8px; min-height: 40px;
+  padding: 6px 10px; border: 0; border-radius: 6px; background: none; text-align: left; font-size: 13px; color: var(--foreground); cursor: pointer; }
+.vna-replace-menu > button:hover, .vna-replace-menu > button:focus-visible, .vna-replace-menu > button.on { background: var(--bg-green-3); }
+.vna-replace-menu > button .machine-muted { font-size: 12px; }
+
+.vna-act-view { margin-left: auto; }
+.vna-view-switch { display: grid; justify-items: end; gap: 4px; }
+.vna-view-label { font-size: 12px; color: var(--muted-foreground); }
+.vna-view-switch .seg-tabs { margin: 0; }
+.vna-view-switch .seg-tabs button { min-height: 40px; min-width: 88px; }
+
+.vna-outcome { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 16px; align-items: stretch; }
+.vna-outcome > * { min-width: 0; }
+.vna-outcome-card { display: grid; align-content: start; gap: 8px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-soft); overflow-wrap: anywhere; }
+.vna-outcome-card[data-tone="ok"] { background: var(--bg-green-2); border-color: var(--bg-green-7); }
+.vna-outcome-card[data-tone="danger"] { background: var(--bg-red-5); border-color: var(--bg-red-9); }
+.vna-outcome-card[data-tone="warn"] { background: var(--warn-soft); border-color: var(--warn-border); }
+.vna-outcome-card .vna-verdict-word { font-size: 56px; }
+.vna-outcome-card[data-tone="ok"] .vna-verdict-word { color: var(--tone-ok); }
+.vna-outcome-card[data-tone="danger"] .vna-verdict-word { color: var(--tone-danger); }
+.vna-outcome-card[data-tone="warn"] .vna-verdict-word { color: var(--tone-warn); }
+.vna-outcome-wait { font-size: 26px; font-weight: 700; color: var(--muted-foreground); }
+.vna-outcome-numbers { margin: 0; font-size: 15px; }
+.vna-outcome-numbers b { font-size: 24px; }
+.vna-outcome-card .vna-bench-result { display: grid; gap: 6px; font-size: 13px; }
+.vna-outcome-card .vna-bench-result p { margin: 0; }
+.vna-outcome-next { display: grid; gap: 10px; margin-top: 4px; }
+.vna-bench .vna-outcome-next button.vna-big { width: 100%; min-width: 0; }
+.vna-outcome-links { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.vna-outcome-links .link-button { padding: 0; min-height: 32px; font-size: 14px; }
+.vna-outcome-chart { display: grid; align-content: start; gap: 4px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.vna-chart-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 14px; }
+.vna-chart-title .machine-muted { font-size: 12px; }
+.vna-chart-empty { display: grid; place-items: center; min-height: 260px; margin: 0; border: 1px dashed var(--border); border-radius: 6px; }
+
+.vna-settings-row { border-top: 1px solid var(--border); padding-top: 8px; }
+.vna-settings-row > summary { cursor: pointer; font-size: 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-height: 32px; }
+.vna-settings-row > summary .machine-muted { font-size: 13px; }
+.vna-settings-body { display: grid; gap: 12px; padding: 12px 0 4px; }
+
+@media (max-width: 1400px) {
+  .vna-outcome { grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); }
+}
+@media (max-width: 1000px) {
+  .vna-object, .vna-outcome { grid-template-columns: 1fr; }
+  .vna-chain { flex-wrap: wrap; gap: 8px 0; }
+}
+
+/* После итога «Вид на ВАЦ» — в строке заголовка графика, одной строкой: график не сжимается. */
+.vna-chart-title { align-items: center; }
+.vna-chart-title .vna-act-view .vna-view-switch { display: flex; align-items: center; gap: 8px; }
+.vna-chart-title .vna-view-switch .seg-tabs button { min-height: 34px; min-width: 76px; }
+@media (pointer: coarse) { .vna-chart-title .vna-view-switch .seg-tabs button { min-height: 40px; } }
+/* Строка «Настройки замера» — с треугольником раскрытия, как у прочих свёрнутых блоков. */
+.vna-settings-row > summary { list-style: none; }
+.vna-settings-row > summary::-webkit-details-marker { display: none; }
+.vna-settings-row > summary::before { content: "▸"; color: var(--muted-foreground); }
+.vna-settings-row[open] > summary::before { content: "▾"; }
+.vna-chart-title .vna-view-hint { display: none; }
