@@ -85,6 +85,13 @@ export interface VnaBenchCommand { label: string; state: "queued" | "running"; s
 /** Оснастка перехода (СТО 12.2): своя карточка СИ с файлом .s2p; `reversed` — её сторона 2 обращена к порту 1. */
 export interface VnaBenchFixture { instrument_id: string; reversed: boolean }
 
+/** Оснастка на одной стороне: до трёх переходов подряд, от порта к изделию. Старый ответ сервера — один объект или null. */
+export const MAX_FIXTURES_PER_SIDE = 3;
+export function fixtureChain(value: VnaBenchFixture | VnaBenchFixture[] | null | undefined): VnaBenchFixture[] {
+  if (!value) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
 export type VnaBenchTarget =
   | {
     kind: "instrument"; instrument_id: string; number: string; name: string; serial_number: string | null;
@@ -93,7 +100,7 @@ export type VnaBenchTarget =
     /** Набор мер SMA-MF06: скан ведёт в «Характеристику мер», а не в замер перехода. */
     kit?: "SMA-MF06" | null;
     /** Цепочка оснастки и верхняя частота ниже, чем позволяют серия и норма; без них — «напрямую», по серии. */
-    left?: VnaBenchFixture | null; right?: VnaBenchFixture | null; fmax_ghz?: number | null;
+    left?: VnaBenchFixture[] | VnaBenchFixture | null; right?: VnaBenchFixture[] | VnaBenchFixture | null; fmax_ghz?: number | null;
   }
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;

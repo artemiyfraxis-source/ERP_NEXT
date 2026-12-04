@@ -213,6 +213,9 @@ class Version(StrictModel):
     version: int = Field(ge=1, strict=True)
 
 
+MAX_FIXTURES = 3   # fixtures per side of a СИ: 3,5 F–F + a simple SMA adapter, one spare (owner 03.12.2026)
+
+
 class Fixture(StrictModel):
     instrument_id: UUID
     reversed: bool = False   # its side 2 faces VNA port 1
@@ -230,9 +233,10 @@ class Target(StrictModel):
     serial: str | int | None = None
     item: str = ""
     operation_id: UUID | None = None
-    # СИ only (12.2): the fixture chain and a lower upper frequency than the series/norm allow.
-    left: Fixture | None = None
-    right: Fixture | None = None
+    # СИ only (12.2): the fixture chain and a lower upper frequency than the series/norm allow. One fixture (old
+    # clients) or a list from the VNA port toward the item, at most MAX_FIXTURES per side (owner 03.12.2026).
+    left: Fixture | Annotated[list[Fixture], Field(max_length=MAX_FIXTURES)] | None = None
+    right: Fixture | Annotated[list[Fixture], Field(max_length=MAX_FIXTURES)] | None = None
     fmax_ghz: float | None = Field(default=None, gt=0, le=1000)
     # «Собрать сборку из базы» (adhoc): разъёмы сторон А и Б, кабель и длина из справочников.
     connector_a: str = Field(default="", max_length=120)
@@ -717,6 +721,27 @@ def _face(interface) -> tuple[str, str]:
 
 def _face_text(face: tuple[str, str]) -> str:
     return f"{face[0]} {face[1]}"
+
+
+def _end_face(rf: RfDetails | None, end: str) -> tuple[str, str] | None:
+    """The face of end А (interface 1) or Б (interface 2) of a two-connector card; None when the registry does not say."""
+    interfaces = rf.interfaces if rf is not None else ()
+    if len(interfaces) != 2:
+        return None
+    face = _face(interfaces[0 if end == "A" else 1])
+    return face if face[0] and face[1] in ("вилка", "розетка") else None
+
+
+def _toward_item(side: str, reversed_: bool) -> str:
+    """The end of a СИ fixture that faces the item: side 2 (Б) of a left fixture as measured, side 1 (А) of a right one
+    (both turned when `reversed` — its side 2 faces VNA port 1)."""
+    return "B" if (side == "left") != bool(reversed_) else "A"
+
+
+def _side_chain(target: Target, side: str) -> list[Fixture]:
+    """The fixtures of one side of a СИ, from the VNA port toward the item: an old client's single object or the list."""
+    value = getattr(target, side)
+    return [] if value is None else [value] if isinstance(value, Fixture) else list(value)
 
 
 
@@ -1975,7 +2000,7 @@ def _item_adapters(row, meta: dict) -> list[dict]:
     СИ fixtures, ad-hoc adapters and the corrected КБ stand adapters (an uncorrected one stays in the КБ)."""
     kind = meta.get("kind")
     if kind == "instrument":
-        found = [dict(f, order=0) for f in meta.get("fixtures") or ()]
+        found = list(meta.get("fixtures") or ())   # their own `order` (an old run has none: 0)
     elif kind == "adhoc":
         found = [dict(a, order=0) for a in (meta.get("adhoc") or {}).get("adapters") or ()]
     elif kind == "assembly":
@@ -2390,6 +2415,87 @@ def _scale_text(trace) -> str:
 TRACE_NAMES = {"SWR": "КСВН", "MLOG": "Модуль", "PHAS": "Фаза", "GDEL": "ГВЗ", "SMIT": "Вольперт-Смит"}
 
 
+def _instrument_fixtures(uow, row, item, item_rf: RfDetails, sides: dict, *, today: date, top: float,
+                         model: str) -> list[dict] | tuple[str, str]:
+    """The fixtures of a СИ (12.2), per side from the VNA port toward the item, as the run keeps them — or the refusal
+    (code, text). СИ.006/007 sit inside the calibration: never the item, never a fixture; SMA F–F is never used; one
+    instance once; neighbouring faces mate where the registry knows both; each fixture's newest file covers the
+    session points up to `top` and still holds by СТО 15.3 / 12.5.2 (`_adapter_file_problem`). A ValueError is a
+    refusal too (`_plan`)."""
+    permanent = _snapshot_permanent(row.snapshot)
+    registry = RfRepository(uow.session)
+    cards: dict[str, tuple] = {}
+    for chain in sides.values():
+        for fixture in chain:
+            key = str(fixture.instrument_id)
+            if key == str(item.id):
+                raise ValueError("Изделие и оснастка должны быть разными экземплярами")
+            fixture_card, fixture_rf = _card(uow, fixture.instrument_id)
+            number = fixture_card.inventory_number
+            if key in cards:
+                raise ValueError(f"Оснастка {number} указана дважды — один экземпляр стоит в цепочке один раз")
+            if key in permanent:
+                raise ValueError(f"{number} стоит на порту постоянно и входит в калибровку — оснасткой его не указывают")
+            if _is_sma_ff(fixture_rf):
+                raise ValueError(f"{number}: переходы SMA розетка – розетка на стенде не применяют — возьмите 3,5 мм "
+                                 "розетка – розетка")
+            cards[key] = (fixture_card, fixture_rf)
+    mismatch = "{} не стыкуется с {} — проверьте порядок или «сторона 2 к ВАЦ»"
+    for index, side in enumerate(("left", "right")):
+        if not sides[side]:
+            continue
+        cable = row.snapshot["cables"][index]
+        plane = _plane_end(cable)
+        previous = ((cable.get("port_adapter") or cable).get("inventory_number") or f"портом {index + 1}",
+                    _end_face(registry.get(UUID(plane["instrument_id"])), plane["end"]))
+        for fixture in sides[side]:
+            fixture_card, fixture_rf = cards[str(fixture.instrument_id)]
+            inner = _toward_item(side, fixture.reversed)
+            outer = _end_face(fixture_rf, "A" if inner == "B" else "B")
+            if previous[1] and outer and not _mates(previous[1], outer):
+                raise ValueError(mismatch.format(fixture_card.inventory_number, previous[0]))
+            previous = (fixture_card.inventory_number, _end_face(fixture_rf, inner))
+        face = _end_face(item_rf, "A" if side == "left" else "B")
+        if previous[1] and face and not _mates(previous[1], face):
+            raise ValueError(mismatch.format(previous[0], item.inventory_number))
+    profile, fixtures = _profile(row), []
+    for side in ("left", "right"):
+        for order, fixture in enumerate(sides[side]):
+            fixture_card, fixture_rf = cards[str(fixture.instrument_id)]
+            file = _latest_file(uow, fixture.instrument_id)
+            if file is None:
+                return ("no_fixture_file", f"У оснастки {fixture_card.inventory_number} нет своего файла .s2p "
+                                           "— замер с ней не выполняют (СТО п. 12.2.2)")
+            _check_grid(read_touchstone(file.content, file.file_name), profile, top,
+                        f"Оснастка {fixture_card.inventory_number}")
+            if problem := _adapter_file_problem(uow, fixture_card, fixture_rf, file, today, top, model):
+                return ("adapter_uncharacterized",
+                        f"Сначала померьте переход {fixture_card.inventory_number} заново: {problem}")
+            fixtures.append(dict(side=side, order=order, instrument_id=str(fixture.instrument_id),
+                                 inventory_number=fixture_card.inventory_number, file_id=str(file.id),
+                                 file_name=file.file_name, sha256=hashlib.sha256(file.content).hexdigest(),
+                                 reversed=fixture.reversed))
+    return fixtures
+
+
+def _instrument_chain_text(row, fixtures: list[dict]) -> tuple[str, str]:
+    """(the run's chain, the connection hint) — as the operator sees the bench left to right: «слева СИ.008 → СИ.041
+    (обратно); справа СИ.042 → СИ.009». With the permanent port adapters the hint walks port 1 → item → port 2."""
+    def named(fixture):
+        return fixture["inventory_number"] + (" (обратно)" if fixture["reversed"] else "")
+    left = sorted((f for f in fixtures if f["side"] == "left"), key=lambda f: f.get("order", 0))
+    right = sorted((f for f in fixtures if f["side"] == "right"), key=lambda f: f.get("order", 0), reverse=True)
+    parts = ([f"слева {' → '.join(named(f) for f in left)}"] if left else []) + (
+        [f"справа {' → '.join(named(f) for f in right)}"] if right else [])
+    # One fixture per side keeps the old «слева X, справа Y» (its runs rebuild byte-identical files).
+    chain_text = ("; " if len(left) > 1 or len(right) > 1 else ", ").join(parts) or "напрямую"
+    numbers = _port_adapter_numbers(row.snapshot)
+    if len(numbers) == 2 and all(numbers):
+        return chain_text, (f"порт 1 ({numbers[0]}) → " + "".join(f"{named(f)} → " for f in left) + "сторона 1 изделия; "
+                            "сторона 2 → " + "".join(f"{named(f)} → " for f in right) + f"порт 2 ({numbers[1]})")
+    return chain_text, f"Цепочка «{chain_text}»: сторона 1 — к порту 1 ВАЦ, сторона 2 — к порту 2"
+
+
 def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime | None = None,
           kb_plan: dict | None = None) -> tuple[dict, dict | None]:
     _planar_only(row)
@@ -2458,36 +2564,23 @@ def _plan(uow, row, target: Target, refs: Callable | None = None, now: datetime 
             if row.snapshot["profile_kind"] != "adapter":
                 return refused("other_calibration", "Переход измеряют на сетке «ОТК — переход» — откройте сеанс без КБ")
             item, rf = _card(uow, target.instrument_id)
+            if str(item.id) in _snapshot_permanent(row.snapshot):
+                raise ValueError(f"{item.inventory_number} стоит на порту постоянно и входит в калибровку — в этом сеансе "
+                                 "его не измеряют")
             norm = norm_for(item.name, item.doc_designation or "", rf)
             top = bench.fmax_hz(item.name, series_cap_ghz(tuple(p.series for p in rf.interfaces)), norm, profile,
                                 target.fmax_ghz)
-            fixtures, chain = [], []
-            for side, fixture in (("left", target.left), ("right", target.right)):
-                if fixture is None:
-                    continue
-                if fixture.instrument_id == target.instrument_id or any(f["instrument_id"] == str(fixture.instrument_id)
-                                                                        for f in fixtures):
-                    raise ValueError("Изделие и оснастка должны быть разными экземплярами")
-                fixture_card, _ = _card(uow, fixture.instrument_id)
-                file = _latest_file(uow, fixture.instrument_id)
-                if file is None:
-                    return refused("no_fixture_file", f"У оснастки {fixture_card.inventory_number} нет своего файла .s2p "
-                                                      "— замер с ней не выполняют (СТО п. 12.2.2)")
-                _check_grid(read_touchstone(file.content, file.file_name), profile, top,
-                            f"Оснастка {fixture_card.inventory_number}")
-                fixtures.append(dict(side=side, instrument_id=str(fixture.instrument_id),
-                                     inventory_number=fixture_card.inventory_number, file_id=str(file.id),
-                                     file_name=file.file_name, sha256=hashlib.sha256(file.content).hexdigest(),
-                                     reversed=fixture.reversed))
-                chain.append(f"{'слева' if side == 'left' else 'справа'} {fixture_card.inventory_number}"
-                             + (" (обратно)" if fixture.reversed else ""))
+            sides = {side: _side_chain(target, side) for side in ("left", "right")}
+            fixtures = _instrument_fixtures(uow, row, item, rf, sides, today=as_utc(now or datetime.now(MOSCOW))
+                                            .astimezone(MOSCOW).date(), top=top, model=model)
+            if isinstance(fixtures, tuple):
+                return refused(*fixtures)
+            chain_text, hint = _instrument_chain_text(row, fixtures)
             limits = item_limits(item.inventory_number, item.name, rf, stop_hz=top)
             norm_vswr = max((max(line.start_value, line.stop_value) for line in limits.swr), default=None)
-            chain_text = ", ".join(chain) or "напрямую"
             spec = _screen(uow, "adapter")
             plan, screen = card(spec.name, bench_screen(spec, item=limits), (profile.start_hz, top), norm_vswr,
-                                getattr(norm, "reference", None) if norm else None,
-                                f"Цепочка «{chain_text}»: сторона 1 — к порту 1 ВАЦ, сторона 2 — к порту 2")
+                                getattr(norm, "reference", None) if norm else None, hint)
             meta = bench.run("instrument", instrument_id=str(item.id), number=item.inventory_number, name=item.name,
                              serial=item.serial_number or "", fmax_hz=top, norm_id=rf.norm_id, fixtures=fixtures,
                              chain=chain_text, plan=plan, screen=screen.model_dump(mode="json"))
@@ -2932,14 +3025,14 @@ def _instrument_data(uow, run, raw: TwoPort):
     """The item itself: the sweep up to its upper frequency without its fixtures (T-matrices on the same grid)."""
     top = run["fmax_hz"]
     measured = select_band(raw, top)
-    sides = {"left": None, "right": None}
-    for fixture in run["fixtures"]:
+    sides = {"left": [], "right": []}   # each from the VNA port toward the item (vna_dsp.remove_fixture_chains)
+    for fixture in sorted(run["fixtures"], key=lambda f: f.get("order", 0)):
         data = _file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}")
         if fixture["reversed"]:
             data = bench.reversed_two_port(data)
         # СТО 12.5.3, изм. 1: the file's own points, phase-safe interpolation, the first point held down to 1 МГц.
-        sides[fixture["side"]] = resample(data, measured.frequencies, f"Оснастка {fixture['inventory_number']}").data
-    return bench.adapter_data(measured, top, sides["left"], sides["right"]), top
+        sides[fixture["side"]].append(resample(data, measured.frequencies, f"Оснастка {fixture['inventory_number']}").data)
+    return bench.assembly_without_adapters(measured, sides["left"], sides["right"]), top
 
 
 def _instrument_file(uow, row, run, item_row_or_none, raw, command, when, temperatures, calibration):
@@ -2959,11 +3052,14 @@ def _instrument_file(uow, row, run, item_row_or_none, raw, command, when, temper
                 f"Raw=ERP command {command['id']}; captured={as_utc(when).isoformat()}; deembedding=T-matrix; "
                 f"fmax_Hz={top:g}; connection={connection_no}",
                 U_RED2_MARK]   # review #1082: the U rule this file is judged by, for ever
+    per_side = {side: sum(f["side"] == side for f in run["fixtures"]) for side in ("left", "right")}
     for fixture in run["fixtures"]:   # 12.5.3, изм. 1: how each fixture file met the sweep points
         found = resample(_file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}"),
                          data.frequencies, f"Оснастка {fixture['inventory_number']}")
-        comments.append(f"Fixture {fixture['inventory_number']}: file={fixture['file_name']}; sha256={fixture['sha256']}; "
-                        f"{found.evidence}")
+        # The place in a chain of several (a single fixture's line stays as before: byte-identical rebuilds).
+        order = f"order={fixture.get('order', 0)}; " if per_side[fixture["side"]] > 1 else ""
+        comments.append(f"Fixture {fixture['inventory_number']}: {order}file={fixture['file_name']}; "
+                        f"sha256={fixture['sha256']}; {found.evidence}")
     return file_name, write_touchstone(data, comments).encode(), data
 
 
@@ -3712,7 +3808,8 @@ def bench_ports(run: dict) -> dict:
     """«На каком порту стоял» (owner 01.12.2026): the item's side 1 (end А, port 1 of its `.s2p`) on VNA port 1, side 2
     on port 2; each fixture on the port of its side, reversed or not. De-embedding reads the same `fixtures`."""
     return dict(side_1=1, side_2=2, fixtures=[dict(inventory_number=f["inventory_number"],
-                                                   port=1 if f["side"] == "left" else 2, reversed=bool(f["reversed"]))
+                                                   port=1 if f["side"] == "left" else 2, order=f.get("order", 0),
+                                                   reversed=bool(f["reversed"]))
                                               for f in run.get("fixtures") or ()])
 
 
@@ -3727,22 +3824,26 @@ def ports_text(ports: dict | None) -> str:
 
 
 def _instrument_matings(row, item):
-    """10.7: the item's both sides every connection; a fixture's inner side every connection and its outer side with
-    the cable once per item (it stays on the cable); without a fixture the cable end mates the item every time."""
+    """10.7: the item's both sides every connection; per side the item-facing end of the last fixture every connection,
+    and — with the first connection only (the chain stays on the port) — the plane end with fixture 0's port-facing end
+    and each later fixture's port-facing end with the previous one's item-facing end; without a fixture the plane mates
+    the item every time."""
     entries = [dict(instrument_id=item["instrument_id"], end=end, delta=1, kind="measurement") for end in ("A", "B")]
-    fixtures = {f["side"]: f for f in item["fixtures"]}
+
+    def entry(fixture, end):
+        return dict(instrument_id=fixture["instrument_id"], end=end, delta=1, kind="measurement")
     for index, side in enumerate(("left", "right")):
-        cable = row.snapshot["cables"][index]
-        cable_entry = dict(**_plane_end(cable), delta=1, kind="measurement")
-        fixture = fixtures.get(side)
-        if fixture is None:
+        cable_entry = dict(**_plane_end(row.snapshot["cables"][index]), delta=1, kind="measurement")
+        chain = sorted((f for f in item["fixtures"] if f["side"] == side), key=lambda f: f.get("order", 0))
+        if not chain:
             entries.append(cable_entry)
             continue
-        inner = "B" if (index == 0) != bool(fixture["reversed"]) else "A"
-        entries.append(dict(instrument_id=fixture["instrument_id"], end=inner, delta=1, kind="measurement"))
+        inner = [_toward_item(side, f["reversed"]) for f in chain]
+        entries.append(entry(chain[-1], inner[-1]))
         if item["connection_no"] == 1:
-            entries += [cable_entry, dict(instrument_id=fixture["instrument_id"], end="A" if inner == "B" else "B",
-                                          delta=1, kind="measurement")]
+            entries += [cable_entry, entry(chain[0], "A" if inner[0] == "B" else "B")]
+            for k in range(1, len(chain)):
+                entries += [entry(chain[k], "A" if inner[k] == "B" else "B"), entry(chain[k - 1], inner[k - 1])]
     return entries
 
 
