@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+from time import monotonic
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -61,6 +62,7 @@ from app.modules.production.rf_kit_characterization_infrastructure import (RfKit
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
 from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
@@ -74,13 +76,16 @@ from app.modules.production.vna_dsp import (TRACES, TwoPort, VnaDataError, read_
                                             select_band, summary, vswr, write_touchstone)
 from app.modules.production.vna_screen_infrastructure import VnaScreenRepository, definition_of
 from app.modules.production.vna_screens import ItemLimits, ScreenDef, item_limits, number_text, screen as bench_screen
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaCommandRow, VnaSessionRepository, VnaSessionRow
-from app.modules.production.vna_sessions import ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel, resolved_profile
+from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, VnaCommandRow, VnaSessionRepository,
+                                                               VnaSessionRow, protocol)
+from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel,
+                                                closed_unrestored, resolved_profile)
 from app.modules.production.vswr import (AWAITING_CONTROLLER, RecordVswrCommand, VswrFileInput, awaiting_controller,
                                          border_decision, record_vswr)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
+from app.modules.warehouse.agent_release import version_tuple
 from app.modules.warehouse.devices import DeviceRow, VnaBindingRow, VnaControlRow, instrument_identity
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.modules.warehouse.scan_jobs import ScanJobClosed
@@ -409,6 +414,59 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
                 warmup_min=reading.get("warmup_min"), temperatures=temperatures,
                 acm=dict(model=acm["model"], serial=acm["serial"]) if acm else None, refusal=refusal,
                 read_at=status.finished_at if status else None)
+
+
+# «Закрыть без ВАЦ» (04.12.2026): a stopped session whose VNA is gone, closed by an admin without the operator's backup.
+CLOSE_WITHOUT_VNA_AFTER = timedelta(minutes=10)
+CLOSE_WITHOUT_VNA_AGENT = "2.15.0"   # older agents drop owner.json on `aborted` without restoring the settings
+
+
+def _moscow(moment, now) -> str:
+    return f"{as_utc(bench.aware(moment, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
+
+
+def _close_without_vna_refusal(uow, principal, row, commands, now) -> Refusal | None:
+    """Why «Закрыть без ВАЦ» is not allowed now (None — allowed): admin, `aborting`, nothing claimed by the agent, the VNA
+    off for ≥ 10 min on the session's PC and an agent there that restores the backup itself (≥ 2.15.0)."""
+    if not _admin(principal):
+        return Refusal("forbidden", "Закрыть без ВАЦ может только администратор", 403)
+    if row.purpose != "bench" or row.state != "aborting" or protocol(row) == 3:
+        return Refusal("stale", "Закрыть без ВАЦ можно только остановленный сеанс, который ждёт ВАЦ — экран обновлён")
+    open_commands = [c for c in commands if c.status in ("pending", "claimed")]
+    if any(c.status == "claimed" for c in open_commands):
+        return Refusal("device_busy", "Агент уже взял команду остановки — дождитесь её завершения")
+    live = lambda moment: moment is not None and as_utc(bench.aware(moment, now)) >= as_utc(now) - LIVE_FOR  # noqa: E731
+    agent = uow.session.get(ScanAgentRow, row.machine_id)
+    device = uow.session.get(DeviceRow, (row.machine_id, "s2vna", row.instrument_serial))
+    agent_online = bool(agent and not agent.legacy and live(agent.last_seen))
+    if agent_online and device and device.present and live(device.last_seen):
+        return Refusal("vna_online", "ВАЦ на связи — агент сам выполнит остановку и вернёт настройки")
+    # The VNA was last seen then; never seen on that PC — the stop has waited since it was queued.
+    since = device.last_seen if device else max((c.created_at for c in open_commands), default=row.updated_at)
+    if as_utc(bench.aware(since, now)) > as_utc(now) - CLOSE_WITHOUT_VNA_AFTER:
+        return Refusal("too_early", "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после "
+                       + _moscow(bench.aware(since, now) + CLOSE_WITHOUT_VNA_AFTER, now))
+    version = agent.version if agent else ""
+    if version_tuple(version) < version_tuple(CLOSE_WITHOUT_VNA_AGENT):
+        pc = (agent.pc_name or agent.machine_id) if agent else row.machine_id
+        return Refusal("agent_restore_old", f"Агент на ПК {pc} версии {version or 'неизвестной'} — нужна {CLOSE_WITHOUT_VNA_AGENT} или "
+                       "новее: старый агент снял бы владение прибором без возврата настроек")
+    return None
+
+
+def _restore_fence(uow, principal, vna) -> dict | None:
+    """The instrument's last session was closed without its VNA and its settings are not back yet: no new session opens
+    until the agent restores them (it does so itself when the VNA is connected) or an admin waives a lost backup."""
+    if vna is None:
+        return None
+    row = VnaSessionRepository(uow.session).unrestored(vna.id, (vna.serial_number or "").strip())
+    if row is None:
+        return None
+    unrestored = row.snapshot.get("unrestored") or {}
+    agent = uow.session.get(ScanAgentRow, row.machine_id)
+    return dict(session_id=str(row.id), version=row.version, closed_at=unrestored.get("at"), closed_by=unrestored.get("by"),
+                pc=(agent.pc_name or agent.machine_id) if agent else row.machine_id,
+                note="ждёт восстановления настроек прошлого сеанса", can_waive_restore=_admin(principal))
 
 
 def _calibration(row, now):
@@ -1123,6 +1181,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        operator=row.snapshot["operator"]["name"], owned=row.operator_id == principal.actor.id,
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
                        can_release_unrestored=_admin(principal) and row.state == "recovery_required",
+                       **_close_without_vna_view(uow, principal, row, commands, now),
                        # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
@@ -1136,7 +1195,15 @@ def _state(uow, principal, now, vna=None, row=None):
     return dict(device=_device(uow, vna, row, commands, now,
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
-                due=_due(uow, vna, row, now), session=session)
+                due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna))
+
+
+def _close_without_vna_view(uow, principal, row, commands, now) -> dict:
+    """«Закрыть без ВАЦ» on the stopped-session banner: allowed, or why not (admins only; others see neither)."""
+    if row.state != "aborting" or not _admin(principal):
+        return dict(can_close_without_vna=False, close_without_vna_reason=None)
+    refusal = _close_without_vna_refusal(uow, principal, row, commands, now)
+    return dict(can_close_without_vna=refusal is None, close_without_vna_reason=refusal.message if refusal else None)
 
 
 def _profile_view(row) -> dict:
@@ -1153,6 +1220,21 @@ def _view_screen_id(row) -> str | None:
     return item.get("screen_id") if item.get("kind") == "view" else None
 
 
+EXPIRY_WARNING_EVERY_S = 600
+_expiry_warned: dict[UUID, float] = {}
+
+
+def _expiry_warning_due(session_id: UUID) -> bool:
+    """The /state expiry warning of a session at most once per 10 minutes (the screen polls every 2 s)."""
+    clock = monotonic()
+    for key in [k for k, at in _expiry_warned.items() if clock - at >= EXPIRY_WARNING_EVERY_S]:
+        del _expiry_warned[key]
+    if session_id in _expiry_warned:
+        return False
+    _expiry_warned[session_id] = clock
+    return True
+
+
 @router.get(PREFIX + "/state")
 def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: RecoveryFactory,
                 instrument_id: UUID | None = None):
@@ -1163,7 +1245,13 @@ def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: Rec
             session_id = row.id if row else None
             due = bool(session_id) and VnaSessionRepository(uow.session).expiry_due(now, session_id=session_id)
         if due:   # the writer (and its lock) only when a recovery is really due, not on every 2 s poll
-            _expire(recovery, now, session_id=session_id)
+            try:
+                _expire(recovery, now, session_id=session_id)
+            except (ResourcesBusy, SessionConflict) as error:
+                # Safety net: a busy lock or a concurrent change — the next poll retries; the screen still gets its
+                # state instead of a 409/503 on every poll. Logged once per session per 10 minutes.
+                if _expiry_warning_due(session_id):
+                    LOG.warning("ВАЦ: просроченную сессию %s не перевели в восстановление: %s", session_id, error)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
 
@@ -2109,6 +2197,58 @@ def release_unrestored(session_id: UUID, payload: Version, principal: Person, no
         _session_journal(uow, principal, row, now, "production.vna_bench_closed_unrestored", error=row.error or "")
         repository.act(row, "release_unrestored", row.version, row.step, now)
     return _act(factory, session_id, principal, now, action, recovery=True)
+
+
+def _instrument_state(uow, principal, now, row):
+    """The bench of the session's instrument after the session itself ended (no open session, maybe the fence)."""
+    return _state(uow, principal, now, vna=uow.session.get(ProductionInstrumentRow, row.instrument_id))
+
+
+@router.post(PREFIX + "/sessions/{session_id}/close-without-vna")
+def close_without_vna(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """Admin escape when a stopped session waits for a VNA that is gone (the stop never reached the agent): the session
+    ends `aborted` without the operator's backup. The agent (≥ 2.15.0) keeps its owner.json and loads the backup when
+    the VNA is back; until then no new session opens on the instrument. Journaled."""
+    with _refusals():
+        with factory() as uow:
+            _owned(uow, session_id, principal, admin_ok=True)
+        _expire(factory, now, session_id=session_id)
+        with factory() as uow:
+            row = _owned(uow, session_id, principal, admin_ok=True)
+            repository = VnaSessionRepository(uow.session)
+            repository.lock(row)
+            if not _admin(principal):
+                raise Refusal("forbidden", "Закрыть без ВАЦ может только администратор", 403)
+            _version(row, payload.version)
+            refusal = _close_without_vna_refusal(uow, principal, row, _commands(uow, row), now)
+            if refusal is not None:
+                raise refusal
+            _session_journal(uow, principal, row, now, "production.vna_bench_closed_without_vna", error=row.error or "")
+            repository.act(row, "close_without_vna", row.version, row.step, now, by=principal.actor.name)
+            state = _instrument_state(uow, principal, now, row)
+            uow.commit()
+            return state
+
+
+@router.post(PREFIX + "/sessions/{session_id}/waive-restore")
+def waive_restore(session_id: UUID, payload: Version, principal: Person, now: Now, factory: Factory):
+    """Admin: the backup of a session closed without its VNA is lost — lift the fence; S2VNA settings are checked by hand."""
+    with _refusals(), factory() as uow:
+        if not _admin(principal):
+            raise Refusal("forbidden", "Снять блокировку может только администратор", 403)
+        repository = VnaSessionRepository(uow.session)
+        row = repository.get(session_id)
+        if row.purpose != "bench":
+            raise KeyError("Сеанс рабочего места ВАЦ не найден")
+        repository.lock(row)
+        _version(row, payload.version)
+        if not closed_unrestored(row.state, row.snapshot):
+            raise Refusal("stale", "Сеанс уже не ждёт восстановления настроек — экран обновлён")
+        _session_journal(uow, principal, row, now, "production.vna_bench_restore_waived")
+        repository.waive_restore(row, now, by=principal.actor.name)
+        state = _instrument_state(uow, principal, now, row)
+        uow.commit()
+        return state
 
 
 @router.post(PREFIX + "/sessions/{session_id}/close")

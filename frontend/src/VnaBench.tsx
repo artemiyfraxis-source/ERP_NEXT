@@ -566,7 +566,10 @@ export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean;
   // Остановить и восстановить чужой сеанс может администратор: открывший мог уйти, а прибор нужен.
   const canRecover = canEdit && Boolean(session) && (session?.owned !== false || Boolean(session?.can_recover));
   const notReady = !state.device.agent_online || state.device.vna_online === false
-    || state.device.s2vna_ready !== true || Boolean(state.device.refusal) || Boolean(loadError);
+    || state.device.s2vna_ready !== true || Boolean(state.device.refusal) || Boolean(loadError) || Boolean(state.restore_fence);
+  // Остановленный сеанс ждёт выключенный ВАЦ: остановку и возврат настроек некому выполнить.
+  const waitsForVna = session?.state === "aborting" && session.command?.state === "queued" && state.device.vna_online === false;
+  const fence = state.restore_fence ?? null;
   /** Открыть сеанс (для КБ — на полосе ЭТК задания); открытый сеанс сначала закрывается. */
   const open = (input?: VnaBenchSessionInput) => act(input?.assembly ? "open-kb" : input?.characterization ? "open-kit" : "open", async () => {
     if (session) await vnaBenchApi.close(session.id, session.version);
@@ -614,12 +617,33 @@ export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean;
     {session && session.owned === false && <div className="warning-inline" role="status">
       Сеанс открыл {session.operator ?? "другой сотрудник"} — управлять им может только он.</div>}
     {session?.command && <div className="vna-bench-command" role="status">
-      <span>{session.state === "aborting" && session.command.state === "queued" && state.device.vna_online === false
+      <span>{waitsForVna
         // Владелец 03.12: «всё ещё висит». Остановка вернёт настройки оператора — без включённого ВАЦ её не выполнить.
         ? `Сеанс остановлен в ${clock(session.command.since)} и ждёт ВАЦ: включите ВАЦ и S2VNA — агент вернёт настройки прибора и закроет сеанс сам.`
         : `Выполняется: ${session.command.label}${session.command.state === "queued" ? " — ждёт агента" : ""}, с ${clock(session.command.since)}`}</span>
+      {/* 04.12.2026: ВАЦ так и не подключили — администратор закрывает сеанс без него; настройки вернёт агент позже. */}
+      {waitsForVna && canEdit && session.can_close_without_vna && <button type="button" className="secondary small" disabled={Boolean(busy)}
+        onClick={() => {
+          if (window.confirm("Сеанс будет закрыт без возврата настроек прибора. Настройки вернутся автоматически, когда ВАЦ снова "
+            + "подключат; до этого новый сеанс на этом приборе не откроется."))
+            void act("close-without-vna", () => vnaBenchApi.closeWithoutVna(session.id, session.version));
+        }}>{busy === "close-without-vna" ? "Закрываем…" : "Закрыть без ВАЦ"}</button>}
+      {waitsForVna && canEdit && !session.can_close_without_vna && session.close_without_vna_reason
+        && <span className="machine-muted">{session.close_without_vna_reason}</span>}
       {canRecover && session.state !== "aborting" && <button type="button" className="secondary small" disabled={Boolean(busy)}
         onClick={() => { if (window.confirm(`Прервать «${session.command?.label}»? Измерение остановится, результат не сохранится.`)) void act("abort", () => vnaBenchApi.abort(session.id, session.version)); }}>Прервать</button>}
+    </div>}
+    {fence && <div className="vna-bench-command" role="status">
+      <span>{`ВАЦ ${fence.note}: сеанс закрыт без ВАЦ${fence.closed_at ? ` ${formatMoment(fence.closed_at)}` : ""}`
+        + `${fence.closed_by ? ` (${fence.closed_by})` : ""}. Настройки вернутся автоматически, когда ВАЦ подключат к ПК ${fence.pc}; `
+        + `до этого новый сеанс на этом приборе не откроется, а ПК ${fence.pc} занят управлением ВАЦ — сканы на нём ждут.`}</span>
+      {canEdit && fence.can_waive_restore && <button type="button" className="secondary small" disabled={Boolean(busy)}
+        onClick={() => {
+          if (window.confirm("Снять блокировку без возврата настроек? Настройки оператора на S2VNA не вернутся — проверьте их на "
+            + "приборе вручную. Действие записывается в журнал."))
+            void act("waive-restore", () => vnaBenchApi.waiveRestore(fence.session_id, fence.version));
+        }}>{busy === "waive-restore"
+          ? "Снимаем блокировку…" : "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)"}</button>}
     </div>}
     {session?.state === "recovery_required" && !session.command && <div className="vna-bench-command" role="alert">
       <span>{session.can_retry
