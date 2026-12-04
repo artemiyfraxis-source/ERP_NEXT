@@ -21,7 +21,7 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
 ## Commands
 - THE gate is CI `check` on the exact PR head SHA (owner 03.12.2026: «делай как считаешь нужным» — the local full
   run duplicated CI at twice the wall time and blocked the PC). CI runs the same suite as `npm run check`
-  (architecture + backend pytest in 4 shards + frontend vitest in 3 shards + build + PG migrations + restore drill);
+  (architecture + backend pytest in 8 shards + frontend vitest in 3 shards + build + PG migrations + restore drill);
   every job must be SUCCESS for that SHA — read each job, never truncate. Locally: workers run affected tests, main
   runs targeted tests; run the full local `npm run check` only to reproduce a CI failure or when CI can't run.
   Instruction-only changes may use skill/schema/link checks and behavioral review. Parts: `npm test`,

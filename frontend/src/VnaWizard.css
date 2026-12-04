@@ -151,6 +151,10 @@
 .vna-act-checks label { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
 .vna-act-checks input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); }
 .vna-act-small { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+/* «Подтвердить годность» (СТО ФРАК-002): причина контролёра и кнопка — в одной строке с главными кнопками. */
+.vna-confirm { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; flex: 1 1 560px; }
+.vna-confirm label { display: grid; gap: 4px; flex: 1 1 320px; font-size: 13px; color: var(--muted-foreground); }
+.vna-confirm input { min-height: 44px; font-size: 15px; color: var(--foreground); }
 .vna-act .vna-progress { flex-basis: 100%; }
 .vna-result { display: grid; gap: 12px; min-width: 0; }
 @media (max-width: 1400px) { .vna-config-scan input { width: 220px; } .vna-config-row.vna-config-otk { grid-template-columns: 1fr 1fr; } }

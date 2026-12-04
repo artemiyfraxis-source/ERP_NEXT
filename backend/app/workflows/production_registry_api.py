@@ -41,7 +41,7 @@ from app.modules.production.infrastructure import (
 )
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.qc_items import STATE_NAMES, ReviewState
-from app.modules.production.vswr import VERDICT_NAMES, VswrVerdict
+from app.modules.production.vswr import HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
 from app.modules.shipping.infrastructure import FinishedGoodRow
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.http_auth import Principal
@@ -90,6 +90,13 @@ def _goods_state(good: FinishedGoodRow) -> str:
     return "На складе ГП"
 
 
+def _vswr_verdict(measured) -> dict[str, str]:
+    """КСВН вердикт строки реестра: «held» — «Годно» через переход без подтверждённых данных ждёт контролёра."""
+    if readiness(measured.verdict, measured.loss_verdict or "", measured.verdict_manual, measured.file_meta) == HELD:
+        return {"verdict": HELD, "verdict_name": HELD_NAME}
+    return {"verdict": measured.verdict, "verdict_name": VERDICT_NAMES.get(VswrVerdict(measured.verdict), measured.verdict)}
+
+
 def _latest_by_attempt(rows) -> dict[UUID, Any]:
     latest: dict[UUID, Any] = {}
     for row in rows:
@@ -121,6 +128,7 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
     measurements = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
         measure.serial_id, measure.attempt, measure.max_vswr, measure.max_vswr_mhz, measure.norm_vswr_max,
         measure.verdict, measure.loss_peak_db, measure.loss_norm_db, measure.loss_verdict, measure.measured_at,
+        measure.verdict_manual, measure.file_meta,
     ).where(measure.serial_id.in_(chunk))).all())
     review = ProductionQcReviewRow
     reviews = _latest_by_attempt(row for chunk in chunks for row in session.execute(select(
@@ -169,8 +177,8 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
             "checks": checks.get(decided.id, {}) if decided is not None else {},
             "vswr": None if measured is None else {
                 "max_vswr": _number(measured.max_vswr), "max_vswr_mhz": _number(measured.max_vswr_mhz),
-                "norm": _number(measured.norm_vswr_max), "verdict": measured.verdict,
-                "verdict_name": VERDICT_NAMES.get(VswrVerdict(measured.verdict), measured.verdict),
+                # «Годно», ждущее подтверждения контролёра (`vswr.readiness`), — не «Годно».
+                **_vswr_verdict(measured),
                 "loss_db": _number(measured.loss_peak_db), "loss_norm_db": _number(measured.loss_norm_db),
                 "loss_verdict": measured.loss_verdict, "loss_verdict_name": LOSS_NAMES.get(measured.loss_verdict, ""),
                 "measured_at": measured.measured_at.isoformat(),
