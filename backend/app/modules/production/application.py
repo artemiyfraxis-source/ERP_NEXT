@@ -38,6 +38,7 @@ from .launchable import launched_quantity, stage_name
 from .domain import (
     BusyInterval,
     DEFAULT_SHIFT,
+    FinishBasis,
     FlowMode,
     MARKS_ISSUED_EVENT,
     MARKS_RELEASED_EVENT,
@@ -1588,7 +1589,10 @@ def record_delivery(command: RecordDeliveryCommand, uow: UnitOfWork) -> tuple[Pr
         uow.deliveries.save(delivery)
         total = delivered + quantity
         updated = (
-            task.complete(Decimal(total), Decimal(task.quantity)) if total >= task.quantity
+            task.complete(
+                Decimal(total), Decimal(task.quantity),
+                basis=FinishBasis.DELIVERY, at=command.now, by=command.actor.name,
+            ) if total >= task.quantity
             else replace(task, version=task.version + 1)
         )
         uow.production.add(updated)
@@ -1645,7 +1649,9 @@ def set_task_done(command: SetTaskDoneCommand, uow: UnitOfWork) -> ProductionTas
         task = _locked(command.task_id, command.expected_version, uow)
         done, required = _done_quantity(task, uow)
         if command.done:
-            updated = task.complete(done, required)
+            # У площадки «Выполнено» сверяется со «Сдано N шт» — основание сдача, у цеха — этапы.
+            basis = FinishBasis.DELIVERY if task.handed_to else FinishBasis.STAGES
+            updated = task.complete(done, required, basis=basis, at=command.now, by=command.actor.name)
         else:
             if task.handed_to and task.status is ProductionStatus.DONE and done >= required:
                 raise ProductionValidationError(
@@ -1655,6 +1661,7 @@ def set_task_done(command: SetTaskDoneCommand, uow: UnitOfWork) -> ProductionTas
         uow.production.add(updated)
         _audit(updated, "production.done" if command.done else "production.reopened", command.actor, command.now, {
             "done": str(done), "required": str(required),
+            **({"basis": updated.finish_basis.value} if updated.finish_basis else {}),
         }, uow)
         uow.commit()
         return updated

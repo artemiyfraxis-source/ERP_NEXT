@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.production.domain import ProductionOperation, ProductionStatus, ProductionTask, TaskDelivery
+from app.modules.production.domain import FinishBasis, ProductionOperation, ProductionStatus, ProductionTask, TaskDelivery
 from app.modules.production.infrastructure import (
     SqlAlchemyDeliveryRepository,
     SqlAlchemyOutputRepository,
@@ -52,7 +52,11 @@ def _task(project: str, item: str, quantity: int, *, number: str, site: str = ""
         name=f"Жгут {item}", quantity=quantity, fulfillment_request_id=None, deadline=None, launched_by="Мастер",
         operations=operations, created_at=NOW,
     )
-    return replace(task, handed_to=site, status=status)
+    task = replace(task, handed_to=site, status=status)
+    if status is ProductionStatus.DONE:
+        # «Выполнено» хранит момент, автора и основание закрытия (CHECK 0239).
+        task = replace(task, finished_at=NOW, finished_by="Мастер", finish_basis=FinishBasis.STAGES)
+    return task
 
 
 def _output(task: ProductionTask, position: int, good: int) -> ProductionOutput:
