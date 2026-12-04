@@ -123,13 +123,13 @@ it("puts the selected object's screen on the VNA before «Измерить» in 
 });
 
 it("loads the fixture chain for the last measured object without another scan", async () => {
-  const restored = { ...si035, left: { instrument_id: "si-009", reversed: true } };
+  const restored = { ...si035, left: { instrument_id: "si-009", reversed: true } as never };  // старый ответ сервера: один объект
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: restored })] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [instrument("si-009", "СИ.009", ["СИ.009.s2p"])] });
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByText(/^Оснастка и частота/));
-  const left = screen.getByLabelText("Оснастка слева (к порту 1)");
+  const left = screen.getByLabelText("1) Оснастка слева");
   await waitFor(() => expect(within(left).getByRole("option", { name: "СИ.009 · Переход СИ.009" })).toBeInTheDocument());
   expect(left).toHaveValue("si-009");
   expect(screen.getByLabelText("сторона 2 к ВАЦ")).toBeChecked();
@@ -419,18 +419,84 @@ it("finds an adapter, shows its plan card with the fixture chain and the suggest
   expect(screen.getByText("ЖДЁТ ЗАМЕРА")).toBeInTheDocument();
 
   fireEvent.click(screen.getByText(/^Оснастка и частота/));
-  const left = screen.getByLabelText("Оснастка слева (к порту 1)");
+  const left = screen.getByLabelText(/^Оснастка слева/);
   await waitFor(() => expect(within(left).getAllByRole("option").map((option) => option.textContent))
     .toEqual(["нет — напрямую", "СИ.009 · Переход СИ.009", "СИ.008 · Переход СИ.008"]));
   fireEvent.change(left, { target: { value: "si-009" } });
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: false } }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: false }] }));
   fireEvent.click(screen.getByLabelText("сторона 2 к ВАЦ"));
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: true } }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: true }] }));
   const top = screen.getByLabelText(/Верхняя частота, ГГц/);
   expect(top).toHaveAttribute("placeholder", "18");
   fireEvent.change(top, { target: { value: "6" } });
   fireEvent.keyDown(top, { key: "Enter" });
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: true }, fmax_ghz: 6 }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: true }], fmax_ghz: 6 }));
+});
+
+async function openChain(sessionTarget: VnaBenchTarget, fixtureList: ReturnType<typeof instrument>[]) {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: sessionTarget, verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true } })] }) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: fixtureList });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByText(/^Оснастка и частота/));
+  return planned;
+}
+const chainFixtures = () => [instrument("si-008", "СИ.008", ["СИ.008.s2p"]), instrument("si-009", "СИ.009", ["СИ.009.s2p"]),
+  instrument("si-041", "СИ.041", ["СИ.041.s2p"]), instrument("si-042", "СИ.042", ["СИ.042.s2p"]), instrument("si-035", "СИ.035", ["СИ.035.s2p"])];
+
+const optionTexts = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
+
+it("builds a chain on one side: adds and removes rows, sends an ordered array with reversed", async () => {
+  const planned = await openChain(si035, chainFixtures());
+  await screen.findAllByRole("option", { name: "СИ.008 · Переход СИ.008" });
+  fireEvent.change(screen.getByLabelText(/^Оснастка слева/), { target: { value: "si-008" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: false }] }));
+  fireEvent.click(screen.getAllByRole("button", { name: "+ переход" })[0]);
+  fireEvent.change(await screen.findByLabelText(/^2\) Оснастка слева/), { target: { value: "si-041" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [
+    { instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: false }] }));
+  fireEvent.click(screen.getAllByLabelText("сторона 2 к ВАЦ")[1]);
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [
+    { instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: true }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать оснастку 1 слева" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-041", reversed: true }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать оснастку 1 слева" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: null }));
+  expect(screen.getByText("Оснастка и частота · напрямую")).toBeInTheDocument();
+});
+
+it("excludes the item and fixtures chosen on either side from the options", async () => {
+  const chosen = { ...si035, left: [{ instrument_id: "si-008", reversed: false }], right: [{ instrument_id: "si-009", reversed: true }] };
+  await openChain(chosen, chainFixtures());
+  await screen.findAllByRole("option", { name: "СИ.041 · Переход СИ.041" });
+  const left = screen.getByLabelText(/^1\) Оснастка слева/);
+  const right = screen.getByLabelText(/^1\) Оснастка справа/);
+  // СИ.035 — измеряемое изделие; СИ.009 занят справа, СИ.008 — слева; свой выбор остаётся в списке.
+  expect(optionTexts(left)).toEqual(["СИ.008 · Переход СИ.008", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+  expect(optionTexts(right)).toEqual(["СИ.009 · Переход СИ.009", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+  fireEvent.click(screen.getAllByRole("button", { name: "+ переход" })[0]);
+  expect(optionTexts(screen.getByLabelText(/^2\) Оснастка слева/))).toEqual(["выберите переход", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+});
+
+it("allows at most three fixtures per side and counts them in the summary", async () => {
+  const three = { ...si035, left: [{ instrument_id: "si-008", reversed: false }, { instrument_id: "si-009", reversed: false }, { instrument_id: "si-041", reversed: false }],
+    right: [{ instrument_id: "si-042", reversed: true }] };
+  await openChain(three, chainFixtures());
+  expect(await screen.findByText("Оснастка и частота · с оснасткой (4)")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "+ переход" })).toHaveLength(1);  // слева три — кнопки нет, справа можно
+  expect(screen.getByRole("group", { name: "Порт 1 → изделие" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Порт 2 → изделие" })).toBeInTheDocument();
+});
+
+it("renders an old plan target with a single fixture object and rewrites it as a list on change", async () => {
+  const old = { ...si035, left: { instrument_id: "si-008", reversed: true }, right: null } as unknown as VnaBenchTarget;
+  const planned = await openChain(old, chainFixtures());
+  expect(await screen.findByText("Оснастка и частота · с оснасткой (1)")).toBeInTheDocument();
+  expect(screen.getByLabelText(/^1\) Оснастка слева/)).toHaveValue("si-008");
+  expect(screen.getByLabelText("сторона 2 к ВАЦ")).toBeChecked();
+  fireEvent.change(screen.getByLabelText(/^Оснастка справа/), { target: { value: "si-042" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: true }],
+    right: [{ instrument_id: "si-042", reversed: false }] }));
 });
 
 it("measures a ready adapter with the chosen chain", async () => {
