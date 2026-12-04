@@ -199,7 +199,7 @@ export interface VnaInstrumentCheck {
 }
 
 /** Расширенная неопределённость деления пары (verdict.halves[].split_u). */
-export interface VnaBenchSplitU { gamma_res: number; loss_res_db: number; vswr_extra: number; loss_extra_db: number; vswr: number; loss_db: number }
+export interface VnaBenchSplitU { gamma_res: number; loss_res_db: number; vswr_extra: number; loss_extra_db: number; vswr: number | null; loss_db: number | null }
 
 /** Половина пары: свой номер, вердикт и худший КСВН (verdict.halves). */
 export interface VnaBenchPairHalf {

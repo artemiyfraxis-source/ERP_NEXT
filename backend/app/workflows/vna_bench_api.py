@@ -1892,7 +1892,7 @@ def _judge_adapter(uow, adapter: dict, card, rf, today: date, band_hz: tuple[flo
     what = f"Переход стенда {card.inventory_number}"
     file = _latest_file(uow, card.id)
     adapter.update(correction=False, reason="", evidence="", gamma_bound=None, gamma_source="",
-                   file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
+                   split_gamma=None, split_partner=None, file_id=str(file.id) if file else None, file_name=file.file_name if file else None,
                    sha256=hashlib.sha256(file.content).hexdigest() if file else None)
     data = None
     if file is not None:
@@ -4149,7 +4149,7 @@ def _instrument_pair(uow, repository, row, command, artifact, item, data, now):
         for index, (name, content, _) in enumerate(earlier):
             repeats[index].append(bench.characterize(name, content, cards[index][0].id, snapshot["operator"],
                                                      previous.created_at))
-    halves, judgements = [], []
+    halves, judgements, raws = [], [], []
     for index, ((name, content, half), (card, rf)) in enumerate(zip(files, cards)):
         current = bench.characterize(name, content, card.id, snapshot["operator"], now)
         judged = application(current, tuple(p.series for p in rf.interfaces),
@@ -4158,16 +4158,17 @@ def _instrument_pair(uow, repository, row, command, artifact, item, data, now):
                              repeats=tuple(repeats[index]))
         worst_vswr, worst_mhz = _peak(half)
         view = bench.application_view(judged)
-        halves.append(dict(instrument_id=str(card.id), number=card.inventory_number, verdict=bench.verdict_of(judged),
+        raws.append(bench.verdict_of(judged))   # raw code ranks the halves; the view gets the screen's code
+        halves.append(dict(instrument_id=str(card.id), number=card.inventory_number, verdict=VERDICT_CODES[raws[-1]],
                            worst_vswr=worst_vswr, worst_mhz=worst_mhz, vswr_line=view["vswr_line"],
                            loss_line=view["loss_line"], range_line=view["range_line"], fit_ghz=view["fit_ghz"],
                            file_name=name, split_u=_split_u(split, judged)))
         judgements.append(judged)
-    deciding = max(range(2), key=lambda i: (VERDICT_RANK[halves[i]["verdict"]], -i))
+    deciding = max(range(2), key=lambda i: (VERDICT_RANK[raws[i]], -i))
     worst = max(halves, key=lambda h: h["worst_vswr"])
     pair_data, _ = _instrument_data(uow, item, data)
     totals = summary(pair_data)
-    _add(repository, row, command, artifact.id, item, halves[deciding]["verdict"], dict(
+    _add(repository, row, command, artifact.id, item, raws[deciding], dict(
         file_name=files[0][0], fmax_hz=item["fmax_hz"], temperatures=temperatures, worst_vswr=worst["worst_vswr"],
         worst_mhz=worst["worst_mhz"], ports=bench_ports(item),
         vswr1=journal_number(totals.vswr1), vswr2=journal_number(totals.vswr2), loss_db=journal_number(totals.loss_db),
