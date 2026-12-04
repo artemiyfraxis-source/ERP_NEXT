@@ -402,11 +402,36 @@ class PrinterCapability(BaseModel):
     # Agent 2.11.0+: why marking on this queue is held (peel-off check failed); empty — printing. A longer reason is
     # cut to the stored 500 characters (devices.printer_heartbeat), never refused: the heartbeat must go through.
     hold: str = ""
+    # Agent 2.15.1 (0244), document queues: is the МФУ itself on the queue's USB port (None — unknown: an older agent, a
+    # network port, a failed probe), and the ERP job ids still waiting in this Windows queue. Neither ever refuses the
+    # heartbeat: a wrong type reads as unknown, items that are not UUIDs are dropped, the list is cut to 50.
+    connected: bool | None = None
+    queued: list[str] = Field(default_factory=list)
 
     @field_validator("hold", mode="before")
     @classmethod
     def short_hold(cls, value):
         return " ".join(str(value or "").split())[:500]
+
+    @field_validator("connected", mode="before")
+    @classmethod
+    def known_connection(cls, value):
+        return value if isinstance(value, bool) else None
+
+    @field_validator("queued", mode="before")
+    @classmethod
+    def job_ids(cls, value):
+        found: list[str] = []
+        for item in value if isinstance(value, list) else []:
+            try:
+                job = str(UUID(str(item)))
+            except ValueError:
+                continue
+            if job not in found:
+                found.append(job)
+            if len(found) == 50:
+                break
+        return found
 
 
 AgentHeartbeatInput.model_rebuild()

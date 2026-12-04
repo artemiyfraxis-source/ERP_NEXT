@@ -7,7 +7,9 @@ Label printer (warehouse view; printing goes through the existing `POST /api/sto
   and the last TSPL jobs — what (lot ГРН, article, name / «Пробная этикетка» / «Этикетка СИ»), copies, who, when, state.
 
 МФУ of a PC (`machine_id` — the agent's PC id; «Сканирование документов» on edit, like every scan button):
-- `GET /api/stock/devices/mfp/{machine_id}` → `{pc, online, scanners, printers, scans, prints, passport_printer}`;
+- `GET /api/stock/devices/mfp/{machine_id}` → `{pc, online, scanners, printers, scans, prints, passport_printer}`
+  (0244: a printer's `connected` — the МФУ on its USB port, null unknown; a print's `in_pc_queue` — handed to Windows,
+  still waiting in the PC's queue);
   `PUT …/passport-printer` `{printer | null, auto_print}` — the queue that prints the ОТК passports (0229).
 - `POST /api/stock/devices/mfp/{machine_id}/scan` `{scanner, color: color|gray = color, dpi: 150|300|600 = 600, append_to?}`
   (02.12.2026: the card sends only the scanner — colour, the scanner's best resolution up to 600 dpi) → the
@@ -48,7 +50,7 @@ from app.shared.stored_files import file_response
 from . import document_print, plain_scans
 from .api import warehouse_uow_factory
 from .application import UnitOfWork
-from .devices import DeviceRow, PrinterRow
+from .devices import DeviceRow, PrinterRow, queued_jobs
 from .domain import WarehouseValidationError
 from .infrastructure import StockLotRow
 from .label_jobs import LabelAgentRow, LabelJobRow, agent_status
@@ -137,16 +139,22 @@ def mfp(machine_id: str, _principal: ScanPerson, now: Now, uow_factory: UowFacto
                                                                        DeviceRow.kind == "scan").order_by(DeviceRow.name))]
         rows = list(session.scalars(select(PrinterRow).where(PrinterRow.machine_id == machine_id,
                                                              PrinterRow.kind == "document").order_by(PrinterRow.name)))
+        live = {row.name for row in rows if online and row.present and _fresh(row.last_seen, now)}
+        # 0244 (agent 2.15.1): ERP jobs the agent still sees in this PC's Windows queues — handed over, not printed yet.
+        waiting = set().union(*(queued_jobs(row) for row in rows if row.name in live))
         # Queues of one model are one аппарат (mfp_names): the vendor-driver queue prints, the others are aliases.
         rows = [row for row in rows if not is_network_port(row.port)]  # network queues are not this PC's printers
         primary = {names[0] for names in physical_groups([(row.name, row.driver) for row in rows])}
-        printers = [{"name": row.name, "driver": row.driver, "present": online and row.present and _fresh(row.last_seen, now),
+        # `connected` — the МФУ itself on the queue's USB port (Windows keeps the queue without it); None — unknown.
+        printers = [{"name": row.name, "driver": row.driver, "present": row.name in live,
+                     "connected": row.connected if row.name in live else None,
                      "alias": row.name not in primary} for row in rows]
         pc = {"id": machine_id, "name": agent.pc_name or machine_id, "version": agent.version,
               "last_seen": _moment(agent.last_seen)}
     return {"pc": pc, "online": online, "scanners": scanners, "printers": printers,
             "scans": plain_scans.recent(uow_factory(), machine_id, now),
-            "prints": document_print.recent(uow_factory(), machine_id, now),
+            "prints": [{**job, "in_pc_queue": job["status"] == "spooled" and job["id"] in waiting}
+                       for job in document_print.recent(uow_factory(), machine_id, now)],
             "passport_printer": document_print.passport_printer(uow_factory(), now)}
 
 

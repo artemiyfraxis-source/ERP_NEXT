@@ -34,6 +34,9 @@
  owner.json, а ждёт прибор; когда ВАЦ с тем же серийным номером снова на связи, агент под замком прибора сверяет SHA-256 резервной копии
  (.sta/.ckit), возвращает настройки оператора теми же шагами, что и restore, сообщает серверу и снимает owner.json. Сбой — карантин, как
  после прерванной операции; owner.json и копия остаются. Блокировку без копии снимает в ERP администратор.
+ Честное состояние МФУ (2.15.1, 04.12.2026): Windows держит очередь МФУ и без аппарата на USB — у очереди документов на USB-порту
+ агент сообщает connected (есть ли устройство USBPRINT\…&<порт>), а в queued — id заданий ERP, ещё ждущих в очереди Windows
+ (файл для печати и имя документа несут erp-print-<id задания>). ERP показывает «МФУ не подключено к ПК» и «Ждёт в очереди ПК».
 #>
 [CmdletBinding()]
 param(
@@ -58,7 +61,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.15.0'
+$script:AgentVersion = '2.15.1'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -527,7 +530,7 @@ function Get-DocumentPrinters {
         $chosen = @($installed | Where-Object { $_.Name -eq $fallback } | Select-Object -First 1)
     } elseif ($Configured) {
         $chosen = @($installed | Where-Object { $_.Name -eq $Configured } | Select-Object -First 1)
-        if (-not $chosen.Count) { return @{ name = $Configured; driver = ''; port = ''; kind = 'document'; present = $false } }
+        if (-not $chosen.Count) { return @{ name = $Configured; driver = ''; port = ''; kind = 'document'; present = $false; connected = $null; queued = [string[]]@() } }
     } else {
         $chosen = @($installed | Where-Object {
             $queue = $_
@@ -536,9 +539,60 @@ function Get-DocumentPrinters {
                     ([string]$queue.DriverName).IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
         })
     }
+    # 2.15.1: одна проверка USB на отчёт и только при очереди на USB-порту.
+    $usb = $null
+    if (@($chosen | Where-Object { [string]$_.PortName -match '^USB\d+$' }).Count) { $usb = Get-UsbPrintDeviceIds }
     foreach ($queue in $chosen) {
-        @{ name = [string]$queue.Name; driver = [string]$queue.DriverName; port = [string]$queue.PortName; kind = 'document'; present = $true }
+        @{ name = [string]$queue.Name; driver = [string]$queue.DriverName; port = [string]$queue.PortName; kind = 'document'; present = $true
+            connected = (Test-UsbPrinterConnected ([string]$queue.PortName) $usb); queued = (Get-QueuedErpJobIds ([string]$queue.Name)) }
     }
+}
+
+# 2.15.1 (ПК ОТК, 04.12.2026): Windows держит очередь «Canon iR C3326 (UFR II)» на USB001 и без МФУ — хаб потерял аппарат
+# на дни, а очередь оставалась «Normal», задания копились в ней. Сам аппарат — присутствующее устройство
+# USBPRINT\<модель>\…&<порт очереди>. connected: $true/$false для очереди на USB-порту; другой порт или сбой проверки — $null.
+# Get-PnpDevice без совпадений бросает «не найдено», поэтому запрос CIM: пустой ответ — пустой список, не ошибка.
+function Get-UsbPrintDeviceIds {
+    try {
+        return ,[string[]]@(Get-CimInstance -ClassName Win32_PnPEntity -Filter "Present = TRUE AND PNPDeviceID LIKE 'USBPRINT%'" `
+            -OperationTimeoutSec 5 -ErrorAction Stop | ForEach-Object { [string]$_.PNPDeviceID })
+    } catch {
+        Write-Log "Не удалось проверить USB-принтеры: $($_.Exception.Message)"
+        return $null
+    }
+}
+
+function Test-UsbPrinterConnected {
+    param([string]$Port, $DeviceIds)
+    if ($Port -notmatch '^USB\d+$' -or $null -eq $DeviceIds) { return $null }
+    $suffix = '&' + $Port
+    return [bool]@($DeviceIds | Where-Object { ([string]$_).StartsWith('USBPRINT\', [StringComparison]::OrdinalIgnoreCase) -and
+        ([string]$_).EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) }).Count
+}
+
+# Задания ERP, ещё лежащие в очереди Windows: файл для SumatraPDF называется erp-print-<id задания без дефисов>-<хвост>.pdf,
+# движок Windows ставит тот же знак в имя документа. Не больше 50; очередь не прочитана — пустой список.
+function Get-QueuedErpJobIds {
+    param([string]$PrinterName)
+    try { $jobs = @(Get-PrintJob -PrinterName $PrinterName -ErrorAction Stop) }
+    catch { return ,[string[]]@() }
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($job in $jobs) {
+        $match = [regex]::Match([string]$job.DocumentName, '(?i)erp-print-([0-9a-f]{32})(?![0-9a-f])')
+        if (-not $match.Success) { continue }
+        $id = [guid]::ParseExact($match.Groups[1].Value, 'N').ToString()
+        if (-not $found.Contains($id)) { $found.Add($id) }
+        if ($found.Count -ge 50) { break }
+    }
+    return ,[string[]]$found.ToArray()
+}
+
+# Знак задания ERP для очереди Windows: erp-print-<id без дефисов>; id не GUID (проверки) — случайный.
+function Get-ErpPrintMark {
+    param([string]$JobId)
+    $parsed = [guid]::Empty
+    $id = if ([guid]::TryParse($JobId, [ref]$parsed)) { $parsed } else { [guid]::NewGuid() }
+    return 'erp-print-' + $id.ToString('N')
 }
 
 function Get-PrintReceiptRoot { return Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($ConfigPath))) 'print-receipts' }
@@ -2824,7 +2878,7 @@ function Select-PrintResolution {
 
 function Invoke-DocumentPrint {
     param([string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [string]$ToFile, [int]$ExpectedPages, [scriptblock]$OnProgress,
-        [switch]$Duplex, [switch]$Color)
+        [switch]$Duplex, [switch]$Color, [string]$JobId)
     Add-Type -AssemblyName System.Drawing
     $opened = Open-PdfDocument -Bytes $Bytes
     $document = $opened.Document
@@ -2849,7 +2903,8 @@ function Invoke-DocumentPrint {
         $state.dpi = $chosen.Dpi
         # Только для проверки на ПК разработчика: «Microsoft Print to PDF» без окна выбора файла.
         if ($ToFile) { $print.PrinterSettings.PrintToFile = $true; $print.PrinterSettings.PrintFileName = $ToFile }
-        $print.DocumentName = "ERP: $Title"
+        # 2.15.1: знак задания в имени документа — агент узнаёт его в очереди Windows (Get-QueuedErpJobIds).
+        $print.DocumentName = "ERP: $(Get-ErpPrintMark $JobId) · $Title"  # знак первым: драйвер может обрезать длинное имя
         $print.PrintController = New-Object Drawing.Printing.StandardPrintController
         $print.add_QueryPageSettings({
             param($sender, $e)
@@ -2972,10 +3027,12 @@ function Start-SumatraProcess {
 $script:SumatraTimeoutSec = 300
 function Invoke-SumatraPrint {
     param([string]$Exe, [string]$PrinterName, [byte[]]$Bytes, [int]$Copies, [string]$Title, [scriptblock]$OnProgress,
-        [switch]$Duplex, [switch]$Color)
+        [switch]$Duplex, [switch]$Color, [string]$JobId)
     # Имя очереди уходит в командную строку в кавычках: кавычка в нём сломала бы аргументы — не печатаем.
     if ($PrinterName.Contains('"')) { throw "Имя принтера «$PrinterName» содержит кавычку — SumatraPDF его не получит" }
-    $file = Join-Path ([IO.Path]::GetTempPath()) ('erp-print-' + [guid]::NewGuid().ToString('N') + '.pdf')
+    # 2.15.1: имя файла — имя документа в очереди Windows; в нём id задания ERP (Get-QueuedErpJobIds).
+    # Случайный хвост: повтор того же задания не упирается в файл, ещё занятый прерванным SumatraPDF.
+    $file = Join-Path ([IO.Path]::GetTempPath()) ((Get-ErpPrintMark $JobId) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.pdf')
     [IO.File]::WriteAllBytes($file, $Bytes)
     try {
         $settings = Get-SumatraSettings -Copies $Copies -Duplex:$Duplex -Color:$Color
@@ -3043,11 +3100,11 @@ function Invoke-DocumentPollOnce {
             $sumatra = Find-SumatraPdf
             if ($sumatra) {
                 Invoke-SumatraPrint -Exe $sumatra -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
-                    -OnProgress $progress -Duplex:$duplex -Color:$color
+                    -OnProgress $progress -Duplex:$duplex -Color:$color -JobId ([string]$job.id)
                 $sheets = [int]$job.pages * $copies
             } else {
                 $sheets = Invoke-DocumentPrint -PrinterName ([string]$job.printer) -Bytes $bytes -Copies $copies -Title ([string]$job.title) `
-                    -ExpectedPages ([int]$job.pages) -OnProgress $progress -Duplex:$duplex -Color:$color
+                    -ExpectedPages ([int]$job.pages) -OnProgress $progress -Duplex:$duplex -Color:$color -JobId ([string]$job.id)
             }
             $outcome = 'spooled'
             $how = if ($sumatra) { ', SumatraPDF' } else { '' }

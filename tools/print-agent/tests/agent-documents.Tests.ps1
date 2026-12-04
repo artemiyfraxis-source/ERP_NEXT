@@ -23,6 +23,7 @@ Describe 'Get-ScannerModel' {
 }
 
 Describe 'Get-DocumentPrinters' {
+    Mock Get-UsbPrintDeviceIds { ,[string[]]@() }; Mock Get-PrintJob { @() }
     $queues = @(
         [pscustomobject]@{ Name = 'Pantum BM2300 Series'; DriverName = 'Pantum BM2300 Series'; PortName = 'USB002' },
         [pscustomobject]@{ Name = 'TSC MB341'; DriverName = 'TSC MB341'; PortName = 'USB001' },
@@ -67,7 +68,103 @@ Describe 'Get-DocumentPrinters' {
     }
 }
 
+# 2.15.1 (ПК ОТК, 04.12.2026): очередь Canon осталась в Windows, а МФУ хаб потерял — агент сообщает, есть ли сам аппарат.
+Describe 'Get-UsbPrintDeviceIds: сбой и пустой ответ (2.15.1)' {
+    $canon = [pscustomobject]@{ Name = 'Canon iR C3326 (UFR II)'; DriverName = 'Canon Generic Plus UFR II'; PortName = 'USB001' }
+    It 'проверка USB не удалась — неизвестно ($null), отчёт идёт' {
+        Mock Get-DefaultPrinterName { $canon.Name }; Mock Get-Printer { @($canon) }
+        Mock Get-CimInstance { throw 'WMI не отвечает' }
+        Mock Get-PrintJob { throw 'Спулер остановлен' }
+        $found = @(Get-DocumentPrinters @() '' @())
+        $found.Count | Should Be 1
+        $found[0].present | Should Be $true
+        $null -eq $found[0].connected | Should Be $true
+        $found[0].queued.Count | Should Be 0
+    }
+    It 'Get-CimInstance без совпадений — пустой список, а не сбой: МФУ не подключено' {
+        Mock Get-CimInstance { }
+        $ids = Get-UsbPrintDeviceIds
+        $null -eq $ids | Should Be $false
+        $ids.Count | Should Be 0
+        Test-UsbPrinterConnected 'USB001' $ids | Should Be $false
+    }
+}
+
+Describe 'Принтер документов: МФУ на USB и задания в очереди Windows (2.15.1)' {
+    $canon = [pscustomobject]@{ Name = 'Canon iR C3326 (UFR II)'; DriverName = 'Canon Generic Plus UFR II'; PortName = 'USB001' }
+    $job = '0f4bd68e-1c2d-4e5f-8a9b-0123456789ab'
+    It 'аппарат USBPRINT на порту очереди — подключено; заданий ERP в очереди нет' {
+        Mock Get-DefaultPrinterName { $canon.Name }; Mock Get-Printer { @($canon) }
+        Mock Get-UsbPrintDeviceIds { ,[string[]]@('USBPRINT\CANONIR_C3326_UFR_II\C&4FBD68E&0&USB001') }
+        Mock Get-PrintJob { @() }
+        $found = @(Get-DocumentPrinters @() '' @())
+        $found[0].connected | Should Be $true
+        $found[0].queued.Count | Should Be 0
+        Assert-MockCalled Get-UsbPrintDeviceIds -Times 1 -Exactly -Scope It
+    }
+    It 'нет устройства на порту очереди (очередь Windows осталась) — не подключено, задание ERP ждёт в очереди' {
+        Mock Get-DefaultPrinterName { $canon.Name }; Mock Get-Printer { @($canon) }
+        Mock Get-UsbPrintDeviceIds { ,[string[]]@('usbprint\canonir_c3326_ufr_ii\c&4fbd68e&0&usb0011', 'USB\VID_04A9&PID_27FE\USB001') }
+        Mock Get-PrintJob { @([pscustomobject]@{ ID = 7; DocumentName = 'C:\Users\otk\AppData\Local\Temp\erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab.pdf' }) }
+        $found = @(Get-DocumentPrinters @() '' @())
+        $found[0].connected | Should Be $false
+        @($found[0].queued) | Should Be @($job)
+    }
+    It 'сетевой или другой порт — неизвестно, USB не проверяется' {
+        Mock Get-DefaultPrinterName { 'Canon LAN' }
+        Mock Get-Printer { @([pscustomobject]@{ Name = 'Canon LAN'; DriverName = 'Canon Generic Plus UFR II'; PortName = '192.168.1.50' }) }
+        Mock Get-UsbPrintDeviceIds { throw 'must not probe' }
+        Mock Get-PrintJob { @() }
+        $found = @(Get-DocumentPrinters @() '' @())
+        $null -eq $found[0].connected | Should Be $true
+        Assert-MockCalled Get-UsbPrintDeviceIds -Times 0 -Exactly -Scope It
+        $null -eq (Test-UsbPrinterConnected 'PORTPROMPT:' @()) | Should Be $true
+    }
+    It 'в очереди: только задания ERP, каждое один раз, не больше 50' {
+        $rows = @([pscustomobject]@{ DocumentName = 'Microsoft Word - отчёт.docx' },
+            [pscustomobject]@{ DocumentName = 'ERP: erp-print-0F4BD68E1C2D4E5F8A9B0123456789AB · Паспорт.pdf' },
+            [pscustomobject]@{ DocumentName = 'C:\Temp\erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab.pdf' },
+            [pscustomobject]@{ DocumentName = 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab0.pdf' })
+        $rows += @(1..60 | ForEach-Object { [pscustomobject]@{ DocumentName = 'erp-print-' + [guid]::NewGuid().ToString('N') + '.pdf' } })
+        Mock Get-PrintJob { $rows }
+        $ids = Get-QueuedErpJobIds 'Canon'
+        $ids.Count | Should Be 50
+        $ids[0] | Should Be $job
+        @($ids | Where-Object { $_ -eq $job }).Count | Should Be 1
+    }
+    It 'знак задания: id ERP без дефисов; не GUID — случайный' {
+        Get-ErpPrintMark $job | Should Be 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab'
+        Get-ErpPrintMark 'd1' | Should Match '^erp-print-[0-9a-f]{32}$'
+    }
+    It 'SumatraPDF печатает файл erp-print-<id задания>.pdf' {
+        $script:SumatraArgs = $null
+        Mock Start-SumatraProcess {
+            $script:SumatraArgs = $Arguments
+            $process = [pscustomobject]@{ ExitCode = 0 }
+            $process | Add-Member ScriptMethod WaitForExit { param($ms) return $true }
+            $process
+        }
+        Invoke-SumatraPrint -Exe 'C:\s.exe' -PrinterName 'Canon' -Bytes $script:PdfBytes -Copies 1 -Title 't' -JobId $job
+        $script:SumatraArgs[-1] | Should Match 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab-[0-9a-f]{6}\.pdf"$'
+    }
+    It 'отчёт серверу несёт connected и queued очереди документов' {
+        $script:VnaControlInitialized = $false; $script:HeartbeatDevices = $null; $script:DocumentPrinterName = ''
+        Mock Get-MachineId { 'pc-1' }; Mock Get-LanIp { '' }; Mock Test-ArinstPresent { $false }; Mock Get-VnaCapability { $null }
+        Mock Invoke-AgentUpdate {}; Mock Get-ArinstUsbCandidates { @() }
+        Mock Get-AgentScanners { @() }
+        Mock Get-DefaultPrinterName { $canon.Name }; Mock Get-Printer { @($canon) }
+        Mock Get-UsbPrintDeviceIds { ,[string[]]@() }
+        Mock Get-PrintJob { @([pscustomobject]@{ DocumentName = 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab.pdf' }) }
+        $script:SentJson = ''
+        Mock Invoke-ErpApi { $script:SentJson = $Body | ConvertTo-Json -Compress -Depth 5; @{} }
+        Send-Heartbeat 'http://test' 'token'
+        $script:SentJson | Should Match ([regex]::Escape('"connected":false'))
+        $script:SentJson | Should Match ([regex]::Escape('"queued":["' + $job + '"]'))
+    }
+}
+
 Describe 'Send-Heartbeat: принтер документов' {
+    Mock Get-UsbPrintDeviceIds { ,[string[]]@() }; Mock Get-PrintJob { @() }
     It 'сообщает очередь МФУ вместе с TSC' {
         $script:VnaControlInitialized = $false; $script:HeartbeatDevices = $null
         Mock Get-MachineId { 'pc-1' }; Mock Get-LanIp { '' }; Mock Test-ArinstPresent { $false }; Mock Get-VnaCapability { $null }

@@ -256,3 +256,51 @@ it("МФУ: one Canon under two queues prints to the vendor-driver queue, the al
   expect(urls.find((url) => url.includes("/print?"))).toContain("printer=Canon+iR+C3326+(UFR+II)");
   expect(screen.getByText(/Canon iR C3326 UFR II · Microsoft IPP Class Driver \(та же очередь другого драйвера\)/)).toBeTruthy();
 });
+
+// ПК ОТК, 04.12.2026: очередь Windows «Canon iR C3326 (UFR II)» осталась, а МФУ хаб потерял на дни (агент 2.15.1).
+const CANON = { name: "Canon iR C3326 (UFR II)", driver: "Canon Generic Plus UFR II", present: true };
+const statusTitle = () => screen.getByRole("status", { name: "Состояние МФУ" }).querySelector("strong")?.textContent;
+const sent = (id: string, inQueue?: boolean): MfpView["prints"][number] => ({ id, title: `Каталог ${id}.pdf`, source: "upload", pages: 44,
+  copies: 1, printer: CANON.name, status: "spooled", error: "", by: "ОТК", at: "2026-12-04T09:00:00+03:00",
+  finished_at: "2026-12-04T09:00:05+03:00", ...(inQueue === undefined ? {} : { in_pc_queue: inQueue }) });
+
+it("МФУ не подключено к ПК: важнее «Сканер МФУ не найден», задания — «Ждёт в очереди ПК»", () => {
+  const { container } = render(<MfpCardView view={mfp({
+    scanners: [{ id: "wia", name: "Canon iR C3326 Scanner", present: false }],
+    printers: [{ ...CANON, connected: false }], prints: [sent("a", true), sent("b", false)] })} reload={() => undefined} machineId="pc" />);
+  const strip = screen.getByRole("status", { name: "Состояние МФУ" });
+  expect(within(strip).getByText("МФУ не подключено к ПК").className).toContain("tone-danger");
+  expect(within(strip).getByText("Windows не видит МФУ по USB — проверьте питание МФУ и кабель (лучше прямо в ПК, без хаба). "
+    + "Задания ждут в очереди ПК и напечатаются после подключения · в очереди: 1")).toBeTruthy();
+  expect(screen.queryByText("Сканер МФУ не найден")).toBeNull();
+  const rows = within(screen.getByRole("region", { name: "Последние задания печати" })).getAllByRole("row");
+  expect(within(rows[1]).getByText("Ждёт в очереди ПК").className).toContain("tone-warn");
+  expect(within(rows[2]).getByText("Отправлено на МФУ").className).toContain("tone-ok");
+  const facts = container.querySelector(".machine-connection") as HTMLElement;
+  expect(within(facts).getByText("МФУ по USB").nextElementSibling?.textContent).toBe("не подключено");
+});
+
+it("МФУ не подключено: идёт скан или печать — показывается работа; без заданий в очереди — без счётчика", () => {
+  const { rerender } = render(<MfpCardView view={mfp({ printers: [{ ...CANON, connected: false }] })} reload={() => undefined} machineId="pc" />);
+  expect(screen.getByText("Печатает «Паспорт.pdf»")).toBeTruthy();
+  rerender(<MfpCardView view={mfp({ printers: [{ ...CANON, connected: false }], prints: [sent("c")] })} reload={() => undefined} machineId="pc" />);
+  expect(screen.getByText("МФУ не подключено к ПК")).toBeTruthy();
+  expect(screen.getByText(/напечатаются после подключения$/)).toBeTruthy();
+  expect(screen.getByText("Отправлено на МФУ")).toBeTruthy();
+});
+
+it("МФУ на USB подключено или неизвестно (старый агент, сеть): прежние «Готово» и «Отправлено на МФУ»", () => {
+  const { container, rerender } = render(<MfpCardView view={mfp({ printers: [{ ...CANON, connected: true }], prints: [sent("d", false)] })}
+    reload={() => undefined} machineId="pc" />);
+  expect(statusTitle()).toBe("Готово");
+  expect(screen.getByText("Отправлено на МФУ")).toBeTruthy();
+  const facts = () => container.querySelector(".machine-connection") as HTMLElement;
+  expect(within(facts()).getByText("МФУ по USB").nextElementSibling?.textContent).toBe("подключено");
+  rerender(<MfpCardView view={mfp({ printers: [{ ...CANON, connected: null }], prints: [sent("e")] })} reload={() => undefined} machineId="pc" />);
+  expect(statusTitle()).toBe("Готово");
+  expect(within(facts()).queryByText("МФУ по USB")).toBeNull();
+  // Другая очередь того же аппарата (не та, что печатает) не решает состояние.
+  rerender(<MfpCardView view={mfp({ printers: [{ ...CANON, name: "Canon IPP", connected: false, alias: true }, { ...CANON, connected: null }],
+    prints: [] })} reload={() => undefined} machineId="pc" />);
+  expect(statusTitle()).toBe("Готово");
+});

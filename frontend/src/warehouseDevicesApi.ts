@@ -66,6 +66,8 @@ export interface DocumentPrint {
   by: string;
   at: string;
   finished_at: string | null;
+  /** Отдано Windows, но ещё ждёт в очереди ПК (агент 2.15.1, 0244): МФУ не печатает — например, не подключено. */
+  in_pc_queue?: boolean;
 }
 
 export interface MfpView {
@@ -73,7 +75,8 @@ export interface MfpView {
   online: boolean;
   scanners: { id: string; name: string; present: boolean }[];
   /** `alias` — другая очередь того же аппарата (другой драйвер): печатает очередь с драйвером производителя. */
-  printers: { name: string; driver: string; present: boolean; alias?: boolean }[];
+  /** `connected` — Windows видит сам МФУ на USB-порту очереди (агент 2.15.1); `null` — неизвестно (старый агент, сеть). */
+  printers: { name: string; driver: string; present: boolean; connected?: boolean | null; alias?: boolean }[];
   scans: PlainScan[];
   prints: DocumentPrint[];
   /** Принтер паспортов ОТК (0229): очередь какого ПК печатает паспорта и «сразу после замера»; не выбран — null. */
