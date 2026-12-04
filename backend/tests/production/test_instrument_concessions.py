@@ -209,7 +209,8 @@ def test_deleting_a_measurement_with_a_decision_is_a_clear_422_even_after_withdr
     for _ in range(2):  # active, then revoked: the decision stays in the records
         _quality()
         refused = client.delete(f"/api/production/instruments/{item}/files/{file_id}")
-        assert refused.status_code == 422 and "решение владельца" in refused.json()["detail"]
+        # A «Замер ВАЦ» file is a journal record (СТО-002 15.4): refused before the decision check is reached.
+        assert refused.status_code == 422 and "запись журнала" in refused.json()["detail"]
         _admin()
         client.post(f"/api/production/instruments/{item}/concession/withdraw")
 
