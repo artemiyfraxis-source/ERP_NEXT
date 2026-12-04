@@ -45,12 +45,16 @@ def test_machine_strips_both_ends_and_preserves_side_ownership(fixture):
         assert ops[0]["fields"]["coax"]["dimensionOrder"] == "HFM"
         assert "MA_AMV003" in ops[0]["fields"]["coax"]["stripProgram"]["source"]
         assert "MA_AMV003" not in text and "после полной разделки" in text
+        # Пакет ЭТК 04.12: the HFM braid gap is one blocking line in the tolerance, one process step for both ends.
+        assert "до отворота" not in text
+        assert tolerance.count("HFM, стороны А и В: длина прямой оплётки до отворота — не задано") == 1
+        assert sum(step["text"].startswith("Стороны А и В (HFM)") for step in ops[0]["card"]["steps"]) == 1
     else:
         assert ops[0]["fields"]["coax"]["dimensionOrder"] == "Amphenol"
         assert "1,0 мм — участок открытого диэлектрика" in text and "оболочка 13,9 ±0,2 мм" in tolerance
+        for side in ("А", "В"):
+            assert sum(step["text"].startswith(f"Сторона {side}") for step in ops[0]["card"]["steps"]) == 1
     assert "Источник:" not in text and "Длина готового изделия" not in text
-    for side in ("А", "В"):
-        assert sum(step["text"].startswith(f"Сторона {side}") for step in ops[0]["card"]["steps"]) == 1
     assert not any(op["type"] == "coaxStrip" for op in ops)
     route = doc["route"]
     # The marking tube printed on the marker is its own ПФ apart from the cable cut (owner 20.11).

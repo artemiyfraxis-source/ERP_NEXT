@@ -52,9 +52,11 @@ def test_new_fakra_route_independent_preparations_and_label_inputs(fixture):
     assert label["semis"][1]["name"] == ops[1]["result"][0]["name"]
     assert label["semis"][1]["norm"] == "45"
     texts = " ".join(step["text"] for step in label["card"]["steps"])
+    # Пакет ЭТК 04.12: the texts live in «Места установки меток» (fields.coaxMarks), the steps name the places only.
     for mark in config["coax"]["marks"]:
-        assert mark["text"] in texts
-    assert "100 мм" in texts
+        assert mark["text"] not in texts
+    assert [mark["text"] for mark in label["fields"]["coaxMarks"]] == [mark["text"] for mark in config["coax"]["marks"]]
+    assert "100 мм" in texts and "на середину кабеля" in texts
     assert "прозрачную ТУТ" in texts
     heat = next(op for op in ops if op["type"] == "coaxHeat")
     heat_text = " ".join(step["text"] for step in heat["card"]["steps"])
