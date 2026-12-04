@@ -85,7 +85,8 @@ it("records a noted initial value once for a fresh end and warns the card about 
   await screen.findByRole("status");
   expect(writes).toEqual([{ end: "B", delta: 142, kind: "initial", note: "Журнал смены", version: 0 }]);
   expect(screen.queryByRole("button", { name: "Задать начальное значение стороны B" })).not.toBeInTheDocument();
-  expect(onDirty).toHaveBeenLastCalledWith(false);
+  // onDirty(false) is a passive effect that flushes after the commit the status banner appears in.
+  await waitFor(() => expect(onDirty).toHaveBeenLastCalledWith(false));
 });
 
 it("requires a correction reason and prevents a negative total before sending", async () => {
