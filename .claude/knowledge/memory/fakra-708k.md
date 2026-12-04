@@ -1,6 +1,6 @@
 ---
 name: fakra-708k
-description: "708К. (Яндекс, 41 КБ) — Rosenberger FAKRA/HFM on RTK 031: 6 drawing groups, generator flow shipped 16.11 (cut+strip, L+, tape labels, colour marking), tooling open"
+description: "708К. (Яндекс, 41 КБ) — Rosenberger FAKRA/HFM on RTK 031: 6 drawing groups, generator flow shipped 16.11 (cut+strip, L+, tape labels, colour marking); later status unknown since 16.11 — verify"
 metadata:
   node_type: memory
   type: project
@@ -19,15 +19,15 @@ metadata:
   (PR #854 shipped HFM/Amphenol with a separate strip — superseded below.) Saved ETKs keep the old recipe — new settings are switched on in the generator.
 - 16.11 owner (technologist): HFM too — full strip at cut, support sleeve crimped AFTER strip («инструкция для ручного
   монтажа; сначала зачистить, потом фиксировать»), overriding MA_AMV003's partial-strip order. Same for Amphenol 2FA1 —
-  «везде полная разделка» at cut. Not yet in the generator.
+  «везде полная разделка» at cut. Not in the generator as of 16.11 (status unknown since — verify).
 - Owner 16.11: L+ is the technologist's decision and may differ from the calc (calc habitually adds +50/+60 per cable) —
   never «align» L+ to the calc; cut = L from the drawing + L+ per end.
 - Owner 16.11: КБ41 (harness 121501/AA, TZTEK 818018737) stays WITHOUT an ETK — exclude it from regeneration, cut lists, grouping.
 - Owner 16.11: label tape (Vell VL-S641) always lies at the printer — shop consumable, never a BOM/kitting row.
 - Owner 16.11: the calc sheet is never corrected; wrong calc data is corrected in ERP (project BOM) after intake.
   Maker manuals saved in `~/Downloads/708К инструкции/` (housings 59Z163/59Z006, seal, cap, Amphenol 2FA1 — 403 from here).
-- 16.11 КБ1 (OG) / КБ2 (PK) prepared as generator drafts on prod; «Пересобрать» waits for the owner's OK. Next groups: КБ3–41.
-- Open: tooling «пока не определён» (25.10); calc RTK 031 4.8 m < cut 4.855; RTK 031 has no D3 → generator picks the big
+- 16.11 КБ1 (OG) / КБ2 (PK) prepared as generator drafts on prod; «Пересобрать» waited for the owner's OK (status unknown since 16.11 — verify). Next groups: КБ3–41 (status unknown since 16.11).
+- Status unknown since 16.11 — verify before relying: tooling «пока не определён» (25.10); calc RTK 031 4.8 m < cut 4.855; RTK 031 has no D3 → generator picks the big
   machine by default; calc errors from 25.10 (КБ4 duplicate block, marker colours) — reported.
 Related: [[module-techcards]], [[coax-data-sources]], [[maker-docs-from-russia]].
 - Owner 17.11.2026: protective transparent ТУТ over coax tape labels — END labels (at connector A / B) 35 mm, CENTRAL label

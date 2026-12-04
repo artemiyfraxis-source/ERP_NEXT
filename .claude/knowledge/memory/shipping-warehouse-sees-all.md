@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: feedback
   originSessionId: 7282dcdb-81b3-42e8-90ff-8679bf5f3d51
-  modified: 2026-11-12T08:36:07.311Z
+  modified: 2026-12-02T13:07:01.726Z
 ---
 
 Owner 12.11.2026 on «Приёмка с производства» / «Данные отправок»:
@@ -15,6 +15,9 @@ Owner 12.11.2026 on «Приёмка с производства» / «Данн�
   not a tiny grey line in every row.
 - No manual «Закрыть»: a shipped shipment closes by itself once № УПД, файл УПД, трек (if needed) and ship date exist.
   Address/receiver/phone don't block closing («по адресам пофиг»).
+
+- Owner 02.12: «who does it» on the board is a ROLE, never a person's name — each user sees their own role's
+  actions; directors/owner see both, labelled «менеджер» / «склад». Production-column cards show no deadline or forecast.
 
 **Why:** «зачем ты где-то что-то прячешь», «зачем кнопка». Ульяна fills УПД after the fact; manual close left shipments hanging.
 **How to apply:** new shipping UI defaults to inline, editable-by-warehouse data; any new completion rule closes automatically.

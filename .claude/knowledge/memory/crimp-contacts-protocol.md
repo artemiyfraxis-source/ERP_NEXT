@@ -28,14 +28,10 @@ On 12.10.2026 the owner pasted an old agent protocol, «СИСТЕМНЫЙ ПР�
 - Molex articles: the protocol strips hyphens. ERP keeps the article exactly as the datasheet and the warehouse write it, and matches on a normalized key that ignores hyphens, spaces and case. Otherwise warehouse and techcard links break.
 - Decimal comma: that is a display and sheet convention. Storage and the API accept both separators (`technology.py` does `replace(",", ".")`).
 
-**Gaps vs `TerminalRecord` (`references/technology.py:199`)** — today it has article, step, strip, l_plus/l_minus, applicator, crimp_height, pull_force_min/max, awg_from/to, mm2_from/to. Missing:
-- contact gender (Male/Female);
-- BAG article;
-- insulation crimp height (already queued);
+**Gaps vs `TerminalRecord` (`references/technology.py`, class around :199–226)** — it has article, step, strip, l_plus/l_minus, applicator, crimp_height, pull_force_min/max, awg_from/to, mm2_from/to, and (technology.py:219-226) contact gender, BAG article, material/plating and datasheet URL. Still missing or unverified (re-check the class before relying):
+- insulation crimp height (queued);
 - insulation OD from/to;
-- material/plating;
 - max current;
-- datasheet URL;
 - wire insertion depth (check whether l_plus/l_minus already mean this).
 
 Related: [[module-reference-db]], [[module-techcards]].

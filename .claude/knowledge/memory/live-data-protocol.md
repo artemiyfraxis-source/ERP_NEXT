@@ -16,10 +16,15 @@ The binding rule is `.claude/team/RULES.md` «Live-data protocol»; this note re
 - Keep restored-copy, upgrade and reconciliation evidence with migration PRs per RULES.md.
 Pre-merge branch rehearsal (coordinator recipe, 26.11; no script exists):
 - Dump: newest existing `/opt/erp/backups/pre-update/*.dump`, verify its `.sha256`. Never `erp.sh backup-now` (it evicts the daily copies).
-- Image: free disk ≥ 10 GB; `git archive <sha> | tar -x` into a temp dir; `docker build -t erp-next:reh-<branch> -f Dockerfile .`.
+- Image: free disk ≥ 10 GB; source into a temp dir; `docker build -t erp-next:reh-<branch> -f Dockerfile .`.
+  Get the source ON the server: `curl -fsSL https://codeload.github.com/artemiyfraxis-source/ERP_NEXT/tar.gz/<sha>`,
+  `gzip -t`, `tar -xz --strip-components=1` (public repo). scp of the ~130 MB archive from the owner's PC breaks over
+  Tailscale (27.11: «Broken pipe», a half tar) — and `tar … && rm` under `set -e` does not stop on that failure.
+- Template: previous rehearsal scripts under `/tmp/reh<PR>` on erp-server (HEAD/DOWN vars; pre-upgrade the copy to DOWN when the dump is older); they may have been cleaned — then rebuild from the steps here.
 - `sudo` drops env vars — a GRN run silently used the LIVE image and «passed». Use `sudo -n env ERP_CANDIDATE_IMAGE=… bash deploy/rehearse.sh <dump> <head>`
   (or `--preserve-env`); before restoring, verify the container runs the branch image and `alembic heads` names the branch head.
 - Trap-remove the image, temp dir, any leftover `erp-rehearsal` project, volumes, network. Never touch the `erp` project.
 - PR body: dump name + sha, upgrade → `app.db_integrity` compare, changed tables before/after, orphan FK count, `/api/health?db=1`
   naming the head, downgrade to the previous head (state equals before) and re-upgrade (same result). Examples: reh1022, reh1031.
+- `guard-danger.mjs` normally asks before `alembic downgrade`; since #1160 it exempts a downgrade when EVERY downgrading segment names `-p erp-reh*` or `COMPOSE_PROJECT_NAME=erp-reh*` (the rehearsal project). Anything touching the live `erp` project still asks.
 Related: [[erp-server]], [[prod-reference-write]].

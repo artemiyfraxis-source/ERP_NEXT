@@ -1,6 +1,6 @@
 ---
 name: gate-red-without-failures
-description: "Why `npm run check` could be red with every test passing, and which drift tests can never go red"
+description: "CI `check` on the head SHA is the gate; local-only false reds (red with every test passing) and which drift tests can never go red"
 metadata:
   node_type: memory
   type: project
@@ -8,6 +8,7 @@ metadata:
   modified: 2026-09-28T12:40:13.943Z
 ---
 
+- THE gate is CI `check` on the exact PR head SHA (every job SUCCESS; owner 03.12). The local full `npm run check` is only for reproducing a CI failure; the false reds below are all local-only.
 - Fixed 2026-09-28: `npm run test:backend` used to exit 1 with all tests green. The cause was not the non-ASCII
   user name. pytest's numbered temp dirs publish `pytest-current`, which Windows creates as a *file* symlink
   to a directory; `stat()` on it raises `PermissionError [WinError 5]` in session-finish cleanup.
@@ -30,3 +31,7 @@ stages one by one. Hub: [[erp-next-hub]].
 
 - 26.11: `npx tsc --noEmit -p .` in `frontend/` checks NOTHING (tsconfig.json only has project references) and prints
   nothing — a false «clean». Type-check with `npx tsc --noEmit -p tsconfig.app.json` (the CI `check` runs the build).
+
+- 03.12: `tests/production/test_resource_infrastructure.py::test_busy_production_answers_503_with_retry_after` gives 404
+  instead of 503 when a local `frontend/dist` exists (`main.py` mounts StaticFiles on «/»). Proven: dist moved aside →
+  14/14. Local-only; cite this note plus green CI, don't debug it again.

@@ -14,6 +14,7 @@ metadata:
 - Main owns commits and integration; Codex workers never commit/push/merge. Preserve uncommitted changes and record handoff state in root gitignored `TASKS.md`.
 - Workers starting apps get distinct `ERP_API_PORT` / `ERP_WEB_PORT`; preview defaults belong to the owner → [[erp-local-demo]].
 - Worktree cleanup and junction safety have one home → [[worktree-symlink-removal]].
-- Claude subagent worktrees are fallback only when Codex is unavailable; main still creates/verifies the exact base/cwd and exclusive ownership. Normalize Windows drive-letter case if isolation rejects a path.
+- Since 04.12 Codex is luna-only ([[claude-directs-codex]]), so Claude subagent worktrees carry the real work; main still creates/verifies the exact base/cwd and exclusive ownership. Normalize Windows drive-letter case if isolation rejects a path.
+- Workers stop at «PR ready»; only the coordinator session merges and releases ([[multi-session-board]]).
 - Before overwriting a shared generator draft, compare current version/updated_at with your last write and save a copy. A newer draft requires the owner's decision.
 Related: [[erp-merge-gotchas]], [[owner-working-rules]].
