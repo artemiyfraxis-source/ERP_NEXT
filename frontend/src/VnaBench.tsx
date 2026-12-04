@@ -31,6 +31,8 @@ import {
   type VnaBenchDue,
   type VnaBenchDevice,
   type VnaBenchFixture,
+  fixtureChain,
+  MAX_FIXTURES_PER_SIDE,
   type VnaBenchItem,
   type VnaBenchAdapter,
   type VnaBenchPlan,
@@ -788,24 +790,52 @@ function PlanCard({ plan }: { plan: VnaBenchPlan }) {
 }
 
 /** Оснастка — карточки СИ со своим файлом .s2p (СТО 12.2: без своего файла замер с оснасткой не выполняют). */
+const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrument" }>) => {
+  const count = fixtureChain(target.left).length + fixtureChain(target.right).length;
+  return count ? `с оснасткой (${count})` : "напрямую";
+};
 const isFixture = (instrument: ProductionInstrument, exclude: string) => instrument.id !== exclude
   && instrument.files.some((file) => /\.s2p$/i.test(file.file_name));
 
-function FixturePicker({ side, fixtures, value, onChange, disabled }: {
-  side: "left" | "right"; fixtures: ProductionInstrument[]; value: VnaBenchFixture | null;
-  onChange: (value: VnaBenchFixture | null) => void; disabled: boolean;
+function FixtureChain({ side, options, value, onChange, disabled }: {
+  side: "left" | "right"; options: ProductionInstrument[]; value: VnaBenchFixture[];
+  onChange: (value: VnaBenchFixture[] | null) => void; disabled: boolean;
 }) {
-  const label = side === "left" ? "Оснастка слева (к порту 1)" : "Оснастка справа (к порту 2)";
-  return <div className="vna-bench-fixture">
-    <label>{label}
-      <select value={value?.instrument_id ?? ""} disabled={disabled}
-        onChange={(event) => onChange(event.target.value ? { instrument_id: event.target.value, reversed: value?.reversed ?? false } : null)}>
-        <option value="">нет — напрямую</option>
-        {fixtures.map((fixture) => <option key={fixture.id} value={fixture.id}>{fixture.inventory_number} · {fixture.name}</option>)}
-      </select>
-    </label>
-    {value && <label className="vna-bench-check"><input type="checkbox" checked={value.reversed} disabled={disabled}
-      onChange={(event) => onChange({ ...value, reversed: event.target.checked })} /> сторона 2 к ВАЦ</label>}
+  // «+ переход» открывает пустую строку; в план она попадает, только когда в ней выбран переход.
+  const [adding, setAdding] = useState(false);
+  const heading = side === "left" ? "Порт 1 → изделие" : "Изделие → порт 2";
+  const label = `Оснастка ${side === "left" ? "слева" : "справа"}`;
+  const taken = new Set(value.map((fixture) => fixture.instrument_id));
+  const commit = (next: VnaBenchFixture[]) => onChange(next.length ? next : null);
+  const change = (index: number, patch: Partial<VnaBenchFixture>) => commit(value.map((fixture, at) => at === index ? { ...fixture, ...patch } : fixture));
+  const optionsFor = (own: string) => options.filter((fixture) => fixture.id === own || !taken.has(fixture.id));
+  const showEmpty = value.length === 0 || adding;
+  const optionList = (own: string) => optionsFor(own).map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name}</option>);
+  return <div className="vna-bench-fixture-chain" role="group" aria-label={heading}>
+    <span className="vna-bench-side-title">{heading}</span>
+    {value.map((fixture, index) => <div className="vna-bench-fixture" key={fixture.instrument_id}>
+      <label>{index + 1}) {label}
+        <select name={`vna-fixture-${side}-${index + 1}`} value={fixture.instrument_id} disabled={disabled}
+          onChange={(event) => change(index, { instrument_id: event.target.value })}>
+          {optionList(fixture.instrument_id)}
+        </select>
+      </label>
+      <label className="vna-bench-check"><input type="checkbox" name={`vna-fixture-${side}-${index + 1}-reversed`} checked={fixture.reversed} disabled={disabled}
+        onChange={(event) => change(index, { reversed: event.target.checked })} /> сторона 2 к ВАЦ</label>
+      <button type="button" className="secondary small" disabled={disabled} aria-label={`Убрать оснастку ${index + 1} ${side === "left" ? "слева" : "справа"}`}
+        onClick={() => commit(value.filter((_, at) => at !== index))}>×</button>
+    </div>)}
+    {showEmpty && <div className="vna-bench-fixture">
+      <label>{value.length > 0 ? `${value.length + 1}) ` : ""}{label} (к {value.length > 0 ? "изделию" : `порту ${side === "left" ? 1 : 2}`})
+        <select name={`vna-fixture-${side}-new`} value="" disabled={disabled}
+          onChange={(event) => { if (!event.target.value) return; setAdding(false); commit([...value, { instrument_id: event.target.value, reversed: false }]); }}>
+          <option value="">{value.length > 0 ? "выберите переход" : "нет — напрямую"}</option>
+          {optionList("")}
+        </select>
+      </label>
+      {adding && value.length > 0 && <button type="button" className="secondary small" aria-label="Не добавлять переход" onClick={() => setAdding(false)}>×</button>}
+    </div>}
+    {!showEmpty && value.length < MAX_FIXTURES_PER_SIDE && <button type="button" className="link-button" disabled={disabled} onClick={() => setAdding(true)}>+ переход</button>}
   </div>;
 }
 
@@ -911,9 +941,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }, [linkedNumber]);
 
   /** Оснастка или верхняя частота изменились — тот же объект, новый план. */
-  function retarget(change: Partial<{ left: VnaBenchFixture | null; right: VnaBenchFixture | null; fmax_ghz: number | null }>) {
+  function retarget(change: Partial<{ left: VnaBenchFixture[] | null; right: VnaBenchFixture[] | null; fmax_ghz: number | null }>) {
     if (!target) return;
     const next = { ...target, ...change } as VnaBenchTarget;
+    if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
+      if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
+    }
     setTarget(next);
     void loadPlan(next);
   }
@@ -1145,12 +1178,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         void pick({ kind: "instrument", instrument_id: adapter.instrument_id, number: adapter.number, name: adapter.name,
           serial_number: null });
       }} />}
-      {plan && target.kind === "instrument" && !wrongCalibration && <details className="vna-bench-settings"><summary>Оснастка и частота · {target.left || target.right ? "с оснасткой" : "напрямую"}</summary><div className="vna-bench-chain">
+      {plan && target.kind === "instrument" && !wrongCalibration && <details className="vna-bench-settings"><summary>Оснастка и частота · {fixtureSummary(target)}</summary><div className="vna-bench-chain">
         {fixtureError && <p className="error-banner" role="alert">{fixtureError} <button type="button" className="secondary" onClick={() => setFixtureAttempt((value) => value + 1)}>Повторить загрузку оснастки</button></p>}
-        <FixturePicker side="left" fixtures={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && f.id !== target.right?.instrument_id)}
-          value={target.left ?? null} disabled={busy || inProgress} onChange={(left) => retarget({ left })} />
-        <FixturePicker side="right" fixtures={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && f.id !== target.left?.instrument_id)}
-          value={target.right ?? null} disabled={busy || inProgress} onChange={(right) => retarget({ right })} />
+        <FixtureChain side="left" options={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && !fixtureChain(target.right).some((x) => x.instrument_id === f.id))}
+          value={fixtureChain(target.left)} disabled={busy || inProgress} onChange={(left) => retarget({ left })} />
+        <FixtureChain side="right" options={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && !fixtureChain(target.left).some((x) => x.instrument_id === f.id))}
+          value={fixtureChain(target.right)} disabled={busy || inProgress} onChange={(right) => retarget({ right })} />
         <label className="vna-bench-fmax">Верхняя частота, ГГц
           <input name="vna-fmax" autoComplete="off" spellCheck={false} inputMode="decimal" value={fmaxText} disabled={busy || inProgress} aria-invalid={Boolean(fmaxError)}
             aria-describedby={fmaxError ? "vna-bench-fmax-error" : undefined}
