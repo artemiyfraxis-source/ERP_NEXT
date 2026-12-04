@@ -44,9 +44,9 @@ test("files go to pytest heaviest first, the files right in tests/ before all ot
     ["tests/test_root.py", "tests/a/test_slow.py", "tests/b/test_mid.py", "tests/a/test_fast.py", "tests/b/test_new.py"]);
 });
 
-test("every backend test file lands in exactly one of 8 shards with the committed table", () => {
+test("every backend test file lands in exactly one of 10 shards with the committed table", () => {
   const all = listTestFiles(join(import.meta.dirname, "..", "backend"));
-  const shards = planShards(all, readTimings(), 8);
+  const shards = planShards(all, readTimings(), 10);
   const planned = shards.flat();
   assert.equal(planned.length, all.length);
   assert.deepEqual(new Set(planned), new Set(all.map((file) => file.path)));
