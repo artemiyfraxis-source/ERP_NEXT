@@ -182,6 +182,13 @@ class LoadKitsetCommand:
     ship: dict[str, str]
     actor: Actor
     now: datetime
+    # Only a new card (the partner bridge): a card that appeared under the number since the caller looked is never
+    # written over — `KitsetAlreadyExists`, checked in the same transaction as the write.
+    create_only: bool = False
+
+
+class KitsetAlreadyExists(KitsetValidationError):
+    """`create_only` and the project already has a card."""
 
 
 @dataclass
@@ -391,6 +398,8 @@ def load_kitset(
         )
     with techcards_uow() as uow:
         current = uow.kitsets.get(data.project)
+        if current is not None and command.create_only:
+            raise KitsetAlreadyExists(f"Проект {current.project} уже заведён")
         if customer_is_placeholder(data.customer):
             if current is None or customer_is_placeholder(current.customer):
                 raise KitsetValidationError("Не заполнен заказчик (ЗКЗ!B3) — заполните его в расчёте")

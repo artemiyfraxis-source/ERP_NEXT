@@ -23,6 +23,7 @@ import re
 from typing import Any, Collection, Iterable, Mapping
 
 from .kitsets import (
+    RUN_MAX,
     KitAssembly,
     KitComponent,
     Kitset,
@@ -35,6 +36,20 @@ from .partner_types import map_partner_type
 
 
 CALC_SOURCE_PREFIX = "partner:"
+
+# Text limits of the columns and the kitset edit API the feed lands in: a longer value rejects the project, never the
+# poll (`techcard_partner_projects` / `techcard_kitsets.project` 255, customer 512 as in the kitset and the registry,
+# the КБ index 64 and its name 512 as in КД / finished goods, the row fields as `LinePayload`).
+NUMBER_MAX = 255
+CUSTOMER_MAX = 512
+INDEX_MAX = 64
+ASSEMBLY_NAME_MAX = 512
+ROW_TEXT_MAX = {"art": 255, "type": 255, "name": 1024, "drawing_name": 1024, "link": 2000, "supplier": 512,
+                "in_kp": 255}
+# «На 1 шт» above this is a typo, not a composition; a number written longer than `NUMBER_TEXT_MAX` is not a quantity.
+PER_MAX = Decimal("100000")
+NUMBER_TEXT_MAX = 32
+MIN_EXPONENT = -9  # a non-zero quantity below 1e-9 is an absurd exponent, not a composition
 
 
 class PartnerFeedError(ValueError):
@@ -112,7 +127,7 @@ class PartnerFeed:
 # ── Parsing ──────────────────────────────────────────────────────────────
 
 
-def _text(value: object, field: str, *, required: bool = False) -> str:
+def _text(value: object, field: str, *, required: bool = False, limit: int = NUMBER_MAX) -> str:
     if value is None:
         if required:
             raise _Rejected(f"нет поля «{field}»")
@@ -122,22 +137,36 @@ def _text(value: object, field: str, *, required: bool = False) -> str:
     text = re.sub(r"\s+", " ", str(value)).strip()
     if required and not text:
         raise _Rejected(f"пустое поле «{field}»")
+    if len(text) > limit:
+        raise _Rejected(f"«{field}» длиннее {limit} символов")
     return text
 
 
-def _number(value: object, field: str, *, required: bool = True) -> Decimal | None:
+def _number(value: object, field: str, *, required: bool = True, maximum: Decimal = PER_MAX,
+            integer: bool = False, positive: bool = False) -> Decimal | None:
+    """A quantity of the feed within its bounds: finite, 0…`maximum` (above 0 when `positive`), whole when `integer`.
+    Anything else rejects the project — an absurd exponent never reaches the arithmetic of the merge."""
     if value is None or (isinstance(value, str) and not value.strip()):
         if required:
             raise _Rejected(f"нет числа «{field}»")
         return None
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise _Rejected(f"«{field}» — не число")
+    text = re.sub(r"\s", "", str(value)).replace(",", ".")
+    shown = text if len(text) <= NUMBER_TEXT_MAX else text[:NUMBER_TEXT_MAX] + "…"
+    if len(text) > NUMBER_TEXT_MAX:
+        raise _Rejected(f"«{field}» — не число: {shown}")
     try:
-        number = Decimal(re.sub(r"\s", "", str(value)).replace(",", "."))
+        number = Decimal(text)
     except InvalidOperation:
-        raise _Rejected(f"«{field}» — не число: {value!r}") from None
-    if not number.is_finite() or number < 0:
-        raise _Rejected(f"«{field}» — недопустимое число: {value!r}")
+        raise _Rejected(f"«{field}» — не число: {shown}") from None
+    if (
+        not number.is_finite() or number < 0 or number > maximum or (positive and number == 0)
+        or (number != 0 and number.adjusted() < MIN_EXPONENT)
+    ):
+        raise _Rejected(f"«{field}» — недопустимое число: {shown}")
+    if integer and number != number.to_integral_value():
+        raise _Rejected(f"«{field}» — не целое: {shown}")
     return number
 
 
@@ -192,16 +221,19 @@ def _art_key(value: object) -> str:
 
 def _component(raw: object, where: str) -> PartnerComponent:
     data = _object(raw, where)
+    def text(field: str, *, required: bool = False) -> str:
+        return _text(data.get(field), f"{where}: {field}", required=required, limit=ROW_TEXT_MAX[field])
+
     return PartnerComponent(
-        art=_text(data.get("art"), f"{where}: art", required=True),
-        type=_text(data.get("type"), f"{where}: type"),
+        art=text("art", required=True),
+        type=text("type"),
         per=_number(data.get("per"), f"{where}: per"),
-        scrap=_number(data.get("scrap"), f"{where}: scrap", required=False),
-        name=_text(data.get("name"), f"{where}: name"),
-        drawing_name=_text(data.get("drawing_name"), f"{where}: drawing_name"),
-        link=_text(data.get("link"), f"{where}: link"),
-        supplier=_text(data.get("supplier"), f"{where}: supplier"),
-        in_kp=_text(data.get("in_kp"), f"{where}: in_kp"),
+        scrap=_number(data.get("scrap"), f"{where}: scrap", required=False, maximum=Decimal("100")),
+        name=text("name"),
+        drawing_name=text("drawing_name"),
+        link=text("link"),
+        supplier=text("supplier"),
+        in_kp=text("in_kp"),
         tolling=_flag(data.get("tolling"), f"{where}: tolling"),
         linear=data.get("linear"),
     )
@@ -209,7 +241,7 @@ def _component(raw: object, where: str) -> PartnerComponent:
 
 def _assembly(raw: object, position: int) -> PartnerAssembly:
     data = _object(raw, f"сборка {position}")
-    index = _index(_text(data.get("index"), f"сборка {position}: index", required=True))
+    index = _index(_text(data.get("index"), f"сборка {position}: index", required=True, limit=INDEX_MAX))
     components = tuple(
         _component(item, f"{index}, строка {number}")
         for number, item in enumerate(_list(data.get("components"), f"{index}: components"), start=1)
@@ -222,8 +254,8 @@ def _assembly(raw: object, position: int) -> PartnerAssembly:
         seen.add(key)
     return PartnerAssembly(
         index=index,
-        name=_text(data.get("name"), f"{index}: name"),
-        run=_number(data.get("run"), f"{index}: run"),
+        name=_text(data.get("name"), f"{index}: name", limit=ASSEMBLY_NAME_MAX),
+        run=_number(data.get("run"), f"{index}: run", maximum=Decimal(RUN_MAX), integer=True, positive=True),
         components=components,
     )
 
@@ -241,7 +273,7 @@ def _project(data: Mapping[str, Any], number: str) -> PartnerProject:
         number=number,
         key=project_key(number),
         version=_text(data.get("version"), "version", required=True),
-        customer=_text(data.get("customer"), "customer"),
+        customer=_text(data.get("customer"), "customer", limit=CUSTOMER_MAX),
         stage=_text(data.get("stage"), "stage"),
         invoiced_at=_date(data.get("invoiced_at"), "invoiced_at"),
         paid_at=_datetime(data.get("paid_at"), "paid_at"),

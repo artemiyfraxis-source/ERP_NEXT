@@ -91,7 +91,8 @@ class SqlAlchemyWorkerHeartbeats:
     def record(self, group: str, started_at: datetime, duration_ms: int, error: str | None,
                warning: str | None = None) -> bool:
         """`error` — the run failed. `warning` (only without an error) — the run worked but reports a condition to look
-        at (the partner feed is switched off): stamped as a success with the note, so the group shows a warning, not red."""
+        at (the partner feed is switched off): stamped as a success with the note (`failure_at` = `success_at`), so the
+        group shows a warning, not red, and the failure counter stays 0 — a failure after it counts 1."""
         try:
             with self.sessions() as session:
                 row = session.get(WorkerHeartbeatRow, group)
@@ -106,7 +107,6 @@ class SqlAlchemyWorkerHeartbeats:
                     if warning is not None:
                         row.failure_at = started_at
                         row.error = warning[:1000]
-                        row.failures = 1
                 else:
                     row.failure_at = started_at
                     row.error = error[:1000]

@@ -128,7 +128,8 @@ def assess(
         elif now - beat.success_at > group.max_silence:
             status = "red"
             problems.append(f"«{group.label}»: нет успешного запуска {_minutes(now - beat.success_at)}")
-        elif beat.failures:
+        elif beat.failures or (beat.error and beat.failure_at is not None and beat.failure_at >= beat.success_at):
+            # A failure since the last success, or a warning stamped with that success (the same moment).
             status = "warn"
         else:
             status = "ok"

@@ -28,7 +28,9 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
+import time
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -41,6 +43,7 @@ from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import CalcKitset, Kitset, KitsetValidationError, customer_is_placeholder
 from app.modules.techcards.partner_feed import (
+    ADDED,
     ASSEMBLY_ADDED,
     COMPOSITION_CHANGES,
     RUN,
@@ -62,6 +65,8 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
+_log = logging.getLogger(__name__)
+
 URL_ENV = "PARTNER_PROJECTS_URL"
 KEY_ENV = "PARTNER_PROJECTS_KEY"
 MODE_ENV = "PARTNER_PROJECTS_MODE"
@@ -70,6 +75,11 @@ INTERVAL_SECONDS = 300.0
 TIMEOUT_SECONDS = 20.0
 # The full list of open projects with their compositions: a few hundred kB today; anything far larger is not the feed.
 MAX_FEED_BYTES = 20 * 1024 * 1024
+# The whole read, not one chunk: a feed trickling bytes must not hold the worker thread.
+READ_DEADLINE_SECONDS = 60.0
+# A bearer key is printable ASCII without spaces; anything else would be refused by the HTTP client with the header
+# (the key) in its message.
+_KEY_RE = re.compile(r"[!-~]+")
 
 
 class Mode(str, Enum):
@@ -112,6 +122,8 @@ def load_config(env: Mapping[str, str] | None = None) -> PartnerConfig:
         raise PartnerConfigError(f"{URL_ENV}: нужен адрес https://")
     if mode is not Mode.OFF and not key:
         raise PartnerConfigError(f"{KEY_ENV} не задан, а {MODE_ENV}={mode.value}")
+    if key and not _KEY_RE.fullmatch(key):
+        raise PartnerConfigError(f"{KEY_ENV}: ключ содержит недопустимые символы")
     return PartnerConfig(url=url, key=key, mode=mode)
 
 
@@ -127,26 +139,43 @@ class FeedDisabled(FeedError):
     """503 — the partner switched the feed off: a warning, not a failure."""
 
 
+def _scrub(text: str, key: str) -> str:
+    return text.replace(key, "***") if key else text
+
+
 def fetch_feed(config: PartnerConfig, *, client: httpx.Client | None = None,
                timeout: float = TIMEOUT_SECONDS) -> dict[str, Any]:
-    """GET the feed and return its JSON object (`{generated_at, projects: [...]}`), checked only for shape."""
+    """GET the feed and return its JSON object (`{generated_at, projects: [...]}`), checked only for shape. The body is
+    streamed: refused when Content-Length or the bytes read pass `MAX_FEED_BYTES`, or the whole read passes
+    `READ_DEADLINE_SECONDS`. No message ever carries the key: transport errors name their type, every text is scrubbed."""
     headers = {"Authorization": f"Bearer {config.key}", "Accept": "application/json"}
+    deadline = time.monotonic() + READ_DEADLINE_SECONDS
     try:
-        if client is not None:
-            response = client.get(config.url, headers=headers, timeout=timeout)
-        else:
-            response = httpx.get(config.url, headers=headers, timeout=timeout)
-    except httpx.HTTPError as error:  # the message names the host, never the header
-        raise FeedError(f"лента партнёра недоступна: {type(error).__name__}: {error}") from None
-    if response.status_code == 401:
-        raise FeedUnauthorized("лента партнёра: ключ не принят (401)")
-    if response.status_code == 503:
-        raise FeedDisabled("лента партнёра выключена (503)")
-    if response.status_code != 200:
-        raise FeedError(f"лента партнёра: ответ {response.status_code}")
-    if len(response.content) > MAX_FEED_BYTES:
-        raise FeedError(f"лента партнёра: ответ больше {MAX_FEED_BYTES // (1024 * 1024)} МБ")
-    return parse_feed_json(response.content)
+        stream = (client.stream("GET", config.url, headers=headers, timeout=timeout) if client is not None
+                  else httpx.stream("GET", config.url, headers=headers, timeout=timeout))
+        with stream as response:
+            if response.status_code == 401:
+                raise FeedUnauthorized("лента партнёра: ключ не принят (401)")
+            if response.status_code == 503:
+                raise FeedDisabled("лента партнёра выключена (503)")
+            if response.status_code != 200:
+                raise FeedError(f"лента партнёра: ответ {response.status_code}")
+            too_big = FeedError(f"лента партнёра: ответ больше {MAX_FEED_BYTES // (1024 * 1024)} МБ")
+            declared = response.headers.get("Content-Length", "")
+            if declared.isdigit() and int(declared) > MAX_FEED_BYTES:
+                raise too_big
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > MAX_FEED_BYTES:
+                    raise too_big
+                if time.monotonic() > deadline:
+                    raise FeedError(f"лента партнёра: чтение дольше {int(READ_DEADLINE_SECONDS)} с")
+    except FeedError:
+        raise
+    except Exception as error:  # noqa: BLE001 — transport, protocol or a header the client refused: the type only
+        raise FeedError(_scrub(f"лента партнёра недоступна: {type(error).__name__}", config.key)) from None
+    return parse_feed_json(bytes(body))
 
 
 def parse_feed_json(content: bytes | str) -> dict[str, Any]:
@@ -324,7 +353,11 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime,
 
 
 def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[str]]:
-    """Our project → КБ with a launched (not cancelled) production task. Read before the write transaction."""
+    """Our project → КБ with a launched (not cancelled) production task. Read before the write transaction (another
+    session on SQLite would share its connection).
+
+    Known gap (review N6): a task launched between this read and the write transaction misses the «изменён после
+    выдачи ТК» flag on this poll; the composition still changes and is audited, only the flag is lost."""
     if not projects:
         return {}
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
@@ -340,19 +373,26 @@ def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[
 def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
     """A partner-only project through the calc path: `load_kitset` registers it, queues shipping and the names."""
     from app.workflows.kitset_names import KitsetNameQueue
-    from app.workflows.project_kitset import LoadKitsetCommand, load_kitset
+    from app.workflows.project_kitset import KitsetAlreadyExists, LoadKitsetCommand, load_kitset
 
     kitset = write_from_partner(project, None, who=PARTNER_WHO, now=now).kitset
     data = CalcKitset(project=kitset.project, customer=kitset.customer, calc_source=kitset.calc_source,
                       assemblies=kitset.assemblies)
     try:
         result = load_kitset(
-            LoadKitsetCommand(data=data, number=project.number, deadline=None, ship={}, actor=PARTNER_ACTOR, now=now),
+            LoadKitsetCommand(data=data, number=project.number, deadline=None, ship={}, actor=PARTNER_ACTOR, now=now,
+                              create_only=True),
             lambda: SqlAlchemyTechcardsUnitOfWork(sessions), lambda: SqlAlchemyProductionUnitOfWork(sessions),
             lambda: SqlAlchemyShippingUnitOfWork(sessions), KitsetNameQueue(sessions).enqueue,
         )
+    except KitsetAlreadyExists:
+        # A person loaded it from a calc since the poll read the kitsets: never overwritten, matched next poll.
+        return False, [f"  {project.number}: уже заведён — сверится на следующем опросе"]
     except KitsetValidationError as error:
-        return False, [f"  {project.number}: не заведён — {error}"]
+        return False, [f"  проект {project.number}: не записан — {error}"]
+    except Exception as error:  # noqa: BLE001 — one project never stops the poll
+        _log.exception("partner project %s: create failed", project.number)
+        return False, [f"  проект {project.number}: не записан — {type(error).__name__}"]
     notes = [f"  {project.number}: {label} — {text}" for label, text in (
         ("реестр", result.erp_error), ("отгрузка", result.ship_error)) if text]
     return True, notes
@@ -367,6 +407,26 @@ def _queue_shipping(kitsets: list[Kitset], now: datetime, sessions: sessionmaker
             queue_kitset_shipping(kitset, PARTNER_ACTOR, now, lambda: SqlAlchemyShippingUnitOfWork(sessions))
         except Exception as error:  # noqa: BLE001 — the queue never undoes the composition, as in load_kitset
             notes.append(f"  {kitset.project}: отгрузка — {error}")
+    return notes
+
+
+def _unnamed_rows_added(merge: PartnerMerge) -> bool:
+    """The merge added rows (or a КБ) and the kitset has a row without a name: the names queue fills it from the links,
+    as after a calc load."""
+    if not any(change.kind in (ADDED, ASSEMBLY_ADDED) for change in merge.changes):
+        return False
+    return any(not row.name.strip() for assembly in merge.kitset.assemblies for row in assembly.components)
+
+
+def _enqueue_names(projects: list[str], sessions: sessionmaker[Session]) -> list[str]:
+    from app.workflows.kitset_names import KitsetNameQueue
+
+    notes = []
+    for project in projects:
+        try:
+            KitsetNameQueue(sessions).enqueue(project)
+        except Exception as error:  # noqa: BLE001 — the names queue never undoes the composition, as in load_kitset
+            notes.append(f"  {project}: очередь наименований — {type(error).__name__}")
     return notes
 
 
@@ -439,7 +499,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         ]
         launched = _launched_kbs(pending, sessions)
 
-    adopted, applied, after_tk, ship = [], [], [], []
+    adopted, applied, after_tk, ship, names = [], [], [], [], []
     resync = [feed.project(key).number for key in sorted(created)]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         missing = _missing(feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now)
@@ -463,7 +523,17 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                     link = replace(link, adopted_at=now)
                     adopted.append(project.number)
                 if mode is Mode.FULL and link.last_applied_version != project.version:
-                    applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()))
+                    try:
+                        # One project's failure rolls back only its own savepoint; the poll and the links go on.
+                        with uow.session.begin_nested():
+                            applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()))
+                    except Exception as error:  # noqa: BLE001
+                        _log.exception("partner project %s: merge failed", project.number)
+                        outcome.append(f"  проект {project.number}: не записан — {type(error).__name__}")
+                        applied_now = None
+                        failed = True
+                    else:
+                        failed = False
                     if applied_now is not None:
                         merge, hit, saved = applied_now
                         if saved:
@@ -474,6 +544,9 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                                 after_tk.append(f"{merge.kitset.project} — {', '.join(hit)}")
                             if any(change.kind in (ASSEMBLY_ADDED, RUN) for change in merge.changes):
                                 ship.append(merge.kitset)
+                            if _unnamed_rows_added(merge):
+                                names.append(merge.kitset.project)
+                    if not failed:
                         link = replace(link, last_applied_version=project.version)
             uow.partner_projects.put(link)
         # Rejected projects carry no version: only a link they already have is refreshed (seen, not missing).
@@ -494,6 +567,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             lines.append(f"{AFTER_TK_FLAG}: {_list(after_tk)}")
         outcome += _queue_shipping(ship, now, sessions)
         outcome += _resync_reserves(resync, now, sessions)
+        outcome += _enqueue_names(names, sessions)
     if outcome:
         lines.append("Не всё прошло:")
         lines += outcome

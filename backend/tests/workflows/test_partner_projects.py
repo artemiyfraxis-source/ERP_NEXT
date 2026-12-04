@@ -57,6 +57,13 @@ def test_a_typo_or_a_missing_key_is_an_error_not_a_silent_off(env, text):
         pp.load_config(env)
 
 
+@pytest.mark.parametrize("key", ["secret\nkey", "secret key", "секрет-123"])
+def test_a_key_with_a_newline_space_or_non_ascii_is_a_config_error_that_never_shows_it(key):
+    with pytest.raises(pp.PartnerConfigError, match="ключ содержит недопустимые символы") as caught:
+        pp.load_config({**ENV, pp.KEY_ENV: key})
+    assert key not in str(caught.value)
+
+
 def test_mode_off_with_a_url_and_no_key_is_allowed():
     assert pp.load_config({pp.URL_ENV: URL, pp.MODE_ENV: "off"}).enabled is False
 
@@ -96,6 +103,41 @@ def test_a_transport_error_never_carries_the_key():
     with pytest.raises(pp.FeedError, match="недоступна: ConnectError") as caught:
         pp.fetch_feed(pp.load_config(ENV), client=client)
     assert KEY not in str(caught.value)
+
+
+def test_a_transport_error_carrying_the_key_is_reported_by_type_only():
+    def handler(request):
+        raise httpx.LocalProtocolError(f"Illegal header value b'Bearer {KEY}'")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(pp.FeedError) as caught:
+        pp.fetch_feed(pp.load_config(ENV), client=client)
+    assert KEY not in str(caught.value) and "LocalProtocolError" in str(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+def test_a_streamed_body_past_the_cap_is_refused_while_reading(monkeypatch):
+    monkeypatch.setattr(pp, "MAX_FEED_BYTES", 100)
+    read = []
+
+    def chunks():
+        for _ in range(50):
+            read.append(1)
+            yield b"x" * 30
+
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=chunks())))
+    with pytest.raises(pp.FeedError, match="больше"):
+        pp.fetch_feed(pp.load_config(ENV), client=client)
+    assert len(read) < 10  # aborted, not read to the end
+
+
+def test_a_read_past_the_deadline_is_refused(monkeypatch):
+    clock = iter([0.0, 30.0, 61.0, 90.0])
+    monkeypatch.setattr(pp.time, "monotonic", lambda: next(clock))
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, content=iter([b"{", b"}", b" "]))))
+    with pytest.raises(pp.FeedError, match="дольше 60 с"):
+        pp.fetch_feed(pp.load_config(ENV), client=client)
 
 
 def test_an_oversized_answer_is_refused(monkeypatch):
@@ -215,8 +257,17 @@ def test_the_job_stamps_a_switched_off_feed_as_a_warning(sessions, monkeypatch):
     _tick_with(monkeypatch, _client(status=503))
     assert outbox_worker.run_partner_projects_job(sessions) == 0
     beat = _beat(sessions)
-    assert beat.success_at is not None and beat.failures == 1 and "выключена" in beat.error
+    assert beat.success_at is not None and beat.failures == 0 and "выключена" in beat.error
     assert _health(beat) == "warn"
+
+
+def test_a_failure_after_a_warning_counts_one_failure(sessions, monkeypatch):
+    _tick_with(monkeypatch, _client(status=503))
+    outbox_worker.run_partner_projects_job(sessions)
+    _tick_with(monkeypatch, _client(status=401))
+    outbox_worker.run_partner_projects_job(sessions)
+    beat = _beat(sessions)
+    assert beat.failures == 1 and "401" in beat.error
 
 
 def test_the_job_stamps_a_bad_key_as_a_failure_and_never_raises(sessions, monkeypatch):
@@ -434,7 +485,8 @@ def test_full_mode_creates_a_partner_only_project_through_the_calc_path_and_adop
         goods = {(good.project, good.item_index) for good in uow.goods.list(limit=100)}
     assert ("800К.1", "КБ1") in goods
     assert ("591К.3", "КБ3") in goods  # a КБ the partner added to an adopted project is queued too
-    assert KitsetNameQueue(sessions).items() == ["800К.1"]
+    # The created project through `load_kitset`; 591К.3 — the merge added rows and it has rows without a name.
+    assert KitsetNameQueue(sessions).items() == ["800К.1", "591К.3"]
     assert [event["project"] for event in _events(sessions, "techcards.kitset_loaded")] == ["800К.1"]
     assert "Заведены из ленты: 1 (800К.1)" in text
 
@@ -571,3 +623,79 @@ def test_reserves_are_resynced_after_a_changed_merge_and_a_creation_but_not_afte
     assert calls == []
     _reconcile(sessions, _feed(v591="v2", b_per=6), pp.Mode.FULL, now=LATER)
     assert [project for project, _, _ in calls] == ["591К.3"]
+
+
+def test_a_bad_project_is_rejected_and_the_others_are_still_linked(sessions):
+    _seed(sessions)
+    feed = _feed(extra=(
+        _project("901К.1", "v" * 256, [_kb("КБ1", _row("A", 1))]),
+        {**_project("902К.1", "x", [_kb("КБ1", _row("A", 1))]), "stage": "с" * 256},
+        _project("903К.1", "x", [_kb("КБ1", _row("A", "1e1000000"))]),
+    ))
+    text = _reconcile(sessions, feed, pp.Mode.FULL)
+    _, links, _ = _state(sessions)
+    assert {"591К.3", "708К.1", "800К.1"} <= set(links) and not {"901К.1", "902К.1", "903К.1"} & set(links)
+    assert "901К.1: «version» длиннее 255" in text and "902К.1: «stage» длиннее 255" in text
+    assert "903К.1: КБ1, строка 1: per» — недопустимое число" in text.replace("«КБ1", "КБ1")
+
+
+def test_an_exception_in_one_merge_leaves_the_others_written(sessions, monkeypatch):
+    _seed(sessions)
+    real = pp._apply
+
+    def broken(uow, project, ours, now, launched):
+        if project.number == "591К.3":
+            uow.kitsets.save(replace(uow.kitsets.get(ours), customer="испорчено"))
+            uow.session.flush()
+            raise RuntimeError("boom")
+        return real(uow, project, ours, now, launched)
+
+    monkeypatch.setattr(pp, "_apply", broken)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    kitsets, links, state = _state(sessions)
+    assert "проект 591К.3: не записан — RuntimeError" in text
+    assert kitsets["591К.3"].customer == "АО «Заказчик»" and kitsets["591К.3"].version == 1  # its savepoint undone
+    assert links["591К.3"].adopted_at == NOW and links["591К.3"].last_applied_version is None  # retried next poll
+    assert links["708К.1"].last_applied_version == "w1" and "800К.1" in kitsets and state.last_poll_at == NOW
+
+
+def test_a_project_loaded_by_a_person_meanwhile_is_never_overwritten(sessions, monkeypatch):
+    from app.workflows import project_kitset
+
+    _seed(sessions)
+    real = project_kitset.load_kitset
+
+    def person_first(command, techcards_uow, *rest):
+        if command.number == "800К.1":  # a person loads 800К.1 from a calc after the poll read the kitsets
+            with techcards_uow() as uow:
+                uow.kitsets.save(_kitset("800К.1", "АО «Новый»", KitAssembly("КБ1", "Жгут", D(3), (
+                    KitComponent("P", "Провод", per_unit=D(9)),))))
+                uow.commit()
+        return real(command, techcards_uow, *rest)
+
+    monkeypatch.setattr(project_kitset, "load_kitset", person_first)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    kitsets, links, _ = _state(sessions)
+    assert "800К.1: уже заведён — сверится на следующем опросе" in text
+    assert kitsets["800К.1"].calc_source.startswith("https://") and _per(kitsets["800К.1"], "КБ1", "P") == 9
+    assert links["800К.1"].adopted_at is None
+
+
+def test_rows_a_merge_adds_without_a_name_go_to_the_names_queue(sessions):
+    from app.workflows.kitset_names import KitsetNameQueue
+
+    _seed(sessions)
+    _reconcile(sessions, _feed(), pp.Mode.FULL)
+    with sessions() as session:
+        from app.workflows.kitset_names import QUEUE_KEY
+        from app.modules.operations.infrastructure import OperationsJobMarkRow
+
+        session.delete(session.get(OperationsJobMarkRow, QUEUE_KEY))
+        session.commit()
+    _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)  # same composition: nothing added
+    assert KitsetNameQueue(sessions).items() == []
+    unnamed = {**_row("N", 1), "name": ""}
+    feed = _feed(v591="v3")
+    feed["projects"][0]["assemblies"][0]["components"].append(unnamed)
+    _reconcile(sessions, feed, pp.Mode.FULL, now=LATER)
+    assert KitsetNameQueue(sessions).items() == ["591К.3"]

@@ -81,6 +81,48 @@ def test_a_malformed_project_is_rejected_alone_with_its_reason():
     assert {"710К.1", "711К.1", "712К.1", "713К.1", "714К.1"} <= parsed.keys
 
 
+def _one_kb(*rows, run=1, **extra):
+    return [{"index": "КБ1", "name": "", "run": run, "components": list(rows), **extra}]
+
+
+@pytest.mark.parametrize("bad, reason", [
+    ({"version": "v" * 256}, "«version» длиннее 255"),
+    ({"stage": "с" * 256}, "«stage» длиннее 255"),
+    ({"customer": "О" * 513}, "«customer» длиннее 512"),
+    ({"assemblies": _one_kb(component("A", per="1e1000000"))}, "недопустимое число"),
+    ({"assemblies": _one_kb(component("A", per="1e-1000000"))}, "недопустимое число"),
+    ({"assemblies": _one_kb(component("A", per="1" * 33))}, "не число"),  # written longer than a quantity
+    ({"assemblies": _one_kb(component("A", per="Infinity"))}, "недопустимое число"),
+    ({"assemblies": _one_kb(component("A", per=100001))}, "недопустимое число"),
+    ({"assemblies": _one_kb(component("A", per=-1))}, "недопустимое число"),
+    ({"assemblies": _one_kb(component("A", scrap=101))}, "scrap"),
+    ({"assemblies": _one_kb(component("A"), run=0)}, "run"),
+    ({"assemblies": _one_kb(component("A"), run="1.5")}, "не целое"),
+    ({"assemblies": _one_kb(component("A"), run=100001)}, "run"),
+    ({"assemblies": _one_kb(component("A", name="я" * 1025))}, "name» длиннее 1024"),
+    ({"assemblies": _one_kb(component("A" * 256))}, "art» длиннее 255"),
+    ({"assemblies": [{"index": "К" * 65, "run": 1, "components": []}]}, "index» длиннее 64"),
+])
+def test_an_oversized_or_absurd_value_rejects_only_its_project(bad, reason):
+    parsed = parse_feed(feed(project("709К.1"), project("710К.1", **bad)))
+    assert [item.number for item in parsed.projects] == ["709К.1"]
+    (rejected,) = parsed.rejected
+    assert rejected.number == "710К.1" and reason in rejected.reason
+    assert len(rejected.reason) < 200
+
+
+def test_an_oversized_number_rejects_the_project_without_a_key():
+    parsed = parse_feed(feed(project("709К.1"), project("7" * 256 + "К.1")))
+    assert [item.number for item in parsed.projects] == ["709К.1"]
+    assert [(item.key, "длиннее 255" in item.reason) for item in parsed.rejected] == [("", True)]
+
+
+def test_bounded_quantities_still_read():
+    parsed = parse_feed(feed(project(assemblies=_one_kb(component("A", per="1e2", scrap=100), run=100000))))
+    (assembly,) = parsed.projects[0].assemblies
+    assert (assembly.run, assembly.components[0].per, assembly.components[0].scrap) == (100000, 100, 100)
+
+
 def test_the_same_project_twice_in_short_and_full_form_is_rejected_in_both():
     parsed = parse_feed(feed(project("708К."), project("708К.1"), project("709К.1")))
     assert [item.number for item in parsed.projects] == ["709К.1"]
