@@ -3,6 +3,8 @@
 Inventory (column policies below are also the executable per-table inventory):
 
 * techcard_kitsets: project, key and assemblies move; calc_source/folder_url stay as provenance.
+* techcard_partner_projects: our_project_key moves (the link follows our project); project_key and
+  partner_number are the partner's number and stay.
 * techcard_projects: project/key and document/inputs/overrides move; UUIDs, ETK revision numbers,
   status and source_calculation stay. derived_hash is invalidated, not forged.
 * techcard_revisions: document/diff identity scalars move, including build_config.projectNo
@@ -102,6 +104,7 @@ class RenameRefused(ValueError):
 # d: c plus generated project.NNN designation; j: structured JSON identity scalars.
 POLICIES: dict[str, dict[str, str]] = {
     "techcard_kitsets": {"project": "p", "project_key": "k", "assemblies": "j"},
+    "techcard_partner_projects": {"our_project_key": "k"},
     "techcard_projects": {"project": "p", "project_key": "k", "document": "j", "inputs": "j", "overrides": "j"},
     "techcard_revisions": {"document": "j", "diff": "j"},
     "td_issues": {"snapshot": "j"},
@@ -154,7 +157,9 @@ _TABLES = frozenset(POLICIES) | {"audit_events", "shipments", "purchasing_intern
     "warehouse_grn_registry"}
 
 # Registration context is immutable provenance, not the current project display name.
-PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project")}
+# The partner link (0242): `project_key` is the PARTNER's number and never changes because of us; `our_project_key`
+# (policy above) follows our rename, so the link keeps pointing at the renamed project and no duplicate is created.
+PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project"), ("techcard_partner_projects", "project_key")}
 
 
 def rename_token(value: str, old: str, new: str, *, designation: bool = False) -> str:
@@ -307,7 +312,7 @@ def _plan(session: Session, metadata: MetaData, old: str, new: str) -> list[RowC
                 found = True
             values = _changes(table, row, old, new)
             if values:
-                if "version" in table.c:
+                if "version" in table.c and isinstance(row["version"], int):  # optimistic counter, not a text version
                     values["version"] = row["version"] + 1
                 if name == "techcard_projects":
                     values["derived_hash"] = None

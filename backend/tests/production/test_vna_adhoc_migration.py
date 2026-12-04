@@ -1,5 +1,6 @@
 """0223_vna_adhoc_assembly: a bench item «сборка из базы» (owner, 01.12.2026) — up, down, up."""
 
+from itertools import count
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -34,6 +35,8 @@ def database(tmp_path, monkeypatch):
         bench = _session(db, purpose="bench", task_id=None, operation_id=None, product_position=None, state="ready")
         instrument = _first(db, "production_instruments")
 
+    versions = count(10)   # UNIQUE (session_id, expected_version): never a random pick
+
     def item(db, **changes):
         values = dict(id=uuid4().hex, session_id=bench["id"], command_id=uuid4().hex,
                       run_id=uuid4().hex, group_id=uuid4().hex, connection_no=1, kind="instrument", target="dut",
@@ -41,7 +44,7 @@ def database(tmp_path, monkeypatch):
         values.update(changes)
         db.execute("INSERT INTO production_vna_commands (id, session_id, expected_version, expected_step, op, args,"
                    " status, result, result_hash, created_at) VALUES (?, ?, ?, 0, 'capture', '{}', 'done', '{}', '',"
-                   " '2026-12-01')", (values["command_id"], bench["id"], abs(hash(values["command_id"])) % 10_000 + 10))
+                   " '2026-12-01')", (values["command_id"], bench["id"], next(versions)))
         values["artifact_id"] = uuid4().hex
         db.execute("INSERT INTO production_vna_artifacts (id, session_id, command_id, file_name, content, sha256, evidence,"
                    " created_at) VALUES (?, ?, ?, 'trace.s2p', x'01', ?, '{}', '2026-12-01')",

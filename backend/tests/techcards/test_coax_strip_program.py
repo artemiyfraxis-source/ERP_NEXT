@@ -29,15 +29,16 @@ def test_card_and_sketch_share_exact_from_tip_geometry(fixture, expected):
     assert all(end[key] == config["coax"]["sideA"][key] for key in ("l1", "l2", "l3"))
     program = end["stripProgram"]
     assert [(b["layer"], b["value"], b["tolerance"]) for b in program["boundaries"]] == expected
+    # Пакет ЭТК 04.12 (item 5): the geometry has one owner — the sketch fields; the recipe keeps only process notes.
     text = " ".join(_coax_recipe_steps(operation, config))
-    assert "от торца жилы" in text
     for b in program["boundaries"]:
-        assert f"{b['value']} {b['tolerance']}" in text
-    assert "Источник:" not in text
+        assert f"{b['value']} {b['tolerance']}" not in text
+    assert "от торца жилы" not in text and "Источник:" not in text
     assert program["source"] not in text
-    assert sum(step.startswith("Сторона А:") for step in _coax_recipe_steps(operation, config)) == 1
+    assert not any(step.startswith("Сторона А:") for step in _coax_recipe_steps(operation, config))
     if fixture["kind"] == "hfm":
-        assert "Размер обрезки прямой оплётки до отворота не задан" in text
+        # The straight braid gap is the cut's Контроль tolerance only (item 3), not the recipe or the program note.
+        assert "до отворота" not in text and "до отворота" not in program["note"]
         assert "после полной разделки" in text
         assert "v=7,85±0,2" in program["source"]
     elif fixture["kind"] == "bulkhead":
@@ -64,23 +65,31 @@ def test_missing_or_reversed_reference_values_do_not_produce_a_machine_program(c
     assert "не рассчитана" in program["note"]
 
 
-def test_legacy_without_new_recipe_keeps_raw_dimensions_and_gets_one_short_step():
+def test_legacy_without_new_recipe_keeps_raw_dimensions_on_the_sketch_only():
     config = deepcopy(FIXTURES[0]["config"])
     del config["coax"]["fakraCutStrip"]
     operation = FIXTURES[0]["operation"]
     end = _fields(operation, config)["coax"]
     assert [end[key] for key in ("l1", "l2", "l3")] == ["3,0", "4,6", "9,7"]
     assert "dimensionOrder" not in end and "stripProgram" not in end
-    assert _coax_recipe_steps(operation, config) == [
-        "Сторона А: L1 3,0; L2 4,6; L3 9,7 мм (от торца жилы)."]
+    assert _coax_recipe_steps(operation, config) == []
 
 
 def test_legacy_clamp_without_l3_keeps_sketch_dimension_names():
     config = deepcopy(FIXTURES[0]["config"])
     config["coax"].pop("fakraCutStrip", None)
     config["coax"]["sideA"].update(l1="3", l2="6", l3="", kind="clamp")
+    end = _fields(FIXTURES[0]["operation"], config)["coax"]
+    assert (end["l1"], end["l2"], end["l3"]) == ("3", "6", "")
+    assert _coax_recipe_steps(FIXTURES[0]["operation"], config) == []
+
+
+def test_missing_sizes_still_ask_to_agree_the_strip():
+    config = deepcopy(FIXTURES[0]["config"])
+    config["coax"].pop("fakraCutStrip", None)
+    config["coax"]["sideA"].update(l1="", l2="", l3="")
     assert _coax_recipe_steps(FIXTURES[0]["operation"], config) == [
-        "Сторона А: L1 3; L2 6 мм (от торца жилы)."]
+        "Сторона А: размеры от торца требуют проверки — согласовать разделку."]
 
 
 def test_only_selected_side_gets_program_and_instructions():
@@ -90,12 +99,11 @@ def test_only_selected_side_gets_program_and_instructions():
     fields = _fields(operation, config)
     assert "coax" not in fields
     assert fields["coaxB"]["stripProgram"]["boundaries"][-1]["value"] == "13,3"
-    text = " ".join(_coax_recipe_steps(operation, config))
-    assert "Сторона В" in text and "Сторона А" not in text
+    assert _coax_recipe_steps(operation, config) == []  # the sizes are the sketch's
 
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda fixture: fixture["kind"])
-def test_cut_steps_keep_only_cut_length_and_one_dimension_line_per_side(fixture):
+def test_cut_steps_keep_only_cut_length_and_no_dimension_lines(fixture):
     config = deepcopy(fixture["config"])
     config["coax"].update(lengthBasis="finished", finishedLength=4800, lPlusA=30, lPlusB=25,
                           cableLength=4855, sideB=deepcopy(config["coax"]["sideA"]))
@@ -114,7 +122,7 @@ def test_cut_steps_keep_only_cut_length_and_one_dimension_line_per_side(fixture)
     assert all(word not in text for word in ("Длина готового изделия", "4800", "припуск", "Источник",
                                             "Задать длину отрезка L по КД", "по КД, ДИ разъёма"))
     for side in ("А", "В"):
-        assert sum(s.startswith(f"Сторона {side}:") for s in steps) == 1
+        assert not any(s.startswith(f"Сторона {side}:") for s in steps)
     assert fields["finishedLength"] == 4800
     assert (fields["lPlusA"], fields["lPlusB"]) == (30, 25)
     assert fields["coax"]["stripProgram"]["source"]

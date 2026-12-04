@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
+from typing import Iterable
 
 from .domain import ProductionValidationError
 
@@ -153,8 +154,16 @@ def parse_interfaces(name: str) -> tuple[RfInterface, ...]:
     return tuple(result)
 
 
-def propose_details(inventory_number: str, name: str) -> RfDetails:
-    """Known equipment is matched by inventory AND model, never inventory alone."""
+# The owner's equipment list of 12–13.11.2026 named these items by their numbers in the original «СИ.» sequence. They
+# are historical keys, not the current numbers: after a renumbering (СИ → ИО/ВО, 04.12.2026) the caller passes the
+# item's earlier numbers and the match still holds — always together with the model in the name.
+def propose_details(inventory_number: str, name: str, previous_numbers: Iterable[str] = ()) -> RfDetails:
+    """Known equipment is matched by inventory (current or any earlier) AND model, never inventory alone."""
+    numbers = {inventory_number.strip(), *(number.strip() for number in previous_numbers)}
+
+    def listed(*keys: str) -> bool:
+        return not numbers.isdisjoint(keys)
+
     source = "Перечень оборудования владельца, 12–13.11.2026; требуется сверка с паспортом"
 
     def pair(series1, male1, series2, male2, maximum, role, minimum=0, kit=""):
@@ -165,29 +174,29 @@ def propose_details(inventory_number: str, name: str) -> RfDetails:
                          f_min_ghz=minimum, kit_definition=kit)
 
     upper = name.upper()
-    if inventory_number == "СИ.002" and "S50180" in upper:
+    if listed("СИ.002") and "S50180" in upper:
         return pair("N", False, "N", False, 18, "vna", 0.0001)
-    if inventory_number == "СИ.104" and "ACM2520-111" in upper:
+    if listed("СИ.104") and "ACM2520-111" in upper:
         # Owner's 14.11 answer confirms geometry and impedance, not the rated frequency band.
         evidence = "Владелец, 14.11.2026: оба порта АКМ ACM2520-111 — 3.5 mm розетка, гнездо, 50 Ом"
         connector = RfInterface("3.5mm", "розетка", "гнездо", 50, f_source=evidence)
         return RfDetails((connector, connector), "auto_calibration", confirmed=True, source=evidence)
-    if inventory_number == "СИ.003" and "6650F27" in upper:
+    if listed("СИ.003") and "6650F27" in upper:
         return pair("3.5mm", True, "3.5mm", False, 26.5, "solt_kit", kit="6650F27-full")
-    if inventory_number == "СИ.004" and "SMA-MF06" in upper:
+    if listed("СИ.004") and "SMA-MF06" in upper:
         return RfDetails(role="load_kit", kit_definition="SMA-MF06-loads",
                          source="Владелец, 14.11.2026: разрешена нагрузка SMA-MF06; пол разъёма и полосу подтвердить")
-    if inventory_number == "СИ.005" and re.search(r"(?<![\w])N(?![\w])", upper):
+    if listed("СИ.005") and re.search(r"(?<![\w])N(?![\w])", upper):
         return RfDetails(role="solt_kit", source="Набор N под Arinst: состав стандартов и рабочую полосу подтвердить")
-    if inventory_number in ("СИ.006", "СИ.007") and "ADP1A-35M-35F" in upper:
+    if listed("СИ.006", "СИ.007") and "ADP1A-35M-35F" in upper:
         return pair("3.5mm", True, "3.5mm", False, 20, "adapter")
-    if inventory_number in ("СИ.008", "СИ.009") and "ADP1A-35F-35F" in upper:
+    if listed("СИ.008", "СИ.009") and "ADP1A-35F-35F" in upper:
         return pair("3.5mm", False, "3.5mm", False, 20, "adapter")
-    if inventory_number in ("СИ.098", "СИ.099") and "C50NMIIIM.2" in upper:
+    if listed("СИ.098", "СИ.099") and "C50NMIIIM.2" in upper:
         return pair("N", True, "тип III", True, 18, "test_cable")
-    for numbers, model, series in ((('СИ.100', 'СИ.101'), 'C50SMNM.2', 'SMA'),
-                                    (('СИ.102', 'СИ.103'), 'C50NMNM.2', 'N')):
-        if inventory_number in numbers and model in upper:
+    for keys, model, series in ((('СИ.100', 'СИ.101'), 'C50SMNM.2', 'SMA'),
+                                 (('СИ.102', 'СИ.103'), 'C50NMNM.2', 'N')):
+        if listed(*keys) and model in upper:
             # The brief identifies the ends, but gives no explicit maximum for these models.
             return pair(series, True, "N", True, None, "test_cable", None)
     interfaces = parse_interfaces(name)

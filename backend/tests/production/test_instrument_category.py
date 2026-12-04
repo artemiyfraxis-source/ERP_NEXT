@@ -42,6 +42,9 @@ class Repository:
     def get(self, item_id):
         return next((item for item in self.items if item.id == item_id), None)
 
+    def retired_numbers(self):
+        return ()
+
 
 def test_category_defaults_by_kind_and_must_fit_it():
     assert _item().category is InstrumentCategory.MEASURING

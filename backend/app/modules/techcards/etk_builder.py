@@ -1962,7 +1962,6 @@ def _coax_strip_program(sizes: Mapping[str, Any], kind: str) -> dict[str, Any]:
                 "w≤4,5; s=1,75±0,2; z=2,1±0,2 мм.",
                 "note": "Конечная геометрия от торца после подрезки: оболочка v+s; жила v−y; фольга v−w "
                 "(показан номинальный предел); отогнутая оплётка v−y+z. Допуски сумм — предельные. "
-                "Размер обрезки прямой оплётки до отворота не задан — подтвердить программу станка. "
                 "Не использовать начальный размер a=13 мм как конечную разделку.",
                 "boundaries": [boundary("dielectric", "Диэлектрик / жила", "2,30", "±0,4"),
                                boundary("foil", "Фольга", "3,35", "минимум номинально"),
@@ -2710,11 +2709,96 @@ def _linked_tool(tool: Any, row: dict[str, Any], link: Mapping[str, Any] | None,
     return row
 
 
+# Пакет ЭТК 04.12.2026: a Контроль tolerance that only cites a document (IPC…, «Согласно КД», «по КД / ЭТК», СТО…) gets
+# the operation's own value when the ETK knows it — the check names what to compare against, not where to look it up.
+_REFERENCE_TOLERANCE = re.compile(r"^\s*(?:IPC|Согласно КД|по КД|СТО\b)", re.IGNORECASE)
+_PLUS_MINUS_TOLERANCE = re.compile(r"^\s*(?:\(\+/-\)|±)")
+_LENGTH_CHECK = re.compile(r"длин\w*\s+(?:тестов\w+\s+|пробн\w+\s+)?отрез|общую длину|длину реза", re.IGNORECASE)
+_COLOUR_CHECK = re.compile(r"проверить\s+(?:цвет|код)", re.IGNORECASE)
+# Shop-practice defaults the technologist accepted (coordinator, 04.12.2026): each one is written into the ETK text with
+# this note so it stays traceable to the decision, never passed off as a КД value.
+TECHNOLOGIST_DEFAULT = "принято технологом по умолчанию 04.12.2026"
+TUT_CUT_TOLERANCE = f"±1 мм ({TECHNOLOGIST_DEFAULT})"  # мерная резка ТУТ — default 04.12.2026
+MIDDLE_LABEL_TOLERANCE_MM = 50  # средняя метка — L/2 ±50 мм, default 04.12.2026
+COVER_OVERLAP_MM = 5  # прозрачная ТУТ перекрывает метку ≥ 5 мм с каждой стороны, default 04.12.2026
+
+
+def _reference_only(tolerance: str) -> bool:
+    return tolerance.strip() in {"", "-", "—"} or bool(_REFERENCE_TOLERANCE.match(tolerance))
+
+
+def _with_control_value(tolerance: str, value: str) -> str:
+    """The data value replaces a reference-only tolerance; a bare «(+/-) 0,05 мм» follows one value («HEX 4,3 мм (+/-)
+    0,05 мм») and is named «допуск» after several; another tolerance stays after it."""
+    current = tolerance.strip()
+    if _reference_only(current):
+        return value
+    if _PLUS_MINUS_TOLERANCE.match(current):
+        return f"{value}; допуск {current}" if ";" in value else f"{value} {current}"
+    return f"{value}; {current}"
+
+
+def _control_tolerance(text: str, tolerance: str, control: Mapping[str, str], filled: set[str]) -> str:
+    """One Контроль step of a coax card: each known value (`_coax_control_values`) fills the first step it belongs to —
+    cut length the length check, tubes the first document-only check, connector colour the colour/code check; the HFM
+    blocking line joins the first check of the cut."""
+    if control.get("hfm") and "hfm" not in filled:
+        filled.add("hfm")
+        tolerance = _with_control_value(tolerance, control["hfm"])
+    for key, matches in (("cut", _LENGTH_CHECK.search(text)), ("tubes", True), ("connColor", _COLOUR_CHECK.search(text))):
+        if control.get(key) and key not in filled and matches and _reference_only(tolerance):
+            filled.add(key)
+            tolerance = control[key]
+    return tolerance
+
+
+def _coax_control_values(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, str]:
+    """Values a coax card's Контроль tolerances take from the operation (пакет ЭТК 04.12.2026); unknown — nothing, the
+    card's own tolerance stays (never a new «не задано»)."""
+    operation_type = str(op.get("type") or "")
+    values: dict[str, str] = {}
+    if operation_type == "coaxCut":
+        cut = re.sub(r"\s*мм$", "", str(fields.get("lengthKd") or "")).strip()
+        if cut:
+            values["cut"] = f"Lрез {cut} мм {fields.get('cutTolerance') or ''}".strip()
+        if hfm := _hfm_braid_line(op, config):
+            values["hfm"] = hfm
+    if operation_type == "coaxInsTut" and not _printer_mark(op):
+        groups = _coax_protective_tubes(op, config)
+        if groups:
+            pieces = ", ".join(f"{_format(group['units'])} × {_format(group['length'])} мм" for group in groups)
+        else:
+            length = _format(_coax(config).get("tutLength"))
+            pieces = f"{_format(_coax_units(op))} × {length} мм" if length != "0" else ""
+        if pieces:
+            values["tubes"] = f"{pieces} {_tube_material(config, bool(groups), op)}"
+    color = op.get("connColor")
+    if operation_type == "coaxConnColor" and isinstance(color, Mapping) and color.get("method") != "none" \
+            and str(color.get("color") or "").strip():
+        code = str(color.get("code") or "").strip()
+        values["connColor"] = (f"{str(color['color']).strip()}" + (f" ({code})" if code else "")
+                               + f", {int(_coax_units(op))} шт. на изделие")
+    return values
+
+
+def _hfm_braid_line(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
+    """The one blocking line of an HFM cut (пакет ЭТК 04.12, item 3): the straight braid length before fold-back has no
+    source yet (maker drawing not traced) — stated once, in the cut's Контроль tolerance only."""
+    sides = [side for side in _list(op.get("stripSides")) if side in ("A", "B")
+             and str((_coax(config).get(f"side{side}") or {}).get("kind") or "") == "hfm"]
+    if not sides:
+        return ""
+    names = " и ".join("А" if side == "A" else "В" for side in sides)
+    return f"HFM, {'стороны' if len(sides) > 1 else 'сторона'} {names}: длина прямой оплётки до отворота — не задано"
+
+
 def _resolve_card(
     card: OperationCardTemplate, replacements: Mapping[str, str], fields: Mapping[str, Any],
     cards_by_code: Mapping[str, OperationCardTemplate] | None = None,
     equipment: Mapping[int, Mapping[str, Any]] | None = None,
+    control: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
+    """`control` — data values of the operation for its Контроль tolerances (`_coax_control_values`); none — as before."""
     # Dedicated FAKRA/HFM cards carry stage-specific maker dimensions. The generic
     # connector depth/HEX cannot describe both contact insertion and housing closure.
     maker_dimensions = bool(re.match(r"^(?:INS|STRIP|PRS|SDR|HEAT)_(?:FAKRA_(?:ST|RA|BH)|HFM)(?:_|$)", card.code))
@@ -2730,6 +2814,7 @@ def _resolve_card(
 
     steps = []
     depth_checked = vswr_checked = False
+    filled: set[str] = set()
     parts_fields = fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
     for step in card.steps:
         text = substitute(step.text)
@@ -2790,12 +2875,22 @@ def _resolve_card(
         if fields.get("compression") and step.kind == "Контроль" and "hex" in text.casefold():
             text = f"{text.rstrip()} Компрессионный разъём: компрессионный инструмент, матрица HEX не применяется."
         if not maker_dimensions and isinstance(fields.get("crimpHex"), list) and step.kind == "Контроль" and "hex" in text.casefold():
-            # Обжим втулки экрана: размер HEX по разъёму и кабелю из БД.КОАКС, нет — явно «не задан».
-            text = f"{text.rstrip()} Размер: {_hex_phrase(fields['crimpHex'])}."
+            # Обжим втулки экрана: размер HEX по разъёму и кабелю из БД.КОАКС — допуск шага контроля (пакет ЭТК 04.12);
+            # нет размера хотя бы у одного конца — как прежде, явно «не задан» в тексте шага, не новый блокирующий допуск.
+            phrase = _hex_phrase(fields["crimpHex"])
+            if HEX_MISSING in phrase:
+                text = f"{text.rstrip()} Размер: {phrase}."
+            else:
+                tolerance = _with_control_value(tolerance, phrase)
         if not maker_dimensions and fields.get("contactDepth") and step.kind == "Контроль" and not depth_checked:
-            # Монтаж корпуса: заглубление контакта от торца корпуса из БД.КОАКС (владелец 19.10) — в первый шаг контроля.
-            text = f"{text.rstrip()} Проверить заглубление контакта от торца корпуса: {_depth_phrase(fields['contactDepth'])}."
+            # Монтаж корпуса: заглубление контакта от торца корпуса из БД.КОАКС (владелец 19.10) — первый шаг контроля;
+            # значение — его допуск (пакет ЭТК 04.12), текст шага только называет проверку.
+            if "заглублен" not in text.casefold():
+                text = f"{text.rstrip()} Проверить заглубление контакта от торца корпуса."
+            tolerance = _with_control_value(tolerance, f"заглубление {_depth_phrase(fields['contactDepth'])}")
             depth_checked = True
+        if step.kind == "Контроль" and control:
+            tolerance = _control_tolerance(text, tolerance, control, filled)
         if isinstance(fields.get("coaxVswrNorm"), Mapping) and step.kind == "Контроль" and not vswr_checked \
                 and "ксвн" in text.casefold():
             # Контроль КСВН: полоса и норма по комплектующим, не общая «≤1,3» (владелец 22.10).
@@ -2933,28 +3028,22 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
         quantity = _part_quantity(config)
         steps.append(f"{count} {word} на сборку: {_format(quantity)} сборок × {count} = {_format(quantity * cables)} шт.")
     if op.get("type") == "coaxCut" and op.get("stripSides"):
+        # Пакет ЭТК 04.12 (item 5): strip geometry has one owner — the sketch (fields `coax` / `coaxB`); the cut keeps only
+        # what the sketch cannot say: missing sizes and the end's process notes. The HFM braid gap is the Контроль
+        # tolerance's (`_hfm_braid_line`), not a step.
         for side in op["stripSides"]:
             end = coax.get(f"side{side}") or {}
             label = "А" if side == "A" else "В"
             sizes = _coax_strip_sizes(config, side)
             program = _coax_strip_program(sizes, str(end.get("kind") or "")) if coax.get("fakraCutStrip") else {}
-            if program:
-                values = "; ".join(f"{item['label'].lower().replace(' / жила', '')} {item['value']} {item['tolerance']}"
-                                   for item in program["boundaries"])
-            else:
-                # Legacy sketches assign layers according to which dimensions exist (e.g. clamp has no L3).
-                # Keep the dimension names rather than assigning a different layer to the same number.
-                values = "; ".join(f"{name} {sizes[key]}" for key, name in
-                                   (("l1", "L1"), ("l2", "L2"), ("l3", "L3")) if sizes.get(key))
-            instruction = (f"Сторона {label}: {values} мм (от торца жилы)." if values
-                           else f"Сторона {label}: размеры от торца требуют проверки — согласовать разделку.")
+            known = bool(program.get("boundaries")) if program else any(sizes.get(key) for key in ("l1", "l2", "l3"))
+            if not known:
+                steps.append(f"Сторона {label}: размеры от торца требуют проверки — согласовать разделку.")
             if end.get("kind") == "hfm":
-                instruction += (" HFM: размеры после отворота оплётки. Размер обрезки прямой оплётки до отворота не задан — "
-                                "согласовать программу станка. Опорную гильзу обжать после полной разделки отдельной операцией.")
+                steps.append(f"Сторона {label} (HFM): опорную гильзу обжать после полной разделки отдельной операцией.")
             elif end.get("kind") == "bulkhead":
-                instruction += (" 1,0 мм — участок открытого диэлектрика. Фольгу сохранить внутри корпуса, "
-                                "оплётку — снаружи насечки. ТТК, гильзу и изолирующий диск надеть следующей операцией.")
-            steps.append(instruction)
+                steps.append(f"Сторона {label} (Amphenol): 1,0 мм — участок открытого диэлектрика. Фольгу сохранить внутри "
+                             "корпуса, оплётку — снаружи насечки. ТТК, гильзу и изолирующий диск надеть следующей операцией.")
     if op.get("protective") and op.get("type") == "coaxInsTut" and not _coax_serial_tube(coax):
         steps.append("Надеть прозрачные отрезки ТУТ на кабель и сдвинуть к середине до монтажа деталей концов.")
     for mark in _list(op.get("marks")):
@@ -3004,16 +3093,6 @@ def _pieces(count: Decimal) -> str:
 
 def _cables_word(count: int) -> str:
     return _count_text(count, "кабель", "кабеля", "кабелей")
-
-
-def _mark_place(mark: Mapping[str, Any]) -> str:
-    place = str(mark.get("place") or "")
-    return "середина кабеля" if place == "middle" else f"у разъёма {_SIDE_RU.get(place, place or '?')}"
-
-
-def _mark_label(mark: Mapping[str, Any]) -> str:
-    text = str(mark.get("text") or "")
-    return "надпись по листу задания" if _MARK_SERIAL_TOKEN.search(text) else f"«{text}»"
 
 
 def _mark_distances(marks: Sequence[Mapping[str, Any]]) -> str:
@@ -3110,31 +3189,32 @@ def _short_cut(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping
     coax = _coax(config)
     sides = [side for side in _list(op.get("stripSides")) if side in _SIDE_RU]
     cut = re.sub(r"\s*мм$", "", str(fields.get("lengthKd") or "")).strip()
-    cut_text = f"длину реза Lрез = {cut} мм" if cut else "длину реза (не задана — согласовать)"
-    if fields.get("finishedLength") not in (None, ""):
-        allowances = ", ".join(f"{_SIDE_RU[side]} {_format(fields.get(f'lPlus{side}'))}" for side in ("A", "B")
-                               if fields.get(f"lPlus{side}") not in (None, ""))
-        cut_text += (f" (L = {_format(fields['finishedLength'])} мм, допуск изделия "
-                     f"{fields.get('drawingTolerance') or 'не задан'}" + (f"; припуски {allowances} мм" if allowances else "") + ")")
     names = " и ".join(_SIDE_RU[side] for side in sides)
     strip = f" и разделку {'стороны' if len(sides) == 1 else 'сторон'} {names} по эскизу операции" if sides else ""
     cable = str(coax.get("cableArt") or coax.get("cableName") or "").strip()
-    steps = [_step("Операция", f"Заправить кабель{' ' + cable if cable else ''} в станок, задать {cut_text}{strip}; "
-                               "прижим роликов и глубину ножей выставить без смятия кабеля и повреждения слоёв.")]
+    # Пакет ЭТК 04.12 (item 5): set-up nominals (Lрез, L, припуски, допуск изделия) have one owner — the operation header
+    # (fields lengthKd, finishedLength, lPlusA/lPlusB, drawingTolerance); acceptance — the Контроль tolerance.
+    steps = [_step("Операция", f"Заправить кабель{' ' + cable if cable else ''} в станок, задать длину реза Lрез по шапке "
+                               f"операции{strip}; прижим роликов и глубину ножей выставить без смятия кабеля и повреждения "
+                               "слоёв.")]
     tolerances = [f"Lрез {cut} мм {fields.get('cutTolerance') or 'допуск не задан'}" if cut else "Lрез не задана"]
+    hfm_sides: list[str] = []
     for side in sides:
         tolerance, note = _strip_tolerance(fields, side)
         tolerances.append(tolerance)
         kind = str((coax.get(f"side{side}") or {}).get("kind") or "")
         if kind == "hfm":
-            note = (f"Сторона {_SIDE_RU[side]} (HFM): размеры — конечная геометрия после отворота оплётки; размер обрезки "
-                    "прямой оплётки до отворота не задан — согласовать программу станка. Опорную гильзу обжать после "
-                    "полной разделки отдельной операцией.")
+            hfm_sides.append(_SIDE_RU[side])
         elif kind == "bulkhead":
             note = (f"Сторона {_SIDE_RU[side]} (Amphenol): 1,0 мм — участок открытого диэлектрика; фольгу сохранить "
                     "внутри корпуса, оплётку — снаружи насечки. ТТК, гильзу и изолирующий диск надеть следующей операцией.")
         if note:
             steps.append(_step("Операция", note))
+    if hfm_sides:
+        # The straight braid length before fold-back has no source yet — said once, in the tolerance (`_hfm_braid_line`).
+        steps.append(_step("Операция", f"{'Стороны' if len(hfm_sides) > 1 else 'Сторона'} {' и '.join(hfm_sides)} (HFM): "
+                                       "опорную гильзу обжать после полной разделки отдельной операцией."))
+        tolerances.append(_hfm_braid_line(op, config))
     steps.append(_step("Операция", "Выполнить 2–3 пробных реза" + (" с разделкой." if sides else ".")))
     steps.append(_step("Контроль", "Проверить пробные образцы: длину реза — линейкой или рулеткой"
                        + (", ступени разделки — штангенциркулем, диаметр диэлектрика — по параметрам кабеля; под лупой — "
@@ -3148,18 +3228,27 @@ def _short_cut(op: Mapping[str, Any], config: Mapping[str, Any], fields: Mapping
     return steps
 
 
+def _print_quantity(marks: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> str:
+    """«по таблице «Результат» (3 вида, 3 шт. на изделие)» — kinds and the per-item count of the printed marks. Per item,
+    not per batch: the card text keys the cutting groups (production.cutting), which must not split by batch size."""
+    cables = _coax_cables(config)
+    per_item = sum((Decimal(1) if mark.get("scope") == "assembly" else cables) for mark in marks)
+    return f"по таблице «Результат» ({_count_text(len(marks), 'вид', 'вида', 'видов')}, {_format(per_item)} шт. на изделие)"
+
+
 def _short_print(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]] | None:
     marks = _short_marks(op, config)
     if not marks:
         return None
-    # Тексты и места — одной таблицей «Результат» (fields.marks), не второй раз в шаге (аудит 23.11, B3).
+    # Тексты и места — одной таблицей «Результат» (fields.marks), не второй раз в шаге (аудит 23.11, B3); допуск — что
+    # сверить с ней: число видов и штук, лента (пакет ЭТК 04.12).
     if op.get("markMaterial") == "tube" and _printer_mark(op):
         return [
             _step("Операция", "Заправить кассету маркировочной трубки в принтер Supvan TP80E (ОБ.057), задать тексты, "
                               "длину отрезка и количество по таблице «Результат». Номер заводской — по листу задания."),
             _step("Операция", "Выполнить тестовую печать, затем напечатать и отрезать партию трубок."),
             _step("Контроль", "Проверить на тестовой печати и в партии тексты и количество: надпись читается, без "
-                              "смазывания, пропусков и обрезанных знаков.", _STO_MARKING),
+                              "смазывания, пропусков и обрезанных знаков.", f"{_print_quantity(marks, config)}; {_STO_MARKING}"),
         ]
     return [
         _step("Операция", "Заправить этикеточную ленту в маркиратор, задать тексты и количество этикеток по таблице "
@@ -3167,33 +3256,86 @@ def _short_print(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[
         _step("Операция", "Выполнить тестовую печать, затем напечатать партию и разложить этикетки по текстам и местам "
                           "установки."),
         _step("Контроль", "Проверить на тестовой печати и в партии тексты, регистр и количество: надпись читается, без "
-                          "смазывания, пропусков и обрезанных знаков, не стирается лёгким протиранием.", _STO_MARKING),
+                          "смазывания, пропусков и обрезанных знаков, не стирается лёгким протиранием.",
+              f"{_print_quantity(marks, config)}; лента 18 мм; {_STO_MARKING}"),
     ]
+
+
+def _mark_places(marks: Sequence[Mapping[str, Any]]) -> str:
+    """Where the marks go, without their texts (they are in «Места установки меток»): «среднюю — на середину кабеля;
+    концевые — у разъёмов А и В, не ближе 100 мм от разъёма»."""
+    parts = ["среднюю — на середину кабеля"] if any(mark.get("place") == "middle" for mark in marks) else []
+    ends = [_SIDE_RU[side] for side in ("A", "B") if any(mark.get("place") == side for mark in marks)]
+    if ends:
+        many = len(ends) > 1
+        parts.append(f"{'концевые' if many else 'концевую'} — у {'разъёмов' if many else 'разъёма'} {' и '.join(ends)}, "
+                     + _mark_distances(marks))
+    return "; ".join(parts)
+
+
+def _middle_mark_tolerance(marks: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> str:
+    """Middle mark at L/2 ±50 мм (default 04.12.2026); L — the finished length, else the cut length."""
+    if not any(mark.get("place") == "middle" for mark in marks):
+        return ""
+    coax = _coax(config)
+    length = _decimal(coax.get("finishedLength") if coax.get("lengthBasis") == "finished" else coax.get("cableLength"))
+    where = (f"L/2 = {_format(length / 2)} ±{MIDDLE_LABEL_TOLERANCE_MM} мм от конца сборки" if length.is_finite() and length > 0
+             else f"середина кабеля ±{MIDDLE_LABEL_TOLERANCE_MM} мм")
+    return f"средняя — {where} ({TECHNOLOGIST_DEFAULT})"
+
+
+def _end_mark_tolerance(marks: Sequence[Mapping[str, Any]]) -> str:
+    distance = _mark_distances(marks)
+    return f"концевые — {distance}" if distance else ""
+
+
+def _cover_groups(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The clear cover tubes per assembly — the groups of the protective put-on operation; none — []."""
+    return next((_coax_protective_tubes(raw, config) for raw in _list(config.get("ops"))
+                 if isinstance(raw, Mapping) and raw.get("protective") and raw.get("type") == "coaxInsTut"), [])
+
+
+def _cover_tolerance(config: Mapping[str, Any], what: str) -> str:
+    """The clear cover over a label or the number tube: the mark is at most cover − 10 мм (owner 20.11) and the cover
+    overlaps it ≥ 5 мм each side (default 04.12.2026)."""
+    groups = _cover_groups(config)
+    if not groups:
+        return ""  # no clear cover tubes known — no length limit to state
+    limits = ", ".join(f"≤ {_format(group['length'] - COAX_COVER_EXTRA_MM)} мм "
+                       f"({'средняя' if group['place'] == 'middle' else 'концевые'})" for group in groups)
+    return (f"{what} {limits}; ТУТ перекрывает её ≥ {COVER_OVERLAP_MM} мм с каждой стороны "
+            f"({TECHNOLOGIST_DEFAULT})")
 
 
 def _short_label(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]] | None:
     marks = _short_marks(op, config)
     if not marks:
         return None
-    places = "; ".join(f"{_mark_label(mark)} — {_mark_place(mark)}"
-                       + (f", не ближе {_format(mark.get('minMm', 100))} мм от разъёма" if mark.get("place") in _SIDE_RU else "")
-                       for mark in marks)
+    # Тексты меток — в таблице «Места установки меток» (пакет ЭТК 04.12): шаг называет только места, допуск — положение.
+    places = _mark_places(marks)
     protect = bool(_coax(config).get("markProtect"))
+    position = [part for part in (_middle_mark_tolerance(marks, config), _end_mark_tolerance(marks)) if part]
     if op.get("markMaterial") == "tube" and _printer_mark(op):
         steps = [_step("Операция", f"Надеть маркировочную трубку с номером на кабель до монтажа корпусов разъёмов: {places}; "
                                    "усадка — следующей операцией" + (", прозрачная ТУТ — после неё." if protect else "."))]
         steps.append(_step("Контроль", "Проверить текст, место и читаемость номера на трубке.",
-                           "; ".join(part for part in (_mark_distances(marks), _STO_MARKING) if part)))
+                           "; ".join([*position, _STO_MARKING])))
         return steps
     steps = [_step("Операция", "Наклеить этикетки на чистую сухую оболочку ровной обёрткой, без складок и отслоения "
                                f"краёв: {places}.")]
+    cover = []
     if protect:
-        steps.append(_step("Операция", "Надвинуть предварительно надетую прозрачную ТУТ поверх каждой этикетки без "
-                                       "смещения и смятия; усадка — отдельной операцией."))
-    distance = _mark_distances(marks)
+        groups = _cover_groups(config)
+        pieces = ", ".join(f"{'центральную' if group['place'] == 'middle' else 'концевые'} {_format(group['length'])} мм — "
+                           f"{'на среднюю этикетку' if group['place'] == 'middle' else 'на концевые'}"
+                           for group in sorted(groups, key=lambda group: group["place"] != "middle"))
+        steps.append(_step("Операция", "Надвинуть предварительно надетую прозрачную ТУТ по центру каждой этикетки"
+                                       + (f" ({pieces})" if pieces else "") + " без смещения и смятия; усадка — отдельной "
+                                       "операцией."))
+        cover = [part for part in (_cover_tolerance(config, "этикетка"),) if part]
     steps.append(_step("Контроль", "Проверить текст, сторону, место и читаемость каждой этикетки"
                        + (" через прозрачную ТУТ" if protect else "") + ".",
-                       "; ".join(part for part in (distance, _STO_MARKING) if part)))
+                       "; ".join([*position, *cover, _STO_MARKING])))
     return steps
 
 
@@ -3213,10 +3355,21 @@ def _short_tut_cut(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dic
         steps.append(_step("Операция", f"Нарезать партию: {pieces} на сборку."))
         length = _format(_coax(config).get("tutLength"))
         lengths = f"{length} мм" if length != "0" else "длина не задана"
+    # Допуск мерной резки ТУТ ±1 мм — принято технологом по умолчанию 04.12.2026 (TUT_CUT_TOLERANCE).
     steps.append(_step("Контроль", "Проверить длину пробных и выборочно — отрезков партии; рез ровный, перпендикулярный, "
-                                   "без заусенцев, надрывов и сплющивания.", f"{lengths}; допуск длины не задан"))
+                                   "без заусенцев, надрывов и сплющивания.", f"{lengths}; {TUT_CUT_TOLERANCE}"))
     steps.append(_step("Операция", "Уложить отрезки по длинам в чистую тару, вдали от нагрева и солнечных лучей."))
     return steps
+
+
+def _tubes_accepted(groups: Sequence[Mapping[str, Any]]) -> str:
+    """Acceptance of put-on tubes, not the step again: «3 шт. на сборку (35 мм ×2, 55 мм ×1); надрывы и проколы не
+    допускаются» (пакет ЭТК 04.12)."""
+    total = sum(group["units"] for group in groups)
+    if len(groups) == 1:
+        return f"{_format(total)} шт. по {_format(groups[0]['length'])} мм на сборку; надрывы и проколы не допускаются"
+    pieces = ", ".join(f"{_format(group['length'])} мм ×{_format(group['units'])}" for group in groups)
+    return f"{_format(total)} шт. на сборку ({pieces}); надрывы и проколы не допускаются"
 
 
 def _short_tut_on(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -3227,17 +3380,19 @@ def _short_tut_on(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict
         return [
             _step("Операция", f"Надвинуть {material} на усаженную маркировочную трубку по центру: {per_assembly} на сборку."),
             _step("Контроль", "Трубка с номером закрыта полностью, прозрачная ТУТ без надрывов и проколов; усадка — "
-                              "отдельной операцией.", f"{material}: {per_assembly} на сборку"),
+                              "отдельной операцией.", _tubes_accepted(groups)),
         ]
     if groups:
         per_assembly = _tube_per_assembly(groups)
         return [
             _step("Операция", f"Надеть {material} на кабель до монтажа деталей концов: {per_assembly} на сборку."),
             _step("Операция", "Сдвинуть трубки к середине кабеля, вне зон монтажа и нагрева."),
-            _step("Контроль", "Проверить количество и длины трубок; надрывов и проколов нет.",
-                  f"{material}: {per_assembly} на сборку"),
+            _step("Контроль", "Проверить количество и длины трубок; надрывов и проколов нет.", _tubes_accepted(groups)),
         ]
     pieces, tolerance = _plain_tube(op, config)
+    length = _decimal(_coax(config).get("tutLength"))
+    if length.is_finite() and length > 0:
+        tolerance = _tubes_accepted([{"length": length, "units": _coax_units(op)}])
     return [
         _step("Операция", f"Надеть {material} до монтажа разъёмов: {pieces} на сборку."),
         _step("Операция", "Отвести трубки от зон пайки и монтажа разъёмов, чтобы они не нагревались на следующих операциях."),
@@ -3266,7 +3421,8 @@ def _short_heat(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[s
                               "на сборку) и усадить равномерно горячим воздухом через рефлектор без местного перегрева."),
             _step("Контроль", "После охлаждения проверить: номер закрыт полностью и читается, ТУТ плотно облегает "
                               "трубку и кабель; смещения, складок, пузырей и прожогов нет.",
-                  _mark_distances(_short_marks(op, config))),
+                  "; ".join(part for part in (_cover_tolerance(config, "трубка с номером"),
+                                              _mark_distances(_short_marks(op, config))) if part)),
         ]
     if groups:
         return [
@@ -3276,7 +3432,8 @@ def _short_heat(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[s
                               "местного перегрева."),
             _step("Контроль", "После охлаждения проверить: этикетка закрыта полностью и читается, ТУТ плотно облегает "
                               "кабель; смещения, складок, пузырей и прожогов нет.",
-                  _mark_distances(_short_marks(op, config))),
+                  "; ".join(part for part in (_cover_tolerance(config, "этикетка"),
+                                              _mark_distances(_short_marks(op, config))) if part)),
         ]
     material = _tube_material(config, False, op)
     return [
@@ -3396,7 +3553,9 @@ def _typed_operation(
         "connector_article": str(_endpoint(op).get("connArt") or _endpoint(op).get("connName") or ""),
         "template_id": card.source_id if card else str(op.get("templateId") or ""),
         "title": _card_title(card, op) if card else "",
-        "card": _resolve_card(card, replacements, fields, cards_by_code, _equipment_links(op)) if card else None,
+        "card": _resolve_card(card, replacements, fields, cards_by_code, _equipment_links(op),
+                              _coax_control_values(op, config, fields) if str(op.get("type") or "").startswith("coax") else None)
+        if card else None,
         "components": _components(op, config, code, manual=manual), "semis": semis,
         "result": _result_rows(op, config, result, is_last, single, manual=manual) if result_rows is None else result_rows,
         "result_label": "Изделие" if is_last else "Полуфабрикат",
@@ -4837,6 +4996,27 @@ def _coax_finishing_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
     return result
 
 
+_MARK_OPERATION_KEYS = frozenset({"coaxPrintLabel", "coaxInsLabel"})
+
+
+def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]], codes: Sequence[str]) -> str:
+    """Coax marks set in the input that no operation prints or puts on (708К. КБ11–14: marking tube without the printer
+    flag ⇒ no print/label operations, пакет ЭТК 04.12, item 4c) — said in the document, never silently dropped."""
+    if config.get("mode") != "coax":
+        return ""
+    marks = [mark for mark in _list(_coax(config).get("marks"))
+             if isinstance(mark, Mapping) and str(mark.get("text") or "").strip()]
+    if not marks:
+        return ""
+    carried = any(_list(op.get("marks")) or _printer_mark(op) or op.get("opKey") in _MARK_OPERATION_KEYS
+                  or code.strip().upper().startswith(("PRINT_MARK", "INS_MARK"))
+                  for op, code in zip(operations, codes))
+    if carried:
+        return ""
+    return (f"Метки заданы во входе генератора ({_count_text(len(marks), 'метка', 'метки', 'меток')}), но ни одна операция "
+            "их не печатает и не наклеивает — выберите материал меток в генераторе и пересохраните вход.")
+
+
 def build_etk(
     config: Mapping[str, Any], cards: Sequence[OperationCardTemplate], *,
     operation_library_commit: str = "",
@@ -4892,6 +5072,8 @@ def build_etk(
             warnings=warnings, result_rows=link.rows, output=link.output,
         ))
     _distinct_typed_keys(built)
+    if unprinted := _unprinted_marks_warning(config, operations, codes):
+        warnings.append(unprinted)
 
     connections = _connections(config)
     document = {

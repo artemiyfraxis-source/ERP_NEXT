@@ -51,7 +51,7 @@ from app.modules.production.infrastructure import (ProductionInstrumentFileRow, 
 from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
-from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable
+from app.modules.production.instrument_norms import U_RED2_MARK, loss_uncertainty_for, norm_for, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from app.modules.production.mating_api import record_batch
 from app.modules.production.matings import end_names
 from app.modules.production.kit_characterization_data import CharacterizationCurve
@@ -63,7 +63,8 @@ from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
-from app.modules.production.traceability import InstrumentFile, InstrumentFileKind, factory_number_key
+from app.modules.production.traceability import (InstrumentFile, InstrumentFileKind, bare_number_candidates,
+                                                 factory_number_key, normalize_instrument_number)
 from app.modules.production.vna_bench_protocol import ArinstOptions, ArinstProfile, Screen, screen_hash
 from app.modules.production.vna_check_infrastructure import VALUE_FIELDS, VnaCheckRepository, VnaCheckRow
 from app.modules.production.vna_characterization import is_characterization_file
@@ -2401,16 +2402,34 @@ def targets(_principal: Person, factory: ReadFactory):
         return {"targets": result}
 
 
+def _instrument_by_number(uow, query: str):
+    """«СИ.035» / «во.7» / «CИ.035» — that card; a bare «35» — whichever of СИ.035, ИО.035, ВО.035 exists (each category
+    numbers its own sequence since 0240); two or more — a refusal naming them, the operator types the prefix."""
+    if numbers := bare_number_candidates(query):
+        cards = (uow.instruments.by_inventory_number(number) for number in numbers)
+        found = {card.id: card for card in cards if card is not None}
+        if len(found) > 1:
+            listed = ", ".join(card.inventory_number for card in found.values())  # СИ, ИО, ВО
+            raise Refusal("ambiguous_number", f"Номер {query} есть у нескольких записей реестра: {listed}. "
+                                              "Введите номер с префиксом", 409)
+        return next(iter(found.values()), None)
+    # A non-standard stored number («СИ.0035», «СИ.002.1») is still found as typed.
+    for number in dict.fromkeys((normalize_instrument_number(query), query.upper())):
+        if number and (card := uow.instruments.by_inventory_number(number)) is not None:
+            return card
+    return None
+
+
 @router.post(PREFIX + "/resolve")
 def resolve(payload: ResolveInput, principal: Person, factory: Factory):
-    """A scan or a number: «СИ.035» (or 35), a task «ПЗ-0001/3», a product serial number «ПЗ-0001-0003» or its
-    factory number «FRX.831К.КБ1.3», «FRX.831К.34.226.3», «FRX.708К.120907/AA.12» (0222; case, spaces, «K/К», «KB/КБ»
-    and zeros in k as scanned). An assembly candidate carries the factory number in `serial` once the label is printed."""
+    """A scan or a number: «СИ.035», «ВО.001» (or a bare 35 — any category; two matches refuse), a task «ПЗ-0001/3»,
+    a product serial number «ПЗ-0001-0003» or its factory number «FRX.831К.КБ1.3», «FRX.831К.34.226.3»,
+    «FRX.708К.120907/AA.12» (0222; case, spaces, «K/К», «KB/КБ» and zeros in k as scanned). An assembly candidate
+    carries the factory number in `serial` once the label is printed."""
     query = payload.query.strip()
     with _refusals(), factory() as uow:
         candidates = []
-        number = f"СИ.{int(query):03d}" if query.isdigit() else query.upper().replace("CИ", "СИ")
-        card = uow.instruments.by_inventory_number(number)
+        card = _instrument_by_number(uow, query)
         # Owner 02.12.2026: the maker's serial on the adapter body («N8B140») finds its card (СИ.009) as well.
         cards = [card] if card is not None else list(uow.session.scalars(select(ProductionInstrumentRow).where(
             func.upper(func.trim(ProductionInstrumentRow.serial_number)) == query.upper()).order_by(
@@ -3587,7 +3606,9 @@ def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now,
         measurement = dict(id=str(worst.id), serial_number="", attempt=len(group), band_mhz=desc.get("band_mhz") or run["plan"]["band_mhz"],
                            max_vswr=worst.result["worst_vswr"], max_vswr_mhz=worst.result["worst_mhz"], norm=desc["norm"],
                            norm_vswr_max=desc["norm"]["vswrMax"], verdict=verdict, verdict_name=ADHOC_VERDICT_NAMES[verdict],
-                           verdict_manual=decision is not None, verdict_reason=reason)
+                           verdict_manual=decision is not None, verdict_reason=reason,
+                           # СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3: разброс серии (первое подключение и перемер) — в паспорт.
+                           vswr_spread=vswr_spread(it.result["worst_vswr"] for it in group))
         cable = desc["norm"].get("cable") or {}
         length_m = round(desc["length_mm"] / 1000, 4)
         parameters = [dict(label="Разъём (сторона 1)", value=desc["connector_a"]),
@@ -4538,7 +4559,7 @@ def _kit_card(uow, kit_id):
     rf = RfRepository(uow.session).get(kit_id) if card is not None else None
     if card is None or (rf.role, rf.kit_definition) not in (("load_kit", LOADS_DEFINITION),
                                                              ("solt_kit", CHARACTERIZED_DEFINITION)):
-        raise Refusal("station_setup", "Характеристика мер — только для набора SMA-MF06 (СИ.004)", 422)
+        raise Refusal("station_setup", "Характеристика мер — только для набора SMA-MF06", 422)
     return card, rf
 
 

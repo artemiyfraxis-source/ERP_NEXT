@@ -270,6 +270,29 @@ class InstrumentCategory(str, Enum):
     AUXILIARY = "ВО"
 
 
+# Инв. № записи реестра в тексте: «СИ.035», «ИО.001», «ВО.012» — префикс любой категории (переномерация 04.12.2026).
+INSTRUMENT_NUMBER_PATTERN = "(?:" + "|".join(category.value for category in InstrumentCategory) + r")\.\d{1,6}"
+_LATIN_LOOKALIKES = str.maketrans("CBO", "СВО")  # «CИ», «BO» с латинской раскладки
+
+
+def normalize_instrument_number(text: str) -> str | None:
+    """«си.35», «CИ.035», «BO.7» → «СИ.035», «ВО.007»; не номер реестра — None."""
+    match = re.fullmatch(r"([A-Za-zА-Яа-яЁё]{2})\s*\.\s*(\d{1,6})", text.strip())
+    if match is None:
+        return None
+    prefix = match[1].upper().translate(_LATIN_LOOKALIKES)
+    if prefix not in {category.value for category in InstrumentCategory}:
+        return None
+    return f"{prefix}.{int(match[2]):03d}"
+
+
+def bare_number_candidates(digits: str) -> tuple[str, ...]:
+    """«45» → («СИ.045», «ИО.045», «ВО.045»): у каждой категории своя последовательность, голый номер — любой из них."""
+    if not digits.strip().isdigit():
+        return ()
+    return tuple(f"{category.value}.{int(digits):03d}" for category in InstrumentCategory)
+
+
 CATEGORY_TITLES = {
     InstrumentCategory.MEASURING: "Средство измерений",
     InstrumentCategory.TEST: "Испытательное оборудование",

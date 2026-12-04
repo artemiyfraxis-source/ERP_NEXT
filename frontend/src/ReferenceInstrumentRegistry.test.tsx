@@ -101,6 +101,50 @@ it.each([
   expect(new URLSearchParams(window.location.search).has("si")).toBe(false);
 });
 
+// Перенумерация СИ → ИО/ВО (04.12.2026): прежний номер виден рядом с новым, ищется и открывается со старой этикетки.
+const renumbered = { ...instrument, inventory_number: "ВО.012", name: "Переход ADP1A", previous_numbers: ["СИ.045"] } as ProductionInstrument;
+const other = { ...instrument, id: "other", legacy_unit_id: null, inventory_number: "СИ.002", name: "ВАЦ Planar" };
+
+it("shows «ранее СИ.045» next to the new number in the row and the card, and finds the row by the old number", async () => {
+  setup({ instruments: [renumbered, other], count: 2, quantity: 2 });
+  const row = (await screen.findByText("ВО.012")).closest("tr")!;
+  expect(within(row).getByText("ранее СИ.045")).toBeInTheDocument();
+  // Без прежних номеров (или без поля до бэкенда) — ничего лишнего.
+  expect(within(screen.getByText("СИ.002").closest("tr")!).queryByText(/ранее/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Найти средство измерений"), { target: { value: "СИ.045" } });
+  await waitFor(() => expect(screen.queryByText("ВАЦ Planar")).not.toBeInTheDocument());
+  expect(screen.getByText("ВО.012")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("ВО.012"));
+  const dialog = screen.getByRole("dialog", { name: "Средство измерений: Переход ADP1A" });
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("ВО.012 · Переход ADP1A ранее СИ.045");
+});
+
+it("opens the renamed record from an old label QR «?si=СИ.045» without asking the server", async () => {
+  window.history.replaceState({}, "", `/?section=quality&tab=instruments&si=${encodeURIComponent("СИ.045")}`);
+  const { requests } = setup({ instruments: [other, renumbered], count: 2, quantity: 2 });
+  const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Переход ADP1A" });
+  expect(within(dialog).getByLabelText("Инв. №")).toHaveValue("ВО.012");
+  expect(new URLSearchParams(window.location.search).get("equipment")).toBe("canonical");
+  expect(new URLSearchParams(window.location.search).has("si")).toBe(false);
+  expect(requests.filter((request) => request.path.startsWith(`${base}/`))).toEqual([]);
+});
+
+it("asks the server for a number missing from the loaded registry and opens what it returns", async () => {
+  window.history.replaceState({}, "", `/?si=${encodeURIComponent("ИО.001")}`);
+  const fresh = { ...instrument, id: "fresh", legacy_unit_id: null, inventory_number: "ИО.001", name: "Камера тепла", previous_numbers: ["СИ.112"] };
+  const { requests } = setup({}, (request) => request.path === `${base}/${encodeURIComponent("ИО.001")}` ? json({ instrument: fresh }) : null);
+  const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Камера тепла" });
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("ранее СИ.112");
+  expect(requests.some((request) => request.path === `${base}/${encodeURIComponent("ИО.001")}`)).toBe(true);
+});
+
+it("says the number was not found when neither the registry nor the server knows it", async () => {
+  window.history.replaceState({}, "", `/?si=${encodeURIComponent("ВО.999")}`);
+  setup({}, (request) => request.path === `${base}/${encodeURIComponent("ВО.999")}` ? json({ detail: "СИ не найдено" }, 404) : null);
+  expect(await screen.findByRole("alert")).toHaveTextContent("ВО.999 — запись не найдена");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 it("disables passport editing for a reference editor while retaining editable custom values", async () => {
   setup();
   fireEvent.click(await screen.findByText("СИ.001"));

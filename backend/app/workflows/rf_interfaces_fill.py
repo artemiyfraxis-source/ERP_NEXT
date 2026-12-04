@@ -4,6 +4,7 @@ import argparse
 from dataclasses import asdict
 import json
 import os
+from typing import Callable, Iterable
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -11,9 +12,18 @@ from sqlalchemy.orm import Session
 from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import propose_details
+from app.modules.production.traceability import MeasurementInstrument
+
+PreviousNumbers = Callable[[Session, MeasurementInstrument], Iterable[str]]
 
 
-def fill(session: Session, *, apply=False, emit=print) -> int:
+def no_previous_numbers(session: Session, item: MeasurementInstrument) -> tuple[str, ...]:
+    """Seam for the number history (СИ → ИО/ВО, 04.12.2026): pass the item's earlier inventory numbers so the owner's
+    list, keyed by the original «СИ.» numbers, still finds renumbered items. Without a history — current number only."""
+    return ()
+
+
+def fill(session: Session, *, apply=False, emit=print, previous_numbers: PreviousNumbers = no_previous_numbers) -> int:
     instruments = SqlAlchemyInstrumentRepository(session)
     if apply:
         instruments.lock_tree()
@@ -25,7 +35,7 @@ def fill(session: Session, *, apply=False, emit=print) -> int:
         if current is not None:
             emit(f"{item.inventory_number} · {item.name}: {'подтверждено' if current.confirmed else 'данные уже внесены'} — без изменений")
             continue
-        proposal = propose_details(item.inventory_number, item.name)
+        proposal = propose_details(item.inventory_number, item.name, previous_numbers(session, item))
         emit(f"{item.inventory_number} · {item.name}: {json.dumps(asdict(proposal), ensure_ascii=False)}")
         if proposal.interfaces or proposal.role != "unknown":
             count += 1

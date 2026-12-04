@@ -4,7 +4,7 @@ import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, readSaved, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
-import { InstrumentWindow, instrumentCategory, instrumentCategoryTitles } from "./InstrumentWindow";
+import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, PreviousNumbers, previousNumbers } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
 
 /* «База данных · Средства измерений» — единственный реестр СИ (ОТК-1, 27.11.2026): вкладка «ОТК → Средства измерения»
@@ -55,7 +55,10 @@ function DueDate({ item }: { item: ProductionInstrument }) {
 }
 
 const columns: DataColumn<InstrumentRow>[] = ([
-  { key: "inventory_number", title: "Инв. №", value: (item) => item.inventory_number, width: 88 },
+  // После перенумерации (04.12.2026) рядом с номером — прежний: «ВО.012 ранее СИ.045».
+  { key: "inventory_number", title: "Инв. №", value: (item) => item.inventory_number, width: 168,
+    render: (item) => <>{item.inventory_number}<PreviousNumbers item={item} /></> },
+  { key: "previous_numbers", title: "Ранее №", hint: "Прежние инвентарные номера", value: (item) => previousNumbers(item).join(", "), hidden: true, export: true },
   { key: "name", title: "Наименование", value: (item) => item.name, grow: true, minWidth: 160,
     render: (item) => <span className="instrument-name" title={`${item.name}${item.kind === "Принадлежность" ? ` · ${formatNumber(item.quantity)} шт` : ""}`} style={{ paddingLeft: Math.min(item.depth, 8) * 16 }}>
       {item.depth > 0 && <span aria-hidden="true">↳ </span>}{item.name}
@@ -154,12 +157,18 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     return () => { active = false; request.current += 1; };
   }, [reload, requested, select]);
 
+  // QR этикетки и ссылка `?si=<номер>`: живой номер или прежний (этикетки до перенумерации несут «СИ.045»).
+  // Нет в загруженном реестре — спрашиваем сервер: он находит запись и по прежнему номеру.
   const numberOpened = useRef(false);
   useEffect(() => {
     if (!data || !requestedNumber || requested || numberOpened.current) return;
     numberOpened.current = true;
-    const item = data.instruments.find((row) => row.inventory_number === requestedNumber);
-    if (item) select(item); else setError(`${requestedNumber} — запись не найдена`);
+    const item = findByNumber(data.instruments, requestedNumber);
+    if (item) { select(item); return; }
+    const stamp = request.current;
+    void referencesApi.instrument(requestedNumber.trim()).then(({ instrument }) => {
+      if (stamp === request.current) select(instrument);
+    }).catch(() => { if (stamp === request.current) setError(`${requestedNumber} — запись не найдена`); });
   }, [data, requested, requestedNumber, select]);
 
   const instruments = data?.instruments ?? [];
@@ -212,7 +221,10 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
   const instrumentRows = view === "tree" ? rows.filter((item) => !isShared(item)) : rows;
   const toolbar = data?.can_edit_custom ? <AddColumnButton tab="ob_measuring" onAdded={reload} />
     : <span title="Нужно право правки базы данных"><button type="button" className="secondary small" disabled>+ Столбец</button></span>;
-  const treeColumns = [...columns.filter((column) => column.key !== "parentLabel"), ...ownColumns];
+  // Колонка «Инв. №» шире, только когда в реестре есть прежние номера («ВО.012 ранее СИ.045»).
+  const renamed = instruments.some((item) => previousNumbers(item).length > 0);
+  const baseColumns = renamed ? columns : columns.map((column) => column.key === "inventory_number" ? { ...column, width: 88 } : column);
+  const treeColumns = [...baseColumns.filter((column) => column.key !== "parentLabel"), ...ownColumns];
 
   return <div className="panel instrument-registry">
     <div className="manual-stock-head"><h2>Средства измерений</h2>
@@ -234,11 +246,11 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     {(instrumentRows.length > 0 || !sharedRows.length) && <div onClickCapture={captureSort}>
       <DataTable label="Средства измерений" storageKey={tableKey} sharedKey="ob_measuring"
         rows={instrumentRows} {...labelActions}
-        columns={view === "tree" ? treeColumns : [...columns, ...ownColumns]} groupSort={view === "tree"}
+        columns={view === "tree" ? treeColumns : [...baseColumns, ...ownColumns]} groupSort={view === "tree"}
         rowKey={(item) => item.id} rowLabel={(item) => item.inventory_number || item.name}
         onRowClick={select} pageSize={200} loading={loading} presets={presets}
         searchLabel="Найти средство измерений" searchPlaceholder="Инв. №, наименование, заводской №…"
-        searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel]}
+        searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel, ...previousNumbers(item)]}
         exportName="Средства измерений"
         emptyText={canEditIdentity ? "Средств измерений нет — добавьте первое кнопкой «+ Средство измерений»." : "Средств измерений нет."}
         toolbar={toolbar} />
@@ -250,7 +262,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
         rowKey={(item) => item.id} rowLabel={(item) => item.inventory_number || item.name}
         onRowClick={select}
         searchLabel="Найти общую принадлежность" searchPlaceholder="Инв. №, наименование, заводской №…"
-        searchText={(item) => [item.instrument_type, item.manufacturer, item.warehouse_grn]}
+        searchText={(item) => [item.instrument_type, item.manufacturer, item.warehouse_grn, ...previousNumbers(item)]}
         exportName="Общие принадлежности" emptyText="Общие принадлежности не найдены." />
     </div>}
     {removal.dialog}

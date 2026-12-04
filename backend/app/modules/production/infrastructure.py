@@ -24,6 +24,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
+from . import instrument_number_history
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
 from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FinishBasis, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
@@ -2257,10 +2258,19 @@ class SqlAlchemyInstrumentRepository:
         return [self._domain(row) for row in rows]
 
     def by_inventory_number(self, number: str) -> MeasurementInstrument | None:
+        """Живой номер, иначе прежний (0241): «СИ.035» с этикетки находит запись, ставшую «ВО.001»."""
         row = self.session.scalar(select(ProductionInstrumentRow).where(
             ProductionInstrumentRow.inventory_number == number,
         ))
+        if row is None and (owner := instrument_number_history.alias_owner(self.session, number)) is not None:
+            row = self.session.get(ProductionInstrumentRow, owner)
         return self._domain(row) if row is not None else None
+
+    def retired_numbers(self) -> list[str]:
+        return instrument_number_history.retired_numbers(self.session)
+
+    def previous_numbers(self, instrument_ids: Sequence[UUID] | None = None) -> dict[UUID, list[str]]:
+        return instrument_number_history.previous_numbers(self.session, instrument_ids)
 
     def serial_contexts(self, instrument_ids: Sequence[UUID]) -> dict[UUID, InstrumentSerialContext]:
         """Batch-load registration/first-audit dates and RF ends without changing the registry schema."""

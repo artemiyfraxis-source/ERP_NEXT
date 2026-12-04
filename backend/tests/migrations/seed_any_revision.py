@@ -463,7 +463,9 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               # transfer its own 'transfer' move of the КБ (0233_finished_stock_lots); empty is a valid stock.
               "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
-_SINGLE_ROW_TABLES = frozenset({"warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings"})
+_SINGLE_ROW_TABLES = frozenset({
+    "warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings", "techcard_partner_feed_state",
+})
 
 
 def _value(table: str, column: Column, index: int) -> Any:
