@@ -52,7 +52,7 @@ def _row(item: Deviation) -> dict[str, Any]:
         "start_delay_minutes": _minutes(item.start_delay), "finish_delay_minutes": _minutes(item.finish_delay),
         "late_start": item.late_start, "late_finish": item.late_finish,
         "shortfall": _number(item.shortfall), "short": item.short,
-        "started": item.started, "finished": item.finished,
+        "started": item.started, "finished": item.finished, "closed_by_shipment": item.closed_by_shipment,
     }
 
 

@@ -134,6 +134,13 @@ def test_finished_late_and_short_on_a_done_task():
     assert item.short and item.shortfall == Decimal(2) and item.finished
 
 
+def test_closed_by_shipment_is_not_compared_on_the_finish_date():
+    fact = TaskFact(ProductionStatus.DONE, START, FINISH + timedelta(days=18), Decimal(10), by_shipment=True)
+    item = deviation(_line(10), fact, NOW + timedelta(days=30))
+
+    assert item.finish_delay is None and not item.late_finish and item.closed_by_shipment and not item.deviates
+
+
 def test_finished_early_with_full_quantity_is_on_plan():
     item = deviation(_line(10), _fact(ProductionStatus.DONE, START, FINISH - timedelta(hours=5), "10"), NOW + timedelta(days=5))
 
