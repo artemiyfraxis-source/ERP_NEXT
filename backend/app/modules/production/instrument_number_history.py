@@ -16,6 +16,8 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.shared.persistence import Base
 
+from .traceability import instrument_number_key
+
 TABLE = "production_instrument_number_history"
 CHECKS = {
     "ck_production_instrument_number_history_changed": "old_number <> new_number",
@@ -43,9 +45,15 @@ class InstrumentNumberHistoryRow(Base):
 
 
 def alias_owner(session: Session, number: str) -> UUID | None:
-    """Запись, которой принадлежал прежний номер (точное написание, как у живого номера)."""
-    return session.scalar(select(InstrumentNumberHistoryRow.instrument_id)
-                          .where(InstrumentNumberHistoryRow.old_number == number))
+    """Запись, которой принадлежал прежний номер: точное написание, иначе тот же номер в другом регистре, с пробелами
+    или без ведущих нулей («си.35» → «СИ.035»). История мала (сотня строк) — сравнение ключей в памяти."""
+    exact = session.scalar(select(InstrumentNumberHistoryRow.instrument_id)
+                           .where(InstrumentNumberHistoryRow.old_number == number))
+    if exact is not None:
+        return exact
+    key = instrument_number_key(number)
+    rows = session.execute(select(InstrumentNumberHistoryRow.old_number, InstrumentNumberHistoryRow.instrument_id))
+    return next((instrument_id for old, instrument_id in rows if instrument_number_key(old) == key), None)
 
 
 def retired_numbers(session: Session) -> list[str]:

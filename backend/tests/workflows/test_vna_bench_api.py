@@ -2018,7 +2018,37 @@ def test_resolve_finds_an_instrument_of_any_category_and_refuses_an_ambiguous_ba
     assert numbers("во.12") == ["ВО.012"] and numbers("BO.012") == ["ВО.012"] and numbers("CИ.45") == ["СИ.045"]
     assert numbers("ИО.7") == ["ИО.007"] and numbers("ВО.045") == ["ВО.045"] and numbers("99") == []
     refused = post(env, "/resolve", {"query": "45"}, expect=409)["detail"]
-    assert refused["code"] == "ambiguous_number" and "СИ.045, ВО.045" in refused["message"]
+    assert refused["code"] == "ambiguous_number" and refused["message"] == "45: СИ.045 или ВО.045 — уточните номер с префиксом"
+
+
+def test_a_bare_number_prefers_the_live_card_over_a_previous_number(env):
+    """0241: СИ.055 стал ВО.001, а ВО.055 — другая живая запись. «55» — живой ВО.055, «СИ.055» — ВО.001 по истории.
+    «56» без живой записи находит запись по прежнему номеру. Две живые записи с одним числом — отказ, в котором названы
+    и живые номера, и прежний."""
+    from app.modules.production.instrument_number_history import record_number_change
+    when = datetime(2026, 12, 4)
+    with env["sessions"]() as session:
+        ids = {}
+        for number in ("ВО.001", "ВО.055", "ВО.002", "СИ.060", "ВО.060"):
+            ids[number] = uuid4()
+            kind, category = ("Средство измерений", "СИ") if number.startswith("СИ") else ("Принадлежность", "ВО")
+            session.add(ProductionInstrumentRow(id=ids[number], version=1, inventory_number=number, name=f"Запись {number}",
+                        instrument_type="Оснастка", kind=kind, category=category, status="Не используется",
+                        parent_id=None, serial_number=""))
+        session.flush()
+        record_number_change(session, ids["ВО.001"], "СИ.055", "ВО.001", renamed_at=when, actor="Перенумерация ИО/ВО")
+        record_number_change(session, ids["ВО.002"], "СИ.056", "ВО.002", renamed_at=when, actor="Перенумерация ИО/ВО")
+        record_number_change(session, ids["ВО.002"], "ИО.060", "СИ.056", renamed_at=when, actor="Перенумерация ИО/ВО")
+        session.commit()
+
+    def numbers(query):
+        return [c["number"] for c in post(env, "/resolve", {"query": query})["candidates"] if c["kind"] == "instrument"]
+
+    assert numbers("55") == ["ВО.055"] and numbers("СИ.055") == ["ВО.001"] and numbers("си.55") == ["ВО.001"]
+    assert numbers("56") == ["ВО.002"]
+    refused = post(env, "/resolve", {"query": "60"}, expect=409)["detail"]
+    assert refused["code"] == "ambiguous_number"
+    assert refused["message"] == "60: СИ.060 или ВО.060 или прежний ИО.060 (теперь ВО.002) — уточните номер с префиксом"
 
 
 @pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])

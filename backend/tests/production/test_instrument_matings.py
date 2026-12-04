@@ -239,7 +239,11 @@ def test_retry_after_inventory_number_reassignment_is_still_a_replay(production_
     version = next(i for i in client.get("/api/production/instruments").json()["instruments"] if i["id"] == cable)["version"]
     renamed = client.patch(f"/api/production/instruments/{cable}", json={"version": version, "inventory_number": "СИ.200"})
     assert renamed.status_code == 200, renamed.text
-    other = create(client, number="СИ.100", name="Другой кабель")
+    # 0241: прежний номер другой записи больше не выдаётся (история номеров), поэтому второй кабель — со своим номером.
+    reused = client.post("/api/production/instruments", json={"inventory_number": "СИ.100", "name": "Другой кабель",
+                                                               "kind": "Принадлежность"})
+    assert reused.status_code == 422 and "прежний номер записи СИ.200" in reused.json()["detail"]
+    other = create(client, number="СИ.101", name="Другой кабель")
     replay = client.post("/api/production/matings/batch", json=batch)
     assert replay.status_code == 200 and replay.json()["replayed"]
     assert [end["total"] for end in client.get(f"/api/production/instruments/{other}/matings").json()["ends"]] == [0, 0]

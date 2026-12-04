@@ -2,7 +2,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 from app.modules.production.rf_interfaces import RfDetails, RfInterface, propose_details
-from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
+from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, port_order, select_port_adapters
 
 
 def iface(series, male):
@@ -41,3 +41,13 @@ def test_selection_port_one_gets_lower_inventory_number():
     assert select_port_adapters([(c, "СИ.008", ff)]) == ([], None)
     chosen, problem = select_port_adapters([(a, "СИ.006", mf)])
     assert chosen == [] and "нужны два" in problem
+
+
+def test_port_order_follows_the_number_not_the_category_prefix():
+    """Перенумерация 04.12.2026: порядок портов не зависит от букв категории — число, затем префикс."""
+    mf = adapter(iface("3.5mm", True), iface("3.5mm", False))
+    a, b = uuid4(), uuid4()
+    assert select_port_adapters([(b, "СИ.007", mf), (a, "ВО.001", mf)]) == ([a, b], None)
+    assert select_port_adapters([(b, "ВО.010", mf), (a, "СИ.002", mf)]) == ([a, b], None)  # строкой было бы наоборот
+    assert select_port_adapters([(b, "ВО.002", mf), (a, "ВО.1", mf)]) == ([a, b], None)
+    assert port_order("ИО.005") < port_order("ВО.006") < port_order("ВО.010") < port_order("СИ.010")

@@ -124,15 +124,23 @@ class _State:
     texts: dict[str, set[UUID]] = dc_field(default_factory=dict)
     inventories: dict[str, list[EquipmentRecordRow]] = dc_field(default_factory=dict)
     families: dict[tuple[str, int], set[UUID]] = dc_field(default_factory=dict)
+    # Прежние номера записей реестра СИ (0241) по id строки БД.ОБ: «СИ.035» в ячейке находит запись, ставшую «ВО.001».
+    aliases: dict[UUID, list[str]] = dc_field(default_factory=dict)
 
     @classmethod
     def load(cls, session: Session) -> _State:
         units = list(session.scalars(select(EquipmentRecordRow)))
         catalog = session.info.get("reference_instrument_catalog")
+        aliases: dict[UUID, list[str]] = {}
         if catalog is not None:
             catalog.list()
-            units = [catalog.record(catalog.resolve(unit.id), record_id=unit.id)
-                     if unit.tab == "ob_measuring" else unit for unit in units]
+            resolved = []
+            for unit in units:
+                if unit.tab == "ob_measuring" and (instrument := catalog.resolve(unit.id)) is not None:
+                    aliases[unit.id] = list(catalog.previous_numbers(instrument.id))
+                    unit = catalog.record(instrument, record_id=unit.id)
+                resolved.append(unit)
+            units = resolved
         # A frozen legacy row retains its model FK after the final live unit is deleted.
         # Keep that historical model out of live matching/reports, but retain real orphans
         # and models still referenced by operations or templates for diagnostics.
@@ -146,7 +154,7 @@ class _State:
                 EquipmentTemplateToolRow.model_id.is_not(None))),
         )
         models = {model.id: model for model in session.scalars(select(EquipmentModelRow).where(visible))}
-        state = cls(units, models)
+        state = cls(units, models, aliases=aliases)
         state.index()
         return state
 
@@ -172,6 +180,14 @@ class _State:
                 parsed = parse_inventory(number)
                 if parsed is not None:
                     families[(parsed.prefix, parsed.base)].add(unit.equipment_model_id)
+        # A previous number names its record only while no live number is spelled the same (a live number wins).
+        previous: dict[str, list[EquipmentRecordRow]] = defaultdict(list)
+        for unit in self.units:
+            if unit.equipment_model_id is not None:
+                for number in self.aliases.get(unit.id, ()):
+                    if inv_key(number) not in inventories:
+                        previous[inv_key(number)].append(unit)
+        inventories.update(previous)
         for model in self.models.values():
             if any(unit.tab == TechOperationTab.MEASURING for unit in self.by_model.get(model.id, [])):
                 continue

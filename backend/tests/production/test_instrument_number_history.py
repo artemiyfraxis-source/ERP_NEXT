@@ -6,12 +6,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
 
 from app.main import app
-from app.modules.production.instrument_number_history import record_number_change
-from app.modules.production.quality import next_instrument_number, next_instrument_numbers
+from app.modules.production.instrument_number_history import InstrumentNumberHistoryRow, record_number_change
+from app.modules.production.quality import INSTRUMENT_RENUMBERED, next_instrument_number, next_instrument_numbers
+from app.shared.persistence import AuditEventRow
 from app.modules.production.traceability import InstrumentCategory
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_box_luhn_migration import _config
@@ -62,9 +63,43 @@ def test_old_number_finds_the_renamed_record_and_is_never_issued_again(productio
     assert client.get(URL + "/next-number").json()["by_category"]["СИ"] == "СИ.119"
 
     reused = client.post(URL, json={"inventory_number": "СИ.118", "name": "Переход", "kind": "Принадлежность"})
-    assert reused.status_code == 422 and "прежний номер ВО.001" in reused.json()["detail"]
-    taken = client.patch(f"{URL}/{first['id']}", json={"version": 1, "inventory_number": "СИ.118"})
-    assert taken.status_code == 422
+    assert reused.status_code == 422, reused.text
+    assert reused.json()["detail"].startswith("Номер СИ.118 — прежний номер записи ВО.001;")
+    for spelling in ("СИ.118", "си.118", " СИ.118 ", "CИ.118"):
+        taken = client.patch(f"{URL}/{first['id']}", json={"version": 1, "inventory_number": spelling})
+        assert taken.status_code == 422 and "прежний номер записи ВО.001" in taken.json()["detail"], (spelling, taken.text)
+    with app.state.production_uow_factory() as uow:
+        assert uow.instruments.by_inventory_number("си.118").id == UUID(adapter["id"])
+    live = client.post(URL, json={"inventory_number": "си.117", "name": "Переход", "kind": "Принадлежность"})
+    assert live.status_code == 422 and "уже есть" in live.json()["detail"]
+
+
+def test_manual_number_change_records_the_old_number_like_the_script(production_api):
+    """Карточка: ВО.001 → ВО.050 — прежний ВО.001 в истории, событие аудита, повторно не выдаётся ни другой записи,
+    ни этой; смена одного написания («во.050» → «ВО.050») номер не меняет и историю не пишет."""
+    client, _ = production_api
+    _as({"quality": "edit", "production": "view"})
+    adapter = _create(client, "ВО.001")
+    other = _create(client, "ВО.002")
+    moved = client.patch(f"{URL}/{adapter['id']}", json={"version": 1, "inventory_number": "во.050"})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["instrument"]["previous_numbers"] == ["ВО.001"]
+    spelled = client.patch(f"{URL}/{adapter['id']}", json={"version": 2, "inventory_number": "ВО.050"})
+    assert spelled.status_code == 200 and spelled.json()["instrument"]["previous_numbers"] == ["ВО.001"]
+    with app.state.production_uow_factory() as uow:
+        rows = uow.session.scalars(select(InstrumentNumberHistoryRow)).all()
+        assert [(row.instrument_id, row.old_number, row.new_number) for row in rows] == [
+            (UUID(adapter["id"]), "ВО.001", "во.050")]
+        events = uow.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == INSTRUMENT_RENUMBERED)).all()
+        assert [(event.details["old"], event.details["new"], event.details["source"]) for event in events] == [
+            ("ВО.001", "во.050", "quality")]
+        assert uow.instruments.by_inventory_number("ВО.001").id == UUID(adapter["id"])
+        assert next_instrument_number(uow.instruments, InstrumentCategory.AUXILIARY) == "ВО.051"
+    for target, version, whose in ((other["id"], 1, "записи ВО.050"), (adapter["id"], 3, "этой записи")):
+        reused = client.patch(f"{URL}/{target}", json={"version": version, "inventory_number": "ВО.1"})
+        assert reused.status_code == 422, reused.text
+        assert reused.json()["detail"].startswith(f"Номер ВО.1 — прежний номер {whose};")
 
 
 def test_payload_lists_previous_numbers(production_api):

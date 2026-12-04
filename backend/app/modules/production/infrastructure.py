@@ -2272,6 +2272,11 @@ class SqlAlchemyInstrumentRepository:
     def previous_numbers(self, instrument_ids: Sequence[UUID] | None = None) -> dict[UUID, list[str]]:
         return instrument_number_history.previous_numbers(self.session, instrument_ids)
 
+    def record_number_change(self, instrument_id: UUID, old_number: str, new_number: str, *,
+                             renamed_at: datetime, actor: str) -> None:
+        instrument_number_history.record_number_change(self.session, instrument_id, old_number, new_number,
+                                                       renamed_at=renamed_at, actor=actor)
+
     def serial_contexts(self, instrument_ids: Sequence[UUID]) -> dict[UUID, InstrumentSerialContext]:
         """Batch-load registration/first-audit dates and RF ends without changing the registry schema."""
         from .rf_infrastructure import RfRepository

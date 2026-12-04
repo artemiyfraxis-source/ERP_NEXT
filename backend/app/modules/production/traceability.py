@@ -286,6 +286,13 @@ def normalize_instrument_number(text: str) -> str | None:
     return f"{prefix}.{int(match[2]):03d}"
 
 
+def instrument_number_key(number: str) -> str:
+    """Ключ сравнения номеров реестра: «си.35», « СИ.035 », «CИ.035» — один номер; нестандартный («СИ-014») —
+    без пробелов и регистра."""
+    text = str(number or "")
+    return normalize_instrument_number(text) or "".join(text.split()).casefold()
+
+
 def bare_number_candidates(digits: str) -> tuple[str, ...]:
     """«45» → («СИ.045», «ИО.045», «ВО.045»): у каждой категории своя последовательность, голый номер — любой из них."""
     if not digits.strip().isdigit():

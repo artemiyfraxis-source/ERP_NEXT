@@ -438,3 +438,24 @@ def test_screen_group_is_set_per_model_listed_carried_by_the_rows_and_journaled(
         actor=Actor(id=UUID("10000000-0000-0000-0000-000000000002"), name="Сотрудник", department="Производство"),
         email="staff@example.test", roles=frozenset({"staff"}), permissions={"erpref": "view"})
     assert references_api.put(url, json={"group": "cut"}).status_code == 403
+
+
+def test_a_previous_instrument_number_resolves_while_no_live_number_is_spelled_the_same():
+    """0241: ячейка операции, которая называет «СИ.035» только номером, находит запись, ставшую «ВО.001»; живой номер
+    важнее прежнего."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from app.modules.references.equipment_identity import _State
+
+    model, other = uuid4(), uuid4()
+    renamed = SimpleNamespace(id=uuid4(), tab="ob_measuring", equipment_model_id=model, display_text="Переход",
+                              fields={"Инв. номер": "ВО.001"})
+    live = SimpleNamespace(id=uuid4(), tab="ob_measuring", equipment_model_id=other, display_text="Нагрузка",
+                           fields={"Инв. номер": "СИ.036"})
+    state = _State([renamed, live], {}, aliases={renamed.id: ["СИ.035", "СИ.036"]})
+    state.index()
+    assert state.candidates("ВО.001") == {model} and state.candidates(" си.035 ") == {model}
+    assert state.candidates("СИ.036") == {other}  # прежний номер не перекрывает живой
+    without_history = _State([renamed], {})
+    without_history.index()
+    assert without_history.candidates("СИ.035") == set()
