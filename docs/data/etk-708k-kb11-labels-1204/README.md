@@ -34,8 +34,8 @@ sudo -n docker compose -p erp-rehearsal -f docker-compose.rehearsal.yml run --rm
   python /kb11/apply_kb11_labels.py --reissue --plan-out /kb11/plan-rehearsal.json
 
 # прод: пробный прогон → план
-run() { sudo -n docker compose --env-file /opt/erp/config/.env -f docker-compose.yml run --rm -T \
-  -e PYTHONPATH=/app/backend -v /tmp/kb11:/kb11 api "$@" </dev/null; }
+# (erp.sh без `cli` передаёт аргументы docker compose как есть — так подключается том)
+run() { sudo -n /opt/erp/app/deploy/erp.sh run --rm -T -e PYTHONPATH=/app/backend -v /tmp/kb11:/kb11 api "$@" </dev/null; }
 run python /kb11/apply_kb11_labels.py --reissue --plan-out /kb11/plan.json
 # прод: запись ровно этого плана
 run python /kb11/apply_kb11_labels.py --expect /kb11/plan.json --rollback-out /kb11/rollback.json --reissue --apply
