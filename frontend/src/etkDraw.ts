@@ -325,7 +325,7 @@ function coaxStripProgram(c: Row): Row | null {
     note: "Программа от торца не рассчитана: проверьте X = L3, Y = L2, Z = L1." };
   const [tx, ty, tz] = raw.map((match) => num(match![2] || "0,2"));
   const value = (n: number) => String(Number(n.toFixed(4))).replace(".", ",");
-  return { source, note: "От торца жилы: оболочка X+Z, оплётка Y+Z, диэлектрик Z. Допуски сумм — предельные; контролировать также исходные X/Y/Z. Отдельная ступень фольги не задана.",
+  return { source, note: "От торца жилы: оболочка X+Z, оплётка Y+Z, диэлектрик Z. Допуски сумм — предельные; контролировать также исходные X/Y/Z.",
     boundaries: [
       { layer: "dielectric", label: "Диэлектрик / жила", value: value(z), tolerance: `±${value(tz)}` },
       { layer: "braid", label: "Оплётка", value: value(y + z), tolerance: `±${value(ty + tz)}` },
@@ -335,7 +335,9 @@ function coaxStripProgram(c: Row): Row | null {
 
 function coaxProgramSketch(c: Row, title: string, program: Row): string {
   const bounds = list(program.boundaries);
-  const description = `<div class="tr-none">Источник: ${esc(program.source)}<br/>${esc(program.note)}</div>`;
+  // «Не задано» живёт только в допуске Контроля (план ЭТК п.5): предложения с ним из сохранённой сноски не показываем.
+  const note = str(program.note).split(/(?<=[.!])\s+/).filter((sentence) => !/не задан/i.test(sentence)).join(" ");
+  const description = `<div class="tr-none">Источник: ${esc(program.source)}<br/>${esc(note)}</div>`;
   if (!bounds.length) return `<div class="tr-none">${esc(title)}</div>${description}`;
   const W = 640, x0 = 40, cy = 164 + Math.max(0, bounds.length - 3) * 24, span = 400, end = num(bounds[bounds.length - 1].value);
   if (!(end > 0) || bounds.some((b, i) => !(num(b.value) > (i ? num(bounds[i - 1].value) : 0)))) {
@@ -1240,18 +1242,8 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   // Резка коаксиала с разделкой: у каждой стороны — под какой разъём и какие ступени L1–L3 (владелец 19.10).
   const coax = obj(f[key === "a" ? "coax" : "coaxB"]);
   if (str(operation.type) === "coaxCut" && Object.keys(coax).length) {
-    const program = coaxStripProgram(coax);
     out.push(["Разъём", [coaxKindTitle(coax), str(coax.connector).trim()].filter(Boolean).join(", ") || DASH]);
-    if (program) {
-      for (const b of list(program.boundaries)) out.push([`${str(b.label)} от торца`, `${str(b.value)} ${str(b.tolerance)} мм`]);
-      if (!list(program.boundaries).length) out.push(["Разделка", "Размеры от торца требуют проверки"]);
-    } else if (coax.dimensionOrder === "HFM" || coax.dimensionOrder === "Amphenol") {
-      out.push(["Разделка", "Размеры от торца не заданы"]);
-    } else {
-      for (const [n, label] of [[1, "Диэлектрик / жила"], [2, "Оплётка"], [3, "Оболочка"]] as const) {
-        if (str(coax[`l${n}`]).trim()) out.push([`${label} от торца`, mm(coax[`l${n}`])]);
-      }
-    }
+    // Геометрия разделки — только в эскизе (одно место для факта, план ЭТК п.5): здесь лишь разъём стороны.
   }
   // Пайка: жало и температура — на стороне операции (по умолчанию ERP — помечено, технологу уточнить).
   const solder = solderMode(operation);
@@ -1277,6 +1269,11 @@ export function etkParams(operation: Row): EtkParams {
   if (lengths.length > 1) common.push(["Длина по КД", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
   else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", str(f.lengthKd)]);
   if (f.cutTolerance) common.push(["Допуск реза", etkTolerance(f.cutTolerance)]);
+  // Номиналы наладки — один владелец, шапка (план ЭТК п.5): L по КД, припуски А/Б, допуск изделия.
+  if (str(f.finishedLength).trim()) common.push(["L по КД", withUnit(str(f.finishedLength).trim(), "мм")]);
+  if (str(f.lPlusA).trim() || str(f.lPlusB).trim())
+    common.push(["Припуски А/Б", `${str(f.lPlusA).trim() || DASH} / ${str(f.lPlusB).trim() || DASH} мм`]);
+  if (str(f.drawingTolerance).trim()) common.push(["Допуск изделия", etkTolerance(f.drawingTolerance)]);
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;
   if (isWire) {
