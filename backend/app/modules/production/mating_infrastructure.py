@@ -153,6 +153,12 @@ class MatingRepository:
             .group_by(row.side)).all()
         return max((max(0, int(total or 0)) for _, total in totals), default=0)
 
+    def counter(self, instrument_id: UUID) -> int | None:
+        """The card's counter today: the busier side's total («сейчас 3 сочленения» on the passport); None — no entry."""
+        sides = self.session.scalars(select(InstrumentMatingRow.side).where(InstrumentMatingRow.instrument_id == instrument_id)
+                                     .distinct()).all()
+        return max((self._last(instrument_id, side)[1] for side in sides), default=None)
+
     def control_limit(self, instrument_id: UUID, measured_on: date) -> tuple[int, int | None]:
         """The counter value at which the mating limit of control is reached, and the matings left to it. Owner
         04.12.2026: a round value, never «на 112-м» — per side, the next multiple of RECHECK_MATINGS above its counter

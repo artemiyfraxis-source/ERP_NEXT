@@ -356,7 +356,8 @@ def test_labels_passports_and_planner_select_same_latest_named_upload(production
         assert [(item_id, file_id) for item_id, file_id, _ in RfRepository(session).characterization_files([identifier])] == [(identifier, newest_id)]
     internal = client.get(f"/api/production/instruments/{identifier}/passport.pdf")
     assert internal.status_code == 200
-    assert "Замер 15.11.2026" in pdf_text(internal.content)
+    # The card's passport (owner-approved sheet 04.12.2026) dates itself by the measurement: «от 15.11.2026», id in the footer.
+    assert "от 15.11.2026" in pdf_text(internal.content) and f"ПС-{item['inventory_number']}-2026-11-15" in pdf_text(internal.content)
     anonymous()
     assert "15.11.2026" in client.get(path(identifier)).text
     assert "Замер 15.11.2026" in pdf_text(client.get(path(identifier, ".pdf")).content)
@@ -394,13 +395,14 @@ def test_public_conclusion_history_dates_and_hidden_blanks():
     for text in (html, " ".join(pdf.split())):
         for expected in ("Заключение", "Не соответствует норме", "MIL-PRF-55339/55",
                          "КСВН ≤ 1,05 + 0,005·F в полосе 0,5–27 ГГц", "КСВН 1,2 на 11,8 ГГц при норме ≤ 1,109",
-                         "Методика", "СТО ФРАК-002-2026", "Утвердил: Генеральный директор",
+                         "Методика", "СТО ФРАК-002-2026",
                          "Замер 16.11.2026 · контроль просрочен: срок 16.11.2027 прошёл",
                          "Требуется повторный замер", "Не используется", "История контроля", "10.11.2025",
                          "КСВН: не соответствует норме", "Рабочие температуры", "−65…+165 °C", "Скачать .s2p"):
             assert expected in text, expected
         for gone in ("контроль характеристик", "требование цеха", "Погрешность", "ILAC", "Правило",
-                     "относятся только", "Методика измерений КСВН", "— MIL-PRF-55339/55 ", "http"):
+                     "относятся только", "Методика измерений КСВН", "— MIL-PRF-55339/55 ", "http",
+                     "Утвердил", "Генеральный директор"):   # owner 04.12.2026: only the ОТК controller signs (СТО п. 14)
             assert gone not in text.replace("https://erp.example.test/p/example", ""), gone
         assert "Не указан" not in text
         assert "Изготовитель" not in text

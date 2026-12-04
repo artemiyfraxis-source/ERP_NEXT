@@ -117,6 +117,11 @@ def _check_card_label_passport(client, item):
     assert content.value("next_short") == "Контроль: до 16.11.2027 или на 600-м сочл."
     assert content.value("date_full").endswith("следующий контроль: 16.11.2027 или на 600-м сочленении")
     assert content.value("verdict_line") and content.value("verdict_badge") == content.value("verdict_line").upper()  # no unit here
+    # The passport names the same round counter value as the label, and the counter now (owner-approved sheet 04.12.2026).
+    passport = client.get(f"/api/production/instruments/{item}/passport.pdf")
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(passport.content)).pages).split())
+    assert "Следующий контроль: до 16.11.2027 или на 600-м сочленении — что раньше" in text
+    assert "сейчас 560 сочленений" in text
     last =post(client, item, end="A", delta=40, kind="manual").json()["control"]
     assert last["overdue"] and last["line"] == "контроль просрочен: 100 сочленений с замера 16.11.2026 (норма 100)"
     with app.state.production_uow_factory().session_factory() as session:
@@ -126,7 +131,7 @@ def _check_card_label_passport(client, item):
     pdf = client.get(f"/api/production/instruments/{item}/passport.pdf")
     assert pdf.status_code == 200
     text = " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages).split())
-    assert "контроль просрочен: 100 сочленений с замера 16.11.2026" in text
+    assert "Контроль просрочен: 100 сочленений с замера 16.11.2026" in text
 
 
 

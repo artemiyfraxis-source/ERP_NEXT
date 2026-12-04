@@ -115,18 +115,34 @@ def test_sma_reversed_contact_is_labelled_rp_sma():
     assert connector_line("", "", details) == "RP-SMA розетка – RP-SMA вилка"
 
 
+def _pdf_text(pdf: bytes) -> str:
+    return " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages).split())
+
+
 def test_passport_header_is_one_value_per_line_without_sources():
     details = replace(rf(), f_min_ghz=2, source="https://maker.example/datasheet.pdf",
                       interfaces=tuple(replace(p, f_source="https://maker.example/a.pdf") for p in rf().interfaces))
     pdf = passport_pdf(replace(instrument(), storage_location="Шкаф 1"), details, None, generated=datetime(2026, 11, 17))
-    lines = [line.strip() for page in PdfReader(BytesIO(pdf)).pages for line in page.extract_text().splitlines()]
-    for expected in ("Заводской №: ADP-ss-26-034", "Обозначение: S-322", "Изготовитель: Изготовитель",
-                     "Разъёмы: SMA розетка – SMA розетка", "Сопротивление: 50 Ом", "Диапазон: 2–18 ГГц",
-                     "Рабочие температуры: −65…+165 °C", "Ресурс сочленений: 500"):
-        assert expected in lines
-    text = " ".join(lines)
-    for gone in ("maker.example", "Хранение", "Сторона 1", "Пределы по карточке", "Источник", "Номер:", "Модель / артикул"):
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1
+    text = _pdf_text(pdf)
+    # Owner-approved sheet 04.12.2026: the item grid «подпись — значение», full words, the norm on one line.
+    for expected in ("Паспорт СИ.034", "от 17.11.2026", "Переход коаксиальный SMA розетка – SMA розетка",
+                     "Контроль технических характеристик · методика СТО ФРАК-002-2026", "НЕ ЯВЛЯЕТСЯ ПОВЕРКОЙ",
+                     "Тип Переход коаксиальный", "Модель / артикул S-322", "Заводской № ADP-ss-26-034",
+                     "Изготовитель Изготовитель", "Разъёмы SMA розетка – SMA розетка", "Волновое сопротивление 50 Ом",
+                     "Ресурс 500 сочленений", "Рабочая температура −65…+165 °C",
+                     "Норма MIL-PRF-55339/55: КСВН ≤ 1,05 + 0,005·F в полосе 0,5–27 ГГц", "Замер не проведён",
+                     "ПС-СИ.034-2026-11-17 · Fraxis ERP 17.11.2026 00:00", "Стр. 1 из 1"):
+        assert expected in text
+    for gone in ("maker.example", "Хранение", "Шкаф 1", "Сторона 1", "Источник", "норма серии", "сочл.", "Утвердил",
+                 "Генеральный директор"):
         assert gone not in text
+
+
+def test_unknown_maker_and_values_read_not_set():
+    item = replace(instrument(), manufacturer="", doc_designation="", name="Переходник SMA female–SMA female")
+    pdf = passport_pdf(item, replace(rf(), source=""), None, generated=datetime(2026, 11, 17))
+    assert "Изготовитель не указан" in _pdf_text(pdf) and "Модель / артикул не указан" in _pdf_text(pdf)
 
 
 @pytest.mark.parametrize("stop,impedance,measured", [(18, 50, True), (11, 50, True), (18, 75, True), (18, 50, False)])
@@ -135,24 +151,78 @@ def test_pdf_is_readable_with_serial_measured_unmeasured_limited_and_75_ohm(stop
     data = characterization(measured_file(stop=stop)) if measured else None
     pdf = passport_pdf(item, rf(impedance), data, generated=datetime(2026, 11, 17), card_url=instrument_card_url(item.inventory_number, "https://erp.example.test"))
     assert pdf.startswith(b"%PDF") and len(pdf) > 5000
-    reader = PdfReader(BytesIO(pdf))
-    text = "\n".join(page.extract_text() for page in reader.pages)
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1   # one A4 page
+    text = _pdf_text(pdf)
     assert item.serial_number in text and "Паспорт СИ.034" in text
-    assert "Методика: СТО ФРАК-002-2026" in text and "erp.example.test" in text
-    assert ("Результаты замера" in text) == measured
+    assert "СТО ФРАК-002-2026" in text and "erp.example.test/?section=quality&tab=instruments&si=СИ.034" in text
+    assert ("Результаты по полосам".upper() in text) == measured
     assert ("Замер не проведён" in text) != measured
+    assert "Утвердил" not in text and "Генеральный директор" not in text
     if measured:
-        assert "Замер 16.11.2026, Иван, ВАЦ Планар S50180, калибровка АКМ" in " ".join(text.split())
-        for gone in ("de-embedding", "27 C", "опорное", "Условия", "ILAC", "Погрешность", "относятся только"):
+        assert "ВАЦ Планар S50180" in text and "Калибровка АКМ №456" in text and "Развёртка 2 точки" in text
+        assert "Температура воздуха ____ °C" in text and "Время калибровки не указано" in text
+        assert "Поверка ВАЦ не указана" in text   # no VNA card in the registry: never invented
+        assert "КОНТРОЛЁР ОТК Иван фамилия, инициалы подпись 16.11.2026 дата" in text
+        for gone in ("de-embedding", "27 C", "опорное", "ILAC", "Погрешность", "относятся только"):
             assert gone not in text
         rows = list(band_rows(data))
         assert [row[0] for row in rows] == ["0,01–1", "0,01–3", "0,01–6"] + (["0,01–12", "0,01–18"] if stop == 18 else ["0,01–11"])
-        assert "Заключение" in text and "контроль характеристик" not in text
-        flat = " ".join(text.split())
-        assert ("Норма: MIL-PRF-55339/55 — КСВН ≤ 1,05 + 0,005·F в полосе 0,5–27 ГГц" in flat) == (impedance == 50)
-        assert ("Норма не назначена" in flat) == (impedance == 75)
+        assert "ЗАКЛЮЧЕНИЕ" in text and "контроль характеристик" not in text
+        assert ("Норма MIL-PRF-55339/55: КСВН ≤ 1,05 + 0,005·F в полосе 0,5–27 ГГц" in text) == (impedance == 50)
+        assert ("Норма не назначена" in text) == (impedance == 75)
+        assert ("НЕ ОЦЕНИВАЕТСЯ" in text) == (impedance == 75)
     if impedance == 75:
         assert "не для 50 Ом тракта" in text
+
+
+def test_sheet_conclusion_quotes_the_worst_point_its_norm_and_the_norm_plus_u():
+    """Owner-approved conclusion: ГОДЕН when the worst VSWR ≤ норма + U (one measurement decides), the three figures,
+    the next control by the round counter value and the counter now."""
+    from datetime import date
+
+    from app.modules.production.instrument_control import control_due
+    from app.modules.production.instrument_passport_sheet import sheet
+    from app.modules.production.instrument_public import public_passport
+
+    item, data = instrument(), characterization(measured_file())
+    control = control_due(date(2026, 11, 16), 4, date(2026, 11, 17), threshold=600, left=96)
+    projection = public_passport(item, rf(), data, today=date(2026, 11, 17), control=control)
+    result = sheet(item, rf(), data, projection, generated=datetime(2026, 11, 17, 9, 30), matings_now=504)
+    verdict = result.verdict
+    assert (verdict.stamp, verdict.use, verdict.band) == ("ГОДЕН", "применять до 18 ГГц", "полоса замера 0,01–18 ГГц")
+    vswr, loss, repeat = verdict.facts
+    # S22 = 0,025 at 18 GHz → КСВН 1,051; /55: 1,05 + 0,005·18 = 1,140; U (ред. 1 изм. 1) 0,029·1,14/1,2 = 0,028.
+    assert (vswr.caption, vswr.value, vswr.unit) == ("Худший КСВН (сторона 2)", "1,051", "на 18 ГГц")
+    assert vswr.refs == ("норма там ≤ **1,140**", "с U ВАЦ ±0,028: ≤ **1,168**")
+    assert (loss.caption, loss.value, loss.unit) == ("Худшие потери (S21/S12)", "0,175", "дБ на 18 ГГц")
+    assert repeat.value == "—" and repeat.refs == ("одно подключение",)
+    assert "".join(text for text, _ in verdict.next_parts) == \
+        "Следующий контроль: до 16.11.2027 или на 600-м сочленении — что раньше"
+    assert verdict.now == "сейчас 504 сочленения"
+    assert result.worst_cell == (1, 4)                      # side 2, band 0,01–18
+    assert [row[1] for row in result.band_rows] == ["КСВН, сторона 1 (S11)", "КСВН, сторона 2 (S22)", "Норма КСВН ≤",
+                                                    "Потери, дБ (худшее S21/S12)", "Норма потерь, дБ ≤"]
+    assert result.band_rows[2][2] == ("1,06", "1,07", "1,08", "1,11", "1,14")   # 1,055 → 1,06: half up at the edge
+    assert result.signer == "Иван" and result.document_id == "ПС-СИ.034-2026-11-16"
+
+
+def test_bench_file_names_the_registry_vna_kit_and_calibration_time():
+    from app.modules.production.instrument_norms import U_RED2_MARK
+    from app.modules.production.instrument_passport_sheet import short_person
+
+    header = ("! VNA serial=22090017; ACM serial=26140008\n"
+              "! Operator=Васильев Артемий; tool=ERP bench session 1; calibration=2026-12-04T07:08:00+00:00; check=\n"
+              "! Raw=ERP command 1; captured=2026-12-04T11:40:00+00:00\n! " + U_RED2_MARK + "\n")
+    data = characterization(measured_file(header=header, name="Замер ВАЦ S50180, АКМ, 04.12.2026, СИ.034.s2p"))
+    vna = replace(instrument(), id=uuid4(), inventory_number="СИ.002", name="Анализатор цепей векторный Планар S50180",
+                  serial_number="22090017", kind=InstrumentKind.MEASURING, verification_due=datetime(2027, 8, 20))
+    acm = replace(instrument(), id=uuid4(), inventory_number="СИ.104", name="Калибровочный модуль АКМ ACM2520-111",
+                  serial_number="26140008")
+    text = _pdf_text(passport_pdf(instrument(), rf(), data, generated=datetime(2026, 12, 4, 14, 51), registry=(vna, acm)))
+    for expected in ("ВАЦ Планар S50180 · СИ.002", "Поверка ВАЦ до 20.08.2027", "Калибровка АКМ ACM2520-111 · СИ.104",
+                     "Время калибровки 04.12.2026, 10:08", "0,015·КСВН² до 10 ГГц; 0,020·КСВН² выше 10 ГГц"):
+        assert expected in text
+    assert short_person("Васильев Артемий") == "Васильев А." and short_person("Иван") == "Иван"
 
 
 def test_chart_scales_follow_the_data_and_the_norm():
