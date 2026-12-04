@@ -229,7 +229,7 @@ def test_a_pair_that_cannot_be_split_refuses_the_sweep_in_words(env):
 
 def test_a_pair_is_refused_in_words(env):
     pair = pair_bench(env)
-    from tests.workflows.test_vna_bench_api import _port_adapters   # noqa: F401 — the bench without them is enough
+    from tests.workflows.test_vna_bench_api_more import _port_adapters   # noqa: F401 — the bench without them is enough
 
     def refused(**change):
         found = post(env, session_path(pair.view, "/plan"), {"target": {**pair.target, **change}})["refusal"] or {}
@@ -307,7 +307,7 @@ def test_guarded_norm_and_vswr():
 
 
 def test_a_kb_through_a_split_adapter_gets_a_wider_u(env, monkeypatch):
-    from tests.workflows.test_vna_bench_api import _adapter_assembly, _measure_adapter_assembly
+    from tests.workflows.test_vna_bench_api_more import _adapter_assembly, _measure_adapter_assembly
     task_id, adapter_id, content, file_name, _ = _adapter_assembly(env, monkeypatch)
     with env["sessions"]() as session:
         row = session.scalar(select(ProductionInstrumentFileRow).where(
