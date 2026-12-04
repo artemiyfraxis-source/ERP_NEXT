@@ -101,6 +101,8 @@ export type VnaBenchTarget =
     kit?: "SMA-MF06" | null;
     /** Цепочка оснастки и верхняя частота ниже, чем позволяют серия и норма; без них — «напрямую», по серии. */
     left?: VnaBenchFixture[] | VnaBenchFixture | null; right?: VnaBenchFixture[] | VnaBenchFixture | null; fmax_ghz?: number | null;
+    /** Парный переход (деление пары): карточка второго перехода B; instrument_id — первый (A). Без поля — обычный замер. */
+    pair_with?: string | null;
   }
   | {
     kind: "assembly"; task_id: string; task_number: string; position: number; serial: string | number | null; name: string;
@@ -151,6 +153,10 @@ export interface VnaBenchPlan {
   adapter_choices?: { port1: VnaBenchAdapterChoice[]; port2: VnaBenchAdapterChoice[] };
   /** Калибровка сеанса не годится КБ по шагу прил. А.2: шаг, на котором калибровать заново, МГц. */
   grid_step_mhz?: number | null;
+  /** Парный переход: чем можно дополнить выбранный переход (чужая серия стыкуется с его стороной); нет — выбора нет. */
+  pair_choices?: VnaBenchAdapterChoice[] | null;
+  /** Серия чужого разъёма пары («BNC») — для строки «меры серии … ещё не закуплены»; без неё — «этой серии». */
+  pair_series?: string | null;
 }
 
 export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
@@ -186,6 +192,26 @@ export interface VnaInstrumentCheck {
   line: string;
 }
 
+/** Половина пары: свой номер, вердикт и худший КСВН (result.halves). */
+export interface VnaBenchPairHalf {
+  number: string;
+  verdict: VnaBenchVerdictCode;
+  worst_vswr: number | null;
+  worst_mhz: number | null;
+  vswr_line?: string | null;
+  loss_line?: string | null;
+  /** Расширенная неопределённость деления пары (КСВН). */
+  split_u?: number | null;
+}
+
+/** Результат прогона парного перехода; у обычного замера его нет. */
+export interface VnaBenchPairResult {
+  halves?: VnaBenchPairHalf[] | null;
+  pair_file_id?: string | null;
+  /** Серия чужого разъёма, если сервер прислал её в результате. */
+  series?: string | null;
+}
+
 export interface VnaBenchItem {
   id: string;
   version: number;
@@ -201,6 +227,8 @@ export interface VnaBenchItem {
   recorded_at: string | null;
   /** Куда записано: «карточка СИ.035» / «FRX.831К.КБ1.3» (без заводского номера — «ПЗ-0001, изделие № 3»). */
   recorded_to: string | null;
+  /** Парный переход: две половины с вердиктами; нет — обычный замер. */
+  result?: VnaBenchPairResult | null;
   /** После записи СИ — его карточка для «Печать этикетки». */
   label_instrument_id?: string | null;
 }
