@@ -960,19 +960,39 @@ def test_state_poll_turns_a_lost_claimed_command_into_recovery(env):
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
 
 
-def test_state_poll_survives_a_stale_version_during_expiry(env):
-    """The session moved on after the claim: the writer's version check refuses, yet the poll still shows the state
-    (it used to answer 409 on every poll)."""
+def test_a_lost_command_of_a_session_that_moved_on_still_ends_in_recovery(env):
+    """The session's version changed after the claim: expiry used to refuse it for good (409 on every poll, abort and
+    close), so the session never reached recovery. Now the lost command becomes uncertain and the session recovers."""
     view, command = _claimed_and_lost(env)
     with env["sessions"]() as session:
         row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
         row.version += 1
-        before = row.state
         session.commit()
     after = state(env)
-    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == before != "recovery_required"
+    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
+    post(env, session_path(after, "/abort"), {"version": after["session"]["version"]})   # the way out is open
+
+
+def test_state_poll_survives_a_busy_lock_during_expiry(env, monkeypatch):
+    """The writer could not take the lock: the poll still shows the read-only state; the next poll retries."""
+    from app.modules.production.resource_claims import ResourcesBusy
+    from app.workflows import vna_bench_api
+
+    view, command = _claimed_and_lost(env)
+
+    def busy(*_args, **_kwargs):
+        raise ResourcesBusy("занято")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vna_bench_api, "_expire", busy)
+        after = state(env)
+        assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] != "recovery_required"
+        state(env)
     with env["sessions"]() as session:
         assert session.get(VnaCommandRow, UUID(command["id"])).status == "claimed"
+    assert state(env)["session"]["state"] == "recovery_required"
 
 
 def _stuck(env, view, operator_id=None):
@@ -1226,6 +1246,28 @@ def test_the_fence_holds_for_every_way_a_session_opens(env):
         with pytest.raises(Exception, match="ВАЦ ждёт восстановления"):   # the same serial on another card
             repository.refuse_unrestored(uuid4(), SERIAL)
         repository.refuse_unrestored(uuid4(), "other")
+
+
+def test_the_fence_finds_an_unrestored_session_behind_a_later_abort(env):
+    """A later aborted session of the same VNA must not hide an earlier one still waiting for its restore."""
+    _stopped(env)
+    _vna_gone(env)
+    fence = _close_without_vna(env, state(env))["restore_fence"]
+    with env["sessions"]() as db:
+        old = db.get(VnaSessionRow, UUID(fence["session_id"]))
+        later = env["clock"].now + timedelta(minutes=5)
+        db.add(VnaSessionRow(id=uuid4(), state="aborted", version=3, step=0, created_at=later, updated_at=later,
+                             operator_id=old.operator_id, machine_id=old.machine_id, purpose=old.purpose,
+                             instrument_id=old.instrument_id, instrument_serial=old.instrument_serial, task_id=None,
+                             operation_id=None, product_position=None, snapshot={}, steps=[]))
+        db.commit()
+        repository = VnaSessionRepository(db)
+        assert repository.unrestored(UUID(S2_INSTRUMENT), SERIAL).id == old.id
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления"):
+            repository.refuse_unrestored(UUID(S2_INSTRUMENT), SERIAL)
+    assert state(env)["restore_fence"]["session_id"] == fence["session_id"]
+    control_heartbeat(env["agent"], version="2.15.0")
+    assert post(env, "/sessions", expect=409)["detail"]["code"] == "vna_unrestored"
 
 
 def test_a_lost_device_answer_is_recovered_from_the_card(env):

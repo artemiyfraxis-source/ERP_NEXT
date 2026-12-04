@@ -395,6 +395,9 @@ Describe 'Управление ВАЦ: типовые команды и COM' {
         [IO.File]::Exists($owner.state_path) | Should Be $true   # the backup files are never deleted
         Assert-MockCalled Invoke-S2KitFile -Times 1 -Exactly -Scope It -ParameterFilter { $Direction -eq 'LOAD' }
         $script:ioLog.IndexOf('call ABORt') | Should BeLessThan $script:ioLog.IndexOf('set MMEMory.LOAD.STATe')
+        # As the abort op: the half-collected calibration is cleared before the backup loads.
+        $script:ioLog.IndexOf('call ABORt') | Should BeLessThan $script:ioLog.IndexOf('call SENSe(1).CORRection.COLLect.CLEar')
+        $script:ioLog.IndexOf('call SENSe(1).CORRection.COLLect.CLEar') | Should BeLessThan $script:ioLog.IndexOf('set MMEMory.LOAD.STATe')
         $script:posts.Count | Should Be 1
         $script:posts[0].method | Should Be 'Post'
         $script:posts[0].path | Should Be ('/api/stock/vna/sessions/' + $owner.session_id + '/restored-locally')
@@ -684,6 +687,24 @@ Describe 'Управление ВАЦ: основной цикл и блокир
         $script:order.Count | Should Be 2
         $script:order[0] | Should Be ('sync:' + [DateTime]::MinValue.Ticks)
         $script:order[1] | Should Be 'start'
+    }
+
+    It 'команда, полученная во время восстановления настроек, не прерывает его: исполнитель не останавливается (2.15.0)' {
+        Mock Update-VnaWorker {}
+        $script:command = New-ControlEnvelope prepare
+        Mock Get-MachineId { 'pc-1' }
+        Mock Invoke-ErpApi { @{ job = $script:command; poll_after_ms = 500 } }
+        Mock Invoke-ScanPollOnce { & $script:realScanPollOnce $Base $AuthToken $ScannerAddress }
+        Mock Stop-VnaWorker {}
+        Mock Start-VnaWorker {}
+        $restoreWorker = @{ process = $null; command = $null; restore = '99999999-9999-9999-9999-999999999999'; started = [DateTime]::UtcNow }
+        $script:VnaWorker = $restoreWorker
+        try {
+            Invoke-ScanPollOnce 'http://test' 'token' '' | Should Be 'active'
+            Assert-MockCalled Stop-VnaWorker -Times 0 -Exactly -Scope It
+            Assert-MockCalled Start-VnaWorker -Times 0 -Exactly -Scope It
+            $script:VnaWorker | Should Be $restoreWorker
+        } finally { $script:VnaWorker = $null }
     }
 
     It 'первый полный heartbeat после долгой команды сохраняет маршрут управления: наблюдение старше 10 с (2.14.1)' {
@@ -1105,20 +1126,47 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
         Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = '26030095'; restored = $true
             pending_local_restore = $true; state_hash = 'AA'; kit_hash = 'BB' }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        $script:logLines = New-Object 'Collections.Generic.List[string]'
+        Mock Write-Log { [void]$script:logLines.Add($Message) }
         Mock Invoke-VnaSessionApi { throw 'HTTP 503' }
         Sync-VnaReceipts 'http://test' 'token'
+        Sync-VnaReceipts 'http://test' 'token'   # within 30 s: no resend, no second log line
         (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        Assert-MockCalled Invoke-VnaSessionApi -Times 1 -Exactly -Scope It
+        @($script:logLines | Where-Object { $_ -match 'сервер не уведомлён' }).Count | Should Be 1
         $script:posted = @()
         Mock Invoke-VnaSessionApi { $script:posted += $Path; @{ ok = $true } }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
         Sync-VnaReceipts 'http://test' 'token'
         (Test-Path -LiteralPath $ownerPath) | Should Be $false
         $script:posted | Should Be @('/api/stock/vna/sessions/' + $script:command.session_id + '/restored-locally')
     }
-    It 'администратор снял блокировку в ERP (копия утеряна): owner.json и карантин этого сеанса снимаются (2.15.0)' {
+    It 'снятие блокировки в ERP при карантине без перезапуска S2VNA: owner.json и карантин остаются (2.15.0)' {
         $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
         $quarantinePath = Join-Path (Get-VnaControlRoot) 'quarantine.json'
         Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = '26030095'; restored = $false; pending_local_restore = $true }
+        # The restore worker was killed mid-COM: S2VNA, started before the quarantine, may still be loading the old state.
         Write-VnaJson $quarantinePath @{ session_id = $script:command.session_id; serial = '26030095'; created_at = [DateTime]::UtcNow.ToString('o') }
+        Mock Get-Process { [pscustomobject]@{ StartTime = [DateTime]::UtcNow.AddHours(-1) } }
+        $script:logLines = New-Object 'Collections.Generic.List[string]'
+        Mock Write-Log { [void]$script:logLines.Add($Message) }
+        $script:VnaOwnerStatusNext = [DateTime]::MinValue
+        Mock Invoke-VnaSessionApi {
+            $status = New-ControlStatus $script:command; $status.state = 'aborted'; $status.lease_held = $false
+            $status | Add-Member NoteProperty closed_unrestored $false; $status }
+        Sync-VnaReceipts 'http://test' 'token'
+        (Test-Path -LiteralPath $ownerPath) | Should Be $true
+        (Test-Path -LiteralPath $quarantinePath) | Should Be $true
+        ($script:logLines -join "`n") | Should Match 'снята в ERP, но идёт карантин — перезапустите S2VNA'
+        Remove-Item -LiteralPath $quarantinePath -Force
+    }
+    It 'администратор снял блокировку в ERP (копия утеряна): owner.json и карантин этого сеанса снимаются после перезапуска S2VNA (2.15.0)' {
+        $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'
+        $quarantinePath = Join-Path (Get-VnaControlRoot) 'quarantine.json'
+        Write-VnaJson $ownerPath @{ session_id = $script:command.session_id; serial = '26030095'; restored = $false; pending_local_restore = $true }
+        Write-VnaJson $quarantinePath @{ session_id = $script:command.session_id; serial = '26030095'; created_at = [DateTime]::UtcNow.AddHours(-1).ToString('o') }
+        Mock Get-Process { [pscustomobject]@{ StartTime = [DateTime]::UtcNow } }   # the operator restarted S2VNA
         $script:VnaOwnerStatusNext = [DateTime]::MinValue
         $script:closedUnrestored = $true
         Mock Invoke-VnaSessionApi {
@@ -1130,6 +1178,12 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         Sync-VnaReceipts 'http://test' 'token'
         (Test-Path -LiteralPath $ownerPath) | Should Be $false
         (Test-Path -LiteralPath $quarantinePath) | Should Be $false
+    }
+    It 'исполнитель восстановления получает 120 с и своё сообщение о таймауте, проверка прибора — 8 с (2.15.0)' {
+        Get-VnaWorkerDeadlineSec @{ command = $null; restore = $script:command.session_id } | Should Be 120
+        Get-VnaWorkerDeadlineSec @{ command = $null; restore = '' } | Should Be 8
+        Get-VnaWorkerTimeoutReason @{ command = $null; restore = $script:command.session_id } |
+            Should Be 'Восстановление настроек ВАЦ не завершилось за 120 с — карантин; перезапустите S2VNA'
     }
     It 'версия агента не ниже 2.15.0 — сервер разрешает «Закрыть без ВАЦ» только такому агенту' {
         ([version]$script:AgentVersion -ge [version]'2.15.0') | Should Be $true

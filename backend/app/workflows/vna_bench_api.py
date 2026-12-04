@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import re
+from time import monotonic
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -1219,6 +1220,21 @@ def _view_screen_id(row) -> str | None:
     return item.get("screen_id") if item.get("kind") == "view" else None
 
 
+EXPIRY_WARNING_EVERY_S = 600
+_expiry_warned: dict[UUID, float] = {}
+
+
+def _expiry_warning_due(session_id: UUID) -> bool:
+    """The /state expiry warning of a session at most once per 10 minutes (the screen polls every 2 s)."""
+    clock = monotonic()
+    for key in [k for k, at in _expiry_warned.items() if clock - at >= EXPIRY_WARNING_EVERY_S]:
+        del _expiry_warned[key]
+    if session_id in _expiry_warned:
+        return False
+    _expiry_warned[session_id] = clock
+    return True
+
+
 @router.get(PREFIX + "/state")
 def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: RecoveryFactory,
                 instrument_id: UUID | None = None):
@@ -1232,9 +1248,10 @@ def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: Rec
             try:
                 _expire(recovery, now, session_id=session_id)
             except (ResourcesBusy, SessionConflict) as error:
-                # A busy lease or a session that moved on since the claim: the next poll retries; the screen still
-                # gets its state instead of a 409 on every poll.
-                LOG.warning("ВАЦ: просроченную сессию %s не перевели в восстановление: %s", session_id, error)
+                # Safety net: a busy lock or a concurrent change — the next poll retries; the screen still gets its
+                # state instead of a 409/503 on every poll. Logged once per session per 10 minutes.
+                if _expiry_warning_due(session_id):
+                    LOG.warning("ВАЦ: просроченную сессию %s не перевели в восстановление: %s", session_id, error)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
 

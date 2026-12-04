@@ -636,7 +636,7 @@ export function VnaBench({ canEdit, connection, otkSerial }: { canEdit: boolean;
     {fence && <div className="vna-bench-command" role="status">
       <span>{`ВАЦ ${fence.note}: сеанс закрыт без ВАЦ${fence.closed_at ? ` ${formatMoment(fence.closed_at)}` : ""}`
         + `${fence.closed_by ? ` (${fence.closed_by})` : ""}. Настройки вернутся автоматически, когда ВАЦ подключат к ПК ${fence.pc}; `
-        + "до этого новый сеанс на этом приборе не откроется."}</span>
+        + `до этого новый сеанс на этом приборе не откроется, а ПК ${fence.pc} занят управлением ВАЦ — сканы на нём ждут.`}</span>
       {canEdit && fence.can_waive_restore && <button type="button" className="secondary small" disabled={Boolean(busy)}
         onClick={() => {
           if (window.confirm("Снять блокировку без возврата настроек? Настройки оператора на S2VNA не вернутся — проверьте их на "

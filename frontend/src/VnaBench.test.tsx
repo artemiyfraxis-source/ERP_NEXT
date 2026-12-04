@@ -690,6 +690,7 @@ it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets 
   expect(await screen.findByText(/ВАЦ ждёт восстановления настроек прошлого сеанса: сеанс закрыт без ВАЦ 03.12 15:31 \(Артемий\)/))
     .toBeInTheDocument();
   expect(screen.getByText(/когда ВАЦ подключат к ПК ОТК-121/)).toBeInTheDocument();
+  expect(screen.getByText(/ПК ОТК-121 занят управлением ВАЦ — сканы на нём ждут\./)).toBeInTheDocument();
   const label = "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)";
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: label }));

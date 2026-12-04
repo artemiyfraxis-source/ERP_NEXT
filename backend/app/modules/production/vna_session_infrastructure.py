@@ -221,14 +221,17 @@ class VnaSessionRepository:
             match, VnaSessionRow.state.not_in(domain.TERMINAL)).limit(1)) is not None
 
     def unrestored(self, instrument_id: UUID | None, serial: str = "") -> VnaSessionRow | None:
-        """The instrument's latest aborted session, when it was closed without its VNA and is still not restored or
-        waived (`domain.closed_unrestored`); otherwise None."""
+        """The instrument's latest aborted session that was closed without its VNA and is still not restored or
+        waived (`domain.closed_unrestored`); otherwise None. Any such session counts, not only the newest aborted
+        one: a later abort on the same VNA must not hide an earlier unrestored backup."""
         match = VnaSessionRow.instrument_id == instrument_id
         if serial:
             match = match | (VnaSessionRow.instrument_serial == serial)
-        row = self.session.scalar(select(VnaSessionRow).where(match, VnaSessionRow.state == "aborted")
-                                  .order_by(VnaSessionRow.updated_at.desc(), VnaSessionRow.created_at.desc()).limit(1))
-        return row if row is not None and domain.closed_unrestored(row.state, row.snapshot) else None
+        # Only the aborted rows that carry `unrestored` (rare: each one was a close without the VNA) leave the DB.
+        rows = self.session.scalars(select(VnaSessionRow).where(
+            match, VnaSessionRow.state == "aborted", VnaSessionRow.snapshot["unrestored"].as_string().is_not(None))
+            .order_by(VnaSessionRow.updated_at.desc(), VnaSessionRow.created_at.desc()))
+        return next((row for row in rows if domain.closed_unrestored(row.state, row.snapshot)), None)
 
     def refuse_unrestored(self, instrument_id: UUID | None, serial: str = "") -> None:
         """The one fence of every new session (bench, Arinst, ОТК measurement — all go through `create`)."""
@@ -407,7 +410,9 @@ class VnaSessionRepository:
             row = self.get(command.session_id)
             if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
                 continue   # a long profile (А.2, up to the VNA's maximum) has more time
-            self.expect(row, command.expected_version, command.expected_step)
+            # No `expect` here: a session that moved on since the claim (version or step) would refuse it for good — the
+            # session never reached recovery and every abort/close answered 409. The answer is lost either way, so the
+            # command becomes uncertain and the session goes to recovery from its current version.
             changes = dict(snapshot=bench.arinst_invalidated(row.snapshot, "Исход команды неизвестен")) if protocol(row) == 3 else {}
             self._change(row, now, state="recovery_required", error="Ответ ВАЦ потерян; требуется остановка и восстановление", **changes)
             command.status, command.finished_at = "uncertain", now
