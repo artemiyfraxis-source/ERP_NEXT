@@ -1605,7 +1605,8 @@ def record_delivery(command: RecordDeliveryCommand, uow: UnitOfWork) -> tuple[Pr
 
 
 def cancel_delivery(command: CancelDeliveryCommand, uow: UnitOfWork) -> ProductionTask:
-    """Отмена ошибочной сдачи: строка остаётся с отметкой; выполненное задание с недостачей — снова «Запущено»."""
+    """Отмена ошибочной сдачи: строка остаётся с отметкой; выполненное задание с недостачей — снова «Запущено».
+    Закрытое по отгрузке остаётся «Выполнено»: его основание — отгрузка, а не сданное площадкой."""
     with uow:
         task = _locked(command.task_id, command.expected_version, uow)
         deliveries = uow.deliveries.for_task(task.id)
@@ -1619,7 +1620,8 @@ def cancel_delivery(command: CancelDeliveryCommand, uow: UnitOfWork) -> Producti
         uow.deliveries.save(replace(delivery, cancelled_at=command.now, cancelled_by=command.actor.name))
         total = delivered_total(deliveries) - delivery.quantity
         updated = (
-            task.reopen() if task.status is ProductionStatus.DONE and total < task.quantity
+            task.reopen() if (task.status is ProductionStatus.DONE and total < task.quantity
+                              and task.finish_basis is not FinishBasis.SHIPMENT)
             else replace(task, version=task.version + 1)
         )
         uow.production.add(updated)
