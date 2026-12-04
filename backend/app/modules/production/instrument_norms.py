@@ -305,18 +305,55 @@ def item_spec(name: str, model: str, rf: RfDetails = RfDetails()) -> ItemSpec | 
     return spec
 
 
+SERIES_NORM = "норма серии: "
+
+
+def _connector_norm(port, rows: list[dict]) -> dict | None:
+    """The series norm of one connector (rf-norms.json `series_norms`); a BNC needs its 50 Ом stated on the card."""
+    row = next((row for row in rows if row["series"] == port.series), None)
+    if row is None:
+        return None
+    if port.impedance_ohm is None:
+        return None if row.get("impedance_known") else row
+    return row if port.impedance_ohm == row["impedance_ohm"] else None
+
+
+def _joined(texts) -> str:
+    return "; ".join(dict.fromkeys(text for text in texts if text))
+
+
+def _by_series(rf: RfDetails, temperature: bool) -> ItemSpec | None:
+    """Series norm of a no-name adapter (owner 04.12.2026): both connectors must have one; the pair gets the smaller
+    resource and the common temperature range. Never a VSWR norm — that stays the assigned one."""
+    if rf.role != "adapter" or len(rf.interfaces) != 2:
+        return None
+    rows = [_connector_norm(port, norms_data().get("series_norms", [])) for port in rf.interfaces]
+    if None in rows:
+        return None
+    source = _joined(row["mating_source"] for row in rows)
+    spec = ItemSpec(source, mating_resource=min(row["mating_resource"] for row in rows), mating_source=source)
+    if temperature:
+        spec = replace(spec, temp_min_c=max(row["temp_min_c"] for row in rows), temp_max_c=min(row["temp_max_c"] for row in rows),
+                       temp_source=_joined(row["temp_source"] for row in rows))
+    return spec
+
+
 def _series_spec(name: str, model: str, rf: RfDetails) -> ItemSpec | None:
-    """Temperature and resource of the assigned norm's source; a maker's article tag beats its series data."""
+    """Temperature and resource of the assigned norm's source; a maker's article tag beats its series data. Without an
+    assigned norm, or a type norm without a cycle count, the connector series' norm (`series_norms`) fills the gap."""
     entry = catalog().get(getattr(rf, "norm_id", "") or "")
     if entry is None:
-        return None
+        return _by_series(rf, temperature=True)
     holder = entry.holder or {}
     if entry.level != "maker":
-        source = entry.norm.reference
+        source = SERIES_NORM + entry.norm.reference
         temp = holder.get("temp_min_c") is not None
         resource = holder.get("mating_resource")
-        return ItemSpec(source, holder.get("temp_min_c"), holder.get("temp_max_c"), source if temp else "",
+        spec = ItemSpec(entry.norm.reference, holder.get("temp_min_c"), holder.get("temp_max_c"), source if temp else "",
                         resource, source if resource else "")
+        # ESCC 3402/003 sets no cycle count and its temperature depends on the variant: only the resource is filled.
+        series = None if resource else _by_series(rf, temperature=False)
+        return replace(spec, mating_resource=series.mating_resource, mating_source=series.mating_source) if series else spec
     resource = (entry.group or {}).get("mating_resource")
     source = holder["source"]
     spec = dict(temp_min_c=holder.get("temp_min_c"), temp_max_c=holder.get("temp_max_c"),

@@ -46,7 +46,9 @@ def test_mil_sheet_by_connector_pair_with_formula():
 def test_no_norm_unless_assigned_no_run_time_fallback(details):
     # Even an ADP1A by name or an SMA pair with a MIL sheet gets no norm until one is assigned to the item.
     assert norm_for("Переход ADP1A-35F-35F", "ADP1A-35F-35F", details) is None
-    assert item_spec("Переход ADP1A-35F-35F", "", details) is None
+    # Resource and temperature: only the connector series' norm (owner 04.12.2026), never the ADP1A maker's data by name.
+    spec = item_spec("Переход ADP1A-35F-35F", "", details)
+    assert spec is None or (spec.mating_resource, spec.temp_max_c) == (500, 165)
     assert assess(summary({0.01: 1.02, 18: 1.04}), None).verdict == \
         "Норма не назначена — заключение о соответствии не выдаётся"
 
@@ -123,11 +125,40 @@ def test_item_spec_tag_over_datasheet_and_mil_default():
     assert (tag.temp_min_c, tag.temp_max_c, tag.mating_resource) == (-60, 85, 3000)
     assert tag.temperature_line == "−60…+85 °C" and "бирка на изделии" in tag.temp_source
     series = item_spec("ADP1A-35M-35F", "", pair("3.5mm", "3.5mm", norm="adp1a-35"))
-    assert (series.temp_max_c, series.mating_resource) == (110, 3000)
+    assert (series.temp_min_c, series.temp_max_c, series.mating_resource) == (-60, 85, 3000)  # РЭ табл. 2.6, not +110
+    assert "табл. 2.5–2.7" in series.temp_source
+    mixed = item_spec("ADP1A-NM-35F", "", pair("N", "3.5mm", norm="adp1a-n-35"))
+    assert (mixed.temp_max_c, mixed.mating_resource) == (85, 3000)  # РЭ табл. 2.7
+    assert item_spec("ADP1A-NM-NF", "", pair("N", "N", norm="adp1a-n")).mating_resource == 5000  # табл. 2.5
     stock = item_spec("Переходник S-322", "S-322", pair("SMA", "SMA", norm="mil-55339-55"))
     assert (stock.temp_min_c, stock.temp_max_c, stock.mating_resource) == (-65, 165, 500)
-    assert stock.temp_source == stock.mating_source == "MIL-PRF-55339/55"
-    assert item_spec("Переходник", "", pair("RP-SMA", "SMA")) is None
+    assert stock.temp_source == stock.mating_source == "норма серии: MIL-PRF-55339/55"
+
+
+def test_series_norm_fills_no_name_adapters_owner_0412():
+    rp = item_spec("Переходник S-A311", "", pair("RP-SMA", "SMA"))  # no VSWR norm, but the SMA series' resource
+    assert (rp.temp_min_c, rp.temp_max_c, rp.mating_resource) == (-65, 165, 500)
+    assert rp.mating_source.startswith("по серии SMA (RP-SMA — обратная полярность)") and "норма серии SMA" in rp.mating_source
+    assert norm_for("Переходник S-A311", "", pair("RP-SMA", "SMA")) is None
+    # ESCC 3402/003: no cycle count, temperature by variant (unknown) — resource from the series, temperature empty.
+    escc = item_spec("Переходник S-322", "", pair("SMA", "SMA", norm="escc-3402-003-sma"))
+    assert (escc.mating_resource, escc.temp_min_c, escc.temp_source) == (500, None, "")
+    assert escc.title == "ESCC 3402/003" and "MIL-PRF-55339" in escc.mating_source
+    bnc = item_spec("Переходник B-312", "", pair("BNC", "BNC", norm="iec-61169-8-bnc"))
+    assert (bnc.temp_min_c, bnc.temp_max_c, bnc.mating_resource) == (-40, 155, 500)
+    assert bnc.mating_source.startswith("норма серии: IEC 61169-8")
+    sb = item_spec("Переходник SB-312", "", pair("SMA", "BNC"))  # no MIL sheet for these genders: common range
+    assert (sb.temp_min_c, sb.temp_max_c, sb.mating_resource) == (-40, 155, 500)
+
+
+@pytest.mark.parametrize("details", [
+    pair("BNC", "BNC", ohm=75), pair("BNC", "BNC", ohm=None),   # 75 Ом or unknown — IEC 61169-8 is BNC 50 Ом only
+    pair("F", "F", ohm=75), pair("N", "тип III"), pair("SMA", "3.5mm"),   # a series without a norm leaves the pair empty
+    replace(pair("SMA", "SMA"), role="vna"),                      # only adapters take a series norm
+    pair("N", "тип III", norm="planar-c50nmiiim-2"), pair("SMA", "N", norm="planar-c50smnm-2")])  # maker: its passport only
+def test_series_norm_never_invents(details):
+    spec = item_spec("Переходник", "", details)
+    assert spec is None or (spec.mating_resource, spec.temp_min_c) == (None, None)
 
 
 def test_instrument_card_resource_wins_when_present():

@@ -109,6 +109,18 @@ def test_one_port_load_and_unknown_resource_have_only_side_a(production_api):
     assert refused.status_code == 422 and "Сторона B" in refused.json()["detail"]
 
 
+def test_counter_takes_the_series_norm_when_the_card_has_no_resource(production_api):
+    # Owner 04.12.2026: a no-name RP-SMA adapter counts against the SMA series' 500, not «Ресурс не указан».
+    client, _ = production_api
+    rp = [{"series": "RP-SMA", "body": "вилка", "center": "гнездо"}, {"series": "SMA", "body": "розетка", "center": "гнездо"}]
+    item = create(client, number="СИ.076", name="Переходник RP-SMA–SMA S-A311", interfaces=rp, resource=None)
+    snapshot = post(client, item, end="A", delta=400, kind="manual").json()
+    assert snapshot["resource"] == 500 and snapshot["status"] == "warning"
+    f = [{"series": "F", "body": "розетка", "center": "гнездо", "impedance_ohm": 75}] * 2
+    other = create(client, number="СИ.020", name="Переходник F-322", interfaces=f, resource=None)
+    assert client.get(f"/api/production/instruments/{other}/matings").json()["resource"] is None
+
+
 def test_viewer_reads_but_cannot_write(production_api):
     client, _ = production_api
     item = create(client)
