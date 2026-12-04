@@ -30,10 +30,13 @@ def test_next_control_is_the_earlier_of_twelve_months_and_hundred_matings():
     assert control_due(MEASURED, 0, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
     assert control_due(MEASURED, None, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
     # Owner 04.12.2026: with the counter read, the absolute value at which control is due — it never goes stale.
-    counted = control_due(MEASURED, 3, date(2026, 12, 4), threshold=112)
-    assert counted.short == "Контроль: до 16.11.2027 или на 112-м сочл."
-    assert counted.label_line == "следующий контроль: 16.11.2027 или на 112-м сочленении"
-    assert control_due(MEASURED, 100, date(2026, 12, 4), threshold=112).short == "КОНТРОЛЬ ПРОСРОЧЕН"
+    # A round value (owner 04.12.2026: «не надо писать 112»): the next hundred above the counter at the measurement.
+    counted = control_due(MEASURED, 3, date(2026, 12, 4), threshold=100, left=85)
+    assert counted.short == "Контроль: до 16.11.2027 или на 100-м сочл."
+    assert counted.label_line == "следующий контроль: 16.11.2027 или на 100-м сочленении"
+    assert counted.matings_left == 85 and not counted.overdue
+    reached = control_due(MEASURED, 88, date(2026, 12, 4), threshold=100, left=0)
+    assert reached.overdue and reached.short == "КОНТРОЛЬ ПРОСРОЧЕН"
 
     by_matings = control_due(MEASURED, 100, date(2026, 12, 1))  # long before the date
     assert by_matings.overdue and by_matings.matings_left == 0
@@ -101,8 +104,8 @@ def _check_card_label_passport(client, item):
     from app.workflows import instrument_labels
 
     card = client.get(f"/api/production/instruments/{item}/matings").json()
-    assert card["control"] == {"measured_on": "2026-11-16", "due_on": "2027-11-16", "matings_since": 0, "matings_left": 100,
-                               "overdue": False, "line": "следующий контроль до 16.11.2027 или ещё 100 сочленений из 100 — что раньше"}
+    assert card["control"] == {"measured_on": "2026-11-16", "due_on": "2027-11-16", "matings_since": 0, "matings_left": 93,
+                               "overdue": False, "line": "следующий контроль до 16.11.2027 или ещё 93 сочленения из 100 — что раньше"}
     # The busier side decides: A 60 + 40, B 30.
     assert post(client, item, end="A", delta=60, kind="manual").json()["control"]["matings_left"] == 40
     assert post(client, item, end="B", delta=30, kind="manual").json()["control"]["matings_since"] == 60

@@ -91,8 +91,9 @@ def instrument_control(session, instrument_id: UUID, today: date,
     if measured is None:
         return None
     matings = MatingRepository(session)
+    threshold, left = matings.control_limit(instrument_id, measured.measured_on)
     return control_due(measured.measured_on, matings.matings_since(instrument_id, measured.measured_on), today,
-                       matings.control_threshold(instrument_id, measured.measured_on))
+                       threshold, left)
 
 
 def control_result(control: ControlDue | None) -> dict | None:
@@ -152,10 +153,12 @@ class MatingRepository:
             .group_by(row.side)).all()
         return max((max(0, int(total or 0)) for _, total in totals), default=0)
 
-    def control_threshold(self, instrument_id: UUID, measured_on: date) -> int:
-        """The counter value at which the mating limit of control is reached (owner 04.12.2026: «на 112-м сочл.»):
-        per side, its counter at the start of the measurement day plus RECHECK_MATINGS; the side that reaches it first
-        (fewest left, then the lower value). Without any counter entry — RECHECK_MATINGS."""
+    def control_limit(self, instrument_id: UUID, measured_on: date) -> tuple[int, int | None]:
+        """The counter value at which the mating limit of control is reached, and the matings left to it. Owner
+        04.12.2026: a round value, never «на 112-м» — per side, the next multiple of RECHECK_MATINGS above its counter
+        at the start of the measurement day (12 → 100, 100 → 200), so control never comes later than RECHECK_MATINGS
+        matings after the measurement; the side that reaches it first (fewest left, then the lower value). Without any
+        counter entry — RECHECK_MATINGS, left unknown."""
         row = InstrumentMatingRow
         since = dict(self.session.execute(
             select(row.side, func.sum(row.delta))
@@ -165,9 +168,13 @@ class MatingRepository:
         candidates = []
         for side in sides:
             _, total, _ = self._last(instrument_id, side)
-            done = max(0, int(since.get(side) or 0))
-            candidates.append((RECHECK_MATINGS - done, total - done + RECHECK_MATINGS))
-        return min(candidates)[1] if candidates else RECHECK_MATINGS
+            start = max(0, total - max(0, int(since.get(side) or 0)))
+            threshold = (start // RECHECK_MATINGS + 1) * RECHECK_MATINGS
+            candidates.append((max(0, threshold - total), threshold))
+        if not candidates:
+            return RECHECK_MATINGS, None
+        left, threshold = min(candidates)
+        return threshold, left
 
     def append(self, instrument_id: UUID, *, end: str, delta: int, kind: str, note: str, source: str | None,
                actor: str, now: datetime, version: int | None = None) -> InstrumentMatingRow:

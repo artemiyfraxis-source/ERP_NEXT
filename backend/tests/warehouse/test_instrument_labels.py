@@ -215,13 +215,13 @@ def test_verdict_is_white_on_black_in_the_header_and_an_unmeasured_card_prints_n
     assert badge.invert and badge.align == "right"
     measured = instrument_content("СИ.009", "Переход коаксиальный ADP1A-35F-35F", **{
         **SI009, "connector_line": "3,5 мм розетка – 3,5 мм розетка", "mating_resource": 3000, "temp_min_c": -60,
-        "temp_max_c": 85, "verdict_line": "Годен до 6 ГГц", "control_short": "Контроль: до 04.12.2027 или на 112-м сочл."})
+        "temp_max_c": 85, "verdict_line": "Годен до 6 ГГц", "control_short": "Контроль: до 04.12.2027 или на 100-м сочл."})
     assert [measured.value(f"info_{n}") for n in (1, 2, 3)] == [
         "Зав. № N8B140", "Изготовитель: Планар", "Ресурс 3000 сочл. · −60…+85 °C"]
     layout = render(template, measured, settings)
     assert measured.value("verdict_badge") == "ГОДЕН ДО 6 ГГц"   # capitals, the unit as written
     for text in ("ГОДЕН ДО 6 ГГц", "Переход коаксиальный ADP1A-35F-35F", "Изготовитель: Планар",
-                 "Контроль: до 04.12.2027 или на 112-м сочл."):
+                 "Контроль: до 04.12.2027 или на 100-м сочл."):
         assert text in layout.texts
     assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
     # The longest badge fits the header too.
