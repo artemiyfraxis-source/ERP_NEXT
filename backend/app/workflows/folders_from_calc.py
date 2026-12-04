@@ -62,13 +62,15 @@ def find_folder(reader: ParentReader, calc_source: str) -> FolderFound:
 
 
 def save_folder(techcards_factory, production_factory, project: str, url: str, actor: Actor, now: datetime,
-                *, found_by_calc: bool = False) -> str:
+                *, found_by_calc: bool = False, note: str = "", only_if_empty: bool = False) -> str:
     """Сохранить `folder_url` набора: версия +1 и запись в журнал проекта. Тот же путь, что у ручной правки."""
     with techcards_factory() as uow:
         current = uow.kitsets.get(project)
         if current is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
         before = current.folder_url
+        if only_if_empty and before:  # проверка внутри той же транзакции: заданную папку не перезаписываем
+            return before
         if url != before:
             uow.kitsets.save(replace(
                 current, folder_url=url, version=current.version + 1, updated_at=now, updated_by=actor.name,
@@ -78,6 +80,8 @@ def save_folder(techcards_factory, production_factory, project: str, url: str, a
         text = f"Папка проекта: {before or 'не задана'} → {url or 'ссылка убрана'}"
         if found_by_calc:
             text += " (папка найдена по расчёту)"
+        if note:
+            text += f" ({note})"
         add_plan_event(AddPlanEventCommand(
             project=current.project, kind="note", blocker="", text=text, deadline=None,
             known_projects=(current.project,), actor=actor, now=now,
