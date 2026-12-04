@@ -2,11 +2,12 @@
 
 from datetime import datetime, timedelta
 import hashlib
+import json
 import re
 from typing import Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid, delete, or_, select, update
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -62,6 +63,11 @@ class PrinterRow(Base):
     queue_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Why the agent holds this marking queue (0203): the peel-off check failed. Empty — no hold.
     hold: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    # A document queue's аппарат on USB (0244, agent 2.15.1): Windows keeps the queue when the МФУ is unplugged, so `present`
+    # says nothing about the device. True/False — a present USBPRINT device on the queue's port; NULL — unknown.
+    connected: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # ERP document job ids still waiting in this Windows queue (0244): a JSON list of UUID strings, at most 50.
+    queued: Mapped[str] = mapped_column(Text, nullable=False, default="[]", server_default="[]")
 
 
 def printer_heartbeat(uow, machine_id, printers, now):
@@ -76,7 +82,20 @@ def printer_heartbeat(uow, machine_id, printers, now):
             row.driver, row.port, row.kind = item["driver"], item["port"], item["kind"]
             row.present, row.last_seen = item["present"], now
             row.hold = " ".join(str(item.get("hold") or "").split())[:500]
+            # An older agent omits both: unknown, nothing known in the queue.
+            connected = item.get("connected")
+            row.connected = connected if isinstance(connected, bool) else None
+            row.queued = json.dumps([str(job) for job in (item.get("queued") or [])][:50])
         uow.commit()
+
+
+def queued_jobs(row: PrinterRow) -> set[str]:
+    """ERP job ids the agent last saw in this Windows queue (0244); a damaged value reads as none."""
+    try:
+        values = json.loads(row.queued or "[]")
+    except ValueError:
+        return set()
+    return {str(value) for value in values} if isinstance(values, list) else set()
 
 
 def printer_online(session, machine_id, name, now, kind="gdi_png"):

@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import io
+import json
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -125,7 +126,8 @@ def test_a_plain_scan_carries_its_options_is_never_read_and_never_reaches_the_up
     assert admin.delete(f"/api/stock/receipts/scan-jobs/{job['id']}", headers=_csrf(admin)).status_code == 404
     card = admin.get(CARD).json()
     assert [scan["id"] for scan in card["scans"]] == [job["id"]]
-    assert card["online"] and card["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": True, "alias": False}]
+    assert card["online"] and card["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": True, "connected": None,
+                                                  "alias": False}]
 
 
 def test_the_next_sheet_joins_the_scan_it_continues_into_one_pdf(stand):
@@ -268,8 +270,94 @@ def test_the_printer_queue_must_be_reported_now(stand):
     admin, agent, _clock, _sessions, _read = stand
     beat(agent, printers=[{"name": "TSC MB341", "kind": "tspl"}])  # agent before 2.12.0: no document printer
     assert _print(admin, _pdf()).status_code == 422
-    assert admin.get(CARD).json()["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": False, "alias": False}]
+    assert admin.get(CARD).json()["printers"] == [{"name": MFP, "driver": "Pantum BM2300 Series", "present": False, "connected": None,
+                                                   "alias": False}]
 
+
+
+# --- honest МФУ state (0244, agent 2.15.1; ПК ОТК 04.12.2026: Windows kept the queue with the МФУ unplugged) -------------
+
+
+def _mfp(connected=None, queued=None, **extra) -> dict:
+    item = {"name": MFP, "kind": "document", "driver": "Pantum BM2300 Series", "port": "USB002", **extra}
+    if connected is not None:
+        item["connected"] = connected
+    if queued is not None:
+        item["queued"] = queued
+    return item
+
+
+def _row(sessions) -> PrinterRow:
+    with sessions() as session:
+        return session.get(PrinterRow, (PC, MFP))
+
+
+def test_the_heartbeat_stores_the_usb_state_and_the_queued_jobs_and_an_old_agent_clears_them(stand):
+    _admin, agent, _clock, sessions, _read = stand
+    job = uuid4()
+    beat(agent, printers=[_mfp(True, [str(job), "не id", job.hex.upper(), 7])], version="2.15.1")
+    row = _row(sessions)
+    assert (row.connected, json.loads(row.queued)) == (True, [str(job)]), "junk dropped, one id once, never a refusal"
+
+    many = [str(uuid4()) for _ in range(60)]
+    beat(agent, printers=[_mfp("да", many)], version="2.15.1")
+    row = _row(sessions)
+    assert row.connected is None, "a wrong type reads as unknown"
+    assert json.loads(row.queued) == many[:50]
+
+    beat(agent, printers=[_mfp(False, [])], version="2.15.1")
+    assert (_row(sessions).connected, _row(sessions).queued) == (False, "[]")
+    beat(agent, printers=[_mfp(True, [str(job)])], version="2.15.1")
+    beat(agent)  # an agent before 2.15.1 sends neither field
+    assert (_row(sessions).connected, _row(sessions).queued) == (None, "[]")
+
+
+def _spooled(admin, agent) -> str:
+    assert _print(admin, _pdf()).status_code == 200
+    taken = _claim_doc(agent)
+    assert _report(agent, taken).json()["status"] == "spooled"
+    return taken["id"]
+
+
+def test_the_mfp_card_tells_an_unplugged_mfp_and_the_jobs_waiting_in_the_pc_queue(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    sent = _spooled(admin, agent)
+    pending = _print(admin, _pdf(), name="Второй.pdf").json()["id"]
+    beat(agent, printers=[_mfp(False, [sent, pending])], version="2.15.1")
+    card = admin.get(CARD).json()
+    assert card["printers"][0]["connected"] is False
+    waiting = {job["id"]: job["in_pc_queue"] for job in card["prints"]}
+    assert waiting == {sent: True, pending: False}, "only a job handed to Windows waits in the PC's queue"
+
+    beat(agent, printers=[_mfp(True, [])], version="2.15.1")  # plugged back in: the queue printed
+    card = admin.get(CARD).json()
+    assert card["printers"][0]["connected"] is True
+    assert {job["id"]: job["in_pc_queue"] for job in card["prints"]} == {sent: False, pending: False}
+
+    beat(agent, printers=[_mfp(False, [sent])], version="2.15.1")
+    beat(agent, printers=[{"name": "TSC MB341", "kind": "tspl", "driver": "TSC MB341", "port": "USB001"}], version="2.15.1")
+    card = admin.get(CARD).json()  # the queue is gone from Windows: what it held is not known any more
+    assert card["printers"][0]["connected"] is None and not card["prints"][-1]["in_pc_queue"]
+
+
+def test_an_offline_or_stale_agent_says_nothing_about_usb_or_the_pc_queue(stand):
+    admin, agent, clock, _sessions, _read = stand
+    sent = _spooled(admin, agent)
+    beat(agent, printers=[_mfp(False, [sent])], version="2.15.1")
+    assert admin.get(CARD).json()["prints"][0]["in_pc_queue"] is True
+    clock.now += timedelta(minutes=4)  # longer than LIVE_FOR: the agent is offline, its report is stale
+    card = admin.get(CARD).json()
+    assert not card["online"]
+    assert card["printers"][0]["connected"] is None and card["prints"][0]["in_pc_queue"] is False
+    assert card["prints"][0]["status"] == "spooled"
+
+
+def test_an_old_agent_leaves_the_usb_state_unknown(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    sent = _spooled(admin, agent)
+    card = admin.get(CARD).json()
+    assert card["printers"][0]["connected"] is None
+    assert [(job["id"], job["in_pc_queue"]) for job in card["prints"]] == [(sent, False)]
 
 # --- label printer card ----------------------------------------------------------------------------------------
 
