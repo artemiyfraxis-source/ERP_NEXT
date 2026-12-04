@@ -58,8 +58,8 @@ it("loads the measuring tab from the canonical registry and resolves a legacy eq
   });
   render(<ReferencesPage principal={admin} initialTab="ob_measuring" />);
   const dialog = await screen.findByRole("dialog", { name: "Средство измерений: Линейка поверочная" });
-  expect(within(dialog).getByLabelText("Инв. №")).toHaveValue("СИ.118");
-  expect(within(dialog).getByLabelText("Наименование")).toBeDisabled();
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("СИ.118 · Линейка поверочная");
+  expect(within(dialog).queryByLabelText("Наименование")).not.toBeInTheDocument();
   expect(new URLSearchParams(window.location.search).get("equipment")).toBe(canonical.id);
   expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("1 записей · 1 шт.");
   expect(requests).toContain("/api/references/instruments");

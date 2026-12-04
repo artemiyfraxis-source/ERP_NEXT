@@ -150,6 +150,34 @@ def test_only_the_administrator_grants_and_the_card_shows_the_preview(production
     assert client.post(f"/api/production/instruments/{item}/concession/withdraw").status_code == 403
 
 
+
+def test_the_card_reads_the_label_grid_and_takes_the_newest_measurement_as_reference(production_api):
+    """The card's «Применение» table is the label's grid (bands within the range, round limits) with the norm at each
+    edge; «Замеры на ВАЦ» list every `.s2p`; the reference is the newest unless one is marked (owner 04.12.2026)."""
+    client, _ = production_api
+    item, _ = _measured_card(client)
+    _quality()
+    state = client.get(f"/api/production/instruments/{item}/concession").json()
+    assert [(b["stop_ghz"], b["vswr"], b["norm_vswr"]) for b in state["measured"]["bands"]] == [
+        (1, 1.05, 1.108), (3, 1.05, 1.124), (6, 1.1, 1.148)]
+    assert all(b["loss_db"] is not None for b in state["measured"]["bands"])
+    first = state["measured"]["file_id"]
+    assert state["measurements"] == [dict(file_id=first, vna="S50180", verdict=None, worst_vswr=None, worst_mhz=None)]
+    assert state["reference"] == dict(file_id=first, auto=True)
+
+    newer = s2p(EXCESS, name="Замер ВАЦ S50180, АКМ, 02.12.2026, СИ.034.s2p")
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 23, 9, 0)
+    assert client.post(f"/api/production/instruments/{item}/files", json={
+        "kind": "Прочее", "file_name": newer.file_name,
+        "content_base64": base64.b64encode(newer.content).decode()}).status_code == 200
+    state = client.get(f"/api/production/instruments/{item}/concession").json()
+    second = state["measured"]["file_id"]
+    assert [m["file_id"] for m in state["measurements"]] == [second, first]
+    assert state["reference"] == dict(file_id=second, auto=True)
+    assert client.post(f"/api/production/instruments/{item}/files/{first}/reference").status_code == 200
+    state = client.get(f"/api/production/instruments/{item}/concession").json()
+    assert state["reference"] == dict(file_id=first, auto=False)
+
 def test_grant_withdraw_and_the_measurement_stays_as_measured(production_api):
     client, _ = production_api
     item, factory = _measured_card(client)

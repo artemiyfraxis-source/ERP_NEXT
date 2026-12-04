@@ -82,6 +82,25 @@ async function setup(rows: ProductionInstrument[] = [instrument], handle?: (requ
 }
 
 function open(number = instrument.inventory_number) { fireEvent.click(screen.getByText(number, { selector: "td.key .instrument-cell" })); }
+/* Карточка СИ — просмотр (владелец 04.12.2026); правка — окном «Изменить» поверх карточки. */
+const card = () => screen.getByRole("dialog", { name: /^Средство измерений:/ });
+function edit(number = instrument.inventory_number) {
+  open(number);
+  fireEvent.click(within(card()).getByRole("button", { name: "Изменить" }));
+  return screen.getByRole("dialog", { name: /^Изменить:/ });
+}
+function more(item: string) {
+  fireEvent.click(within(card()).getByRole("button", { name: "Ещё действия" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+function menuItems() {
+  const button = within(card()).queryByRole("button", { name: "Ещё действия" });
+  if (!button) return [];
+  fireEvent.click(button);
+  const items = screen.queryAllByRole("menuitem").map((item) => item.textContent);
+  fireEvent.click(button);
+  return items;
+}
 function fill(label: string, value: string) { fireEvent.change(screen.getByLabelText(label), { target: { value } }); }
 const save = () => fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 const writes = (requests: Request[]) => requests.filter((request) => request.method !== "GET");
@@ -95,12 +114,28 @@ it("has no link back to ОТК: the registry lives only in the database", async 
   const dialog = screen.getByRole("dialog", { name: "Средство измерений: Анализатор цепей" });
   expect(within(dialog).queryByRole("link", { name: "Открыть в ОТК" })).not.toBeInTheDocument();
   expect(within(dialog).queryByRole("link", { name: "Открыть в базе данных" })).not.toBeInTheDocument();
-  expect(within(dialog).getByLabelText("Инв. №")).toHaveValue(instrument.inventory_number);
+  expect(within(dialog).getByText("История изменений")).toBeInTheDocument();
+  await waitFor(() => expect(dialog.querySelector(".instrument-card")).toHaveAttribute("aria-busy", "false"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Изменить" }));
+  const form = screen.getByRole("dialog", { name: "Изменить: СИ.001 · Анализатор цепей" });
+  expect(within(form).getByLabelText("Инв. №")).toHaveValue(instrument.inventory_number);
   // Поля реестра базы данных есть и у окна с правом ОТК.
-  expect(within(dialog).getByLabelText("Артикул")).toBeEnabled();
-  expect(within(dialog).getByLabelText("Примечание")).toBeEnabled();
-  expect(within(dialog).getByRole("button", { name: "Показать историю" })).toBeInTheDocument();
-  await waitFor(() => expect(within(dialog).queryByText("Загрузка…")).not.toBeInTheDocument());
+  expect(within(form).getByLabelText("Артикул")).toBeEnabled();
+  expect(within(form).getByLabelText("Примечание")).toBeEnabled();
+});
+
+it("shows the card as a view: full category, «не указан» with a link to the edit window, no «Прибор» and «Место»", async () => {
+  await setup([{ ...accessory, manufacturer: "", article: "S-312", name: "Переход SMA вилка – SMA розетка S-312", parent_id: null, category: "ВО" }]);
+  open(accessory.inventory_number);
+  const dialog = card();
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("СИ.002 · Переход SMA вилка – SMA розетка");
+  expect(within(dialog).getAllByText(/Вспомогательное оборудование/).length).toBeGreaterThan(0);
+  expect(within(dialog).queryByText("ВО")).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/В составе прибора|Место хранения/)).not.toBeInTheDocument();
+  expect(within(dialog).getByText("Количество, шт")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "указать" })[0]);
+  expect(screen.getByRole("dialog", { name: /^Изменить:/ })).toBeInTheDocument();
 });
 
 it("opens the inventory deep link when records arrive and does not reopen after closing", async () => {
@@ -143,7 +178,7 @@ it("assigns the server-suggested serial with the saved version and displays it i
   const empty = { ...instrument, serial_number: "", suggested_serial_number: "ADP-sS-26-001" };
   const { requests } = await setup([empty], (request) => request.path === `${base}/vna/serial`
     ? json({ instrument: { ...empty, serial_number: "ADP-sS-26-001", suggested_serial_number: null, version: 8 } }) : null);
-  open();
+  edit();
   fireEvent.click(screen.getByRole("button", { name: "Присвоить номер ADP-sS-26-001" }));
   await screen.findByText("Номер присвоен");
   expect(screen.getByLabelText("Зав. №")).toHaveValue("ADP-sS-26-001");
@@ -158,7 +193,7 @@ it("refreshes the suggested serial after saving RF ends and preserves unsaved ca
     empty.suggested_serial_number = "SI-s-26-001";
     return json({ rf: { ...request.body, version: 1 }, suggested_serial_number: empty.suggested_serial_number });
   });
-  open();
+  const form = edit();
   fireEvent.change(screen.getByLabelText("Место хранения"), { target: { value: "Ячейка 2" } });
   fireEvent.click(await screen.findByRole("button", { name: "Добавить интерфейсы" }));
   fireEvent.click(screen.getByRole("button", { name: "Добавить интерфейс" }));
@@ -171,9 +206,10 @@ it("refreshes the suggested serial after saving RF ends and preserves unsaved ca
   expect(screen.getByLabelText("Место хранения")).toHaveValue("Ячейка 2");
   expect(onChanged).toHaveBeenCalledOnce();
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(card()).getByRole("button", { name: "Закрыть" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Средство измерений:/ })).not.toBeInTheDocument());
-  open();
+  edit();
   expect(await screen.findByRole("button", { name: "Присвоить номер SI-s-26-001" })).toBeInTheDocument();
 });
 
@@ -189,42 +225,21 @@ it("opens the saved-card preview and closes it without closing the card", async 
   expect(screen.getByRole("dialog", { name: /Средство измерений:/ })).toBeInTheDocument();
 });
 
-it("asks to save card edits before printing", async () => {
-  await setup(); open();
-  fill("Наименование", "Изменено");
-  expect(screen.getByRole("button", { name: "Печать этикетки" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Печать этикетки" })).toHaveAttribute("title", "Сначала сохраните изменения");
+it("prints and opens the passport from the card, not from the edit window", async () => {
+  await setup(); const form = edit();
+  expect(within(form).queryByRole("button", { name: "Печать этикетки" })).not.toBeInTheDocument();
+  expect(within(form).queryByRole("link", { name: "Паспорт (PDF)" })).not.toBeInTheDocument();
+  expect(within(card()).getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
+  expect(within(card()).getByRole("link", { name: "Паспорт (PDF)" })).toBeInTheDocument();
 });
 
 const shared: ProductionInstrument = { ...accessory, id: "shared", inventory_number: "СИ.004", name: "Общий переходник", parent_id: null };
 
-it("marks shared accessories in the flat list without confusing missing parents with shared ones", async () => {
+it("finds shared accessories in the flat list without confusing missing parents with shared ones", async () => {
   await setup([instrument, accessory, shared, { ...shared, id: "orphan", inventory_number: "СИ.007", parent_id: "missing" }]);
-  const row = screen.getByText(shared.inventory_number, { selector: "td.key .instrument-cell" }).closest("tr")!;
-  expect(within(row).getByText("общая")).toHaveAttribute("title", "общая");
-  const orphan = screen.getByText("СИ.007", { selector: "td.key .instrument-cell" }).closest("tr")!;
-  expect(within(orphan).queryByText("общая")).not.toBeInTheDocument();
+  expect(screen.queryByText("общая")).not.toBeInTheDocument();   // no «Прибор» column (owner 04.12.2026)
   fireEvent.change(screen.getByLabelText("Найти средство измерений"), { target: { value: "общая" } });
   expect(inventoryOrder()).toEqual([shared.inventory_number]);
-});
-
-it("puts shared accessories in a separate searchable tree group and retains linked children", async () => {
-  await setup([shared, accessory, instrument, kit]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  const group = screen.getByRole("region", { name: "Общие принадлежности" });
-  expect(within(group).getByText(shared.inventory_number)).toBeInTheDocument();
-  expect(within(group).queryByText(instrument.inventory_number)).not.toBeInTheDocument();
-  const mainTable = screen.getByText(instrument.inventory_number, { selector: "td.key .instrument-cell" }).closest("table")!;
-  expect(within(mainTable).getByText(accessory.inventory_number)).toBeInTheDocument();
-  expect(within(mainTable).queryByText(shared.inventory_number)).not.toBeInTheDocument();
-  fireEvent.click(within(mainTable).getByRole("button", { name: "Наименование" }));
-  expect(within(mainTable).getAllByRole("row").slice(1).map(row => row.querySelector("td.key")?.textContent))
-    .toEqual([instrument.inventory_number, kit.inventory_number, accessory.inventory_number]);
-  fireEvent.change(screen.getByLabelText("Найти общую принадлежность"), { target: { value: "нет такого" } });
-  expect(within(group).getByText("Общие принадлежности не найдены.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(screen.queryByRole("heading", { name: "Общие принадлежности" })).not.toBeInTheDocument();
-  expect(screen.getByText("общая")).toBeInTheDocument();
 });
 
 it("creates a shared accessory directly without any measuring instruments", async () => {
@@ -242,42 +257,27 @@ it("creates a shared accessory directly without any measuring instruments", asyn
   } });
 });
 
-it("keeps shared group sorting independent of instrument tree sorting", async () => {
-  await setup([instrument, accessory, { ...shared, name: "Ящик переходников" },
-    { ...shared, id: "another", inventory_number: "СИ.006", name: "Адаптер" }]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  const group = screen.getByRole("region", { name: "Общие принадлежности" });
-  const main = screen.getByRole("region", { name: "Средства измерений" });
-  const order = () => within(group).getAllByRole("row").slice(1).map(row => row.querySelector("td.key")?.textContent);
-  fireEvent.click(within(main).getByRole("button", { name: "Наименование" }));
-  expect(order()).toEqual(["СИ.004", "СИ.006"]);
-  expect(within(group).getByRole("columnheader", { name: "Наименование" })).toHaveAttribute("aria-sort", "none");
-  const header = within(group).getByRole("button", { name: "Наименование" });
-  fireEvent.click(header);
-  expect(order()).toEqual(["СИ.006", "СИ.004"]);
-  fireEvent.click(header); fireEvent.click(header);
-  expect(order()).toEqual(["СИ.004", "СИ.006"]);
-});
-
 it("detaches a parented accessory through an explicit null and can attach a shared one", async () => {
-  const { requests } = await setup([instrument, accessory]); open(accessory.inventory_number);
+  const { requests } = await setup([instrument, accessory]); edit(accessory.inventory_number);
   fill("В составе прибора", ""); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
   expect(writes(requests)[0]).toMatchObject({ method: "PATCH", body: { version: accessory.version, parent_id: null } });
-  await screen.findByText("Запись сохранена");
+  await within(card()).findByText("Запись сохранена");
+  expect(screen.queryByRole("dialog", { name: /^Изменить:/ })).not.toBeInTheDocument();
+  fireEvent.click(within(card()).getByRole("button", { name: "Изменить" }));
   fill("В составе прибора", instrument.id); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(2));
   expect(writes(requests)[1]).toMatchObject({ method: "PATCH", body: { version: accessory.version + 1, parent_id: instrument.id } });
 });
 
-it("keeps accessories and calibration kits below their parent with indentation and accessory quantity", async () => {
+it("lists accessories and calibration kits flat with the accessory quantity — no «По приборам» view (owner 04.12.2026)", async () => {
   await setup([accessory, kit, instrument]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
+  expect(screen.queryByRole("button", { name: "По приборам" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Списком" })).not.toBeInTheDocument();
   const rows = screen.getAllByRole("row").slice(1);
   expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.003"]);
-  expect(within(rows[1]).getByText(/Переходник/)).toHaveStyle({ paddingLeft: "16px" });
   expect(within(rows[1]).getByText(/2 шт/)).toBeInTheDocument();
-  expect(within(rows[2]).getByText(/Набор калибровки/)).toHaveStyle({ paddingLeft: "16px" });
+  expect(within(rows[2]).getByText(/Набор калибровки/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Найти средство измерений"), { target: { value: "Набор" } });
   expect(screen.getByText(/Набор калибровки/)).toBeInTheDocument();
   expect(screen.queryByText("СИ.002")).not.toBeInTheDocument();
@@ -294,9 +294,7 @@ it("defaults to a flat list with alphabetic prefixes and natural inventory numbe
     { ...instrument, id: "equipment", inventory_number: "ОБ.040" },
     accessory,
   ]);
-  expect(screen.getByRole("button", { name: "Списком" })).toHaveAttribute("aria-pressed", "true");
   expect(inventoryOrder()).toEqual(["ОБ.040", "СИ.002", "СИ.010", "СИ.100"]);
-  expect(screen.getByText(/Переходник/, { selector: ".instrument-name" })).toHaveStyle({ paddingLeft: "0px" });
   fireEvent.click(screen.getByRole("button", { name: "Инв. №" }));
   expect(inventoryOrder()).toEqual(["ОБ.040", "СИ.002", "СИ.010", "СИ.100"]);
   expect(screen.getByRole("columnheader", { name: /Инв/ })).toHaveAttribute("aria-sort", "ascending");
@@ -316,7 +314,7 @@ const sortRows: ProductionInstrument[] = [
   { ...instrument, id: "b", inventory_number: "СИ.002", name: "Анализатор", doc_designation: "А", kind: "Принадлежность", serial_number: "2", verification_due: "2026-01-01", status: "Действует", storage_location: "Архив", files: [{ id: "f", kind: "Паспорт", file_name: "f.pdf", size: 1, uploaded_at: "2026-01-01", uploaded_by_name: "Иванов" }] },
 ];
 
-it.each(["Наименование", "Обозн.", "Кат.", "Зав. №", "Поверка до", "Статус", "Место", "Файлы"])(
+it.each(["Наименование", "Обозн.", "Категория", "Зав. №", "Поверка до", "Статус", "Файлы"])(
   "sorts the flat list by %s in both directions and clears sorting", async (title) => {
     await setup(sortRows);
     if (title === "Обозн.") {
@@ -337,67 +335,37 @@ it.each(["Наименование", "Обозн.", "Кат.", "Зав. №", "�
   },
 );
 
-it("shows and sorts the direct parent by its stable id, leaving top-level and orphan parent cells empty", async () => {
-  const other = { ...instrument, id: "other", inventory_number: "СИ.010", name: "Другой прибор" };
-  await setup([instrument, accessory, other, { ...kit, parent_id: other.id }, { ...unverified, parent_id: "missing" }]);
-  const rows = screen.getAllByRole("row").slice(1);
-  const parentCells = rows.map((row) => row.querySelector('td[data-label="Прибор"]')!);
-  expect(parentCells.map((cell) => cell.textContent)).toEqual(["—", "СИ.001", "СИ.010", "—", "—"]);
-  expect(parentCells[1].firstElementChild).toHaveAttribute("title", "СИ.001 · Анализатор цепей");
-  fireEvent.click(screen.getByRole("button", { name: "Прибор" }));
-  expect(inventoryOrder().slice(0, 2)).toEqual(["СИ.002", "СИ.003"]);
-});
-
-it("sorts parents and siblings in tree mode without separating descendants", async () => {
-  const other = { ...instrument, id: "other", inventory_number: "СИ.010", name: "Анализатор А" };
-  await setup([instrument, accessory, other, { ...kit, inventory_number: "СИ.020" }]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.020", "СИ.010"]);
-  fireEvent.click(screen.getByRole("button", { name: "Наименование" }));
-  expect(inventoryOrder()).toEqual(["СИ.010", "СИ.001", "СИ.020", "СИ.002"]);
-  fireEvent.click(screen.getByRole("button", { name: /Наименование/ }));
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002", "СИ.020", "СИ.010"]);
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(inventoryOrder()).toEqual(["СИ.002", "СИ.020", "СИ.001", "СИ.010"]);
-});
-
-it("remembers the view and restores saved sorting in tree mode", async () => {
-  const { unmount } = await setup([instrument, accessory, kit]);
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  fireEvent.click(screen.getByRole("button", { name: "Наименование" }));
-  unmount();
-  await setup([instrument, accessory, kit]);
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
-  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.003", "СИ.002"]);
-  expect(screen.getByRole("columnheader", { name: /Наименование/ })).toHaveAttribute("aria-sort", "ascending");
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(localStorage.getItem("quality-instruments-view")).toBe("list");
+it("shows neither «Прибор» nor «Место» (owner 04.12.2026) and still exports the parent", async () => {
+  let blob: Blob | null = null;
+  vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:instruments"; });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  await setup([instrument, accessory]);
+  expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "Место" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
+  expect(text).toContain("СИ.001 · Анализатор цепей");
 });
 
 it("keeps the registry usable when browser storage is blocked", async () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("Blocked"); });
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Blocked"); });
   await setup([accessory, instrument]);
-  expect(screen.getByRole("button", { name: "Списком" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
   expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002"]);
 });
 
-it("replaces the previous column layout with compact defaults while preserving tree view", async () => {
+it("replaces the previous column layout with compact defaults and ignores a saved tree view", async () => {
   localStorage.setItem("quality-instruments-view", "tree");
   localStorage.setItem("erp-table:quality-instruments-v2", JSON.stringify({
     hidden: [], known: ["inventory_number", "name", "parentLabel", "doc_designation", "kind", "serial_number", "verification_due", "status", "storage_location", "files"],
     widths: { name: 80, status: 300, storage_location: 300 },
   }));
   await setup([instrument, accessory]);
-  expect(screen.getByRole("button", { name: "По приборам" })).toHaveAttribute("aria-pressed", "true");
+  expect(inventoryOrder()).toEqual(["СИ.001", "СИ.002"]);
   expect(screen.queryByRole("columnheader", { name: "Обозн." })).not.toBeInTheDocument();
   expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: "Статус" })).toHaveStyle({ width: "144px" });
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(screen.queryByRole("columnheader", { name: "Обозн." })).not.toBeInTheDocument();
-  expect(screen.getByRole("columnheader", { name: "Прибор" })).toBeInTheDocument();
 });
 
 it("marks overdue and near-due verification dates, and uses the existing pending-verification tone", async () => {
@@ -416,8 +384,9 @@ it("prefills a new SI number and registers an unverified instrument without fabr
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
   expect(writes(requests)[0]).toMatchObject({ method: "POST", path: base, body: { inventory_number: "СИ.006", name: "Мультиметр", kind: "Средство измерений", parent_id: null,
     status: "Поверка не подтверждена", verification_number: null, verified_at: null, verification_due: null } });
-  await screen.findByText("Запись сохранена");
-  expect(screen.getByLabelText("Загрузить файл")).toBeInTheDocument();
+  await within(card()).findByText("Запись сохранена");
+  expect(screen.queryByRole("dialog", { name: /^Добавить:/ })).not.toBeInTheDocument();
+  expect(within(card()).getByLabelText("Загрузить файл")).toBeInTheDocument();
 });
 
 it("numbers a new record by its category and words test equipment evidence as attestation", async () => {
@@ -468,10 +437,12 @@ it("shows and retries number-fetch failures while keeping the modal editable", a
 });
 
 it("PATCHes only changed fields with the record version and retains the returned version", async () => {
-  const { requests, onChanged } = await setup([{ ...instrument, quantity: "1.000" }]); open();
+  const { requests, onChanged } = await setup([{ ...instrument, quantity: "1.000" }]); edit();
   fill("Обозначение для документов", "Анализатор ВАЦ"); save();
-  await screen.findByText("Запись сохранена");
+  await within(card()).findByText("Запись сохранена");
   expect(writes(requests)[0]).toEqual({ path: `${base}/vna`, method: "PATCH", body: { version: 7, doc_designation: "Анализатор ВАЦ" } });
+  expect(within(card()).getByText("Анализатор ВАЦ")).toBeInTheDocument();
+  fireEvent.click(within(card()).getByRole("button", { name: "Изменить" }));
   fill("Место хранения", "Лаборатория"); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(2));
   expect(writes(requests)[1].body).toEqual({ version: 8, storage_location: "Лаборатория" });
@@ -479,29 +450,32 @@ it("PATCHes only changed fields with the record version and retains the returned
 });
 
 it("edits the VNA application on an analyzer and sends it with the record version", async () => {
-  const { requests } = await setup(); open();
+  const { requests } = await setup(); edit();
   expect(screen.getByLabelText("Программа ВАЦ")).toHaveValue("");
   fill("Программа ВАЦ", "S2VNA"); save();
-  await screen.findByText("Запись сохранена");
+  await within(card()).findByText("Запись сохранена");
   expect(writes(requests)[0].body).toEqual({ version: 7, vna_app: "S2VNA" });
-  expect(screen.getByLabelText("Программа ВАЦ")).toHaveValue("S2VNA");
+  expect(within(card()).getByText("S2VNA")).toBeInTheDocument();
 });
 
 it("keeps a configured application editable even if the instrument was renamed", async () => {
-  await setup([{ ...instrument, name: "Прибор", instrument_type: "Прибор", vna_app: "Arinst VL" }]); open();
+  await setup([{ ...instrument, name: "Прибор", instrument_type: "Прибор", vna_app: "Arinst VL" }]); edit();
   expect(screen.getByLabelText("Программа ВАЦ")).toHaveValue("Arinst VL");
 });
 
 it("hides VNA configuration for ordinary SI and accessories", async () => {
-  await setup([{ ...instrument, name: "Мультиметр", instrument_type: "Мультиметр" }, accessory]); open();
+  await setup([{ ...instrument, name: "Мультиметр", instrument_type: "Мультиметр" }, accessory]);
+  const form = edit();
   expect(screen.queryByLabelText("Программа ВАЦ")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть" })); open(accessory.inventory_number);
+  fireEvent.click(within(form).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(card()).getByRole("button", { name: "Закрыть" }));
+  edit(accessory.inventory_number);
   expect(screen.queryByLabelText("Программа ВАЦ")).not.toBeInTheDocument();
 });
 
 it("keeps edits on 409, blocks another save, and explicitly reloads the latest version", async () => {
   const { requests } = await setup([instrument], ({ method }) => method === "PATCH" ? json({ detail: "Version mismatch" }, 409) : null);
-  open(); fill("Наименование", "Мой анализатор"); save();
+  edit(); fill("Наименование", "Мой анализатор"); save();
   expect(await screen.findByRole("alert")).toHaveTextContent("Запись изменил другой пользователь — обновите");
   expect(screen.getByLabelText("Наименование")).toHaveValue("Мой анализатор");
   expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
@@ -512,7 +486,7 @@ it("keeps edits on 409, blocks another save, and explicitly reloads the latest v
 });
 
 it("adds verification to an unverified SI and makes it active only on save", async () => {
-  const { requests } = await setup([unverified]); open(unverified.inventory_number);
+  const { requests } = await setup([unverified]); edit(unverified.inventory_number);
   fireEvent.click(screen.getByRole("button", { name: "Добавить поверку" }));
   fill("№ свидетельства о поверке", "П-101"); fill("Поверено", "2026-11-01"); fill("Поверка до", "2027-11-01"); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
@@ -520,7 +494,7 @@ it("adds verification to an unverified SI and makes it active only on save", asy
 });
 
 it("honors an inactive status selected after starting verification", async () => {
-  const { requests } = await setup([unverified]); open(unverified.inventory_number);
+  const { requests } = await setup([unverified]); edit(unverified.inventory_number);
   fireEvent.click(screen.getByRole("button", { name: "Добавить поверку" }));
   fill("Статус", "Не используется"); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
@@ -528,22 +502,25 @@ it("honors an inactive status selected after starting verification", async () =>
 });
 
 it("rejects an active SI without verification and prevents cyclical parent selection", async () => {
-  const { requests } = await setup([instrument, kit, unverified]); open(unverified.inventory_number);
+  const { requests } = await setup([instrument, kit, unverified]); const form = edit(unverified.inventory_number);
   fill("Статус", "Действует"); save();
-  expect(screen.getByRole("alert")).toHaveTextContent("Укажите номер свидетельства и даты поверки");
+  expect(within(form).getByRole("alert")).toHaveTextContent("Укажите номер свидетельства и даты поверки");
   expect(writes(requests)).toHaveLength(0);
   vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Закрыть" }));
+  expect(form).toBeInTheDocument();
   // Dirty close must be approved before changing the parent card.
   vi.mocked(window.confirm).mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
-  open();
+  fireEvent.click(within(form).getByRole("button", { name: "Закрыть" }));
+  expect(form).not.toBeInTheDocument();
+  fireEvent.click(within(card()).getByRole("button", { name: "Закрыть" }));
+  edit();
   expect(within(screen.getByLabelText("В составе прибора")).queryByRole("option", { name: /Набор калибровки/ })).not.toBeInTheDocument();
 });
 
 it("creates an accessory with the parent preset and no verification fields", async () => {
   const { requests } = await setup(); open();
-  fireEvent.click(screen.getByRole("button", { name: "+ Принадлежность" }));
+  more("Добавить принадлежность");
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.006"));
   expect(screen.getByLabelText("Вид")).toHaveValue("Принадлежность");
   expect(screen.getByLabelText("В составе прибора")).toHaveValue(instrument.id);
@@ -561,34 +538,32 @@ it("returns a stock accessory only after confirmation and sends its current vers
     ? json({ instrument: { ...stockAccessory, version: stockAccessory.version + 1, status: "Не используется" } }) : null);
   open(stockAccessory.inventory_number);
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад" }));
+  more("Вернуть на склад");
   expect(writes(requests)).toHaveLength(0);
   confirm.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад" }));
-  await screen.findByText("Принадлежность возвращена на склад");
+  more("Вернуть на склад");
+  await within(card()).findByText("Принадлежность возвращена на склад");
   expect(writes(requests)).toEqual([{ method: "POST", path: `${base}/${stockAccessory.id}/return-to-stock`, body: { version: stockAccessory.version } }]);
-  expect(screen.getByLabelText("Количество, шт")).toHaveValue(Number(stockAccessory.quantity));
-  expect(screen.getByLabelText("Статус")).toHaveValue("Не используется");
-  expect(screen.queryByRole("button", { name: "Вернуть на склад" })).not.toBeInTheDocument();
+  expect(within(card()).getByText("Количество, шт").nextElementSibling).toHaveTextContent("2");
+  expect(within(card()).getByText("Не используется", { selector: ".status-chip" })).toBeInTheDocument();
+  expect(menuItems()).not.toContain("Вернуть на склад");
   expect(onChanged).toHaveBeenCalled();
 });
 
-it("blocks stock return on conflict and preserves the unsaved draft", async () => {
+it("explains a stock return conflict in the card and writes once", async () => {
   const stockAccessory = { ...accessory, warehouse_writeoff_id: "writeoff" };
   const { requests } = await setup([instrument, stockAccessory], ({ path }) => path.endsWith("/return-to-stock") ? json({ detail: "Конфликт" }, 409) : null);
-  open(stockAccessory.inventory_number); fill("Наименование", "Мои изменения");
+  open(stockAccessory.inventory_number);
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Запись изменил другой пользователь — обновите");
-  expect(screen.getByLabelText("Наименование")).toHaveValue("Мои изменения");
-  expect(screen.getByRole("button", { name: "Вернуть на склад" })).toBeDisabled();
+  more("Вернуть на склад");
+  expect(await within(card()).findByRole("alert")).toHaveTextContent("Запись изменил другой пользователь — обновите");
   expect(writes(requests)).toHaveLength(1);
 });
 
 it.each([accessory, { ...accessory, warehouse_writeoff_id: "writeoff", status: "Не используется" as const }, instrument])(
   "hides return-to-stock when the record is ineligible: $kind / $status", async (item) => {
     await setup([item]); open(item.inventory_number);
-    expect(screen.queryByRole("button", { name: "Вернуть на склад" })).not.toBeInTheDocument();
+    expect(menuItems()).not.toContain("Вернуть на склад");
   },
 );
 
@@ -599,7 +574,7 @@ it("uploads a passport as base64, displays its link and metadata, and deletes on
   expect(writes(requests)[0]).toEqual({ path: `${base}/ruler/files`, method: "POST", body: { kind: "Паспорт", file_name: "паспорт.pdf", content_base64: "YWJj" } });
   expect(link).toHaveAttribute("href", `${base}/ruler/files/file`);
   expect(link).toHaveAttribute("target", "_blank");
-  expect(screen.getByText(/Иванов/)).toBeInTheDocument();
+  expect(link).toHaveAttribute("title", expect.stringContaining("Иванов"));
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   fireEvent.click(screen.getByRole("button", { name: "Удалить файл паспорт.pdf" }));
   expect(writes(requests)).toHaveLength(1);
@@ -609,9 +584,10 @@ it("uploads a passport as base64, displays its link and metadata, and deletes on
   expect(writes(requests)[1]).toMatchObject({ path: `${base}/ruler/files/file`, method: "DELETE" });
 });
 
-it("marks one .s2p measurement as the reference curve, asking before replacing the current one", async () => {
-  const curve = (id: string, name: string, is_reference = false) => ({ id, kind: "Прочее" as const, file_name: name, size: 9, uploaded_at: "2026-11-16", uploaded_by_name: "Иванов", is_reference });
-  let files = [curve("old", "Замер ВАЦ 16.11.2026, СИ.005.s2p", true), curve("new", "Замер ВАЦ 18.11.2026, СИ.005.s2p"), curve("pdf", "паспорт.pdf")];
+it("lists VNA measurements with the reference marked and chooses another one through a single action", async () => {
+  const curve = (id: string, name: string, uploaded_at: string, is_reference = false) => ({ id, kind: "Прочее" as const, file_name: name, size: 9, uploaded_at, uploaded_by_name: "Иванов", is_reference, deletable: false });
+  let files = [curve("old", "Замер ВАЦ 16.11.2026, СИ.005.s2p", "2026-11-16T10:00:00", true), curve("new", "Замер ВАЦ 18.11.2026, СИ.005.s2p", "2026-11-18T10:00:00"),
+    { ...curve("pdf", "паспорт.pdf", "2026-11-16T10:00:00"), deletable: true }];
   const { requests } = await setup([{ ...unverified, files }], ({ path, method }) => {
     if (method === "POST" && path.endsWith("/reference")) {
       files = files.map((file) => ({ ...file, is_reference: path.includes("/files/new/") ? file.id === "new" : file.is_reference }));
@@ -621,16 +597,47 @@ it("marks one .s2p measurement as the reference curve, asking before replacing t
     return null;
   });
   open(unverified.inventory_number);
-  expect(screen.getByText("Эталонная кривая")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Сделать эталонной кривой: паспорт.pdf" })).not.toBeInTheDocument();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Сделать эталонной кривой: Замер ВАЦ 18.11.2026, СИ.005.s2p" }));
-  expect(writes(requests)).toHaveLength(0);
-  confirm.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Сделать эталонной кривой: Замер ВАЦ 18.11.2026, СИ.005.s2p" }));
-  expect(await screen.findByText("Эталонная кривая назначена")).toBeInTheDocument();
+  const table = within(card()).getByRole("table", { name: "Замеры на ВАЦ" });
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(rows.map((row) => row.querySelector("a")?.getAttribute("title"))).toEqual(["Замер ВАЦ 18.11.2026, СИ.005.s2p", "Замер ВАЦ 16.11.2026, СИ.005.s2p"]);
+  expect(within(rows[1]).getByText("эталон")).toBeInTheDocument();
+  expect(within(card()).queryByRole("button", { name: /Сделать эталонной кривой/ })).not.toBeInTheDocument();
+  fireEvent.click(within(card()).getByRole("button", { name: "Сделать эталоном другой замер" }));
+  const picker = screen.getByRole("dialog", { name: "Эталон — другой замер" });
+  expect(within(picker).getByRole("button", { name: "Сделать эталоном" })).toBeDisabled();
+  fireEvent.click(within(picker).getByRole("radio", { name: /18\.11\.2026/ }));
+  fireEvent.click(within(picker).getByRole("button", { name: "Сделать эталоном" }));
+  expect(await within(card()).findByText("Эталон назначен")).toBeInTheDocument();
   expect(writes(requests)).toEqual([{ path: `${base}/ruler/files/new/reference`, method: "POST", body: {} }]);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Сделать эталонной кривой: Замер ВАЦ 16.11.2026, СИ.005.s2p" })).toBeInTheDocument());
+  await waitFor(() => expect(within(within(card()).getByRole("table", { name: "Замеры на ВАЦ" }).querySelectorAll("tbody tr")[0] as HTMLElement).getByText("эталон")).toBeInTheDocument());
+});
+
+it("marks the reference the server chose by itself and reads the label grid, verdicts and spread", async () => {
+  const files = [
+    { id: "a", kind: "Прочее" as const, file_name: "Замер ВАЦ S50180, АКМ, 04.12.2026, СИ.005.s2p", size: 9, uploaded_at: "2026-12-04T14:21:00", uploaded_by_name: "Васильев А.", deletable: false },
+    { id: "b", kind: "Прочее" as const, file_name: "Замер ВАЦ S50180, АКМ, 01.12.2026, СИ.005.s2p", size: 9, uploaded_at: "2026-12-01T10:00:00", uploaded_by_name: "Васильев А.", deletable: false },
+  ];
+  await setup([{ ...unverified, files }], ({ path }) => path.endsWith("/concession") ? json({ can_grant: false, margin: 0.1, orientation: "", orientation_mark: false,
+    ports: "", active: null, preview: null, unrecorded: null,
+    measured: { file_id: "a", measured_on: "2026-12-04", connections: 3, range_line: "Применять до 18 ГГц", applicable_ghz: 18, top_ghz: 18,
+      norm: "ESCC 3402/003", vswr_spread: 0.004,
+      bands: [{ stop_ghz: 1, vswr: 1.05, loss_db: 0.05, norm_vswr: 1.108 }, { stop_ghz: 18, vswr: 1.2, loss_db: null, norm_vswr: 1.244 }] },
+    measurements: [{ file_id: "a", vna: "СИ.002", verdict: "pass", worst_vswr: 1.182, worst_mhz: 17300 },
+      { file_id: "b", vna: "СИ.002", verdict: "fail", worst_vswr: 1.5, worst_mhz: 12000 }],
+    reference: { file_id: "a", auto: true } }) : null);
+  open(unverified.inventory_number);
+  await within(card()).findByText("Применение по замеру 04.12.2026");
+  const table = within(card()).getByRole("table", { name: "Замеры на ВАЦ" });
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(within(rows[0]).getByText("эталон")).toBeInTheDocument();
+  expect(rows[0]).toHaveTextContent(/СИ\.002.*1,182.*17\s300.*Годен.*Васильев А\./);
+  expect(within(rows[1]).getByText("Не годен")).toBeInTheDocument();
+  expect(within(rows[1]).queryByText("эталон")).not.toBeInTheDocument();
+  expect(within(card()).getByText("эталон — последний годный замер, выбирается сам")).toBeInTheDocument();
+  expect(within(card()).getByText("Применять до 18 ГГц", { selector: ".status-chip" })).toBeInTheDocument();
+  expect(within(card()).getByRole("rowheader", { name: "норма КСВН" }).parentElement).toHaveTextContent("1,111,24");
+  expect(within(card()).getByRole("rowheader", { name: "Потери, дБ ≤" }).parentElement).toHaveTextContent("0,05>2");
+  expect(within(card()).getByText(/3 подключения одного замера · разброс КСВН 0,004/)).toBeInTheDocument();
 });
 
 it("offers no delete for VNA journal measurements and the reference curve, only for ordinary files", async () => {
@@ -647,27 +654,18 @@ it("shows passport presence and file counts in the registry", async () => {
   expect(screen.getByText("1 · паспорт")).toBeInTheDocument();
 });
 
-it("hides the parent column in tree view and restores it in list view", async () => {
-  await setup([instrument, accessory]);
-  expect(screen.getByRole("columnheader", { name: "Прибор" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "По приборам" }));
-  expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
-  expect(screen.getByText("Переходник", { exact: false, selector: ".instrument-name" })).toHaveStyle({ paddingLeft: "16px" });
-  fireEvent.click(screen.getByRole("button", { name: "Списком" }));
-  expect(screen.getByRole("columnheader", { name: "Прибор" })).toBeInTheDocument();
-});
-
 it("shows the category code with its full name and filters by category, kind and status", async () => {
   const control: ProductionInstrument = { ...unverified, id: "tape", inventory_number: "СИ.010", name: "Рулетка", kind: "Средство контроля", status: "Действует" };
   const machine: ProductionInstrument = { ...unverified, id: "pull", inventory_number: "ИО.001", name: "Машина разрывная", category: "ИО" };
   await setup([instrument, accessory, unverified, control, machine]);
-  const codes = (code: string) => screen.getAllByText(code, { selector: "span[title]" });
-  expect(codes("ВО").map((cell) => cell.getAttribute("title"))).toEqual(["Вспомогательное оборудование", "Вспомогательное оборудование"]);
-  expect(codes("ИО")[0]).toHaveAttribute("title", "Испытательное оборудование");
-  expect(codes("СИ")).toHaveLength(2);
+  const cells = (title: string) => screen.getAllByText(title, { selector: 'td[data-label="Категория"] .instrument-cell' });
+  expect(cells("Вспомогательное оборудование")).toHaveLength(2);
+  expect(cells("Испытательное оборудование")).toHaveLength(1);
+  expect(cells("Средство измерений")).toHaveLength(2);
+  expect(screen.queryByText("ВО", { selector: "td .instrument-cell" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Фильтры" }));
-  const category = screen.getByRole("combobox", { name: "Фильтр: Кат." });
-  fireEvent.change(category, { target: { value: "ВО" } });
+  const category = screen.getByRole("combobox", { name: "Фильтр: Категория" });
+  fireEvent.change(category, { target: { value: "Вспомогательное оборудование" } });
   expect(inventoryOrder()).toEqual([accessory.inventory_number, control.inventory_number]);
   fireEvent.change(category, { target: { value: "" } });
   const kind = screen.getByRole("combobox", { name: "Фильтр: Вид" });
@@ -709,16 +707,16 @@ it("shows an em dash for no files and the count with passport presence", async (
 it("writes off an instrument only after confirmation using its version", async () => {
   const { requests } = await setup(); open();
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Списать / Не используется" }));
+  more("Списать / не используется");
   expect(writes(requests)).toHaveLength(0);
   confirm.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Списать / Не используется" }));
+  more("Списать / не используется");
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
   expect(writes(requests)[0].body).toEqual({ version: 7, status: "Не используется" });
 });
 
 async function pickLot() {
-  open(); fireEvent.click(screen.getByRole("button", { name: "+ Со склада" }));
+  open(); more("Принадлежность со склада");
   const dialog = screen.getByRole("dialog", { name: "Принадлежность со склада" });
   fireEvent.click(await within(dialog).findByText("ГРН-126"));
   return dialog;
@@ -763,14 +761,14 @@ it("blocks a second stock write after an ambiguous transport failure", async () 
 it("opens a card with Enter and closes only the top stock window with Escape", async () => {
   await setup();
   fireEvent.keyDown(screen.getByText("СИ.001").closest("tr")!, { key: "Enter" });
-  const card = screen.getByRole("dialog");
-  fireEvent.click(screen.getByRole("button", { name: "+ Со склада" }));
+  const view = card();
+  more("Принадлежность со склада");
   const stockWindow = screen.getByRole("dialog", { name: "Принадлежность со склада" });
   await within(stockWindow).findByText("ГРН-126");
   fireEvent.keyDown(stockWindow, { key: "Escape" });
   expect(stockWindow).not.toBeInTheDocument();
-  expect(card).toBeInTheDocument();
-  fireEvent.keyDown(card, { key: "Escape" });
+  expect(view).toBeInTheDocument();
+  fireEvent.keyDown(view, { key: "Escape" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -781,7 +779,7 @@ it("opens the instrument editor in a modal and lists verification dates without 
   expect(within(table).getByText("01.01.2030")).toBeInTheDocument();
   expect(within(table).queryByText(/09:30/)).not.toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  open();
-  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  edit();
+  expect(screen.getByRole("dialog", { name: /^Изменить:/ })).toBeInTheDocument();
   expect(screen.getByLabelText("Инв. №")).toHaveValue(instrument.inventory_number);
 });
