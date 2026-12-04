@@ -255,6 +255,10 @@ class Target(StrictModel):
     # СИ of another series (T6, main 04.12.2026): the partner adapter B screwed to the item A by their foreign faces; the
     # pair is measured SMA to SMA and split into two halves, each written to its own card.
     pair_with: UUID | None = None
+    # Display-only keys the server itself puts into an item's target (`_run_view`): the screen sends that target back
+    # as is after a reload (prod 04.12.2026: «HTTP 422» under a recorded СИ.057). Accepted and ignored.
+    ports: str | None = Field(default=None, max_length=500, exclude=True)
+    pair_number: str | None = Field(default=None, max_length=120, exclude=True)
 
 
 class ItemInput(Version):
