@@ -20,7 +20,7 @@ type History = Awaited<ReturnType<typeof referencesApi.instrumentHistory>>;
 type MeasurementRow = InstrumentFile & { measurement?: InstrumentMeasurement; reference: boolean };
 
 const verdictWords: Record<NonNullable<InstrumentMeasurement["verdict"]>, [string, string]> = {
-  pass: ["Годен", "tone-ok"], fail: ["Не годен", "tone-danger"], border: ["На границе допуска", "tone-warn"], not_judged: ["Не оценён", ""],
+  pass: ["Годен", "tone-ok"], fail: ["Не годен", "tone-danger"], border: ["Годен", "tone-ok"], not_judged: ["Не оценён", ""],
 };
 const isMeasurement = (file: InstrumentFile) => /\.s2p$/i.test(file.file_name);
 const limit = (value: number | null) => value === null ? ">2" : formatNumber(value, { digits: 2, minDigits: 2 });
