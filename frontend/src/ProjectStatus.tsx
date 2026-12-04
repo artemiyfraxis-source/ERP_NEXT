@@ -32,7 +32,7 @@ export const planStatusApi: ProjectStatusApi = {
     else if (payload.action === "block") await productionPlanApi.addEvent({ project, kind: "block", blocker: payload.value, text: payload.text });
     else if (payload.action === "unblock") await productionPlanApi.addEvent({ project, kind: "unblock", text: payload.text ?? "" });
     else if (PROJECT_TERMINALS.includes(payload.value)) await productionPlanApi.addEvent({ project, kind: "status", value: payload.value, text: payload.text ?? "" });
-    else await productionPlanApi.addEvent({ project, kind: "stage", item_index: "", value: payload.value, reason: payload.reason ?? "", preview_token: payload.preview_token ?? "", ...(payload.confirm_cancel ? { confirm_cancel: true } : {}) });
+    else await productionPlanApi.addEvent({ project, kind: "stage", item_index: "", value: payload.value, reason: payload.reason ?? "", preview_token: payload.preview_token ?? "", ...(payload.confirm_cancel ? { confirm_cancel: true } : {}), ...(payload.confirm_not_ready ? { confirm_not_ready: true } : {}) });
     return null;
   },
 };
@@ -131,8 +131,8 @@ export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitP
   }
 
   /** Этап проекта — через окно подтверждения с предпросмотром (пропущенные этапы, предупреждения, причина назад). */
-  async function applyStage(value: string, reason: string, previewToken: string, confirmCancel: boolean) {
-    const card = await api.setStatus(project, { action: "status", value, reason, preview_token: previewToken, ...(confirmCancel ? { confirm_cancel: true } : {}) });
+  async function applyStage(value: string, reason: string, previewToken: string, confirmCancel: boolean, confirmNotReady: boolean) {
+    const card = await api.setStatus(project, { action: "status", value, reason, preview_token: previewToken, ...(confirmCancel ? { confirm_cancel: true } : {}), ...(confirmNotReady ? { confirm_not_ready: true } : {}) });
     setPendingStage(null);
     onChanged(card);
   }
@@ -190,6 +190,6 @@ export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitP
     </div>}
     {pendingStage !== null && <StageChangeDialog project={project} current={status} value={pendingStage}
       loadPreview={() => api.stagePreview(project, pendingStage)}
-      apply={(why, token, confirmCancel) => applyStage(pendingStage, why, token, confirmCancel)} onClose={() => setPendingStage(null)} />}
+      apply={(why, token, confirmCancel, confirmNotReady) => applyStage(pendingStage, why, token, confirmCancel, confirmNotReady)} onClose={() => setPendingStage(null)} />}
   </span>;
 }

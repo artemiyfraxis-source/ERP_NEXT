@@ -1717,6 +1717,15 @@ class SqlAlchemyBoxRepository:
         rows = self.session.scalars(statement.order_by(ProductionBoxRow.created_at.desc(), ProductionBoxRow.id.desc()).limit(limit))
         return [self._domain(row) for row in rows]
 
+    def for_tasks(self, task_ids) -> list[ProductionBox]:
+        """Boxes of all the given tasks in one query."""
+        ids = list(task_ids)
+        if not ids:
+            return []
+        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.task_id.in_(ids))
+                                    .order_by(ProductionBoxRow.created_at, ProductionBoxRow.id))
+        return [self._domain(row) for row in rows]
+
     def reserve_number(self) -> str:
         row = self.session.scalar(select(ProductionSequenceRow).where(ProductionSequenceRow.name == "box").with_for_update())
         if row is None:
