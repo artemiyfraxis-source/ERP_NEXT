@@ -151,6 +151,11 @@ class FinishedGood:
     def remaining(self) -> Decimal:
         return max(self.accepted - self.shipped, Decimal("0"))
 
+    @property
+    def shipped_out(self) -> bool:
+        """КБ уехала с завода целиком: отгружено (`sent`, в т. ч. до ERP) не меньше заказанного, заказ известен."""
+        return self.ordered > 0 and self.sent >= self.ordered
+
     def accept(self, quantity: Decimal, received_at: date, grn: str, location: str = "") -> FinishedGood:
         """Пустое место хранения оставляет прежнее."""
         place = str(location or "").strip()

@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.database import build_engine
+from app.database import build_engine, equipment_setup_enabled
 from app.modules.procurement.application import (
     PoisonOutboxMessage,
     dispatch_next_backorder_requested,
@@ -58,6 +58,8 @@ from app.workflows.arrival_kits import (
     dispatch_next_lot_arrived,
 )
 from app.workflows.etk_refresh import refresh_tick
+from app.workflows.shipped_tasks import PoisonShippedOutMessage, dispatch_next_goods_shipped_out
+from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC
 from app.workflows.otk_passport_print import dispatch_next_box_accepted, dispatch_next_vswr_passed
 from app.modules.production.quality import QC_BOX_ACCEPTED_TOPIC
 from app.modules.production.vswr import VSWR_PASSED_TOPIC
@@ -137,6 +139,14 @@ class _Topic:
     poison: tuple[type[Exception], ...]
 
 
+def _production_uow(sessions: sessionmaker[Session]):
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.workflows.production_resource_context import production_resources
+
+    resources = production_resources if equipment_setup_enabled() else None
+    return lambda: SqlAlchemyProductionUnitOfWork(sessions, resources)
+
+
 def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
     suppliers = ReferencesSupplierDirectory(lambda: SqlAlchemyReferencesUnitOfWork(sessions))
     arrivals = ReceivingArrivalLookup(
@@ -173,6 +183,10 @@ def _topics(sessions: sessionmaker[Session]) -> tuple[_Topic, ...]:
         _Topic(VSWR_PASSED_TOPIC, "vswr passed", lambda: dispatch_next_vswr_passed(moscow_now(), sessions), ()),
         # Коробка принята ОТК партией → паспорта её изделий на принтер ОТК (владелец 03.12.2026).
         _Topic(QC_BOX_ACCEPTED_TOPIC, "qc box accepted", lambda: dispatch_next_box_accepted(moscow_now(), sessions), ()),
+        # КБ уехала целиком → её «Запущено» задания «Выполнено» по отгрузке (0239), с замком ресурсов производства.
+        _Topic(GOODS_SHIPPED_OUT_TOPIC, "goods shipped out", lambda: dispatch_next_goods_shipped_out(
+            moscow_now(), _production_uow(sessions),
+        ), (PoisonShippedOutMessage,)),
     )
 
 
