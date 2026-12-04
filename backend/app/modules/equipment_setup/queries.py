@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from app.shared.http_auth import Principal
+from app.shared.http_auth import Principal, section_allowed
 
 from .application import SITE_UNKNOWN, SITES, SetupOperationUnavailable, SetupPermissionError, site_master_of
 
@@ -37,7 +37,9 @@ def read_viewer(uow, *, principal):
     with uow:
         person = _reader(principal, uow.context)
         master = person.site_master and person.site in {"ЦАР", "ЖУК"}
-        return SetupViewer(person.actor.id, person.site, principal.full_access or master, principal.viewer is None, master)
+        # «Наладка оборудования» on view only (eqsetup, owner 20.11.2026): the screen reads, its buttons stay hidden.
+        writable = principal.viewer is None and section_allowed(principal, ("eqsetup",), "edit")
+        return SetupViewer(person.actor.id, person.site, principal.full_access or master, writable, master)
 
 
 def _page(limit, offset):

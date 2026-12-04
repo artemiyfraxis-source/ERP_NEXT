@@ -25,7 +25,7 @@ from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, O
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
-from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
+from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FinishBasis, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
     KbProgress, KB_PROGRESS_FIELDS,
@@ -79,6 +79,15 @@ from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
+# Закрытие задания (миграция 0239, её замороженная копия): «Выполнено» — с моментом, автором и основанием, любой
+# другой статус — без них. Основание: этапы, сдача площадки или отгрузка.
+TASK_FINISHED_CHECK = (
+    "(status = 'Выполнено' AND finished_at IS NOT NULL AND finished_by IS NOT NULL AND finished_by <> '' "
+    "AND finish_basis IS NOT NULL) "
+    "OR (status <> 'Выполнено' AND finished_at IS NULL AND finished_by IS NULL AND finish_basis IS NULL)"
+)
+TASK_FINISH_BASIS_CHECK = "finish_basis IS NULL OR finish_basis IN ('stages', 'delivery', 'shipment')"
+
 
 class ProductionTaskRow(Base):
     __tablename__ = "production_tasks"
@@ -100,6 +109,9 @@ class ProductionTaskRow(Base):
             "qc_norm_revision IS NULL OR (techcard_revision IS NOT NULL AND qc_norm_revision > techcard_revision)",
             name="ck_production_tasks_qc_norm_revision",
         ),
+        # Миграция 0239: момент, автор и основание закрытия есть ровно у выполненного задания.
+        CheckConstraint(TASK_FINISHED_CHECK, name="ck_production_tasks_finished"),
+        CheckConstraint(TASK_FINISH_BASIS_CHECK, name="ck_production_tasks_finish_basis"),
         # Миграция 0113: один номер запуска на КБ — два запуска одной КБ из одного состояния не создадут два задания.
         Index("ux_production_tasks_techcard_launch_seq", "techcard_id", "launch_seq", unique=True),
     )
@@ -134,6 +146,10 @@ class ProductionTaskRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Номер запуска КБ (1, 2, … по техкарте; launch_task); NULL — задание без техкарты.
     launch_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Закрытие задания (0239): когда, кто и почему стало «Выполнено»; NULL у незакрытого (CHECK выше).
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    finish_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -1035,6 +1051,8 @@ class SqlAlchemyProductionRepository:
             techcard_id=row.techcard_id, techcard_revision=row.techcard_revision, qc_norm_revision=row.qc_norm_revision,
             flow_mode=FlowMode(row.flow_mode or FlowMode.MIXED.value),
             transfer_batch=row.transfer_batch, early_quantity=row.early_quantity, team=tuple(teams.get(row.id, ())),
+            finished_at=row.finished_at, finished_by=row.finished_by,
+            finish_basis=FinishBasis(row.finish_basis) if row.finish_basis else None,
         ) for row in rows]
 
     def get(self, task_id: UUID) -> ProductionTask | None:
@@ -1227,6 +1245,9 @@ class SqlAlchemyProductionRepository:
         row.flow_mode = task.flow_mode.value
         row.transfer_batch = task.transfer_batch
         row.early_quantity = task.early_quantity
+        row.finished_at = task.finished_at
+        row.finished_by = task.finished_by
+        row.finish_basis = task.finish_basis.value if task.finish_basis else None
         try:
             self.session.flush()
         except IntegrityError as error:
@@ -2925,6 +2946,8 @@ class ReadOnlyProductionUnitOfWork(RuntimeError):
 # Row locks and advisory locks are writer business: a read that takes one queues behind writers again (prod 23.11).
 _LOCKING_SQL = re.compile(r"pg_advisory|\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b", re.IGNORECASE)
 _QUERY_ONLY = "erp_production_query_only"  # pool-record flag: this SQLite connection was switched to query_only
+# Execution option of a read session's own Connection: its statements run query_only, every other Connection's do not.
+_READ_ONLY_OPTION = "erp_production_read_only"
 
 
 def _refuse_flush(session, flush_context, instances) -> None:
@@ -2949,8 +2972,22 @@ def _read_only_transaction(session, transaction, connection) -> None:
     if connection.dialect.name == "postgresql":
         connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
     elif connection.dialect.name == "sqlite":
+        connection.execution_options(**{_READ_ONLY_OPTION: True})   # this Connection only (in place, SQLAlchemy 2)
         connection.exec_driver_sql("PRAGMA query_only = 1")
-        connection.info[_QUERY_ONLY] = True
+
+
+def _sqlite_mode(connection, cursor, statement, parameters, context, executemany) -> None:
+    """Engine `before_cursor_execute` (SQLite): query_only is a property of the DBAPI connection, and StaticPool (the
+    in-memory tests) gives that ONE connection to a read session and to any writer open meanwhile — so the mode follows
+    the Connection issuing the statement, not the session that last set it (CI f3f998c: a writer saw query_only = 1)."""
+    read_only = bool(connection.get_execution_options().get(_READ_ONLY_OPTION))
+    proxied = connection.connection
+    if bool(proxied.info.get(_QUERY_ONLY)) != read_only:
+        proxied.dbapi_connection.execute(f"PRAGMA query_only = {int(read_only)}")
+        if read_only:
+            proxied.info[_QUERY_ONLY] = True
+        else:
+            proxied.info.pop(_QUERY_ONLY, None)
 
 
 def _writable_again(dbapi_connection, connection_record) -> None:
@@ -2968,6 +3005,8 @@ def open_read_only_session(session_factory: Callable[[], Session], prepare: Call
         engine = session.get_bind().engine
         if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
             event.listen(engine.pool, "checkin", _writable_again)
+        if engine.dialect.name == "sqlite" and not event.contains(engine, "before_cursor_execute", _sqlite_mode):
+            event.listen(engine, "before_cursor_execute", _sqlite_mode)
         event.listen(session, "after_begin", _read_only_transaction)
         event.listen(session, "before_flush", _refuse_flush)
         event.listen(session, "do_orm_execute", _refuse_locks)

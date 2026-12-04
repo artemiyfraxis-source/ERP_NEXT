@@ -49,10 +49,12 @@ def world(tmp_path):
     app.state.equipment_setup_uow_factory = equipment_setup_uow_factory(
         sessionmaker(bind=engine, expire_on_commit=False, class_=Session), integration_ready=True)
     app.state.who = people["master"]
+    app.state.permissions = {"eqsetup": "edit"}  # «Наладка оборудования» (0238) opens the routes; the recipe rules decide
 
     @app.middleware("http")
     async def session(request, call_next):
-        request.state.principal = Principal(actor=app.state.who, email="", roles=frozenset({"staff"}), permissions={})
+        request.state.principal = Principal(actor=app.state.who, email="", roles=frozenset({"staff"}),
+                                            permissions=app.state.permissions)
         return await call_next(request)
 
     with TestClient(app) as client:
@@ -182,6 +184,26 @@ def test_each_correction_is_journaled_by_the_site_operator(world):
             "strip_front_mm": "5", "pull_front_mm": "5", "strip_back_mm": "5", "pull_back_mm": "5",
             "diameter_mm": "0,80", "knife_back_mm": "0,10"}})
     assert publish.status_code == 403
+
+
+VERSION = {"recipe_id": "00000000-0000-0000-0000-000000000001", "expected_version": 0, "wire": "ПВАМ 0,35", "values": {}}
+
+
+@pytest.mark.parametrize("permissions,reads,writes", [
+    ({}, 403, 403),  # no «Наладка оборудования» — nothing, even for the site master
+    ({"eqsetup": "view"}, 200, 403),  # on view — reads only
+])
+def test_eqsetup_gates_the_ob019_card(world, permissions, reads, writes):
+    world.app.state.permissions = permissions
+    assert world.client.get(f"{ROOT}/{world.machine}/context").status_code == reads
+    assert world.client.get(f"{ROOT}/{world.machine}/proposal", params={"wire": "ПВАМ 0,35"}).status_code == reads
+    correction = world.client.post(f"{ROOT}/{world.machine}/corrections", json={"parameter": "diameter_mm", "actual": "0,80"})
+    assert correction.status_code == writes
+    assert world.client.post(f"{ROOT}/{world.machine}/versions", json=VERSION).status_code == writes
+    if writes == 403 and reads == 200:
+        assert "только на просмотр" in correction.json()["detail"]
+    with Session(world.engine) as db:
+        assert db.scalar(select(AuditEventRow).where(AuditEventRow.event_type == "equipment_setup.ob019_correction")) is None
 
 
 @pytest.mark.parametrize("case", ["other_site", "not_ob019", "bad_value", "unknown_parameter"])

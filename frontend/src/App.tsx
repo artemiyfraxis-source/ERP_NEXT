@@ -184,6 +184,8 @@ export function App() {
   useEffect(() => {
     if (!principal || place.tsd) return;
     let alive = true;
+    // «Наладка оборудования» закрыта в «Доступах» (`eqsetup`) — сервер ответит 403, не спрашиваем.
+    if (!canSee(principal, "eqsetup")) { setSetupAccess({ principal, state: "denied" }); return; }
     setSetupAccess(null);
     equipmentSetupApi.viewer().then(() => { if (alive) setSetupAccess({ principal, state: "ready" }); }).catch(reason => {
       if (!alive) return;

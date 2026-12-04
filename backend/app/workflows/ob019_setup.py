@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.modules.equipment_setup.api import setup_uow_factory
+from app.modules.equipment_setup.api import SetupEditor, SetupReader, setup_uow_factory
 from app.modules.equipment_setup.application import ConcurrentSetupUpdate, SetupPermissionError
 from app.modules.equipment_setup.queries import list_recipes
 from app.modules.equipment_setup.recipe_application import (Ob019CorrectionCommand, SaveOb019VersionCommand, ob019_machine,
@@ -44,12 +44,12 @@ from app.modules.references.cables import hookup_series, hookup_series_rest
 from app.modules.references.infrastructure import SqlAlchemyCableStructureRepository
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
-from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 
 router = APIRouter(prefix="/api/production/equipment-setup/ob019", tags=["production"])
 Factory = Annotated[Callable, Depends(setup_uow_factory)]
-Who = Annotated[Principal, Depends(authenticated_principal)]
+# «Наладка оборудования» (`eqsetup`, owner 20.11.2026): reads on view, corrections and versions on edit; the
+# recipe rules (site master, assigned technician, full level) decide the rest.
 Now = Annotated[datetime, Depends(moscow_now)]
 
 WIRE_CUTS = {"cutWire", "cutWireStrip"}
@@ -181,7 +181,7 @@ def _parameters() -> list[dict]:
 
 
 @router.get("/{machine_id}/context")
-def context(machine_id: UUID, principal: Who, factory: Factory) -> dict:
+def context(machine_id: UUID, principal: SetupReader, factory: Factory) -> dict:
     def run():
         machine = ob019_machine(machine_id, factory(), principal=principal)
         versions = _versions(machine_id, factory, principal)
@@ -205,7 +205,7 @@ def context(machine_id: UUID, principal: Who, factory: Factory) -> dict:
 
 
 @router.get("/{machine_id}/proposal")
-def proposal(machine_id: UUID, principal: Who, factory: Factory, wire: Annotated[str, Query(max_length=200)] = "",
+def proposal(machine_id: UUID, principal: SetupReader, factory: Factory, wire: Annotated[str, Query(max_length=200)] = "",
              group_id: UUID | None = None, length_mm: Annotated[str, Query(max_length=20)] = "") -> dict:
     def run():
         machine = ob019_machine(machine_id, factory(), principal=principal)
@@ -282,7 +282,7 @@ def _number(value: str | None, label: str) -> Decimal | None:
 
 
 @router.post("/{machine_id}/corrections")
-def correction(machine_id: UUID, payload: CorrectionPayload, principal: Who, factory: Factory, now: Now) -> dict:
+def correction(machine_id: UUID, payload: CorrectionPayload, principal: SetupEditor, factory: Factory, now: Now) -> dict:
     def run():
         actual = _number(payload.actual, "Фактическое значение")
         command = Ob019CorrectionCommand(machine_id, payload.parameter, actual, _number(payload.proposed, "Предложение"),
@@ -292,7 +292,7 @@ def correction(machine_id: UUID, payload: CorrectionPayload, principal: Who, fac
 
 
 @router.post("/{machine_id}/versions")
-def version(machine_id: UUID, payload: VersionPayload, principal: Who, factory: Factory, now: Now) -> dict:
+def version(machine_id: UUID, payload: VersionPayload, principal: SetupEditor, factory: Factory, now: Now) -> dict:
     def run():
         unknown = set(payload.values) - {item.key for item in OB019_PARAMETERS}
         if unknown:

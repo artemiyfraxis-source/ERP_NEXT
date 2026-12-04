@@ -4989,6 +4989,13 @@ export const techcardsApi = {
       method: "PUT",
       body: JSON.stringify(toTemplate ? { version, operation, to_template: true } : { version, operation }),
     }),
+  /** «ЭТК: правка размеров» (наладчик, 20.11.2026): зачистка начала / конца резки провода, мм; новая ревизия
+   *  «правка наладчика», технологу — уведомление. */
+  editSizes: (cardId: string, version: number, operationKey: string, sizes: { strip_front_mm?: string; strip_back_mm?: string }) =>
+    api<ProjectTechcard>(`/api/techcards/projects/${cardId}/operations/${encodeURIComponent(operationKey)}/sizes`, {
+      method: "PATCH",
+      body: JSON.stringify({ version, ...sizes }),
+    }),
   /** «Сохранить ПФ»: операции ЭТК по полуфабрикатам (блоки схемы, порядок операций в блоке — порядок работы). */
   saveRoute: (cardId: string, version: number, route: Record<string, unknown>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/route`, {

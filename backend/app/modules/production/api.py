@@ -459,6 +459,10 @@ def _result(task: ProductionTask, facts: dict | None = None, delivered: int | No
         "fulfillment_request_id": str(task.fulfillment_request_id) if task.fulfillment_request_id else None,
         "deadline": task.deadline.isoformat() if task.deadline else None,
         "status": task.status.value, "launched_by": task.launched_by, "handed_to": task.handed_to,
+        # Закрытие (0239): когда, кто и почему задание «Выполнено» — stages / delivery / shipment; null у незакрытого.
+        "finished_at": task.finished_at.isoformat() if task.finished_at else None,
+        "finished_by": task.finished_by,
+        "finish_basis": task.finish_basis.value if task.finish_basis else None,
         # План задания (Цель 2): техкарта и ревизия норм, режим передачи, партия, «первые k раньше», команда;
         # delivered — «Сдано N шт» площадки (без отменённых), null — не считалось в этом ответе.
         "techcard_id": str(task.techcard_id) if task.techcard_id else None,
