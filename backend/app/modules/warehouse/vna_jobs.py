@@ -161,16 +161,19 @@ def recent_captures(uow, requested_by: str, instrument_id: UUID, limit: int) -> 
 
 
 def control_station(session, serial: str, now: datetime, *, machine_id: str | None = None,
-                    methods: set[str] | None = None, ops: set[str] | None = None, source: str = "s2vna") -> str:
-    """Resolve/lock the registry's existing physical owner, never an arbitrary browser PC header."""
+                    methods: set[str] | None = None, ops: set[str] | None = None, source: str = "s2vna",
+                    lock: bool = True) -> str:
+    """Resolve/lock the registry's existing physical owner, never an arbitrary browser PC header. ``lock=False`` only
+    checks (a read-only screen: the no-op UPDATE that takes the binding row lock is a write)."""
     binding = session.get(VnaBindingRow, serial)
     if binding is None or (machine_id is not None and binding.machine_id != machine_id):
         raise ScanJobClosed("ВАЦ не закреплён за этим ПК")
     owner = binding.machine_id
-    locked = session.execute(update(VnaBindingRow).where(
-        VnaBindingRow.serial == serial, VnaBindingRow.machine_id == owner).values(machine_id=owner))
-    if locked.rowcount != 1:
-        raise ScanJobClosed("Привязка ВАЦ изменилась")
+    if lock:
+        locked = session.execute(update(VnaBindingRow).where(
+            VnaBindingRow.serial == serial, VnaBindingRow.machine_id == owner).values(machine_id=owner))
+        if locked.rowcount != 1:
+            raise ScanJobClosed("Привязка ВАЦ изменилась")
     agent = session.get(ScanAgentRow, owner)
     reported = agent.last_seen if agent else None
     if reported is not None and reported.tzinfo is None:

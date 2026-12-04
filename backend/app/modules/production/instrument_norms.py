@@ -421,6 +421,17 @@ REPEAT_TEXT = "нужен повторный замер (3 подключени�
 BELOW_ACCURACY = "ниже точности ВАЦ — не оценивается"
 
 
+def vswr_spread(peaks) -> float | None:
+    """Разброс повторных подключений: наибольший минус наименьший из худших КСВН подключений; от двух значений."""
+    values = [float(value) for value in peaks if value is not None and math.isfinite(float(value))]
+    return max(values) - min(values) if len(values) > 1 else None
+
+
+def spread_text(spread: float | None) -> str:
+    """«0,0002» (4 знака, запятая) - как «разброс» на экране стенда; "" без разброса."""
+    return f"{spread:.4f}".replace(".", ",") if spread is not None else ""
+
+
 def vswr_resolvable(limit: float, uncertainty: float) -> bool:
     """СТО ФРАК-002-2026 п. 13.3.5: a VSWR norm is judged only when (норма − 1) ≥ 2U — read like the loss rule (норма
     ≥ 2U). Below that the VNA cannot tell the item from the norm: the passport gives no conclusion, ОТК decides by the

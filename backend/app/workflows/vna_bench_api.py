@@ -30,7 +30,7 @@ import re
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 from sqlalchemy import Integer, func, select
 from sqlalchemy.exc import IntegrityError
@@ -38,7 +38,7 @@ from sqlalchemy.orm import object_session
 
 from app.modules.production import kit_characterization_run as kc
 from app.modules.production import vna_bench as bench
-from app.modules.production.api import techcards_uow_factory
+from app.modules.production.api import production_read_uow_factory, production_uow_factory, techcards_uow_factory
 from app.modules.production.arinst_calibration import CalibrationContext
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
@@ -99,6 +99,16 @@ from .vna_plan_api import vna_plan
 router = APIRouter(tags=["production"])
 PREFIX = "/api/production/vna-bench"
 Techcards = Annotated[Callable | None, Depends(techcards_uow_factory)]
+ReadFactory = Annotated[Callable, Depends(production_read_uow_factory)]   # GETs: no production write lock (prod 23.11)
+
+
+def recovery_uow_factory(request: Request) -> Callable:
+    """The WRITING unit of work, handed to a GET only for the lazy watchdog (`expire`): it is entered when a session
+    really is due for recovery (`expiry_due` is asked on the read unit of work first), never on an ordinary poll."""
+    return production_uow_factory(request)
+
+
+RecoveryFactory = Annotated[Callable, Depends(recovery_uow_factory)]
 Refs = Annotated[Callable | None, Depends(references_uow_factory)]
 MEASURING = ("instrument", "assembly", "kit_characterization", "adhoc")   # stopped by a failed weekly/monthly control (разд. 14)
 ITEMS = ("instrument", "assembly", "adhoc")
@@ -373,13 +383,10 @@ def _device(uow, vna, row, commands, now, *, can_transfer=False):
     if vna is None:
         refusal = dict(code="station_setup", message="В реестре нет карточки ВАЦ S2VNA с заводским номером")
     else:
-        savepoint = uow.session.begin_nested()   # the station check locks the binding row: read-only here
-        try:
-            vna_jobs.control_station(uow.session, serial, now, methods={"acm"}, ops=set(bench.SESSION_OPS))
+        try:   # lock=False: the station check is read-only here (the binding row lock is a write)
+            vna_jobs.control_station(uow.session, serial, now, methods={"acm"}, ops=set(bench.SESSION_OPS), lock=False)
         except ScanJobClosed as error:
             refusal = dict(code=_agent_code(str(error)), message=str(error))
-        finally:
-            savepoint.rollback()
     if refusal and refusal["code"] == "vna_not_connected":
         seen = (f" Последний раз виден {as_utc(bench.aware(last_device.last_seen, now)).astimezone(MOSCOW):%d.%m %H:%M} МСК"
                 f" на {last_pc.pc_name or last_pc.machine_id}." if last_device else "")
@@ -1212,14 +1219,16 @@ def _view_screen_id(row) -> str | None:
 
 
 @router.get(PREFIX + "/state")
-def bench_state(principal: Person, now: Now, factory: Factory, instrument_id: UUID | None = None):
+def bench_state(principal: Person, now: Now, factory: ReadFactory, recovery: RecoveryFactory,
+                instrument_id: UUID | None = None):
     with _refusals():
         with factory() as uow:
             vna = _station(uow, instrument_id)
             row = _session_row(uow, vna.id if vna else None)
             session_id = row.id if row else None
-        if session_id:
-            _expire(factory, now, session_id=session_id)
+            due = bool(session_id) and VnaSessionRepository(uow.session).expiry_due(now, session_id=session_id)
+        if due:   # the writer (and its lock) only when a recovery is really due, not on every 2 s poll
+            _expire(recovery, now, session_id=session_id)
         with factory() as uow:
             return _state(uow, principal, now, vna=_station(uow, instrument_id))
 
@@ -1228,7 +1237,7 @@ HISTORY_LIMIT = 500
 
 
 @router.get(PREFIX + "/history")
-def history(_principal: Person, factory: Factory, instrument_id: UUID | None = None,
+def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None = None,
             date_from: date | None = None, date_to: date | None = None):
     """«Журнал замеров»: изделия, замеренные этим прибором (КСВН изделий), новые сверху. Дни — по Москве."""
     if date_from and date_to and date_from > date_to:
@@ -2232,7 +2241,7 @@ def close(session_id: UUID, payload: Version, principal: Person, now: Now, facto
 # ---- objects ---------------------------------------------------------------------------------------------------------
 
 @router.get(PREFIX + "/targets")
-def targets(_principal: Person, factory: Factory):
+def targets(_principal: Person, factory: ReadFactory):
     """Registry RF targets; connection/band readiness remains the existing plan's decision."""
     with _refusals(), factory() as uow:
         repository = RfRepository(uow.session)
@@ -3068,7 +3077,7 @@ ADHOC_VERDICT_NAMES = {"pass": "Годно", "fail": "Не годно"}
 
 
 @router.get(PREFIX + "/sessions/{session_id}/items/{item_id}/passport")
-def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: Factory):
+def adhoc_passport(session_id: UUID, item_id: str, _principal: Person, now: Now, factory: ReadFactory):
     """«Паспорт качества» сборки из базы — в форме паспорта КБ (`CableAssemblyPassport`, coaxPassportPrint.ts): номер
     «<дата>-<короткий id>», без заводского номера и номера заказа (задания нет); только после окончательного решения."""
     with _refusals(), factory() as uow:

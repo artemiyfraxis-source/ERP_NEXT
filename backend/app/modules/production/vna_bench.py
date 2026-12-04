@@ -21,7 +21,7 @@ from uuid import UUID, uuid4
 from app.shared.clock import as_utc
 from .domain import ProductionValidationError
 from .instrument_characterization import Application, Characterization, characterization
-from .instrument_norms import Norm
+from .instrument_norms import Norm, spread_text
 from .traceability import InstrumentFile, InstrumentFileKind
 from .vna_bench_protocol import ArinstProfile, Screen, command_args, screen_hash
 from . import arinst_calibration as arinst_math
@@ -502,7 +502,8 @@ def application_view(application: Application) -> dict:
     check, loss = application.check, application.loss_check
     return dict(fit_ghz=application.fit_ghz, limit_ghz=application.limit_ghz, range_line=application.range_line,
                 vswr_status=check.status if check else None, vswr_line=check.brief if check else "",
-                vswr_uncertainty=check.uncertainty if check else None,
+                vswr_uncertainty=check.uncertainty if check else None, vswr_spread=application.vswr_spread,
+                vswr_spread_text=spread_text(application.vswr_spread),
                 loss_status=loss.status if loss else None, loss_line=loss.brief if loss else "",
                 bands=[dict(stop_ghz=s.stop_ghz, vswr=_finite(s.vswr), loss_db=_finite(s.loss_db)) for s in application.bands])
 

@@ -403,14 +403,7 @@ class VnaSessionRepository:
 
     def expire(self, now, *, machine_id=None, session_id=None):
         self._expire_idle_bench(now, machine_id=machine_id, session_id=session_id)
-        query = select(VnaCommandRow).join(VnaSessionRow).where(
-            VnaCommandRow.status == "claimed", VnaCommandRow.claimed_at < now - COMMAND_TIMEOUT,
-            VnaSessionRow.state.not_in(domain.TERMINAL))
-        if machine_id is not None:
-            query = query.where(VnaSessionRow.machine_id == machine_id)
-        if session_id is not None:
-            query = query.where(VnaSessionRow.id == session_id)
-        for command in list(self.session.scalars(query)):
+        for command in list(self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id))):
             row = self.get(command.session_id)
             if bench.aware(command.claimed_at, now) >= now - command_timeout(row):
                 continue   # a long profile (А.2, up to the VNA's maximum) has more time
@@ -420,16 +413,39 @@ class VnaSessionRepository:
             command.status, command.finished_at = "uncertain", now
         self.session.flush()
 
-    def _expire_idle_bench(self, now, *, machine_id=None, session_id=None):
-        """A forgotten workplace session must not hold the instrument for ever: idle in `ready` for 12 h → aborted.
-        Nothing is queued in `ready`, so no device work is left; the operator's S2VNA state is not restored."""
+    def expiry_due(self, now, *, machine_id=None, session_id=None) -> bool:
+        """Read-only twin of `expire`: would it change anything now? The 2 s bench poll asks this on the read unit of
+        work and takes the writer only when a recovery is really due."""
+        if self.session.scalar(self._idle_bench(now, machine_id, session_id).limit(1)) is not None:
+            return True
+        return any(bench.aware(command.claimed_at, now) < now - command_timeout(self.get(command.session_id))
+                   for command in self.session.scalars(self._claimed_past_timeout(now, machine_id, session_id)))
+
+    @staticmethod
+    def _claimed_past_timeout(now, machine_id, session_id):
+        query = select(VnaCommandRow).join(VnaSessionRow).where(
+            VnaCommandRow.status == "claimed", VnaCommandRow.claimed_at < now - COMMAND_TIMEOUT,
+            VnaSessionRow.state.not_in(domain.TERMINAL))
+        if machine_id is not None:
+            query = query.where(VnaSessionRow.machine_id == machine_id)
+        if session_id is not None:
+            query = query.where(VnaSessionRow.id == session_id)
+        return query
+
+    @staticmethod
+    def _idle_bench(now, machine_id, session_id):
         query = select(VnaSessionRow).where(VnaSessionRow.purpose == "bench", VnaSessionRow.state == "ready",
                                             VnaSessionRow.updated_at < now - BENCH_IDLE)
         if machine_id is not None:
             query = query.where(VnaSessionRow.machine_id == machine_id)
         if session_id is not None:
             query = query.where(VnaSessionRow.id == session_id)
-        for row in list(self.session.scalars(query)):
+        return query
+
+    def _expire_idle_bench(self, now, *, machine_id=None, session_id=None):
+        """A forgotten workplace session must not hold the instrument for ever: idle in `ready` for 12 h → aborted.
+        Nothing is queued in `ready`, so no device work is left; the operator's S2VNA state is not restored."""
+        for row in list(self.session.scalars(self._idle_bench(now, machine_id, session_id))):
             self._change(row, now, state="aborted", error="Сеанс рабочего места простоял больше 12 ч и закрыт; "
                                                           "настройки оператора на ВАЦ не восстанавливались")
         self.session.flush()
