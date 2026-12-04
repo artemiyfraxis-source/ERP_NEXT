@@ -25,10 +25,14 @@ it("does not send a quality-only reader to the work journal", () => {
   expect(manualJobsDestination(as("operator", { quality: "edit" }))).toBeNull();
 });
 
-it("shows equipment setup only after server discovery, without inferring it from a role or matrix", () => {
-  for (const person of [as("admin", {}), as("operator", {}), as("buyer", { production: "edit" })]) {
+it("shows equipment setup only with «Наладка оборудования» (eqsetup) and after server discovery", () => {
+  for (const person of [as("admin", {}), as("operator", { eqsetup: "view" }), as("buyer", { production: "edit", eqsetup: "edit" })]) {
     expect(visibleNav(person).some(item => item.id === "equipmentsetup")).toBe(false);
     expect(visibleNav(person, { equipmentSetup: true }).some(item => item.id === "equipmentsetup")).toBe(true);
+  }
+  // Without the section the item stays hidden even when the server would answer (owner 20.11.2026: its own section).
+  for (const person of [as("operator", {}), as("foreman", { production: "edit", myops: "edit" })]) {
+    expect(visibleNav(person, { equipmentSetup: true }).some(item => item.id === "equipmentsetup")).toBe(false);
   }
 });
 
@@ -36,8 +40,9 @@ it("keeps «Наладка оборудования» inside «Оборудов�
   const inMenu = (person: Principal) => visibleBlocks(person, { equipmentSetup: true }).find(block => block.id === "prod")?.items
     .some(item => item.id === "equipmentsetup") ?? false;
   expect(inMenu(as("admin", {}))).toBe(false);
-  expect(inMenu(as("buyer", { production: "edit" }))).toBe(false);
-  expect(inMenu(as("operator", {}))).toBe(true);
+  expect(inMenu(as("buyer", { production: "edit", eqsetup: "edit" }))).toBe(false);
+  expect(inMenu(as("operator", { eqsetup: "edit" }))).toBe(true);
+  expect(inMenu(as("operator", {}))).toBe(false);
   expect(NAV.find(item => item.id === "machines")?.label).toBe("Оборудование");
 });
 

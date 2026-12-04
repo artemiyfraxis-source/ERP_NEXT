@@ -21,6 +21,10 @@ type Tab = "levels" | "people" | "tokens";
 type Section = AccessOverview["sections"][number] & { group: string };
 type Option = [value: AccessSetting | "", label: string];
 
+/** Rights that narrow another section (the setter's, owner 20.11.2026): shown in that section's block, right after it
+ *  (the server lists them next to it), under their own label. */
+const PARENT_SECTIONS: Record<string, string> = { erprefadd: "erpref", etksizes: "techcards" };
+
 const ACCESS_TAB_LABELS: Record<string, string> = {
   erpref: "База данных — справочники",
   erptctpl: "База данных — шаблоны техкарт",
@@ -31,12 +35,14 @@ const ACCESS_TAB_LABELS: Record<string, string> = {
 /** Presentation only: keys and complete stored rows remain untouched when permissions are saved. */
 function sectionsForDisplay(sections: AccessOverview["sections"]): Section[] {
   return sections.filter(({ key }) => key !== "print" && key !== "scan").map((section) => {
+    const parent = PARENT_SECTIONS[section.key];
+    const owner = parent ?? section.key;
     const screens = NAV.filter((item) => !item.fullAccessOnly
-      && (item.permission === section.key || item.anyPermission?.includes(section.key)));
+      && (item.permission === owner || item.anyPermission?.includes(owner)));
     const block = BLOCKS.find(({ id }) => id === (section.key === "tcgen" ? "prod" : screens[0]?.block));
     return {
       ...section,
-      label: ACCESS_TAB_LABELS[section.key] ?? (screens.length ? screens.map((item) => item.label).join(" · ") : section.label),
+      label: ACCESS_TAB_LABELS[section.key] ?? (parent || !screens.length ? section.label : screens.map((item) => item.label).join(" · ")),
       group: block?.title ?? "Другие разделы",
     };
   }).sort((left, right) => {
