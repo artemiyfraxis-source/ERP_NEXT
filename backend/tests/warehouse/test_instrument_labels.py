@@ -200,3 +200,54 @@ def test_control_by_date_and_matings_always_fits_the_label_of_a_long_adapter(lab
     assert data.value("dates_line") == line
     assert line in layout.texts and not any(text.endswith("…") for text in layout.texts)
     assert not layout.overflow and not layout.skipped
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+@pytest.mark.parametrize("label_format", ["58x30", "58x40"])
+def test_verdict_is_white_on_black_in_the_header_and_an_unmeasured_card_prints_no_empty_rules(label_format, dpi):
+    """Owner 04.12.2026: the verdict prints white on black at the right of the header, where the kind stood; the kind
+    goes before the model and the maker keeps its line; without a measurement the grid's three rules are not printed
+    and «Не измерен» is said once."""
+    width, height = FORMATS[label_format]
+    settings = PrintSettings(width_mm=width, height_mm=height, dpi=dpi, code_type="qr")
+    template = default_template("instrument", label_format, "qr")
+    badge = next(e for e in template.elements if e.id == "verdict_badge")
+    assert badge.invert and badge.align == "right"
+    measured = instrument_content("СИ.009", "Переход коаксиальный ADP1A-35F-35F", **{
+        **SI009, "connector_line": "3,5 мм розетка – 3,5 мм розетка", "mating_resource": 3000, "temp_min_c": -60,
+        "temp_max_c": 85, "verdict_line": "Годен до 6 ГГц", "control_short": "Контроль: до 04.12.2027 или на 112-м сочл."})
+    assert [measured.value(f"info_{n}") for n in (1, 2, 3)] == [
+        "Зав. № N8B140", "Изготовитель: Планар", "Ресурс 3000 сочл. · −60…+85 °C"]
+    layout = render(template, measured, settings)
+    assert measured.value("verdict_badge") == "ГОДЕН ДО 6 ГГц"   # capitals, the unit as written
+    for text in ("ГОДЕН ДО 6 ГГц", "Переход коаксиальный ADP1A-35F-35F", "Изготовитель: Планар",
+                 "Контроль: до 04.12.2027 или на 112-м сочл."):
+        assert text in layout.texts
+    assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
+    # The longest badge fits the header too.
+    overdue = instrument_content("СИ.009", "x", **{**SI009, "verdict_line": "Годен", "control_overdue": True})
+    assert overdue.value("verdict_badge") == "КОНТРОЛЬ ПРОСРОЧЕН"
+    # The bottom line says what the stale measurement found instead of repeating the box.
+    assert overdue.value("dates_line") == "Замер 16.11.2026: годен до 18 ГГц"
+    late = render(template, overdue, settings)
+    assert "КОНТРОЛЬ ПРОСРОЧЕН" in late.texts and "Замер 16.11.2026: годен до 18 ГГц" in late.texts
+    assert not late.overflow and not any(text.endswith("…") for text in late.texts)
+    # White text inside the box: the badge's box holds black and white dots.
+    image = layout.image.convert("L")
+    x0, y0 = round(badge.x_mm * dpi / 25.4), round(badge.y_mm * dpi / 25.4)
+    x1, y1 = round((badge.x_mm + badge.w_mm) * dpi / 25.4) - 1, round((badge.y_mm + badge.h_mm) * dpi / 25.4) - 1
+    assert image.getpixel((x1 - 1, (y0 + y1) // 2)) == 0
+    blank = instrument_content("СИ.012", "Переход коаксиальный S-322", serial_number="S-322.1", accessory=True,
+                               type_line="Переход коаксиальный", model_line="S-322",
+                               connector_line="SMA розетка – SMA розетка", mating_resource=500,
+                               range_line="Не измерен", verdict_line="Не измерен")
+    assert blank.value("verdict_badge") == "НЕ ИЗМЕРЕН" and blank.value("dates_line") == ""
+    unmeasured = render(template, blank, settings)
+    assert unmeasured.texts.count("НЕ ИЗМЕРЕН") == 1 and "Не измерен" not in unmeasured.texts and not unmeasured.overflow
+    ruled = render(template, measured, settings).image.convert("L")
+    bare = unmeasured.image.convert("L")
+    rows = [round(e.y_mm * dpi / 25.4) for e in template.elements if e.id.startswith("rule_")]
+    for y in rows:   # a rule's row is solid ink across the label when measured, blank without a measurement
+        line = range(round(5 * dpi / 25.4), round((width - 5) * dpi / 25.4))
+        assert min(ruled.getpixel((x, y + 1)) for x in line) == 0
+        assert all(bare.getpixel((x, y + 1)) == 255 for x in line)

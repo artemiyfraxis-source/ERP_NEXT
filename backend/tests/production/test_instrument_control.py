@@ -29,6 +29,11 @@ def test_next_control_is_the_earlier_of_twelve_months_and_hundred_matings():
     assert fresh.short == "Контроль: до 16.11.2027 или через 87 сочл."
     assert control_due(MEASURED, 0, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
     assert control_due(MEASURED, None, date(2026, 11, 16)).short == "Контроль: до 16.11.2027 или через 100 сочл."
+    # Owner 04.12.2026: with the counter read, the absolute value at which control is due — it never goes stale.
+    counted = control_due(MEASURED, 3, date(2026, 12, 4), threshold=112)
+    assert counted.short == "Контроль: до 16.11.2027 или на 112-м сочл."
+    assert counted.label_line == "следующий контроль: 16.11.2027 или на 112-м сочленении"
+    assert control_due(MEASURED, 100, date(2026, 12, 4), threshold=112).short == "КОНТРОЛЬ ПРОСРОЧЕН"
 
     by_matings = control_due(MEASURED, 100, date(2026, 12, 1))  # long before the date
     assert by_matings.overdue and by_matings.matings_left == 0
@@ -101,7 +106,15 @@ def _check_card_label_passport(client, item):
     # The busier side decides: A 60 + 40, B 30.
     assert post(client, item, end="A", delta=60, kind="manual").json()["control"]["matings_left"] == 40
     assert post(client, item, end="B", delta=30, kind="manual").json()["control"]["matings_since"] == 60
-    last = post(client, item, end="A", delta=40, kind="manual").json()["control"]
+    # Owner 04.12.2026: the label names the counter value, not «через N»: A reaches it first (500 + 100; B — 7 + 100,
+    # 70 left), so «на 600-м» stays true however long the label hangs.
+    with app.state.production_uow_factory().session_factory() as session:
+        item_row = SqlAlchemyInstrumentRepository(session).get(UUID(item))
+        content = instrument_labels._content(item_row, session, date(2026, 11, 18))
+    assert content.value("next_short") == "Контроль: до 16.11.2027 или на 600-м сочл."
+    assert content.value("date_full").endswith("следующий контроль: 16.11.2027 или на 600-м сочленении")
+    assert content.value("verdict_line") and content.value("verdict_badge") == content.value("verdict_line").upper()  # no unit here
+    last =post(client, item, end="A", delta=40, kind="manual").json()["control"]
     assert last["overdue"] and last["line"] == "контроль просрочен: 100 сочленений с замера 16.11.2026 (норма 100)"
     with app.state.production_uow_factory().session_factory() as session:
         item_row = SqlAlchemyInstrumentRepository(session).get(UUID(item))
@@ -112,3 +125,22 @@ def _check_card_label_passport(client, item):
     text = " ".join(" ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages).split())
     assert "контроль просрочен: 100 сочленений с замера 16.11.2026" in text
 
+
+
+def test_label_verdict_reads_the_current_measurement():
+    """Owner 04.12.2026: the label says the verdict — «Годен», «Годен до X ГГц» when the range stops below the measured
+    band, «Не годен», «Не оценивается» without a norm, «Не измерен»."""
+    from types import SimpleNamespace
+
+    from app.modules.production.instrument_characterization import Application, StepLimits
+    from app.workflows.instrument_labels import label_verdict
+
+    steps = tuple(StepLimits(stop, 1.1, 0.1) for stop in (1, 3, 6, 12, 18))
+
+    def judged(status, fit):
+        return Application(steps, fit, SimpleNamespace(status=status), None)
+    assert label_verdict(judged("pass", 18.0)) == "Годен"
+    assert label_verdict(judged("fail", 6.0)) == "Годен до 6 ГГц"
+    assert label_verdict(judged("fail", None)) == "Не годен"
+    assert label_verdict(Application(steps, None, SimpleNamespace(status="no_norm"), None)) == "Не оценивается"
+    assert label_verdict(None) == "Не измерен"

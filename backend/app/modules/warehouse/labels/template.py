@@ -93,6 +93,10 @@ FIELDS: dict[str, dict[str, str]] = {
         "resource_line": "Ресурс сочленений и температура",
         "dates_line": "Изм. и контроль одной строкой",
         "concession_line": "Допущен с отклонением (до … ГГц, КСВН, потери)",
+        "verdict_line": "Заключение по замеру (Годен, Годен до … ГГц, Не годен, Не измерен)",
+        "verdict_badge": "Заключение заглавными (КОНТРОЛЬ ПРОСРОЧЕН, если просрочен) — для белого на чёрном",
+        "type_model_line": "Вид изделия и модель одной строкой",
+        "result_line": "Заключение и частотный диапазон одной строкой",
         "table_band_head": "Сетка: «Частота до, ГГц»",
         "table_vswr_head": "Сетка: «КСВН ≤»",
         "table_loss_head": "Сетка: «Потери, дБ ≤»",
@@ -151,6 +155,8 @@ class Element(BaseModel):
     # stays and the text is cut with «…».
     fit: Literal["shrink", "ellipsis"] = "shrink"
     mono: bool = False  # monospace (the ГРН)
+    # White on black: a black box hugging the text (the instrument verdict in the header, owner 04.12.2026).
+    invert: bool = False
 
     @field_validator("id")
     @classmethod
@@ -272,7 +278,7 @@ def check_template(template: LabelTemplate, kind: str, label_format: str) -> Lab
     width, height = FORMATS[label_format]
     for number, element in enumerate(template.elements, start=1):
         name = f"Элемент {number} «{element.id}»"
-        if element.kind == "field" and element.field not in fields:
+        if (element.kind == "field" or element.field) and element.field not in fields:
             raise TemplateError(f"{name}: у этикетки «{KIND_LABELS[kind]}» нет поля «{element.field}»")
         if element.kind == "text":
             unknown = [key for key in PLACEHOLDER.findall(element.text or "") if key not in fields]
@@ -446,6 +452,22 @@ def resource_line(mating_resource: int | None = None, mating_count: int | None =
     return " · ".join(parts)
 
 
+UNITS = ("ГГц", "МГц", "кГц", "Гц", "дБ", "мм")
+
+
+def _caps_keep_units(text: str) -> str:
+    """Capitals for the header box, units as written: «Годен до 6 ГГц» → «ГОДЕН ДО 6 ГГц»."""
+    words = text.split()
+    return " ".join(word if word in UNITS else word.upper() for word in words)
+
+
+def _verdict_with_range(verdict: str, bands: tuple[tuple[str, str, str], ...]) -> str:
+    """The verdict in lower case with its range: a plain «Годен» gains the top band («годен до 18 ГГц»)."""
+    if verdict == "Годен" and bands:
+        verdict = f"Годен до {bands[-1][0]} ГГц"
+    return verdict[:1].lower() + verdict[1:]
+
+
 def instrument_content(inventory_number: str, name: str, serial_number: str = "", verification_due: date | None = None,
                        *, model: str = "", accessory: bool = False, in_house_serial: bool = False,
                        connector_line: str = "", parameters_line: str = "", loss_line: str = "",
@@ -457,13 +479,17 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
                        bands: tuple[tuple[str, str, str], ...] = (),
                        mating_resource: int | None = None, mating_count: int | None = None,
                        temp_min_c: float | None = None, temp_max_c: float | None = None,
-                       control_short: str = "", control_line: str = "", concession_line: str = "") -> LabelContent:
+                       control_short: str = "", control_line: str = "", concession_line: str = "",
+                       verdict_line: str = "", control_overdue: bool = False) -> LabelContent:
     """An instrument card's printable values; codes carry the inventory number even without an ERP connection.
 
     The caller supplies the domain's classification to keep serial-number policy outside Warehouse. `bands` —
     (frequency up to, VSWR ≤, loss ≤) per band, already formatted; `mating_count` — matings done so far;
     `control_short`/`control_line` — the next control by date or matings, whichever first (Production decides);
-    `concession_line` — the owner's «Допущен до … ГГц» with the measured worst values (it takes the bottom line).
+    `concession_line` — the owner's «Допущен до … ГГц» with the measured worst values (it takes the bottom line);
+    `verdict_line` — the current measurement's verdict («Годен», «Годен до 6 ГГц», «Не годен», «Не измерен»), owner
+    04.12.2026: the 58 mm label prints it white on black at the right of the header (`verdict_badge`, «КОНТРОЛЬ
+    ПРОСРОЧЕН» while `control_overdue`), where the kind stood; the kind moves before the model (`type_model_line`).
     The label never names a side or a VNA port (owner 01.12.2026).
     """
     serial = serial_number.strip()
@@ -496,7 +522,11 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
         "measurement_date": measurement_date,
         "impedance_warning": impedance_warning,
         "concession_line": concession_line.strip(),
+        "verdict_line": verdict_line.strip(),
+        "verdict_badge": _caps_keep_units("КОНТРОЛЬ ПРОСРОЧЕН" if control_overdue else verdict_line.strip()),
+        "type_model_line": " ".join(filter(None, (type_line.strip(), model_line.strip() or model.strip()))),
     }
+    values["result_line"] = " · ".join(dict.fromkeys(filter(None, (values["verdict_line"], values["range_line"]))))
     values["footer_line"] = " · ".join(filter(None, (values["verification_due"], impedance_warning)))
     values["resource_line"] = resource_line(mating_resource, mating_count, temp_min_c, temp_max_c)
     # The 58 mm card's three lines under the connectors, no empty rows: serial, maker, resource, verification/impedance
@@ -513,9 +543,15 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     if values["concession_line"]:
         # The owner's concession is what the bench must see first: it takes the bottom line (58 mm holds no more).
         values["dates_line"] = values["concession_line"]
+    elif control_overdue and measured_on and values["verdict_line"]:
+        # «КОНТРОЛЬ ПРОСРОЧЕН» is in the header box; the bottom line says what the stale measurement found
+        # («Замер 04.12.2026: годен до 18 ГГц», owner 04.12.2026) instead of repeating it.
+        values["dates_line"] = f"Замер {measured_on:%d.%m.%Y}: {_verdict_with_range(values['verdict_line'], bands)}"
     elif not cells and values["range_line"]:
-        # No measured bands: the grid stays empty, the state («Не измерен», «Не годен…») goes on the dates line.
-        values["dates_line"] = " · ".join(filter(None, (values["date_short"], values["range_line"])))
+        # No measured bands: the grid stays empty (its rules too), the state («Не измерен», «Не годен…») goes on the
+        # dates line — unless the verdict in the header says it already.
+        state = values["range_line"] if values["range_line"] != values["verdict_line"] else ""
+        values["dates_line"] = " · ".join(filter(None, (values["date_short"], state)))
     values.update({"table_band_head": "Частота до, ГГц" if cells else "", "table_vswr_head": "КСВН ≤" if cells else "",
                    "table_loss_head": "Потери, дБ ≤" if cells else ""})
     first = GRID_COLUMNS - len(cells) + 1  # packed to the right: the numbers keep their columns under the header

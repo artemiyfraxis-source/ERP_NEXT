@@ -242,6 +242,11 @@ export interface VnaBenchItem {
   label_instrument_id?: string | null;
   /** Парный переход: этикетки обеих карточек; когда есть — печатаем по каждой. */
   label_instrument_ids?: string[] | null;
+  /** Замер СИ записывается и этикетка печатается сами (владелец 04.12.2026): queued — в очереди принтера; offline —
+   *  принтер не на связи; failed — не напечатана; record_failed — замер не записан в карточку. null — не печаталась. */
+  label_status?: "queued" | "offline" | "failed" | "record_failed" | null;
+  /** Текст сервера к label_status: «Этикетка напечатана», «Принтер склада не на связи — этикетка не напечатана». */
+  label_message?: string | null;
 }
 
 export interface VnaBenchCheckPhase {
@@ -588,6 +593,9 @@ export const vnaBenchApi = {
   /** Записать окончательный результат в карточку СИ / в замеры КСВН изделия. */
   record: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/record`, { version }),
+  /** «Повторить печать» / «Напечатать ещё раз»: этикетка записанного СИ снова в очередь; ответ — состояние сеанса. */
+  printLabel: (sessionId: string, itemId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/label`, { version }),
   /** Начать проверку: шевеление кабелей, еженедельная (СИ.009), ежемесячная (6650F27). */
   startCheck: (sessionId: string, version: number, input: VnaBenchCheckInput) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/checks`, { version, ...input }),

@@ -48,6 +48,7 @@ from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
                                                    ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow)
+from app.workflows.instrument_labels import LabelAgentOffline, queue_instrument_labels_in
 from app.workflows.series_names import unify_series
 from app.modules.production.instrument_characterization import application, characterization, connector_line, series_cap_ghz
 from app.modules.production.instrument_characterization import _date as _measurement_date_hint
@@ -1140,6 +1141,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     pair = run.get("pair") if run["kind"] == "instrument" else None
     labels = ([run["instrument_id"]] + ([pair["instrument_id"]] if pair else [])
               if recorded and run["kind"] == "instrument" else None)
+    # The automatic print after the record (owner 04.12.2026): queued / offline / failed / record_failed.
+    label = next((it.result["label"] for it in reversed(rows) if (it.result or {}).get("label")), None)
     return dict(id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
                 recorded_at=max(recorded) if recorded else None,
@@ -1149,7 +1152,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                 # «Печать этикетки» after recording: POST /api/production/instruments/{id}/label {copies}.
                 label_instrument_id=run["instrument_id"] if recorded and run["kind"] == "instrument" else None,
                 # T6: a split pair is labelled on both cards.
-                label_instrument_ids=labels)
+                label_instrument_ids=labels,
+                label_status=label["status"] if label else None, label_message=label["message"] if label else None)
 
 
 def _instrument_check_view(check: dict | None) -> dict | None:
@@ -3405,7 +3409,8 @@ def _pair_files(uow, row, run, item_row_or_none, raw, command, when, temperature
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/record")
 def record(session_id: UUID, item_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
     """«Записать в карточку» (15.1): every connection of the deciding series goes to the СИ card as its `.s2p`, so the
-    passport and the label decide by the same files. A КБ is recorded in «Замеры КСВН» at its sweep already."""
+    passport and the label decide by the same files. A КБ is recorded in «Замеры КСВН» at its sweep already. Since
+    04.12.2026 the bench records an СИ by itself at its final sweep (`_auto_record`); by hand only if that failed."""
     def action(uow, repository, row):
         _planar_only(row)
         _version(row, payload.version)
@@ -3414,8 +3419,76 @@ def record(session_id: UUID, item_id: str, payload: Version, principal: Person, 
             raise KeyError("Объект сеанса не найден")
         if run["kind"] in ("assembly", "adhoc"):
             return
-        _record_series(uow, repository, row, run, repository.items(row.id, item_id), principal.actor, now)
+        rows = _record_series(uow, repository, row, run, repository.items(row.id, item_id), principal.actor, now)
+        if not (rows[-1].result or {}).get("label") or rows[-1].result["label"]["status"] == "record_failed":
+            _print_labels(uow, repository, run, rows[-1], principal.actor, now)
     return _act(factory, session_id, principal, now, action)
+
+
+@router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/label")
+def print_label(session_id: UUID, item_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
+    """«Повторить печать» / «Напечатать ещё раз»: the recorded СИ's label (both cards of a pair) into the printer queue
+    again; the outcome replaces the stored one, so the screen stops showing «не напечатана» after a good retry."""
+    def action(uow, repository, row):
+        _planar_only(row)
+        _version(row, payload.version)
+        run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] == "instrument"), None)
+        if run is None:
+            raise KeyError("Объект сеанса не найден")
+        rows = _last_group(repository.items(row.id, item_id))
+        if not rows or rows[-1].recorded_at is None:
+            raise Refusal("not_recorded", "Этикетка — после записи замера в карточку")
+        _print_labels(uow, repository, run, rows[-1], principal.actor, now)
+    return _act(factory, session_id, principal, now, action)
+
+
+def _auto_record(uow, repository, row, command, item: dict, now) -> None:
+    """Owner 04.12.2026: a finished measurement of an СИ goes to its card (both cards of a pair) and a new label prints
+    by itself — no «Сохранить» / «Печать этикетки». The same `_record_series` as «Записать в карточку» (a file already
+    on the card is kept), once — at the sweep that made the series final; then the label queue in this unit of work.
+    A failed record or print never undoes the measurement: the outcome stays on the series' last row (`result.label`)."""
+    run = next((r for r in _runs(row) if r["run_id"] == item.get("run_id") and r["kind"] == "instrument"), None)
+    if run is None:
+        return
+    rows = _last_group(repository.items(row.id, run["run_id"]))
+    if (not rows or rows[-1].command_id != command.id or (rows[-1].result or {}).get("label")
+            or (rows[0].verdict == "border" and len(rows) < bench.REPEATS)):
+        return   # this sweep judged nothing new, the series goes on (12.4), or it is recorded already
+    actor = _actor(row.snapshot)
+    try:
+        with uow.session.begin_nested():
+            _record_series(uow, repository, row, run, rows, actor, now)
+    except Exception as error:   # noqa: BLE001 — the verdict stays; «Записать в карточку» by hand
+        LOG.exception("VNA bench auto-record failed for command %s", command.id)
+        reason = getattr(error, "message", "") or str(error) or type(error).__name__
+        _store_label(repository, rows[-1], "record_failed", [], f"Замер не записан в карточку: {reason}", now)
+        return
+    _print_labels(uow, repository, run, rows[-1], actor, now)
+
+
+def _print_labels(uow, repository, run, last, actor: Actor, now) -> None:
+    """The СИ's new label (a pair — both cards) into the warehouse printer queue; a printer off line or a failed print
+    is stored on `last` (`result.label`), never raised: the record stands either way."""
+    ids = [UUID(run["instrument_id"])] + ([UUID(run["pair"]["instrument_id"])] if run.get("pair") else [])
+    try:
+        with uow.session.begin_nested():
+            queued = queue_instrument_labels_in(uow.session, ids, 1, actor, now,
+                                                today=as_utc(now).astimezone(MOSCOW).date())
+    except LabelAgentOffline as error:
+        _store_label(repository, last, "offline", [], f"{error} — этикетка не напечатана", now)
+        return
+    except Exception as error:   # noqa: BLE001 — a label that cannot be drawn must not undo the record
+        LOG.exception("VNA bench label print failed for run %s", run["run_id"])
+        _store_label(repository, last, "failed", [], f"Этикетка не напечатана: {str(error) or type(error).__name__}", now)
+        return
+    text = "Этикетки напечатаны" if len(ids) > 1 else "Этикетка напечатана"
+    _store_label(repository, last, "queued", queued["job_ids"], text, now)
+
+
+def _store_label(repository, last, status: str, job_ids: list, message: str, now) -> None:
+    last.result = {**(last.result or {}),
+                   "label": dict(status=status, job_ids=job_ids, message=message, at=as_utc(now).isoformat())}
+    repository.session.flush()
 
 
 def _record_series(uow, repository, row, run, items, actor_now: Actor, now):
@@ -3879,6 +3952,8 @@ def complete_command(uow, row, command_id, payload, now):
         decision = dict(tail=[], error=message or "Замер не принят", **uncalibrated)
         if command.op == "capture":
             _refused(uow, row, command, item, decision["error"], now)
+    if command.op == "capture" and item.get("kind") == "instrument":
+        _auto_record(uow, repository, row, command, item, now)
     if command.op == "capture":
         if note := _capture_matings(uow, row, command, item, now):
             decision["error"] = "; ".join(filter(None, (decision.get("error"), note)))

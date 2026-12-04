@@ -120,3 +120,15 @@ it("shows the maker's serial after the number, finds by it and lists adapters by
   expect(screen.getByText("СИ.007")).toBeInTheDocument();
   expect(screen.queryByText("СИ.006")).not.toBeInTheDocument();
 });
+
+it("finds a 3,5 mm adapter by «3.5mm», «3,5 мм» and «3.5 мм» alike", async () => {
+  vi.spyOn(vnaBenchApi, "targets").mockResolvedValue({ targets: [
+    { ...row("СИ.006"), interfaces_text: "3,5 мм вилка – 3,5 мм розетка" }, row("СИ.036")] });
+  const { rerender } = render(<VnaTargetList {...props} />);
+  await screen.findByText("СИ.006");
+  for (const query of ["3.5mm", "3,5 мм", "3.5 мм", "3,5mm"]) {
+    rerender(<VnaTargetList {...props} query={query} />);
+    expect(screen.getByText("СИ.006")).toBeInTheDocument();
+    expect(screen.queryByText("СИ.036")).not.toBeInTheDocument();
+  }
+});

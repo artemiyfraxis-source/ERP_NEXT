@@ -80,17 +80,21 @@ describe("the single workplace action", () => {
       .toBe("План замера КБ не готов: нет полосы");
   });
 
-  it("repeats a border connection, then saves a final instrument result once", () => {
+  it("repeats a border connection; a final instrument result is recorded by the server, no «Сохранить» step", () => {
     const value = state();
     const measured = item({ connections: [{ no: 2, status: "pending", max_vswr: null, max_mhz: null, measured_at: null }] });
     value.session!.items = [measured];
     expect(benchMainAction(value, target, plan)).toMatchObject({ kind: "connection", label: "Измерить: 2 из 3" });
     measured.verdict = { code: "pass", final: true, worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null };
-    expect(benchMainAction(value, target, plan)).toEqual({ kind: "record", label: "Сохранить" });
-    expect(benchMainAction(value, target, null)).toEqual({ kind: "record", label: "Сохранить" });
-    expect(benchMainAction(value, target, { ...plan, refusal: { code: "no_norm", message: "Нет нормы" } })).toEqual({ kind: "record", label: "Сохранить" });
+    // Owner 04.12.2026: the final verdict arrives recorded (and its label printed) — the next step is a new measurement.
     measured.recorded_at = "2026-11-23T10:00:00Z";
+    measured.label_status = "offline";
     expect(benchMainAction(value, target, plan)).toEqual({ kind: "measure", label: "Измерить заново" });
+    expect(benchMainAction(value, target, null).kind).not.toBe("record");
+    // Only a record that failed on the server (or an old unrecorded one) offers writing it by hand.
+    measured.recorded_at = null;
+    measured.label_status = "record_failed";
+    expect(benchMainAction(value, target, plan)).toEqual({ kind: "record", label: "Записать в карточку" });
   });
 
   it("keeps assembly results automatically recorded and never offers manual saving", () => {

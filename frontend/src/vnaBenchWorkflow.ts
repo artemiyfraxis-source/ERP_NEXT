@@ -53,11 +53,12 @@ export function benchMainAction(state: VnaBenchState, target: VnaBenchTarget | n
   if (preparation) return preparation;
   if (!target) return { kind: "measure", label: "Измерить", reason: "Выберите выше, что меряем: из ОТК, свою сборку или СИ" };
   const item = benchItem(session, target);
-  if (item?.verdict?.final && item.target.kind === "instrument" && !item.recorded_at) return { kind: "record", label: "Сохранить" };
+  // Окончательный замер СИ записывается в карточку сам (владелец 04.12.2026); кнопка — только если запись не удалась
+  // (или замер старого сеанса остался незаписанным).
+  if (item?.verdict?.final && item.target.kind === "instrument" && !item.recorded_at) return { kind: "record", label: "Записать в карточку" };
   if (!plan) return { kind: "measure", label: "Измерить", reason: "Составляю план замера…" };
   if (plan.refusal) return { kind: "measure", label: "Измерить", reason: refusalText(plan.refusal) };
   if (item?.verdict?.final) {
-    if (item.target.kind === "instrument" && !item.recorded_at) return { kind: "record", label: "Сохранить" };
     return { kind: "measure", label: "Измерить заново" };
   }
   const next = item?.connections.find((connection) => connection.status === "pending");
