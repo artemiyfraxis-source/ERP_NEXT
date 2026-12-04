@@ -351,6 +351,7 @@ REFUSAL_CODES = (
     ("АКМ заменён или не подключён", "acm_missing"),
     ("Статус коррекции не «Кор»", "correction_lost"),
     ("Профиль сессии изменён", "profile_changed"),
+    ("ВАЦ ждёт восстановления настроек", "vna_unrestored"),   # vna_sessions.UNRESTORED_FENCE
 )
 
 

@@ -113,12 +113,22 @@ def _ids(text: str) -> str:
 # ---- (i) one fixture per side, the old single-object form ------------------------------------------------------------
 # Captured on base 0915c363c before the chain (T5): the plan, the recorded file and the matings must not move.
 BASE_PLAN_SHA = "bbdea61a9809d34f8b81a21ce6392cf08a535007b1bb66f2664d6b94ec2180d0"
-BASE_DATA_SHA = "e1e96d763cb62b35e678be74e8a61cf41adc40aafb9aa80d1d8a3bd5e11351cd"
-BASE_PORTS_DATA_SHA = "612c3d9347bc63a47f4fa806c134146550f95a4fb95f96f9fed549abd9dc1523"
+BASE_DATA_SHA = "2243a93f26f891a64238019c868dec5892a59f7f2f8f140eedd2345634aa4a2d"   # numbers rounded to 9 digits
+BASE_PORTS_DATA_SHA = BASE_DATA_SHA   # the same DUT behind the same fixtures, turned the other way
+
+
+def _rounded(line: str) -> str:
+    """Numbers to 9 significant digits: libm differs between Windows and Linux in the last bits (CI runs on Linux)."""
+    def one(token: str) -> str:
+        try:
+            return f"{float(token):.9g}"
+        except ValueError:
+            return token
+    return " ".join(one(token) for token in line.split())
 
 
 def data_sha(content: bytes) -> str:
-    return hashlib.sha256("\n".join(line for line in content.decode().splitlines()
+    return hashlib.sha256("\n".join(_rounded(line) for line in content.decode().splitlines()
                                     if not line.startswith("!")).encode()).hexdigest()
 
 

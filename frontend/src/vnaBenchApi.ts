@@ -271,6 +271,10 @@ export interface VnaBenchSession {
   can_recover?: boolean;
   /** Администратор: закрыть сеанс без восстановления настроек S2VNA, когда восстановление не проходит. */
   can_release_unrestored?: boolean;
+  /** Администратор: «Закрыть без ВАЦ» — остановленный сеанс ждёт выключенный ВАЦ ≥ 10 мин, агент ≥ 2.15.0. */
+  can_close_without_vna?: boolean;
+  /** Почему «Закрыть без ВАЦ» сейчас нельзя (только администратору; иначе null). */
+  close_without_vna_reason?: string | null;
   /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
   can_retry?: boolean;
   error?: string | null;
@@ -337,11 +341,25 @@ export interface KitView {
 }
 export interface KitCaptureInput { standard_id?: string; fixture_id?: string; fixtures?: { instrument_id: string; reversed?: boolean }[] }
 
+/** Прошлый сеанс закрыт без ВАЦ: новый сеанс на приборе не откроется, пока агент не вернёт настройки (или администратор не снимет блокировку). */
+export interface VnaRestoreFence {
+  session_id: string;
+  version: number;
+  closed_at: string | null;
+  closed_by: string | null;
+  /** ПК, агент которого вернёт настройки, когда ВАЦ снова подключат. */
+  pc: string;
+  note: string;
+  /** Администратор: копия настроек утеряна — снять блокировку. */
+  can_waive_restore: boolean;
+}
+
 export interface VnaBenchState {
   device: VnaBenchDevice;
   calibration: VnaBenchCalibration;
   due: VnaBenchDue[];
   session: VnaBenchSession | null;
+  restore_fence?: VnaRestoreFence | null;
 }
 
 /** Тело «Открыть сеанс»: без `assembly` — сетка «ОТК — переход» (СИ и проверки); с ним — полоса ЭТК задания. */
@@ -571,6 +589,12 @@ export const vnaBenchApi = {
   /** Администратор: освободить ВАЦ без загрузки резервной копии оператора (восстановление не проходит). */
   releaseUnrestored: (sessionId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/release-unrestored`, { version }),
+  /** Администратор: остановленный сеанс ждёт выключенный ВАЦ — закрыть без возврата настроек (вернёт агент, когда ВАЦ подключат). */
+  closeWithoutVna: (sessionId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/close-without-vna`, { version }),
+  /** Администратор: резервная копия настроек утеряна — снять блокировку прибора. */
+  waiveRestore: (sessionId: string, version: number) =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/waive-restore`, { version }),
   /** Выбран объект — его экран сразу на S2VNA (линия нормы КБ или СИ), без развёртки: оператор видит нужные линии,
    *  пока подключает и затягивает. Сеанс не готов или экран уже стоит — ничего не ставится. */
   /** Переходы на кабелях порта 1 / 2 на весь сеанс (владелец 02.12.2026): следующие изделия берут их, если подходят. */

@@ -30,6 +30,10 @@
  ВАЦ (2.14.1, 03.12.2026): сессия на сервере завершена, а owner.json завис — агент сам отпускает прибор и снимает файл; открытая сессия
  не глушит полный отчёт дольше FullBeatEverySec (300 с) между командами. owner.json и прочие файлы vna-control читаются с общим доступом и повтором, пишутся через
  временный файл с повтором замены — «файл используется другим процессом» между потоками агента больше не роняет связь.
+ ВАЦ, «Закрыть без ВАЦ» (2.15.0, 04.12.2026): администратор закрыл в ERP остановленный сеанс, пока ВАЦ был отключён — агент не снимает
+ owner.json, а ждёт прибор; когда ВАЦ с тем же серийным номером снова на связи, агент под замком прибора сверяет SHA-256 резервной копии
+ (.sta/.ckit), возвращает настройки оператора теми же шагами, что и restore, сообщает серверу и снимает owner.json. Сбой — карантин, как
+ после прерванной операции; owner.json и копия остаются. Блокировку без копии снимает в ERP администратор.
 #>
 [CmdletBinding()]
 param(
@@ -54,7 +58,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.14.3'
+$script:AgentVersion = '2.15.0'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -2219,8 +2223,8 @@ function Start-AgentLoop {
         # Even under backoff, service the worker watchdog every 500 ms.
         for ($elapsed = 0; $elapsed -lt $pause; $elapsed += 500) {
             Start-Sleep -Milliseconds 500
-            if ($script:VnaWorker -and ([DateTime]::UtcNow - $script:VnaWorker.started).TotalSeconds -gt (Get-VnaWorkerLimitSec $script:VnaWorker.command)) {
-                Stop-VnaWorker $script:VnaWorker (Get-VnaTimeoutMessage $script:VnaWorker.command)
+            if ($script:VnaWorker -and ([DateTime]::UtcNow - $script:VnaWorker.started).TotalSeconds -gt (Get-VnaWorkerDeadlineSec $script:VnaWorker)) {
+                Stop-VnaWorker $script:VnaWorker (Get-VnaWorkerTimeoutReason $script:VnaWorker)
             }
         }
     }
@@ -2682,6 +2686,9 @@ function Invoke-ScanPollOnce {
             }
             $entry = Read-VnaJson (Get-VnaCommandPath $command)
             if ($entry) { [void](Get-VnaJournal $command); Sync-VnaReceipts $Base $AuthToken; return 'active' }
+            # 2.15.0: a local restore is never killed mid-COM (that leaves a quarantine); it ends within 120 s and the
+            # server hands the claimed command out again.
+            if ($script:VnaWorker -and $script:VnaWorker.restore) { return 'active' }
             if ($script:VnaWorker) { Stop-VnaWorker $script:VnaWorker 'ВАЦ: проверка прибора завершена' }
             # 2.14.1: an owner.json of ANOTHER session is checked against the server now (not within 30 s), so a finished session's
             # leftover is released before this command — a new session must not inherit a stale ownership (review #1118).
@@ -4502,6 +4509,37 @@ function Get-VnaJournal {
     Write-VnaJson $path $entry
     return $entry
 }
+# The operator's backup back on S2VNA: the `restore` op and, 2.15.0, the local restore of a session closed without its VNA
+# (Restore-VnaOwnerBackup). The backup is checked against the SHA-256 kept in owner.json before any COM write.
+function Restore-S2OwnerState {
+    param($Scpi, $Owner)
+    foreach ($pair in @(@($Owner.state_path,$Owner.state_hash),@($Owner.kit_path,$Owner.kit_hash))) {
+        if (-not $pair[1] -or -not [IO.File]::Exists($pair[0]) -or (Get-FileHash -LiteralPath $pair[0] -Algorithm SHA256).Hash -cne $pair[1]) { throw 'ВАЦ: резервная копия отсутствует или повреждена' }
+    }
+    Invoke-S2Io $Scpi 'ABORt' call
+    Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $false
+    Invoke-S2Io $Scpi 'SENSe(1).CORRection.COLLect.CLEar' call   # as the abort op: no half-collected calibration under the load
+    Invoke-S2KitFile $Scpi LOAD ([int]$Owner.slot) ([string]$Owner.kit_path)
+    Invoke-S2Io $Scpi 'MMEMory.LOAD.STATe' set $Owner.state_path
+    # CDST contains the measurement/calibration; restore the store mode changed to create it.
+    Set-S2Checked $Scpi 'MMEMory.STORe.STYPe' $Owner.original.values.'MMEMory.STORe.STYPe'
+    # 2.12.1: the state file does not carry the sweep trigger; restore stopped it above (26.11 СИ.002 readback failure).
+    Set-S2Checked $Scpi 'TRIGger.SEQuence.SOURce' $Owner.original.values.'TRIGger.SEQuence.SOURce'
+    Set-S2Checked $Scpi 'INITiate(1).CONTinuous' $Owner.original.values.'INITiate(1).CONTinuous'
+    Assert-VnaEqual (Get-S2State $Scpi) $Owner.original 'восстановленное состояние и назначения набора'
+    $verifyKitPath = $Owner.kit_path + '.verify'
+    Invoke-S2KitFile $Scpi STORe ([int]$Owner.slot) $verifyKitPath
+    if ((Get-FileHash -LiteralPath $verifyKitPath -Algorithm SHA256).Hash -cne $Owner.kit_hash) { throw 'ВАЦ: восстановленные определения набора не совпали' }
+}
+# Killing a COM client does not cancel an operation in S2VNA's separate process: a quarantine of this session/serial is
+# lifted only by an operator restart of S2VNA after it (one S2VNA process started later than the quarantine).
+function Test-VnaQuarantineLifted {
+    param($Quarantine, [string]$SessionId, [string]$Serial)
+    if (-not $Quarantine) { return $true }
+    $processes = @(Get-Process -Name S2VNA -ErrorAction Stop)
+    return $Quarantine.serial -ceq $Serial -and $Quarantine.session_id -ceq $SessionId -and $processes.Count -eq 1 -and
+        $processes[0].StartTime.ToUniversalTime() -gt [DateTime]::Parse($Quarantine.created_at).ToUniversalTime()
+}
 function Invoke-S2Command {
     param($Application, $Command, $Status, [string]$OwnerPath, [hashtable]$Preparation)
     # A pre-existing owner/fence means missing files do not prove an untouched instrument.
@@ -4517,12 +4555,8 @@ function Invoke-S2Command {
     $quarantinePath = Join-Path (Get-VnaControlRoot) 'quarantine.json'
     $quarantine = Read-VnaJson $quarantinePath
     if ($quarantine) {
-        # Killing a COM client does not cancel an operation in S2VNA's separate process.
         # Only an explicit abort after an operator restart of S2VNA may clear this fence.
-        $processes = @(Get-Process -Name S2VNA -ErrorAction Stop)
-        if ($Command.op -cne 'abort' -or $quarantine.serial -cne $serial -or
-            $quarantine.session_id -cne $Command.session_id -or $processes.Count -ne 1 -or
-            $processes[0].StartTime.ToUniversalTime() -le [DateTime]::Parse($quarantine.created_at).ToUniversalTime()) {
+        if ($Command.op -cne 'abort' -or -not (Test-VnaQuarantineLifted $quarantine $Command.session_id $serial)) {
             throw 'ВАЦ: прежняя COM-операция могла продолжиться; перезапустите S2VNA и выполните восстановление сессии в ERP'
         }
     }
@@ -4728,22 +4762,7 @@ function Invoke-S2Command {
             $result.stopped = $true; $result.calibration_cleared = $true
         }
         'restore' {
-            foreach ($pair in @(@($owner.state_path,$owner.state_hash),@($owner.kit_path,$owner.kit_hash))) {
-                if (-not $pair[1] -or -not [IO.File]::Exists($pair[0]) -or (Get-FileHash -LiteralPath $pair[0] -Algorithm SHA256).Hash -cne $pair[1]) { throw 'ВАЦ: резервная копия отсутствует или повреждена' }
-            }
-            Invoke-S2Io $scpi 'ABORt' call
-            Set-S2Checked $scpi 'INITiate(1).CONTinuous' $false
-            Invoke-S2KitFile $scpi LOAD ([int]$owner.slot) ([string]$owner.kit_path)
-            Invoke-S2Io $scpi 'MMEMory.LOAD.STATe' set $owner.state_path
-            # CDST contains the measurement/calibration; restore the store mode changed to create it.
-            Set-S2Checked $scpi 'MMEMory.STORe.STYPe' $owner.original.values.'MMEMory.STORe.STYPe'
-            # 2.12.1: the state file does not carry the sweep trigger; restore stopped it above (26.11 СИ.002 readback failure).
-            Set-S2Checked $scpi 'TRIGger.SEQuence.SOURce' $owner.original.values.'TRIGger.SEQuence.SOURce'
-            Set-S2Checked $scpi 'INITiate(1).CONTinuous' $owner.original.values.'INITiate(1).CONTinuous'
-            Assert-VnaEqual (Get-S2State $scpi) $owner.original 'восстановленное состояние и назначения набора'
-            $verifyKitPath = $owner.kit_path + '.verify'
-            Invoke-S2KitFile $scpi STORe ([int]$owner.slot) $verifyKitPath
-            if ((Get-FileHash -LiteralPath $verifyKitPath -Algorithm SHA256).Hash -cne $owner.kit_hash) { throw 'ВАЦ: восстановленные определения набора не совпали' }
+            Restore-S2OwnerState $scpi $owner
             $owner.restored = $true; Write-VnaJson $OwnerPath $owner
             $result.restored = $true
         }
@@ -4796,7 +4815,13 @@ function Invoke-VnaWorker {
         $serial = Get-VnaSerial $application
         Write-VnaJson (Join-Path (Get-VnaControlRoot) 'observation.json') @{
             serial = $serial; name = [string]$application.Name; ready = $true; observed_at = [DateTime]::UtcNow.ToString('o') }
-        if (-not $request.command) { return }
+        if (-not $request.command) {
+            if ($request.local_restore) {
+                $auth = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR((ConvertTo-SecureString $request.token_protected)))
+                [void](Restore-VnaOwnerBackup $application $serial ([string]$request.local_restore) $request.base $auth)
+            }
+            return
+        }
         $command = $request.command
         $beforeLockBackup = $preparation.backup_saved
         if ($preparation) { $preparation.backup_saved = $null }
@@ -4836,16 +4861,17 @@ function Invoke-VnaWorker {
     }
 }
 function Start-VnaWorker {
-    param([string]$Base, [string]$AuthToken, $Command)
+    param([string]$Base, [string]$AuthToken, $Command, [string]$LocalRestore = '')
     $root = Get-VnaControlRoot
     $path = Join-Path $root 'worker-request.json'
     $request = @{ base = $Base; command = $Command; token_protected = (ConvertFrom-SecureString (ConvertTo-SecureString $AuthToken -AsPlainText -Force)) }
+    if ($LocalRestore) { $request.local_restore = $LocalRestore }
     Write-VnaJson $path $request
     $executable = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = '-NoProfile -NonInteractive -Sta -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath +
         '" -ConfigPath "' + ([IO.Path]::GetFullPath($ConfigPath)) + '" -VnaWorkerRequest "' + $path + '"'
     $process = Start-Process -FilePath $executable -ArgumentList $arguments -WindowStyle Hidden -PassThru
-    $script:VnaWorker = @{ process = $process; command = $Command; started = [DateTime]::UtcNow }
+    $script:VnaWorker = @{ process = $process; command = $Command; started = [DateTime]::UtcNow; restore = $LocalRestore }
 }
 function Stop-VnaWorker {
     param($Worker, [string]$Reason)
@@ -4865,6 +4891,15 @@ function Stop-VnaWorker {
             $entry.state = 'uncertain'; $entry.payload = New-VnaReceipt $Worker.command $null $Reason
             Add-ArinstCheckpointReference $entry $Worker.command
             Write-VnaJson $path $entry
+        }
+    } elseif ($Worker.restore) {
+        # 2.15.0: the local restore was stopped mid-way — S2VNA may still be loading the backup.
+        $owner = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json')
+        if ($owner -and -not $owner.restored) {
+            Write-VnaJson (Join-Path (Get-VnaControlRoot) 'quarantine.json') @{
+                session_id = [string]$Worker.restore; serial = $owner.serial; created_at = [DateTime]::UtcNow.ToString('o') }
+            $text = if ($Reason.StartsWith('Восстановление настроек ВАЦ')) { $Reason } else { "Восстановление не удалось: $($Reason -replace '^ВАЦ: ', '') — карантин" }
+            Write-Log "$text; owner.json и резервная копия сохранены"
         }
     }
     $Worker.process.Dispose()
@@ -4889,7 +4924,7 @@ function Initialize-VnaControl {
     })) {
         $handle = Get-Process -Id $process.ProcessId -ErrorAction Stop
         $request = Read-VnaJson (Join-Path (Get-VnaControlRoot) 'worker-request.json')
-        Stop-VnaWorker @{ process = $handle; command = $request.command } 'ВАЦ: агент перезапущен; выполнение неизвестно'
+        Stop-VnaWorker @{ process = $handle; command = $request.command; restore = [string]$request.local_restore } 'ВАЦ: агент перезапущен; выполнение неизвестно'
     }
     $script:VnaControlInitialized = $true
     $script:VnaNextProbe = [DateTime]::MinValue
@@ -4934,6 +4969,8 @@ function Sync-VnaReceipts {
     }
     $ownerPath = Join-Path (Get-VnaControlRoot) 'owner.json'; $owner = Read-VnaJson $ownerPath
     if ($owner -and -not $script:VnaWorker) {
+        # 2.15.0: a session closed in ERP without its VNA — owner.json stays until the backup is back on the instrument.
+        if ($owner.pending_local_restore) { Sync-VnaLocalRestore $Base $AuthToken $owner $ownerPath; return }
         $untouched = $false
         if ($owner.prepare_command_id -and -not (Test-Path -LiteralPath (Join-Path (Get-VnaControlRoot) 'quarantine.json'))) {
             $receipt = Read-VnaJson (Get-VnaCommandPath @{ command_id = $owner.prepare_command_id })
@@ -4953,28 +4990,146 @@ function Sync-VnaReceipts {
             $script:VnaOwnerStatusNext = [DateTime]::UtcNow.AddSeconds(30)
             $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id)
             if ($status.lease_held -or $status.session_id -cne $owner.session_id -or $status.state -cnotin @('recorded','aborted')) { return }
+            if (Set-VnaPendingLocalRestore $status $owner $ownerPath) { return }
             Write-Log "ВАЦ: сессия $($owner.session_id) на сервере завершена ($($status.state)) — отпускаю прибор и снимаю owner.json"
             $owner | Add-Member NoteProperty released $true -Force
             Write-VnaJson $ownerPath $owner
             $settled = $true
         }
         if (-not $status) { $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $owner.session_id) }
+        if (-not $untouched -and (Set-VnaPendingLocalRestore $status $owner $ownerPath)) { return }
         $prepareFailed = $untouched -and $status.state -ceq 'failed' -and
             @($status.commands | Where-Object { $_.command_id -ceq $owner.prepare_command_id -and $_.status -ceq 'failed' }).Count -eq 1
         if (-not $status.lease_held -and $status.session_id -ceq $owner.session_id -and $status.instrument_serial -ceq $owner.serial -and
             (($settled -and $status.state -in @('recorded','aborted','failed')) -or $prepareFailed)) {
-            # 2.14.1: the fixture simulator may still hold ERP's de-embedding (S2VNA is not touched here: a COM call cannot be
-            # interrupted on this thread). Its «before» state goes to stale-fixture.json; the next prepare takes it over, so the
-            # next session neither fails Assert-S2Deembed nor saves the ON state as the operator's (review #1118).
-            if ($owner.fsim_before -or $owner.deembed) {
-                Write-VnaJson (Join-Path (Get-VnaControlRoot) 'stale-fixture.json') @{ session_id = $owner.session_id; serial = $owner.serial
-                    fsim_before = $owner.fsim_before; deembed = $owner.deembed; saved_at = [DateTime]::UtcNow.ToString('o') }
-                Write-Log "ВАЦ: симулятор оснастки S2VNA мог остаться включённым — состояние до ERP сохранено в stale-fixture.json, его вернёт следующая подготовка"
-            }
-            # Keep private backup files and journals for diagnostics; release only the local ownership marker.
-            Remove-Item -LiteralPath $ownerPath -Force
+            Remove-VnaOwner $owner $ownerPath
         }
     }
+}
+function Remove-VnaOwner {
+    param($Owner, [string]$OwnerPath)
+    # 2.14.1: the fixture simulator may still hold ERP's de-embedding (S2VNA is not touched here: a COM call cannot be
+    # interrupted on this thread). Its «before» state goes to stale-fixture.json; the next prepare takes it over, so the
+    # next session neither fails Assert-S2Deembed nor saves the ON state as the operator's (review #1118).
+    if ($Owner.fsim_before -or $Owner.deembed) {
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'stale-fixture.json') @{ session_id = $Owner.session_id; serial = $Owner.serial
+            fsim_before = $Owner.fsim_before; deembed = $Owner.deembed; saved_at = [DateTime]::UtcNow.ToString('o') }
+        Write-Log "ВАЦ: симулятор оснастки S2VNA мог остаться включённым — состояние до ERP сохранено в stale-fixture.json, его вернёт следующая подготовка"
+    }
+    # Keep private backup files and journals for diagnostics; release only the local ownership marker.
+    Remove-Item -LiteralPath $OwnerPath -Force
+}
+# 2.15.0 «Закрыть без ВАЦ»: the server closed this owner's session without its VNA (`closed_unrestored`). The agent must not
+# drop owner.json as for an ordinary finished session — the operator's settings are not back. It waits for the VNA instead.
+function Set-VnaPendingLocalRestore {
+    param($Status, $Owner, [string]$OwnerPath)
+    if ($Status.closed_unrestored -ne $true -or $Status.lease_held -or $Status.state -cne 'aborted' -or
+        $Status.session_id -cne $Owner.session_id -or $Status.instrument_serial -cne $Owner.serial) { return $false }
+    Set-VnaOwnerField $Owner 'pending_local_restore' $true
+    Write-VnaJson $OwnerPath $Owner
+    Write-Log "Сеанс $($Owner.session_id) закрыт без ВАЦ — жду прибор для восстановления настроек"
+    return $true
+}
+function Send-VnaLocalRestore {
+    param([string]$Base, [string]$AuthToken, $Owner, [string]$OwnerPath)
+    $body = @{ serial = [string]$Owner.serial; sta_sha256 = ([string]$Owner.state_hash).ToLowerInvariant()
+        ckit_sha256 = ([string]$Owner.kit_hash).ToLowerInvariant() }
+    $null = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $Owner.session_id + '/restored-locally') $body Post
+    Remove-VnaOwner $Owner $OwnerPath
+    Write-Log "Настройки восстановлены, сервер уведомлён, owner.json снят (сеанс $($Owner.session_id))"
+}
+# The parent's part (no COM): a restored backup not yet reported is reported again; a waiver in ERP (the backup is lost,
+# the admin checks S2VNA by hand) ends the wait. The device steps run in the worker (Restore-VnaOwnerBackup).
+function Sync-VnaLocalRestore {
+    param([string]$Base, [string]$AuthToken, $Owner, [string]$OwnerPath)
+    # One server call per 30 s, the resend of a restored session included; a failure is logged once per attempt.
+    if ([DateTime]::UtcNow -lt $script:VnaOwnerStatusNext) { return }
+    $script:VnaOwnerStatusNext = [DateTime]::UtcNow.AddSeconds(30)
+    if ($Owner.restored) {
+        try { Send-VnaLocalRestore $Base $AuthToken $Owner $OwnerPath }
+        catch { Write-Log "ВАЦ: настройки сеанса $($Owner.session_id) восстановлены, но сервер не уведомлён: $($_.Exception.Message) — повторю через 30 с" }
+        return
+    }
+    $status = Invoke-VnaSessionApi $Base $AuthToken ("/api/stock/vna/sessions/" + $Owner.session_id)
+    if ($status.session_id -cne $Owner.session_id -or $status.lease_held -or $status.state -cne 'aborted' -or
+        $status.closed_unrestored -ne $false) { return }
+    $quarantinePath = Join-Path (Get-VnaControlRoot) 'quarantine.json'
+    $quarantine = Read-VnaJson $quarantinePath
+    $own = $quarantine -and $quarantine.session_id -ceq $Owner.session_id
+    if ($own) {
+        # A restore killed mid-COM: S2VNA may still be loading the old state — a new prepare would back up a mixed one.
+        try { $lifted = Test-VnaQuarantineLifted $quarantine $Owner.session_id $Owner.serial } catch { $lifted = $false }
+        if (-not $lifted) {
+            Write-Log "ВАЦ: блокировка сеанса $($Owner.session_id) снята в ERP, но идёт карантин — перезапустите S2VNA"
+            return
+        }
+    }
+    Write-Log "ВАЦ: блокировка сеанса $($Owner.session_id) снята в ERP без восстановления — снимаю owner.json; настройки S2VNA проверяют вручную"
+    if ($own) {
+        Remove-Item -LiteralPath $quarantinePath -Force
+        Write-Log "ВАЦ: карантин сеанса $($Owner.session_id) снят вместе с блокировкой (S2VNA перезапущен)"
+    }
+    Remove-VnaOwner $Owner $OwnerPath
+}
+# Which session's backup the next device probe should restore ('' — none): owner.json waits for it, the VNA of that
+# session is on this PC now, and no quarantine stands (or S2VNA was restarted after it, as for a recovery abort).
+function Get-VnaLocalRestoreDue {
+    $root = Get-VnaControlRoot
+    $owner = Read-VnaJson (Join-Path $root 'owner.json')
+    if (-not $owner -or -not $owner.pending_local_restore -or $owner.restored) { return '' }
+    $observation = Get-VnaObservation -MaxAgeSec 30
+    if (-not $observation -or -not $observation.ready -or [string]$observation.serial -cne [string]$owner.serial) { return '' }
+    try { $lifted = Test-VnaQuarantineLifted (Read-VnaJson (Join-Path $root 'quarantine.json')) $owner.session_id $owner.serial }
+    catch { $lifted = $false }
+    if (-not $lifted) { return '' }
+    return [string]$owner.session_id
+}
+# 2.15.0, in the device worker: the operator's backup of a session closed without its VNA goes back on the instrument.
+# Under the device mutex, before any new work (the claim loop keeps refusing other sessions while owner.json exists).
+# A failure leaves a quarantine as after an interrupted operation; owner.json and the backup files always stay.
+function Restore-VnaOwnerBackup {
+    param($Application, [string]$Serial, [string]$SessionId, [string]$Base, [string]$AuthToken)
+    $root = Get-VnaControlRoot; $ownerPath = Join-Path $root 'owner.json'; $quarantinePath = Join-Path $root 'quarantine.json'
+    $mutex = New-VnaDeviceMutex $Serial; $locked = $false; $owner = $null
+    try {
+        try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+        if (-not $locked) { Write-Log 'ВАЦ: восстановление настроек отложено — прибором владеет другой исполнитель'; return $false }
+        $owner = Read-VnaJson $ownerPath
+        if (-not $owner -or -not $owner.pending_local_restore) { return $false }
+        if ([string]$owner.session_id -cne $SessionId) {
+            Write-Log "ВАЦ: owner.json принадлежит другому сеансу ($($owner.session_id)) — восстановление сеанса $SessionId отменено"
+            return $false
+        }
+        if ($Serial -cne [string]$owner.serial) {
+            Write-Log "ВАЦ: подключён ВАЦ $Serial, а сеанс $SessionId был на $($owner.serial) — восстановление не начато"
+            return $false
+        }
+        if (-not $owner.restored) {
+            $quarantine = Read-VnaJson $quarantinePath
+            if (-not (Test-VnaQuarantineLifted $quarantine $owner.session_id $owner.serial)) {
+                Write-Log "ВАЦ: прежняя COM-операция могла продолжиться — перезапустите S2VNA, восстановление сеанса $SessionId ждёт"
+                return $false
+            }
+            Write-Log "ВАЦ подключён — восстанавливаю настройки сеанса $SessionId"
+            try {
+                Restore-S2OwnerState $Application.SCPI $owner
+                if ((Get-VnaSerial $Application) -cne $Serial) { throw 'ВАЦ: прибор заменён во время восстановления' }
+            } catch {
+                Write-VnaJson $quarantinePath @{ session_id = $owner.session_id; serial = $owner.serial; created_at = [DateTime]::UtcNow.ToString('o') }
+                Write-Log "Восстановление не удалось: $($_.Exception.Message -replace '^ВАЦ: ', '') — карантин; owner.json и резервная копия сохранены"
+                return $false
+            }
+            if ($quarantine) { Remove-Item -LiteralPath $quarantinePath -Force }
+            $owner.restored = $true; Write-VnaJson $ownerPath $owner
+        }
+    } finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+    # No server command is involved; a lost answer is reported again by the parent (Sync-VnaLocalRestore).
+    try { Send-VnaLocalRestore $Base $AuthToken $owner $ownerPath }
+    catch { Write-Log "ВАЦ: настройки сеанса $SessionId восстановлены, но сервер не уведомлён: $($_.Exception.Message) — повторю" }
+    return $true
 }
 # 2.13.6 (СИ.002, 01.12): a COM call cannot be interrupted inside the worker, so the worker itself is bounded: an op
 # that only reads or writes settings gets 45 s, a sweep or calibration 120 s, the presence probe 8 s. On expiry the
@@ -5005,6 +5160,17 @@ function Get-VnaWorkerLimitSec {
     }
     return 120
 }
+# 2.15.0: a local restore (no command) has 120 s, not the 8 s of a device probe.
+function Get-VnaWorkerDeadlineSec {
+    param($Worker)
+    if ($Worker.restore) { return 120 }
+    return Get-VnaWorkerLimitSec $Worker.command
+}
+function Get-VnaWorkerTimeoutReason {
+    param($Worker)
+    if ($Worker.restore) { return 'Восстановление настроек ВАЦ не завершилось за 120 с — карантин; перезапустите S2VNA' }
+    return Get-VnaTimeoutMessage $Worker.command
+}
 function Get-VnaTimeoutMessage {
     param($Command)
     $op = if ($Command) { [string]$Command.op } else { 'проверка прибора' }
@@ -5024,8 +5190,8 @@ function Update-VnaWorker {
     $worker = $script:VnaWorker
     if ($worker) {
         if ($worker.process.HasExited) { $worker.process.Dispose(); $script:VnaWorker = $null }
-        elseif (([DateTime]::UtcNow - $worker.started).TotalSeconds -gt (Get-VnaWorkerLimitSec $worker.command)) {
-            Stop-VnaWorker $worker (Get-VnaTimeoutMessage $worker.command)
+        elseif (([DateTime]::UtcNow - $worker.started).TotalSeconds -gt (Get-VnaWorkerDeadlineSec $worker)) {
+            Stop-VnaWorker $worker (Get-VnaWorkerTimeoutReason $worker)
         } elseif ($worker.command -and [DateTime]::UtcNow -ge $script:VnaNextFence) {
             $script:VnaNextFence = [DateTime]::UtcNow.AddSeconds(2)
             # Network failure uses the caller's backoff, which also services the 120 s watchdog.
@@ -5037,7 +5203,8 @@ function Update-VnaWorker {
     Sync-VnaReceipts $Base $AuthToken
     if (-not $script:VnaWorker -and [DateTime]::UtcNow -ge $script:VnaNextProbe) {
         $script:VnaNextProbe = [DateTime]::UtcNow.AddSeconds(3)
-        Start-VnaWorker $Base $AuthToken $null
+        # 2.15.0: the probe that finds the VNA of a session closed without it also restores that session's backup.
+        Start-VnaWorker $Base $AuthToken $null -LocalRestore (Get-VnaLocalRestoreDue)
     }
 }
 
