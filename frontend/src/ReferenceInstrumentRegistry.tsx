@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { failureText, referencesApi, type InstrumentKind, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
+import { failureText, referencesApi, type InstrumentCategory, type InstrumentKind, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
 import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, readSaved, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
-import { InstrumentWindow } from "./InstrumentWindow";
+import { InstrumentWindow, instrumentCategory, instrumentCategoryTitles } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
 
 /* «База данных · Средства измерений» — единственный реестр СИ (ОТК-1, 27.11.2026): вкладка «ОТК → Средства измерения»
@@ -43,7 +43,7 @@ function treeRows(instruments: InstrumentRow[]): InstrumentRow[] {
 }
 
 function DueDate({ item }: { item: ProductionInstrument }) {
-  if (item.kind === "Принадлежность" || !item.verification_due) return <>—</>;
+  if (instrumentCategory(item) === "ВО" || !item.verification_due) return <>—</>;
   const due = new Date(item.verification_due.slice(0, 10) + "T00:00:00Z");
   const today = new Date();
   const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
@@ -66,11 +66,13 @@ const columns: DataColumn<InstrumentRow>[] = ([
   // Полное имя прибора — в Excel всегда (и в виде «По приборам», где колонки «Прибор» нет).
   { key: "parentFull", title: "Прибор полностью", value: (item) => item.parentLabel, hidden: true, export: true },
   { key: "doc_designation", title: "Обозн.", hint: "Обозначение для документов", value: (item) => item.doc_designation, width: 96, hidden: true, export: true },
-  { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 88,
-    render: (item) => item.kind === "Средство измерений" ? "СИ" : "Принадл." },
+  { key: "category", title: "Кат.", hint: "Категория: СИ — средство измерений, ИО — испытательное оборудование, ВО — вспомогательное оборудование",
+    value: (item) => instrumentCategory(item), filter: true, width: 64,
+    render: (item) => <span title={instrumentCategoryTitles[instrumentCategory(item)]}>{instrumentCategory(item)}</span> },
+  { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
-  { key: "verification_due", title: "Поверка до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 132 },
+  { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 132 },
   { key: "status", title: "Статус", value: (item) => item.status, filter: true, width: 144,
     render: (item) => <StatusChip status={item.status} title={item.status}>{item.status === "Поверка не подтверждена" ? "Не подтверждена" : item.status}</StatusChip> },
   { key: "storage_location", title: "Место", value: (item) => item.storage_location, filter: true, width: 96 },
@@ -93,7 +95,7 @@ const statusPresets = [
   ["Не используется", "Не используется"], ["Поверка не подтверждена", "Поверка не подтверждена"],
 ] as const;
 
-type Opened = { record: ProductionInstrument | null; kind: InstrumentKind; parentId: string | null };
+type Opened = { record: ProductionInstrument | null; kind: InstrumentKind; parentId: string | null; category?: InstrumentCategory };
 
 export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: number, quantity: number) => void }) {
   const [data, setData] = useState<ReferenceInstrumentsResult | null>(null);
@@ -190,7 +192,8 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     setTreeSort(current === "descending" ? null : { key, direction: current === "ascending" ? -1 : 1 });
   }
 
-  const openNew = (kind: InstrumentKind, parentId: string | null = null) => setOpened({ record: null, kind, parentId });
+  const openNew = (kind: InstrumentKind, parentId: string | null = null, category?: InstrumentCategory) =>
+    setOpened({ record: null, kind, parentId, category });
   const removal = useColumnRemoval("ob_measuring", Boolean(data?.can_edit_custom),
     (name) => instruments.filter((item) => String(item.custom_fields?.[name] ?? "").trim()).length, reload);
   const ownColumns: DataColumn<InstrumentRow>[] = (data?.custom_columns ?? []).map((name) => ({
@@ -216,6 +219,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
       {data && <span className="tnum">{formatNumber(data.count)} записей · {formatNumber(data.quantity)} шт.</span>}
       {canEditIdentity && <div className="header-actions">
         <button type="button" className="secondary small" onClick={() => openNew("Средство измерений")}>+ Средство измерений</button>
+        <button type="button" className="secondary small" onClick={() => openNew("Средство измерений", null, "ИО")}>+ Испытательное оборудование</button>
         <button type="button" className="secondary small" onClick={() => openNew("Принадлежность")}>+ Общая принадлежность</button>
       </div>}
     </div>
@@ -226,7 +230,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
       <button type="button" className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => changeView("list")}>Списком</button>
       <button type="button" className={view === "tree" ? "on" : ""} aria-pressed={view === "tree"} onClick={() => changeView("tree")}>По приборам</button>
     </div>
-    <div className="instrument-legend">Поверка до: <span className="is-overdue">просрочена</span> · <span className="is-soon">осталось до 30 дней</span></div>
+    <div className="instrument-legend">Поверка или аттестация до: <span className="is-overdue">просрочена</span> · <span className="is-soon">осталось до 30 дней</span></div>
     {(instrumentRows.length > 0 || !sharedRows.length) && <div onClickCapture={captureSort}>
       <DataTable label="Средства измерений" storageKey={tableKey} sharedKey="ob_measuring"
         rows={instrumentRows} {...labelActions}
@@ -251,8 +255,8 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     </div>}
     {removal.dialog}
     {data && !data.can_edit_custom && <p className="muted-text">Столбцы и их значения доступны для просмотра. Для изменения нужно право правки базы данных.</p>}
-    {opened && data && <InstrumentWindow key={opened.record?.id ?? `new:${opened.kind}:${opened.parentId}`} instrument={opened.record}
-      kind={opened.kind} parentId={opened.parentId} instruments={instruments}
+    {opened && data && <InstrumentWindow key={opened.record?.id ?? `new:${opened.kind}:${opened.category}:${opened.parentId}`} instrument={opened.record}
+      kind={opened.kind} category={opened.category} parentId={opened.parentId} instruments={instruments}
       // Правка ОТК — полное окно прибора (паспорт, этикетка, ВЧ-интерфейсы, файлы); остальные читают его из базы.
       source={canEditIdentity ? "production" : "references"} referenceFields
       canEditIdentity={canEditIdentity} canEditCustom={data.can_edit_custom}

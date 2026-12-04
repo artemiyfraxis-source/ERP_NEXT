@@ -17,7 +17,7 @@ from app.modules.production.domain import ProductionValidationError
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository
 from app.modules.production.quality import RegisterInstrumentCommand, next_instrument_number, register_instrument
-from app.modules.production.traceability import InstrumentKind, InstrumentStatus
+from app.modules.production.traceability import InstrumentCategory, InstrumentKind, InstrumentStatus
 from app.modules.warehouse.application import ConcurrentWarehouseUpdate, ReturnWriteOffCommand, WriteOffCommand, return_writeoff, write_off
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal, WriteOffEntryRow
@@ -83,7 +83,7 @@ def instrument_from_stock(payload: InstrumentFromStockPayload, actor, now: datet
         )
         updated = write_off(command, uow)
         item = register_instrument(RegisterInstrumentCommand(
-            inventory_number=payload.inventory_number if payload.inventory_number is not None else next_instrument_number(uow.instruments),
+            inventory_number=payload.inventory_number if payload.inventory_number is not None else next_instrument_number(uow.instruments, InstrumentCategory.AUXILIARY),
             name=payload.name if payload.name is not None else lot.name,
             instrument_type="Принадлежность", kind=InstrumentKind.ACCESSORY, parent_id=parent.id,
             quantity=payload.quantity, warehouse_grn=lot.grn, doc_designation=payload.doc_designation,

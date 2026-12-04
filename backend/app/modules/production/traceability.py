@@ -259,6 +259,33 @@ class InstrumentKind(str, Enum):
     CONTROL = "Средство контроля"  # линейка, рулетка: поверка не требуется, годится только для «Размеры» в ОТК
 
 
+class InstrumentCategory(str, Enum):
+    """Категория записи реестра (03.12.2026, 0240): что подтверждает пригодность и префикс номера новой записи.
+
+    Вид (`InstrumentKind`) — роль в ERP, категория — требование к подтверждению: СИ и ИО — средства измерений по виду
+    (номер, дата и срок в полях поверки: у СИ — поверка, у ИО — аттестация), ВО — принадлежность или средство контроля,
+    без поверки. Прежние номера не меняются: переходник «СИ.035» — категория ВО."""
+    MEASURING = "СИ"
+    TEST = "ИО"
+    AUXILIARY = "ВО"
+
+
+CATEGORY_TITLES = {
+    InstrumentCategory.MEASURING: "Средство измерений",
+    InstrumentCategory.TEST: "Испытательное оборудование",
+    InstrumentCategory.AUXILIARY: "Вспомогательное оборудование",
+}
+
+
+def default_category(kind: InstrumentKind) -> InstrumentCategory:
+    return InstrumentCategory.MEASURING if kind == InstrumentKind.MEASURING else InstrumentCategory.AUXILIARY
+
+
+def category_fits(kind: InstrumentKind, category: InstrumentCategory) -> bool:
+    """СИ и ИО — только средство измерений; ВО — только принадлежность или средство контроля (ограничение БД 0240)."""
+    return (category == InstrumentCategory.AUXILIARY) == (kind != InstrumentKind.MEASURING)
+
+
 class InstrumentFileKind(str, Enum):
     PASSPORT = "Паспорт"
     VERIFICATION = "Свидетельство о поверке"
@@ -847,6 +874,11 @@ class MeasurementInstrument:
     notes: str = ""
     measurement_category: str = ""
     custom_fields: dict = field(default_factory=dict)
+    category: InstrumentCategory | None = None  # не задана — по виду (`default_category`)
+
+    def __post_init__(self) -> None:
+        if self.category is None:
+            object.__setattr__(self, "category", default_category(self.kind))
 
     def validate_for(self, moment: datetime, *, allow_control: bool = False) -> None:
         """`allow_control` — проверка «Размеры» в ОТК: средство контроля без поверки годится, пока оно в работе."""
@@ -859,19 +891,20 @@ class MeasurementInstrument:
             return
         if self.kind is InstrumentKind.ACCESSORY:
             raise ProductionValidationError(f"{self.inventory_number} — принадлежность, не средство измерений")
+        evidence, label = ("Аттестация", "ИО") if self.category == InstrumentCategory.TEST else ("Поверка", "СИ")
         if self.status is InstrumentStatus.UNVERIFIED:
-            raise ProductionValidationError(f"Поверка СИ {self.inventory_number} не подтверждена")
+            raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} не подтверждена")
         if self.status is not InstrumentStatus.ACTIVE:
-            raise ProductionValidationError(f"СИ {self.inventory_number} не используется")
+            raise ProductionValidationError(f"{label} {self.inventory_number} не используется")
         if not self.verification_number or not self.verification_number.strip() or self.verified_at is None or self.verification_due is None:
-            raise ProductionValidationError(f"Поверка СИ {self.inventory_number} не подтверждена")
+            raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} не подтверждена")
         due = self.verification_due
         if due.tzinfo is None and moment.tzinfo is not None:
             due = due.replace(tzinfo=moment.tzinfo)
         elif due.tzinfo is not None and moment.tzinfo is None:
             due = due.replace(tzinfo=None)
         if due < moment:
-            raise ProductionValidationError(f"Поверка СИ {self.inventory_number} истекла")
+            raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} истекла")
 
 
 @dataclass(frozen=True)

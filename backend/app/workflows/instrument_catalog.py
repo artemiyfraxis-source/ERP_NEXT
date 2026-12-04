@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository, SqlAlchemyInstrumentFileRepository
 from app.modules.production.instrument_catalog import InstrumentCatalog
 from app.modules.production.quality import UpdateInstrumentCommand, instrument_snapshot
-from app.modules.production.traceability import InstrumentKind, InstrumentStatus
+from app.modules.production.traceability import InstrumentCategory, InstrumentKind, InstrumentStatus
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.references.domain import (
@@ -35,7 +35,7 @@ FIELD_ATTRIBUTES = {
     "Вид": "kind", "Тип СИ": "instrument_type", "Количество": "quantity", "Статус": "status",
     "Свидетельство о поверке": "verification_number", "Дата поверки": "verified_at",
     "Поверка до": "verification_due", "Обозначение документа": "doc_designation",
-    "ГРН": "warehouse_grn", "Родитель": "parent_id",
+    "ГРН": "warehouse_grn", "Родитель": "parent_id", "Категория": "category",
 }
 
 
@@ -172,6 +172,8 @@ class ReferenceInstrumentCatalog:
                     value = int(value)
                 elif attr == "kind":
                     value = InstrumentKind(value)
+                elif attr == "category":
+                    value = InstrumentCategory(value)
                 elif attr == "status":
                     value = InstrumentStatus(value)
                 elif attr == "parent_id":
