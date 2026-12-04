@@ -57,6 +57,17 @@ def test_a_recent_failure_after_a_recent_success_is_a_warning_not_red():
     assert health.ok
 
 
+def test_a_warning_stamped_with_its_success_is_a_warning_and_an_old_error_after_a_success_is_not():
+    warned = assess(_all_fresh(partner_projects=Heartbeat(
+        "partner_projects", success_at=NOW, failure_at=NOW, error="лента партнёра выключена (503)", failures=0,
+    )), [], NOW)
+    cleared = assess(_all_fresh(arbiter=Heartbeat(
+        "arbiter", success_at=NOW, failure_at=NOW - timedelta(minutes=1), error="old", failures=0,
+    )), [], NOW)
+    assert {group.key: group.status for group in warned.groups}["partner_projects"] == "warn" and warned.ok
+    assert {group.key: group.status for group in cleared.groups}["arbiter"] == "ok"
+
+
 def test_a_message_waiting_past_the_threshold_is_red():
     old = NOW - PENDING_ALERT_AFTER - timedelta(minutes=1)
     health = assess(_all_fresh(), [

@@ -551,3 +551,24 @@ def test_pending_outbox_preserves_grn_origin_context():
     context = {"project": OLD, "customer_order": OLD}
     payload = {"purpose": OLD, "grn_context": context, "csm_project_id": OLD, "grn_provenance":{"context":context}}
     assert cli.rename_json(payload, OLD, NEW) == {**payload,"purpose":NEW}
+
+
+def test_partner_link_follows_our_rename_and_keeps_the_partner_number(db):
+    """Coordinator 04.12: renaming our project moves `our_project_key` (the link follows it); the partner's number
+    (`project_key`, `partner_number`) never changes because of us — so the next poll matches by the link, not by
+    number, and creates no duplicate."""
+    state, engine = db
+    _seed(state)
+    [kit] = _rows(engine, "techcard_kitsets")
+    table = Base.metadata.tables["techcard_partner_projects"]
+    with engine.begin() as connection:
+        connection.execute(table.insert().values(
+            id=uuid4(), project_key="999К.7", partner_number="999К.7", version="v1", stage="Исполнение",
+            last_seen_at=NOW, adopted_at=NOW, last_applied_version="v1", our_project_key=kit["project_key"],
+            created_at=NOW, updated_at=NOW))
+    cli.rename_project(engine, OLD, NEW, apply=True)
+    [kit] = _rows(engine, "techcard_kitsets")
+    [link] = _rows(engine, "techcard_partner_projects")
+    assert kit["project"] == NEW
+    assert link["our_project_key"] == kit["project_key"]
+    assert (link["project_key"], link["partner_number"]) == ("999К.7", "999К.7")

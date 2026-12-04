@@ -125,6 +125,17 @@ class KitComponent:
     # Строку добавил технолог в генераторе (владелец 21.10.2026), а не расчёт: «Обновить из расчёта» её не стирает,
     # убрать её можно тем же путём, каким добавили.
     manual: bool = False
+    # Из ERP партнёра (`partner_feed.write_from_partner`): давальческий материал заказчика — не закупается и не
+    # выдаётся со склада; поставщик и «в КП» — как у партнёра; `src_per`/`src_scrap` — последние значения партнёра:
+    # «на 1 шт» / «% брака», отличные от них, правил человек, и партнёр их не перезаписывает.
+    tolling: bool = False
+    supplier: str = ""
+    in_kp: str = ""
+    src_per: Decimal | None = None
+    src_scrap: Decimal | None = None
+    # «Наименование по КД» у партнёра: вместе с артикулом различает одинаковые артикулы одной КБ (живая лента
+    # 04.12.2026 — один артикул на разных местах жгута).
+    drawing_name: str = ""
 
     def __post_init__(self) -> None:
         if self.scrap_pct is None:
@@ -663,7 +674,7 @@ def supply_lines(
     for assembly in kitset.assemblies:
         for component in assembly.components:
             key = _article_key(component.article)
-            if not key or is_printer_label_tape(component):
+            if not key or component.tolling or is_printer_label_tape(component):
                 continue
             unit = component_unit(component, reference_units)
             line = lines.get(key)
@@ -779,7 +790,7 @@ def issue_tasks(
             continue
         items, waiting = [], []
         for component in assembly.components:
-            if is_printer_label_tape(component):
+            if component.tolling or is_printer_label_tape(component):
                 continue
             name = component.name.strip() or component.article.strip()
             unit = component_unit(component, reference_units)

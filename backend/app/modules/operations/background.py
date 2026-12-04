@@ -31,7 +31,8 @@ class JobGroup:
 
 # The worker's job groups, in the order they are shown. `max_silence` is several beats of the group plus its longest
 # honest run: the dispatch loop turns every 2 s, the leave calendar and the invoice status every minute, the autofill thread every 3 s with up
-# to 10 sites × 15 s, the kitset names once a minute with up to 15 sites × 15 s.
+# to 10 sites × 15 s, the kitset names once a minute with up to 15 sites × 15 s, the partner projects every 5 min with a
+# 20 s request (a switched-off feed is a warning: the run succeeds with a note).
 JOB_GROUPS: tuple[JobGroup, ...] = (
     JobGroup("dispatch", "Очередь событий модулей", timedelta(minutes=5)),
     JobGroup("timers", "Таймеры приёмки и закупки", timedelta(minutes=5)),
@@ -41,6 +42,7 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
     JobGroup("invoice_status", "Статус счетов из закупки", timedelta(minutes=10)),
     JobGroup("autofill", "Автозаполнение строк закупки", timedelta(minutes=15)),
     JobGroup("kitset_names", "Наименования наборов с сайтов", timedelta(minutes=30)),
+    JobGroup("partner_projects", "Проекты из ERP партнёра", timedelta(minutes=20)),
 )
 JOB_GROUP_KEYS = frozenset(group.key for group in JOB_GROUPS)
 
@@ -126,7 +128,8 @@ def assess(
         elif now - beat.success_at > group.max_silence:
             status = "red"
             problems.append(f"«{group.label}»: нет успешного запуска {_minutes(now - beat.success_at)}")
-        elif beat.failures:
+        elif beat.failures or (beat.error and beat.failure_at is not None and beat.failure_at >= beat.success_at):
+            # A failure since the last success, or a warning stamped with that success (the same moment).
             status = "warn"
         else:
             status = "ok"

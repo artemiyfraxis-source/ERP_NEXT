@@ -129,6 +129,8 @@ def _run(operation):
         raise HTTPException(status_code=404, detail={"message": str(error), "gone": True}) from error
     except DuplicateKitRequest as error:  # every КБ already has its kit request
         raise HTTPException(status_code=409, detail=str(error)) from error
+    except flow.KitsetPartnerManaged as error:  # «Обновить из расчёта» on a project the partner's feed leads
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (
         KitsetValidationError, TechcardValidationError, ProductionValidationError, FulfillmentValidationError,
         WarehouseValidationError,
@@ -245,7 +247,12 @@ def load(
     principal: Annotated[Principal, Depends(projects_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
 ) -> dict:
-    """`portalKitsetLoad`: create a project from the calculation, or refresh it («Обновить из расчёта»)."""
+    """`portalKitsetLoad`: create a project from the calculation, or refresh it («Обновить из расчёта»). A project led
+    from the partner's ERP (an adopted link) is refused with 409 before the calc is read; `load_kitset` checks it
+    again in its own transaction."""
+    if payload.number and _read(techcards_factory(request),
+                                lambda uow: flow.partner_managed(uow, str(payload.number).strip())):
+        raise HTTPException(status_code=409, detail=flow.PARTNER_MANAGED_MESSAGE)
     data = _run(lambda: _calc(payload, request))
     result = _run(lambda: flow.load_kitset(flow.LoadKitsetCommand(
         data=data,

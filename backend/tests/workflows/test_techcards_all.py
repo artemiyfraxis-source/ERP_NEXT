@@ -192,3 +192,28 @@ def test_refresh_makes_no_revision_for_a_version_2_etk_its_route_is_derived_on_r
     stored = _cards(state)[("710К.1", "КБ1")]
     assert stored.revision == card.revision and "route" not in stored.document
     assert document_route(stored.document) == card.document["route"]
+
+
+
+def test_a_partner_project_in_a_bulk_run_never_reads_google(state):
+    """A project from the partner's ERP (`calc_source` «partner:<№>») has no Google calc: no reader call, no note."""
+    with state.techcards_uow_factory() as uow:
+        kitset = uow.kitsets.get("710К.1")
+        uow.kitsets.save(replace(kitset, calc_source="partner:710К.1", version=kitset.version + 1, assemblies=tuple(
+            replace(assembly, calc_ops=()) for assembly in kitset.assemblies)))
+        uow.commit()
+    reads = []
+
+    class Reader:
+        def read_sheets(self, spreadsheet_id, names):
+            reads.append(spreadsheet_id)
+            return "", {}
+
+    def generator(payload):
+        return {"items": [{"key": item["key"], "config": CONFIG, "error": "", "warnings": []} for item in payload["items"]]}
+
+    report = generate(state, generator, Reader(), actor=ACTOR, now=NOW, apply=True, only={"710К.1"})
+    assert reads == [] and report.notes == []
+    assert [line.split(" — ")[0] for line in report.done] == ["710К.1 КБ1", "710К.1 КБ2"]
+    generate(state, generator, Reader(), actor=ACTOR, now=NOW, apply=True, only={"709К.1"})
+    assert len(reads) == 1  # a calc project still reads its sheets

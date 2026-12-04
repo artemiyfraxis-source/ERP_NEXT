@@ -53,6 +53,7 @@ from app.modules.techcards.application import (
 )
 from app.modules.techcards.etk_builder import ETK_REBUILD_VERSION
 from app.modules.techcards.kitsets import KitAssembly, Kitset, item_id, project_key
+from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus, TechcardValidationError
 from app.shared.clock import moscow_now
 from app.shared.identity import Actor
@@ -156,8 +157,14 @@ def _retrying(read: Callable[[], Any]) -> Any:
 
 def calc_ops_for(kitset: Kitset, indexes: list[str], reader: SheetsReader | None, report: Report) -> dict[str, list]:
     """Строки листов КБn расчёта набора одним чтением. Ошибка чтения генерацию не останавливает: пусто, как
-    `tcCalcOps_`, и строка в итоге."""
+    `tcCalcOps_`, и строка в итоге. A partner project (`partner:<№>`) has no Google calc: its stored `calc_ops`
+    (normally ()), never a read and never a note."""
     source = str(kitset.calc_source or "")
+    if source.startswith(CALC_SOURCE_PREFIX):
+        return {
+            index: [dict(row) for row in (assembly.calc_ops or ())]
+            for index in indexes if (assembly := kitset.assembly(index)) is not None
+        }
     spreadsheet_id = spreadsheet_id_from_url(source) or source
     if reader is None or not spreadsheet_id or not indexes:
         return {}

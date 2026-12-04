@@ -381,3 +381,18 @@ def test_hold_leaves_out_what_the_projects_stock_cover_already_holds():
     other = hold_kit_reserve(replace(command, project="709К.1"), uow)
     assert other.quantity == Decimal("20")  # another project's need: the cover is not its own
     assert uow.warehouse.get(item.id).reserved == Decimal("40")
+
+
+def test_a_tolling_row_never_wants_a_reserve_even_with_a_bound_grn():
+    from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kitset
+
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-1")
+    kitset = Kitset(
+        project="800К.1", customer="АО «Новый»", calc_source="partner:800К.1",
+        assemblies=(KitAssembly("КБ1", "Жгут", Decimal("10"), (
+            KitComponent("P", "Провод", per_unit=Decimal("2"), lot=lot),
+            KitComponent("Q", "Провод", per_unit=Decimal("1"), lot=lot, tolling=True),
+        )),),
+        updated_at=datetime(2026, 12, 4), updated_by="ERP партнёра", created_at=datetime(2026, 12, 4),
+    )
+    assert list(kitset_reserve.row_wants(kitset)) == [kitset_reserve.row_key("КБ1", "P")]

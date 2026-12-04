@@ -1431,3 +1431,27 @@ def test_a_references_failure_after_the_save_is_reported_not_a_500(kitset_api, m
     assert changed.status_code == 200, changed.text
     res = changed.json()["res"]
     assert res["run"] == "90" and res["kit_error"] == "справочник недоступен" and res["reserve_error"] == "справочник недоступен"
+
+
+def test_a_calc_refresh_of_a_project_led_from_the_partner_is_refused_and_an_unlinked_one_still_loads(kitset_api):
+    from app.modules.techcards.partner_link_infrastructure import PartnerProjectLink
+
+    client, _lot = kitset_api
+    assert _load(client).status_code == 200
+    now = datetime(2026, 9, 29, 10, 0)
+    link = PartnerProjectLink(
+        project_key="555К.1", partner_number="555К.1", version="v1", stage="", invoiced_at=None, paid_at=None,
+        last_seen_at=now, created_at=now, updated_at=now, our_project_key="708К.4")
+    with app.state.techcards_uow_factory() as uow:
+        uow.partner_projects.put(link)  # linked, not adopted yet: the calc path still works
+        uow.commit()
+    assert _load(client).status_code == 200
+    with app.state.techcards_uow_factory() as uow:
+        uow.partner_projects.put(replace(link, adopted_at=now))
+        uow.commit()
+    before = client.get("/api/techcards/kitsets/708К.4").json()
+    for extra in ({}, {"number": "708К.4"}):
+        refused = _load(client, **extra)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == "проект ведётся из ERP партнёра"
+    assert client.get("/api/techcards/kitsets/708К.4").json() == before

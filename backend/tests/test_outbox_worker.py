@@ -324,6 +324,9 @@ def test_every_job_group_stamps_its_heartbeat(queue_db, monkeypatch):
     outbox_worker.run_timers(sessions)
     outbox_worker.run_tail_jobs(sessions)
     outbox_worker.run_autofill_job(sessions)
+    for name in ("PARTNER_PROJECTS_URL", "PARTNER_PROJECTS_KEY", "PARTNER_PROJECTS_MODE"):
+        monkeypatch.delenv(name, raising=False)  # the bridge is off by default: a quiet success
+    outbox_worker.run_partner_projects_job(sessions)
     outbox_worker.dispatch_available(sessions)
 
     from app.modules.operations.background import JOB_GROUP_KEYS

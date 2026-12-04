@@ -151,6 +151,8 @@ def database(tmp_path, monkeypatch):
             ("receiving_lines", "purpose_project_key"), ("receiving_lines", "goal_project_key"),
         ):
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} VARCHAR(255)"))
+        # 0242: partner project links (load_kitset checks adoption)
+        Base.metadata.tables["techcard_partner_projects"].create(connection)
     sessions =sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
