@@ -96,11 +96,12 @@ export const VERDICTS: Record<VnaBenchVerdict["code"], { label: string; tone: st
 export const BENCH_POWER_DBM = -5;
 const dbm = (value: number) => `${value < 0 ? "−" : ""}${formatNumber(Math.abs(value))} дБм`;
 /** Что такое «Проверки ВАЦ» — одной строкой для оператора (владелец 01.12.2026). */
-export const CHECKS_WHAT = "Проверка самого прибора между поверками: раз в неделю эталонный переход СИ.009, раз в месяц меры 6650F27.";
+// Номера мер — из данных (метка фазы с сервера, карточки реестра): после перенумерации СИ → ВО (04.12.2026) их в тексте нет.
+export const CHECKS_WHAT = "Проверка самого прибора между поверками: раз в неделю контрольный переход ADP1A, раз в месяц меры 6650F27.";
 
 /* Шевеление кабелей отменено владельцем 26.11.2026: его больше не запускают, название — для уже сделанных. */
 const CHECKS: { kind: VnaBenchCheckKind; title: string; what: string }[] = [
-  { kind: "weekly", title: "Еженедельная — контрольная мера СИ.009", what: "Переход ADP1A СИ.009 сравнивается с эталонной кривой из его карточки: отклонение КСВН и S21 не больше U." },
+  { kind: "weekly", title: "Еженедельная — контрольный переход ADP1A", what: "Контрольный переход ADP1A сравнивается с эталонной кривой из его карточки: отклонение КСВН и S21 не больше U." },
   { kind: "monthly", title: "Ежемесячная — меры 6650F27", what: `OPEN, SHORT, LOAD на каждом порту и перемычка: ${dbm(BENCH_POWER_DBM)}, ПЧ 1 кГц, три подключения с поворотом на 120°.` },
 ];
 const CHECK_TITLES = { flex: "Шевеление кабелей", ...Object.fromEntries(CHECKS.map((check) => [check.kind, check.title])) } as Record<VnaBenchCheckKind, string>;
@@ -118,7 +119,8 @@ export function phaseHint(kind: VnaBenchCheckKind, phase: VnaBenchCheckPhase): s
     }[phase.key] ?? phase.label;
   }
   if (kind === "weekly") {
-    return "Подключите контрольный переход СИ.009: сторона 1 — к кабелю порта 1, сторона 2 — к кабелю порта 2. Кабели не двигайте.";
+    // Метка фазы с сервера несёт номер меры из реестра («Контрольная мера ВО.009»).
+    return `Подключите контрольный переход${phase.label ? ` (${phase.label})` : ""}: сторона 1 — к кабелю порта 1, сторона 2 — к кабелю порта 2. Кабели не двигайте.`;
   }
   const port = /^(open|short|load)_p([12])$/.exec(phase.key);
   if (port) return `Наверните меру ${port[1].toUpperCase()} из набора 6650F27 на кабель порта ${port[2]} и затяните ключом.${turn}`;
@@ -1178,7 +1180,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       onPick={(next) => void pick(next)} onPorts={(ports) => void setPorts(ports)} onOverview={setOverview}
       scan={<form className="vna-bench-find" onSubmit={(event) => void find(event)}>
         <input name="vna-object" aria-label="Скан этикетки или номер" value={query} onChange={(event) => setQuery(event.target.value)}
-          placeholder="Скан: FRX.831К.КБ2.3, СИ.035, N8B140…" autoComplete="off" spellCheck={false} />
+          placeholder="Скан: FRX.831К.КБ2.3, инв. № прибора, N8B140…" autoComplete="off" spellCheck={false} />
         <button type="submit" className="secondary small" disabled={looking || !query.trim()}>{looking ? "Ищу…" : "Найти"}</button>
       </form>} />}
     {candidates && candidates.length === 0 && (missing
@@ -1593,7 +1595,7 @@ function KitPanel({ view, session, canEdit, busy, act, selected, select, fixture
         </div>;
       })}
       {view.fixture_choices.length === 0 && <p className="warning-inline">В реестре нет переходов розетка–розетка — внесите
-        СИ.008/СИ.009 с ролью «Переход» и обоими разъёмами «розетка».</p>}
+        в реестр переходы с ролью «Переход» и обоими разъёмами «розетка».</p>}
     </div>
     {view.pieces.length > 0 && <div className="table-wrap"><table className="inwork-table" style={{ width: "100%" }} aria-label="Меры набора">
       <thead><tr><th scope="col">Мера</th><th scope="col">Маркировка</th><th scope="col">Полоса, МГц</th>

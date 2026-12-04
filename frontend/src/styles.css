@@ -779,6 +779,8 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-registry .status-chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .instrument-registry .instrument-cell small { display: inline; white-space: nowrap; font-weight: 400; }
 .instrument-registry .instrument-due { font-variant-numeric: tabular-nums; }
+/* «ранее СИ.045» после номера — в строке реестра и в заголовке карточки. */
+.instrument-previous { margin-left: 2px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
 .instrument-registry .seg-tabs.instrument-views { margin-bottom: 8px; }
 @media (pointer: coarse) {
   .instrument-registry .instrument-views button { min-height: 40px; }
