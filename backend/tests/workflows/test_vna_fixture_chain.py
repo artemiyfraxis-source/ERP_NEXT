@@ -274,13 +274,13 @@ def test_two_fixtures_per_side_are_removed_in_their_order_and_s2vna_gets_the_sam
         ("СИ.019", "A"): 1, ("СИ.019", "B"): 1, ("СИ.042", "A"): 1, ("СИ.042", "B"): 1}
 
     # СТО 15.3: the fixture's file holds RECHECK_MATINGS matings after its measurement — then measure it again
-    from app.workflows import vna_bench_api as bench_api
-    original = bench_api.RECHECK_MATINGS
+    from app.modules.production import adapter_files   # the bench's file check (shared with the VNA plan, #1157)
+    original = adapter_files.RECHECK_MATINGS
     try:
-        bench_api.RECHECK_MATINGS = 1
+        adapter_files.RECHECK_MATINGS = 1
         refused = post(env, session_path(state(env), "/plan"), {"target": bench_.target})["refusal"]
     finally:
-        bench_api.RECHECK_MATINGS = original
+        adapter_files.RECHECK_MATINGS = original
     assert refused["code"] == "adapter_uncharacterized"
     assert refused["message"].startswith("Сначала померьте переход СИ.008 заново: после замера перехода СИ.008"), refused
     assert "1 сочленений, контроль — каждые 1 (СТО 15.3)" in refused["message"]

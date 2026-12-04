@@ -104,6 +104,7 @@ def test_login_resolve_logout_and_server_owned_principal(identity_database):
         "print": "edit",
         "requests": "edit",
         "production": "edit",
+        "eqsetup": "edit",
         "myops": "edit",
         "receiving": "edit",
         "warehouse": "edit",
@@ -210,7 +211,7 @@ def test_user_override_removes_permission_and_deactivation_revokes_session(ident
     )
     # The personal «none» on procurement takes it away (a matrix level, so exceptions apply).
     assert result.principal.permissions == {
-        "newrequest": "edit", "myrequests": "edit", "requests": "edit", "production": "edit", "myops": "edit",
+        "newrequest": "edit", "myrequests": "edit", "requests": "edit", "production": "edit", "eqsetup": "edit", "myops": "edit",
         "receiving": "edit", "warehouse": "edit", "fulfillment": "edit", "handout": "edit", "shipping_goods": "edit",
         "quality": "view", "print": "edit",
     }

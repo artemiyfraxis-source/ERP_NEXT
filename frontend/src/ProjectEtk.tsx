@@ -671,11 +671,52 @@ export function focusOperations(list: EtkOperation[], focus?: EtkFocus): number[
   return positions.length > 1 ? positions : [];
 }
 
+/** «ЭТК: правка размеров» (`etksizes`, наладчик, владелец 20.11.2026): зачистка начала и конца резки провода — новой
+ *  ревизией «правка наладчика», технологу уходит уведомление. Остальное в ЭТК правит технолог. */
+const STRIP_SIZES = [["a", "lenA", "strip_front_mm", "Зачистка начала (сторона А), мм"], ["b", "lenB", "strip_back_mm", "Зачистка конца (сторона В), мм"]] as const;
+
+const STRIP_CUTS = ["cutWire", "cutWireStrip"];  // workflows/ob019_setup.py WIRE_CUTS
+
+function stripSides(operation: EtkOperation) {
+  const strip = record(record(record(operation).fields).strip);
+  return { strip, sides: STRIP_SIZES.filter(([side]) => Boolean(strip[side])) };
+}
+
+function hasStripSizes(operation: EtkOperation) {
+  return STRIP_CUTS.includes(String(operation.type ?? "")) && stripSides(operation).sides.length > 0;
+}
+
+function EtkStripSizes({ card, operation, onSaved }: { card: ProjectTechcard; operation: EtkOperation; onSaved: (updated: ProjectTechcard) => void }) {
+  const { strip, sides } = stripSides(operation);
+  const initial = Object.fromEntries(sides.map(([, len, key]) => [key, String(strip[len] ?? "").replace(".", ",")]));
+  const [values, setValues] = useState<Record<string, string>>(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!hasStripSizes(operation)) return null;
+  const changed = sides.filter(([, , key]) => values[key].trim() !== initial[key]);
+  async function save() {
+    setBusy(true); setError("");
+    try {
+      onSaved(await techcardsApi.editSizes(card.id, card.version, etkOperationKey(operation),
+        Object.fromEntries(changed.map(([, , key]) => [key, values[key].trim()]))));
+    } catch (reason) { setError(failureText(reason, "Размеры не сохранены")); } finally { setBusy(false); }
+  }
+  // In the operation header, next to the strip values it changes: two short inputs and one button.
+  return <div className="etk-sizes" role="group" aria-label="Размеры зачистки">
+    {sides.map(([, , key, label]) => <label key={key}><small>{label}</small>
+      <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => setValues({ ...values, [key]: event.target.value })} />
+    </label>)}
+    <button type="button" className="primary small" disabled={busy || !changed.length} onClick={() => void save()}>
+      Сохранить размеры — ревизия {card.revision + 1}</button>
+    {error && <p className="error-banner" role="alert">{error}</p>}
+  </div>;
+}
+
 /** Электронная ТК: сверху схема ПФ (навигация; ЭТК без схемы — список операций слева), под ней выбранная операция,
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
+function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
   allowMachineLoad?: boolean;
   machineActions?: TaskMachineActions | null;
   machineError?: string;
@@ -684,6 +725,8 @@ function EtkView({ card, principal, taskIds, canEdit, canTemplate = false, onSav
   /** Карточка ПФ в окне (`EtkSheet` в виде задания) читает ту же ЭТК; задания проекта — для кнопки «Открыть задание». */
   principal?: Principal; taskIds?: Record<string, string>;
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard) => void; onRouteSaved: (updated: ProjectTechcard) => void;
+  /** «ЭТК: правка размеров» — зачистка резки провода (`etksizes` или правка техкарт). */
+  canSizes?: boolean;
   sketches: OperationSketch[]; onSketches: (cardVersion?: number) => void; sketchUrl: (key: string, at: string) => string; focus?: EtkFocus;
   task?: boolean;
 }) {
@@ -804,7 +847,10 @@ function EtkView({ card, principal, taskIds, canEdit, canTemplate = false, onSav
       /> : <>
         <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
-          actions={canEdit && operation.card && card.status === "Выдана" ? <button className="secondary small" onClick={() => setEditing(true)}>Править операцию</button> : null}
+          actions={card.status === "Выдана" && ((canEdit && operation.card) || (canSizes && !task && hasStripSizes(operation))) ? <>
+            {canSizes && !task && <EtkStripSizes key={`${etkOperationKey(operation)}:${card.version}`} card={card} operation={operation} onSaved={onSaved} />}
+            {canEdit && operation.card && <button className="secondary small" onClick={() => setEditing(true)}>Править операцию</button>}
+          </> : null}
           sketch={<OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit} url={sketchUrl}
             sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} />} />
         {!task && <div className="etk-nav">
@@ -876,6 +922,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
     return () => { live = false; };
   }, [seeTasks, card.project, card.item_index]);
   const canEdit = principal.permissions.techcards === "edit";
+  // «ЭТК: правка размеров» also needs «Техкарты проектов» on view (backend techcards/api.py edit_project_etk_sizes).
+  const canSizes = canEdit || (principal.permissions.etksizes === "edit" && principal.permissions.techcards === "view");
   const canGenerate = Boolean(principal.permissions.tcgen);
   const list = operations(card.document);
   const issued = card.status === "Выдана";
@@ -935,7 +983,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
     <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />
-    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onSaved={(updated) => {
+    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onSaved={(updated) => {
       onChange(updated);
       setNotice(`Операция сохранена${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
     }} onRouteSaved={(updated) => {

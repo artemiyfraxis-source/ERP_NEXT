@@ -243,7 +243,13 @@ it.each([
 
 it("searches the same capability-gated sections as the sidebar", async () => {
   serve([]);
-  render(<CommandPalette principal={person({})} capabilities={{ equipmentSetup: true }} />);
+  // «Наладка оборудования» needs the integration (capability) and the `eqsetup` section, as in the sidebar.
+  const { unmount } = render(<CommandPalette principal={person({})} capabilities={{ equipmentSetup: true }} />);
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  fireEvent.change(await screen.findByRole("combobox"), { target: { value: "Наладка оборудования" } });
+  expect(screen.queryByText("Наладка оборудования")).toBeNull();
+  unmount();
+  render(<CommandPalette principal={person({ eqsetup: "view" })} capabilities={{ equipmentSetup: true }} />);
   press({ key: "k", code: "KeyK", ctrlKey: true });
   fireEvent.change(await screen.findByRole("combobox"), { target: { value: "Наладка оборудования" } });
   fireEvent.click(screen.getByText("Наладка оборудования"));

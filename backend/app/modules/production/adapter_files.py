@@ -1,0 +1,51 @@
+"""Whether a stand adapter's newest «Замер ВАЦ» file still holds (СТО ФРАК-002-2026 ред. 3 п. 12.5.2, 15.3, 13.1): the
+VNA bench before correcting by it and the КБ measurement plan before counting on that correction ask the same."""
+
+from __future__ import annotations
+
+from datetime import date
+from uuid import UUID
+
+from sqlalchemy import func, select
+
+from .instrument_characterization import application, characterization
+from .instrument_concession_infrastructure import concession_for
+from .instrument_control import RECHECK_MATINGS, control_since, next_control_date
+from .instrument_norms import loss_uncertainty_for, norm_for, uncertainty_for
+from .mating_infrastructure import InstrumentMatingRow
+from .vna_screens import number_text
+
+
+def adapter_file_problem(uow, card, rf, file_id: UUID, today: date, top_hz: float | None, model: str) -> str:
+    """СТО ред. 3 п. 12.5.2: the adapter's file holds while its next control (15.3: 12 calendar months or 100 matings,
+    `instrument_control` — the same date as on the card and label) has not come and the item's band is within the
+    adapter's applicability by 13.1. '' — the file holds."""
+    measured = characterization(uow.instrument_files.get(card.id, file_id))
+    if measured is None:
+        return f"файл перехода {card.inventory_number} не читается как замер ВАЦ"
+    when = measured.measured_on
+    due = next_control_date(when)
+    if due is not None and due < today:
+        return (f"замер перехода {card.inventory_number} от {when:%d.%m.%Y} старше 12 мес. (контроль до "
+                f"{due:%d.%m.%Y}) — следующий контроль (СТО 15.3)")
+    since = control_since(when)
+    matings = uow.session.execute(select(InstrumentMatingRow.side, func.sum(InstrumentMatingRow.delta)).where(
+        InstrumentMatingRow.instrument_id == card.id, InstrumentMatingRow.created_at >= since)
+        .group_by(InstrumentMatingRow.side)).all()
+    used = max((int(total or 0) for _, total in matings), default=0)
+    if used >= RECHECK_MATINGS:
+        return (f"после замера перехода {card.inventory_number} от {when:%d.%m.%Y} — {used} сочленений, контроль — каждые "
+                f"{RECHECK_MATINGS} (СТО 15.3)")
+    if top_hz is not None:
+        judged = application(measured, tuple(p.series for p in rf.interfaces), norm_for(card.name, card.doc_designation or "", rf),
+                             uncertainty=uncertainty_for(model, measured), loss_uncertainty=loss_uncertainty_for(model))
+        fit = judged.fit_ghz
+        concession = concession_for(uow.session, card.id, file_id)  # owner's «допущен до N ГГц» extends the usable band
+        if concession is not None and concession.fmax_ghz > (fit or 0.0):
+            fit = concession.fmax_ghz
+        if not fit:
+            return f"применимость перехода {card.inventory_number} не установлена (нет нормы или не соответствует, СТО 13.1)"
+        if top_hz / 1e9 > fit + 1e-9:
+            return (f"переход {card.inventory_number} пригоден до {number_text(fit, 2)} ГГц, а полоса изделия — до "
+                    f"{number_text(top_hz / 1e9, 2)} ГГц (СТО 12.5.3)")
+    return ""

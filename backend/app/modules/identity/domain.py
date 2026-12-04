@@ -508,10 +508,18 @@ FULL_ACCESS_LEVELS = frozenset({"superadmin", ADMIN_MODE_LEVEL})
 LEVEL_SECTION_LABELS: dict[str, str] = {
     "projects": "Проекты",
     "techcards": "Техкарты проектов",
+    # The setup technician's rights (owner 20.11.2026, Слава): `etksizes` edit — the strip sizes of an ETK wire cut
+    # (techcards/api.py etk_sizes_principal), no other ETK edit; `erprefadd` edit — «Справочник» rows added and edited
+    # except their name / article / key, nothing deleted, no columns, no imports (references/add_rights.py);
+    # `eqsetup` — «Наладка оборудования» (equipment_setup/api.py). The first two have no level seed: they are given as a
+    # personal exception in «Доступы»; `eqsetup` starts on edit for every level (migration 0238, LEVEL_SEED below).
+    "etksizes": "ЭТК: правка размеров",
     "erptctpl": "Шаблоны техкарт",
     "tcgen": "Генератор техкарт",
     "erpref": "Справочник",
+    "erprefadd": "Справочник: добавление (без переименования и удаления)",
     "production": "Планирование и производственный план",
+    "eqsetup": "Наладка оборудования",
     "myops": "Задания",
     "quality": "ОТК",
     "newrequest": "Оформить заявку",
@@ -550,9 +558,14 @@ LEVEL_SECTION_LABELS: dict[str, str] = {
 # as with the roles («Оформлять могут все роли»; решено агентом — проверить). «Печать документов» (owner 28.10.2026)
 # starts open to every level — the owner narrows it in «Доступы»; «Сканирование документов» is the storekeeper's.
 _FILE_REQUESTS = {"newrequest": AccessMode.EDIT, "myrequests": AccessMode.EDIT, "print": AccessMode.EDIT}
+# «Наладка оборудования» (owner 20.11.2026, migration 0238): before it had its own key any signed-in person opened it and
+# the inner rules (site master, assigned technician, full level) decided who acts — so every level starts on edit, the
+# same as before; the owner narrows it in «Доступы».
+_EQSETUP = {"eqsetup": AccessMode.EDIT}
 LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     "commercial": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "projects": AccessMode.VIEW,
         "shipping": AccessMode.VIEW,
         "procurement": AccessMode.VIEW,
@@ -562,6 +575,7 @@ LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     },
     "tech_lead": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "projects": AccessMode.EDIT,
         "techcards": AccessMode.EDIT,
         "erptctpl": AccessMode.EDIT,
@@ -580,6 +594,7 @@ LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     # owner 14.10.2026 (Ульяна): «Проекты» and «Отгрузка» are hers, planning and stock readable, «Задания» closed.
     "pm": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "projects": AccessMode.EDIT,
         "techcards": AccessMode.VIEW,
         "production": AccessMode.VIEW,
@@ -594,6 +609,7 @@ LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     # owner 14.10.2026 (Алексей): receiving, stock, picking, handout and the shipping warehouse actions are his.
     "storekeeper": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "projects": AccessMode.VIEW,
         "erpref": AccessMode.VIEW,
         "procurement": AccessMode.VIEW,
@@ -607,6 +623,7 @@ LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     },
     "foreman": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "production": AccessMode.EDIT,
         "myops": AccessMode.EDIT,
         "receiving": AccessMode.EDIT,
@@ -619,6 +636,7 @@ LEVEL_SEED: dict[str, dict[str, AccessMode]] = {
     },
     "operator": {
         **_FILE_REQUESTS,
+        **_EQSETUP,
         "myops": AccessMode.EDIT,
         "receiving": AccessMode.VIEW,
         "warehouse": AccessMode.VIEW,
