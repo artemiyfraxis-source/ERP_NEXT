@@ -96,6 +96,10 @@ the same order.
 
 ## 7. Procedure — every screen change
 
+0. **Renders before code (owner, 04.12.2026).** A redesign or a new screen starts with an HTML mockup on the ERP
+   tokens, shot with Playwright at 1536 px for every state, saved under `docs/design/<topic>-<date>/` and sent to
+   the owner as file links. Code starts only after his approval and follows the render. Never ASCII sketches in chat.
+   Small fixes (one label, one column) skip this step. Memory: `design-renders-first`.
 1. **Reference.** The owner's screenshot, or the Google screen from SUPPLYMAP code (`*.html` in SUPPLYMAP
    root; its harness `SUPPLYMAP/_local/tooling/harness/shoot.mjs` renders the portal with a mocked backend).
    Take from it the behaviour and block order, not the look. Write down in 3–5 lines what it does right and

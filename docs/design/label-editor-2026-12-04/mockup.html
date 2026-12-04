@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Шаблоны этикеток — редактор, макет 04.12.2026</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --warn-soft: #fff7e6; --warn-border: #f0b44c; --seg-bg: #e9eeee; --seg-fg: #4b5a58; --panel-soft: #f4f7f7;
+  --ok-soft: #ecfdf3; --ok-line: #b7e4c7; --sel: #0b7a6c; --sel-soft: #e8f6f4; --table-head: #f3f6f6; --switch-off: #cfd6d5;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #a7b0ae; min-height: 100vh; padding: 20px 40px; font-size: 14px; }
+.win { background: var(--card); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.25); max-width: 1456px; margin: 0 auto; overflow: hidden; }
+.win.card { max-width: 1180px; }
+.head { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+.head h2 { font-size: 17px; margin: 0; font-weight: 700; }
+.head .sub { color: var(--muted-foreground); font-size: 13px; }
+.sp { flex: 1; }
+button, select, input { font: inherit; font-size: 13.5px; }
+button { cursor: pointer; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.primary:disabled { background: #b8dcd6; cursor: not-allowed; }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+.muted { color: var(--muted-foreground); }
+.link { color: #0b7a6c; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font-weight: 600; background: none; border: 0; padding: 0; font-size: 13px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 0 8px; font-size: 11.5px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.chip.use { background: var(--sel-soft); color: #0b7a6c; border: 1px solid #b6e3dc; }
+.chip.off { background: var(--warn-soft); color: var(--tone-warn); border: 1px solid var(--warn-border); }
+.chip.ok { background: var(--ok-soft); color: var(--tone-ok); border: 1px solid var(--ok-line); }
+.chip.neutral { background: var(--panel-soft); color: var(--seg-fg); border: 1px solid var(--border); }
+.ico { width: 16px; height: 16px; flex: none; display: inline-block; vertical-align: -3px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); display: inline-block; flex: none; }
+
+/* ---- editor layout ---- */
+.ed { display: grid; grid-template-columns: 330px minmax(0,1fr) 326px; min-height: 660px; }
+.left { border-right: 1px solid var(--border); background: #fbfcfc; display: flex; flex-direction: column; }
+.right { border-left: 1px solid var(--border); padding: 12px 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+.center { padding: 10px 16px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ptitle { font-size: 12px; font-weight: 700; color: var(--muted-foreground); padding: 10px 14px 4px; display: flex; align-items: center; gap: 6px; }
+.ptitle .sp { flex: 1; }
+
+/* template list */
+.tl { padding: 0 8px 8px; }
+.grp { margin-top: 4px; }
+.grp-h { display: flex; align-items: center; gap: 6px; padding: 6px 6px 3px; font-weight: 700; font-size: 13px; }
+.grp-h .car { color: var(--muted-foreground); width: 10px; font-size: 11px; }
+.grp-h .sz { margin-left: auto; color: var(--muted-foreground); font-weight: 600; font-size: 12px; font-variant-numeric: tabular-nums; }
+.grp-u { padding: 0 6px 3px 22px; font-size: 12px; color: var(--muted-foreground); }
+.ti { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 22px; border-radius: 7px; font-size: 12.5px; line-height: 18px; }
+.ti .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ti .code { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.ti.sel { background: var(--sel-soft); box-shadow: inset 3px 0 0 var(--primary); color: #0b5f55; }
+.ti .st { font-size: 11.5px; color: var(--muted-foreground); white-space: nowrap; }
+.grp.closed .grp-h { font-weight: 600; }
+.addcat { padding: 3px 8px 4px 22px; }
+
+/* layers */
+.layers { border-top: 1px solid var(--border); flex: 1; display: flex; flex-direction: column; }
+.ly { display: flex; align-items: center; gap: 7px; padding: 3px 8px 3px 6px; margin: 0 8px; border-radius: 7px; font-size: 13px; line-height: 20px; }
+.ly .hd { color: #b3bcbb; cursor: grab; width: 10px; font-size: 11px; letter-spacing: -2px; }
+.ly .ic { color: #3d4a5c; }
+.ly .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ly .vl { color: var(--muted-foreground); font-size: 12px; max-width: 108px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ly .eye { color: #6b7a78; }
+.ly.sel { background: var(--sel-soft); box-shadow: inset 3px 0 0 var(--primary); }
+.ly.sel .nm { font-weight: 600; }
+.ly.hid .nm, .ly.hid .vl, .ly.hid .ic { color: #a9b3b1; }
+.ly .dot { margin-left: -2px; }
+.lyhint { font-size: 11.5px; color: var(--muted-foreground); padding: 6px 14px 10px; margin-top: auto; }
+
+/* toolbar */
+.tb { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; }
+.tb .cap { font-size: 11.5px; color: var(--muted-foreground); font-weight: 600; margin-right: 4px; }
+.tbtn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); background: #fff; border-radius: 7px; padding: 3px 7px; font-size: 12.5px; white-space: nowrap; font-weight: 600; color: #22312f; line-height: 20px; }
+.tbtn.icon { padding: 3px 6px; }
+.tbtn.on { background: var(--sel-soft); border-color: #b6e3dc; color: #0b7a6c; }
+.tbtn:disabled { color: #a9b3b1; }
+.vsep { width: 1px; height: 22px; background: var(--border); margin: 0 6px; }
+.zoom { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.zoom button { border: 0; background: #fff; padding: 3px 8px; font-weight: 700; color: #22312f; }
+.zoom span { white-space: nowrap; padding: 0 8px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); line-height: 26px; }
+
+.sample { display: flex; align-items: center; gap: 8px; position: relative; }
+.sample .cap { font-size: 13px; font-weight: 600; }
+.sel-box { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; background: #fff; font-size: 13.5px; min-width: 330px; white-space: nowrap; }
+.sel-box b { font-weight: 700; }
+.sel-box .car { margin-left: auto; color: var(--muted-foreground); }
+.sel-box.open { outline: 2px solid var(--primary); outline-offset: -1px; }
+.dd { position: absolute; top: 34px; left: 62px; width: 470px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.18); z-index: 20; padding: 6px; font-size: 13px; }
+.dd .find { border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px; color: var(--muted-foreground); margin-bottom: 4px; }
+.dd .g { font-size: 11.5px; color: var(--muted-foreground); font-weight: 700; padding: 6px 10px 2px; }
+.dd .o { display: grid; grid-template-columns: 74px 1fr auto; gap: 10px; padding: 5px 10px; border-radius: 6px; align-items: baseline; }
+.dd .o.on { background: var(--sel-soft); }
+.dd .o b { font-weight: 700; }
+.dd .o .m { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+
+/* canvas */
+.stage { background: #e9eeed; border-radius: 10px; padding: 14px 18px 16px; display: flex; justify-content: center; align-items: flex-start; flex: 1; min-height: 0; }
+.rg { display: grid; grid-template-columns: 22px auto; grid-template-rows: 22px auto; }
+.corner { font-size: 10px; color: var(--muted-foreground); display: flex; align-items: center; justify-content: center; }
+.ruler { background: #f8faf9; }
+.label { position: relative; background-color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.15), 0 6px 18px rgba(0,0,0,.12); border-radius: 3px; color: #000; font-family: "Segoe UI", Arial, sans-serif; }
+.label .grid { position: absolute; inset: 0; pointer-events: none; }
+.label .safe { position: absolute; border: 1px dashed #e3a33a; pointer-events: none; }
+.el { position: absolute; display: flex; align-items: center; white-space: nowrap; overflow: hidden; line-height: 1.05; font-weight: 700; letter-spacing: -0.01em; }
+.el.wrap { white-space: normal; align-items: flex-start; line-height: 1.12; }
+.el.c { justify-content: center; } .el.r { justify-content: flex-end; }
+.el.inv { background: #000; color: #fff; border-radius: 2px; }
+.el.mono { font-family: Consolas, "Cascadia Mono", monospace; letter-spacing: 0; }
+.el.reg { font-weight: 600; }
+.el.logo { background: #000; color: #fff; border-radius: 3px; justify-content: center; gap: 4%; font-weight: 800; letter-spacing: 0; }
+.el.rule { background: #000; }
+.el.stamp { border-radius: 50%; justify-content: center; font-weight: 800; letter-spacing: .04em; }
+.el .cg { display: grid; grid-template-columns: var(--cw) minmax(0, 1fr); align-items: baseline; width: 100%; }
+.el .cg > i { margin: 0; }
+.el .cg > b { font-weight: inherit; min-width: 0; overflow: hidden; }
+.el.wrap .cg > b { white-space: normal; }
+.el i { font-style: normal; font-weight: 400; font-size: .64em; margin-right: .4em; letter-spacing: 0; font-family: "Segoe UI", Arial, sans-serif; }
+.el.tbl { display: block; white-space: nowrap; }
+.el.tbl table { width: 100%; height: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.el.tbl td { padding: 0; line-height: 1; }
+.el.tbl td + td { text-align: right; }
+.el.tbl tr:first-child td { border-bottom: var(--rule) solid #000; }
+.el.tbl tr:nth-child(2) td { border-bottom: var(--thin) solid #000; }
+.selbox { position: absolute; outline: 2px solid var(--sel); pointer-events: none; }
+.selbox i { position: absolute; width: 8px; height: 8px; background: #fff; border: 1.5px solid var(--sel); }
+.selbox .dim { position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 6px); background: var(--sel); color: #fff; font: 600 11px "Open Sans", sans-serif; padding: 1px 6px; border-radius: 4px; white-space: nowrap; }
+.sc { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.natrow { display: flex; align-items: center; gap: 12px; font-size: 12px; font-weight: 600; color: #3d4a5c; }
+.natrow .hint { font-weight: 400; max-width: 150px; }
+.label.nat { box-shadow: 0 1px 2px rgba(0,0,0,.2); flex: none; }
+.status { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted-foreground); white-space: nowrap; }
+.status b { color: var(--foreground); font-weight: 600; }
+
+/* properties */
+.pp-h { display: flex; align-items: center; gap: 8px; }
+.pp-h .t { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.pp-sub { font-size: 12px; color: var(--muted-foreground); margin-top: -8px; }
+.pp-h .sp { flex: 1; }
+.sec { display: grid; gap: 7px; }
+.sec + .sec { border-top: 1px solid var(--border); padding-top: 10px; }
+.sec > .st { font-size: 12px; font-weight: 700; color: var(--muted-foreground); }
+.row { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 8px; font-size: 13px; }
+.row > span:first-child { color: #3d4a5c; }
+.inp { border: 1px solid var(--border); border-radius: 7px; padding: 3px 8px; background: #fff; font-size: 13px; line-height: 20px; display: flex; align-items: center; gap: 6px; min-width: 0; font-variant-numeric: tabular-nums; }
+.inp .u { color: var(--muted-foreground); margin-left: auto; font-size: 12px; }
+.inp .car { margin-left: auto; color: var(--muted-foreground); }
+.inp.w { width: 84px; }
+.xywh { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.xywh label { display: grid; gap: 2px; font-size: 11.5px; color: var(--muted-foreground); font-weight: 600; }
+.seg { display: inline-flex; background: var(--seg-bg); border-radius: 8px; padding: 2px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--seg-fg); padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 12.5px; line-height: 20px; white-space: nowrap; }
+.seg button.on { background: #fff; color: #0b7a6c; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.seg.full { display: flex; } .seg.full button { flex: 1; }
+.sw { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.sw i { width: 30px; height: 17px; border-radius: 9px; background: var(--switch-off); position: relative; flex: none; }
+.sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+.sw.on i { background: var(--primary); } .sw.on i::after { left: 15px; }
+.hint { font-size: 12px; color: var(--muted-foreground); line-height: 1.4; }
+.fitok { font-size: 12.5px; background: var(--ok-soft); border: 1px solid var(--ok-line); color: #14532d; border-radius: 8px; padding: 6px 10px; line-height: 1.4; }
+.fitwarn { font-size: 12.5px; background: var(--warn-soft); border: 1px solid var(--warn-border); color: #713f12; border-radius: 8px; padding: 6px 10px; line-height: 1.4; }
+.uses { display: grid; gap: 5px; font-size: 13px; }
+.uses div { display: flex; gap: 8px; align-items: baseline; }
+.uses .k { color: var(--tone-ok); font-weight: 800; width: 12px; flex: none; }
+.coll { white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 8px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: #fbfcfc; }
+.coll b { font-weight: 700; }
+.acts { display: flex; gap: 14px; margin-top: auto; padding-top: 6px; }
+.danger { color: var(--tone-danger); }
+.numbox { background: var(--panel-soft); border-radius: 8px; padding: 8px 10px; font-size: 13px; line-height: 1.45; }
+.numbox b { font-family: Consolas, monospace; }
+
+/* footer */
+.foot { display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-top: 1px solid var(--border); background: #fbfcfc; }
+.foot .chg { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.foot .chg b { font-weight: 700; }
+.pbtn { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.1; padding: 4px 14px; }
+.pbtn small { font-weight: 400; font-size: 11px; color: var(--muted-foreground); }
+
+/* printer card */
+.cbody { padding: 16px 20px 18px; display: grid; gap: 14px; }
+.strip { display: flex; align-items: center; gap: 14px; background: var(--ok-soft); border: 1px solid var(--ok-line); border-radius: 10px; padding: 10px 16px; }
+.strip .w { font-size: 20px; font-weight: 800; color: var(--tone-ok); }
+.strip .d { font-size: 13.5px; color: #14532d; }
+.cact { display: flex; gap: 10px; align-items: center; }
+.tplrow { display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 10px; align-items: stretch; }
+.tpl { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; display: flex; gap: 10px; align-items: center; background: #fff; }
+.tpl .label { flex: none; box-shadow: 0 0 0 1px #c9d1cf; border-radius: 2px; overflow: hidden; }
+.tpl .mini { flex: none; background: #fff; border: 1px solid #c9d1cf; border-radius: 3px; position: relative; overflow: hidden; }
+.tpl .mini i { position: absolute; background: #3a4644; border-radius: 1px; }
+.tpl .t { font-weight: 700; font-size: 13.5px; }
+.tpl .s { font-size: 12px; color: var(--muted-foreground); }
+h3 { font-size: 14px; margin: 0 0 6px; font-weight: 700; }
+table.jobs { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+table.jobs th, table.jobs td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.jobs th { color: #3d4a5c; font-weight: 600; background: var(--table-head); }
+table.jobs td.n, table.jobs th.n { text-align: right; }
+table.jobs .mono { font-family: Consolas, monospace; font-size: 12.5px; }
+table.jobs .ok { color: var(--tone-ok); font-weight: 600; } table.jobs .bad { color: var(--tone-danger); font-weight: 600; }
+table.jobs td.nmc { max-width: 330px; overflow: hidden; text-overflow: ellipsis; }
+.conn { font-size: 13px; color: var(--muted-foreground); border-top: 1px solid var(--border); padding-top: 10px; }
+.conn b { color: var(--foreground); }
+.note { max-width: 1456px; margin: 12px auto 0; color: #1f2a28; font-size: 13px; background: rgba(255,255,255,.78); border-radius: 8px; padding: 8px 14px; line-height: 1.45; }
+.note.card { max-width: 1180px; }
+</style>
+</head>
+<body>
+<div class="win" id="win"></div>
+<div class="note" id="note"></div>
+<script>
+const S = new URLSearchParams(location.search).get("s") || "si";
+
+/* ---------- icons ---------- */
+const P = (d, extra = "") => `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const I = {
+  field: P(`<path d="M5 2.5C3.5 2.5 3.5 3.5 3.5 5S2.5 7.5 2 8c.5.5 1.5 1 1.5 3s0 2.5 1.5 2.5M11 2.5c1.5 0 1.5 1 1.5 2.5s1 2.5 1.5 3c-.5.5-1.5 1-1.5 3s0 2.5-1.5 2.5M6.2 5.5h3.6M8 5.5v5"/>`),
+  text: P(`<path d="M3 3.5h10M8 3.5v9.5M6 13h4"/>`),
+  table: P(`<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 6.5h12M2 9.8h12M6 3v10"/>`),
+  qr: P(`<rect x="2" y="2" width="4.5" height="4.5"/><rect x="9.5" y="2" width="4.5" height="4.5"/><rect x="2" y="9.5" width="4.5" height="4.5"/><path d="M9.5 9.5h2v2M14 9.5v.5M12 14h2v-2M9.5 13.5v.5"/>`),
+  code: P(`<path d="M2.5 3v10M4.5 3v10M7.5 3v10M9 3v10M11.5 3v10M13.5 3v10" stroke-width="1.2"/>`),
+  line: P(`<path d="M2 8h12"/>`),
+  box: P(`<rect x="2.5" y="3.5" width="11" height="9" rx="1"/>`),
+  logo: P(`<rect x="2" y="3.5" width="12" height="9" rx="2" fill="currentColor" stroke="none"/><path d="M6 6h4M6 6v4.5M6 8.2h3" stroke="#fff"/>`),
+  inv: P(`<rect x="2" y="3.5" width="12" height="9" rx="1.5" fill="currentColor" stroke="none"/><path d="M5.5 8h5" stroke="#fff"/>`),
+  eye: P(`<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>`),
+  eyeoff: P(`<path d="M2.5 2.5l11 11M6.5 4c.5-.2 1-.3 1.5-.3 4 0 6.5 4.3 6.5 4.3s-.6 1.1-1.7 2.2M10.3 11.9c-.7.4-1.5.6-2.3.6-4 0-6.5-4.5-6.5-4.5s.9-1.6 2.5-2.9"/>`),
+  undo: P(`<path d="M5.5 4L2.5 7l3 3M2.5 7h7a4 4 0 010 8H8"/>`),
+  redo: P(`<path d="M10.5 4l3 3-3 3M13.5 7h-7a4 4 0 000 8H8"/>`),
+  grid: P(`<path d="M2 5.5h12M2 10.5h12M5.5 2v12M10.5 2v12"/>`),
+  magnet: P(`<path d="M4 2.5v5a4 4 0 008 0v-5M4 5h3M9 5h3"/>`),
+  printer: P(`<path d="M4.5 6V2.5h7V6M4.5 11.5h-2V6h11v5.5h-2M4.5 9.5h7v4h-7z"/>`),
+  dup: P(`<rect x="5" y="5" width="8.5" height="8.5" rx="1"/><path d="M3 10.5V3.5a1 1 0 011-1h6.5"/>`),
+  trash: P(`<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>`),
+  front: P(`<rect x="2.5" y="2.5" width="7" height="7" rx="1" fill="currentColor" fill-opacity=".25"/><rect x="6.5" y="6.5" width="7" height="7" rx="1"/>`),
+};
+const KIND = { field: ["field", "Поле"], text: ["text", "Текст"], table: ["table", "Таблица"], qr: ["qr", "QR"], code: ["code", "Code128"], line: ["line", "Линия"], box: ["box", "Рамка"], logo: ["logo", "Логотип"], stamp: ["box", "Печать ОТК"] };
+
+/* ---------- pseudo-QR ---------- */
+function qr(seed) {
+  const n = 25; let s = seed; const rnd = () => (s = (s * 9301 + 49297) % 233280) / 233280;
+  let r = "";
+  const finder = (x, y) => r += `<rect x="${x}" y="${y}" width="7" height="7" fill="#000"/><rect x="${x + 1}" y="${y + 1}" width="5" height="5" fill="#fff"/><rect x="${x + 2}" y="${y + 2}" width="3" height="3" fill="#000"/>`;
+  const inF = (x, y) => (x < 8 && y < 8) || (x > n - 9 && y < 8) || (x < 8 && y > n - 9);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (!inF(x, y) && rnd() > 0.52) r += `<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="#000"/>`;
+  finder(0, 0); finder(n - 7, 0); finder(0, n - 7);
+  return `<svg viewBox="0 0 ${n} ${n}" width="100%" height="100%" shape-rendering="crispEdges">${r}</svg>`;
+}
+
+/* ---------- labels (mm) ---------- */
+const SI = { w: 58, h: 30, k: 11.34, zoom: "300 %", els: [
+  { id: "logo", kind: "logo", name: "Логотип Fraxis", x: 1, y: 1, w: 11, h: 3.4, val: "" },
+  { id: "num", kind: "field", name: "Инв. номер", x: 13, y: 0.4, w: 32, h: 5, em: 4.6, val: "ВО.004", chg: true },
+  { id: "verdict", kind: "stamp", name: "Печать ОТК — итог проверки", x: 46.6, y: 0.6, w: 10.2, h: 10.2, val: "ОТК", sub: "ДО 6 ГГц", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ", ringEm: 9.2, chg: true },
+  { id: "qr", kind: "qr", name: "QR — карточка СИ", x: 1, y: 5.6, w: 11, h: 11, val: "ссылка" },
+  { id: "name", kind: "field", name: "Наименование", x: 13, y: 6.2, w: 33, h: 2.9, em: 1.95, fit: "shrink", val: "Переход коаксиальный ADP1A-35F-35F" },
+  { id: "conn", kind: "field", name: "Разъёмы", x: 13, y: 9.2, w: 33, h: 2.9, em: 2.2, fit: "shrink", val: "3,5 мм розетка – 3,5 мм розетка" },
+  { id: "serial", kind: "field", name: "Зав. №", x: 13, y: 12.2, w: 44, h: 2.9, em: 2.5, val: "Зав. № N8B140" },
+  { id: "res", kind: "field", name: "Ресурс, температура", x: 13, y: 15.2, w: 44, h: 2.9, em: 2.35, fit: "shrink", val: "Ресурс 3000 сочл. · −60…+85 °C" },
+  { id: "maker", kind: "field", name: "Изготовитель", hidden: true, val: "Планар" },
+  { id: "bands", kind: "table", name: "Таблица полос", x: 1, y: 18.3, w: 56, h: 7.5, em: 2.3, chg: true, val: "5 полос",
+    rows: [["Частота до, ГГц", "1", "3", "6", "12", "18"], ["КСВН ≤", "1,05", "1,05", "1,10", "1,10", "1,15"], ["Потери, дБ ≤", "0,05", "0,05", "0,10", "0,10", "0,15"]] },
+  { id: "ctl", kind: "field", name: "Контроль", x: 1, y: 26.1, w: 56, h: 2.9, em: 2.4, fit: "shrink", val: "Контроль: до 04.12.2027 или на 100-м сочл." },
+] };
+const GRN = { w: 58, h: 30, k: 11.34, zoom: "300 %", els: [
+  { id: "logo", kind: "logo", name: "Логотип Fraxis", x: 1, y: 1, w: 12.6, h: 3.4, val: "" },
+  { id: "qr", kind: "qr", name: "QR — партия", x: 1, y: 5, w: 12.6, h: 12.6, val: "ссылка" },
+  { id: "grn", kind: "field", name: "ГРН", x: 15, y: 0.7, w: 42, h: 3.6, em: 3.0, cw: 6.2, mono: true, val: "<i>ГРН</i>PPM.26.000149" },
+  { id: "art", kind: "field", name: "Артикул", x: 15, y: 4.9, w: 42, h: 3.6, em: 2.6, cw: 6.2, fit: "shrink", val: "<i>Арт.</i>U.FL-2LPHF6-088N2T-A-(35)" },
+  { id: "name", kind: "field", name: "Наименование", x: 15, y: 9.1, w: 42, h: 6.0, em: 2.3, cw: 6.2, fit: "wrap", val: "<i>Наим.</i>Сборка кабельная U.FL-2LPHF6-088N2T-A-(35) с защелкой" },
+  { id: "rule", kind: "line", name: "Линия", x: 1, y: 17.9, w: 56, h: 0.3, val: "0,3 мм" },
+  { id: "maker", kind: "field", name: "Производитель (CSM — владелец)", x: 1, y: 18.7, w: 44, h: 3.4, em: 2.5, cw: 14, fit: "shrink", val: "<i>Производитель</i>KAWEEI" },
+  { id: "stamp", kind: "stamp", name: "Печать ВК (годен; иначе — КАРАНТИН текстом)", x: 46.3, y: 18.6, w: 10.2, h: 10.2, val: "ВК", sub: "ГОДЕН", ring: "FRAXIS · ВХОДНОЙ КОНТРОЛЬ", ringEm: 9.6 },
+  { id: "date", kind: "field", name: "Дата поступления", x: 1, y: 22.2, w: 44, h: 3.4, em: 2.5, cw: 14, val: "<i>Поступило</i>03.12.2026" },
+  { id: "batch", kind: "field", name: "Партия (CSM — заказ; нет — строки нет)", x: 1, y: 25.7, w: 44, h: 3.4, em: 2.5, cw: 14, fit: "shrink", val: "<i>Партия</i>1006041-0820-01" },
+] };
+GRN.alt = { w: 58, h: 30, cap: "давальческий: владелец вместо производителя, заказ вместо партии; длинное наименование уменьшено, чтобы уйти в 2 строки", els: [
+  GRN.els[0], GRN.els[1],
+  { ...GRN.els[2], val: "<i>ГРН</i>CSM.26.000002" },
+  { ...GRN.els[3], val: "<i>Арт.</i>DC-DC" },
+  { ...GRN.els[4], em: 1.75, val: "<i>Наим.</i>Понижающий DC-DC преобразователь, вход 0–36 В, выход 12 В, ток 0,6 А" },
+  GRN.els[5],
+  { ...GRN.els[6], val: "<i>Владелец</i>ООО НПК РТС" },
+  GRN.els[7],
+  { ...GRN.els[8], val: "<i>Поступило</i>04.12.2026" },
+  { ...GRN.els[9], val: "<i>Заказ</i>663К.2" },
+] };
+const INTAKE = { w: 58, h: 30, k: 11.34, zoom: "300 %", els: [
+  { id: "logo", kind: "logo", name: "Логотип Fraxis", x: 1, y: 1, w: 12.6, h: 3.4, val: "" },
+  { id: "qr", kind: "qr", name: "QR — акт приёмки", x: 1, y: 5, w: 12.6, h: 12.6, val: "ссылка" },
+  { id: "grn", kind: "field", name: "ГРН", x: 15, y: 0.7, w: 42, h: 3.6, em: 3.0, cw: 6.2, mono: true, val: "<i>ГРН</i>FRX.26.000012" },
+  { id: "name", kind: "field", name: "Изделие", x: 15, y: 4.9, w: 42, h: 8.0, em: 3.3, cw: 6.2, fit: "wrap", val: "<i>Изд.</i>Жгут CCW-0,2 питания блока" },
+  { id: "pk", kind: "field", name: "Проект и КБ", x: 15, y: 13.6, w: 42, h: 3.2, em: 2.4, cw: 6.2, fit: "shrink", val: "<i>КБ</i>533К.12 КБ1" },
+  { id: "rule", kind: "line", name: "Линия", x: 1, y: 17.9, w: 56, h: 0.3, val: "0,3 мм" },
+  { id: "qtyc", kind: "text", name: "Подпись «Количество»", x: 1, y: 18.7, w: 26, h: 2.4, em: 2.6, val: "<i>Количество</i>" },
+  { id: "qty", kind: "field", name: "Количество", x: 1, y: 21.2, w: 26, h: 7.4, em: 5.6, fit: "shrink", val: "350 шт" },
+  { id: "vrule", kind: "line", name: "Линия вертикальная", x: 28.3, y: 18.6, w: 0.3, h: 10.4, val: "0,3 мм" },
+  { id: "accc", kind: "text", name: "Подпись «Принято»", x: 30, y: 19.6, w: 15, h: 2.6, em: 2.7, val: "<i>Принято</i>" },
+  { id: "acc", kind: "field", name: "Дата приёмки", x: 30, y: 22.6, w: 15.4, h: 3.8, em: 2.7, fit: "shrink", val: "22.10.2026" },
+  { id: "stamp", kind: "stamp", name: "Печать ОТК", x: 46.3, y: 18.6, w: 10.2, h: 10.2, val: "ОТК", sub: "ГОДЕН", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ", ringEm: 9.2 },
+] };
+
+function mm(v) { return String(Math.round(v * 10) / 10).replace(".", ","); }
+
+function ruler(len, k, vertical, hl) {
+  const L = len * k, T = 22; let g = "";
+  if (hl) g += vertical ? `<rect x="0" y="${hl[0] * k}" width="${T}" height="${(hl[1] - hl[0]) * k}" fill="#cdeee8"/>` : `<rect y="0" x="${hl[0] * k}" height="${T}" width="${(hl[1] - hl[0]) * k}" fill="#cdeee8"/>`;
+  for (let i = 0; i <= len; i++) {
+    const p = i * k + 0.5, big = i % 5 === 0, t = big ? 9 : (i % 1 === 0 ? 4 : 0);
+    g += vertical ? `<line x1="${T - t}" x2="${T}" y1="${p}" y2="${p}" stroke="#8a9896"/>` : `<line y1="${T - t}" y2="${T}" x1="${p}" x2="${p}" stroke="#8a9896"/>`;
+    if (big && i !== 0) g += vertical ? `<text x="${T - 11}" y="${p + 3.5}" font-size="10" text-anchor="end" fill="#5f6b85">${i}</text>` : `<text x="${p + 3}" y="11" font-size="10" fill="#5f6b85">${i}</text>`;
+  }
+  return vertical ? `<svg class="ruler" width="${T}" height="${L + 1}">${g}</svg>` : `<svg class="ruler" width="${L + 1}" height="${T}">${g}</svg>`;
+}
+
+function renderLabel(L, selId, plain) {
+  const k = plain || L.k, W = L.w * k, H = L.h * k;
+  const grid = `<svg class="grid" width="${W}" height="${H}">${Array.from({ length: L.w + 1 }, (_, i) => `<line x1="${i * k + .5}" x2="${i * k + .5}" y1="0" y2="${H}" stroke="${i % 5 ? "#e4efed" : "#c8e2de"}"/>`).join("")}${Array.from({ length: L.h + 1 }, (_, i) => `<line y1="${i * k + .5}" y2="${i * k + .5}" x1="0" x2="${W}" stroke="${i % 5 ? "#e4efed" : "#c8e2de"}"/>`).join("")}</svg>`;
+  let h = plain ? "" : grid;
+  for (const e of L.els) {
+    if (e.hidden) continue;
+    const st = `left:${e.x * k}px;top:${e.y * k}px;width:${e.w * k}px;height:${e.h * k}px;font-size:${(e.em || 2.5) * k}px;`;
+    const cls = ["el", e.inv ? "inv" : "", e.al || "", e.mono ? "mono" : "", e.reg ? "reg" : "", e.fit === "wrap" ? "wrap" : ""].join(" ");
+    if (e.kind === "qr") h += `<div class="el" style="${st}">${qr(e.x * 7 + 3)}</div>`;
+    else if (e.kind === "stamp") { const id = "ring" + e.id + Math.round(k * 100); h += `<div class="el" style="${st}"><svg viewBox="0 0 100 100" width="100%" height="100%"><circle cx="50" cy="50" r="47.5" fill="none" stroke="#000" stroke-width="4"/><circle cx="50" cy="50" r="33" fill="none" stroke="#000" stroke-width="2"/><defs><path id="${id}" d="M50,86.3 a36.3,36.3 0 1,1 0,-72.6 a36.3,36.3 0 1,1 0,72.6"/></defs><text font-family="Segoe UI, Arial, sans-serif" font-size="${e.ringEm || 10.5}" font-weight="700"><textPath href="#${id}" startOffset="50%" text-anchor="middle">${e.ring}</textPath></text><text x="50" y="52" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="800">${e.val}</text><text x="50" y="68" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700">${e.sub}</text></svg></div>`; }
+    else if (e.kind === "line") h += `<div class="el rule" style="${st}"></div>`;
+    else if (e.kind === "logo") h += `<div class="el" style="${st}"><img src="fraxis-logo.png" alt="Fraxis" style="width:100%;height:100%;object-fit:contain;object-position:left center"></div>`;
+    else if (e.kind === "table") h += `<div class="el tbl" style="${st}--rule:${0.3 * k}px;--thin:${0.2 * k}px"><table>${e.rows.map(r => `<tr>${r.map((c, i) => `<td${i === 0 ? ` style="width:${17 * k}px"` : ""}>${c}</td>`).join("")}</tr>`).join("")}</table></div>`;
+    else h += `<div class="${cls}" data-fit="${e.fit || ""}" data-id="${e.id}" style="${st}${e.inv ? `padding:0 ${0.6 * k}px;` : ""}">${e.cw ? `<span class="cg" style="--cw:${e.cw * k}px"><i>${e.val.split("</i>")[0].replace("<i>", "")}</i><b>${e.val.split("</i>")[1]}</b></span>` : `<span>${e.val}</span>`}</div>`;
+  }
+  if (plain) return `<div class="label nat" style="width:${W}px;height:${H}px">${h}</div>`;
+  h += `<div class="safe" style="left:${k}px;top:${k}px;width:${W - 2 * k}px;height:${H - 2 * k}px"></div>`;
+  const s = L.els.find(e => e.id === selId);
+  if (s) {
+    const hs = [[0, 0], [.5, 0], [1, 0], [0, .5], [1, .5], [0, 1], [.5, 1], [1, 1]].map(([a, b]) => `<i style="left:calc(${a * 100}% - 4px);top:calc(${b * 100}% - 4px)"></i>`).join("");
+    h += `<div class="selbox" style="left:${s.x * k - 1}px;top:${s.y * k - 1}px;width:${s.w * k + 2}px;height:${s.h * k + 2}px">${hs}</div>`;
+  }
+  const hx = s ? [s.x, s.x + s.w] : null, hy = s ? [s.y, s.y + s.h] : null;
+  return `<div class="rg"><div class="corner">мм</div>${ruler(L.w, k, false, hx)}${ruler(L.h, k, true, hy)}<div class="label" style="width:${W}px;height:${H}px">${h}</div></div>`;
+}
+
+/* ---------- left column ---------- */
+const CATS = [["PPM", "Закупные производственные материалы", "свой макет"], ["PAM", "Вспомогательные материалы", ""], ["GOS", "Хозяйственные материалы", ""], ["SUB", "Изделия подрядчика", ""], ["CSM", "Давальческие материалы", "свой макет"], ["FRX", "Собственная продукция", ""], ["R&D", "Опытная разработка", ""]];
+function tlist(cur) {
+  const lotOpen = cur === "grn" || cur === "intake";
+  const selCat = cur === "intake" ? "FRX" : "PPM";
+  const lot = lotOpen
+    ? `<div class="grp"><div class="grp-h"><span class="car">▾</span>Партия склада (ГРН)<span class="sz">58 × 30</span></div>
+       <div class="grp-u">печатает TSC MB341 · <span class="dot" style="vertical-align:1px"></span> свой макет, остальные — стандартный</div>
+       ${CATS.map(([c, n, own], i) => `<div class="ti${c === selCat ? " sel" : ""}"><span class="nm">${n} <span class="code">(${c})</span></span>${own ? `<span class="dot" title="свой макет"></span>` : ""}</div>${c === "FRX" ? `<div class="grp-u" style="padding:0 10px 4px 24px">этикетка ГП — при проведении акта приёмки с производства</div>` : ""}`).join("")}</div>`
+    : `<div class="grp closed"><div class="grp-h"><span class="car">▸</span>Партия склада (ГРН)<span class="sz">58 × 30</span></div><div class="grp-u">7 категорий · печатает TSC MB341</div></div>`;
+  const it = (sel, nm, sz, use) => `<div class="ti${sel ? " sel" : ""}"><span class="nm">${nm}</span><span class="st">${sz}</span></div><div class="grp-u" style="padding-bottom:4px">${use}</div>`;
+  return `<div class="ptitle">ШАБЛОНЫ<span class="sp"></span><button class="link" style="font-size:12px">+ Новый</button></div><div class="tl">${lot}
+    <div class="grp"><div class="grp-h"><span class="car">▾</span>СИ и принадлежности</div>
+      ${it(cur === "si", "Переходы, кабели, нагрузки", "58 × 30", `<span class="chip use">TSC MB341</span> после «Годен» на ВАЦ`)}</div></div>`;
+}
+function layers(L, selId, title) {
+  return `<div class="layers"><div class="ptitle">ЭЛЕМЕНТЫ · ${title}<span class="sp"></span><span style="font-weight:600">${L.els.length}</span></div>
+    ${L.els.map(e => `<div class="ly${e.id === selId ? " sel" : ""}${e.hidden ? " hid" : ""}"><span class="hd">⋮⋮</span><span class="ic" title="${KIND[e.kind][1]}">${I[KIND[e.kind][0]]}</span><span class="nm">${e.name}</span>${e.chg ? `<span class="dot" title="изменён"></span>` : ""}<span class="vl">${e.hidden ? "скрыт" : e.kind === "field" || e.kind === "text" ? e.val.replace(/<i>[^<]*<\/i>/g, "") : ""}</span><span class="eye">${e.hidden ? I.eyeoff : I.eye}</span></div>`).join("")}
+    <div class="lyhint">Порядок — перетаскиванием за ⋮⋮; глаз скрывает элемент, не удаляя. Точка — изменён после сохранения.</div></div>`;
+}
+
+/* ---------- center ---------- */
+const toolbar = `<div class="tb"><span class="cap">Добавить</span>
+  ${["field", "text", "table", "qr", "code", "line", "box", "logo"].map(k => `<button class="tbtn">${I[KIND[k][0]]}${KIND[k][1]}</button>`).join("")}
+  <span class="sp"></span><button class="tbtn icon" title="Отменить действие (Ctrl+Z)">${I.undo}</button><button class="tbtn icon" title="Повторить (Ctrl+Y)" disabled>${I.redo}</button></div>`;
+const sampleRow = (txt, open, extra, zoom) => `<div class="sample"><span class="cap">Пример:</span><span class="sel-box${open ? " open" : ""}">${txt}<span class="car">▾</span></span>${extra || ""}
+  <span class="sp"></span><div class="zoom"><button>−</button><span>${zoom}</span><button>+</button></div>
+  <button class="tbtn on">${I.grid}Сетка 1 мм</button><button class="tbtn on">${I.magnet}Привязка 0,5 мм</button>${open ? dropdown : ""}</div>`;
+const dropdown = `<div class="dd"><div class="find">Найти СИ по номеру, модели или зав. №…</div>
+  <div class="g">Недавно напечатанные</div>
+  <div class="o on"><b>СИ.009</b><span>ADP1A-35F-35F · 3,5 мм р – 3,5 мм р</span><span class="m">Годен · 14:21</span></div>
+  <div class="o"><b>СИ.015</b><span>B-322 · BNC р – BNC р</span><span class="m">Годен · 02.12</span></div>
+  <div class="o"><b>СИ.057</b><span>S-312 · SMA в – SMA р</span><span class="m">Годен · 01.12</span></div>
+  <div class="g">Проверить, что всё влезает</div>
+  <div class="o"><b>СИ.034</b><span>самое длинное наименование (41 знак)</span><span class="m">до 12 ГГц</span></div>
+  <div class="o"><b>СИ.050</b><span>без замеров — таблица полос пустая</span><span class="m">не измерен</span></div>
+  <div class="o"><b>СИ.088</b><span>итог «НЕ ГОДЕН» — самое длинное значение</span><span class="m">не годен</span></div></div>`;
+
+/* ---------- right panels ---------- */
+const verdictProps = `<div class="pp-h"><span class="ic">${I.field}</span><span class="t">Итог проверки</span><span class="sp"></span>
+    <button class="tbtn icon" title="Дублировать">${I.dup}</button><button class="tbtn icon" title="На передний план">${I.front}</button><button class="tbtn icon danger" title="Удалить">${I.trash}</button></div><div class="pp-sub">Поле данных · белым по чёрному · 14,0 × 4,4 мм</div>
+  <div class="sec"><div class="st">ДАННЫЕ</div>
+    <div class="row"><span>Поле</span><span class="inp">Итог проверки СИ<span class="car">▾</span></span></div>
+    <div class="row"><span>На примере</span><span><b>ГОДЕН</b> <span class="muted">· СИ.009, замер 04.12 14:21</span></span></div>
+    <div class="row"><span>Буквы</span><span class="seg"><button>как в данных</button><button class="on">ПРОПИСНЫЕ</button></span></div></div>
+  <div class="sec"><div class="st">ТЕКСТ</div>
+    <div class="row"><span>Шрифт</span><span class="inp">Основной (принтерный)<span class="car">▾</span></span></div>
+    <div class="row"><span>Высота букв</span><span style="display:flex;gap:10px;align-items:center"><span class="inp w">3,2<span class="u">мм</span></span><span class="muted" style="font-size:12px">≈ 13 pt</span></span></div>
+    <div class="row"><span>Жирный</span><span class="sw on"><i></i>да</span></div>
+    <div class="row"><span>Инверсия</span><span class="sw on"><i></i>белым по чёрному</span></div>
+    <div class="row"><span>Поле внутри</span><span class="inp w">0,6<span class="u">мм</span></span></div>
+    <div class="row"><span>Выравнивание</span><span class="seg full"><button>слева</button><button class="on">центр</button><button>справа</button></span></div></div>
+  <div class="sec"><div class="st">ПОЛОЖЕНИЕ, ММ</div>
+    <div class="xywh"><label>X<span class="inp">43,0</span></label><label>Y<span class="inp">1,0</span></label><label>Ширина<span class="inp">14,0</span></label><label>Высота<span class="inp">4,4</span></label></div>
+    <div class="hint">Стрелки двигают на 0,5 мм, Shift+стрелки — на 1 мм.</div></div>
+  <div class="sec"><div class="st">ЕСЛИ НЕ ПОМЕЩАЕТСЯ</div>
+    <div class="seg full"><button class="on">уменьшать</button><button>переносить</button><button>многоточие</button></div>
+    <div class="row"><span>Не мельче</span><span class="inp w">2,0<span class="u">мм</span></span></div>
+    <div class="fitok">На СИ.009 помещается. Самое длинное значение «НЕ ГОДЕН» уменьшится до 2,4 мм — <button class="link" style="font-size:12.5px">показать</button></div></div>`;
+
+const nameProps = `<div class="pp-h"><span class="ic">${I.field}</span><span class="t">Наименование</span><span class="sp"></span>
+    <button class="tbtn icon" title="Дублировать">${I.dup}</button><button class="tbtn icon" title="На передний план">${I.front}</button><button class="tbtn icon danger" title="Удалить">${I.trash}</button></div><div class="pp-sub">Поле данных · 42,0 × 6,0 мм</div>
+  <div class="sec"><div class="st">ДАННЫЕ</div>
+    <div class="row"><span>Поле</span><span class="inp">Наименование партии<span class="car">▾</span></span></div>
+    <div class="row"><span>На примере</span><span><b>Сборка кабельная U.FL-2LPHF6-088N2T-A-(35) с защелкой</b></span></div>
+    <div class="row"><span>Подпись</span><span class="inp">Наим.<span class="car">▾</span></span></div></div>
+  <div class="sec"><div class="st">ТЕКСТ</div>
+    <div class="row"><span>Шрифт</span><span class="inp">Основной (принтерный)<span class="car">▾</span></span></div>
+    <div class="row"><span>Высота букв</span><span style="display:flex;gap:10px;align-items:center"><span class="inp w">2,3<span class="u">мм</span></span><span class="muted" style="font-size:12px">≈ 9 pt</span></span></div>
+    <div class="row"><span>Жирный</span><span class="sw on"><i></i>да</span></div>
+    <div class="row"><span>Инверсия</span><span class="sw"><i></i>белым по чёрному</span></div>
+    <div class="row"><span>Выравнивание</span><span class="seg full"><button class="on">слева</button><button>центр</button><button>справа</button></span></div></div>
+  <div class="sec"><div class="st">ПОЛОЖЕНИЕ, ММ</div>
+    <div class="xywh"><label>X<span class="inp">15,0</span></label><label>Y<span class="inp">9,1</span></label><label>Ширина<span class="inp">42,0</span></label><label>Высота<span class="inp">6,0</span></label></div></div>
+  <div class="sec"><div class="st">ЕСЛИ НЕ ПОМЕЩАЕТСЯ</div>
+    <div class="seg full"><button>уменьшать</button><button class="on">переносить</button><button>многоточие</button></div>
+    <div class="row"><span>Строк до</span><span class="inp w">2</span></div>
+    </div>`;
+
+function tplProps(kind) {
+  const si = kind === "si";
+  const uses = si
+    ? `<div><span class="k">✓</span><span><b>TSC MB341</b> · ПК SKLAD-PC — принтер этикеток</span></div><div><span class="k">✓</span><span>Сама после «Годен» на рабочем месте ВАЦ</span></div><div><span class="k">✓</span><span>Вручную: карточка СИ → «Напечатать этикетку»</span></div>`
+    : `<div><span class="k">✓</span><span><b>TSC MB341</b> · ПК SKLAD-PC — принтер этикеток</span></div><div><span class="k">✓</span><span>При проведении акта «Приёмка с производства» — на каждую коробку</span></div><div><span class="k">✓</span><span>Вручную: карточка принтера → перепечатать</span></div>`;
+  const number = si
+    ? `<div class="numbox">Номер на этикетке — инвентарный номер (<b>ВО.NNN</b>, <b>ИО.NNN</b>). Категория ГРН у СИ не выбирается.</div>`
+    : `<div class="numbox">Номер на этикетке — <b>FRX.26.NNNNNN</b>: готовое изделие с приёмки становится партией склада категории «Собственная продукция», как и все ГРН. Сейчас акт выдаёт ГП.26.NNNNNNN — переводим на FRX.</div>`;
+  const size = si ? ["58 × 30", "58 × 40", "100 × 50"] : ["58 × 30", "58 × 40", "100 × 50"];
+  const cur = 0;
+  return `<div class="pp-h"><span class="t">${si ? "СИ и принадлежности" : "Собственная продукция (FRX)"}</span><span class="chip neutral">шаблон</span></div>
+  <div class="hint" style="margin-top:-6px">Ничего не выбрано — свойства всего шаблона. Щёлкните элемент на макете или в списке.</div>
+  <div class="sec"><div class="st">ГДЕ ПЕЧАТАЕТСЯ</div><div class="uses">${uses}</div>${number}</div>
+  <div class="sec"><div class="st">ЛИСТ</div>
+    <div class="row"><span>Размер, мм</span><span class="seg full">${size.map((z, i) => `<button class="${i === cur ? "on" : ""}">${z}</button>`).join("")}</span></div>
+    <div class="hint">У каждого размера свой макет; печатается ${size[cur]} — такая лента стоит в TSC MB341. <button class="link" style="font-size:12px">Свой размер…</button></div>
+    <div class="row"><span>Поле принтера</span><span style="display:flex;gap:8px;align-items:center"><span class="inp w">1,0<span class="u">мм</span></span><span class="muted" style="font-size:12px">пунктир</span></span></div>
+    <div class="row"><span>Плотность</span><span style="display:flex;gap:8px;align-items:center"><span class="seg"><button>203 dpi</button><button class="on">300 dpi</button></span><span class="muted" style="font-size:12px">= принтер</span></span></div></div>
+  <div class="sec"><div class="coll"><span class="muted">▸</span><b>Учёт формы</b><span class="muted">не заполнен</span></div></div>
+  <div class="sec"><div class="hint">Сохранён 03.12.2026 в 16:40, Васильев А. · <button class="link" style="font-size:12px">История версий (4)</button></div>
+    <div><button class="link" style="font-size:12.5px">Сбросить к стандартному…</button> <span class="hint">— спросит подтверждение; текущий останется в истории</span></div></div>`;
+}
+
+/* ---------- footer ---------- */
+function foot(changes) {
+  const left = changes
+    ? `<span class="chg"><span class="dot"></span><b>Изменено: ${changes}</b></span>`
+    : `<span class="chg muted">Изменений нет — сохранять нечего</span>`;
+  return `<div class="foot">${left}<span class="sp"></span>
+    <button class="secondary"${changes ? "" : " disabled style=\"color:#a9b3b1\""}>Отменить изменения</button>
+    <button class="secondary pbtn"><span style="display:inline-flex;gap:6px;align-items:center">${I.printer}Пробная печать на TSC MB341</span><small>${changes ? "напечатает черновик, не сохраняя" : "печатает этот шаблон на примере"}</small></button>
+    <button class="primary"${changes ? "" : " disabled title=\"Изменений нет\""}>Сохранить</button></div>`;
+}
+
+function editor({ cur, L, sel, layerTitle, sample, sampleExtra, open, right, changes, status }) {
+  return `<div class="head"><div><h2>Шаблоны этикеток</h2><div class="sub">все виды этикеток · печать на TSC MB341, ПК SKLAD-PC, 300 dpi</div></div><span class="sp"></span>
+    <button class="secondary">Настройки печати</button><button class="secondary">Закрыть</button></div>
+  <div class="ed"><div class="left">${tlist(cur)}${layers(L, sel, layerTitle)}</div>
+    <div class="center">${toolbar}${sampleRow(sample, open, sampleExtra, L.zoom)}
+      <div class="stage"><div class="sc">${renderLabel(L, sel)}<div class="natrow"><span>В натуральную величину</span>${renderLabel(L, null, 3.78)}${L.alt ? renderLabel(L.alt, null, 3.78) : ""}<span class="hint">${L.alt ? L.alt.cap + "<br>" : ""}на мониторе 96 dpi; так её увидят на коробке</span></div></div></div>
+      <div class="status">${status}</div></div>
+    <div class="right">${right}</div></div>${foot(changes)}`;
+}
+
+const legend = `<span class="sp"></span><span style="display:inline-flex;align-items:center;gap:6px"><span style="width:18px;border-top:1.5px dashed #e3a33a"></span>поле принтера 1 мм</span><span>· предпросмотр = точки принтера</span>`;
+
+const states = {
+  si: {
+    note: "1 · Этикетка СИ 58 × 30 (пример — ВО.004, бывш. СИ.009, ADP1A-35F-35F). Вместо чёрной плашки «ГОДЕН» — круглая печать ОТК, как на ГРН и ГП: по кругу «FRAXIS · ОТК · ГОДЕН», в центре ОТК и граница применения «до 6 ГГц». Не годен или контроль просрочен — печати нет, вместо неё словом.",
+    html: () => editor({ cur: "si", L: SI, sel: null, layerTitle: "СИ 58 × 30",
+      sample: `<b>ВО.004</b> · ADP1A-35F-35F · Годен до 6 ГГц`,
+      right: tplProps("si"), changes: "3 элемента — Инв. номер, Печать ОТК, Таблица полос",
+      status: `Щёлкните элемент, чтобы выбрать${legend}` }) },
+  tpl: {
+    note: "2 · Ничего не выбрано — справа свойства шаблона: где он печатается, размер листа, поле принтера, плотность. «Учёт формы» свёрнут в одну строку. Открыт выбор примера: недавние СИ и записи «на проверку» — самое длинное наименование, пустая таблица, «НЕ ГОДЕН». Сохранить неактивна, и слева сказано почему.",
+    html: () => editor({ cur: "si", L: SI, sel: null, layerTitle: "СИ 58 × 30",
+      sample: `<b>ВО.004</b> · ADP1A-35F-35F · Годен до 6 ГГц`, open: true,
+      right: tplProps("si"), changes: 0,
+      status: `Щёлкните элемент, чтобы выбрать${legend}` }) },
+  grn: {
+    note: "3 · Партия склада, 58 × 30, реальные партии с прода. Статус ВК — круглая печать «ВК» (у годной партии; карантин и брак — словом). Подписи — в своей колонке одной ширины, значения стоят ровно в столбик, перенос наименования идёт под значение, а не под подпись. «Для» убрано. Строка «Партия» печатается, только если она есть. У давальческого (справа внизу) вместо производителя — владелец, вместо партии — заказ. Категория текстом убрана: её говорит префикс ГРН.",
+    html: () => editor({ cur: "grn", L: GRN, sel: "name", layerTitle: "PPM 58 × 30",
+      sample: `<b>PPM.26.000149</b> · 03.12.2026`,
+      right: nameProps, changes: "1 элемент — Наименование",
+      status: `Выделено: <b>Наименование</b> · X 15,0 · Y 9,1 · 42,0 × 6,0 мм${legend}` }) },
+  intake: {
+    note: "3б · Этикетка ГП — категория FRX (собственная продукция), номер FRX.26.NNNNNN. Крупно — наименование изделия для заказчика; проект и КБ мелкой строкой с подписью; низ поделён пополам: слева крупно количество, справа дата приёмки и круглая печать «ОТК» вместо «ГОДЕН». Нижней строки нет. Пример — реальный акт 533К.12 КБ1 (сейчас у него номер ГП.26.0000012).",
+    html: () => editor({ cur: "intake", L: INTAKE, sel: null, layerTitle: "FRX 58 × 30",
+      sample: `<b>FRX.26.000012</b> · 533К.12 КБ1`,
+      right: tplProps("intake"), changes: 0,
+      status: `Щёлкните элемент, чтобы выбрать${legend}` }) },
+  card: {
+    note: "4 · Карточка принтера стала короткой: состояние, «Пробная этикетка», что этот принтер печатает (три шаблона с миниатюрами — щелчок открывает редактор на нужном), последние этикетки. Подключение — одна строка внизу. Редактор шаблонов — отдельное окно «Шаблоны этикеток…», то же открывается из «Настройки печати».",
+    html: () => card() },
+};
+
+function mini(w, h, bars) { return `<span class="mini" style="width:${w}px;height:${h}px">${bars.map(([x, y, bw, bh]) => `<i style="left:${x}px;top:${y}px;width:${bw}px;height:${bh}px"></i>`).join("")}</span>`; }
+function card() {
+  const jobs = [
+    ["14:21", "СИ.009", "ОТК", "ADP1A-35F-35F", "Переход коаксиальный 3,5 мм розетка – 3,5 мм розетка", 1, "Васильев А.", "ok", "Напечатано"],
+    ["13:58", "ГРН PPM.26.000149", "ЦАР", "U.FL-2LPHF6-088N2T-A-(35)", "Сборка кабельная U.FL-2LPHF6-088N2T-A-(35) с защелкой", 4, "Склад ЦАР", "ok", "Напечатано"],
+    ["13:57", "ГРН PPM.26.000150", "ЦАР", "59K25H-1M4A4", "FAKRA-female R/A (тип Z) RTK 031", 2, "Склад ЦАР", "ok", "Напечатано"],
+    ["12:40", "FRX.26.000012", "ЦАР", "533К.12 КБ1", "Жгут CCW-0,2 питания блока", 6, "ОТК", "ok", "Напечатано"],
+    ["11:12", "Пробная", "—", "—", "Пробная этикетка 58 × 30", 1, "Васильев А.", "ok", "Напечатано"],
+    ["10:47", "ГРН CSM.26.000002", "ЦАР", "DC-DC", "Понижающий DC-DC преобразователь, вход 0–36 В, выход 12 В, ток 0,6 А", 3, "Склад ЦАР", "bad", "Нет бумаги — повторено в 10:52"],
+    ["вчера 17:05", "СИ.057", "ОТК", "S-312", "Переход коаксиальный SMA вилка – SMA розетка", 1, "Васильев А.", "ok", "Напечатано"],
+  ];
+  return `<div class="head"><div><h2>Принтер этикеток TSC MB341</h2><div class="sub">термотрансфер, 300 dpi · лента 58 мм · ПК SKLAD-PC</div></div><span class="sp"></span><button class="secondary">Закрыть</button></div>
+  <div class="cbody">
+    <div class="strip"><span class="w">Готов</span><span class="d">агент на связи · очередь пуста · последний сигнал 14:21:05</span><span class="sp"></span>
+      <div class="cact"><button class="secondary">Пробная этикетка</button><button class="secondary">Шаблоны этикеток…</button></div></div>
+    <div><h3>Печатает по шаблонам</h3>
+      <div class="tplrow">
+        <div class="tpl">${renderLabel(GRN, null, 1.75)}<div><div class="t">Партия склада (ГРН)</div><div class="s">58 × 30 · 7 категорий ГРН</div></div></div>
+        <div class="tpl">${renderLabel(INTAKE, null, 1.75)}<div><div class="t">Собственная продукция (FRX)</div><div class="s">58 × 30 · этикетка ГП, акт приёмки</div></div></div>
+        <div class="tpl">${renderLabel(SI, null, 1.75)}<div><div class="t">СИ и принадлежности</div><div class="s">58 × 30 · после «Годен» на ВАЦ</div></div></div>
+        <div style="display:flex;align-items:center"><button class="link">Открыть редактор</button></div></div></div>
+    <div><h3>Последние этикетки <span class="muted" style="font-weight:400;font-size:12.5px">· щелчок по строке — перепечатать эту партию</span></h3>
+      <table class="jobs"><thead><tr><th>Когда</th><th>Что</th><th>Склад</th><th>Артикул</th><th>Наименование</th><th class="n">Копий</th><th>Кто</th><th>Состояние</th></tr></thead><tbody>
+      ${jobs.map(j => `<tr><td class="mono">${j[0]}</td><td><b>${j[1]}</b></td><td>${j[2]}</td><td class="mono">${j[3]}</td><td class="nmc">${j[4]}</td><td class="n">${j[5]}</td><td>${j[6]}</td><td class="${j[7]}">${j[8]}</td></tr>`).join("")}
+      </tbody></table></div>
+    <div class="conn">▸ Подключение: ПК <b>SKLAD-PC</b> · очередь Windows «<b>TSC MB341</b>» · агент ERP 1.14 · последний сигнал 14:21:05</div>
+  </div>`;
+}
+
+const st = states[S] || states.si;
+document.getElementById("win").innerHTML = st.html();
+if (S === "card") { document.getElementById("win").classList.add("card"); document.getElementById("note").classList.add("card"); }
+document.getElementById("note").textContent = st.note;
+/* «уменьшать»: shrink the text until it fits its box — the same rule the printer template applies */
+document.querySelectorAll('.el:not(.wrap):not(.tbl):not(.rule)').forEach(el => {
+  let fs = parseFloat(el.style.fontSize); const min = fs * 0.4;
+  while (el.scrollWidth > el.clientWidth + 0.5 && fs > min) { fs *= 0.97; el.style.fontSize = fs + "px"; }
+});
+</script>
+</body>
+</html>
