@@ -1996,6 +1996,27 @@ def test_resolve_finds_the_item_by_factory_number_in_latin_and_reports_unknown(e
     assert post(env, "/resolve", {"query": "FRX.831К.КБ1.9"})["candidates"] == []
 
 
+def test_resolve_finds_an_instrument_of_any_category_and_refuses_an_ambiguous_bare_number(env):
+    """Renumbering 04.12.2026: СИ, ИО and ВО number their own sequences. A bare number finds whichever card has it, a
+    prefix (typed in any case or with Latin «C/B/O») finds that card, two cards under one bare number are refused."""
+    with env["sessions"]() as session:
+        for number, kind, category in (("СИ.045", "Средство измерений", "СИ"), ("ВО.045", "Принадлежность", "ВО"),
+                                       ("ИО.007", "Средство измерений", "ИО"), ("ВО.012", "Принадлежность", "ВО")):
+            session.add(ProductionInstrumentRow(id=uuid4(), version=1, inventory_number=number, name=f"Запись {number}",
+                        instrument_type="Оснастка", kind=kind, category=category, status="Не используется",
+                        parent_id=None, serial_number=""))
+        session.commit()
+
+    def numbers(query):
+        return [c["number"] for c in post(env, "/resolve", {"query": query})["candidates"] if c["kind"] == "instrument"]
+
+    assert numbers("7") == ["ИО.007"] and numbers("12") == ["ВО.012"] and numbers("012") == ["ВО.012"]
+    assert numbers("во.12") == ["ВО.012"] and numbers("BO.012") == ["ВО.012"] and numbers("CИ.45") == ["СИ.045"]
+    assert numbers("ИО.7") == ["ИО.007"] and numbers("ВО.045") == ["ВО.045"] and numbers("99") == []
+    refused = post(env, "/resolve", {"query": "45"}, expect=409)["detail"]
+    assert refused["code"] == "ambiguous_number" and "СИ.045, ВО.045" in refused["message"]
+
+
 @pytest.mark.parametrize("permissions,status", [({"quality": "edit"}, 200), ({"quality": "view"}, 403), ({"production": "edit"}, 403), ({}, 403)])
 def test_history_follows_the_bench_right(env, monkeypatch, permissions, status):
     monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(

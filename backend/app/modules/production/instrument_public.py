@@ -11,7 +11,7 @@ from .instrument_norms import (Assessment, ItemSpec, LossAssessment, LossUncerta
                                REPEAT_TEXT, _num, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
 from .instrument_serials import article_of
 from .rf_interfaces import RfDetails, ROLE_LABELS, is_adapter_name, parse_interfaces
-from .traceability import InstrumentKind, MeasurementInstrument
+from .traceability import INSTRUMENT_NUMBER_PATTERN, InstrumentKind, MeasurementInstrument
 from .vna_files import VnaTrace, _decode
 from .vna_pair_split import RUSSIAN_PREFIX, SplitInfo, split_info, split_widening
 
@@ -87,10 +87,10 @@ class PassportConclusion:
 
 
 _SERIAL = r"([A-Za-z0-9-]{1,32})"
-_SPLIT_TAIL = r": пара с СИ\.\d{1,6}, \|Γ\| стыка ≤ [\d,]+, потери ±[\d,]+ дБ"
+_SPLIT_TAIL = r": пара с " + INSTRUMENT_NUMBER_PATTERN + r", \|Γ\| стыка ≤ [\d,]+, потери ±[\d,]+ дБ"
 _TEMPERATURE = r"([+-]?\d{1,3}(?:\.\d{1,3})?(?:/[+-]?\d{1,3}(?:\.\d{1,3})?){0,3})"
 # Переходы цепочки — по инв. №: прежние «СИ.035» и новые записи своей категории «ВО.001» (0240).
-_CHAIN_NUMBER = r"(?:СИ|ИО|ВО)\.\d{1,6}"
+_CHAIN_NUMBER = INSTRUMENT_NUMBER_PATTERN
 CHAIN_COMMENT = re.compile(
     rf"Chain: (напрямую|(?:слева {_CHAIN_NUMBER})(?:, справа {_CHAIN_NUMBER})?|справа {_CHAIN_NUMBER})(?:;.*)?")
 
@@ -135,7 +135,7 @@ def split_method_line(passport: "PublicPassport") -> str:
     info = measured.split if measured else None
     if info is None:
         return ""
-    partner = f" с {info.partner_number}" if re.fullmatch(r"СИ\.\d{1,6}", info.partner_number) else ""
+    partner = f" с {info.partner_number}" if re.fullmatch(INSTRUMENT_NUMBER_PATTERN, info.partner_number) else ""
     text = f"по делению пары{partner} (оценка)"
     parts = []
     if check is not None and check.uncertainty is not None and check.limit:

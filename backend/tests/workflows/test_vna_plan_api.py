@@ -111,6 +111,18 @@ def test_fill_dry_run_apply_and_existing_proposals_are_preserved(production_api)
     assert client.get(_rf_url(item)).json()["rf"]["confirmed"]
 
 
+def test_fill_finds_a_renumbered_item_through_its_previous_numbers(production_api):
+    """04.12.2026: the owner's list keys the Planar as «СИ.002»; renumbered, it is found through the history seam."""
+    client, _ = production_api
+    _as({"quality": "edit", "production": "view"})
+    item = create(client, number="ИО.001", name="Planar S50180")
+    with app.state.production_uow_factory() as uow:
+        assert fill(uow.session, emit=lambda line: None) == 0
+        history = {UUID(item["id"]): ("СИ.002",)}
+        assert fill(uow.session, emit=lambda line: None,
+                    previous_numbers=lambda session, card: history.get(card.id, ())) == 1
+
+
 def _plan_setup(client, monkeypatch, series=None, cables=2, split_adapters=False):
     _as({"quality": "edit", "production": "edit"})
     card = _card({"coaxVswrNorm": NORM}, config={"coax": {"sideA": {"article": "SMA-J-1"}, "sideB": {"article": "SMA-P-2"}}})
