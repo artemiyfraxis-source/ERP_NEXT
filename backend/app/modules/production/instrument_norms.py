@@ -351,9 +351,17 @@ def _series_spec(name: str, model: str, rf: RfDetails) -> ItemSpec | None:
         resource = holder.get("mating_resource")
         spec = ItemSpec(entry.norm.reference, holder.get("temp_min_c"), holder.get("temp_max_c"), source if temp else "",
                         resource, source if resource else "")
-        # ESCC 3402/003 sets no cycle count and its temperature depends on the variant: only the resource is filled.
-        series = None if resource else _by_series(rf, temperature=False)
-        return replace(spec, mating_resource=series.mating_resource, mating_source=series.mating_source) if series else spec
+        # ESCC 3402/003 sets no cycle count and no single temperature (it depends on the variant): what the type norm
+        # leaves out comes from the connector series' norm, as for a no-name adapter (owner 04.12.2026: the passport
+        # said «Рабочая температура — не указана» while the SMA series norm gives −65…+165 °C).
+        series = None if resource and temp else _by_series(rf, temperature=not temp)
+        if series is None:
+            return spec
+        if not resource:
+            spec = replace(spec, mating_resource=series.mating_resource, mating_source=series.mating_source)
+        if not temp and series.temp_min_c is not None:
+            spec = replace(spec, temp_min_c=series.temp_min_c, temp_max_c=series.temp_max_c, temp_source=series.temp_source)
+        return spec
     resource = (entry.group or {}).get("mating_resource")
     source = holder["source"]
     spec = dict(temp_min_c=holder.get("temp_min_c"), temp_max_c=holder.get("temp_max_c"),

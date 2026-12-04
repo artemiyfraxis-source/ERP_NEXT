@@ -137,9 +137,10 @@ def test_series_norm_fills_no_name_adapters_owner_0412():
     assert (rp.temp_min_c, rp.temp_max_c, rp.mating_resource) == (-65, 165, 500)
     assert rp.mating_source.startswith("по серии SMA (RP-SMA — обратная полярность)") and "норма серии SMA" in rp.mating_source
     assert norm_for("Переходник S-A311", "", pair("RP-SMA", "SMA")) is None
-    # ESCC 3402/003: no cycle count, temperature by variant (unknown) — resource from the series, temperature empty.
+    # ESCC 3402/003: no cycle count and no single temperature — both from the SMA series norm (owner 04.12.2026).
     escc = item_spec("Переходник S-322", "", pair("SMA", "SMA", norm="escc-3402-003-sma"))
-    assert (escc.mating_resource, escc.temp_min_c, escc.temp_source) == (500, None, "")
+    assert (escc.mating_resource, escc.temp_min_c, escc.temp_max_c) == (500, -65, 165)
+    assert "норма серии SMA" in escc.temp_source and escc.temperature_line == "−65…+165 °C"
     assert escc.title == "ESCC 3402/003" and "MIL-PRF-55339" in escc.mating_source
     bnc = item_spec("Переходник B-312", "", pair("BNC", "BNC", norm="iec-61169-8-bnc"))
     assert (bnc.temp_min_c, bnc.temp_max_c, bnc.mating_resource) == (-40, 155, 500)
