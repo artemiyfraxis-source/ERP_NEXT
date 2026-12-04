@@ -40,7 +40,9 @@ class InstrumentRepository(Protocol):
     def lock_tree(self) -> None: ...
     def get(self, instrument_id: UUID) -> MeasurementInstrument | None: ...
     def list(self) -> Sequence[MeasurementInstrument]: ...
-    def by_inventory_number(self, number: str) -> MeasurementInstrument | None: ...
+    def by_inventory_number(self, number: str) -> MeasurementInstrument | None: ...  # живой номер, иначе прежний
+    def retired_numbers(self) -> Sequence[str]: ...  # прежние номера (0241) — повторно не выдаются
+    def previous_numbers(self, instrument_ids: Sequence[UUID] | None = None) -> dict[UUID, list[str]]: ...
     def save(self, instrument: MeasurementInstrument) -> None: ...
     def serial_contexts(self, instrument_ids: Sequence[UUID]) -> dict[UUID, InstrumentSerialContext]: ...
 
@@ -172,11 +174,11 @@ MAX_INSTRUMENT_FILE_SIZE = 20 * 1024 * 1024
 
 def next_instrument_number(repository: InstrumentRepository,
                            category: InstrumentCategory = InstrumentCategory.MEASURING) -> str:
-    """Своя последовательность у каждой категории (0240): «СИ.119», «ИО.001», «ВО.001». Прежние номера не меняются —
-    принадлежность «СИ.035» остаётся в последовательности СИ."""
+    """Своя последовательность у каждой категории (0240): «СИ.119», «ИО.001», «ВО.001». Максимум берётся и по живым
+    номерам, и по прежним (0241): номер «СИ.118», ставший псевдонимом «ВО.096», не выдаётся повторно."""
     prefix = InstrumentCategory(category).value
-    numbers = [int(match[1]) for item in repository.list()
-               if (match := re.fullmatch(prefix + r"\.([0-9]{3,})", item.inventory_number))]
+    taken = [item.inventory_number for item in repository.list()] + list(repository.retired_numbers())
+    numbers = [int(match[1]) for number in taken if (match := re.fullmatch(prefix + r"\.([0-9]{3,})", number))]
     return f"{prefix}.{max(numbers, default=0) + 1:03d}"
 
 
@@ -264,6 +266,9 @@ def _validated_instrument(item: MeasurementInstrument, repository: InstrumentRep
         parent_id = parent.parent_id
     duplicate = repository.by_inventory_number(item.inventory_number)
     if duplicate is not None and duplicate.id != item.id:
+        if duplicate.inventory_number != item.inventory_number:
+            raise ProductionValidationError(f"Номер {item.inventory_number} — прежний номер {duplicate.inventory_number}; "
+                                            "прежние номера повторно не выдаются")
         raise ProductionValidationError("СИ с таким инвентарным номером уже есть")
     if item.serial_number and any(other.id != item.id and other.serial_number.strip() == item.serial_number
                                   for other in repository.list()):

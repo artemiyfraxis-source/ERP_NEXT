@@ -32,7 +32,8 @@ instrument_edit_principal = require_section(("erpref", "quality"), "view", detai
 def _result(catalog, item):
     legacy = catalog.legacy_id(item.id)
     return {**instrument_result(item, catalog.files(item.id), now=moscow_now(),
-                               serial_context=catalog.serial_contexts().get(item.id, InstrumentSerialContext())),
+                               serial_context=catalog.serial_contexts().get(item.id, InstrumentSerialContext()),
+                               previous_numbers=catalog.previous_numbers(item.id)),
             "legacy_unit_id": str(legacy) if legacy else None}
 
 
@@ -53,13 +54,18 @@ def instruments(
 
 @router.get("/{record_id}")
 def instrument(
-    record_id: UUID,
+    record_id: str,
     _principal: Annotated[Principal, Depends(instrument_view_principal)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
+    """Запись по UUID, иначе по инвентарному номеру — живому или прежнему (0241): QR «?si=СИ.035» со старой
+    этикетки открывает запись, ставшую «ВО.001»."""
     with factory() as uow:
         catalog = uow.instrument_catalog
-        item = catalog.resolve(record_id)
+        try:
+            item = catalog.resolve(UUID(record_id))
+        except ValueError:
+            item = catalog.catalog.uow.instruments.by_inventory_number(record_id.strip())
         if item is None:
             raise HTTPException(404, "СИ не найдено")
         return {"instrument": _result(catalog, item)}

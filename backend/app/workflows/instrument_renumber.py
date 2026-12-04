@@ -1,0 +1,293 @@
+"""Перенумерация реестра СИ по категориям (владелец 04.12.2026): ИО и ВО получают свои серии.
+
+    python -m app.workflows.instrument_renumber [--apply]
+
+До 0240 все записи реестра нумеровались «СИ.NNN». Запись, у которой префикс номера не совпадает с категорией
+(принадлежность «СИ.035» категории ВО), получает следующий свободный номер своей серии: «ВО.001», «ИО.001»…
+Порядок — по прежнему номеру; свободный номер считается и по живым номерам, и по истории (0241), так что прежний
+номер никогда не выдаётся снова. Нестандартные номера («СИ-014») не трогаются и попадают в отчёт.
+
+По умолчанию — проверка без записи (ERP_DATABASE_URL). --apply — одна транзакция под блокировкой реестра: новый
+номер, строка истории (прежний номер остаётся псевдонимом записи) и событие аудита `production.instrument_renumbered`
+на каждую запись, версия записи +1. Повторный запуск ничего не планирует.
+
+Отчёт перечисляет и то, что скрипт не меняет: напечатанные этикетки со старым номером (перепечатать), сомнительные
+задания печати, текст со старыми номерами в живых местах (БД.ОБ, черновики ЭТК и др.) и выданные ЭТК. Архивные
+строки, паспорта, сеансы и проверки ВАЦ и байты этикеток не меняются.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from dataclasses import dataclass, field as dc_field, replace
+from datetime import datetime
+from typing import Iterable, Sequence
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from sqlalchemy import String, Uuid, column, select, table, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyInstrumentRepository
+from app.modules.production.instrument_number_history import (
+    TABLE as HISTORY_TABLE, InstrumentNumberHistoryRow, record_number_change,
+)
+from app.modules.production.traceability import InstrumentCategory, MeasurementInstrument
+from app.shared.clock import moscow_now
+from app.shared.events import AuditEvent
+from app.shared.identity import Actor
+from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
+from app.workflows.equipment_inventory_rewrite import (
+    InventoryChange, Replacements, Report as TextReport, plan_rewrites,
+)
+
+AUDIT_EVENT = "production.instrument_renumbered"
+LABEL_EVENT = "production.instrument_label_queued"
+ACTOR = Actor(id=uuid5(NAMESPACE_URL, "erp-next:instrument-renumber"), name="Перенумерация ИО/ВО", department="ERP")
+STANDARD = re.compile(r"(СИ|ИО|ВО)\.([0-9]{3,})")
+LOOSE_PREFIX = re.compile(r"\s*([A-ZА-ЯЁ]+)")
+DOUBTFUL_STATUSES = frozenset({"spooled", "unknown", "taken"})
+# Только чтение статуса задания печати: без ORM-модели склада (её внешние ключи тянут таблицы агентов и маркировки).
+LABEL_JOBS = table("warehouse_label_jobs", column("id", Uuid()), column("status", String()))
+QUEUED_STATUSES = frozenset({"pending"})
+
+
+@dataclass(frozen=True)
+class Rename:
+    instrument_id: UUID
+    old: str
+    new: str
+    category: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Skipped:
+    instrument_id: UUID
+    number: str
+    category: str
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class LabelJob:
+    instrument_id: UUID
+    number: str  # номер на этикетке
+    current: str  # номер записи сейчас (после перенумерации — новый)
+    job_id: UUID | None
+    status: str
+    queued_at: datetime
+
+
+@dataclass
+class RenumberReport:
+    renames: list[Rename] = dc_field(default_factory=list)
+    skipped: list[Skipped] = dc_field(default_factory=list)
+    reprint: list[LabelJob] = dc_field(default_factory=list)
+    doubtful: list[LabelJob] = dc_field(default_factory=list)
+    queued: list[LabelJob] = dc_field(default_factory=list)
+    text: TextReport = dc_field(default_factory=TextReport)
+    text_rows: list[tuple[str, UUID, str]] = dc_field(default_factory=list)
+
+
+def _key(number: str) -> str:
+    return "".join(str(number or "").split()).casefold()
+
+
+def plan_renames(instruments: Sequence[MeasurementInstrument], retired: Iterable[str]) -> tuple[list[Rename], list[Skipped]]:
+    """Сопоставление «прежний → новый»: записи, у которых префикс номера ≠ категории, по возрастанию прежнего номера
+    получают следующие свободные номера серии своей категории. ValueError — коллизия (план не применяется)."""
+    retired = list(retired)
+    retired_keys = {_key(number) for number in retired}
+    taken = {_key(item.inventory_number) for item in instruments} | retired_keys
+    top: dict[str, int] = {category.value: 0 for category in InstrumentCategory}
+    for number in [item.inventory_number for item in instruments] + retired:
+        if (match := STANDARD.fullmatch(number)) is not None:
+            top[match[1]] = max(top[match[1]], int(match[2]))
+    candidates, skipped = [], []
+    for item in instruments:
+        category = item.category.value
+        match = STANDARD.fullmatch(item.inventory_number)
+        if match is None:
+            loose = LOOSE_PREFIX.match(item.inventory_number.upper())
+            if loose is None or loose[1] != category:
+                skipped.append(Skipped(item.id, item.inventory_number, category, item.name,
+                                       f"нестандартный номер — категория {category}; переименуйте вручную"))
+            continue
+        if match[1] != category:
+            candidates.append((match[1], int(match[2]), item))
+    renames = []
+    planned: set[str] = set()
+    for _prefix, _value, item in sorted(candidates, key=lambda entry: (entry[0], entry[1], entry[2].inventory_number)):
+        category = item.category.value
+        top[category] += 1
+        new = f"{category}.{top[category]:03d}"
+        if _key(new) in taken or _key(new) in planned:
+            raise ValueError(f"Коллизия: номер {new} для {item.inventory_number} уже занят или был выдан раньше")
+        if _key(item.inventory_number) in retired_keys:
+            raise ValueError(f"Коллизия: номер {item.inventory_number} уже записан в истории номеров другой записи")
+        planned.add(_key(new))
+        renames.append(Rename(item.id, item.inventory_number, new, category, item.name))
+    return renames, skipped
+
+
+def _begin(session: Session, *, apply: bool) -> None:
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        if apply:
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
+            session.execute(text(f"LOCK TABLE {ProductionInstrumentRow.__tablename__}, {HISTORY_TABLE} "
+                                 "IN SHARE ROW EXCLUSIVE MODE"))
+        else:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+    elif dialect == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE" if apply else "BEGIN"))
+    else:
+        raise ValueError("Поддерживаются только PostgreSQL и SQLite")
+
+
+def _label_report(session: Session, current: dict[UUID, str], report: RenumberReport) -> None:
+    """Этикетки со старым номером у перенумерованных записей: напечатанные — перепечатать (если после них не
+    напечатана этикетка с новым номером), spooled/unknown/taken — сомнительные, pending — напечатаются со старым."""
+    if not current:
+        return
+    events = session.scalars(select(AuditEventRow).where(
+        AuditEventRow.event_type == LABEL_EVENT, AuditEventRow.aggregate_id.in_(list(current)),
+    ).order_by(AuditEventRow.occurred_at)).all()
+    job_ids = {UUID(job) for event in events for job in (event.details or {}).get("job_ids", [])}
+    jobs = dict(session.execute(select(LABEL_JOBS.c.id, LABEL_JOBS.c.status)
+                                .where(LABEL_JOBS.c.id.in_(list(job_ids)))).all()) if job_ids else {}
+    labels: dict[UUID, list[LabelJob]] = {}
+    for event in events:
+        number = str((event.details or {}).get("inventory_number") or "")
+        for job in (event.details or {}).get("job_ids", []):
+            labels.setdefault(event.aggregate_id, []).append(LabelJob(
+                event.aggregate_id, number, current[event.aggregate_id], UUID(job),
+                jobs.get(UUID(job), "не найдено"), event.occurred_at))
+    for instrument_id, items in labels.items():
+        target = _key(current[instrument_id])
+        last_new = max((item.queued_at for item in items if _key(item.number) == target and item.status == "printed"),
+                       default=None)
+        for item in items:
+            if _key(item.number) == target or (last_new is not None and item.queued_at <= last_new):
+                continue
+            if item.status == "printed":
+                report.reprint.append(item)
+            elif item.status in QUEUED_STATUSES:
+                report.queued.append(item)
+            elif item.status in DOUBTFUL_STATUSES or item.status == "не найдено":
+                report.doubtful.append(item)
+
+
+def _text_report(session: Session, aliases: dict[str, tuple[UUID, str, str]], report: RenumberReport) -> None:
+    """Только отчёт: где живой текст ещё держит прежние номера (БД.ОБ, черновики ЭТК, шаблоны). Ничего не пишет."""
+    if not aliases:
+        return
+    changes = [InventoryChange(instrument_id, old, new, name) for old, (instrument_id, new, name) in aliases.items()]
+    patches = plan_rewrites(session, Replacements(changes, []), report.text, field_updates={})
+    for row, values in patches:
+        label = str(getattr(row, "display_text", "") or getattr(row, "name", "") or getattr(row, "title", "") or "")
+        report.text_rows.append((row.__tablename__, row.id, f"{label[:80]} [{', '.join(sorted(values))}]"))
+
+
+def run(engine: Engine, *, apply: bool = False) -> RenumberReport:
+    with Session(engine, autoflush=False) as session:
+        _begin(session, apply=apply)
+        repository = SqlAlchemyInstrumentRepository(session)
+        if apply:
+            repository.lock_tree()
+        instruments = repository.list()
+        history = list(session.scalars(select(InstrumentNumberHistoryRow)))
+        report = RenumberReport()
+        report.renames, report.skipped = plan_renames(instruments, [row.old_number for row in history])
+        by_id = {item.id: item for item in instruments}
+        current = {item.id: item.inventory_number for item in instruments}
+        current.update({rename.instrument_id: rename.new for rename in report.renames})
+        aliases = {row.old_number: (row.instrument_id, current[row.instrument_id], by_id[row.instrument_id].name)
+                   for row in history if row.instrument_id in current}
+        aliases.update({rename.old: (rename.instrument_id, rename.new, rename.name) for rename in report.renames})
+        renamed = {instrument_id: current[instrument_id] for instrument_id, _new, _name in aliases.values()}
+        _label_report(session, renamed, report)
+        _text_report(session, aliases, report)
+        if not apply:
+            session.rollback()
+            return report
+        now = moscow_now()
+        audit = SqlAlchemyAuditRepository(session)
+        for rename in report.renames:
+            stored = repository.get(rename.instrument_id)
+            if stored is None or stored.inventory_number != rename.old:
+                raise ValueError(f"Запись {rename.old} изменилась во время перенумерации")
+            item = replace(stored, inventory_number=rename.new, version=stored.version + 1)
+            repository.save(item)
+            record_number_change(session, item.id, rename.old, rename.new, renamed_at=now, actor=ACTOR.name)
+            audit.add(AuditEvent(
+                id=uuid4(), aggregate_id=item.id, event_type=AUDIT_EVENT, actor=ACTOR, occurred_at=now,
+                details={"old": rename.old, "new": rename.new, "category": rename.category,
+                         "version": [stored.version, item.version],
+                         "message": f"Перенумерация по категории {rename.category}: {rename.old} → {rename.new}"},
+            ))
+        session.commit()
+        return report
+
+
+def format_report(report: RenumberReport, *, applied: bool = False) -> str:
+    lines = ["Изменения записаны." if applied else "Проверка без записи. Для применения добавьте --apply.",
+             "ID записи | Было → Стало | Категория | Наименование"]
+    lines.extend(f"{item.instrument_id} | {item.old} → {item.new} | {item.category} | {item.name}" for item in report.renames)
+    counts = {category.value: sum(item.category == category.value for item in report.renames) for category in InstrumentCategory}
+    lines.append(f"Перенумеровать: {len(report.renames)} (" + ", ".join(f"{key} {value}" for key, value in counts.items()) + ")")
+    lines.append(f"Строк истории номеров и событий аудита {AUDIT_EVENT}: по {len(report.renames)}")
+    lines.append(f"Пропущено (нестандартный номер): {len(report.skipped)}")
+    lines.extend(f"Пропущено {item.instrument_id} | {item.number} | {item.category} | {item.name} | {item.reason}"
+                 for item in report.skipped)
+
+    def label(item: LabelJob) -> str:
+        return f"{item.instrument_id} | этикетка {item.number} → сейчас {item.current} | задание {item.job_id} | {item.status} | {item.queued_at:%d.%m.%Y %H:%M}"
+
+    lines.append(f"Напечатанные этикетки со старым номером (перепечатать): {len(report.reprint)}")
+    lines.extend("Перепечатать: " + label(item) for item in report.reprint)
+    lines.append(f"Сомнительные задания печати (spooled/unknown/taken/нет задания): {len(report.doubtful)}")
+    lines.extend("Проверить: " + label(item) for item in report.doubtful)
+    lines.append(f"В очереди со старым номером (напечатаются со старым): {len(report.queued)}")
+    lines.extend("В очереди: " + label(item) for item in report.queued)
+    lines.append("Живой текст со старыми номерами (скрипт не меняет, только отчёт):")
+    lines.append("Таблица | Просмотрено строк | Строк со старыми номерами | Вхождений")
+    lines.extend(f"{name} | {counts.scanned} | {counts.changed} | {counts.occurrences}"
+                 for name, counts in report.text.tables.items() if counts.changed)
+    lines.extend(f"Текст: {table} | {row_id} | {what}" for table, row_id, what in report.text_rows)
+    lines.append(f"Выданных ЭТК со старыми номерами (документ заморожен): "
+                 f"{report.text.issued_documents_to_refresh + len(report.text.issued_documents_without_inputs)}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Перенумерация ИО/ВО реестра СИ; по умолчанию без записи")
+    parser.add_argument("--apply", action="store_true", help="применить одной транзакцией")
+    args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    database_url = os.getenv("ERP_DATABASE_URL", "").strip()
+    if not database_url:
+        print("Задайте ERP_DATABASE_URL (та же база, что у приложения)", file=sys.stderr)
+        return 2
+    try:
+        from app.database import build_engine
+        engine = build_engine(database_url)
+        try:
+            report = run(engine, apply=args.apply)
+        finally:
+            engine.dispose()
+    except ValueError as error:
+        print(f"Не выполнено: {error}", file=sys.stderr)
+        return 2
+    print(format_report(report, applied=args.apply))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
