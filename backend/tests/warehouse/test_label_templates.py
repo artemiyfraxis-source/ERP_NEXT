@@ -3,7 +3,9 @@ kind × format, the one renderer, the saved templates over HTTP (optimistic vers
 saved template of the settings' format."""
 
 import io
+import math
 import re
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -25,10 +27,12 @@ from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
 
 LOT_KEYS = ["grn", "name", "article", "place", "warehouse", "place_warehouse", "manufacturer_place",
             "received", "series", "received_series", "manufacturer", "purpose", "category", "expiry", "quality",
-            "quality_basis", "owner", "context", "form_footer", "passport", "receipt_quality", "article_quantity"]
+            "quality_basis", "owner", "context", "form_footer", "passport", "receipt_quality", "article_quantity",
+            "received_date", "batch", "customer_order"]
 INTAKE_KEYS = ["grn", "quantity", "name", "project", "item_index", "project_item", "place", "warehouse",
                "place_warehouse", "received", "category", "expiry", "quality", "quality_basis", "owner", "context",
-               "form_footer", "passport", "receipt_quality", "article", "manufacturer", "series", "purpose", "article_quantity"]
+               "form_footer", "passport", "receipt_quality", "article", "manufacturer", "series", "purpose", "article_quantity",
+               "received_date", "batch", "customer_order"]
 
 
 def element(**values) -> dict:
@@ -128,7 +132,7 @@ def test_every_built_in_template_renders_inside_its_label(kind, label_format, co
 
 def test_the_intake_label_shows_project_and_kb_where_a_lot_has_its_article():
     texts = render(default_template("intake", "58x40", "qr"), SAMPLE_INTAKE, settings_for("58x40")).texts
-    assert texts == ("ГРН", "ГП.26.0000012", "533К.12 КБ1 · 350 шт", "Жгут CCW-0,2 питания блока", "А-1 · ГП",
+    assert texts == ("ГРН", "FRX.26.000012", "533К.12 КБ1 · 350 шт", "Жгут CCW-0,2 питания блока", "А-1 · ГП",
                      "поступило 22.10.2026")  # finished goods: project + КБ and the fixed accepted count
 
 
@@ -198,7 +202,8 @@ def test_codes_take_whole_dots_and_refuse_a_box_too_small():
         render(narrow, lot_content(SAMPLE), settings_for("58x40"))
     bars = LabelTemplate.model_validate(tpl(element(kind="code128", field=None, w_mm=56, h_mm=5)))
     assert render(bars, lot_content(SAMPLE), settings_for("58x40")).bar_module_dots == 3
-    cyrillic = render(bars, SAMPLE_INTAKE, settings_for("58x40"))
+    old_act = intake_content(GrnLabelData("ГП.26.0000012", "", "Жгут", "3", "шт", "", None), "533К.12", "КБ1")
+    cyrillic = render(bars, old_act, settings_for("58x40"))
     assert cyrillic.skipped == ("e1",) and cyrillic.bar_module_dots is None
 
 
@@ -379,3 +384,144 @@ def test_the_designers_sample_lot_shows_the_article_and_the_manufacturer():
     values = lot_content(SAMPLE).values
     assert (values["article"], values["manufacturer"]) == ("XHP-4", "JST")
     assert values["manufacturer_place"] == "JST · 1F4 · ЦАР"
+
+
+# --- Caption column and stamp (owner approved the 58 × 30 renders 04.12.2026) ---------------------------------------
+
+
+def _ink_left(label, element) -> int:
+    """The first inked column at or right of the element's caption column."""
+    dots = label.width / 58
+    image = label.image.convert("L")
+    x0, y0 = round((element.x_mm + element.caption_mm) * dots), round(element.y_mm * dots)
+    x1, y1 = round((element.x_mm + element.w_mm) * dots), round((element.y_mm + element.h_mm) * dots)
+    return min(x for x in range(x0, x1) if any(image.getpixel((x, y)) == 0 for y in range(y0, y1)))
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+def test_captions_stand_in_their_column_and_values_of_one_column_line_up(dpi):
+    rows = [element(id=f"r{n}", field=field, caption=caption, caption_mm=14, x_mm=1, y_mm=1 + 4 * n, w_mm=44, h_mm=3.4,
+                    font_mm=1.75, bold=True)
+            for n, (field, caption) in enumerate((("manufacturer", "Производитель"), ("received_date", "Поступило"),
+                                                  ("batch", "Партия")))]
+    template = LabelTemplate.model_validate(tpl(*rows))
+    label = render(template, lot_content(SAMPLE), settings_for("58x30", dpi=dpi))
+    assert label.texts == ("Производитель", "JST", "Поступило", "25.09.2026", "Партия", "12/2026")
+    lefts = [_ink_left(label, e) for e in template.elements]
+    assert max(lefts) - min(lefts) <= 1, lefts  # one column of values
+    assert min(lefts) - round(15 * dpi / 25.4) <= 2
+    # The caption is on the value's baseline: the lowest ink of «Партия» and «12/2026» (no descenders) is one row.
+    image = label.image.convert("L")
+    dots = dpi / 25.4
+    box = template.elements[2]
+    y0, y1 = round(box.y_mm * dots), round((box.y_mm + box.h_mm) * dots)
+
+    def bottom(x0, x1):
+        return max(y for y in range(y0, y1) if any(image.getpixel((x, y)) == 0 for x in range(x0, x1)))
+
+    caption_x = round(1 * dots), round(2.2 * dots)  # «Па» of «Партия» (its «р» descends)
+    value_x = round(15 * dots), round(18 * dots)  # «12»
+    assert abs(bottom(*caption_x) - bottom(*value_x)) <= 1
+    # An empty value prints no caption either (the «Партия» row of a lot without a batch).
+    empty = render(template, lot_content(replace(SAMPLE, manufacturer_batch="")), settings_for("58x30", dpi=dpi))
+    assert "Партия" not in empty.texts
+
+
+def test_a_caption_without_a_column_sits_right_before_its_value():
+    template = LabelTemplate.model_validate(tpl(element(caption="ГРН", w_mm=50, h_mm=4, font_mm=2)))
+    label = render(template, lot_content(SAMPLE), settings_for("58x30"))
+    assert label.texts == ("ГРН", "FRX.26.0000041") and not label.overflow
+
+
+STAMP = {"id": "s", "kind": "stamp", "x_mm": 46.3, "y_mm": 18.6, "w_mm": 10.2, "h_mm": 10.2, "text": "ВК",
+         "sub": "ГОДЕН", "ring": "FRAXIS · ВХОДНОЙ КОНТРОЛЬ"}
+
+
+@pytest.mark.parametrize("raw, message", [
+    (tpl({**STAMP, "text": " "}), "у печати пустой текст в центре"),
+    (tpl({**STAMP, "text": "ВХОДНОЙ"}), "в центре печати не больше 6 знаков"),
+    (tpl({**STAMP, "h_mm": 9}), "печать круглая: ширина и высота должны быть равны"),
+    (tpl({**STAMP, "w_mm": 6, "h_mm": 6}), "печать меньше 8 мм не читается"),
+    (tpl({**STAMP, "ring": "Ж" * 41}), "«текст по кругу»: не длиннее 40 знаков"),
+    (tpl({**STAMP, "sub": "{colour}"}), "в печати неизвестное поле {colour}"),
+    (tpl({**STAMP, "caption": "x"}), "подпись бывает только у поля или текста"),
+    (tpl(element(sub="ГОДЕН")), "строка под текстом и текст по кругу бывают только у печати"),
+    (tpl(element(caption="Партия", caption_mm=40, w_mm=30)), "колонка подписи шире самого элемента"),
+    (tpl(element(caption="Ж" * 41)), "«подпись»: не длиннее 40 знаков"),
+    (tpl({**STAMP, "x_mm": 50}), "выходит за край этикетки 58 × 30 мм"),
+])
+def test_a_bad_stamp_or_caption_is_refused_in_russian(raw, message):
+    with pytest.raises(TemplateError) as error:
+        parse_template(raw, "lot", "58x30")
+    assert message in str(error.value)
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+@pytest.mark.parametrize("state, drawn", [("RELEASED", ("FRAXIS · ВХОДНОЙ КОНТРОЛЬ", "ВК", "ГОДЕН")),
+                                          ("IQH", ("КАРАНТИН",)), ("QTN", ("КАРАНТИН",)), ("PNC", ("НЕ", "ГОДЕН")),
+                                          ("REJECTED", ("НЕ", "ГОДЕН")), ("NOT_REQUIRED", ()), ("SOMETHING", ()),
+                                          (None, ())])
+def test_the_stamp_prints_by_the_quality_state_inside_its_box(state, drawn, dpi):
+    template = LabelTemplate.model_validate(tpl(STAMP))
+    label = render(template, lot_content(replace(SAMPLE, quality_state=state)), settings_for("58x30", dpi=dpi))
+    assert label.texts == drawn
+    ink = _ink(label)
+    if not drawn:
+        assert ink is None
+        return
+    dots = dpi / 25.4
+    left, top, right, bottom = ink
+    assert left >= round(46.3 * dots) and top >= round(18.6 * dots)
+    assert right <= round(56.5 * dots) and bottom <= round(28.8 * dots)
+    if state == "RELEASED":
+        # Round: the outer ring touches all four sides of the square, its corners stay clean.
+        side = right - left
+        assert abs((bottom - top) - side) <= 1 and side >= round(10.2 * dots) - 2
+        assert label.image.getpixel((left + 2, top + 2)) == 255
+
+
+def test_the_ring_text_keeps_clear_of_both_rings():
+    """Along any ray through the ring text: the inner ring, air, the letter, air, the outer ring — the rings print no
+    thicker than drawn, so a letter never merges into either (at both resolutions)."""
+    for dpi in (203, 300):
+        template = LabelTemplate.model_validate(tpl(STAMP))
+        label = render(template, lot_content(replace(SAMPLE, quality_state="RELEASED")), settings_for("58x30", dpi=dpi))
+        image = label.image.convert("L")
+        dots = dpi / 25.4
+        x0, y0 = round(46.3 * dots), round(18.6 * dots)
+        side = round(56.5 * dots) - x0
+        unit = side / 100
+        lettered = 0
+        for degrees in range(-120, 121, 2):  # the ring text's arc around the top
+            angle = math.radians(degrees)
+            ray = [image.getpixel((round(x0 + side / 2 + r / 4 * unit * math.sin(angle)),
+                                   round(y0 + side / 2 - r / 4 * unit * math.cos(angle)))) == 0
+                   for r in range(4 * 30, 4 * 50)]
+            runs, length = [], 0
+            for black in ray + [False]:
+                if black:
+                    length += 1
+                elif length:
+                    runs, length = runs + [length / 4 * unit], 0
+            inner, outer = max(2.0, 2 * unit), max(2.0, 4 * unit)  # strokes in dots
+            assert runs[0] <= inner + 1.5 and runs[-1] <= outer + 1.5, (dpi, degrees, runs)
+            lettered += len(runs) > 2
+        assert lettered > 40, "the ray met letters on most of the arc"
+
+
+@pytest.mark.parametrize("kind", ["lot", "intake"])
+@pytest.mark.parametrize("category", ["", "PPM", "CSM", "FRX"])
+def test_the_58x30_built_ins_carry_the_stamp_design_and_its_revision(kind, category):
+    from app.modules.warehouse.labels.defaults import BUILTIN_REVISION, LEGACY_REVISION, builtin_revision
+    template = default_template(kind, "58x30", "qr", category)
+    stamp = next(e for e in template.elements if e.kind == "stamp")
+    assert (stamp.text, stamp.sub) == (("ВК", "ГОДЕН") if kind == "lot" else ("ОТК", "ГОДЕН"))
+    assert builtin_revision(template) == BUILTIN_REVISION
+    assert builtin_revision(default_template(kind, "58x40", "qr", category)) == LEGACY_REVISION
+    fields = {e.field for e in template.elements}
+    assert not fields & {"place", "warehouse", "place_warehouse", "manufacturer_place"}
+    if kind == "lot":
+        assert {"owner", "customer_order"} <= fields if category == "CSM" else {"manufacturer", "batch"} <= fields
+    # Values of the lower rows share one caption column.
+    lower = [e for e in template.elements if e.caption and e.y_mm > 18]
+    assert len({(e.x_mm + e.caption_mm) for e in lower}) == (1 if kind == "lot" else 0)

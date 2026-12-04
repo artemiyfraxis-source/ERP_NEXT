@@ -12,6 +12,7 @@
 .seg-tabs button.on .ld-used { color: var(--primary); }
 .ld-dot { color: var(--tone-warn); }
 .ld-state { font-size: 13px; }
+.ld-sub { flex-basis: 100%; margin-top: -6px; font-size: 12px; }
 .ld-actions { display: flex; gap: 8px; margin-left: auto; }
 .label-designer > .error-banner, .label-designer > .success-banner { display: flex; align-items: center; gap: 12px; margin: 0; }
 .ld-reload { margin-left: auto; }

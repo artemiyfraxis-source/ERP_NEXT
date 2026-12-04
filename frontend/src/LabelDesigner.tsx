@@ -10,12 +10,12 @@ import { PageWindow } from "./PageWindow";
    kind (партия склада, ГП приёмки) per format, drawn over the server's preview — exactly the dots the printer gets. */
 
 export type LabelKind = "lot" | "intake" | "instrument";
-export const LABEL_KINDS: [LabelKind, string][] = [["lot", "Партия склада"], ["intake", "Приёмка с производства"], ["instrument", "СИ и принадлежности"]];
+export const LABEL_KINDS: [LabelKind, string][] = [["lot", "Партия склада"], ["intake", "Собственная продукция (FRX)"], ["instrument", "СИ и принадлежности"]];
 export type LabelFormat = "58x30" | "58x40" | "100x50";
 export const LABEL_FORMATS: LabelFormat[] = ["58x30", "58x40", "100x50"];
-export type ElementKind = "field" | "text" | "qr" | "code128" | "line" | "box" | "logo";
+export type ElementKind = "field" | "text" | "qr" | "code128" | "line" | "box" | "logo" | "stamp";
 export type TemplateElement = {
-  id: string; kind: ElementKind; field?: string; text?: string;
+  id: string; kind: ElementKind; field?: string; text?: string; caption?: string | null; caption_mm?: number; sub?: string; ring?: string;
   x_mm: number; y_mm: number; w_mm: number; h_mm: number;
   font_mm: number; bold: boolean; align: "left" | "center" | "right"; max_lines: number; fit: "shrink" | "ellipsis"; mono: boolean;
 };
@@ -72,7 +72,7 @@ export const snap = (value: number) => Math.round(value / STEP) * STEP;
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), Math.max(low, high));
 const decimal = (value: number) => String(Math.round(value * 100) / 100).replace(".", ",");
 
-const KIND_NAMES: Record<ElementKind, string> = { field: "Поле", text: "Текст", qr: "QR-код", code128: "Code128", line: "Линия", box: "Рамка", logo: "Логотип" };
+const KIND_NAMES: Record<ElementKind, string> = { field: "Поле", text: "Текст", qr: "QR-код", code128: "Code128", line: "Линия", box: "Рамка", logo: "Логотип", stamp: "Печать ОТК/ВК" };
 const ALIGNS: [TemplateElement["align"], string][] = [["left", "слева"], ["center", "по центру"], ["right", "справа"]];
 
 /** A new element of `kind`, placed top-left inside a `width × height` label. */
@@ -82,11 +82,12 @@ export function newElement(kind: ElementKind, elements: TemplateElement[], [widt
   const wide = Math.max(10, width - 4);
   const size: Record<ElementKind, [number, number]> = {
     field: [wide, 4], text: [wide, 4], qr: [Math.min(14, height - 4), Math.min(14, height - 4)], code128: [Math.min(36, wide), 8],
-    line: [wide, 0.5], box: [Math.min(24, wide), Math.min(12, height - 4)], logo: [Math.min(14, wide), 4],
+    line: [wide, 0.5], box: [Math.min(24, wide), Math.min(12, height - 4)], logo: [Math.min(14, wide), 4], stamp: [10.2, 10.2],
   };
   const [w, h] = size[kind];
   return {
     id: `el${n}`, kind, ...(kind === "field" || kind === "qr" || kind === "code128" ? { field } : {}), ...(kind === "text" ? { text: "Текст" } : {}),
+    ...(kind === "stamp" ? { text: "ОТК", sub: "ГОДЕН", ring: "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ" } : {}),
     x_mm: 2, y_mm: 2, w_mm: w, h_mm: h, font_mm: 3, bold: false, align: "left", max_lines: 1, fit: "shrink", mono: false,
   };
 }
@@ -105,6 +106,7 @@ export function elementCaption(element: TemplateElement, fields: LabelField[]) {
   const field = fields.find((item) => item.key === element.field)?.label ?? (element.field ? "поле не найдено" : "поле не выбрано");
   if (element.kind === "field") return field;
   if (element.kind === "text") return textShown(element.text ?? "", fields).trim() || "Пустой текст";
+  if (element.kind === "stamp") return `${KIND_NAMES.stamp}: ${element.text ?? ""}`.trim();
   if (element.kind === "qr" || element.kind === "code128") return `${KIND_NAMES[element.kind]}: ГРН`;
   return KIND_NAMES[element.kind];
 }
@@ -340,6 +342,7 @@ export function LabelDesigner({ initialKind, usedFormat = null, settingsVersion 
         {LABEL_FORMATS.map((item) => <button key={item} type="button" role="tab" aria-selected={format === item} className={format === item ? "on" : undefined}
           onClick={() => switchFormat(item)}>{formatText(item)}{currentFormat === item && <span className="ld-used"> · используется</span>}{dirtyIn(item) && <span className="ld-dot" title="Есть несохранённые изменения" aria-label="есть изменения"> •</span>}</button>)}
       </div>
+      {kind === "intake" && <span className="ld-sub muted">этикетка ГП — при проведении акта приёмки с производства</span>}
       {slot && <span className="ld-state muted">{slot.isDefault ? "Стандартный шаблон" : "Свой шаблон"}{dirty ? " · не сохранено" : ""}</span>}
       {!readOnly && slot && <div className="ld-actions">
         <button type="button" className="secondary small" disabled={!dirty || Boolean(busy)} onClick={() => { setSlots(all => ({...all,[slotKey(scopeKey,format)]:{...slot,draft:slot.saved,form:slot.savedForm}})); setSelected(""); }}>Отменить изменения</button>
@@ -366,7 +369,7 @@ export function LabelDesigner({ initialKind, usedFormat = null, settingsVersion 
               <option value="">+ Поле…</option>
               {kindFields.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}
             </select>
-            {(["text", "qr", "code128", "line", "box", "logo"] as ElementKind[]).map((item) =>
+            {(["text", "qr", "code128", "line", "box", "logo", "stamp"] as ElementKind[]).map((item) =>
               <button key={item} type="button" className="secondary small" onClick={() => add(item)}>+ {item === "qr" ? "QR" : KIND_NAMES[item]}</button>)}
           </div>}
           <h3>Элементы <span className="page-count">{elements.length}</span></h3>
@@ -459,6 +462,19 @@ function ElementProps({ element, fields, size: [width, height], readOnly, onChan
             <option value="">— выберите —</option>
             {fields.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}
           </select></label>
+      </>}
+      {element.kind === "stamp" && <>
+        <label className="wide">В центре
+          <input value={element.text ?? ""} maxLength={4} onChange={(event) => onChange({ text: event.target.value })} /></label>
+        <label className="wide">Под надписью
+          <input value={textShown(element.sub ?? "", fields)} onChange={(event) => onChange({ sub: textStored(event.target.value, fields) })} /></label>
+        <label className="wide">По кругу
+          <input value={element.ring ?? ""} onChange={(event) => onChange({ ring: event.target.value })} /></label>
+      </>}
+      {hasText && <>
+        <label className="wide">Подпись
+          <input value={element.caption ?? ""} onChange={(event) => onChange({ caption: event.target.value || null })} /></label>
+        <NumField label="Ширина подписи, мм" value={element.caption_mm ?? 0} min={0} max={40} onChange={(caption_mm) => onChange({ caption_mm })} />
       </>}
       <NumField label="X, мм" value={element.x_mm} min={0} max={width} onChange={(x_mm) => onChange({ x_mm })} />
       <NumField label="Y, мм" value={element.y_mm} min={0} max={height} onChange={(y_mm) => onChange({ y_mm })} />

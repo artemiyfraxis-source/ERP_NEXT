@@ -97,10 +97,16 @@ def test_58x30_label_is_pure_black_and_white_with_solid_type(dpi):
     assert set(layout.image.convert("L").getdata()) <= {0, 255}  # no grey: a dot prints or not
     assert not layout.overflow
     texts = [e for e in template.elements if e.kind in ("field", "text")]
-    # Thermal print (owner 18.11): one SemiBold sans face, capitals ≥ 1.6 mm, no thin monospace.
-    assert all(e.bold and not e.mono and e.font_mm >= 1.6 for e in texts)
-    # Strokes: almost no black run is a single dot wide.
+    # Thermal print (owner 18.11): one SemiBold sans face, no thin monospace; capitals ≥ 1.5 mm since the 04.12.2026
+    # stamp design keeps every data line of the label (1.6 before it).
+    assert all(e.bold and not e.mono and e.font_mm >= 1.5 for e in texts)
+    # Strokes: almost no black run is a single dot wide. Left out: the stamp (its sub-millimetre ring text is drawn on
+    # its own) and, at 203 dpi, the kind and model beside the stamp — shrunk to keep the model whole, its strokes are
+    # a dot at 203 dpi (the shop's TSC MB341 prints 300).
     image = layout.image.convert("L")
+    for element in template.elements:
+        if element.kind == "stamp" or (dpi == 203 and element.id == "type_model_line"):
+            image.paste(255, tuple(_box(element, dpi)))
     runs, single = 0, 0
     for y in range(image.height):
         row, length = [image.getpixel((x, y)) for x in range(image.width)] + [255], 0
@@ -203,7 +209,7 @@ def test_control_by_date_and_matings_always_fits_the_label_of_a_long_adapter(lab
 
 
 @pytest.mark.parametrize("dpi", [203, 300])
-@pytest.mark.parametrize("label_format", ["58x30", "58x40"])
+@pytest.mark.parametrize("label_format", ["58x40"])
 def test_verdict_is_white_on_black_in_the_header_and_an_unmeasured_card_prints_no_empty_rules(label_format, dpi):
     """Owner 04.12.2026: the verdict prints white on black at the right of the header, where the kind stood; the kind
     goes before the model and the maker keeps its line; without a measurement the grid's three rules are not printed
@@ -251,3 +257,57 @@ def test_verdict_is_white_on_black_in_the_header_and_an_unmeasured_card_prints_n
         line = range(round(5 * dpi / 25.4), round((width - 5) * dpi / 25.4))
         assert min(ruled.getpixel((x, y + 1)) for x in line) == 0
         assert all(bare.getpixel((x, y + 1)) == 255 for x in line)
+
+
+# The prod card ВО.004 (owner check 04.12.2026): measured good over the whole range.
+VO004 = dict(serial_number="N8B140", model="РНДМ.468562.014", accessory=True, manufacturer="Планар",
+             type_line="Переход коаксиальный", model_line="РНДМ.468562.014",
+             connector_line="3,5 мм розетка – 3,5 мм розетка", mating_resource=3000, temp_min_c=-60, temp_max_c=85,
+             bands=(("1", "1,05", "0,05"), ("3", "1,05", "0,10"), ("6", "1,05", "0,10"), ("12", "1,05", "0,15"),
+                    ("18", "1,05", "0,20")),
+             measured_on=date(2026, 12, 2), control_short="Контроль: до 02.12.2027 или на 100-м сочл.")
+
+
+@pytest.mark.parametrize("dpi", [203, 300])
+def test_58x30_prod_card_keeps_every_data_line_beside_the_stamp(dpi):
+    data = instrument_content("ВО.004", "Переход коаксиальный РНДМ.468562.014", **VO004, verdict_line="Годен")
+    template = default_template("instrument", "58x30", "qr")
+    layout = render(template, data, PrintSettings(width_mm=58, height_mm=30, dpi=dpi))
+    assert not layout.overflow and not any(text.endswith("…") for text in layout.texts)
+    assert layout.texts[:9] == (
+        "ВО.004", "FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ", "ОТК", "ГОДЕН", "Переход коаксиальный РНДМ.468562.014",
+        "3,5 мм розетка – 3,5 мм розетка", "Зав. № N8B140", "Изготовитель: Планар", "Ресурс 3000 сочл. · −60…+85 °C")
+    assert layout.texts[-1] == "Контроль: до 02.12.2027 или на 100-м сочл." and "0,20" in layout.texts
+    # Everything prints inside the printer's 1 mm field, the stamp included.
+    left, top, right, bottom = Image.eval(layout.image.convert("L"), lambda v: 255 - v).getbbox()
+    margin = round(dpi / 25.4) - 1
+    assert left >= margin and top >= margin and right <= layout.width - margin and bottom <= layout.height - margin
+    stamp = next(e for e in template.elements if e.kind == "stamp")
+    assert stamp.w_mm == stamp.h_mm == 10.2 and stamp.x_mm + stamp.w_mm <= 57 and stamp.y_mm >= 1
+
+
+@pytest.mark.parametrize("verdict, overdue, stamp, word", [
+    ("Годен", False, "ГОДЕН", ()),
+    ("Годен до 6 ГГц", False, "ДО 6 ГГц", ()),
+    ("Не годен", False, "", ("НЕ", "ГОДЕН")),
+    ("Не измерен", False, "", ("НЕ", "ИЗМЕРЕН")),
+    ("Не оценивается", False, "", ("НЕ", "ОЦЕНИВАЕТСЯ")),
+    ("Годен", True, "", ("КОНТРОЛЬ", "ПРОСРОЧЕН")),
+    ("", False, "", ()),
+])
+def test_58x30_stamp_follows_the_verdict_and_replaces_the_black_plate(verdict, overdue, stamp, word):
+    """Owner 04.12.2026: «Годен» → the ОТК stamp «ГОДЕН», «Годен до 6 ГГц» → «ДО 6 ГГц»; any other verdict or an overdue
+    control prints the verdict in a word in the stamp's place; no verdict — nothing; no white-on-black plate."""
+    data = instrument_content("ВО.004", "Переход коаксиальный РНДМ.468562.014",
+                              **{**VO004, "verdict_line": verdict, "control_overdue": overdue})
+    assert data.value("verdict_stamp") == stamp
+    assert data.stamp.show == bool(stamp) and data.stamp.word == " ".join(word)
+    template = default_template("instrument", "58x30", "qr")
+    assert not any(e.invert for e in template.elements) and "verdict_badge" not in {e.field for e in template.elements}
+    for dpi in (203, 300):
+        layout = render(template, data, PrintSettings(width_mm=58, height_mm=30, dpi=dpi))
+        assert not layout.overflow
+        drawn = ("FRAXIS · ТЕХНИЧЕСКИЙ КОНТРОЛЬ", "ОТК", stamp) if stamp else word
+        start = layout.texts.index(drawn[0]) if drawn else 0
+        assert layout.texts[start:start + len(drawn)] == drawn
+        assert ("ОТК" in layout.texts) == bool(stamp)

@@ -268,35 +268,44 @@ def test_legacy_custom_templates_are_isolated_from_categories(stand):
 
 @pytest.mark.parametrize("category", GRN_DESIGN_REVISIONS)
 @pytest.mark.parametrize("kind", ("lot", "intake"))
-def test_builtin_label_of_every_category_is_the_old_layout_with_the_full_grn_code(category, kind):
+def test_builtin_label_of_every_category_is_the_stamp_layout_with_the_full_grn_code(category, kind):
     settings = PrintSettings(width_mm=58, height_mm=30)
     content = sample_content(kind, category)
-    layout, _ = _builtin_render(content, settings)
+    layout, template = _builtin_render(content, settings)
     text = " ".join(layout.texts)
     assert content.code in layout.texts and content.value("name") in text
-    assert "Годен до" not in text and "КАРАНТИН" not in text and not layout.skipped and not layout.overflow
+    assert "Годен до" not in text and not layout.skipped and not layout.overflow
+    assert any(element.kind == "stamp" for element in template.elements)
+    # The sample lot is in quarantine: the word instead of the stamp; an accepted act always has the ОТК stamp.
+    assert ("КАРАНТИН" in layout.texts) == (kind == "lot") and ("ОТК" in layout.texts) == (kind == "intake")
     assert layout.bar_module_dots is None and layout.qr_modules  # QR only: no Code128 bar
     header = tspl_job(layout, settings, 1)[:60].decode("ascii", "ignore")
     assert header.startswith("SIZE 58 mm,30 mm") and "GAP 2 mm,0 mm" in header
     assert (layout.width, layout.height) == (685, 354)  # 58 x 30 mm at 300 dpi
     if kind == "lot":
-        assert "шт" not in text and content.value("place_warehouse").split(" · ")[0] in text
+        # No place or warehouse on 58 × 30 (owner 04.12.2026): the label stays true when the box moves.
+        assert "шт" not in text and content.value("place_warehouse").split(" · ")[0] not in text
 
 
-def test_ppm_lot_on_58x30_shows_grn_name_and_place_only():
+@pytest.mark.parametrize("state, stamp", [("RELEASED", ("ВК", "ГОДЕН")), ("IQH", ("КАРАНТИН",)), ("QTN", ("КАРАНТИН",)),
+                                          ("PNC", ("НЕ", "ГОДЕН")), ("REJECTED", ("НЕ", "ГОДЕН")),
+                                          ("NOT_REQUIRED", ()), (None, ())])
+def test_ppm_lot_on_58x30_shows_captioned_rows_and_the_stamp_by_its_quality_state(state, stamp):
     content = lot_content(replace(SAMPLE, category="PPM", grn="PPM.26.000042", grn_number="PPM.26.000042",
-                                  item_name="N-male RG-402", place="19F7C", warehouse="ЦАР", quality_state="IQH"))
+                                  item_name="N-male RG-402", place="19F7C", warehouse="ЦАР", quality_state=state))
     layout, _ = _builtin_render(content, PrintSettings(width_mm=58, height_mm=30))
     text = " ".join(layout.texts)
-    assert "PPM.26.000042" in layout.texts and "N-male RG-402" in text and "19F7C" in text and "ЦАР" in text
-    assert not any(word in text for word in ("шт", "КАРАНТИН", "Годен до"))
+    assert "PPM.26.000042" in layout.texts and "N-male RG-402" in text
+    assert ("Производитель", "JST", "Поступило", "25.09.2026", "Партия", "12/2026") == layout.texts[6:12]
+    assert not any(word in text for word in ("шт", "19F7C", "ЦАР", "Годен до", "для "))
+    assert layout.texts[12:] == (("FRAXIS · ВХОДНОЙ КОНТРОЛЬ",) if stamp[:1] == ("ВК",) else ()) + stamp
 
 
 def test_designer_default_of_a_category_is_the_printing_layout_and_saving_it_changes_nothing(stand):
     client, sessions = stand
     url = "/api/stock/labels/templates/lot/58x30"
     original = client.get("/api/stock/labels/templates/lot", params=scope()).json()["formats"]["58x30"]
-    assert original["is_default"] and original["design_revision"] == "builtin:legacy-1"
+    assert original["is_default"] and original["design_revision"] == "builtin:stamps-1"
     assert original["template"] == default_template("lot", "58x30", "qr").model_dump(mode="json")
     saved = client.put(url, params=scope(), json={"template": original["template"], "version": None})
     assert saved.status_code == 200, saved.text
@@ -327,8 +336,11 @@ def test_lot_labels_print_no_quantity_and_the_finished_goods_label_shows_project
 def test_customer_material_names_its_order_after_the_place():
     from app.modules.warehouse.labels_application import render_builtin
     data = replace(SAMPLE, category="CSM", place="3A1A", warehouse="ЦАР", manufacturer="",
-                   context={"customer_order": "663К.2"})
-    for width, height in ((58, 30), (58, 40)):
-        texts = render_builtin(lot_content(data), PrintSettings(width_mm=width, height_mm=height)).texts
-        assert any("3A1A" in line and "для 663К.2" in line for line in texts), texts
-        assert data.item_name in texts
+                   context={"customer_order": "663К.2"}, owner="ООО НПК РТС")
+    texts = render_builtin(lot_content(data), PrintSettings(width_mm=58, height_mm=40)).texts
+    assert any("3A1A" in line and "для 663К.2" in line for line in texts), texts
+    assert data.item_name in texts
+    # 58 × 30 (owner 04.12.2026): the owner where a lot has its maker, the order where it has its batch, no «для».
+    texts = render_builtin(lot_content(data), PrintSettings(width_mm=58, height_mm=30)).texts
+    assert texts[6:12] == ("Владелец", "ООО НПК РТС", "Поступило", "25.09.2026", "Заказ", "663К.2"), texts
+    assert data.item_name in texts and not any("для" in line or "3A1A" in line for line in texts)
