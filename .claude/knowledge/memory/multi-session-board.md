@@ -1,6 +1,6 @@
 ---
 name: multi-session-board
-description: Parallel ERP_NEXT sessions coordinate through the private brain board erp-next-board; one coordinator merges, releases and assigns migration numbers
+description: Parallel ERP_NEXT sessions coordinate through the private brain board erp-next-board; one coordinator merges, releases and assigns migrations; overnight coordinator keeps sessions loaded and audits items
 metadata:
   type: project
 ---
@@ -16,4 +16,12 @@ Editing trap (21.11): `vault_patch` with `within: <n>` + `replace` replaces the 
 that list vanish (happened to «Zones»). Change your own row by reading the block right before the patch and writing it
 back with only your line changed (or `append` a new line); never write a block from a stale read.
 **How to apply:** read the board at session start; never put the board inside this folder (it is mounted into the public
-repo). Related: [[night-coordinator]], [[owner-working-rules]], [[parallel-sessions-worktrees]].
+repo). Related: [[owner-working-rules]], [[parallel-sessions-worktrees]].
+
+**Overnight coordinator (owner 20.11.2026):** «ты ответственный, чтобы все сессии работали; если закончили — грузануть чем-то
+быстрым» and «чтобы закончили все свои задачи, а не забыли что-то». On 19.11 sessions lost items between handoffs; the owner
+wants to wake up to everything closed and a clear summary. The session the owner names coordinator keeps a per-session list in
+TASKS.md, audits it against live state (ListAgents, open PRs, CI, update-server runs, dirty worktrees) on a schedule (CronCreate
+audits + one-shot wake-ups after the usage-limit reset), sends idle sessions a concrete next step or a quick useful item,
+serialises releases (one update-server at a time) and ends with a morning summary: done / needs the owner physically / blockers.
+Related: [[owner-tasks-into-queue]], [[resume-at-limit-reset]].

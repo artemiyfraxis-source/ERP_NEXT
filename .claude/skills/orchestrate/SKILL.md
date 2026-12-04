@@ -62,7 +62,7 @@ send reading-heavy and writing-heavy work to Codex CLI (installed globally, Chat
   (`.claude/agents/erp-verifier.md`) pasted into the brief; the pre-ship review is another fresh run (`cross-review`).
 - **The PC is the limit, not the Codex quota** (owner 12.11.2026: four parallel workers each ran the backend
   suite — `-n auto` = 21 pytest workers × 2 processes on 20 threads — and took 95 % CPU and ~27 GB RAM).
-  At most **5 editing workers** at once (owner 17.11.2026: «комп тянет»; was 3; model time dominates; tests are short bursts). Workers run only the
+  No cap on the number of editing workers (owner 04.12.2026: «у меня нет предела на ПК»; was 5); test load is what is capped. Workers run only the
   affected test files with 4 processes: `backend\.venv\Scripts\python -m pytest tests/<files> -q -n 4` (`-n 0` for
   one or two files) and `npx vitest run <files>`; every worker brief
   forbids `npm run check`, `npm run test:backend` and `-n auto`. The full gate runs in CI (section 4); a local

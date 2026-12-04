@@ -12,5 +12,5 @@ Series: .2 crimp; .3 accessible IDC; .4 inaccessible IDC; .6 insulation piercing
 Files (outside public git): `C:\Users\Артемий Васильев\Documents\ERP-norms\ГОСТ Р 72182-2025\`.
 Maps: `ERP-norms/maps/gost72182-map.{md,json}`, `corrections.md`, `figure-plan.json`; crops: `ERP-norms/figures/manifest.json`. IPC source/digest: `ERP-norms/IPC/`; extra ГОСТ: `ERP-norms/ГОСТ-доп/`.
 Never commit standards or crops to this public repo. IPC figures are internal shop screen/print only, excluded from customer ТД.
-Implemented: standard-figure storage/API and `scripts/figures/upload_standard_figures.py`; US_WELD/IDC/crimp-height templates and СТО revision 3. Write/rehearsal path → [[rv-td-base]].
-Open verification: confirm figure upload, template rehearsal/application and issued-ETK revisions on prod; old merge notes do not prove release. SMA depth is settled → [[coax-contact-depth]].
+Implemented (as of 12.11): standard-figure storage/API and `scripts/figures/upload_standard_figures.py`; US_WELD/IDC/crimp-height templates and СТО revision 3 (СТО-001 is now ред. 4 → [[rv-td-base]]). Write/rehearsal path → [[rv-td-base]].
+Status unknown since 12.11 — verify before relying: figure upload, template rehearsal/application and issued-ETK revisions on prod (old merge notes do not prove release). SMA depth is settled → [[coax-contact-depth]].

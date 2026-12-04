@@ -1,14 +1,14 @@
 - [ERP hub](erp-next-hub.md) — Index and module graph
-- [Owner rules](owner-working-rules.md) — Standing authority, routing, batch releases
-- [Claude directs Codex](claude-directs-codex.md) — Codex searches, codes, tests, reviews
-- [Request queue](owner-request-queue.md) — Visible queue; dispatch ready items
+- [Owner rules](owner-working-rules.md) — Coordinator merges; routing, batch releases
+- [Claude directs Codex](claude-directs-codex.md) — Codex luna-only now; real work on Claude; no worker cap
+- [Request queue](owner-request-queue.md) — Visible queue; Claude does the work
 - [Owner goals](owner-goals-1005.md) — Order-to-issue flow; receiving on hold
-- [Live data](live-data-protocol.md) — Rehearsal mechanics; binding rule in RULES.md
+- [Live data](live-data-protocol.md) — Rehearsal mechanics, #1160 downgrade exemption
 - [Retention](records-retention.md) — Documents 3/5 years; backups 7 daily
 - [Vasily's code](vasily-code-permission.md) — Porting allowed with attribution
 - [Screens](erp-screens-rules.md) — Required skills and screenshot workflow
 - [Edit windows](edit-in-windows.md) — Cards/forms use modal PageWindow
-- [Server](erp-server.md) — Shop host, SSH, backups; release via RULES.md
+- [Server](erp-server.md) — Shop host, backups; addresses in brain erp-next-infra
 - [Prod checks](prod-screen-check.md) — Use saved web login; check released screens
 - [Staff/sites](staff-and-sites.md) — Roles, ЦАР/ЖУК and PIN
 - [Legacy diffs](supplymap-parity.md) — Deliberate differences and box ranges
@@ -19,22 +19,23 @@
 - [Google access](google-wiring.md) — Calc reader; project КД on Drive
 - [Deferred](deferred-by-owner.md) — Traceability, boxes/defects section
 - [Cloud threads](cloud-threads-setup.md) — Parent cwd; manual hook; local-only MCP
-- [Merge gotchas](erp-merge-gotchas.md) — CRLF, Python, conflict checks
+- [Merge gotchas](erp-merge-gotchas.md) — CRLF, Python, conflict checks; coordinator merges
 - [Local demo](erp-local-demo.md) — Preview, seeded demo and ports
-- [False-red gate](gate-red-without-failures.md) — Pytest temp link; shell chain stops
+- [False-red gate](gate-red-without-failures.md) — CI is the gate; local-only false reds
 - [Python LF](windows-python-crlf.md) — Use newline="" for repo writes
 - [Project techcards](techcards-bulk.md) — On-request generate/refresh, shipped scope
-- [Worktrees](parallel-sessions-worktrees.md) — Codex ownership, base, ports, reflog
+- [Worktrees](parallel-sessions-worktrees.md) — Worker ownership, base, ports, reflog
 - [Worktree cleanup](worktree-symlink-removal.md) — Junction trap and safe removal
 - [Limit reset](resume-at-limit-reset.md) — Persist worker state; schedule resume
 - [Public repo](repo-public-ci.md) — Keep secrets and private findings out
-- [Contacts](crimp-contacts-protocol.md) — REEL+BAG, null-spec, Molex hyphens
-- [Prod DB fills](prod-reference-write.md) — Natural keys, backup, journal overwrites
+- [Contacts](crimp-contacts-protocol.md) — REEL+BAG, null-spec, Molex hyphens; field gaps
+- [Prod DB fills](prod-reference-write.md) — Natural keys, existing dump, journal overwrites
 - [ETK revisions](etk-auto-revisions.md) — Automatic rebuilds after reference changes
 - [Contact depth](coax-contact-depth.md) — Trace dimensions; mm; MIL precedence
 - [U.FL vs MHF1](ufl-not-mhf.md) — Never merge distinct connector series
 - [Coax pins](coax-pin-type.md) — Angled soldering; collets vs shield crimp
 - [Coax VSWR](coax-vswr-acceptance.md) — Assembly limit from connector Γ1+Γ2
+- [VSWR rounding](vswr-norm-rounding.md) — Norm rounded to nearest 0,05
 - [Sparse columns](sparse-columns-are-junk.md) — Remove ~5%-filled columns; group order
 - [DB layouts](reference-lists-one-look.md) — Shared blocks; size before name
 - [Cable standard](cable-standard-by-type.md) — Construction norm, not maker/fire docs
@@ -52,14 +53,14 @@
 - [Tech-doc base](rv-td-base.md) — СТО, norms, templates and equipment facts
 - [Hybrid labels](vitya-hybrid-stage-options.md) — DB queue and print agent; no stage flags
 - [Wire suppliers](hookup-wire-suppliers.md) — Снабкабель/Паритет; row per colour
-- [USB scanner](warehouse-scanner-usb.md) — Pantum/WIA; model API with OCR fallback
+- [USB scanner](warehouse-scanner-usb.md) — Pantum/WIA; PDF to model API, OCR fallback
 - [Warehouse SSH](warehouse-pc-ssh.md) — Agent repair via server jump; private recipe
 - [УПД model](upd-recognizer-openai.md) — Implemented API reader; settings, OCR fallback
 - [Scan learning](upd-scan-learning.md) — Compare accepted lots; supplier corrections planned
 - [Owner docs](owner-cant-open-artifacts.md) — Repo Markdown and GitHub links
 - [Peer requests](vitya-requests-verify.md) — Verify code and usage before implementing
-- [ГОСТ 72182](gost-72182-series.md) — Series map, local files, pending prod checks
-- [FAKRA 708К.](fakra-708k.md) — 6 drawing groups; 16.11 generator flow; open items
+- [ГОСТ 72182](gost-72182-series.md) — Series map, local files; prod checks status unknown
+- [FAKRA 708К.](fakra-708k.md) — 6 drawing groups; 16.11 flow; later status unknown
 - [708К. no VSWR](708k-no-vswr.md) — No VNA adapters; ETK «не проверять»
 - [Receiving](receiving-now-vs-later.md) — Warehouse intake now; «Приёмка» later
 - [DB storage](db-tab-is-own-table.md) — Each tab owns its table and columns
@@ -70,20 +71,25 @@
 - [VNA kit](vna-measurement-setup.md) — S50180, АКМ, cables, СИ numbers, S2VNA COM
 - [Serial & grouped tasks](factory-serial-and-grouped-tasks.md) — FRX serial label; one task per similar КБ
 - [BZW control](bzw-machine-control.md) — Own control of BZW PLC machines; read-only probe first
-- [ОБ.019 ERP HMI](ob019-erp-hmi-idea.md) — Idea only; Modbus D32 write proven 18.11
-- [СИ applicability](si-applicability-limit.md) — 1.30 was never the owner's; only item norms
-- [СИ concessions](si-owner-concessions.md) — Owner: СИ.034 fit to 12 GHz; record per item
+- [ОБ.019 ERP HMI](ob019-erp-hmi-idea.md) — Implemented (hmi_open/close); bus facts, recipe
+- [СИ applicability](si-applicability-limit.md) — 1.30 never the owner's; assembly rule Γ1+Γ2
+- [СИ concessions](si-owner-concessions.md) — СИ.034 to 12 GHz; later status unknown
 - [Shrink default КВТ](shrink-default-kvt.md) — ETK tube without maker → КВТ same type/size
 - [Owner time](owner-time-berlin.md) — Berlin time only, never MSK
 - [Equipment names](equipment-naming.md) — Research article; no seller ranges, no shop slang
-- [ERP devbox](erp-devbox.md) — SSH alias, ~/erp clone, own stand, dev-help
+- [ERP devbox](erp-devbox.md) — Future home of ERP_NEXT; SSH, own stand
 - [One value per column](one-value-per-column.md) — Row per position with action; no stacked cells, no expanders
 - [Queue every request](owner-tasks-into-queue.md) — Plan-file asks and leftovers go to TASKS at once
 - [Print progress](check-print-progress-myself.md) — SSH to the PC queue; don't ask
 - [Unique scratch files](agent-unique-scratch-files.md) — Per-PR body files; shared pr-body.md cross-posts
 - [PR body edits](pr-body-edit-bash.md) — Bash/Python only; PowerShell flattens to one line
-- [Night coordinator](night-coordinator.md) — Keep sessions loaded; audit all items
 - [Marking cover](marking-cover-rule.md) — Clear cover = label + 10 мм; tubes cut on machine
-- [Session board](multi-session-board.md) — Brain board; one coordinator releases
+- [Session board](multi-session-board.md) — Brain board; one coordinator; night audit
 - [SSH, not owner](use-ssh-dont-ask-owner.md) — Shop PC software steps myself; ask only physical/product
 - [Stock first](stock-first-then-issue.md) — Tools enter stock, then issued; OLD GRN kept
+- [Stock names](stock-full-names.md) — папа/мама, size, series by rows; audit across articles
+- [ОТК PC](otk-pc-local-account.md) — Local account, key SSH, Canon printer; names in brain
+- [No metrology](no-metrology-service.md) — Technical dept develops СТО; no metrology role
+- [Finish first](finish-before-new-session.md) — No mid-task session hops; finish, then say context is full
+- [Adapter resource](adapter-resource-series-norm.md) — Series norm 500; control 12 мес/100; ADP1A +85 °C
+- [Renders first](design-renders-first.md) — Redesign = PNG mockups for approval before code

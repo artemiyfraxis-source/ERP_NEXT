@@ -21,7 +21,7 @@ S2VNA built-in kit #28); СИ.004 SMA-MF06 (Arinst SMA kit; warehouse had it as 
 C50NMIIIM.2 ×2 (N m–тип III m, 2 m), C50SMNM.2 ×2 (SMA m–N m, 0.6 m), C50NMNM.2 ×2 (N m–N m); СИ.104 АКМ ACM2520-111 №26140008
 (automatic calibration module; both ports 3.5 mm female — owner 14.11). Owner also has 4 self-made cables (not registered yet).
 
-S2VNA on the owner's PC (C:\VNA\S2VNA, 26.2.2): COM `S2VNA.Application` works without setup; not in the ROT (GetActiveObject
+S2VNA runs on the ОТК PC DESKTOP-PTA57QF (СИ.002 is that VNA; C:\VNA\S2VNA, 26.2.2): COM `S2VNA.Application` works without setup; not in the ROT (GetActiveObject
 fails) → readiness = process + USB VID_2226; SCPI socket off. Kit definitions readable/writable via
 `SCPI.SENSe(1).CORRection.COLLect.CKIT.STAN(i)`; don't leave the operator's selected kit changed.
 
@@ -49,3 +49,17 @@ bound to one VNA (the 12.11 parenting to СИ.002 was a registry workaround, bei
 calibration step can be one connection instead of SOLT steps.
 **How to apply:** build chains from registry items (port → C50SMNM.2 → ADP1A → plane), prefer АКМ calibration; see
 [[coax-vswr-acceptance]], [[module-production]].
+
+Owner 26–27.11.2026: the Planar bench calibrates by the ACM only — no confidence test, no LOAD on ports 1/2, no cable flex
+check (0221 «только калибровка» check rows); measuring starts right after the ACM calibration. «Мы калибруемся по АКМ»
+also for characterizing the SMA-MF06 standards (СИ.004): their parameters are taken on that same ACM calibration and
+stored in the ERP per standard (0220 immutable revisions). Docs still describing the old steps: docs/vna/bench-protocol-v2.md,
+СТО ФРАК-002-2026 п. 11.4 / flex, docs/quality/сверка-документов-ВАЦ-2026-11-18.md.
+
+Owner 03.12.2026 — stand rework: the port cables are no longer mated; СИ.006 (port 1) and СИ.007 (port 2) stay on them
+permanently, INSIDE the АКМ calibration (plane = their outer 3,5 мм male end; never de-embedded). A plain SMA DUT goes
+through СИ.008/009 (3,5 F–F) + a cheap SMA m–m / m–f adapter (wear lands on the cheap adapter, both corrected by ERP);
+SMA f–f adapters are not used (registry: «не действующий»). Adapters to other series (MCX, MMCX, BNC…): characterized
+by splitting a back-to-back pair (2x-thru) for now — no N/BNC/TNC/MCX loads yet, owner buys them later one by one; high
+precision not needed yet. Р-3 (no «from 10 МГц» floor) and Р-4 (points over VNA capacity → VNA maximum, no block):
+PR #1113. Model choice pending: bind each port adapter to its cable card rather than to the VNA (16.11 rule above).

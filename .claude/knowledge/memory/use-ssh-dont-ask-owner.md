@@ -11,7 +11,7 @@ metadata:
 Owner 23.11.2026, after I asked him to close ArinstVL on the VNA PC for a probe: «и зачем тебе моё участие, если у тебя
 полный доступ по SSH».
 
-**Why:** the shop PCs (warehouse .69, VNA DESKTOP-PTA57QF .121, ОБ.019 .71, Godex .45/.70) are reachable through the
+**Why:** the shop PCs (warehouse, VNA/ОТК PC DESKTOP-PTA57QF, ОБ.019, Godex ОБ.101/ОБ.102; addresses: brain [[erp-next-infra]]) are reachable through the
 erp-server jump; asking the owner to do software actions there wastes his time.
 **How to apply:** for any software step on a shop PC (close/start a program, copy a script, run a read-only probe, check
 a port or process) use SSH yourself — recipe in the private brain note `erp-next-warehouse-pc-ssh` (Windows OpenSSH with

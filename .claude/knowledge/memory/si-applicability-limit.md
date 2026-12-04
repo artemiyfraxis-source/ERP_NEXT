@@ -12,4 +12,4 @@ norm: maker spec → MIL-PRF-55339 sheet → otherwise «норма не уст�
 
 **Why:** the owner asked for norms, not invented thresholds; a made-up number presented as his requirement misled him.
 **How to apply:** never introduce a threshold without a primary source; never attribute a number to the owner unless he said it.
-Passport stays short — no sources/URLs printed ([[coax-vswr-acceptance]] is the separate product-assembly rule ≤1.32).
+Passport stays short — no sources/URLs printed. The rule for a coax ASSEMBLY is [[coax-vswr-acceptance]]: the limit comes from the components, Γmax = Γ1 + Γ2·10^(−2A/20), not a fixed number (an earlier «≤1.32» here was wrong).

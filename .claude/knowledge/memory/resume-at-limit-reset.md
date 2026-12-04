@@ -12,5 +12,5 @@ metadata:
 - Main schedules a one-shot wake-up just after the reported reset using an available scheduler; record its real identifier. If unavailable, report that automatic resume is not scheduled.
 - At reset, inspect worker process state, current branch, dirty files and `git reflog`; resume the existing Codex worker or restart it with the handoff in its assigned worktree. Preserve unfinished edits; main owns commits.
 - Never remove another session's worktree. Keep worker ports distinct and follow [[parallel-sessions-worktrees]].
-- Claude subagent resume mechanics are fallback only when Codex is unavailable; use the runtime's actual resume tool and verify it restarted.
+- Claude subagent resume is the main path while Codex is luna-only ([[claude-directs-codex]]); use the runtime's actual resume tool (SendMessage) and verify it restarted.
 Why: waiting for the owner after the reset wastes production time. Related: [[owner-working-rules]].

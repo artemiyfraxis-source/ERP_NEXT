@@ -13,8 +13,8 @@ The owner often sends 3–5 requests (screenshots + one line each) while a turn 
 **Why:** the owner lost track of what was taken, what runs and what is done; the main session was doing one item by hand instead of orchestrating.
 **How to apply:**
 - On each new mid-turn request, reply at once with a numbered queue (№ · screen · what · state: план / в работе / проверка / PR), and keep showing the updated queue in every status message.
-- Each ready item goes to Codex per `orchestrate`; Claude directs, integrates, verifies and reports. Respect the worker cap and serialize overlapping files ([[owner-working-rules]]).
+- Each ready item is dispatched per `orchestrate`: Claude does the real work now (subagents; Codex only luna lookups and mechanical edits, [[claude-directs-codex]]), integrates, verifies and reports. No worker cap (owner 04.12.2026); serialize overlapping files ([[owner-working-rules]]).
 - One branch/PR per screen-topic; items touching the same module share one plan so workers don't collide.
 - Worktree cleanup: [[worktree-symlink-removal]].
 
-**Merge only on green (2026-10-05 incident):** `gh pr checks N | head -1 && gh pr merge N` merged #211 with a RED check — `head` exits 0 regardless. Always gate the merge on the check state: `S=$(gh pr checks N --json state --jq '.[0].state'); [ "$S" = SUCCESS ] && gh pr merge N --merge --delete-branch`. Frontend tests must not depend on the runner's time zone (CI is UTC) — vite.config.ts sets `process.env.TZ = "Europe/Moscow"` (PR #212).
+**Merge only on green (2026-10-05 incident):** `gh pr checks N | head -1 && gh pr merge N` merged #211 with a RED check — `head` exits 0 regardless. Always gate the merge on the check state of EVERY job on the head SHA (`gh pr checks N`, read each row), not the first one; only the coordinator merges. Frontend tests must not depend on the runner's time zone (CI is UTC) — vite.config.ts sets `process.env.TZ = "Europe/Moscow"` (PR #212).

@@ -18,7 +18,7 @@ Working path (used for БД.КОАКС L1–L3, 49 rows):
   [ImportRowIn(fields=…, old=…)], Actor(...), moscow_now(), dry_run=…)`.
 - Key by the table's natural key (`import_schema`), never by record ID — IDs of rows created by later loads differ
   between prod and any local copy. `old={field: ""}` makes a filled cell come back «refused» instead of overwritten.
-- Order: dry run (created must be 0) → `sudo -n bash erp.sh backup-now` → apply → dry run again (all refused = written).
+- Order: dry run (created must be 0) → backup = verify the newest existing pre-update `-final` / intraday dump in `/opt/erp/backups` (never `erp.sh backup-now`: it evicts daily copies) → apply → dry run again (all refused = written).
 - Keep the cell list (key, field, old, new, source) in `docs/data/` as the rollback record (PR #411).
 
 - Shell gotchas: from the Bash tool call `/c/Windows/System32/OpenSSH/ssh.exe -i "$(cygpath -w ~/.ssh/erp_server)"`

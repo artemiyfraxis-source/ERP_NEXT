@@ -18,7 +18,8 @@ Verified facts that are easy to get wrong:
 - ГОСТ 3.1118 МК has no row Р (only ОК by 3.1407); ГОСТ 3.1703 does not cover электромонтаж.
 - Crimp: ГОСТ Р 72182.2-2025 (from 01.06.2026).
 
-Working decisions (rev 1, change via the doc's change sheet): temporary org code «ФРАК»; Разработал — технолог, Проверил — директор производства, Утвердил — генеральный директор, Н.контр. by order; no ОТК service yet → no RV set released until an independent controller exists.
+Working decisions (rev 1, change via the doc's change sheet): temporary org code «ФРАК»; Разработал — технолог, Проверил — директор производства, Утвердил — генеральный директор, Н.контр. by order; (20.10: no ОТК service yet → no RV set released until an independent controller exists; superseded — an ОТК exists by 04.12).
+04.12 state: СТО ФРАК-001 is ред. 4; the coax defects were split out into СТО-003 (data migration 0237_std_figures_sto003_codes, #1117); СТО-002 is the VNA methodology. Check the integration status in the repo before editing `sto-frak-001-2026.json`.
 
 Implemented 20–21.10.2026 in PRs #614, #622 (KD designation, profession/grade from БД.ОП, workshop/site, background auto-issue, backfill `python -m app.modules.techcards.td_backfill [--apply]`), #624 (internal-code check = БД.ОП op families only); prod: 26 issued cards all active 21.10. Original PR #614 (branch rv-td-print-1020, migration 0129_td_issues): backend `techcards/td_issues*.py`, `td_sto.py` (op code → СТО section, combined codes get all sections), data `backend/data/sto-frak-001-2026.json`; frontend `TdIssuesPanel.tsx` (block in ETK), `tdPrintSheets.ts` / `stoPrint.ts` / `routeSheetPrint.ts`, contract `tdTypes.ts`. Showcase: https://claude.ai/artifact/HGZfFCdHf7TPnNTfGJPjiM. Gotchas found on real ETK: template names carry «CODE | name» (print strips it, normcontrol must too); wires from БД.ПРОВ have empty `name`, the grade is in `art`.
 
