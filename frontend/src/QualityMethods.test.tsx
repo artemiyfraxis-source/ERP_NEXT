@@ -1,11 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import { openPrintHtml } from "./print";
+import { afterEach, expect, it } from "vitest";
 import { METHOD_DOCS, QualityMethods, pdfFileName, tableOfContents } from "./QualityMethods";
 
-vi.mock("./print", async (importOriginal) => ({ ...(await importOriginal<typeof import("./print")>()), openPrintHtml: vi.fn() }));
-
-afterEach(() => { vi.mocked(openPrintHtml).mockClear(); window.history.replaceState(null, "", "/"); });
+afterEach(() => { window.history.replaceState(null, "", "/"); });
 
 it("shows СТО ФРАК-002 with a table of contents and switches to СТО ФРАК-001 with every defect section", async () => {
   render(<QualityMethods />);
@@ -39,17 +36,14 @@ it("opens СТО ФРАК-003 for coaxial assemblies by tab and by the address",
   expect(await screen.findByRole("region", { name: /СТО ФРАК-003-2026/ })).toBeInTheDocument();
 });
 
-it("prints the open document through the browser print dialog", async () => {
-  const opened = vi.mocked(openPrintHtml);
+it("prints the issued ГОСТ PDF, not the on-screen text", async () => {
   render(<QualityMethods />);
   const sto2 = await screen.findByRole("region", { name: /СТО ФРАК-002-2026/ });
   await within(sto2).findByRole("navigation", { name: "Оглавление" });
-  fireEvent.click(within(sto2).getByRole("button", { name: "Печать / PDF" }));
-  expect(opened).toHaveBeenCalledTimes(1);
-  const html = opened.mock.calls[0][0];
-  expect(html).toContain("<title>СТО ФРАК-002-2026 Методика измерений КСВН и вносимых потерь</title>");
-  expect(html).toContain("Лист регистрации изменений");
-  expect(html).not.toContain("Оглавление");
+  const print = within(sto2).getByRole("link", { name: "Печать" });
+  expect(print.getAttribute("href")).toBe(within(sto2).getByRole("link", { name: "Скачать PDF" }).getAttribute("href"));
+  expect(print.getAttribute("target")).toBe("_blank");
+  expect(within(sto2).queryByRole("button", { name: /Печать/ })).toBeNull();
 });
 
 it("offers the issued PDF of the open document with the edition in the file name", async () => {

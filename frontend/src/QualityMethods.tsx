@@ -1,11 +1,10 @@
 // «ОТК» → «Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики — по дефектам и по проверке коаксиалов»).
-// Три СТО из docs/quality, текстом в ERP: оглавление по разделам, «Печать / PDF» (диалог печати браузера, «Сохранить как
-// PDF») и «Скачать PDF» — СТО в оформлении владельца (титул, «УТВЕРЖДАЮ»), выпущенный scripts/quality/sto_pdf.mjs
+// Три СТО из docs/quality, текстом в ERP: оглавление по разделам; «Печать» (открывает PDF в новой вкладке) и «Скачать PDF» —
+// СТО в оформлении по ГОСТ Р 1.5 (титул, «УТВЕРЖДАЮ»), выпущенный scripts/quality/sto_pdf.mjs
 // в docs/quality/pdf. Текст подгружается отдельным куском сборки при открытии, а не вместе со всем приложением. Тот же документ
 // открывает кнопка «Методика проверки» стенда ВАЦ.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { MarkdownText, headingAnchor, parseMarkdown } from "./MarkdownText";
-import { openPrintHtml } from "./print";
 import sto001Pdf from "../../docs/quality/pdf/sto-frak-001-2026.pdf?url";
 import sto003Pdf from "../../docs/quality/pdf/sto-frak-003-2026.pdf?url";
 import sto002Pdf from "../../docs/quality/pdf/sto-frak-002-2026.pdf?url";
@@ -51,26 +50,10 @@ export function pdfFileName(doc: MethodDoc, text: string | null): string {
   return `${doc.designation}${edition ? ` ред. ${edition}` : ""}.pdf`;
 }
 
-const PRINT_CSS = `
-  @page { size: A4; margin: 15mm 12mm; }
-  body { font-family: Arial, Helvetica, sans-serif; font-size: 10pt; line-height: 1.4; color: #000; margin: 0; }
-  h1 { font-size: 15pt; margin: 0 0 3mm; } h2 { font-size: 12pt; margin: 6mm 0 2mm; } h3 { font-size: 11pt; margin: 4mm 0 1.5mm; }
-  h4 { font-size: 10pt; margin: 3mm 0 1mm; } p { margin: 1.5mm 0; } ul, ol { margin: 1.5mm 0 1.5mm 6mm; padding: 0; }
-  table { width: 100%; border-collapse: collapse; margin: 1.5mm 0 3mm; } thead { display: table-header-group; }
-  tr { page-break-inside: avoid; } th, td { border: 0.25mm solid #000; padding: 0.6mm 1.2mm; text-align: left; vertical-align: top; font-size: 8pt; }
-  th { background: #eee; } code { font-family: inherit; } hr { border: 0; border-top: 0.25mm solid #999; }
-`;
-
-function printDocument(doc: MethodDoc, article: HTMLElement) {
-  const title = `${doc.designation} ${doc.title}`.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-  openPrintHtml(`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><style>${PRINT_CSS}</style></head><body>${article.innerHTML}</body></html>`);
-}
-
-/** Текст СТО с оглавлением и «Печать / PDF». */
+/** Текст СТО с оглавлением; печать и скачивание — выпущенный PDF по ГОСТ, не экранная вёрстка (владелец 04.12.2026). */
 export function MethodDocument({ doc, extra }: { doc: MethodDoc; extra?: ReactNode }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const article = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -91,7 +74,7 @@ export function MethodDocument({ doc, extra }: { doc: MethodDoc; extra?: ReactNo
       <span className="qc-method-meta">{doc.designation} · {doc.title}</span>
       {extra}
       <a className="secondary button-link" href={doc.pdf} download={pdfFileName(doc, text)}>Скачать PDF</a>
-      <button type="button" className="secondary" disabled={!text} onClick={() => { if (article.current) printDocument(doc, article.current); }}>Печать / PDF</button>
+      <a className="secondary button-link" href={doc.pdf} target="_blank" rel="noopener">Печать</a>
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && text === null && <p className="empty">Загрузка…</p>}
@@ -102,7 +85,7 @@ export function MethodDocument({ doc, extra }: { doc: MethodDoc; extra?: ReactNo
           <a href={`#${headingAnchor(doc.id, entry.block)}`} onClick={(event) => { event.preventDefault(); jump(entry.block); }}>{entry.title}</a>
         </li>)}</ol>
       </nav>}
-      <article ref={article} lang="ru" className="vna-method qc-method-text"><MarkdownText text={text} anchor={doc.id} /></article>
+      <article lang="ru" className="vna-method qc-method-text"><MarkdownText text={text} anchor={doc.id} /></article>
     </>}
   </section>;
 }

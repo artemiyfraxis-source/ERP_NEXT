@@ -309,11 +309,11 @@ it("opens the methodology page from the action row", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "Методика проверки" }));
-  // Тот же текст СТО ФРАК-002-2026, что «ОТК → Методики» (владелец 02.12.2026): оглавление и «Печать / PDF».
+  // Тот же текст СТО ФРАК-002-2026, что «ОТК → Методики» (владелец 02.12.2026): оглавление и «Печать» выпущенного PDF.
   const sto = await screen.findByRole("dialog", { name: "СТО ФРАК-002-2026 — методика измерения КСВН" });
   expect(await within(sto).findByRole("navigation", { name: "Оглавление" })).toBeInTheDocument();
   expect(within(sto).getByRole("heading", { level: 2, name: "13 Обработка результатов измерений и критерии соответствия" })).toBeInTheDocument();
-  expect(within(sto).getByRole("button", { name: "Печать / PDF" })).toBeEnabled();
+  expect(within(sto).getByRole("link", { name: "Печать" }).getAttribute("href")).toMatch(/sto-frak-002-2026.*\.pdf/);
   fireEvent.click(within(sto).getByRole("button", { name: "Кратко: шаги на стенде" }));
   const page = await screen.findByRole("dialog", { name: "Методика проверки КСВН кабельных сборок" });
   expect(within(page).getByRole("heading", { name: "Методика проверки КСВН кабельных сборок" })).toBeInTheDocument();
