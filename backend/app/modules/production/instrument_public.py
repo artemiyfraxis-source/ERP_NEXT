@@ -15,9 +15,6 @@ from .traceability import INSTRUMENT_NUMBER_PATTERN, InstrumentKind, Measurement
 from .vna_files import VnaTrace, _decode
 from .vna_pair_split import RUSSIAN_PREFIX, SplitInfo, split_info, split_widening
 
-# Owner 18.11: the general director approves the conclusion by hand; no name is stored.
-APPROVER_ROLE = "Генеральный директор"
-
 
 @dataclass(frozen=True)
 class PublicMeasurement:
@@ -210,16 +207,21 @@ def history_entry(item: MeasurementInstrument, rf: RfDetails, measured: Characte
 
 def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Characterization | None,
                     *, history: tuple[PublicHistory, ...] = (), today: date | None = None,
-                    registry=(), repeats=(), matings_since: int | None = None, concession=None) -> PublicPassport:
+                    registry=(), repeats=(), matings_since: int | None = None, concession=None,
+                    control: ControlDue | None = None) -> PublicPassport:
     """`registry` - instruments to resolve the VNA by its serial or model when the file names only «ВАЦ №…»;
     `repeats` - the other connections of the same control (same day), see `application`; `matings_since` - matings
-    recorded since the measurement day (None - not read)."""
+    recorded since the measurement day (None - not read); `control` - the card's own next control (with the round counter
+    value of `MatingRepository.control_limit`), computed here from `matings_since` when not given."""
     ohms = sorted({port.impedance_ohm for port in rf.interfaces if port.impedance_ohm is not None})
     verification = None
     if item.kind is InstrumentKind.MEASURING and (item.verification_number or item.verified_at or item.verification_due):
         verification = PublicVerification(item.verification_number or "", item.verified_at.date() if item.verified_at else None,
                                           item.verification_due.date() if item.verification_due else None)
-    control = control_due(measured.measured_on, matings_since, today or date.today()) if measured else None
+    if measured is None:
+        control = None
+    elif control is None:
+        control = control_due(measured.measured_on, matings_since, today or date.today())
     projected = _public_measurement(measured) if measured else None
     usage, model, vna = _usage(item, rf, measured, projected, registry, repeats) if projected else (None, "", "")
     if usage is not None and concession is not None:
@@ -236,7 +238,8 @@ def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Charac
 
 
 def conclusion(passport: PublicPassport) -> PassportConclusion | None:
-    """Short by owner decision 18.11: norm (the bands that apply), result, range within the norm, method, control, signer.
+    """Short by owner decision 18.11: norm (the bands that apply), result, range within the norm, method, control. No
+    director's approval (owner 04.12.2026: СТО п. 14 asks only the authorized person's signature).
     The decision rule and the uncertainty stay in the code: one measurement, ≤ norm + U conforms (СТО п. 13.3)."""
     measured, check, usage = passport.measurement, passport.norm_check, passport.usage
     if measured is None or check is None or usage is None:
@@ -255,8 +258,7 @@ def conclusion(passport: PublicPassport) -> PassportConclusion | None:
         lines.append(("Способ", method))
     lines.append(("Методика", norms_data()["method"]["code"]))
     verdict = combined_verdict(check, loss)
-    return PassportConclusion("Заключение", verdict, "", tuple(lines),
-                              (f"Утвердил: {APPROVER_ROLE} ______________ (подпись)   «____» __________ 20___ г.",))
+    return PassportConclusion("Заключение", verdict, "", tuple(lines), ())
 
 
 def combined_verdict(check, loss) -> str:

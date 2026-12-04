@@ -1,5 +1,6 @@
-"""Authenticated on-demand instrument passport. Short by owner decision 18.11: one value per line, no sources or URLs
-in the text (they stay in rf-norms.json and the card), charts scaled to the data and the norm."""
+"""Instrument passport PDFs. The authenticated passport (`passport_pdf`) is the owner-approved sheet of 04.12.2026
+(`instrument_passport_sheet`); the public QR page's PDF (`public_passport_pdf`) keeps the short list of 18.11. Shared
+here: the band maxima and the chart scales scaled to the data and the norm."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,8 +10,8 @@ from pathlib import Path
 from fpdf import FPDF
 
 from .instrument_characterization import STEPS_GHZ, Characterization, loss_db, number, step_stops, upper_two
+from .instrument_control import ControlDue
 from .instrument_norms import TRANSFER_TITLE, Norm, norms_data, transfer_points
-from .instrument_serials import article_of
 from .rf_interfaces import RfDetails
 from .instrument_public import (PublicMeasurement, PublicPassport, conclusion, control_line, measurement_line, public_fields,
                                 public_passport)
@@ -323,44 +324,17 @@ def public_passport_pdf(passport: PublicPassport, *, generated: datetime, public
     return bytes(pdf.output())
 
 
-def range_line(rf: RfDetails) -> str:
-    """«0–32 ГГц» from the card: the lower edge and the lowest upper edge of the two ports."""
-    tops = [port.f_max_ghz for port in rf.interfaces if port.f_max_ghz is not None]
-    if not tops:
-        return f"от {number(rf.f_min_ghz)} ГГц" if rf.f_min_ghz is not None else ""
-    return f"{number(rf.f_min_ghz or 0)}–{number(min(tops))} ГГц"
-
-
-def header_fields(item: MeasurementInstrument, rf: RfDetails, projection: PublicPassport) -> tuple[tuple[str, str], ...]:
-    """One value per line: serial, designation, model, maker, connectors, impedance, range, temperatures, resource."""
-    model = article_of(item) or ""
-    rows = [("Заводской №", item.serial_number), ("Обозначение", item.doc_designation),
-            ("Модель", model if model != item.doc_designation else ""), ("Изготовитель", projection.manufacturer),
-            ("Разъёмы", projection.connectors), ("Сопротивление", projection.impedance), ("Диапазон", range_line(rf))]
-    spec = projection.spec
-    if spec and spec.temperature_line:
-        rows.append(("Рабочие температуры", spec.temperature_line))
-    if spec and spec.mating_resource:
-        rows.append(("Ресурс сочленений", str(spec.mating_resource)))
-    return tuple((label, value) for label, value in rows if value)
-
-
 def passport_pdf(item: MeasurementInstrument, rf: RfDetails, measurement: Characterization | None,
                  *, generated: datetime, card_url: str = "", registry=(), repeats=(),
-                 matings_since: int | None = None, concession=None) -> bytes:
-    pdf = _new_pdf(generated, card_url)
+                 matings_since: int | None = None, concession=None, control: ControlDue | None = None,
+                 matings_now: int | None = None) -> bytes:
+    """The owner-approved sheet of 04.12.2026 (`instrument_passport_sheet`). `control` — the card's next control with
+    the round counter value (`MatingRepository.control_limit`); `matings_now` — the counter today («сейчас N»)."""
+    from .instrument_passport_sheet import render, sheet
+
     projection = public_passport(item, rf, measurement, registry=registry, repeats=repeats, today=generated.date(),
-                                 matings_since=matings_since, concession=concession)
-    _line(pdf, f"Паспорт {item.inventory_number}", bold=True, size=17, height=8)
-    _line(pdf, item.name, bold=True, size=11, height=6)
-    for label, value in header_fields(item, rf, projection):
-        _line(pdf, f"{label}: {value}")
-    if projection.impedance_warning:
-        _line(pdf, projection.impedance_warning, bold=True)
-    if measurement is None:
-        pdf.ln(6)
-        _line(pdf, "Замер не проведён", bold=True, size=14)
-    else:
-        _draw_conclusion(pdf, projection)
-        _draw_results(pdf, projection, measurement, measurement.operator)
-    return bytes(pdf.output())
+                                 matings_since=matings_since, concession=concession, control=control)
+    data = sheet(item, rf, measurement, projection, generated=generated, card_url=card_url, registry=registry,
+                 matings_now=matings_now)
+    norm = projection.norm_check.norm if projection.norm_check else None
+    return render(data, measurement, norm, created=generated)

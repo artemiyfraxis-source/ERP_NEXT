@@ -341,7 +341,7 @@ def test_passport_conclusion_is_short_and_reports_an_unresolvable_loss():
                                   "не оценивается)")
     assert lines[""] == "Пригоден до 18 ГГц" and lines["Методика"] == "СТО ФРАК-002-2026"
     assert set(lines) == {"Норма", "Результат", "", "Методика"}
-    assert result.closing == ("Утвердил: Генеральный директор ______________ (подпись)   «____» __________ 20___ г.",)
+    assert result.closing == ()   # owner 04.12.2026: no director's approval, only the ОТК controller signs (СТО п. 14)
 
 
 @pytest.mark.parametrize("measured_vswr,verdict", [(1.10, "Соответствует норме"), (1.15, "Соответствует норме"),

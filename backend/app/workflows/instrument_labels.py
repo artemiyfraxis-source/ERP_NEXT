@@ -318,12 +318,15 @@ def instrument_passport(
             if item is None:
                 raise KeyError("СИ не найдено")
             file_id, measured = current_measurement(session, item.id)
+            matings = MatingRepository(session)
             return passport_pdf(item, RfRepository(session).get(item.id), measured,
                                 concession=concession_for(session, item.id, file_id) if measured else None,
                                 generated=now, card_url=instrument_card_url(item.inventory_number),
                                 registry=SqlAlchemyInstrumentRepository(session).list(),
                                 repeats=same_day_repeats(session, item.id, measured),
-                                matings_since=MatingRepository(session).matings_since(item.id, measured.measured_on)
-                                if measured else None)
+                                matings_since=matings.matings_since(item.id, measured.measured_on) if measured else None,
+                                # the label's own control: «на 100-м сочленении», the round counter value
+                                control=instrument_control(session, item.id, now.date(), measured) if measured else None,
+                                matings_now=matings.counter(item.id))
     return Response(content=_rendered(build), media_type="application/pdf",
                     headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="instrument-passport.pdf"'})
