@@ -220,6 +220,8 @@ def test_current_customer_norm_overrides_pinned_profile_without_replacing_assemb
 def test_characterization_file_is_checked_and_one_port_profile_requires_both_orientations(production_api, monkeypatch, cables, content, deembed):
     client, _ = production_api
     params = _plan_setup(client, monkeypatch, series="BNC", cables=cables, split_adapters=True)
+    # The file's format is checked here; its validity (12 months / matings / applicability) has its own tests.
+    monkeypatch.setattr("app.workflows.vna_plan_api.adapter_file_problem", lambda *args: "")
     for adapter in client.get("/api/production/instruments").json()["instruments"]:
         if adapter["inventory_number"] in ("СИ.020", "СИ.021"):
             response = client.post(f"/api/production/instruments/{adapter['id']}/files", json={
@@ -241,6 +243,7 @@ def test_characterization_file_is_checked_and_one_port_profile_requires_both_ori
 def test_planner_never_falls_back_to_older_measurement(production_api, monkeypatch, replacement):
     client, _ = production_api
     params = _plan_setup(client, monkeypatch, series="BNC", split_adapters=True)
+    monkeypatch.setattr("app.workflows.vna_plan_api.adapter_file_problem", lambda *args: "")   # format only
     valid = b"# GHz S RI R 50\n.001 .1 0 .9 0 .9 0 .1 0\n18 .1 0 .9 0 .9 0 .1 0"
     contents = {"valid": valid, "broken": b"invalid", "narrow": valid.replace(b"18 .1", b"1 .1"),
                 "oversized": b"!" + b"x" * (2 * 1024 * 1024) + b"\n" + valid,

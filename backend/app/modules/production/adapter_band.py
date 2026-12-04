@@ -79,11 +79,12 @@ def _uncovered(low: float, high: float, spans) -> list[tuple[float, float]]:
 
 
 def adapter_band(band_hz: tuple[float, float], *, file_hz: tuple[float, float] | None = None, norm: Norm | None = None,
-                 quantity: int = 1, corrected: bool = False, points=None) -> AdapterBand:
+                 quantity: int = 1, corrected: bool = False, points=None, file_problem: str = "") -> AdapterBand:
     """The adapter over the band `band_hz` (Hz). `file_hz` — the span of its newest «Замер ВАЦ» file, `norm` — its
     assigned norm, `quantity` — of its registry card, `corrected` — the bench removes it by that file (then nothing
     else is asked). `points` — the session grid: the bench judges only the points it sweeps; without them (the plan)
-    the band is judged as a whole."""
+    the band is judged as a whole. `file_problem` — why the file does not correct it (`adapter_file_problem`), named in
+    the reason."""
     if corrected:
         return AdapterBand(True, "поправка")
     low, high = band_hz
@@ -109,7 +110,7 @@ def adapter_band(band_hz: tuple[float, float], *, file_hz: tuple[float, float] |
         norm_whole = norm is not None and norm.from_ghz * 1e9 - TOLERANCE_HZ <= low and norm.to_ghz * 1e9 + TOLERANCE_HZ >= high
         return AdapterBand(True, "файл" if file_whole else "норма" if norm_whole else "файл и норма")
     if own is not None:
-        file_part = f"файл замера — {band_text(*own)}"
+        file_part = f"файл замера — {band_text(*own)}" + (f" (без поправки: {file_problem})" if file_problem else "")
     elif file_hz is not None:
         file_part = f"файл карточки на {quantity} шт. не привязан к экземпляру"
     else:

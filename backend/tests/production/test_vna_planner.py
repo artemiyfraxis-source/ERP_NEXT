@@ -518,3 +518,20 @@ def test_a_pooled_card_file_is_never_the_piece_own():
     loose = replace(unconfirmed(True, False, basis="", number="СИ.057"), file_band_ghz=(0.001, 18))
     result = plan(vna, dut, cable, *permanent, kit, acm, ff35, loose, band_rule=True)
     assert result["status"] == "blocked" and f"Переходник СИ.057: {pooled_file_text(2)}" in result["problems"]
+
+
+def test_a_reversal_plan_after_a_refused_two_port_chain_names_the_refusal_as_a_warning():
+    """The bench refuses only a blocked plan; a worse plan taken instead (here the one-port reversal) shows the
+    operator which adapter was skipped and why, in its warnings — and carries no `band_refusals`."""
+    vna, items = band_items(sma_mf("СИ.054", norm_id="mil-55339-55"))
+    load = asset("load", port("SMA", False), label="Нагрузка SMA 50 Ом")
+    result = plan(vna, (port("SMA", True),) * 2, *items, load, band_rule=True)
+    assert result["mode"] == "one_port_reversal" and result["status"] == "qualified"
+    assert "band_refusals" not in result
+    assert any(w.startswith("Переход стенда СИ.054: ни файл, ни норма не покрывают") for w in result["warnings"])
+
+
+def test_a_pooled_card_without_a_file_gets_no_note_about_its_file():
+    vna, items = band_items(sma_mf("СИ.061", norm_id="escc-3402-003-sma"))
+    result = plan(vna, (port("SMA", True),) * 2, *items, band_rule=True)
+    assert result["status"] == "qualified" and not any("не привязан к экземпляру" in w for w in result["warnings"])

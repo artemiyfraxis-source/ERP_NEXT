@@ -33,6 +33,8 @@ class RfAsset:
     gamma_basis: str = ""
     # The span (ГГц) of the card's newest «Замер ВАЦ» file, also for a pooled card (whose file belongs to no piece).
     file_band_ghz: tuple[float, float] | None = None
+    # Why that file does not hold (12 months / 100 matings / applicability, `adapter_file_problem`): then no correction.
+    file_problem: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,27 +81,33 @@ def _unconfirmed_note(asset):
             f"неопределённость расширена" + frequency_limit_note(asset.rf))
 
 
-def band_judgement(asset: RfAsset, band_ghz: tuple[float, float], corrected: bool = False) -> AdapterBand:
+def band_judgement(asset: RfAsset, band_ghz: tuple[float, float], corrected: bool = False,
+                   file_problem: str = "") -> AdapterBand:
     """The bench's rule (`adapter_band`) for one planned adapter: its file span, its assigned norm, its card's quantity."""
     file_hz = (asset.file_band_ghz[0] * 1e9, asset.file_band_ghz[1] * 1e9) if asset.file_band_ghz else None
     return adapter_band((band_ghz[0] * 1e9, band_ghz[1] * 1e9), file_hz=file_hz, norm=norm_by_id(asset.rf.norm_id),
-                        quantity=asset.quantity, corrected=corrected)
+                        quantity=asset.quantity, corrected=corrected, file_problem=file_problem)
 
 
 def _band_refusals(paths, planes, band_ghz, cache: dict) -> list[str]:
     """As the bench (`vna_bench_api._stand_adapters`) will judge the post-calibration adapters: from each VNA port
     outward an adapter is corrected while it and every one before it have their own file over the band (confirmed data,
-    a card of one piece); an uncorrected one whose file and norm leave part of the band uncovered refuses the КБ.
-    `cache` — the reasons per (adapter, corrected) within one plan."""
+    a card of one piece, a file that holds); an uncorrected one whose file and norm leave part of the band uncovered
+    refuses the КБ — naming, as the bench does, why its file does not hold when that is the reason.
+    `cache` — the reasons per (adapter, corrected, reason) within one plan."""
     refusals = []
     for path, plane in zip(paths, planes):
         blocked = False
         for leg in path[plane:]:
-            corrected = not blocked and not rf_data_unconfirmed(leg.asset.rf) and _has_characterization(leg.asset)
+            asset = leg.asset
+            # the bench's order (`_judge_adapter`): pooled file, unconfirmed data, an uncorrected one closer, the file
+            own_check = not blocked and asset.quantity <= 1 and not rf_data_unconfirmed(asset.rf)
+            corrected = own_check and _has_characterization(asset)
             blocked |= not corrected
-            key = (leg.asset.id, corrected)
+            problem = asset.file_problem if own_check else ""
+            key = (asset.id, corrected, problem)
             if key not in cache:
-                judged = band_judgement(leg.asset, band_ghz, corrected)
+                judged = band_judgement(asset, band_ghz, corrected, problem)
                 cache[key] = "" if judged.covered else f"Переход стенда {leg.asset.number or leg.asset.label}: {judged.text}"
             if cache[key] and cache[key] not in refusals:
                 refusals.append(cache[key])
@@ -332,6 +340,8 @@ def _two_port_plan(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], as
     doubtful = list({a.id: a for a in post_adapters if a.id in unsure}.values())
     characterized = bool(post_adapters) and not doubtful and all(_has_characterization(a) for a in post_adapters)
     notes = [_unconfirmed_note(a) for a in doubtful] + _pooled_notes(post_adapters)
+    if refused is not None and refused[0] < best[0]:
+        notes += list(refused[1])   # a better chain was skipped: the operator sees which adapter and why
     return dict(status="qualified" if qualified else "ready", mode="two_port", unconfirmed_adapters=[str(a.id) for a in doubtful], one_attempt=True, problems=[], search_limited=truncated,
                 method="с исключением переходника (де-эмбеддинг)" if characterized else "через переходник после калибровки" if qualified else method,
                 qualification="Характеризация требует применения и проверки" if characterized else "через переходник, вклад не исключён" if qualified else "На интерфейсах изделия",
@@ -425,7 +435,8 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
     doubtful = _two_port_plan(instrument, dut, assets, band_ghz, permanent=permanent, unconfirmed=True,
                               band_rule=band_rule, **limits)
     if doubtful["status"] != "blocked":
-        return doubtful
+        # a worse chain than the refused confirmed one: the refusal goes along as a warning
+        return {**doubtful, "warnings": [*doubtful["warnings"], *two_port.get("band_refusals", ())]}
     refusals = two_port.get("band_refusals") or doubtful.get("band_refusals") or []
     if refusals and not two_port.get("band_refusals"):
         two_port = {**two_port, "problems": [*two_port["problems"], *refusals], "band_refusals": refusals}
@@ -499,5 +510,4 @@ def plan_connections(instrument: RfAsset, dut: tuple[RfInterface, RfInterface], 
                          (["Де-эмбеддинг запланирован; подтвердите ориентацию файлов, примените и проверьте коррекцию"] if deembed else []) +
                          # the two-port chain the bench would refuse, and pooled files taken as no piece's own
                          list(two_port.get("band_refusals") or ()) + _pooled_notes(post_all),
-                band_refusals=list(two_port.get("band_refusals") or ()),
                 allocations=[dict(instrument_id=str(key), quantity=value) for key, value in sorted(allocations.items(), key=lambda p: str(p[0]))])

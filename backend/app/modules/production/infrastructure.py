@@ -2925,6 +2925,8 @@ class ReadOnlyProductionUnitOfWork(RuntimeError):
 # Row locks and advisory locks are writer business: a read that takes one queues behind writers again (prod 23.11).
 _LOCKING_SQL = re.compile(r"pg_advisory|\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b", re.IGNORECASE)
 _QUERY_ONLY = "erp_production_query_only"  # pool-record flag: this SQLite connection was switched to query_only
+# Execution option of a read session's own Connection: its statements run query_only, every other Connection's do not.
+_READ_ONLY_OPTION = "erp_production_read_only"
 
 
 def _refuse_flush(session, flush_context, instances) -> None:
@@ -2949,8 +2951,22 @@ def _read_only_transaction(session, transaction, connection) -> None:
     if connection.dialect.name == "postgresql":
         connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
     elif connection.dialect.name == "sqlite":
+        connection.execution_options(**{_READ_ONLY_OPTION: True})   # this Connection only (in place, SQLAlchemy 2)
         connection.exec_driver_sql("PRAGMA query_only = 1")
-        connection.info[_QUERY_ONLY] = True
+
+
+def _sqlite_mode(connection, cursor, statement, parameters, context, executemany) -> None:
+    """Engine `before_cursor_execute` (SQLite): query_only is a property of the DBAPI connection, and StaticPool (the
+    in-memory tests) gives that ONE connection to a read session and to any writer open meanwhile — so the mode follows
+    the Connection issuing the statement, not the session that last set it (CI f3f998c: a writer saw query_only = 1)."""
+    read_only = bool(connection.get_execution_options().get(_READ_ONLY_OPTION))
+    proxied = connection.connection
+    if bool(proxied.info.get(_QUERY_ONLY)) != read_only:
+        proxied.dbapi_connection.execute(f"PRAGMA query_only = {int(read_only)}")
+        if read_only:
+            proxied.info[_QUERY_ONLY] = True
+        else:
+            proxied.info.pop(_QUERY_ONLY, None)
 
 
 def _writable_again(dbapi_connection, connection_record) -> None:
@@ -2968,6 +2984,8 @@ def open_read_only_session(session_factory: Callable[[], Session], prepare: Call
         engine = session.get_bind().engine
         if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
             event.listen(engine.pool, "checkin", _writable_again)
+        if engine.dialect.name == "sqlite" and not event.contains(engine, "before_cursor_execute", _sqlite_mode):
+            event.listen(engine, "before_cursor_execute", _sqlite_mode)
         event.listen(session, "after_begin", _read_only_transaction)
         event.listen(session, "before_flush", _refuse_flush)
         event.listen(session, "do_orm_execute", _refuse_locks)

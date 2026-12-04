@@ -14,11 +14,14 @@ from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
 from app.modules.production.vna_sessions import FILE_POINTS_MAX
 from app.modules.production.adapter_band import file_corrects
+from app.modules.production.adapter_files import adapter_file_problem
+from app.modules.production.instrument_norms import vna_model
+from app.modules.production.vna_bench import VNA_MODEL
 from app.modules.production.vna_planner import RfAsset, band_judgement, plan_connections, rf_data_unconfirmed
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
 from app.modules.references.coax_vswr import cable_card, components_of, parse_number
-from app.shared.clock import moscow_now
+from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 from .coax_vswr_api import CoaxRefs, _task_etk, coax_config, task_norm
 
@@ -146,10 +149,21 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
     low, high = profile["band_mhz"]
     if not problems and low is not None and high is not None and 0 < low < high:
         band_ghz = (low / 1000, high / 1000)
+        # The bench corrects by a file only while it holds (12 months / 100 matings / applicability to the top of the
+        # band, `adapter_file_problem`) — asked of every card of one piece with confirmed data, as the bench asks it.
+        selected = registry[instrument_id]
+        model = vna_model(f"{selected.name} {selected.doc_designation or ''}") or VNA_MODEL
+        today = as_utc(now).astimezone(MOSCOW).date()
+        with factory() as uow:
+            problems_of = {key: problem for key, (file_id, _) in characterizations.items()
+                           if registry[key].quantity == 1 and not rf_data_unconfirmed(details[key])
+                           and (problem := adapter_file_problem(uow, registry[key], details[key], file_id, today,
+                                                                high * 1e6, model))}
         # The file corrects the adapter over the band as the bench resamples it (its first point held down to 1 МГц).
-        covered = {key for key, (_, (start, stop)) in characterizations.items()
-                   if file_corrects((start * 1e9, stop * 1e9), (low * 1e6, high * 1e6), registry[key].quantity)}
-        assets = [replace(a, file_band_ghz=characterizations[a.id][1] if a.id in characterizations else None) for a in assets]
+        covered = {key for key, (_, (start, stop)) in characterizations.items() if key not in problems_of
+                   and file_corrects((start * 1e9, stop * 1e9), (low * 1e6, high * 1e6), registry[key].quantity)}
+        assets = [replace(a, file_band_ghz=characterizations[a.id][1] if a.id in characterizations else None,
+                          file_problem=problems_of.get(a.id, "")) for a in assets]
         # An uncorrected adapter is bounded by its file's own span only (no hold).
         whole = {key for key, (_, (start, stop)) in characterizations.items()
                  if registry[key].quantity == 1 and start <= band_ghz[0] and stop >= band_ghz[1]}

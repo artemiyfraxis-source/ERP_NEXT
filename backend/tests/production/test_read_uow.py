@@ -489,3 +489,57 @@ def test_stage_previews_and_bench_gets_take_no_production_lock(tmp_path):
             assert RecordingResources.acquired == 1
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("pool", ["static", "file"])
+def test_a_read_session_never_leaves_a_writer_read_only(tmp_path, pool):
+    """CI f3f998c: a writer on the same SQLite engine saw PRAGMA query_only = 1 left by a read session. StaticPool (the
+    in-memory tests) shares ONE connection between the read session and any writer open meanwhile; the file database
+    of preview/demo runs on the app's own engine (`build_engine`, QueuePool). After a read, during an open read on the
+    same thread and from another thread, the writer writes — and the read stays read-only."""
+    import threading
+
+    from app.database import build_engine
+
+    engine = (create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False},
+                            poolclass=StaticPool) if pool == "static" else build_engine(f"sqlite:///{tmp_path / 'p.db'}"))
+    try:
+        create_schema(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+
+        def write(n):
+            with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+                assert uow.session.execute(text("PRAGMA query_only")).scalar() == 0
+                uow.session.add(IdentityUserRow(id=UUID(int=100 + n), login=f"w{n}", email=f"w{n}@example.test",
+                                                name="W", department="", role="staff", site="ЦАР", active=True))
+                uow.commit()
+
+        def refuses(reader):
+            with pytest.raises(OperationalError, match="readonly"):
+                reader.session.execute(text("INSERT INTO production_sequences (name, value) VALUES ('t', 1)"))
+
+        with SqlAlchemyProductionReadUnitOfWork(sessions) as reader:
+            reader.operators.list()
+        write(1)                                       # after a read
+        with SqlAlchemyProductionReadUnitOfWork(sessions) as reader:
+            reader.operators.list()
+            write(2)                                   # while a read is open on the same thread
+            refuses(reader)                            # ... which is still read-only
+            errors = []
+            thread = threading.Thread(target=lambda: _capture(errors, write, 3))
+            thread.start()
+            thread.join()
+            assert errors == []                        # ... and from another thread
+            refuses(reader)
+        write(4)
+        with SqlAlchemyProductionReadUnitOfWork(sessions) as reader:
+            assert len(reader.session.scalars(select(IdentityUserRow)).all()) == 4
+    finally:
+        engine.dispose()
+
+
+def _capture(errors, action, *args):
+    try:
+        action(*args)
+    except Exception as error:  # noqa: BLE001 — reported by the test
+        errors.append(error)
