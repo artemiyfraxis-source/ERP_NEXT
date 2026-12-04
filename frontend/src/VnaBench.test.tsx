@@ -485,7 +485,7 @@ it("allows at most three fixtures per side and counts them in the summary", asyn
   expect(await screen.findByText("Оснастка и частота · с оснасткой (4)")).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "+ переход" })).toHaveLength(1);  // слева три — кнопки нет, справа можно
   expect(screen.getByRole("group", { name: "Порт 1 → изделие" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "Изделие → порт 2" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Порт 2 → изделие" })).toBeInTheDocument();
 });
 
 it("renders an old plan target with a single fixture object and rewrites it as a list on change", async () => {

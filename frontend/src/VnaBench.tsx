@@ -803,7 +803,7 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
 }) {
   // «+ переход» открывает пустую строку; в план она попадает, только когда в ней выбран переход.
   const [adding, setAdding] = useState(false);
-  const heading = side === "left" ? "Порт 1 → изделие" : "Изделие → порт 2";
+  const heading = side === "left" ? "Порт 1 → изделие" : "Порт 2 → изделие";
   const label = `Оснастка ${side === "left" ? "слева" : "справа"}`;
   const taken = new Set(value.map((fixture) => fixture.instrument_id));
   const commit = (next: VnaBenchFixture[]) => onChange(next.length ? next : null);
@@ -833,7 +833,7 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
           {optionList("")}
         </select>
       </label>
-      {adding && value.length > 0 && <button type="button" className="secondary small" aria-label="Не добавлять переход" onClick={() => setAdding(false)}>×</button>}
+      {adding && value.length > 0 && <button type="button" className="secondary small" aria-label="Не добавлять переход" disabled={disabled} onClick={() => setAdding(false)}>×</button>}
     </div>}
     {!showEmpty && value.length < MAX_FIXTURES_PER_SIDE && <button type="button" className="link-button" disabled={disabled} onClick={() => setAdding(true)}>+ переход</button>}
   </div>;
