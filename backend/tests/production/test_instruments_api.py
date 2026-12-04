@@ -53,7 +53,7 @@ def test_pending_registration_and_listing_preserve_null_evidence(production_api,
     assert result.status_code == 200, result.text
     instrument = result.json()["instrument"]
     assert instrument == {**BASE, **dict.fromkeys(EVIDENCE), "status": PENDING, "id": instrument["id"], "version": 1,
-                          "kind": "Средство измерений", "parent_id": None, "serial_number": "", "suggested_serial_number": None, "manufacturer": "",
+                          "kind": "Средство измерений", "category": "СИ", "parent_id": None, "serial_number": "", "suggested_serial_number": None, "manufacturer": "",
                           "doc_designation": "", "quantity": 1, "storage_location": "", "warehouse_grn": "", "warehouse_writeoff_id": None, "vna_app": "", "files": [],
                           "article": "", "notes": "", "measurement_category": "", "custom_fields": {}}
     assert client.get("/api/production/instruments").json()["instruments"] == [instrument]
@@ -219,14 +219,15 @@ def test_next_number_ignores_legacy_and_malformed_numbers_and_does_not_reuse_gap
     client, _ = production_api
     _as({"quality": "edit", "production": "view"})
     url = "/api/production/instruments/next-number"
-    assert client.get(url).json() == {"inventory_number": "СИ.001"}
-    for number in ("ВАЦ-01", "ОБ.086", "СИ-099", "СИ.99", "СИ.008х", "СИ.002", "СИ.007"):
-        create(client, number)
-    assert client.get(url).json() == {"inventory_number": "СИ.008"}
+    number = lambda: client.get(url).json()["inventory_number"]  # noqa: E731 — the СИ sequence; ИО/ВО: test_instrument_category
+    assert number() == "СИ.001"
+    for value in ("ВАЦ-01", "ОБ.086", "СИ-099", "СИ.99", "СИ.008х", "СИ.002", "СИ.007"):
+        create(client, value)
+    assert number() == "СИ.008"
     create(client, "СИ.999")
-    assert client.get(url).json() == {"inventory_number": "СИ.1000"}
+    assert number() == "СИ.1000"
     create(client, "СИ.1000")
-    assert client.get(url).json() == {"inventory_number": "СИ.1001"}
+    assert number() == "СИ.1001"
 
 
 def test_repository_compare_and_swap_rejects_two_updates_from_same_version(production_api):
