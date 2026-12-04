@@ -31,8 +31,10 @@ export const WORKERS = 4;
 // A shard's wall time ≈ max(summed seconds / workers, its heaviest file): a file never leaves its worker (--dist loadfile).
 const wall = (sum, heaviest, workers) => Math.max(sum / workers, heaviest);
 
-// files: [{ path, size }], seconds: { path: measured seconds } → array of `count` path lists, heaviest file first —
-// pytest collects in argument order, so xdist starts the long files first and fills the workers with short ones.
+// files: [{ path, size }], seconds: { path: measured seconds } → array of `count` path lists sorted by path. Never
+// heaviest-first: pytest 9 drops a directory's conftest autouse fixtures for files reached again after a file of another
+// directory (tests/techcards/a, tests/b, tests/techcards/c → c runs without tests/techcards/conftest.py), so each
+// directory's files must stay contiguous.
 export function planShards(files, seconds, count, workers = WORKERS) {
   const measured = (file) => Object.hasOwn(seconds, file.path);
   const timed = files.filter(measured);
@@ -48,7 +50,7 @@ export function planShards(files, seconds, count, workers = WORKERS) {
     best.heaviest = Math.max(best.heaviest, file.cost);
     best.files.push(file.path);
   }
-  return loads.map((load) => load.files);
+  return loads.map((load) => load.files.sort());
 }
 
 // spec "i/N" → the files of shard i; anything else → the whole suite.

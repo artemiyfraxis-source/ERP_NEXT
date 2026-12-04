@@ -30,15 +30,16 @@ test("a heavy file is the floor of its shard: short files go where they don't st
   const seconds = { "tests/test_heavy.py": 100, ...Object.fromEntries(many.slice(1).map((file) => [file.path, 20])) };
   // 4 workers: the heavy shard takes up to three 20 s files for free (max(160/4, 100) = 100); the rest go to the other.
   const [first, second] = planShards(many, seconds, 2, 4);
-  assert.equal(first[0], "tests/test_heavy.py");
+  assert.ok(first.includes("tests/test_heavy.py"));
   assert.equal(first.length + second.length, 9);
   const wall = (shard) => Math.max(shard.reduce((sum, path) => sum + seconds[path], 0) / 4, ...shard.map((path) => seconds[path]));
   assert.equal(Math.max(wall(first), wall(second)), 100);
 });
 
-test("files go to pytest heaviest first", () => {
+test("files go to pytest in path order, so a directory's conftest fixtures reach all its files", () => {
+  // Heaviest-first interleaved directories, and pytest 9 dropped tests/techcards/conftest.py's autouse login (#1180).
   const seconds = { "tests/a/test_slow.py": 100, "tests/a/test_fast.py": 10, "tests/b/test_mid.py": 50, "tests/b/test_new.py": 1 };
-  assert.deepEqual(planShards(files, seconds, 1)[0], ["tests/a/test_slow.py", "tests/b/test_mid.py", "tests/a/test_fast.py", "tests/b/test_new.py"]);
+  assert.deepEqual(planShards(files, seconds, 1)[0], ["tests/a/test_fast.py", "tests/a/test_slow.py", "tests/b/test_mid.py", "tests/b/test_new.py"]);
 });
 
 test("every backend test file lands in exactly one of 8 shards with the committed table", () => {
