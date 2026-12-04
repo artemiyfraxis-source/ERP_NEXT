@@ -19,14 +19,14 @@ concurrency:
 
 jobs:
   # Backend and frontend run side by side; `check` below is the one status to read before a merge.
-  # Backend tests in 4 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs): ~4x shorter wall time.
+  # Backend tests in 8 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs): at 4 shards the slowest took ~9.5 min.
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,9 +48,9 @@ jobs:
       - name: Architecture tests
         if: matrix.shard == 1
         run: npm test
-      - name: Backend tests (shard ${{ matrix.shard }}/4)
+      - name: Backend tests (shard ${{ matrix.shard }}/8)
         env:
-          ERP_TEST_SHARD: ${{ matrix.shard }}/4
+          ERP_TEST_SHARD: ${{ matrix.shard }}/8
         run: npm run test:backend
 
   # Frontend tests in 3 parallel shards (vitest --shard) plus the build as its own job: the single frontend job was the
