@@ -1269,11 +1269,6 @@ export function etkParams(operation: Row): EtkParams {
   if (lengths.length > 1) common.push(["Длина по КД", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
   else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", str(f.lengthKd)]);
   if (f.cutTolerance) common.push(["Допуск реза", etkTolerance(f.cutTolerance)]);
-  // Номиналы наладки — один владелец, шапка (план ЭТК п.5): L по КД, припуски А/Б, допуск изделия.
-  if (str(f.finishedLength).trim()) common.push(["L по КД", withUnit(str(f.finishedLength).trim(), "мм")]);
-  if (str(f.lPlusA).trim() || str(f.lPlusB).trim())
-    common.push(["Припуски А/Б", `${str(f.lPlusA).trim() || DASH} / ${str(f.lPlusB).trim() || DASH} мм`]);
-  if (str(f.drawingTolerance).trim()) common.push(["Допуск изделия", etkTolerance(f.drawingTolerance)]);
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;
   if (isWire) {

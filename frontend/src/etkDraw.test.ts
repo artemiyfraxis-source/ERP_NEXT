@@ -552,18 +552,11 @@ describe("FAKRA cut parameters and strip sketches", () => {
     expect(drawing).toContain("В —");
     expect(drawing).not.toContain("А —");
   });
-  it("header chips own the set-up nominals: L по КД, Припуски А/Б, Допуск изделия (план ЭТК п.5)", () => {
+  it("shows the cutter only the cut length, not the finished length or allowances (owner 17.11)", () => {
     const params = etkParams({ type: "coaxCut", fields: { finishedLength: 4800, lPlusA: 30, lPlusB: 25, lengthKd: "4855мм", cutTolerance: "0…+5 мм", drawingTolerance: "0…+10 мм" } });
-    const common = Object.fromEntries(params.common.map(([k, v]) => [k, v]));
-    expect(common["Длина реза"]).toBe("4855мм");
-    expect(common["L по КД"]).toBe("4800 мм");
-    expect(common["Припуски А/Б"]).toBe("30 / 25 мм");
-    expect(common["Допуск изделия"]).toContain("0…+10");
-    expect(JSON.stringify(params)).not.toContain("не задан");
-  });
-  it("shows a dash for a missing allowance and no chips for a card without these fields", () => {
-    const one = etkParams({ type: "coaxCut", fields: { lPlusA: 30 } });
-    expect(one.common).toContainEqual(["Припуски А/Б", "30 / — мм"]);
-    expect(JSON.stringify(etkParams({ type: "coaxCut", fields: {} }))).not.toMatch(/Припуски|L по КД|Допуск изделия/);
+    expect(JSON.stringify(params)).not.toContain("Длина готового изделия L");
+    expect(JSON.stringify(params)).not.toMatch(/Припуск|L по КД|Допуск изделия/);
+    expect(JSON.stringify(params)).toContain("Длина реза");
+    expect(JSON.stringify(params)).toContain("4855мм");
   });
 });
