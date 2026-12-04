@@ -712,9 +712,16 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                                 names.append(merge.kitset.project)
                     if not failed:
                         if link.last_applied_version is None and applied_now is not None:
-                            # The first merge: the project is in the plan registry (a creation the busy production
-                            # lock left half done is finished here; a registered one is left as it is).
-                            register.append(applied_now[0].kitset)
+                            # The first merge finishes what `load_kitset` does after its commit (a creation the busy
+                            # production lock stopped there): the plan registry, the shipping queue and the names
+                            # queue — each idempotent, a project that already has them is left as it is.
+                            first = applied_now[0].kitset
+                            register.append(first)
+                            if all(item.project != first.project for item in ship):
+                                ship.append(first)
+                            if first.project not in names and any(
+                                    not row.name.strip() for assembly in first.assemblies for row in assembly.components):
+                                names.append(first.project)
                         link = replace(link, last_applied_version=project.version)
                         if project.deadline is not None and applied_now is not None:
                             deadlines.append((applied_now[0].kitset.project, project.deadline))

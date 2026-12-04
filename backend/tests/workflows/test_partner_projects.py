@@ -857,21 +857,44 @@ def test_a_busy_production_lock_after_the_kitset_commit_is_created_and_finished_
         return real(kitset, *rest)
 
     monkeypatch.setattr(project_kitset, "register_project", busy_once)
+    from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+    from app.workflows.kitset_names import KitsetNameQueue
+
+    def goods():
+        with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+            return sorted((good.project, good.item_index) for good in uow.goods.list(limit=100))
+
     feed = _feed()
     feed["projects"][2]["deadline"] = "2026-12-22"
+    feed["projects"][2]["assemblies"][0]["components"][3]["name"] = ""  # MK without a name: the names queue
     text = _reconcile(sessions, feed, pp.Mode.FULL)
     kitsets, links, _ = _state(sessions)
     assert "800К.1: создан, реестр и дедлайн — на следующем опросе (производство занято)" in text
     assert "не записан" not in text and "800К.1" in kitsets
     assert links["800К.1"].adopted_at == NOW and links["800К.1"].last_applied_version is None
+    # `load_kitset` stopped at the registry: no shipping and no names for 800К.1 yet.
+    assert ("800К.1", "КБ1") not in goods() and "800К.1" not in KitsetNameQueue(sessions).items()
+    composition = kitsets["800К.1"].assemblies
 
     production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
     text = _reconcile(sessions, feed, pp.Mode.FULL, now=LATER)
-    _, links, _ = _state(sessions)
+    kitsets, links, _ = _state(sessions)
     assert links["800К.1"].last_applied_version == "n1"
     with production() as uow:
         assert "800К.1" in {item.project for item in uow.plan_projects.list()}
     assert project_kitset.project_deadline("800К.1", production) == date(2026, 12, 22)
+    assert ("800К.1", "КБ1") in goods() and "800К.1" in KitsetNameQueue(sessions).items()
+    assert kitsets["800К.1"].assemblies == composition  # the second poll finished, it changed no composition
+
+    # A third poll is a full no-op.
+    versions = {project: kitset.version for project, kitset in kitsets.items()}
+    events = (len(_events(sessions)), len(_events(sessions, "techcards.kitset_loaded")))
+    shipped = goods()
+    _reconcile(sessions, feed, pp.Mode.FULL, now=datetime(2026, 12, 4, 12, 10))
+    kitsets, _, _ = _state(sessions)
+    assert {project: kitset.version for project, kitset in kitsets.items()} == versions
+    assert (len(_events(sessions)), len(_events(sessions, "techcards.kitset_loaded"))) == events
+    assert goods() == shipped and len(shipped) == len(set(shipped))
 
 
 def test_a_date_the_plan_already_holds_is_not_sent_with_a_creation(sessions):
