@@ -481,6 +481,10 @@ def test_calibration_journal_item_record_and_close(env):
     view = post(env, session_path(view, f"/items/{item['id']}/record"), {"version": view["session"]["version"]})
     item = view["session"]["items"][0]
     assert item["recorded_to"] == "карточка СИ.035" and item["label_instrument_id"] == str(env["ids"]["dut"])
+    # The screen re-plans with the item's own target after a reload; its display keys must not make it «HTTP 422».
+    assert "ports" in item["target"]
+    replan = post(env, session_path(view, "/plan"), {"target": item["target"]})
+    assert replan["refusal"] is None and replan["norm_vswr"] == 1.06
     with env["sessions"]() as session:
         files = session.scalars(select(ProductionInstrumentFileRow).where(
             ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])).all()
