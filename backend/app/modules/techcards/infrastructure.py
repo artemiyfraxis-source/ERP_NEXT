@@ -17,7 +17,7 @@ from .harness_infrastructure import (
     SqlAlchemyHarnessComponentRepository, SqlAlchemyHarnessRevisionRepository, SqlAlchemyHarnessRouteRepository,
 )
 from .kitset_infrastructure import SqlAlchemyKitsetRepository
-from .partner_link_infrastructure import SqlAlchemyPartnerProjectRepository
+from .partner_link_infrastructure import SqlAlchemyPartnerFeedStateRepository, SqlAlchemyPartnerProjectRepository
 from .std_figures_infrastructure import SqlAlchemyStdFigureRepository
 from .td_issues_infrastructure import SqlAlchemyTdIssueRepository, TdIssueRow
 from .project_cards import (
@@ -607,6 +607,7 @@ class SqlAlchemyTechcardsUnitOfWork:
         self.operation_cards = SqlAlchemyOperationCardRepository(self.session)
         self.kitsets = SqlAlchemyKitsetRepository(self.session)
         self.partner_projects = SqlAlchemyPartnerProjectRepository(self.session)
+        self.partner_feed_state = SqlAlchemyPartnerFeedStateRepository(self.session)
         self.harness_revisions = SqlAlchemyHarnessRevisionRepository(self.session)
         self.harness_components = SqlAlchemyHarnessComponentRepository(self.session)
         self.harness_routes = SqlAlchemyHarnessRouteRepository(self.session)

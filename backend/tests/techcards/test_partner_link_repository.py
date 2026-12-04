@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.modules.techcards.partner_link_infrastructure import _FIELDS, PartnerProjectLink, PartnerProjectRow
+from app.modules.techcards.partner_link_infrastructure import (
+    _FIELDS,
+    PartnerFeedState,
+    PartnerFeedStateRow,
+    PartnerProjectLink,
+    PartnerProjectRow,
+)
 from app.shared.persistence import create_schema
 
 NOW = datetime(2026, 12, 4, 10, 0)
@@ -72,5 +78,32 @@ def test_one_row_per_project_key(sessions):
         uow.partner_projects.flush()
         link = _link(partner_number="708К.1")
         uow.session.add(PartnerProjectRow(id=uuid4(), **{field: getattr(link, field) for field in _FIELDS}))
+        with pytest.raises(IntegrityError):
+            uow.session.flush()
+
+
+def test_feed_state_is_one_row_read_back_and_overwritten(sessions):
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assert uow.partner_feed_state.get() is None
+        uow.partner_feed_state.put(PartnerFeedState(previous_size=12, last_poll_at=NOW, last_status="ок",
+                                                    last_nonempty_at=NOW))
+        uow.commit()
+    later = NOW + timedelta(minutes=5)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assert uow.partner_feed_state.get() == PartnerFeedState(12, NOW, "ок", NOW)
+        uow.partner_feed_state.put(PartnerFeedState(previous_size=0, last_poll_at=later, last_status="пусто"))
+        uow.commit()
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assert uow.partner_feed_state.get() == PartnerFeedState(0, later, "пусто", None)
+        assert uow.session.query(PartnerFeedStateRow).count() == 1
+
+
+@pytest.mark.parametrize("row", [
+    {"id": 2},  # строка состояния одна
+    {"id": 1, "previous_size": -1},
+])
+def test_feed_state_table_refuses_a_second_row_and_a_negative_size(sessions, row):
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.session.add(PartnerFeedStateRow(**row))
         with pytest.raises(IntegrityError):
             uow.session.flush()

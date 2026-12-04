@@ -12,6 +12,7 @@ from tests.production.test_box_luhn_migration import _config
 PARENT = "0240_instrument_category"
 REVISION = "0242_techcard_partner_projects"
 TABLE = "techcard_partner_projects"
+STATE_TABLE = "techcard_partner_feed_state"
 
 _ROW = (
     "INSERT INTO techcard_partner_projects (id, project_key, partner_number, version, stage, invoiced_at, paid_at, "
@@ -46,6 +47,7 @@ def test_migration_creates_the_empty_table_with_its_checks_and_drops_only_it(tmp
     with sqlite3.connect(path) as db:
         after = _counts(db)
         assert after.pop(TABLE) == 0
+        assert after.pop(STATE_TABLE) == 0
         assert after == before
         db.execute(_ROW, ("a1", "708К.1", "708К.", "hash-1", 0, None, None, None))
         db.execute(_ROW, ("a2", "591К.3", "591К.3", "hash-2", 3, "2026-12-04 09:00:00", "2026-12-01 10:00:00", "hash-2"))
@@ -67,6 +69,20 @@ def test_migration_creates_the_empty_table_with_its_checks_and_drops_only_it(tmp
             f"UPDATE {TABLE} SET last_seen_at = NULL WHERE id = 'a1'",
             f"UPDATE {TABLE} SET missing_polls = 0 WHERE id = 'a2'",
             f"UPDATE {TABLE} SET adopted_at = NULL WHERE id = 'a2'",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(statement)
+
+        db.execute(f"INSERT INTO {STATE_TABLE} (id) VALUES (1)")
+        assert db.execute(
+            f"SELECT previous_size, last_poll_at, last_status, last_nonempty_at FROM {STATE_TABLE}"
+        ).fetchone() == (0, None, "", None)
+        for statement in (
+            f"INSERT INTO {STATE_TABLE} (id) VALUES (2)",  # строка состояния одна
+            f"INSERT INTO {STATE_TABLE} (id) VALUES (1)",
+            f"UPDATE {STATE_TABLE} SET previous_size = -1",
+            f"UPDATE {STATE_TABLE} SET previous_size = NULL",
+            f"UPDATE {STATE_TABLE} SET last_status = NULL",
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 db.execute(statement)
