@@ -265,10 +265,14 @@ def _instrument_narrow(width: float, height: float) -> list[dict]:
     from .render import INK_TOP_EM, font_dots
     drop = (math.ceil(INK_TOP_EM * font_dots(title, 300 / 25.4)) - math.ceil(INK_TOP_EM * font_dots(base, 300 / 25.4)))
     type_x = number_x + number_w + 0.5
-    elements.append(_line("type_line", type_x, top + pad / 2 + drop * 25.4 / 300, right - type_x, base, "type_line",
-                          align="right"))
+    # Owner 04.12.2026: the verdict white on black where the kind stood, its box the full header row; the kind goes
+    # before the model below.
+    # 1.8 mm caps: «КОНТРОЛЬ ПРОСРОЧЕН» still fits beside the larger number of 58 × 40.
+    badge = _line("verdict_badge", type_x, top + pad / 2, right - type_x, 1.8, "verdict_badge", align="right")
+    badge.update(h_mm=round(head, 2), invert=True)
+    elements.append(badge)
     body = round(top + head + pad + 0.1, 2)
-    lines = [("model_line", model, "model_line"), ("connector_line", base, "connector_line"),
+    lines = [("model_line", model, "type_model_line"), ("connector_line", base, "connector_line"),
              ("info_1", base, "info_1"), ("info_2", base, "info_2"), ("info_3", base, "info_3")]
     block = _row(model) + 4 * row + 5 * pad
     # As big as the block, up to 4 dots a module at 300 dpi for a passport link (41 modules and the light field).
@@ -277,7 +281,9 @@ def _instrument_narrow(width: float, height: float) -> list[dict]:
     x = round(1.0 + qr_side + 0.3, 2)
     y = body
     for id_, size, field in lines:
-        elements.append(_line(id_, x, y + pad / 2, right - x, size, field))
+        # The kind before the model shrinks rather than cut the model number (owner 04.12.2026).
+        elements.append(_line(id_, x, y + pad / 2, right - x, size, field,
+                              fit="shrink" if id_ == "model_line" else "ellipsis"))
         y = round(y + _row(size) + pad, 2)
     # The band grid: a title column, then GRID_COLUMNS right-aligned numbers; thin rules between the rows.
     label_w = 17.5

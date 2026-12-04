@@ -113,8 +113,7 @@ def _check_card_label_passport(client, item):
         content = instrument_labels._content(item_row, session, date(2026, 11, 18))
     assert content.value("next_short") == "Контроль: до 16.11.2027 или на 600-м сочл."
     assert content.value("date_full").endswith("следующий контроль: 16.11.2027 или на 600-м сочленении")
-    info = [content.value(f"info_{n}") for n in (1, 2, 3) if content.value(f"info_{n}")]
-    assert content.value("verdict_line") and info[-1] == content.value("verdict_line")   # the last line under the connectors
+    assert content.value("verdict_line") and content.value("verdict_badge") == content.value("verdict_line").upper()
     last =post(client, item, end="A", delta=40, kind="manual").json()["control"]
     assert last["overdue"] and last["line"] == "контроль просрочен: 100 сочленений с замера 16.11.2026 (норма 100)"
     with app.state.production_uow_factory().session_factory() as session:

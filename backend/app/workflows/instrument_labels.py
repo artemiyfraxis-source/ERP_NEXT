@@ -206,6 +206,7 @@ def _content(item, session=None, today=None):
         concession_line=concession.label_line if concession else "",
         # A bench result not yet on the card keeps its range on the dates line, without a verdict of its own.
         verdict_line=label_verdict(steps) if steps is not None or not bench else "",
+        control_overdue=bool(control and control.overdue),
     )
 
 

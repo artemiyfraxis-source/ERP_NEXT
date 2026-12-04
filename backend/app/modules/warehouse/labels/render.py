@@ -147,6 +147,9 @@ class _Canvas:
         self.image.paste(ImageChops.darker(self.image.crop(area), piece), area)
 
 
+INVERT_PAD_MM = 0.5
+
+
 def _offset(align: str, room: int, used: int) -> int:
     if align == "center":
         return max(0, (room - used) // 2)
@@ -159,6 +162,11 @@ def _draw_text(canvas: _Canvas, element: Element, text: str, texts: list[str], o
     x0, y0, x1, y1 = canvas.box(element)
     width, height = x1 - x0, y1 - y0
     if not text.strip() or width <= 0 or height <= 0:
+        return
+    # An inverted field keeps a margin of black around its text inside the box.
+    pad = max(2, js_round(INVERT_PAD_MM * canvas.dots_per_mm)) if element.invert else 0
+    width -= 2 * pad
+    if width <= 0:
         return
     if element.mono and element.max_lines == 1 and "  " in text.rstrip():
         # A monospace table row: its padding IS the column alignment — never collapse or re-wrap it.
@@ -173,13 +181,16 @@ def _draw_text(canvas: _Canvas, element: Element, text: str, texts: list[str], o
     face = font(_face(element), size)
     top, pitch = line_metrics(size)
     # Drawn on the element's own piece: whatever does not fit is cut at the box's edge.
-    piece = Image.new("L", (width, height), 255)
+    piece = Image.new("L", (width + 2 * pad, height), 255)
     draw = ImageDraw.Draw(piece)
     for index, line in enumerate(lines):
         if not line:
             continue
-        x = _offset(element.align, width, text_width(line, face))
-        draw.text((x, top + index * pitch), line, font=face, fill=0, anchor="ls")
+        used = text_width(line, face)
+        x = pad + _offset(element.align, width, used)
+        if element.invert:   # the black box hugs the text: the full row height, `pad` either side
+            draw.rectangle((x - pad, 0, x + used + pad - 1, height - 1), fill=0)
+        draw.text((x, top + index * pitch), line, font=face, fill=255 if element.invert else 0, anchor="ls")
         texts.append(line)
     canvas.paste_darker(piece, x0, y0)
 

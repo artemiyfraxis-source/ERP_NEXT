@@ -94,6 +94,8 @@ FIELDS: dict[str, dict[str, str]] = {
         "dates_line": "Изм. и контроль одной строкой",
         "concession_line": "Допущен с отклонением (до … ГГц, КСВН, потери)",
         "verdict_line": "Заключение по замеру (Годен, Годен до … ГГц, Не годен, Не измерен)",
+        "verdict_badge": "Заключение заглавными (КОНТРОЛЬ ПРОСРОЧЕН, если просрочен) — для белого на чёрном",
+        "type_model_line": "Вид изделия и модель одной строкой",
         "result_line": "Заключение и частотный диапазон одной строкой",
         "table_band_head": "Сетка: «Частота до, ГГц»",
         "table_vswr_head": "Сетка: «КСВН ≤»",
@@ -153,6 +155,8 @@ class Element(BaseModel):
     # stays and the text is cut with «…».
     fit: Literal["shrink", "ellipsis"] = "shrink"
     mono: bool = False  # monospace (the ГРН)
+    # White on black: a black box hugging the text (the instrument verdict in the header, owner 04.12.2026).
+    invert: bool = False
 
     @field_validator("id")
     @classmethod
@@ -460,7 +464,7 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
                        mating_resource: int | None = None, mating_count: int | None = None,
                        temp_min_c: float | None = None, temp_max_c: float | None = None,
                        control_short: str = "", control_line: str = "", concession_line: str = "",
-                       verdict_line: str = "") -> LabelContent:
+                       verdict_line: str = "", control_overdue: bool = False) -> LabelContent:
     """An instrument card's printable values; codes carry the inventory number even without an ERP connection.
 
     The caller supplies the domain's classification to keep serial-number policy outside Warehouse. `bands` —
@@ -468,7 +472,8 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
     `control_short`/`control_line` — the next control by date or matings, whichever first (Production decides);
     `concession_line` — the owner's «Допущен до … ГГц» with the measured worst values (it takes the bottom line);
     `verdict_line` — the current measurement's verdict («Годен», «Годен до 6 ГГц», «Не годен», «Не измерен»), owner
-    04.12.2026: it always holds the last line under the connectors, right above the grid.
+    04.12.2026: the 58 mm label prints it white on black at the right of the header (`verdict_badge`, «КОНТРОЛЬ
+    ПРОСРОЧЕН» while `control_overdue`), where the kind stood; the kind moves before the model (`type_model_line`).
     The label never names a side or a VNA port (owner 01.12.2026).
     """
     serial = serial_number.strip()
@@ -502,18 +507,18 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
         "impedance_warning": impedance_warning,
         "concession_line": concession_line.strip(),
         "verdict_line": verdict_line.strip(),
+        "verdict_badge": ("КОНТРОЛЬ ПРОСРОЧЕН" if control_overdue else verdict_line.strip()).upper(),
+        "type_model_line": " ".join(filter(None, (type_line.strip(), model_line.strip() or model.strip()))),
     }
     values["result_line"] = " · ".join(dict.fromkeys(filter(None, (values["verdict_line"], values["range_line"]))))
     values["footer_line"] = " · ".join(filter(None, (values["verification_due"], impedance_warning)))
     values["resource_line"] = resource_line(mating_resource, mating_count, temp_min_c, temp_max_c)
     # The 58 mm card's three lines under the connectors, no empty rows: serial, maker, resource, verification/impedance
     # in this order; when all four are known the maker gives way (the least needed at the bench).
-    # The verdict, when there is one, always keeps the last of the three (the others give way in the same order).
     lines = {"serial": values["serial_number"], "maker": values["manufacturer_line"],
-             "resource": values["resource_line"], "footer": values["footer_line"], "verdict": values["verdict_line"]}
-    verdict = ["verdict"] if lines["verdict"] else []
-    kept = [key for key in ("serial", "footer", "resource", "maker") if lines[key]][:3 - len(verdict)] + verdict
-    info = [lines[key] for key in ("serial", "maker", "resource", "footer", "verdict") if key in kept]
+             "resource": values["resource_line"], "footer": values["footer_line"]}
+    kept = [key for key in ("serial", "footer", "resource", "maker") if lines[key]][:3]
+    info = [lines[key] for key in ("serial", "maker", "resource", "footer") if key in kept]
     values.update({f"info_{n}": (info[n - 1] if n <= len(info) else "") for n in range(1, 4)})
     cells = grid_bands(bands)
     # The bottom line carries the next control by both limits alone: with the measurement date before it the line did not
@@ -524,7 +529,7 @@ def instrument_content(inventory_number: str, name: str, serial_number: str = ""
         values["dates_line"] = values["concession_line"]
     elif not cells and values["range_line"]:
         # No measured bands: the grid stays empty (its rules too), the state («Не измерен», «Не годен…») goes on the
-        # dates line — unless the verdict line under the connectors says it already.
+        # dates line — unless the verdict in the header says it already.
         state = values["range_line"] if values["range_line"] != values["verdict_line"] else ""
         values["dates_line"] = " · ".join(filter(None, (values["date_short"], state)))
     values.update({"table_band_head": "Частота до, ГГц" if cells else "", "table_vswr_head": "КСВН ≤" if cells else "",

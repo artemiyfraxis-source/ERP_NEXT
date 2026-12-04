@@ -366,7 +366,7 @@ def test_target_list_reuses_rf_registry_and_excludes_vna_acm_and_non_rf(env):
     assert S2_INSTRUMENT not in {row["instrument_id"] for row in rows.values()}
     assert rows["СИ.035"] == dict(kind="instrument", instrument_id=str(env["ids"]["dut"]), number="СИ.035",
                                   name="Переход коаксиальный ADP1A 3,5 мм", serial_number="N8B035",
-                                  interfaces_text="3.5mm вилка – 3.5mm розетка", last_measured_at=None,
+                                  interfaces_text="3,5 мм вилка – 3,5 мм розетка", last_measured_at=None,
                                   role="adapter", series="3.5mm")
 
 

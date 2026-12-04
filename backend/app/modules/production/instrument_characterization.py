@@ -207,6 +207,11 @@ def upper_two(value: float) -> str:
     return str(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_CEILING)).replace(".", ",")
 
 
+def series_text(series: str) -> str:
+    """A series as printed in Russian: «3,5 мм» for the registry's «3.5mm» (decimal comma, space before the unit)."""
+    return "3,5 мм" if series == "3.5mm" else series
+
+
 def connector_line(name: str, serial: str, rf: RfDetails) -> str:
     ports = rf.interfaces or parse_interfaces(name)
     if ports:
@@ -214,7 +219,7 @@ def connector_line(name: str, serial: str, rf: RfDetails) -> str:
         for port in ports:
             series = "RP-SMA" if port.series == "SMA" and ((port.body == "вилка") != (port.center == "штырь")) else port.series
             # Russian connector gender follows the central contact, including reverse-polarity SMA.
-            ends.append(f"{series} " + ("вилка" if port.center == "штырь" else "розетка"))
+            ends.append(f"{series_text(series)} " + ("вилка" if port.center == "штырь" else "розетка"))
         return " – ".join(ends)
     if IN_HOUSE_SERIAL.fullmatch(serial):
         parts = serial.split("-")
@@ -222,7 +227,7 @@ def connector_line(name: str, serial: str, rf: RfDetails) -> str:
             series = {letter: key for key, letter in CONNECTOR_LETTERS.items()}
             if all(letter.upper() in series for letter in parts[1]):
                 # Serial case and Russian connector gender both encode the central contact.
-                return " – ".join(f"{series[letter.upper()]} " +
+                return " – ".join(f"{series_text(series[letter.upper()])} " +
                                   ("вилка" if letter.isupper() else "розетка")
                                   for letter in parts[1])
     short = re.sub(r"(?i)\b(?:переходник|прямой)\b|\bВЧ[-–—]", "", name)
