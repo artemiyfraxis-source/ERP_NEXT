@@ -13,7 +13,8 @@ export interface VswrChartProps {
   band?: readonly [number | null, number | null] | null;
   maxVswr?: number | null;
   maxMhz?: number | null;
-  /** Расширенная неопределённость U при норме: полоса «норма ± U» (СТО ФРАК-002, 13.3); null — не рисуется. */
+  /** Расширенная неопределённость U при норме: полоса от нормы до «норма + U» — предел приёмки одного замера
+   *  (СТО ФРАК-002, 13.3; «на границе» нет с 04.12.2026); null — не рисуется. */
   uncertainty?: number | null;
   /** Мелкая шкала для приборных норм около 1,06 (ВАЦ — рабочее место): верх — по размаху над 1, с шагом 0,01. */
   fineScale?: boolean;
@@ -99,9 +100,9 @@ export function vswrChartSvg(props: VswrChartProps): string {
   }
   if (norm !== null && u !== null) {
     const yHigh = py(norm + u);
-    const yLow = py(Math.max(yMin, norm - u));
+    const yLow = py(Math.max(yMin, norm));
     parts.push(`<rect x="${left}" y="${esc(yHigh)}" width="${plotW}" height="${esc(yLow - yHigh)}" fill="#f4d7d7"/>`,
-      `<text x="${left + 6}" y="${esc(yHigh - 4)}" font-size="11" fill="${RED}">Норма ± U ${text(u, 3)}</text>`);
+      `<text x="${left + 6}" y="${esc(yHigh - 4)}" font-size="11" fill="${RED}">Норма + U ${text(u, 3)}</text>`);
   }
   parts.push(`<polyline fill="none" stroke="#000" stroke-width="1.5" stroke-linejoin="round" points="${trace.map((point) => `${esc(px(point.mhz))},${esc(py(point.vswr))}`).join(" ")}"/>`);
   if (norm !== null) {

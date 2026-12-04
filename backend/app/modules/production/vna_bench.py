@@ -35,11 +35,11 @@ from .vna_screens import FULL_BAND_HZ
 # «adhoc» — сборка из справочников без задания (владелец 01.12.2026, 0223).
 ITEM_KINDS = ("instrument", "assembly", "load", "flex", "control_standard", "kit_standards", "adhoc")
 TARGETS = ("dut", "port1", "port2", "thru", "thru_bent")
-VERDICTS = ("pass", "border", "fail", "not_judged")
+VERDICTS = ("pass", "border", "fail", "not_judged")   # "border" — only rows stored before 04.12.2026 (СТО п. 13.3)
 ALL_TRACES = ("S11", "S21", "S12", "S22")
 CALIBRATION_VALID = timedelta(hours=4)       # 11.5
 TEMPERATURE_DRIFT_C = 1.0                    # 11.5, 4.2
-REPEATS = 3                                  # 12.4: three connections rotated by 120°
+REPEATS = 3                                  # kit standards (разд. 14); legacy «на границе» series of an СИ
 # Owner 01.12.2026: a lost answer on these neither changes the calibration nor writes channel settings — the session
 # may «Повторить» the step after re-reading the device instead of the stopping recovery that drops the calibration.
 RETRYABLE_OPS = ("apply_screen", "capture", "device_status", "store_memory")
@@ -340,7 +340,7 @@ def run_meta(item: dict) -> dict:
 
 
 def assembly_repeat_label(what: str) -> str:
-    """12.4.1: a КБ «на границе» is re-measured once; a re-measure again «на границе» goes to the controller."""
+    """Legacy (before 04.12.2026): a КБ stored «на границе» is re-measured once; the re-measure decides by itself."""
     return (f"Отключите {what}, поверните разъём примерно на 120° и подключите снова — перемер. Кабели не двигайте")
 
 
@@ -500,7 +500,7 @@ def characterize(file_name: str, content: bytes, instrument_id, operator: dict, 
 
 
 def verdict_of(application: Application) -> str:
-    """13.3 over VSWR and loss: any clear excess fails, a point within ±U is «на границе» (repeat), else pass;
+    """13.3 over VSWR and loss (one measurement decides, owner 04.12.2026): any point above norm + U fails, else pass;
     without a norm or below the VNA accuracy there is no conclusion."""
     statuses = {a.status for a in (application.check, application.loss_check) if a is not None}
     for status in ("fail", "border", "pass"):

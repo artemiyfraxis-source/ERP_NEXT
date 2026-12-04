@@ -333,8 +333,8 @@ def _num(value: Any) -> float | None:
 
 def vswr_decision(item: VswrMeasurement) -> dict[str, Any]:
     """Решение по замеру сборки — как его записал сервер по правилу СТО ФРАК-002-2026 п. 13.3 (`vswr.decide_by_rule`):
-    «border» — в пределах ±U ВАЦ от нормы, нужен повтор в 3 подключениях; текст — причина решения. Затухание выше
-    нормы (0226) — «fail», как КСВН."""
+    решает один замер (≤ норма + U — «pass», выше — «fail»); «border» — только у замеров до 04.12.2026, текст — причина
+    решения. Затухание выше нормы (0226) — «fail», как КСВН."""
     status = item.outcome.value
     text = item.verdict_reason if status == "border" else ""
     if awaits_confirmation(item):

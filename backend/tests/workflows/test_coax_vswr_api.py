@@ -746,24 +746,28 @@ def _peak(client, task, vna, peak, position=1):
 
 @pytest.mark.parametrize(("peak", "verdict"), [
     # U для значения нормы 1,35 (ред. 2, п. 4.1, 13.3): 0,015 · 1,35² = 0,0273375 → 0,0273 (Планар S50180 до 10 ГГц).
-    (1.3226, "pass"),     # ниже нормы больше чем на U
-    (1.3227, "border"),   # норма − U — граница включительно
-    (1.34, "border"),
-    (1.36, "border"),     # выше нормы, но в пределах U — не брак, а перемер
-    (1.3773, "border"),   # норма + U — граница включительно
-    (1.3774, "fail"),     # выше нормы + U — брак сразу
+    (1.3226, "pass"),
+    (1.3227, "pass"),
+    (1.34, "pass"),
+    (1.36, "pass"),       # выше нормы, но в пределах U — годно по одному замеру
+    (1.3773, "pass"),     # норма + U — граница зоны приёмки включительно
+    (1.3774, "fail"),     # выше нормы + U — брак
 ])
-def test_first_measurement_within_the_vna_uncertainty_of_the_limit_is_border(production_api, peak, verdict):  # noqa: F811
-    """СТО ФРАК-002-2026 п. 13.3: в пределах ±U ВАЦ от нормы — «на границе допуска», один перемер (п. 12.4.1)."""
+def test_one_measurement_decides_by_the_limit_plus_the_vna_uncertainty(production_api, peak, verdict):  # noqa: F811
+    """СТО ФРАК-002-2026 п. 13.3 (владелец 04.12.2026: «убрать понятие на границе»): решает один замер — ≤ норма + U —
+    годно, выше — брак; ни «на границе», ни перемера."""
     client, _ = production_api
     _as({"quality": "edit", "production": "edit"})
     task = _launch(client, _card({"coaxVswrNorm": NORM}), key=f"border-{peak}")
     measurement = _peak(client, task, _planar(client), peak)
     assert measurement["verdict"] == verdict and measurement["decision"]["status"] == verdict
     assert measurement["decision"]["uncertainty"] == 0.0273 and measurement["repeat_of"] is None
-    if verdict == "border":
-        assert "нужен перемер" in measurement["decision"]["text"] and "120°" in measurement["decision"]["text"]
-        assert measurement["verdict_name"] == "На границе допуска"
+    assert measurement["verdict_name"] == ("Годно" if verdict == "pass" else "Не годно")
+    assert "границ" not in measurement["verdict_reason"] and "перемер" not in measurement["verdict_reason"]
+    if peak == 1.36:
+        assert measurement["verdict_reason"] == "КСВН 1,36 при норме 1,35, погрешность ВАЦ ±0,0273"
+    serial = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"][0]
+    assert serial["latest"]["verdict"] == verdict and serial["attempts"] == 1
 
 
 def test_without_a_known_vna_uncertainty_the_norm_alone_decides(production_api):  # noqa: F811
@@ -775,46 +779,49 @@ def test_without_a_known_vna_uncertainty_the_norm_alone_decides(production_api):
     assert _peak(client, task, analyser, 1.36, position=2)["verdict"] == "fail"
 
 
+def _legacy_border(measurement: dict, reason: str = "На границе допуска — нужен перемер") -> dict:
+    """Строка «на границе», записанная до 04.12.2026 прежним правилом (новых таких нет): вердикт и причина в базе."""
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+
+    with app.state.production_uow_factory() as uow:
+        row = uow.session.get(ProductionVswrMeasurementRow, UUID(measurement["id"]))
+        row.verdict, row.verdict_reason = "border", reason
+        uow.commit()
+    return {**measurement, "verdict": "border"}
+
+
 @pytest.mark.parametrize(("repeat", "final"), [
-    (1.3226, "pass"),     # перемер ниже нормы − U (1,3227) — годно по перемеру
-    (1.3774, "fail"),     # перемер выше нормы + U (1,3773) — брак
-    (1.3773, "border"),   # перемер снова в пределах ±U — решает контролёр («Принять» / «Брак»)
-    (1.3227, "border"),
+    (1.3226, "pass"),
+    (1.3773, "pass"),     # перемер в пределах нормы + U — годно по нему
+    (1.3774, "fail"),     # перемер выше нормы + U — брак
 ])
-def test_a_border_assembly_is_decided_by_one_re_measure(production_api, repeat, final):  # noqa: F811
-    """СТО ФРАК-002-2026 ред. 2, п. 12.4.1 (владелец 01.12.2026): у КБ один перемер. Он решает сам, если ясно ниже
-    нормы − U или выше нормы + U; снова «на границе» — решение контролёра (`border_decision`, PR #1076)."""
+def test_a_legacy_border_assembly_is_decided_by_its_re_measure(production_api, repeat, final):  # noqa: F811
+    """Замер «на границе» до 04.12.2026 (открытая серия): следующий замер — его перемер (`repeat_of`, набор повтора)
+    и решает сам по одному замеру: ≤ норма + U — годно, выше — брак; решения контролёра не нужно."""
     client, _ = production_api
     _as({"quality": "edit", "production": "edit"})
     task = _launch(client, _card({"coaxVswrNorm": NORM}), key=f"repeat-{repeat}")
     vna = _planar(client)
-    origin = _peak(client, task, vna, 1.36)
-    assert origin["verdict"] == "border"
+    origin = _legacy_border(_peak(client, task, vna, 1.36))
+    page = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1").json()
+    assert page["measurements"][-1]["verdict"] == "border" and page["measurements"][-1]["verdict_name"] == "На границе допуска"
     decided = _peak(client, task, vna, repeat)
     assert decided["repeat_of"] == origin["id"] and decided["verdict"] == final, decided["verdict_reason"]
-    if final == "border":
-        assert "решает контролёр ОТК" in decided["verdict_reason"] and decided["repeat_set"] == []
-    else:
-        assert [entry["max_vswr"] for entry in decided["repeat_set"]] == [1.36, repeat]
-        assert [entry["attempt"] for entry in decided["repeat_set"]] == [origin["attempt"], decided["attempt"]]
+    assert [entry["max_vswr"] for entry in decided["repeat_set"]] == [1.36, repeat]
+    assert [entry["attempt"] for entry in decided["repeat_set"]] == [origin["attempt"], decided["attempt"]]
+    assert decided["verdict_reason"].startswith("Перемер: ") and "разброс" in decided["verdict_reason"]
     serial = client.get(f"/api/production/vswr/tasks/{task['id']}").json()["serials"][0]
     assert serial["latest"]["verdict"] == final and serial["attempts"] == 2
-    if final == "border":
-        # Ревью #1082: пока перемер ждёт контролёра, новый замер позиции не принимается — серию закрывает только решение.
-        response = client.post("/api/production/vswr", json=_body(task, vna, _both([(1000, 1.1), (1800, 1.355), (3000, 1.2)]),
-                                                                  name="1.355.s2p"))
-        assert response.status_code == 422 and "ожидается решение контролёра" in response.text
-        return
-    # Перемер решил сам: следующий замер «на границе» начинает новую серию, а не становится вторым перемером.
+    # Серия закрыта: следующий замер — новый, решает сам.
     fresh = _peak(client, task, vna, 1.355)
-    assert fresh["verdict"] == "border" and fresh["repeat_of"] is None
+    assert fresh["verdict"] == "pass" and fresh["repeat_of"] is None
 
 
-def test_a_border_unit_is_not_accepted_as_good_by_qc(production_api):  # noqa: F811
+def test_a_legacy_border_unit_is_not_accepted_as_good_by_qc(production_api):  # noqa: F811
     client, _ = production_api
     _as({"quality": "edit", "production": "edit"})
     task = _launch(client, _card({"coaxVswrNorm": NORM}), key="border-qc", quantity=1)
-    _peak(client, task, _planar(client), 1.36)
+    _legacy_border(_peak(client, task, _planar(client), 1.36))
     from app.main import app as application
     from app.modules.production.infrastructure import SqlAlchemySerialRepository
     with application.state.production_uow_factory() as uow:

@@ -12,7 +12,8 @@ from tests.factories import Actor
 from tests.identity.test_api_tokens import _bearer, _csrf, _issue, _login, tokens_api  # noqa: F401
 from tests.production.test_api import MASTER_ID, production_api  # noqa: F401
 from tests.warehouse.test_vna_jobs import CLAIM, HEARTBEAT, NAME, S2_INSTRUMENT, capture  # noqa: F401
-from tests.workflows.test_vna_bench_api import calibrate, env, measure, post, session_path, start_old_flex, state  # noqa: F401
+from tests.workflows.test_vna_bench_api import (_legacy_border_item, calibrate, env, measure, post,  # noqa: F401
+                                                session_path, start_old_flex, state)
 
 URL = "/api/production/vna-bench/screens"
 
@@ -185,9 +186,10 @@ def test_bench_draws_the_stored_screen_and_shows_a_saved_one_without_a_sweep(env
 
 def test_a_repeat_connection_sweeps_on_the_view_and_a_check_restores_its_own_screen(env):
     view = calibrate(env)
-    env["stub"].dut_vswr = 1.065   # «на границе»: a repeat connection follows
+    env["stub"].dut_vswr = 1.065
     measure(env, view)
     env["stub"].drive()
+    _legacy_border_item(env)   # a legacy «на границе» series (before 04.12.2026): a repeat connection follows
     item = state(env)["session"]["items"][0]
     engineer = next(r for r in env["admin"].get(URL).json()["screens"] if r["purpose"] == "engineer")
     view = state(env)

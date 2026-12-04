@@ -741,13 +741,17 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         worst, at = measurement.get("max_vswr"), measurement.get("max_vswr_mhz")
         # Строка КСВН — решение по одному КСВН; решение изделия (`verdict`) — худшее из КСВН и затухания.
         vswr = check.get("vswr_verdict") or check.get("verdict")
-        border = vswr == "border"
-        value = DASH if worst is None else f"пик {number(worst, 3 if border else 2)}" + (
-            f" (на {peak_frequency(at)})" if at is not None else "")
+        border = vswr == "border"   # только замеры до 04.12.2026: теперь решает один замер (≤ норма + U)
         norm_max = norm_max_of(norm)
+        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        # Годен выше нормы, но в пределах её погрешности (СТО п. 13.3): три знака и U — числа, по которым решено.
+        over = worst is not None and norm_max is not None and float(worst) > float(norm_max)
+        value = DASH if worst is None else f"пик {number(worst, 3 if border or over else 2)}" + (
+            f" (на {peak_frequency(at)})" if at is not None else "")
         if worst is not None and norm_max is not None:
             value += f", норма ≤ {number(norm_max)}"
-        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        if over and not border and allowance:
+            value += f", U ВАЦ ±{number(allowance, 3)}"
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
@@ -775,7 +779,7 @@ DRAFT_TEXT = ("КСВН на границе допуска (в пределах 
 
 
 def is_draft(passport: Mapping[str, Any]) -> bool:
-    """Изделие «на границе допуска» (три зоны, как у стенда ВАЦ): паспорт только черновиком, в архив не идёт."""
+    """Изделие «на границе допуска» (замер до 04.12.2026): паспорт только черновиком, в архив не идёт."""
     return any(check.get("verdict") == "border" for check in passport.get("checks") or ())
 
 

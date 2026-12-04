@@ -60,7 +60,8 @@ def test_assembly_record_reason_names_the_spread_after_a_remeasure():
                              max_vswr=Decimal("1.3500"), max_vswr_mhz=Decimal("1800"), uncertainty=Decimal("0.0273"))
     verdict, reason, _, repeat_set = decide_by_rule(Decimal("1.3502"), Decimal("1800"), Decimal("1.35"),
                                                     Decimal("0.0273"), [origin])
-    assert verdict is VswrVerdict.BORDER and "разброс" not in reason   # still on the border: the controller decides
+    # A legacy «на границе» origin (before 04.12.2026): its re-measure decides by itself, ≤ norm + U — pass.
+    assert verdict is VswrVerdict.PASS and reason.endswith(", разброс 0,0002") and repeat_spread(repeat_set) == pytest.approx(0.0002)
     verdict, reason, _, repeat_set = decide_by_rule(Decimal("1.2000"), Decimal("1800"), Decimal("1.35"),
                                                     Decimal("0.0273"), [origin])
     assert verdict is VswrVerdict.PASS and reason.endswith(", разброс 0,1500")

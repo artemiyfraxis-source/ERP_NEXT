@@ -770,6 +770,8 @@ class ProductionQcInstrumentRow(Base):
 # ещё «на границе» (повтор не закончен). Допуск 1e-6 — только шум float в SQLite на самой границе ±U (в PG numeric точен).
 # С ред. 2 СТО (12.4.1) перемер КБ строже: годно — только ниже нормы − U, снова в ±U — «на границе» до решения
 # контролёра. Ограничение это допускает (оно шире); ужесточать его — отдельная миграция.
+# С 04.12.2026 (0243, владелец: «убрать понятие на границе») решает один замер: годно ≤ нормы + U и у первого замера;
+# «на границе» и правило повтора остаются для строк, записанных раньше.
 # Затухание (0226): пик и частота вместе; нормы или пика нет — только undefined; иначе pass ⇔ пик ≤ нормы.
 VSWR_LOSS_CHECK = (
     "(loss_peak_db IS NULL) = (loss_peak_mhz IS NULL) AND (loss_norm_db IS NULL OR loss_norm_db > 0) AND ("
@@ -779,7 +781,8 @@ VSWR_LOSS_CHECK = (
 )
 VSWR_AUTO_VERDICT = (
     "verdict_manual OR (complete IS FALSE AND verdict = 'fail') OR (norm_vswr_max IS NOT NULL AND ("
-    "(repeat_of IS NULL AND ((verdict = 'pass' AND max_vswr <= norm_vswr_max)"
+    "(repeat_of IS NULL AND ((verdict = 'pass' AND (max_vswr <= norm_vswr_max"
+    " OR (uncertainty IS NOT NULL AND max_vswr <= norm_vswr_max + uncertainty + 0.000001)))"
     " OR (verdict = 'fail' AND max_vswr > norm_vswr_max)"
     " OR (verdict = 'border' AND uncertainty IS NOT NULL AND abs(max_vswr - norm_vswr_max) <= uncertainty + 0.000001)))"
     " OR (repeat_of IS NOT NULL AND uncertainty IS NOT NULL AND ((verdict = 'fail' AND max_vswr > norm_vswr_max + uncertainty - 0.000001)"
