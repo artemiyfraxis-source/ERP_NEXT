@@ -1,17 +1,25 @@
 """Перенумерация ИО/ВО (workflows/instrument_renumber): сопоставление, применение, повтор, отчёт перепечатки."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import create_engine, delete, event, select
 from sqlalchemy.orm import Session
 
 import app.main  # noqa: F401 — все таблицы приложения (задания печати и их внешние ключи)
+from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.infrastructure import ProductionInstrumentRow, SqlAlchemyInstrumentRepository
 from app.modules.production.instrument_number_history import InstrumentNumberHistoryRow
 from app.modules.production.quality import next_instrument_numbers
 from app.modules.production.traceability import InstrumentCategory, InstrumentKind, InstrumentStatus, MeasurementInstrument
+from app.modules.references.infrastructure import EquipmentRecordRow, EquipmentTemplateToolRow
+from app.modules.techcards.infrastructure import (
+    OperationCardTemplateRow, ProjectTechcardRow, RefreshRequestRow, TechcardRevisionRow,
+)
+from app.modules.techcards.operation_cards import parse_operation_template
+from app.modules.techcards.project_cards import TechcardStatus
 from app.modules.warehouse.label_jobs import LabelJobRow
 from app.shared.persistence import AuditEventRow
 from app.workflows.instrument_renumber import (
@@ -169,16 +177,160 @@ def test_report_lists_printed_labels_doubtful_jobs_and_live_text(engine):
     assert sum(counts.changed for counts in report.text.tables.values()) == 1
     text = format_report(report)
     assert "Перепечатать: " in text and "этикетка СИ.035 → сейчас ВО.001" in text
-    assert "Живой текст со старыми номерами" in text and "ОБ.200" in text
+    assert "Живой текст со старыми номерами — будет переписан" in text and "ОБ.200" in text
 
     run(engine, apply=True)
-    # После применения повторная проверка продолжает показывать этикетку и текст: их меняют отдельно.
+    # После применения этикетку перепечатывают отдельно, а живой текст уже переписан той же транзакцией.
     later = run(engine)
     assert later.renames == [] and [item.number for item in later.reprint] == ["СИ.035"]
-    assert sum(counts.changed for counts in later.text.tables.values()) == 1
+    assert sum(counts.changed for counts in later.text.tables.values()) == 0 and later.text_rows == []
+    with Session(engine) as session:
+        note = [row.fields.get("Примечание") for row in session.scalars(select(EquipmentRecordRow))]
+        assert note == ["переход ВО.002 на стойке"]
     with Session(engine) as session, session.begin():
         _queued(session, ids["СИ.035"], "ВО.001", T0 + timedelta(days=1), _job(session, "printed", T0 + timedelta(days=1)))
     assert run(engine).reprint == []  # перепечатали с новым номером
+
+
+def test_apply_rewrites_live_text_in_the_same_transaction_and_leaves_issued_documents_frozen(engine):
+    """Прогон на копии прода: строка оборудования БД.ТК с составным ключом («us-weld-уз-сварка/1») и шаблоны операций
+    со старыми номерами. Проверка без записи перечисляет их; --apply переписывает живой текст; документ выданной ЭТК и
+    её ревизия не меняются, а запись шаблона ставит запрос автоматического обновления ЭТК (новая ревизия)."""
+    ids = _seed(engine, _row("СИ.035", "ВО", "Переход SMA"), _row("СИ.002"))
+    rows = [["Операция", "1", "Подключить переход СИ.035 к СИ.002"], ["Оборудование", "1", "Переход СИ.035", "", "", "СИ.035"]]
+    template = parse_operation_template(source_id="us-weld", title="WELD | Сварка", category="Сварка", rows=rows)
+    document = template.document()
+    with Session(engine) as session, session.begin():
+        session.add(EquipmentTemplateToolRow(template_id="us-weld-уз-сварка", position=1, tool_name="Переход СИ.035",
+                                             inventory_number="СИ.035", candidates=0))
+        session.add(OperationCardTemplateRow(id="us-weld", code="WELD", title=template.title, name=template.name,
+            category=template.category, document=document, raw_rows=rows, images=[], source_commit="frozen-source",
+            imported_at=T0, edited=deepcopy(document), edited_at=T0, edited_by="Технолог", description="Переход СИ.035"))
+        issued = ProjectTechcardRow(id=uuid4(), version=4, project="ПР1", item_index="КБ1", product_name="Сборка",
+            source_calculation="", status=TechcardStatus.ISSUED.value, revision=3,
+            document={"operations": [{"card": document}]}, manual_operation_keys=[], created_at=T0, updated_at=T0,
+            issued_at=T0, derived_hash="old-hash", inputs={"ops": []}, overrides={})
+        draft = ProjectTechcardRow(id=uuid4(), version=1, project="ПР2", item_index="КБ1", product_name="Сборка",
+            source_calculation="", status=TechcardStatus.DRAFT.value, revision=0,
+            document={"operations": [{"card": document}]}, manual_operation_keys=[], created_at=T0, updated_at=T0,
+            issued_at=None, derived_hash="", inputs={}, overrides={})
+        session.add_all([issued, draft])
+        session.flush()
+        session.add(TechcardRevisionRow(id=uuid4(), project_card_id=issued.id, revision=3, reason="Выпуск",
+            actor_name="Технолог", occurred_at=T0, document=issued.document, source="manual"))
+        issued_id, draft_id = issued.id, draft.id
+    with engine.begin() as connection:
+        connection.execute(delete(RefreshRequestRow))
+    before = snapshot(engine)
+
+    planned = run(engine)
+    assert snapshot(engine) == before
+    listed = {(table, key) for table, key, _what in planned.text_rows}
+    assert ("equipment_template_tools", "us-weld-уз-сварка/1") in listed
+    assert ("techcard_operation_templates", "us-weld") in listed and ("techcard_projects", str(draft_id)) in listed
+    assert all(key != str(issued_id) for _table, key in listed)
+    assert planned.text.tables["equipment_template_tools"].changed == 1
+    text = format_report(planned)
+    assert "Текст: equipment_template_tools | us-weld-уз-сварка/1 | Переход СИ.035" in text
+    assert "Итого строк: 3;" in text
+
+    run(engine, apply=True)
+    after = snapshot(engine)
+    with Session(engine) as session:
+        tool = session.get(EquipmentTemplateToolRow, ("us-weld-уз-сварка", 1))
+        assert (tool.tool_name, tool.inventory_number) == ("Переход ВО.001", "ВО.001")
+        stored = session.get(OperationCardTemplateRow, "us-weld")
+        assert "СИ.035" not in str(stored.edited) + str(stored.raw_rows) + stored.description
+        assert "ВО.001" in str(stored.edited) and "СИ.002" in str(stored.edited)
+        assert "СИ.035" not in str(session.get(ProjectTechcardRow, draft_id).document)
+        assert {row.reason for row in session.scalars(select(RefreshRequestRow))} >= {"template"}
+    assert [row for row in after["techcard_projects"] if row["id"] == issued_id] == [
+        row for row in before["techcard_projects"] if row["id"] == issued_id]
+    assert after["techcard_revisions"] == before["techcard_revisions"]
+    assert run(engine).text_rows == []
+    assert _numbers(engine)[ids["СИ.035"]] == ("ВО.001", 3)
+
+
+def test_an_old_number_spelled_like_a_live_one_refuses_the_whole_run(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО"), _row("ВО.010", "ВО"), _row("СИ.002"))
+    with Session(engine) as session, session.begin():
+        session.add(InstrumentNumberHistoryRow(id=uuid4(), instrument_id=ids["ВО.010"], old_number="си.2",
+                                               new_number="ВО.010", renamed_at=T0, actor="Ручная правка"))
+    before = snapshot(engine)
+    for apply in (False, True):
+        with pytest.raises(ValueError, match="прежний си.2 — живой СИ.002"):
+            run(engine, apply=apply)
+    assert snapshot(engine) == before
+
+
+def test_apply_queues_the_etk_refresh_itself_and_once(engine):
+    """Перенумерация без единой строки живого текста всё равно ставит запрос обновления ЭТК (номер виден в ЭТК через
+    справочник); уже ожидающий запрос той же причины не дублируется; без перенумерации запроса нет."""
+    _seed(engine, _row("СИ.035", "ВО"), _row("СИ.002"))
+    run(engine, apply=True)
+    with Session(engine) as session:
+        requests = session.scalars(select(RefreshRequestRow)).all()
+        assert [(row.reason, row.payload["tables"]) for row in requests] == [("reference", ["production_instruments"])]
+    _seed(engine, _row("СИ.036", "ВО"))
+    run(engine, apply=True)
+    run(engine, apply=True)  # нечего перенумеровывать
+    with Session(engine) as session:
+        assert len(session.scalars(select(RefreshRequestRow)).all()) == 1
+
+
+def test_issued_card_inputs_and_overrides_are_rewritten_but_its_document_is_not(engine):
+    ids = _seed(engine, _row("СИ.035", "ВО", "Переход SMA"))
+    document = {"operations": [{"card": {"rows": [["Оборудование", "Переход СИ.035"]]}}]}
+    with Session(engine) as session, session.begin():
+        card = ProjectTechcardRow(id=uuid4(), version=4, project="ПР1", item_index="КБ1", product_name="Сборка",
+            source_calculation="", status=TechcardStatus.ISSUED.value, revision=3, document=document,
+            manual_operation_keys=[], created_at=T0, updated_at=T0, issued_at=T0, derived_hash="old-hash",
+            inputs={"ops": [{"tool": {"inventory": "СИ.035"}}]}, overrides={"steps": {"k": {"text": "Переход СИ.035"}}})
+        session.add(card)
+        session.flush()
+        session.add(TechcardRevisionRow(id=uuid4(), project_card_id=card.id, revision=3, reason="Выпуск",
+            actor_name="Технолог", occurred_at=T0, document=document, source="manual"))
+        card_id = card.id
+    revisions = snapshot(engine)["techcard_revisions"]
+    planned = run(engine)
+    assert planned.text.issued_documents_to_refresh == 1
+    assert any(key == str(card_id) for _table, key, _what in planned.text_rows)
+    run(engine, apply=True)
+    with Session(engine) as session:
+        stored = session.get(ProjectTechcardRow, card_id)
+        assert stored.document == document and stored.revision == 3 and stored.status == TechcardStatus.ISSUED.value
+        assert stored.inputs == {"ops": [{"tool": {"inventory": "ВО.001"}}]}
+        assert "СИ.035" not in str(stored.overrides) and "ВО.001" in str(stored.overrides)
+        assert stored.version == 5
+    assert snapshot(engine)["techcard_revisions"] == revisions
+    assert _numbers(engine)[ids["СИ.035"]][0] == "ВО.001"
+
+
+def test_rewrite_boundaries_in_the_renumber_context(engine):
+    """Меняется только целый номер: «СИ.0101» — не СИ.101, «СИ.035.1» — другой номер (без семейных суффиксов), а
+    «СИ.035-1» — номер СИ.035 и дефис (общее правило `equipment_inventory_rewrite`: дефис — разделитель)."""
+    _seed(engine, _row("СИ.035", "ВО"), _row("СИ.101", "ВО"))
+    note = "СИ.0101; СИ.035.1; СИ.035-1; (СИ.035), СИ.101."
+    with Session(engine) as session, session.begin():
+        session.add(unit(session, "ОБ.200", kind="Оборудование", **{"Примечание": note}))
+    run(engine, apply=True)
+    with Session(engine) as session:
+        fields = session.scalars(select(EquipmentRecordRow)).one().fields
+        assert fields["Примечание"] == "СИ.0101; СИ.035.1; ВО.001-1; (ВО.001), ВО.002."
+
+
+def test_cli_reports_a_concurrent_change_cleanly(monkeypatch, capsys):
+    import app.database
+    import app.workflows.instrument_renumber as script
+
+    def refuse(*_args, **_kwargs):
+        raise ConcurrentProductionUpdate("СИ изменилось после загрузки формы")
+
+    monkeypatch.setenv("ERP_DATABASE_URL", "sqlite://")
+    monkeypatch.setattr(app.database, "build_engine", lambda url: create_engine(url))
+    monkeypatch.setattr(script, "run", refuse)
+    assert main(["--apply"]) == 2
+    assert "Не выполнено: СИ изменилось после загрузки формы" in capsys.readouterr().err
 
 
 def test_cli_requires_the_database_url(monkeypatch, capsys):
