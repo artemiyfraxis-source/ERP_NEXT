@@ -6,20 +6,22 @@ server env:
 
 - `PARTNER_PROJECTS_URL` — the feed address; none → the bridge is off;
 - `PARTNER_PROJECTS_KEY` — the bearer key (never logged, never echoed in an error);
-- `PARTNER_PROJECTS_MODE` — `off` (default) | `report` (read and report only) | `link` (link matched projects, create
-  new ones) | `full` (also overwrite the composition of linked projects).
+- `PARTNER_PROJECTS_MODE` — `off` (default) | `report` (read and report only) | `link` (keep a link row per partner
+  project, track missing ones, adopt matched unflagged projects; no kitset is written) | `full` (also apply the
+  partner composition to adopted projects and create the partner-only ones).
 
 This module is the edge: configuration, the HTTP client, one poll (`partner_projects_tick`, the worker job group
-`partner_projects`) and the CLI (`python -m app.workflows.partner_projects --dry-run [--from-file feed.json]`). The feed
-parsing, matching and writing are the techcards module's (T1 repository, T2 pure domain); they plug in at the seams
-marked SEAM below.
+`partner_projects`), the CLI (`python -m app.workflows.partner_projects --dry-run [--from-file feed.json]`) and
+`reconcile` — the feed against our kitsets and the link rows. The rules are the techcards module's (T2
+`partner_feed`: parsing, matching, missing polls, the merge; T1 `partner_link_infrastructure`: link rows and the feed
+state). Never deleted, never moved to another status, ETK never regenerated, launched tasks untouched.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 import json
@@ -28,9 +30,37 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
+
+from app.modules.production.domain import ProductionStatus
+from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.kitsets import CalcKitset, Kitset, KitsetValidationError, customer_is_placeholder
+from app.modules.techcards.partner_feed import (
+    ASSEMBLY_ADDED,
+    COMPOSITION_CHANGES,
+    RUN,
+    MatchEntry,
+    MatchReport,
+    MissingPoll,
+    PartnerFeed,
+    PartnerFeedError,
+    PartnerMerge,
+    PartnerProject,
+    match_report,
+    missing_poll,
+    parse_feed,
+    unknown_types,
+    write_from_partner,
+)
+from app.modules.techcards.partner_link_infrastructure import PartnerFeedState, PartnerProjectLink
+from app.modules.techcards.project_cards import TechcardStatus
+from app.shared.events import AuditEvent
+from app.shared.identity import Actor
 
 URL_ENV = "PARTNER_PROJECTS_URL"
 KEY_ENV = "PARTNER_PROJECTS_KEY"
@@ -140,21 +170,314 @@ class PollResult:
     report: tuple[str, ...] = ()
 
 
-# SEAM (T2 `techcards/partner_feed.py` + T1 repository): feed JSON → typed projects → match against ours → plan →
-# (link/full) write. Until they land the poll reads and counts the feed only, whatever the mode.
 Reconcile = Callable[[dict[str, Any], Mode, datetime, "sessionmaker[Session] | None", bool], tuple[str, ...]]
 
+PARTNER_WHO = "ERP партнёра"
+PARTNER_ACTOR = Actor(uuid5(NAMESPACE_URL, "erp-next:partner-projects"), PARTNER_WHO, "ERP")
+CHANGED_EVENT = "techcards.kitset_partner_changed"
+AFTER_TK_FLAG = "Состав изменён партнёром после выдачи ТК"
+# A КБ-set difference alone does not stop adoption: the merge adds the partner's new КБ and zeroes the dropped ones.
+# Every other `match_report` flag does (a number against the rules, a project the feed could not be read for, another
+# customer; a duplicate article is a rejected project).
+_KB_SET_FLAG = "КБ: "
 
-def _reconcile_count_only(feed: dict[str, Any], mode: Mode, now: datetime,
-                          sessions: sessionmaker[Session] | None, dry_run: bool) -> tuple[str, ...]:
-    return (f"проектов в ленте: {len(feed['projects'])} (сверка ещё не подключена — T1/T2)",)
+
+def _blockers(entry: MatchEntry) -> tuple[str, ...]:
+    return tuple(flag for flag in entry.flags if not flag.startswith(_KB_SET_FLAG))
+
+
+def _list(values, limit: int = 20) -> str:
+    values = list(values)
+    shown = ", ".join(values[:limit])
+    return shown + (f" и ещё {len(values) - limit}" if len(values) > limit else "")
+
+
+def _rows(count: int) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} строка"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return f"{count} строки"
+    return f"{count} строк"
+
+
+@dataclass(frozen=True)
+class _Missing:
+    poll: MissingPoll
+    links: dict[str, PartnerProjectLink]  # key → the link with this poll's counters (seen ones not yet refreshed)
+    state: PartnerFeedState
+    status: str
+
+
+def _missing(feed: PartnerFeed, links: list[PartnerProjectLink], state: PartnerFeedState | None,
+             now: datetime) -> _Missing:
+    """`missing_poll` against the stored links and feed state; the new counters and state, not written yet."""
+    seen = feed.keys
+    result = missing_poll({link.project_key: link.missing_polls for link in links}, seen,
+                          previous_size=(state.previous_size or None) if state is not None else None)
+    updated: dict[str, PartnerProjectLink] = {}
+    for link in links:
+        count = result.counts.get(link.project_key, link.missing_polls)
+        if link.project_key in seen:
+            updated[link.project_key] = replace(link, last_seen_at=now, missing_polls=0, missing_since=None)
+        elif count > 0:
+            updated[link.project_key] = replace(link, missing_polls=count, missing_since=link.missing_since or now)
+        else:
+            updated[link.project_key] = link
+    previous = state or PartnerFeedState()
+    if result.guard == "empty":
+        status = "лента пустая — пропуски не считались"
+    elif result.guard == "drop":
+        status = f"в ленте {len(seen)} проектов, было {previous.previous_size} — пропуски не считались"
+    else:
+        status = f"ок: {len(seen)} проектов"
+    new_state = PartnerFeedState(
+        previous_size=len(seen) if seen else previous.previous_size,
+        last_poll_at=now,
+        last_status=status,
+        last_nonempty_at=now if seen else previous.last_nonempty_at,
+    )
+    return _Missing(result, updated, new_state, status)
+
+
+def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mode: Mode, dry_run: bool) -> list[str]:
+    lines = [f"проектов в ленте: {len(feed.keys)}, режим «{mode.value}»" + (", без записи" if dry_run else "")]
+    short = [f"{entry.partner} ↔ {entry.ours}" for entry in report.matched_short]
+    lines.append(f"Совпали с нашими: {len(report.matched)}" + (
+        f", из них по короткому номеру {len(short)}: {_list(short)}" if short else ""))
+    partner_only = [entry.partner or entry.key for entry in report.partner_only]
+    lines.append(f"Только у партнёра (к заведению): {len(partner_only)}" + (
+        f": {_list(partner_only)}" if partner_only else ""))
+    ours_only = [entry.ours for entry in report.ours_only]
+    lines.append(f"Только у нас (не трогаем): {len(ours_only)}" + (f": {_list(ours_only)}" if ours_only else ""))
+    lines.append(f"С пометками: {len(report.flagged)}")
+    lines += [f"  {entry.partner or entry.ours or entry.key}: {'; '.join(entry.flags)}" for entry in report.flagged]
+    unknown = unknown_types(feed.projects)
+    if unknown:
+        lines.append("Неизвестные типы партнёра: " + ", ".join(
+            f"«{word or '(пусто)'}» — {_rows(count)}" for word, count in sorted(unknown.items())))
+    if feed.rejected:
+        lines.append(f"Не разобраны: {len(feed.rejected)}")
+        lines += [f"  {item.number or '(без номера)'}: {item.reason}" for item in feed.rejected]
+    result = missing.poll
+    if result.guard:
+        lines.append(f"Пропажи не считались: {missing.status}")
+    numbers = {key: link.partner_number for key, link in missing.links.items()}
+    if result.became_missing:
+        lines.append(f"Пропали из ленты (опросов подряд: 3): {_list(numbers.get(key, key) for key in result.became_missing)}")
+    if result.returned:
+        lines.append(f"Вернулись в ленту: {_list(numbers.get(key, key) for key in result.returned)}")
+    if not result.guard and not result.became_missing and not result.returned:
+        lines.append("Пропажи: новых нет")
+    return lines
+
+
+def _audit(uow, project: str, now: datetime, details: dict[str, str]) -> None:
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=PARTNER_ACTOR.id, event_type=CHANGED_EVENT, actor=PARTNER_ACTOR, occurred_at=now,
+        details={"project": project, **details},
+    ))
+
+
+def _same_kitset(left: Kitset, right: Kitset) -> bool:
+    return replace(left, version=right.version, updated_at=right.updated_at, updated_by=right.updated_by) == right
+
+
+def _changed_kbs(merge: PartnerMerge) -> list[str]:
+    return list(dict.fromkeys(change.index for change in merge.changes if change.kind in COMPOSITION_CHANGES))
+
+
+def _count(merge: PartnerMerge) -> int:
+    return sum(change.kind in COMPOSITION_CHANGES for change in merge.changes)
+
+
+def _apply(uow, project: PartnerProject, ours: str, now: datetime,
+           launched: set[str]) -> tuple[PartnerMerge, list[str]] | None:
+    """The partner composition over our kitset, saved like a calc refresh (only when it differs). A composition change
+    is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром после выдачи ТК» in
+    that event. ETK and tasks are not touched. None — our kitset is gone."""
+    current = uow.kitsets.get(ours)
+    if current is None:
+        return None
+    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now)
+    if not _same_kitset(merge.kitset, current):
+        uow.kitsets.save(merge.kitset)
+    if not merge.changed:
+        return merge, []
+    kbs = _changed_kbs(merge)
+    issued = {
+        card.item_index.strip().upper() for card in uow.techcards.for_project(current.project)
+        if card.status is TechcardStatus.ISSUED
+    }
+    hit = [kb for kb in kbs if kb.upper() in issued | launched]
+    details = {
+        "partner": project.number, "version": project.version, "kbs": ", ".join(kbs), "changes": str(_count(merge)),
+        "summary": "; ".join(
+            f"{change.index} {change.article} {change.detail}".strip()
+            for change in merge.changes if change.kind in COMPOSITION_CHANGES
+        )[:2000],
+    }
+    if hit:
+        details.update(after_tk=", ".join(hit), flag=AFTER_TK_FLAG)
+    _audit(uow, current.project, now, details)
+    return merge, hit
+
+
+def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[str]]:
+    """Our project → КБ with a launched (not cancelled) production task. Read before the write transaction."""
+    if not projects:
+        return {}
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        return {
+            project: {
+                task.item.strip().upper() for task in uow.production.for_project(project)
+                if task.status is not ProductionStatus.CANCELLED
+            }
+            for project in projects
+        }
+
+
+def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[bool, list[str]]:
+    """A partner-only project through the calc path: `load_kitset` registers it, queues shipping and the names."""
+    from app.workflows.kitset_names import KitsetNameQueue
+    from app.workflows.project_kitset import LoadKitsetCommand, load_kitset
+
+    kitset = write_from_partner(project, None, who=PARTNER_WHO, now=now).kitset
+    data = CalcKitset(project=kitset.project, customer=kitset.customer, calc_source=kitset.calc_source,
+                      assemblies=kitset.assemblies)
+    try:
+        result = load_kitset(
+            LoadKitsetCommand(data=data, number=project.number, deadline=None, ship={}, actor=PARTNER_ACTOR, now=now),
+            lambda: SqlAlchemyTechcardsUnitOfWork(sessions), lambda: SqlAlchemyProductionUnitOfWork(sessions),
+            lambda: SqlAlchemyShippingUnitOfWork(sessions), KitsetNameQueue(sessions).enqueue,
+        )
+    except KitsetValidationError as error:
+        return False, [f"  {project.number}: не заведён — {error}"]
+    notes = [f"  {project.number}: {label} — {text}" for label, text in (
+        ("реестр", result.erp_error), ("отгрузка", result.ship_error)) if text]
+    return True, notes
+
+
+def _queue_shipping(kitsets: list[Kitset], now: datetime, sessions: sessionmaker[Session]) -> list[str]:
+    from app.workflows.project_kitset import queue_kitset_shipping
+
+    notes = []
+    for kitset in kitsets:
+        try:
+            queue_kitset_shipping(kitset, PARTNER_ACTOR, now, lambda: SqlAlchemyShippingUnitOfWork(sessions))
+        except Exception as error:  # noqa: BLE001 — the queue never undoes the composition, as in load_kitset
+            notes.append(f"  {kitset.project}: отгрузка — {error}")
+    return notes
+
+
+def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: sessionmaker[Session] | None,
+              dry_run: bool) -> tuple[str, ...]:
+    """One poll's feed against our kitsets and the link rows; the report lines (Russian).
+
+    report / dry run — nothing written. link — link rows for every parsed project, the missing counters and the feed
+    state, matched projects without a blocking flag adopted. full — also: an adopted project whose partner version
+    moved gets the partner composition (`write_from_partner`, a person's values kept, saved like a calc refresh; an
+    audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
+    issued ТК or a launched task); a partner-only project without a flag is created through `load_kitset`. The link
+    rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
+    before it (its project is adopted in that transaction, a failure there is healed by the next poll)."""
+    feed = parse_feed(feed_json)
+    ours: list[Kitset] = []
+    links: list[PartnerProjectLink] = []
+    state: PartnerFeedState | None = None
+    if sessions is not None:
+        with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+            ours, links, state = uow.kitsets.list(), uow.partner_projects.list(), uow.partner_feed_state.get()
+    report = match_report(feed, ours)
+    writes = sessions is not None and not dry_run and mode in (Mode.LINK, Mode.FULL)
+    if not writes:
+        return tuple(_report_lines(feed, report, _missing(feed, links, state, now), mode, True))
+
+    entries = {entry.key: entry for entry in report.entries}
+    known = {link.project_key: link for link in links}
+    outcome: list[str] = []
+    created: set[str] = set()
+    launched: dict[str, set[str]] = {}
+    if mode is Mode.FULL:
+        for project in feed.projects:
+            entry = entries[project.key]
+            if entry.status != "partner_only" or _blockers(entry):
+                continue
+            if customer_is_placeholder(project.customer):
+                outcome.append(f"  {project.number}: не заведён — у партнёра не указан заказчик")
+                continue
+            ok, notes = _create(project, now, sessions)
+            outcome += notes
+            if ok:
+                created.add(project.key)
+        pending = [
+            entries[project.key].ours for project in feed.projects
+            if entries[project.key].ours and not _blockers(entries[project.key])
+            and (known.get(project.key) is None or known[project.key].last_applied_version != project.version)
+        ]
+        launched = _launched_kbs(pending, sessions)
+
+    adopted, applied, after_tk, ship = [], [], [], []
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        missing = _missing(feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now)
+        for project in feed.projects:
+            entry = entries[project.key]
+            link = missing.links.get(project.key)
+            if link is None:
+                link = PartnerProjectLink(
+                    project_key=project.key, partner_number=project.number, version=project.version,
+                    stage=project.stage, invoiced_at=project.invoiced_at, paid_at=project.paid_at, last_seen_at=now,
+                    created_at=now, updated_at=now,
+                )
+            link = replace(link, partner_number=project.number, version=project.version, stage=project.stage,
+                           invoiced_at=project.invoiced_at, paid_at=project.paid_at, last_seen_at=now, updated_at=now)
+            matched = entry.status in ("matched", "matched_short") and not _blockers(entry)
+            if project.key in created:
+                link = replace(link, adopted_at=link.adopted_at or now, last_applied_version=project.version)
+                adopted.append(project.number)
+            elif matched:
+                if link.adopted_at is None:
+                    link = replace(link, adopted_at=now)
+                    adopted.append(project.number)
+                if mode is Mode.FULL and link.last_applied_version != project.version:
+                    applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()))
+                    if applied_now is not None:
+                        merge, hit = applied_now
+                        if merge.changed:
+                            applied.append(f"{merge.kitset.project} ({_count(merge)})")
+                            if hit:
+                                after_tk.append(f"{merge.kitset.project} — {', '.join(hit)}")
+                            if any(change.kind in (ASSEMBLY_ADDED, RUN) for change in merge.changes):
+                                ship.append(merge.kitset)
+                        link = replace(link, last_applied_version=project.version)
+            uow.partner_projects.put(link)
+        # Rejected projects carry no version: only a link they already have is refreshed (seen, not missing).
+        for key, link in missing.links.items():
+            if feed.project(key) is None:
+                uow.partner_projects.put(link)
+        uow.partner_feed_state.put(missing.state)
+        uow.commit()
+
+    lines = _report_lines(feed, report, missing, mode, False)
+    lines.append(f"Связей с проектами партнёра: {len(feed.projects)}; взято на ведение сейчас: {len(adopted)}" + (
+        f" ({_list(adopted)})" if adopted else ""))
+    if mode is Mode.FULL:
+        lines.append(f"Заведены из ленты: {len(created)}" + (
+            f" ({_list(feed.project(key).number for key in sorted(created))})" if created else ""))
+        lines.append(f"Состав обновлён партнёром: {len(applied)}" + (f" — {_list(applied)}" if applied else ""))
+        if after_tk:
+            lines.append(f"{AFTER_TK_FLAG}: {_list(after_tk)}")
+        outcome += _queue_shipping(ship, now, sessions)
+    if outcome:
+        lines.append("Не всё прошло:")
+        lines += outcome
+    return tuple(lines)
 
 
 def poll(now: datetime, sessions: sessionmaker[Session] | None, *, config: PartnerConfig,
          client: httpx.Client | None = None, feed: dict[str, Any] | None = None, dry_run: bool = False,
-         reconcile: Reconcile = _reconcile_count_only) -> PollResult:
-    """One poll of the feed. Off → nothing (no request). 503 → a result with a warning (not raised). 401 and other feed
-    errors raise. `feed` given (the CLI `--from-file`) → no request. `dry_run` → report only, nothing written."""
+         reconcile: Reconcile = reconcile) -> PollResult:
+    """One poll of the feed. Off → nothing (no request). 503 → a result with a warning (not raised). 401, other feed
+    errors and an unreadable feed (`PartnerFeedError`) raise. `feed` given (the CLI `--from-file`) → no request. `dry_run` → report only, nothing written."""
     if not config.enabled and feed is None:
         return PollResult(mode=Mode.OFF)
     if feed is None:
@@ -201,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         sessions = sessionmaker(bind=build_engine(database_url), expire_on_commit=False, class_=Session)
     try:
         result = poll(moscow_now(), sessions, config=config, feed=feed, dry_run=True)
-    except FeedError as error:
+    except (FeedError, PartnerFeedError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1
     if result.warning:
