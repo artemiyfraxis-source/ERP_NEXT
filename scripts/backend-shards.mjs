@@ -27,10 +27,11 @@ export function readTimings(file = TIMINGS_FILE) {
 
 // files: [{ path, size }], seconds: { path: measured seconds } → array of `count` sorted path lists.
 export function planShards(files, seconds, count) {
-  const timed = files.filter((file) => seconds[file.path] > 0);
+  const measured = (file) => Object.hasOwn(seconds, file.path);
+  const timed = files.filter(measured);
   const timedBytes = timed.reduce((sum, file) => sum + file.size, 0);
   const rate = timedBytes > 0 ? timed.reduce((sum, file) => sum + seconds[file.path], 0) / timedBytes : 1;
-  const weighted = files.map((file) => ({ path: file.path, cost: seconds[file.path] > 0 ? seconds[file.path] : file.size * rate }));
+  const weighted = files.map((file) => ({ path: file.path, cost: measured(file) ? seconds[file.path] : file.size * rate }));
   weighted.sort((a, b) => b.cost - a.cost || a.path.localeCompare(b.path));
   const loads = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
   for (const file of weighted) {
