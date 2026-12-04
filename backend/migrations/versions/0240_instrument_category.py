@@ -18,7 +18,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0240_instrument_category"
-down_revision = "0237_std_figures_sto003_codes"
+down_revision = "0239_production_task_finish"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
