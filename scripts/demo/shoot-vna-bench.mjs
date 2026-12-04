@@ -88,7 +88,45 @@ const kbItem = (verdict) => ({ id: "i1", version: 6, target: kb, plan: kbPlan, c
   verdict: { code: "pass", worst_vswr: 1.08, worst_mhz: 5400, norm_vswr: 2.0, uncertainty: 0.78,
     reason: "поправка на переход СИ.054 не внесена: данные производителя не подтверждены — неопределённость расширена", final: true, ...verdict },
   refusal: null, recorded_at: null, recorded_to: null, label_instrument_id: null });
+// Экраны по рендерам 04.12.2026 (docs/design/vna-bench-2026-12-04): СИ.015 BNC розетка – BNC розетка, переходы
+// SMA–BNC подобраны по разъёмам (fixture_suggestion), кабели портов из сеанса; ready / pick / run / pass / fail / menu.
+const si015 = { kind: "instrument", instrument_id: "si-015", number: "СИ.015", name: "Переход коаксиальный BNC розетка – BNC розетка B-322", serial_number: "B-322.2" };
+const bncChoice = (id, number, measured) => ({ instrument_id: id, number, name: "Переход SMA розетка – BNC вилка", text: "SMA розетка – BNC вилка", reversed: false, measured });
+const bncChoices = [bncChoice("si-094", "СИ.094", true), bncChoice("si-095", "СИ.095", true), bncChoice("si-050", "СИ.050", false), bncChoice("si-051", "СИ.051", false)];
+const plan015 = { screen_name: "ОТК — переход", band_mhz: [1, 4000], points: 445, ifbw_hz: 1000, power_dbm: -5,
+  traces: [{ label: "КСВН S11", scale: "1,00–1,50" }, { label: "КСВН S22", scale: "1,00–1,50" }, { label: "Модуль S21", scale: "0…−0,5 дБ" }, { label: "Модуль S12", scale: "0…−0,5 дБ" }],
+  norm_vswr: 1.298, norm_source: "IEC 61169-8, табл. 9", uncertainty: 0.025,
+  connection_hint: "Сторона 1 → порт 1 через СИ.094; сторона 2 → порт 2 через СИ.095", refusal: null };
+const suggestion015 = { left: [{ instrument_id: "si-094", reversed: false }], right: [{ instrument_id: "si-095", reversed: false }],
+  choices: { left: bncChoices, right: bncChoices } };
+const cables = [{ port: 1, cable: { number: "СИ.100", name: "Кабель порта", text: "SMA вилка – N вилка, 0,6 м" }, adapter: null },
+  { port: 2, cable: { number: "СИ.101", name: "Кабель порта", text: "SMA вилка – N вилка, 0,6 м" }, adapter: null }];
+const bncTrace = (peak) => Array.from({ length: 221 }, (_, index) => {
+  const mhz = 1 + (index * 3999) / 220;
+  const base = 1.03 + 0.06 * (mhz / 4000) + 0.004 * Math.sin(mhz / 260);
+  const bump = peak ? 0.16 * Math.exp(-(((mhz - 3480) / 110) ** 2)) : 0.012 * Math.exp(-(((mhz - 3120) / 120) ** 2));
+  return { mhz: Math.round(mhz * 10) / 10, vswr: Math.round((base + bump) * 10000) / 10000 };
+});
+const chain015 = { left: [{ instrument_id: "si-094", reversed: false }], right: [{ instrument_id: "si-095", reversed: false }] };
+const cal015 = { valid: true, calibrated_at: at("10:08"), valid_until: at("14:08"), reason: null, temperatures: { vna_c: [31.0, 30.7], acm_c: 30.8 } };
+const due015 = [{ ...due[0], status: "due", due_at: at("00:00") }, due[1]];
+const session015 = (extra) => session({ operator: "Васильев А.", started_at: at("09:52"), cables, ...extra });
+const item015 = (extra) => ({ id: "i15", version: 3, target: { ...si015, ...chain015 }, plan: plan015, connections_total: 1,
+  connections: [{ no: 1, status: "passed", max_vswr: 1.142, max_mhz: 3120, measured_at: at("14:21") }], trace: bncTrace(false),
+  verdict: { code: "pass", worst_vswr: 1.142, worst_mhz: 3120, norm_vswr: 1.298, uncertainty: 0.025, reason: null, final: true },
+  refusal: null, recorded_at: at("14:21"), recorded_to: "карточка СИ.015", label_instrument_id: "si-015",
+  label_status: "queued", label_message: "Этикетка напечатана", ...extra });
 const scenarios = {
+  ready: { device, calibration: cal015, due: due015, session: session015({}) },
+  pick: { device, calibration: cal015, due: due015, session: session015({}) },
+  menu: { device, calibration: cal015, due: due015, session: session015({}) },
+  run: { device, calibration: cal015, due: due015, session: session015({ items: [item015({ connections: [{ no: 1, status: "running", max_vswr: null, max_mhz: null, measured_at: null }],
+    trace: [], verdict: null, recorded_at: null, recorded_to: null })] }) },
+  pass: { device, calibration: cal015, due: due015, session: session015({ items: [item015({})] }) },
+  fail: { device, calibration: cal015, due: due015, session: session015({ items: [item015({ trace: bncTrace(true),
+    connections: [{ no: 1, status: "failed", max_vswr: 1.411, max_mhz: 3480, measured_at: at("14:26") }],
+    verdict: { code: "fail", worst_vswr: 1.411, worst_mhz: 3480, norm_vswr: 1.298, uncertainty: 0.025, reason: null, final: true },
+    recorded_at: at("14:26"), label_status: "offline", label_message: "Принтер склада не на связи — этикетка не напечатана" })] }) },
   "held-before": { device, calibration: validCal, due, session: session({ items: [kbItem({})] }) },
   held: { device, calibration: validCal, due, session: session({ items: [kbItem({ confirmation_needed: true, confirmation_text: heldWhy })] }) },
   "held-confirmed": { device, calibration: validCal, due, session: session({ items: [kbItem({ confirmation_needed: false, confirmation_text: null,
@@ -168,19 +206,32 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
     const kbScenario = scenario === "kb" || scenario.startsWith("held");
-    const body = url.pathname.endsWith("/resolve") ? { candidates: [kbScenario ? kb : target] } : url.pathname.endsWith("/plan")
-      ? (scenario === "pair" ? pairPlan : scenario.startsWith("held") ? kbPlan : plan)
+    const render = ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario);
+    const sent = route.request().postDataJSON?.() ?? null;
+    const body = url.pathname.endsWith("/resolve") ? { candidates: [render ? si015 : kbScenario ? kb : target] } : url.pathname.endsWith("/plan")
+      ? (render ? (sent?.target?.left === undefined && sent?.target?.right === undefined ? { ...plan015, fixture_suggestion: suggestion015 } : plan015)
+        : scenario === "pair" ? pairPlan : scenario.startsWith("held") ? kbPlan : plan)
       : url.pathname.endsWith("/screens") ? { screens } : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
-  await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && scenario.startsWith("fixture-")
-    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ instruments: fixtureList }) }) : route.fallback());
+  const renderFixtures = [["si-094", "СИ.094", "Переход SMA розетка – BNC вилка"], ["si-095", "СИ.095", "Переход SMA розетка – BNC вилка"]]
+    .map(([id, inventory_number, name]) => ({ id, inventory_number, name, files: [{ id: `${id}-f`, kind: "Прочее", file_name: `${inventory_number}.s2p`, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" }] }));
+  await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && (scenario.startsWith("fixture-") || ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario))
+    ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ instruments: [...fixtureList, ...renderFixtures] }) }) : route.fallback());
   const names = (process.env.VNA_SCENARIOS || "idle,steps,border,checks,kb,screens,screen-edit").split(",");
   for (const name of names) {
     scenario = name;
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
     await page.locator(".analyser-card .vna-bench").first().waitFor({ timeout: 15000 }).catch(async (error) => { await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}-fail.png`) }); throw error; });
     if (name === "series") await page.getByRole("table", { name: "Подключения" }).waitFor();
+    if (["ready", "pick", "menu"].includes(name)) {
+      await page.getByLabel("Скан этикетки или номер").fill("СИ.015");
+      await page.getByRole("button", { name: "Найти" }).click();
+      await page.getByText("подобран по разъёмам").first().waitFor();
+    }
+    if (["run", "pass", "fail"].includes(name)) await page.getByRole("group", { name: "Цепочка подключения" }).waitFor();
+    if (name === "pick") await page.locator(".vna-replace > summary").first().click();
+    if (name === "menu") await page.locator(".vna-head .vna-more > summary").click();
     if (name === "border" || name === "kb") {
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();

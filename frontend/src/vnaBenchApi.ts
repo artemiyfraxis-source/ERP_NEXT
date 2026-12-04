@@ -159,6 +159,15 @@ export interface VnaBenchPlan {
   pair_choices?: VnaBenchAdapterChoice[] | null;
   /** Серия чужого разъёма пары («BNC») — для строки «меры серии … ещё не закуплены»; без неё — «этой серии». */
   pair_series?: string | null;
+  /** СИ без выбранной цепочки (владелец 04.12.2026): подбор переходов по разъёмам — выбор плана по сторонам и что ещё
+   *  подходит (снятые первыми). Только в ответе «план», в замер не пишется; оператор может заменить. */
+  fixture_suggestion?: VnaBenchFixtureSuggestion | null;
+}
+
+export interface VnaBenchFixtureChoice { instrument_id: string; number: string; name: string; text: string; reversed: boolean; measured: boolean }
+export interface VnaBenchFixtureSuggestion {
+  left: VnaBenchFixture[]; right: VnaBenchFixture[];
+  choices: { left: VnaBenchFixtureChoice[]; right: VnaBenchFixtureChoice[] };
 }
 
 export interface VnaBenchAdapterChoice { instrument_id: string; number: string; name: string; text: string }
@@ -304,7 +313,12 @@ export interface VnaBenchSession {
   profile?: VnaBenchProfile | null;
   /** Переходы, которые оператор поставил на кабели порта 1 / 2: действуют на все следующие изделия сеанса. */
   ports?: { port1?: string | null; port2?: string | null };
+  /** Стенд по портам: кабель порта и постоянный переход на нём — для цепочки подключения на экране. */
+  cables?: VnaBenchCable[];
 }
+
+export interface VnaBenchCablePart { number: string; name: string; text: string }
+export interface VnaBenchCable { port: number; cable: VnaBenchCablePart | null; adapter: VnaBenchCablePart | null }
 
 /* «Характеристика мер» SMA-MF06 (СИ.004) на Planar: два прохода с калибровкой АКМ — «до 3 ГГц» и «3–6 ГГц» на сетке
    1 МГц; меры «вилка» — через оснастку розетка–розетка, снятую на той же калибровке. Сервер хранит снятое в сеансе,

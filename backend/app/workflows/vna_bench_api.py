@@ -1257,7 +1257,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
                        view_screen_id=_view_screen_id(row),
-                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {},
+                       profile=_profile_view(row), ports=row.snapshot.get("ports") or {}, cables=_bench_cables(uow, row),
                        command=_command_view(row, commands),
                        items=[_item_view(uow, repository, row, r, runs, items, commands) for r in runs if r["kind"] in ITEMS],
                        checks=[_check_view(uow, row, r, runs, items, commands) for r in runs if r["kind"] in CHECK_NAMES],
@@ -3107,8 +3107,80 @@ def plan(session_id: UUID, payload: PlanInput, principal: Person, now: Now, fact
     with _refusals():
         kb_plan = _kb_plan(factory, session_id, principal, now, payload.target, techcards_factory, refs_factory)
         with factory() as uow:
-            return _plan(uow, _owned(uow, session_id, principal), payload.target, lambda: _coax_refs(refs_factory), now,
-                         kb_plan)[0]
+            row = _owned(uow, session_id, principal)
+            card_ = _plan(uow, row, payload.target, lambda: _coax_refs(refs_factory), now, kb_plan)[0]
+            suggestion = _fixture_suggestion(uow, row, payload.target)
+            # Only in the response, never in the run: the stored plan of a measurement stays as it was.
+            return {**card_, "fixture_suggestion": suggestion} if suggestion is not None else card_
+
+
+def _fixture_suggestion(uow, row, target: Target) -> dict | None:
+    """Read-only (owner 04.12.2026): the stand adapters a СИ may sit on, per side, between the calibration plane (the
+    cable end or the permanent port adapter) and the item's face — measured ones first — and the planner's pick
+    (the first measured, one adapter per side, never the same on both). A side whose faces mate gets []. None — not a
+    plain СИ in an «ОТК — переход» session with no chain chosen (the operator's chain or a pair stays as given)."""
+    if (target.kind != "instrument" or target.instrument_id is None or target.pair_with is not None
+            or row.snapshot.get("profile_kind") != "adapter" or any(_side_chain(target, s) for s in ("left", "right"))):
+        return None
+    item = uow.instruments.get(target.instrument_id)
+    if item is None:
+        return None
+    registry = RfRepository(uow.session)
+    details = registry.list()
+    item_rf = details.get(item.id)
+    permanent = _snapshot_permanent(row.snapshot)
+    ids = [i for i, d in details.items() if d.role == "adapter" and i != item.id and str(i) not in permanent
+           and len(d.interfaces) == 2 and not _is_sma_ff(d)]
+    cards = {c.id: c for c in uow.session.scalars(select(ProductionInstrumentRow).where(
+        ProductionInstrumentRow.id.in_(ids)))} if ids else {}
+    measured = {i for i, _ in registry.latest_characterization_file_ids(ids)} if ids else set()
+    choices: dict[str, list[dict]] = {}
+    chain: dict[str, list[dict]] = {}
+    for index, side in enumerate(("left", "right")):
+        cables = row.snapshot.get("cables") or ()
+        plane_end = _plane_end(cables[index]) if len(cables) > index else None
+        plane = _end_face(details.get(UUID(plane_end["instrument_id"])), plane_end["end"]) if plane_end else None
+        face = _end_face(item_rf, "A" if side == "left" else "B")
+        found = []
+        if plane and face and not _mates(plane, face):
+            for instrument_id, card_ in cards.items():
+                faces = [_face(p) for p in details[instrument_id].interfaces]
+                # Not reversed: the left fixture's side 1 (А) faces port 1, the right one's side 2 (Б) faces port 2.
+                outer, inner = (faces[0], faces[1]) if side == "left" else (faces[1], faces[0])
+                if _mates(plane, outer) and _mates(inner, face):
+                    reversed_ = False
+                elif _mates(plane, inner) and _mates(outer, face):
+                    reversed_ = True
+                else:
+                    continue
+                found.append(dict(instrument_id=str(instrument_id), number=card_.inventory_number, name=card_.name,
+                                  text=" – ".join(_face_text(f) for f in faces), reversed=reversed_,
+                                  measured=instrument_id in measured))
+            found.sort(key=lambda c: (not c["measured"], c["number"]))
+        choices[side] = found
+        taken = {c["instrument_id"] for picked in chain.values() for c in picked}
+        pick = next((c for c in found if c["measured"] and c["instrument_id"] not in taken), None)
+        chain[side] = [dict(instrument_id=pick["instrument_id"], reversed=pick["reversed"])] if pick else []
+    return dict(left=chain["left"], right=chain["right"], choices=choices)
+
+
+def _bench_cables(uow, row) -> list[dict]:
+    """The stand as the screen draws it (owner 04.12.2026): per port its cable and the permanent port adapter, with
+    the registry faces; read-only."""
+    registry = RfRepository(uow.session)
+    out = []
+    for index, cable in enumerate(row.snapshot.get("cables") or ()):
+        def view(instrument_id, number=None):
+            if not instrument_id:
+                return None
+            card_ = uow.session.get(ProductionInstrumentRow, UUID(str(instrument_id)))
+            faces = [_face(p) for p in ((registry.get(card_.id) if card_ else None) or RfDetails()).interfaces]
+            return dict(number=(card_.inventory_number if card_ else number) or "", name=card_.name if card_ else "",
+                        text=" – ".join(_face_text(f) for f in faces if f[0]))
+        adapter = cable.get("port_adapter") or {}
+        out.append(dict(port=index + 1, cable=view(cable.get("instrument_id"), cable.get("inventory_number")),
+                        adapter=view(adapter.get("instrument_id"), adapter.get("inventory_number"))))
+    return out
 
 
 def _gates(uow, row, now, kind):
