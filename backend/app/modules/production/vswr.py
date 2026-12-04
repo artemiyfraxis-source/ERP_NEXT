@@ -27,7 +27,7 @@ from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
 from .domain import ProductionValidationError
-from .instrument_norms import uncertainty_for, vna_model, vswr_resolvable
+from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from .traceability import SerialStatus
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 
@@ -360,6 +360,11 @@ def point_uncertainty(instrument, points, peak: Decimal, mhz: Decimal, limit: De
     return (chosen[1], chosen[2]) if chosen else (allowance, mhz)
 
 
+def repeat_spread(repeat_set) -> float | None:
+    """Разброс повторных подключений сборки по набору повтора (`repeat_set`); None - меньше двух подключений."""
+    return vswr_spread(entry["max_vswr"] for entry in repeat_set or ())
+
+
 def decide_by_rule(
     peak: Decimal, mhz: Decimal, limit: Decimal, allowance: Decimal | None, previous: Sequence[VswrMeasurement],
     vna_allowance: Decimal | None = None,
@@ -378,12 +383,13 @@ def decide_by_rule(
         done = ({"attempt": origin.attempt, "max_vswr": float(origin.max_vswr), "max_vswr_mhz": float(origin.max_vswr_mhz),
                  "uncertainty": float(origin.uncertainty)},) if origin.uncertainty is not None else ()
         current = {"attempt": None, "max_vswr": float(peak), "max_vswr_mhz": float(mhz), "uncertainty": float(allowance)}
+        spread = f", разброс {spread_text(vswr_spread((float(origin.max_vswr), float(peak))))}"
         if peak > limit + allowance:
             return (VswrVerdict.FAIL, f"Перемер: КСВН {_vswr_text(peak)} выше нормы {_vswr_text(limit)} "
-                    f"с погрешностью ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+                    f"с погрешностью ВАЦ ±{_vswr_text(allowance)}{spread}", origin.id, (*done, current))
         if peak < limit - allowance:
             return (VswrVerdict.PASS, f"Перемер: КСВН {_vswr_text(peak)} ниже нормы {_vswr_text(limit)} "
-                    f"за вычетом погрешности ВАЦ ±{_vswr_text(allowance)}", origin.id, (*done, current))
+                    f"за вычетом погрешности ВАЦ ±{_vswr_text(allowance)}{spread}", origin.id, (*done, current))
         return (VswrVerdict.BORDER, f"На границе допуска — {CONTROLLER_DECISION_TEXT}", origin.id, ())
     # 13.3 п. 5 is about the VNA's own accuracy: an adapter's widening (`allowance` − `vna_allowance`) never turns the
     # ±U zone off — that would let a cancelling reflection pass by the norm alone.
@@ -795,7 +801,8 @@ def border_decision(
                   "uncertainty": float(item.uncertainty) if item.uncertainty is not None else None} for item in repeats)
     limit = _vswr_text(latest.norm_vswr_max) if latest.norm_vswr_max is not None else "—"
     reason = (f"Решение контролёра: {BORDER_DECISION_TEXT[accept]} — перемер тоже на границе допуска "
-              f"(КСВН {_vswr_text(latest.max_vswr)} на {_mhz_text(latest.max_vswr_mhz)} МГц, норма {limit})")
+              f"(КСВН {_vswr_text(latest.max_vswr)} на {_mhz_text(latest.max_vswr_mhz)} МГц, норма {limit}"
+              + (f", разброс {spread_text(repeat_spread(done))}" if repeat_spread(done) is not None else "") + ")")
     decision = VswrMeasurement(
         id=uuid4(), serial_id=serial.id, attempt=uow.vswr.next_attempt(serial.id), instrument_id=latest.instrument_id,
         band_from_mhz=latest.band_from_mhz, band_to_mhz=latest.band_to_mhz, max_vswr=latest.max_vswr,
