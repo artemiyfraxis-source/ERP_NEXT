@@ -122,7 +122,7 @@ Describe 'Принтер документов: МФУ на USB и задания
     }
     It 'в очереди: только задания ERP, каждое один раз, не больше 50' {
         $rows = @([pscustomobject]@{ DocumentName = 'Microsoft Word - отчёт.docx' },
-            [pscustomobject]@{ DocumentName = 'ERP: Паспорт.pdf · erp-print-0F4BD68E1C2D4E5F8A9B0123456789AB' },
+            [pscustomobject]@{ DocumentName = 'ERP: erp-print-0F4BD68E1C2D4E5F8A9B0123456789AB · Паспорт.pdf' },
             [pscustomobject]@{ DocumentName = 'C:\Temp\erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab.pdf' },
             [pscustomobject]@{ DocumentName = 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab0.pdf' })
         $rows += @(1..60 | ForEach-Object { [pscustomobject]@{ DocumentName = 'erp-print-' + [guid]::NewGuid().ToString('N') + '.pdf' } })
@@ -145,7 +145,7 @@ Describe 'Принтер документов: МФУ на USB и задания
             $process
         }
         Invoke-SumatraPrint -Exe 'C:\s.exe' -PrinterName 'Canon' -Bytes $script:PdfBytes -Copies 1 -Title 't' -JobId $job
-        $script:SumatraArgs[-1] | Should Match 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab\.pdf"$'
+        $script:SumatraArgs[-1] | Should Match 'erp-print-0f4bd68e1c2d4e5f8a9b0123456789ab-[0-9a-f]{6}\.pdf"$'
     }
     It 'отчёт серверу несёт connected и queued очереди документов' {
         $script:VnaControlInitialized = $false; $script:HeartbeatDevices = $null; $script:DocumentPrinterName = ''

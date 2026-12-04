@@ -570,7 +570,7 @@ function Test-UsbPrinterConnected {
         ([string]$_).EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) }).Count
 }
 
-# Задания ERP, ещё лежащие в очереди Windows: файл для SumatraPDF называется erp-print-<id задания без дефисов>.pdf,
+# Задания ERP, ещё лежащие в очереди Windows: файл для SumatraPDF называется erp-print-<id задания без дефисов>-<хвост>.pdf,
 # движок Windows ставит тот же знак в имя документа. Не больше 50; очередь не прочитана — пустой список.
 function Get-QueuedErpJobIds {
     param([string]$PrinterName)
@@ -2904,7 +2904,7 @@ function Invoke-DocumentPrint {
         # Только для проверки на ПК разработчика: «Microsoft Print to PDF» без окна выбора файла.
         if ($ToFile) { $print.PrinterSettings.PrintToFile = $true; $print.PrinterSettings.PrintFileName = $ToFile }
         # 2.15.1: знак задания в имени документа — агент узнаёт его в очереди Windows (Get-QueuedErpJobIds).
-        $print.DocumentName = "ERP: $Title · $(Get-ErpPrintMark $JobId)"
+        $print.DocumentName = "ERP: $(Get-ErpPrintMark $JobId) · $Title"  # знак первым: драйвер может обрезать длинное имя
         $print.PrintController = New-Object Drawing.Printing.StandardPrintController
         $print.add_QueryPageSettings({
             param($sender, $e)
@@ -3031,7 +3031,8 @@ function Invoke-SumatraPrint {
     # Имя очереди уходит в командную строку в кавычках: кавычка в нём сломала бы аргументы — не печатаем.
     if ($PrinterName.Contains('"')) { throw "Имя принтера «$PrinterName» содержит кавычку — SumatraPDF его не получит" }
     # 2.15.1: имя файла — имя документа в очереди Windows; в нём id задания ERP (Get-QueuedErpJobIds).
-    $file = Join-Path ([IO.Path]::GetTempPath()) ((Get-ErpPrintMark $JobId) + '.pdf')
+    # Случайный хвост: повтор того же задания не упирается в файл, ещё занятый прерванным SumatraPDF.
+    $file = Join-Path ([IO.Path]::GetTempPath()) ((Get-ErpPrintMark $JobId) + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.pdf')
     [IO.File]::WriteAllBytes($file, $Bytes)
     try {
         $settings = Get-SumatraSettings -Copies $Copies -Duplex:$Duplex -Color:$Color
