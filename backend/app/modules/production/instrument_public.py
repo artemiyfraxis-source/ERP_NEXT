@@ -8,11 +8,12 @@ from urllib.parse import urlsplit
 from .instrument_control import CONTROL_INTERVAL_MONTHS, RECHECK_MATINGS, ControlDue, control_due, recheck_text
 from .instrument_characterization import Application, Characterization, application, connector_line, impedance_warning, number
 from .instrument_norms import (Assessment, ItemSpec, LossAssessment, LossUncertainty, Uncertainty, ghz_text, item_spec,
-                               REPEAT_TEXT, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
+                               REPEAT_TEXT, _num, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
 from .instrument_serials import article_of
 from .rf_interfaces import RfDetails, ROLE_LABELS, is_adapter_name, parse_interfaces
 from .traceability import InstrumentKind, MeasurementInstrument
 from .vna_files import VnaTrace, _decode
+from .vna_pair_split import RUSSIAN_PREFIX, SplitInfo, split_info, split_widening
 
 # Owner 18.11: the general director approves the conclusion by hand; no name is stored.
 APPROVER_ROLE = "Генеральный директор"
@@ -26,6 +27,8 @@ class PublicMeasurement:
     calibration: str
     conditions: tuple[str, ...]
     chain: str = ""
+    split: SplitInfo | None = None   # the file is a half of a back-to-back pair (T6): an estimate with a widened U
+    method: str = ""                 # its whitelisted Russian comment line
 
     def points(self, name: str):
         return next(trace.points for trace in self.traces if trace.name == name)
@@ -84,6 +87,7 @@ class PassportConclusion:
 
 
 _SERIAL = r"([A-Za-z0-9-]{1,32})"
+_SPLIT_TAIL = r": пара с СИ\.\d{1,6}, \|Γ\| стыка ≤ [\d,]+, потери ±[\d,]+ дБ"
 _TEMPERATURE = r"([+-]?\d{1,3}(?:\.\d{1,3})?(?:/[+-]?\d{1,3}(?:\.\d{1,3})?){0,3})"
 # Переходы цепочки — по инв. №: прежние «СИ.035» и новые записи своей категории «ВО.001» (0240).
 _CHAIN_NUMBER = r"(?:СИ|ИО|ВО)\.\d{1,6}"
@@ -92,7 +96,7 @@ CHAIN_COMMENT = re.compile(
 
 
 def _public_measurement(measurement: Characterization) -> PublicMeasurement:
-    instrument, calibration, conditions, chain = "", "", (), ""
+    instrument, calibration, conditions, chain, method = "", "", (), "", ""
     for comment in measurement.comments:
         # Exact structured records emitted by the VNA tool. Unknown free text is never copied.
         if match := re.fullmatch(r"VNA serial=" + _SERIAL + r"; ACM serial=" + _SERIAL, comment):
@@ -115,7 +119,30 @@ def _public_measurement(measurement: Characterization) -> PublicMeasurement:
                           "Температура АКМ: " + match[2].replace(".", ",") + " °C")
         elif match := CHAIN_COMMENT.fullmatch(comment):
             chain = match[1]
-    return PublicMeasurement(measurement.measured_on, measurement.traces, instrument, calibration, conditions, chain)
+        elif re.fullmatch(re.escape(RUSSIAN_PREFIX) + _SPLIT_TAIL, comment):
+            method = comment
+    split = split_info(measurement)
+    if split:  # the partner's card and file ids stay private; the public projection keeps the numbers only
+        split = replace(split, partner_id=None, partner_file_id=None)
+    return PublicMeasurement(measurement.measured_on, measurement.traces, instrument, calibration, conditions, chain,
+                             split, method if split else "")
+
+
+def split_method_line(passport: "PublicPassport") -> str:
+    """«Способ: по делению пары с СИ.051 (оценка), U ±0,0xx / ±0,0x дБ» for a file marked as a split half, else "".
+    U = the VNA's U at the norm value + the split widening (`split_widening`); a part with no VNA U is left out."""
+    measured, check, loss = passport.measurement, passport.norm_check, passport.loss_check
+    info = measured.split if measured else None
+    if info is None:
+        return ""
+    partner = f" с {info.partner_number}" if re.fullmatch(r"СИ\.\d{1,6}", info.partner_number) else ""
+    text = f"по делению пары{partner} (оценка)"
+    parts = []
+    if check is not None and check.uncertainty is not None and check.limit:
+        parts.append("±" + spread_text(check.uncertainty + float(split_widening(info, check.limit).vswr)))
+    if loss is not None and loss.uncertainty_db is not None:
+        parts.append(f"±{_num(loss.uncertainty_db + float(split_widening(info, 1.0).loss_db), 3)} дБ")
+    return text + (", U " + " / ".join(parts) if parts else "")
 
 
 def _manufacturer(rf: RfDetails) -> str:
@@ -220,8 +247,12 @@ def conclusion(passport: PublicPassport) -> PassportConclusion | None:
     result = "; ".join(filter(None, (check.brief, loss.brief if loss else "")))
     if result:
         lines.append(("Результат", result))
+    if usage.vswr_spread is not None:
+        lines.append(("Разброс повторных подключений", spread_text(usage.vswr_spread)))
     if usage.fit_line:
         lines.append(("", usage.fit_line))
+    if method := split_method_line(passport):
+        lines.append(("Способ", method))
     lines.append(("Методика", norms_data()["method"]["code"]))
     verdict = combined_verdict(check, loss)
     return PassportConclusion("Заключение", verdict, "", tuple(lines),
@@ -269,7 +300,8 @@ def public_measurement_download(content: bytes, measured: PublicMeasurement) -> 
     newline = "\r\n" if "\r\n" in text else "\n"
     header = ["! " + label + ": " + value for label, value in (
         ("Прибор", measured.instrument), ("Калибровка", measured.calibration),
-        ("Условия", "; ".join(measured.conditions)), ("Цепь", measured.chain)) if value]
+        ("Условия", "; ".join(measured.conditions)), ("Цепь", measured.chain),
+        ("Способ", measured.method)) if value]
     body = []
     for line in text.splitlines(keepends=True):
         if line.lstrip().startswith("!"):

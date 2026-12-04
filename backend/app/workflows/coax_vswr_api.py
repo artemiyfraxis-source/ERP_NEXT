@@ -40,6 +40,7 @@ from app.modules.production.vswr import (
     list_vswr_for_serial,
     list_vswr_for_task,
     record_vswr,
+    repeat_spread,
     required_ends,
     vswr_file,
 )
@@ -357,6 +358,7 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
         "repeat_of": str(item.repeat_of) if item.repeat_of is not None else None, "repeat_set": list(item.repeat_set),
+        "vswr_spread": repeat_spread(item.repeat_set),
         "inspector": {"id": str(item.inspector_id), "name": item.inspector_name},
         "measured_at": item.measured_at.isoformat(),
         "file_name": item.file_name, "points": item.points, "file_meta": item.file_meta,
@@ -774,6 +776,40 @@ def serial_passport_pdf(
     content, file_name = passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position,
                                          issued_by=principal.actor.name, now=now)
     return file_response(content, file_name, download=download)
+
+
+class ReissuePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/tasks/{task_id}/serials/{position}/passport/reissue")
+def serial_passport_reissue(
+    task_id: UUID, position: int, payload: ReissuePayload,
+    principal: Annotated[Principal, Depends(production_quality_principal)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+) -> dict:
+    """Перевыпуск выданного паспорта новой версией по тому же замеру (раздел «ОТК» на правку; администратор — всегда):
+    PDF строится заново нынешним построителем, прежние версии остаются в архиве, причина и «версия было → стало» — в
+    журнале. Паспорта в архиве нет — 409."""
+    from .coax_passport_archive import REASON_REQUIRED, ReissueRefused, reissue_pdf
+    from .item_passport import serial_passport as passport_of
+
+    task = _task(uow_factory, task_id)
+    with uow_factory() as uow:
+        serial = uow.serials.by_position(task.id, position)
+    if serial is None:
+        raise HTTPException(status_code=404, detail="Изделия с таким номером нет")
+    passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
+    try:
+        return reissue_pdf(uow_factory, serial.id, passport, actor=principal.actor, reason=payload.reason, now=now,
+                           task=task)
+    except ReissueRefused as error:
+        raise HTTPException(status_code=422 if str(error) == REASON_REQUIRED else 409, detail=str(error)) from error
 
 
 NO_MEASUREMENT = "Паспорт выдаётся после замера КСВН изделия или выборки партии"

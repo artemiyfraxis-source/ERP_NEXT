@@ -155,7 +155,9 @@ class Uow:
 
 
 def principal(person, *, full_access=False, **changes):
-    values = dict(actor=person.actor, email="", roles=frozenset({"admin" if full_access else "staff"}), permissions={})
+    # «Наладка оборудования» on edit (eqsetup, 0238): the section opens the routes, these rules decide the rest.
+    values = dict(actor=person.actor, email="", roles=frozenset({"admin" if full_access else "staff"}),
+                  permissions={"eqsetup": "edit"})
     values.update(changes)
     return Principal(**values)
 

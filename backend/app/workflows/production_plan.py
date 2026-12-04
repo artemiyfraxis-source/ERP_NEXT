@@ -254,7 +254,7 @@ def kit_stage_facts(
     return facts, marks
 
 
-def _final_pieces(
+def final_pieces(
     live: Mapping[UUID, ProductionTask], boxes: Iterable[ProductionBox], counts: Callable[[ProductionBox], bool],
 ) -> dict[UUID, Decimal | None]:
     """Штуки коробок последней операции по заданию (только коробки, где ``counts``); None — у коробки нет штук в
@@ -311,7 +311,7 @@ def _made_runs(
     больше тиража задания (коробка без штук в фактах — всё задание). Отменённые не считаются."""
     live = _live(tasks)
     running = {task_id: task for task_id, task in live.items() if task.status is ProductionStatus.RUNNING}
-    pieces = _final_pieces(running, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
+    pieces = final_pieces(running, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
     return _covered_runs(live, pieces, runs, done_counts=True)
 
 
@@ -319,7 +319,7 @@ def _at_qc(tasks: tuple[ProductionTask, ...], boxes: Iterable[ProductionBox], in
     """КБ, у которых ОТК уже есть что проверять или он проверил: коробка последней операции живого (не отменённого)
     задания в очереди ОТК (сдана монтажником / подтверждена) или проверенная ОТК."""
     live = _live(tasks)
-    pieces = _final_pieces(live, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
+    pieces = final_pieces(live, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in inspected)
     return {kit_stage_key(live[task_id].project, live[task_id].item) for task_id in pieces}
 
 
@@ -329,7 +329,7 @@ def _inspected_runs(
     """КБ, весь тираж которых проверил ОТК — этап «ОТК пройден»: Σ штук проверенных коробок последней операции (не
     больше тиража задания) дошла до тиража КБ. «Выполнено» без проверенных коробок не считается."""
     live = _live(tasks)
-    return _covered_runs(live, _final_pieces(live, boxes, lambda box: box.id in inspected), runs, done_counts=False)
+    return _covered_runs(live, final_pieces(live, boxes, lambda box: box.id in inspected), runs, done_counts=False)
 
 
 def issued_runs(cards: Iterable, kitsets: Iterable[Kitset]) -> dict[str, int]:

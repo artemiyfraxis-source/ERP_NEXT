@@ -647,6 +647,8 @@ class MarkPayload(BaseModel):
     preview_token: str = Field(default="", max_length=64)
     # Подтверждена отмена заданий с выполненной работой; без него такая смена — 409 со списком.
     confirm_cancel: bool = False
+    # Перевод в «ОТК», хотя не всё сделано / не всё в коробках: подтверждён человеком; без него — 409 `not_ready`.
+    confirm_not_ready: bool = False
 
 
 class KbProgressPayload(BaseModel):
@@ -655,14 +657,14 @@ class KbProgressPayload(BaseModel):
     expected_run: StrictInt = Field(gt=0)
 
 
-def _stage_state(request: Request, kitset: Kitset, kb: str = "") -> flow.ProjectStageState:
+def _stage_state(request: Request, kitset: Kitset, kb: str = "", value: str = "") -> flow.ProjectStageState:
     factory = production_factory(request)
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     return flow.load_project_stage_state(
         kitset.project, production=factory, techcards=techcards_factory(request),
         fulfillment=fulfillment_factory(request), shipping=shipping_factory(request),
-        item_indexes=[assembly.index for assembly in kitset.assemblies], kb=kb,
+        item_indexes=[assembly.index for assembly in kitset.assemblies], kb=kb, value=value,
     )
 
 
@@ -678,7 +680,7 @@ def status_preview(
     что закроется (`close`: задания цеха, заявки на комплектацию, резервы) и что останется с причиной (`keep`),
     итоги, `preview_token` для записи, нужна ли причина."""
     kitset = _kitset(request, project)
-    return _run(lambda: flow.preview_project_stage(_stage_state(request, kitset, kb), value, kb))
+    return _run(lambda: flow.preview_project_stage(_stage_state(request, kitset, kb, value), value, kb))
 
 
 @router.get("/{project}/progress/{kb}")
@@ -723,7 +725,8 @@ def mark(
         change = _run(lambda: flow.change_project_stage(flow.ChangeProjectStageCommand(
             project=kitset.project, value=payload.value, kb=payload.kb, reason=payload.reason or payload.text,
             actor=principal.actor, now=now, preview_token=payload.preview_token, confirm_cancel=payload.confirm_cancel,
-        ), _stage_state(request, kitset, payload.kb), factory))
+            confirm_not_ready=payload.confirm_not_ready,
+        ), _stage_state(request, kitset, payload.kb, payload.value), factory))
         last = change.events[-1] if change.events else None
         return {
             "msg": stage_plan_message(change.plan), "change": change.payload(),
@@ -749,6 +752,8 @@ class StatusPayload(BaseModel):
     preview_token: str = Field(default="", max_length=64)
     # Этап: подтверждена отмена заданий с выполненной работой; без него такая смена — 409 со списком.
     confirm_cancel: bool = False
+    # Перевод в «ОТК», хотя не всё сделано / не всё в коробках: подтверждён человеком; без него — 409 `not_ready`.
+    confirm_not_ready: bool = False
 
 
 @router.post("/{project}/status")
@@ -772,6 +777,7 @@ def change_status(
         text=(payload.reason or payload.text) if stage else payload.text, actor=principal.actor, now=now,
         preview_token=payload.preview_token if stage else "", field=payload.field,
         confirm_cancel=payload.confirm_cancel if stage else False,
+        confirm_not_ready=payload.confirm_not_ready if stage else False,
     ), factory, techcards=techcards_factory(request), fulfillment=fulfillment_factory(request),
         shipping=shipping_factory(request)))
     if isinstance(result, flow.ProjectStageChange):

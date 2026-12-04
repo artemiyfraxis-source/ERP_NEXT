@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
-                                                   SqlAlchemyProductionUnitOfWork)
+                                                   SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork)
 from app.modules.production.instrument_concession_infrastructure import InstrumentConcessionRow
 from app.modules.production.mating_infrastructure import InstrumentMatingRow
 from app.modules.production.rf_infrastructure import RfRepository
@@ -240,6 +240,10 @@ def env(capture, monkeypatch):  # noqa: F811
     admin, agent, clock, sessions = capture
     control_heartbeat(agent)
     monkeypatch.setattr(app.state, "production_uow_factory", lambda: SqlAlchemyProductionUnitOfWork(sessions), raising=False)
+    # The bench GETs (state, history, targets, passport) read through the read-only unit of work: any write, flush or
+    # row lock on their path raises here instead of being swallowed.
+    monkeypatch.setattr(app.state, "production_read_uow_factory", lambda: SqlAlchemyProductionReadUnitOfWork(sessions),
+                        raising=False)
     ids = dict(acm=uuid4(), cable1=uuid4(), cable2=uuid4(), dut=uuid4(), standard=uuid4(), kit=uuid4())
     vna = UUID(S2_INSTRUMENT)
     with sessions() as session:
@@ -938,6 +942,59 @@ def test_abort_returns_the_device_and_frees_the_lease(env):
     assert post(env, "/sessions")["session"]["status"] == "open"
 
 
+def _claimed_and_lost(env):
+    """A measurement command the agent claimed and never answered, past its lost-answer fence."""
+    view = measure(env, calibrate(env))
+    command = env["stub"].poll()
+    assert command is not None and command["session_id"] == view["session"]["id"]
+    env["clock"].now += timedelta(minutes=30)
+    return view, command
+
+
+def test_state_poll_turns_a_lost_claimed_command_into_recovery(env):
+    view, command = _claimed_and_lost(env)
+    after = state(env)
+    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
+    assert "Ответ ВАЦ потерян" in after["session"]["error"]
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
+
+
+def test_a_lost_command_of_a_session_that_moved_on_still_ends_in_recovery(env):
+    """The session's version changed after the claim: expiry used to refuse it for good (409 on every poll, abort and
+    close), so the session never reached recovery. Now the lost command becomes uncertain and the session recovers."""
+    view, command = _claimed_and_lost(env)
+    with env["sessions"]() as session:
+        row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
+        row.version += 1
+        session.commit()
+    after = state(env)
+    assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] == "recovery_required"
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "uncertain"
+    post(env, session_path(after, "/abort"), {"version": after["session"]["version"]})   # the way out is open
+
+
+def test_state_poll_survives_a_busy_lock_during_expiry(env, monkeypatch):
+    """The writer could not take the lock: the poll still shows the read-only state; the next poll retries."""
+    from app.modules.production.resource_claims import ResourcesBusy
+    from app.workflows import vna_bench_api
+
+    view, command = _claimed_and_lost(env)
+
+    def busy(*_args, **_kwargs):
+        raise ResourcesBusy("занято")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vna_bench_api, "_expire", busy)
+        after = state(env)
+        assert after["session"]["id"] == view["session"]["id"] and after["session"]["state"] != "recovery_required"
+        state(env)
+    with env["sessions"]() as session:
+        assert session.get(VnaCommandRow, UUID(command["id"])).status == "claimed"
+    assert state(env)["session"]["state"] == "recovery_required"
+
+
 def _stuck(env, view, operator_id=None):
     with env["sessions"]() as session:
         row = session.get(VnaSessionRow, UUID(view["session"]["id"]))
@@ -1011,6 +1068,206 @@ def test_an_admin_recovers_someone_elses_stuck_session_once(env):
     assert _events(env, "production.vna_bench_session_stopped_by_admin") == 1
     env["stub"].drive()
     assert state(env)["session"] is None
+
+
+# ---- «Закрыть без ВАЦ» (04.12.2026): a stopped session whose VNA is gone --------------------------------------------
+
+def _vna_gone(env, *, minutes=11, version="2.15.0"):
+    """The VNA is unplugged on the session's PC for `minutes`; the agent there keeps reporting (with `version`)."""
+    data = dict(machine_id="pc-1", pc_name="ОТК-ВАЦ", version=version)
+    assert TestClient(app).post(HEARTBEAT, json=data, headers=env["agent"]).status_code == 200
+    env["clock"].now += timedelta(minutes=minutes)
+    assert TestClient(app).post(HEARTBEAT, json=data, headers=env["agent"]).status_code == 200
+
+
+def _stopped(env):
+    """A calibrated session stopped by «Прервать»: `aborting`, its abort queued and never taken."""
+    view = calibrate(env)
+    view = post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    assert view["session"]["state"] == "aborting" and view["session"]["command"]["state"] == "queued"
+    return view
+
+
+def _agent_status(env, session_id):
+    response = TestClient(app).get(f"/api/stock/vna/sessions/{session_id}",
+                                   headers={**env["agent"], "X-Agent-Machine-Id": "pc-1"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _restored_locally(env, session_id, serial=SERIAL, sta="a" * 64, ckit="b" * 64):
+    return TestClient(app).post(f"/api/stock/vna/sessions/{session_id}/restored-locally",
+                                json=dict(serial=serial, sta_sha256=sta, ckit_sha256=ckit),
+                                headers={**env["agent"], "X-Agent-Machine-Id": "pc-1"})
+
+
+def _close_without_vna(env, view, expect=200):
+    return post(env, session_path(view, "/close-without-vna"), {"version": view["session"]["version"]}, expect)
+
+
+def test_a_stopped_session_waiting_for_a_gone_vna_is_closed_without_it_and_fences_the_instrument(env):
+    view = _stopped(env)
+    session_id = view["session"]["id"]
+    _vna_gone(env)
+    view = state(env)
+    assert view["device"]["vna_online"] is False
+    assert view["session"]["can_close_without_vna"] is True and view["session"]["close_without_vna_reason"] is None
+    closed = _close_without_vna(env, view)
+    assert closed["session"] is None
+    fence = closed["restore_fence"]
+    assert fence["session_id"] == session_id and fence["can_waive_restore"] is True and fence["closed_by"]
+    assert fence["note"] == "ждёт восстановления настроек прошлого сеанса" and fence["pc"] == "ОТК-ВАЦ"
+    with env["sessions"]() as db:
+        row = db.get(VnaSessionRow, UUID(session_id))
+        assert row.state == "aborted" and row.error == "Закрыто без ВАЦ: настройки ВАЦ не восстановлены"
+        assert row.snapshot["unrestored"]["reason"] == "Закрыто без ВАЦ"
+        assert {c.op: c.status for c in db.scalars(select(VnaCommandRow).where(VnaCommandRow.op == "abort"))} == {"abort": "cancelled"}
+    assert _events(env, "production.vna_bench_closed_without_vna") == 1
+    status = _agent_status(env, session_id)
+    assert status["state"] == "aborted" and status["lease_held"] is False and status["closed_unrestored"] is True
+    # The VNA is back, but a new session waits for the agent to restore the old one's settings.
+    control_heartbeat(env["agent"], version="2.15.0")
+    refused = post(env, "/sessions", expect=409)
+    assert refused["detail"] == {"code": "vna_unrestored",
+                                 "message": "ВАЦ ждёт восстановления настроек прошлого сеанса (закрыт без ВАЦ)"}
+    assert _restored_locally(env, session_id).status_code == 200
+    assert _agent_status(env, session_id)["closed_unrestored"] is False
+    assert state(env)["restore_fence"] is None
+    assert _events(env, "production.vna_bench_restored_locally") == 1
+    assert post(env, "/sessions")["session"]["status"] == "open"
+
+
+@pytest.mark.parametrize("case", ["not_admin", "not_aborting", "claimed", "vna_online", "under_10_min", "old_agent"])
+def test_close_without_vna_refuses_each_unmet_condition(env, monkeypatch, case):
+    view = calibrate(env) if case == "not_aborting" else _stopped(env)
+    if case == "claimed":
+        assert env["stub"].poll()["op"] == "abort"   # the agent took the stop: it is in its hands now
+    if case not in ("vna_online", "claimed", "not_aborting"):
+        _vna_gone(env, minutes=5 if case == "under_10_min" else 11, version="2.14.3" if case == "old_agent" else "2.15.0")
+    view = state(env)
+    expected = {"not_admin": (403, "forbidden"), "not_aborting": (409, "stale"), "claimed": (409, "device_busy"),
+                "vna_online": (409, "vna_online"), "under_10_min": (409, "too_early"), "old_agent": (409, "agent_restore_old")}[case]
+    if case == "not_admin":
+        controller = Actor(id=uuid4(), name="Контролёр", department="ОТК")
+        with env["sessions"]() as db:   # the controller's own session: he reaches the admin gate, not a 404
+            db.get(VnaSessionRow, UUID(view["session"]["id"])).operator_id = controller.id
+            db.commit()
+        monkeypatch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+            actor=controller, email="qc@example.test", roles=frozenset({"qc"}), permissions={"quality": "edit"}))
+    else:
+        assert view["session"]["can_close_without_vna"] is False
+        if case != "not_aborting":
+            assert view["session"]["close_without_vna_reason"]
+    refused = _close_without_vna(env, view, expect=expected[0])
+    assert refused["detail"]["code"] == expected[1], refused
+    if case == "old_agent":
+        assert "2.15.0" in refused["detail"]["message"] and "2.14.3" in refused["detail"]["message"]
+    if case == "under_10_min":
+        assert "после" in refused["detail"]["message"]
+    assert _events(env, "production.vna_bench_closed_without_vna") == 0
+
+
+def test_a_vna_never_seen_on_the_pc_counts_from_the_queued_stop(env):
+    view = _stopped(env)
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    env["clock"].now += timedelta(minutes=5)
+    control_heartbeat(env["agent"], version="2.15.0")
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    assert state(env)["session"]["close_without_vna_reason"].startswith("ВАЦ пропал меньше 10 минут назад")
+    env["clock"].now += timedelta(minutes=6)
+    control_heartbeat(env["agent"], version="2.15.0")
+    with env["sessions"]() as db:
+        db.query(DeviceRow).delete()
+        db.commit()
+    assert state(env)["session"]["can_close_without_vna"] is True
+    assert _close_without_vna(env, view := state(env))["restore_fence"]["session_id"] == view["session"]["id"]
+
+
+def test_restored_locally_checks_the_session_serial_and_is_idempotent(env):
+    view = calibrate(env)
+    session_id = view["session"]["id"]
+    assert _restored_locally(env, session_id).status_code == 409   # an open session was never closed without its VNA
+    post(env, session_path(view, "/abort"), {"version": view["session"]["version"]})
+    _vna_gone(env)
+    _close_without_vna(env, state(env))
+    assert _restored_locally(env, session_id, serial="other").status_code == 409
+    assert _restored_locally(env, session_id, sta="A" * 64).status_code == 422   # the agent sends lower-case hex
+    assert _restored_locally(env, session_id).status_code == 200
+    assert _restored_locally(env, session_id).status_code == 200   # a lost answer: the same report again
+    assert _restored_locally(env, session_id, ckit="c" * 64).status_code == 409
+    assert _events(env, "production.vna_bench_restored_locally") == 1
+    with env["sessions"]() as db:
+        restored = db.get(VnaSessionRow, UUID(session_id)).snapshot["restored"]
+        assert restored == dict(serial=SERIAL, sta_sha256="a" * 64, ckit_sha256="b" * 64)
+    other_pc = TestClient(app).post(f"/api/stock/vna/sessions/{session_id}/restored-locally",
+                                    json=dict(serial=SERIAL, sta_sha256="a" * 64, ckit_sha256="b" * 64),
+                                    headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
+    assert other_pc.status_code in (403, 404, 409), other_pc.text
+
+
+def test_only_an_admin_waives_a_lost_backup_and_the_waiver_lifts_the_fence(env, monkeypatch):
+    _stopped(env)
+    _vna_gone(env)
+    fence = _close_without_vna(env, state(env))["restore_fence"]
+    body = {"version": fence["version"]}
+    with monkeypatch.context() as patch:
+        patch.setitem(app.dependency_overrides, authenticated_principal, lambda: Principal(
+            actor=Actor(id=uuid4(), name="Контролёр", department="ОТК"), email="qc@example.test",
+            roles=frozenset({"qc"}), permissions={"quality": "edit"}))
+        assert env["admin"].get(URL + "/state").json()["restore_fence"]["can_waive_restore"] is False
+        refused = post(env, f"/sessions/{fence['session_id']}/waive-restore", body, expect=403)
+        assert refused["detail"]["code"] == "forbidden"
+    assert post(env, f"/sessions/{fence['session_id']}/waive-restore", {"version": fence["version"] + 5}, expect=409)
+    waived = post(env, f"/sessions/{fence['session_id']}/waive-restore", body)
+    assert waived["restore_fence"] is None
+    assert post(env, f"/sessions/{fence['session_id']}/waive-restore", body, expect=409)["detail"]["code"] == "stale"
+    assert _events(env, "production.vna_bench_restore_waived") == 1
+    assert _agent_status(env, fence["session_id"])["closed_unrestored"] is False
+    control_heartbeat(env["agent"], version="2.15.0")
+    assert post(env, "/sessions")["session"]["status"] == "open"
+
+
+def test_the_fence_holds_for_every_way_a_session_opens(env):
+    """One helper in `create`: the bench, Arinst and the ОТК measurement session all go through it."""
+    _stopped(env)
+    _vna_gone(env)
+    _close_without_vna(env, state(env))
+    with env["sessions"]() as db:
+        repository = VnaSessionRepository(db)
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления настроек прошлого сеанса"):
+            repository.create(now=env["clock"].now, operator_id=db.scalar(select(VnaSessionRow.operator_id)),
+                              machine_id="pc-1", purpose="bench", instrument_id=UUID(S2_INSTRUMENT),
+                              instrument_serial=SERIAL, task_id=None, operation_id=None, product_position=None,
+                              snapshot={}, steps=[])
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления"):   # the same serial on another card
+            repository.refuse_unrestored(uuid4(), SERIAL)
+        repository.refuse_unrestored(uuid4(), "other")
+
+
+def test_the_fence_finds_an_unrestored_session_behind_a_later_abort(env):
+    """A later aborted session of the same VNA must not hide an earlier one still waiting for its restore."""
+    _stopped(env)
+    _vna_gone(env)
+    fence = _close_without_vna(env, state(env))["restore_fence"]
+    with env["sessions"]() as db:
+        old = db.get(VnaSessionRow, UUID(fence["session_id"]))
+        later = env["clock"].now + timedelta(minutes=5)
+        db.add(VnaSessionRow(id=uuid4(), state="aborted", version=3, step=0, created_at=later, updated_at=later,
+                             operator_id=old.operator_id, machine_id=old.machine_id, purpose=old.purpose,
+                             instrument_id=old.instrument_id, instrument_serial=old.instrument_serial, task_id=None,
+                             operation_id=None, product_position=None, snapshot={}, steps=[]))
+        db.commit()
+        repository = VnaSessionRepository(db)
+        assert repository.unrestored(UUID(S2_INSTRUMENT), SERIAL).id == old.id
+        with pytest.raises(Exception, match="ВАЦ ждёт восстановления"):
+            repository.refuse_unrestored(UUID(S2_INSTRUMENT), SERIAL)
+    assert state(env)["restore_fence"]["session_id"] == fence["session_id"]
+    control_heartbeat(env["agent"], version="2.15.0")
+    assert post(env, "/sessions", expect=409)["detail"]["code"] == "vna_unrestored"
 
 
 def test_a_lost_device_answer_is_recovered_from_the_card(env):
@@ -1407,9 +1664,10 @@ def test_adhoc_assembly_goes_through_a_characterized_adapter_or_asks_to_measure_
                                       f"{screens[-1]['args']['deembed']['ports'][0]['sha256']}",
                                       headers={**env["agent"], "X-Agent-Machine-Id": "pc-2"})
         assert foreign.status_code in (403, 409)
-    monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
+    from app.modules.production import adapter_files   # the file check shared with the КБ plan
+    monkeypatch.setattr(adapter_files, "RECHECK_MATINGS", 1)   # СТО 15.3: the next control after N matings (per end)
     assert "1 сочленений, контроль — каждые 1" in refusal()
-    monkeypatch.setattr(bench_api, "RECHECK_MATINGS", 1000)
+    monkeypatch.setattr(adapter_files, "RECHECK_MATINGS", 1000)
     env["stub"].s2vna_skew = 0.05                        # the instrument disagrees: ERP still judges, the line warns
     measure(env, state(env), target)
     env["stub"].drive()
@@ -1588,6 +1846,28 @@ def test_a_bench_session_idle_for_twelve_hours_frees_the_instrument(env):
         assert session.scalar(select(VnaSessionRow.state)) == "aborted"
     assert post(env, "/sessions")["session"]["status"] == "open"
 
+
+
+def test_bench_gets_never_open_the_writing_unit_of_work_unless_a_recovery_is_due(env, monkeypatch):
+    """The 2 s poll of /state, the journal, the target list and a passport read on the read-only unit of work: the
+    writer (production write lock) opens only for a session that really is due for recovery."""
+    calibrate(env)
+    opened = []
+    real = app.state.production_uow_factory
+    monkeypatch.setattr(app.state, "production_uow_factory", lambda: opened.append(1) or real())
+    for _ in range(3):
+        assert state(env)["session"] is not None
+    for tail in ("/history", "/targets"):
+        response = env["admin"].get(URL + tail)
+        assert response.status_code == 200, response.text
+    assert opened == []
+    env["clock"].now += timedelta(hours=12, minutes=1)
+    control_heartbeat(env["agent"])
+    assert state(env)["session"] is None   # the idle session was closed by the lazy watchdog, on the writer
+    assert opened
+    opened.clear()
+    assert state(env)["session"] is None
+    assert opened == []
 
 
 def run_monthly(env, check_id, standard_for=lambda kind: kind, stop=None):
@@ -2260,12 +2540,13 @@ def test_a_kb_whose_step_needs_more_than_4001_points_gets_its_own_session(env, m
 
 # ---- permanent port adapters СИ.006 / СИ.007 (owner, 03.12.2026) ---------------------------------------------------------
 
-def _stand_card(env, number, name, details, *, parent=None, thru_file=False):
+def _stand_card(env, number, name, details, *, parent=None, thru_file=False, quantity=1):
     """A registry accessory with RF data; optionally with an ideal-thru «Замер ВАЦ» file valid today."""
     card_id = uuid4()
     with env["sessions"]() as session:
         session.add(ProductionInstrumentRow(id=card_id, version=1, inventory_number=number, name=name,
-                    instrument_type="Оснастка", kind="Принадлежность", status="Действует", parent_id=parent, serial_number=""))
+                    instrument_type="Оснастка", kind="Принадлежность", status="Действует", parent_id=parent, serial_number="",
+                    quantity=quantity))
         session.flush()
         RfRepository(session).save(card_id, details)
         if thru_file:
@@ -2400,6 +2681,13 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
     """Prod 03.12.2026 (ПЗ-0084): every simple SMA adapter's maker data are unconfirmed (no f_max). The plan goes
     СИ.050/051 (3,5 F–F, with files) + an unconfirmed SMA m–m СИ.054/055 (no file, `norm_id`). → (task id, stand ids,
     port adapter ids, chains)."""
+    built = _sma_assembly(env, monkeypatch, norm_id)
+    return built["task_id"], built["stand"], built["permanent"], built["chains"]
+
+
+def _sma_assembly(env, monkeypatch, norm_id, *, confirmed=False):
+    """As `_unconfirmed_sma_assembly`; `confirmed` — СИ.054/055 have confirmed maker data (18 ГГц). The plan is built
+    without the band rule (as before it), the bench judges the adapters itself. → its parts and the planner input."""
     from dataclasses import replace
 
     from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
@@ -2410,8 +2698,10 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
 
     permanent = _port_adapters(env)
     ff_details = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", norm_id="adp1a-35")
-    loose_ports = (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2
-    mm_details = RfDetails(loose_ports, "adapter", False, norm_id=norm_id)
+    loose_ports = ((RfInterface("SMA", "вилка", "штырь", 50, 18, True, "Паспорт"),) * 2 if confirmed else
+                   (RfInterface("SMA", "вилка", "штырь", 50, None, False, ""),) * 2)
+    mm_details = (RfDetails(loose_ports, "adapter", True, "Паспорт", 0, norm_id=norm_id) if confirmed
+                  else RfDetails(loose_ports, "adapter", False, norm_id=norm_id))
     stand = {number: _stand_card(env, number, "Переходник SMA–SMA S-311", details, thru_file=number in ("СИ.050", "СИ.051"))
              for number, details in (("СИ.050", ff_details), ("СИ.051", ff_details), ("СИ.054", mm_details),
                                      ("СИ.055", mm_details))}
@@ -2427,7 +2717,12 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
         rf = (RfDetails((plan_port("3.5mm", False),) * 2, "adapter", True, "Паспорт", 0) if number in ("СИ.050", "СИ.051")
               else mm_details)
         # The plan is built as if the norm covered the band; the bench judges the norm itself.
-        assets.append(RfAsset(card_id, number, rf, 1, number=number, gamma_basis="норма"))
+        asset_ = RfAsset(card_id, number, rf, 1, number=number, gamma_basis="" if confirmed else "норма")
+        if confirmed and number in ("СИ.050", "СИ.051"):
+            # as `vna_plan` reads the cards: the thru file 10 МГц – 18 ГГц corrects them, the norm ADP1A is theirs
+            asset_ = replace(asset_, rf=replace(rf, norm_id="adp1a-35"), file_band_ghz=(0.01, 18),
+                             characterization_file_id=uuid4())
+        assets.append(asset_)
     chains = plan_connections(vna, (plan_port("SMA", False), plan_port("SMA", False)), assets, (0.001, 6))
     assert chains["status"] == "qualified" and not chains["problems"], chains
     task_id, operation_id = uuid4(), uuid4()
@@ -2443,7 +2738,8 @@ def _unconfirmed_sma_assembly(env, monkeypatch, norm_id):
     monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
     monkeypatch.setattr(bench_api, "_task_etk", lambda *args: (None, {"current_revision": 3}, None))
     monkeypatch.setattr(bench_api, "task_norm", lambda *args: plan_data["profile"]["norm"])
-    return task_id, stand, permanent, chains
+    return dict(task_id=task_id, stand=stand, permanent=permanent, chains=chains, vna=vna, assets=assets,
+                plan_data=plan_data)
 
 
 def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_without_their_correction(env, monkeypatch):
@@ -2474,7 +2770,183 @@ def test_an_unconfirmed_adapter_whose_norm_misses_part_of_the_band_is_refused(en
     task_id, *_ = _unconfirmed_sma_assembly(env, monkeypatch, "mil-55339-55")
     refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
     assert refused["code"] == "adapter_uncharacterized"
-    assert refused["message"].startswith("Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия (от 0,001 ГГц)")
+    assert refused["message"].startswith(
+        "Переход стенда СИ.054: ни файл, ни норма не покрывают полосу изделия 1 МГц–6 ГГц: файла замера нет, норма "
+        "MIL-PRF-55339/55 — 0,5–27 ГГц; не покрыто 1 МГц–0,5 ГГц — вклад перехода в КСВН не оценить")
+
+
+def test_the_plan_gives_the_bench_refusal_for_a_confirmed_mil_55339_adapter(env, monkeypatch):
+    """Planner == bench: a CONFIRMED SMA m–m whose norm (MIL-PRF-55339/55) starts at 0,5 ГГц and with no file stays
+    uncorrected and unbounded below 0,5 ГГц. The bench refused it while the plan said «готово»; with the shared rule
+    (`adapter_band`) the plan refuses with the very text the bench gives, and the bench gives it from the plan."""
+    from app.modules.production.vna_planner import plan_connections
+    from app.workflows import vna_bench_api as bench_api
+    from tests.production.test_vna_planner import port as plan_port
+
+    built = _sma_assembly(env, monkeypatch, "mil-55339-55", confirmed=True)
+    assert built["chains"]["status"] == "qualified" and not built["chains"].get("unconfirmed_adapters")
+    bench_refusal = post(env, "/sessions", {"assembly": {"task_id": str(built["task_id"])}}, expect=409)["detail"]
+    assert bench_refusal["code"] == "adapter_uncharacterized"
+    planned = plan_connections(built["vna"], (plan_port("SMA", False), plan_port("SMA", False)), built["assets"],
+                               (0.001, 6), band_rule=True)
+    assert planned["status"] == "blocked" and planned["problems"][:2] == planned["band_refusals"]
+    assert [r.split(":")[0] for r in planned["band_refusals"]] == ["Переход стенда СИ.054", "Переход стенда СИ.055"]
+    assert bench_refusal["message"] == planned["band_refusals"][0]
+    assert "не покрыто 1 МГц–0,5 ГГц" in bench_refusal["message"]
+    # the bench opened from the plan that refuses: the same code, the plan's reasons
+    plan_data = {**built["plan_data"], "status": "blocked", "chains": planned}
+    monkeypatch.setattr(bench_api, "vna_plan", lambda *args: deepcopy(plan_data))
+    refused = post(env, "/sessions", {"assembly": {"task_id": str(built["task_id"])}}, expect=409)["detail"]
+    assert refused == dict(refused, code="adapter_uncharacterized", message="; ".join(planned["band_refusals"]))
+
+
+def test_a_pooled_card_file_neither_corrects_nor_bounds_a_stand_adapter(monkeypatch):
+    """The registry binds a file to a card, never to one of its pieces: on a card of 3 pieces the bench takes the file
+    neither for the correction nor for the |Γ| bound — with no norm the adapter is refused, naming the card."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.modules.production.adapter_band import pooled_file_text
+    from app.workflows import vna_bench_api as bench_api
+
+    points = grid(dict(start_hz=1e6, stop_hz=6e9, points=201))
+    file = SimpleNamespace(id=uuid4(), file_name="Замер ВАЦ S50180, АКМ, 01.12.2026, СИ.060.s2p",
+                           content=touchstone(points, [0.05 + 0j] * len(points), [1 + 0j] * len(points)))
+    monkeypatch.setattr(bench_api, "_latest_file", lambda _uow, _card_id: file)
+    rf = RfDetails((port(), port()), "adapter", False)          # unconfirmed: never corrected, bounded by its file
+
+    def judged(quantity):
+        adapter = {}
+        card = SimpleNamespace(id=uuid4(), inventory_number="СИ.060", quantity=quantity, name="Переход",
+                               doc_designation="")
+        bench_api._judge_adapter(None, adapter, card, rf, date(2026, 12, 4), (1e6, 6e9), points, None, "S50180")
+        return adapter
+
+    one = judged(1)
+    assert not one["correction"] and one["gamma_source"] == "файл" and one["gamma_bound"] > 0
+    pooled = judged(3)
+    assert not pooled["correction"] and pooled["reason"] == pooled_file_text(3) and pooled["gamma_bound"] is None
+    assert "файл карточки на 3 шт. не привязан к экземпляру, норма не назначена; не покрыто 1 МГц–6 ГГц" in (
+        bench_api._unbounded_text(pooled))
+    # a pooled card WITHOUT a file is not told about a file it does not have
+    monkeypatch.setattr(bench_api, "_latest_file", lambda _uow, _card_id: None)
+    bare = judged(3)
+    assert "не привязан к экземпляру" not in bare["reason"] + bench_api._unbounded_text(bare)
+
+
+# ---- the REAL КБ plan (`vna_plan`) against the bench, mil-55339 simple adapters in the registry -------------------------
+
+def _thru_file(env, card_id, number, start_hz, day):
+    """An ideal-thru «Замер ВАЦ» file of the card from `start_hz` to 18 ГГц, measured on `day`."""
+    points = grid(dict(start_hz=start_hz, stop_hz=18e9, points=1601))
+    with env["sessions"]() as session:
+        session.add(ProductionInstrumentFileRow(
+            id=uuid4(), instrument_id=card_id, kind="Прочее", file_name=f"Замер ВАЦ S50180, АКМ, {day:%d.%m.%Y}, {number}.s2p",
+            content=touchstone(points, [0j] * len(points), [1 + 0j] * len(points)), uploaded_at=env["clock"].now,
+            uploaded_by=session.scalar(select(IdentityUserRow.id))))
+        session.commit()
+
+
+def _real_plan_setup(env, monkeypatch, simple):
+    """The registry as `vna_plan` reads it: ACM and cables with f_min, permanent СИ.006/007 (3,5 M–F), СИ.050/051
+    (3,5 F–F, valid thru files from 10 МГц, ADP1A norm) and the confirmed SMA m–m `simple` cards — (number, quantity) —
+    with the norm MIL-PRF-55339/55 (from 0,5 ГГц). The КБ: SMA розетка on both sides, band 1–3000 МГц. → task id."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from app.modules.production.infrastructure import ProductionOperationRow, ProductionTaskRow
+    from app.workflows import vna_bench_api as bench_api
+    from app.workflows import vna_plan_api
+    from app.workflows.coax_vswr_api import CoaxRefs
+    from tests.workflows.test_coax_vswr_api import NORM
+
+    with env["sessions"]() as session:
+        rf = RfRepository(session)
+        for key in ("acm", "cable1", "cable2"):
+            current = rf.get(env["ids"][key])
+            # the port cables end in 3,5 мм вилка: СИ.006/007 sit on them with their розетка, the plane is their вилка
+            ends = (port("N"), port()) if key != "acm" else current.interfaces
+            rf.save(env["ids"][key], replace(current, f_min_ghz=0.0, interfaces=ends))
+        session.commit()
+    precise = RfDetails((port(), port(male=False)), "adapter", True, "Паспорт", 0, norm_id="adp1a-35")
+    for number in ("СИ.006", "СИ.007"):
+        _stand_card(env, number, "Переход ADP1A-35M-35F", precise, parent=UUID(S2_INSTRUMENT))
+    ff = RfDetails((port(male=False), port(male=False)), "adapter", True, "Паспорт", 0, norm_id="adp1a-35")
+    for number in ("СИ.050", "СИ.051"):
+        _thru_file(env, _stand_card(env, number, "Переход ADP1A-35F-35F", ff), number, 10e6, env["clock"].now)
+    sma = RfInterface("SMA", "вилка", "штырь", 50, 18, True, "Паспорт")
+    mil = RfDetails((sma, sma), "adapter", True, "Паспорт", 0, norm_id="mil-55339-55")
+    cards = {number: _stand_card(env, number, "Переходник SMA–SMA", mil, quantity=quantity) for number, quantity in simple}
+    task_id, operation_id = uuid4(), uuid4()
+    with env["sessions"]() as session:
+        session.add(ProductionTaskRow(id=task_id, number="VNA-R", source_idempotency_key="vna-r", source_fingerprint="x",
+                    version=1, created_at=env["clock"].now, project="Тест", item="КБ", name="Кабель", quantity=1,
+                    status="Запущено", launched_by="Admin"))
+        session.flush()
+        session.add(ProductionOperationRow(id=operation_id, task_id=task_id, position=1, code="VSWR", stage="Контроль",
+                    description="Контроль КСВН", seconds_per_unit=1, setup_seconds=1, norm_seconds=2))
+        session.commit()
+    norm = {**NORM, "bandMhz": [1, 3000]}
+    rows = tuple({"coaxArticle": article, "coaxType": "SMA female", "Волновое сопротивление, Ом": "50", "Частота до, ГГц": "18"}
+                 for article in ("SMA-F-1", "SMA-F-2"))
+    coax = SimpleNamespace(name="RG-316", name_key="RG316", aliases=(), params={"velocity_pct": 70, "impedance_ohm": 50})
+    for module in (vna_plan_api, bench_api):
+        monkeypatch.setattr(module, "_task_etk", lambda *args: ({}, {"current_revision": 3}, None))
+        monkeypatch.setattr(module, "task_norm", lambda *args: norm)
+    monkeypatch.setattr(vna_plan_api, "coax_config", lambda document: {"sideA": {"article": "SMA-F-1"},
+                                                                      "sideB": {"article": "SMA-F-2"}})
+    monkeypatch.setattr(vna_plan_api, "cable_card", lambda cards_, name: cards_[0])
+    monkeypatch.setattr(CoaxRefs, "get", lambda self: (rows, (coax,), ()))
+    return task_id, operation_id, cards
+
+
+def _real_plan(env, task_id, operation_id):
+    from app.workflows.vna_plan_api import vna_plan
+
+    return vna_plan(task_id, operation_id, UUID(S2_INSTRUMENT), None, env["clock"].now, app.state.production_uow_factory,
+                    None, None)
+
+
+def _bench_judges(env, card_id, band_hz=(1e6, 3e9)):
+    """What the bench itself says of this card standing first after СИ.050/051 (corrected) — `_judge_adapter`."""
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.shared.clock import MOSCOW, as_utc
+    from app.workflows import vna_bench_api as bench_api
+
+    with SqlAlchemyProductionUnitOfWork(env["sessions"]) as uow:
+        card, rf = bench_api._card(uow, card_id)
+        adapter = {}
+        points = [band_hz[0] + (band_hz[1] - band_hz[0]) * i / 400 for i in range(401)]
+        today = as_utc(env["clock"].now).astimezone(MOSCOW).date()
+        bench_api._judge_adapter(uow, adapter, card, rf, today, band_hz, points, None, "S50180")
+    return adapter, f"Переход стенда {card.inventory_number}: {bench_api._unbounded_text(adapter)}"
+
+
+@pytest.mark.parametrize("variant", ["no_file", "pooled_file", "expired_file"])
+def test_the_real_plan_refuses_a_mil_55339_adapter_with_the_bench_reason(env, monkeypatch, variant):
+    """Review of f3f998c: the REAL `vna_plan` over the registry gives the very reason the bench gives for the same КБ."""
+    simple = [("СИ.054", 2)] if variant == "pooled_file" else [("СИ.054", 1), ("СИ.055", 1)]
+    task_id, operation_id, cards = _real_plan_setup(env, monkeypatch, simple)
+    if variant == "pooled_file":
+        _thru_file(env, cards["СИ.054"], "СИ.054", 1e6, env["clock"].now)
+    if variant == "expired_file":
+        for number, card_id in cards.items():   # from 10 МГц: it would correct (held down to 1 МГц) if it still held
+            _thru_file(env, card_id, number, 10e6, env["clock"].now - timedelta(days=400))
+    plan = _real_plan(env, task_id, operation_id)
+    chains = plan["chains"]
+    assert plan["status"] == "blocked" and chains["status"] == "blocked", chains
+    adapter, bench_text = _bench_judges(env, cards["СИ.054"])
+    assert not adapter["correction"] and chains["band_refusals"][0] == bench_text
+    if variant == "no_file":
+        assert "файла замера нет, норма MIL-PRF-55339/55 — 0,5–27 ГГц; не покрыто 1 МГц–0,5 ГГц" in bench_text
+    if variant == "pooled_file":
+        assert "файл карточки на 2 шт. не привязан к экземпляру" in bench_text and len(chains["band_refusals"]) == 1
+    if variant == "expired_file":
+        assert "старше 12 мес." in adapter["reason"] and f"(без поправки: {adapter['reason']})" in bench_text
+        assert "не покрыто 1–10 МГц" in bench_text
+    refused = post(env, "/sessions", {"assembly": {"task_id": str(task_id)}}, expect=409)["detail"]
+    assert refused["code"] == "adapter_uncharacterized" and refused["message"] == "; ".join(chains["band_refusals"])
+    assert refused["message"].startswith(bench_text)
 
 
 def test_an_adhoc_sma_assembly_needs_35_ff_first_and_never_offers_sma_ff(env, monkeypatch):

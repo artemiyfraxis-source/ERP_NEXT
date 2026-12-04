@@ -123,13 +123,13 @@ it("puts the selected object's screen on the VNA before «Измерить» in 
 });
 
 it("loads the fixture chain for the last measured object without another scan", async () => {
-  const restored = { ...si035, left: { instrument_id: "si-009", reversed: true } };
+  const restored = { ...si035, left: { instrument_id: "si-009", reversed: true } as never };  // старый ответ сервера: один объект
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: restored })] }) }));
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [instrument("si-009", "СИ.009", ["СИ.009.s2p"])] });
   render(<VnaBench canEdit />);
   fireEvent.click(await screen.findByText(/^Оснастка и частота/));
-  const left = screen.getByLabelText("Оснастка слева (к порту 1)");
+  const left = screen.getByLabelText("1) Оснастка слева");
   await waitFor(() => expect(within(left).getByRole("option", { name: "СИ.009 · Переход СИ.009" })).toBeInTheDocument());
   expect(left).toHaveValue("si-009");
   expect(screen.getByLabelText("сторона 2 к ВАЦ")).toBeChecked();
@@ -419,18 +419,84 @@ it("finds an adapter, shows its plan card with the fixture chain and the suggest
   expect(screen.getByText("ЖДЁТ ЗАМЕРА")).toBeInTheDocument();
 
   fireEvent.click(screen.getByText(/^Оснастка и частота/));
-  const left = screen.getByLabelText("Оснастка слева (к порту 1)");
+  const left = screen.getByLabelText(/^Оснастка слева/);
   await waitFor(() => expect(within(left).getAllByRole("option").map((option) => option.textContent))
     .toEqual(["нет — напрямую", "СИ.009 · Переход СИ.009", "СИ.008 · Переход СИ.008"]));
   fireEvent.change(left, { target: { value: "si-009" } });
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: false } }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: false }] }));
   fireEvent.click(screen.getByLabelText("сторона 2 к ВАЦ"));
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: true } }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: true }] }));
   const top = screen.getByLabelText(/Верхняя частота, ГГц/);
   expect(top).toHaveAttribute("placeholder", "18");
   fireEvent.change(top, { target: { value: "6" } });
   fireEvent.keyDown(top, { key: "Enter" });
-  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: { instrument_id: "si-009", reversed: true }, fmax_ghz: 6 }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-009", reversed: true }], fmax_ghz: 6 }));
+});
+
+async function openChain(sessionTarget: VnaBenchTarget, fixtureList: ReturnType<typeof instrument>[]) {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: sessionTarget, verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true } })] }) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: fixtureList });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByText(/^Оснастка и частота/));
+  return planned;
+}
+const chainFixtures = () => [instrument("si-008", "СИ.008", ["СИ.008.s2p"]), instrument("si-009", "СИ.009", ["СИ.009.s2p"]),
+  instrument("si-041", "СИ.041", ["СИ.041.s2p"]), instrument("si-042", "СИ.042", ["СИ.042.s2p"]), instrument("si-035", "СИ.035", ["СИ.035.s2p"])];
+
+const optionTexts = (select: HTMLElement) => within(select).getAllByRole("option").map((option) => option.textContent);
+
+it("builds a chain on one side: adds and removes rows, sends an ordered array with reversed", async () => {
+  const planned = await openChain(si035, chainFixtures());
+  await screen.findAllByRole("option", { name: "СИ.008 · Переход СИ.008" });
+  fireEvent.change(screen.getByLabelText(/^Оснастка слева/), { target: { value: "si-008" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: false }] }));
+  fireEvent.click(screen.getAllByRole("button", { name: "+ переход" })[0]);
+  fireEvent.change(await screen.findByLabelText(/^2\) Оснастка слева/), { target: { value: "si-041" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [
+    { instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: false }] }));
+  fireEvent.click(screen.getAllByLabelText("сторона 2 к ВАЦ")[1]);
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [
+    { instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: true }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать оснастку 1 слева" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-041", reversed: true }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать оснастку 1 слева" }));
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: null }));
+  expect(screen.getByText("Оснастка и частота · напрямую")).toBeInTheDocument();
+});
+
+it("excludes the item and fixtures chosen on either side from the options", async () => {
+  const chosen = { ...si035, left: [{ instrument_id: "si-008", reversed: false }], right: [{ instrument_id: "si-009", reversed: true }] };
+  await openChain(chosen, chainFixtures());
+  await screen.findAllByRole("option", { name: "СИ.041 · Переход СИ.041" });
+  const left = screen.getByLabelText(/^1\) Оснастка слева/);
+  const right = screen.getByLabelText(/^1\) Оснастка справа/);
+  // СИ.035 — измеряемое изделие; СИ.009 занят справа, СИ.008 — слева; свой выбор остаётся в списке.
+  expect(optionTexts(left)).toEqual(["СИ.008 · Переход СИ.008", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+  expect(optionTexts(right)).toEqual(["СИ.009 · Переход СИ.009", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+  fireEvent.click(screen.getAllByRole("button", { name: "+ переход" })[0]);
+  expect(optionTexts(screen.getByLabelText(/^2\) Оснастка слева/))).toEqual(["выберите переход", "СИ.041 · Переход СИ.041", "СИ.042 · Переход СИ.042"]);
+});
+
+it("allows at most three fixtures per side and counts them in the summary", async () => {
+  const three = { ...si035, left: [{ instrument_id: "si-008", reversed: false }, { instrument_id: "si-009", reversed: false }, { instrument_id: "si-041", reversed: false }],
+    right: [{ instrument_id: "si-042", reversed: true }] };
+  await openChain(three, chainFixtures());
+  expect(await screen.findByText("Оснастка и частота · с оснасткой (4)")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "+ переход" })).toHaveLength(1);  // слева три — кнопки нет, справа можно
+  expect(screen.getByRole("group", { name: "Порт 1 → изделие" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Порт 2 → изделие" })).toBeInTheDocument();
+});
+
+it("renders an old plan target with a single fixture object and rewrites it as a list on change", async () => {
+  const old = { ...si035, left: { instrument_id: "si-008", reversed: true }, right: null } as unknown as VnaBenchTarget;
+  const planned = await openChain(old, chainFixtures());
+  expect(await screen.findByText("Оснастка и частота · с оснасткой (1)")).toBeInTheDocument();
+  expect(screen.getByLabelText(/^1\) Оснастка слева/)).toHaveValue("si-008");
+  expect(screen.getByLabelText("сторона 2 к ВАЦ")).toBeChecked();
+  fireEvent.change(screen.getByLabelText(/^Оснастка справа/), { target: { value: "si-042" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, left: [{ instrument_id: "si-008", reversed: true }],
+    right: [{ instrument_id: "si-042", reversed: false }] }));
 });
 
 it("measures a ready adapter with the chosen chain", async () => {
@@ -514,12 +580,19 @@ it("records a final adapter verdict and prints its label", async () => {
     connections: [{ no: 1, status: "passed", max_vswr: 1.04, max_mhz: 18000, measured_at: null }],
     verdict: { code: "pass", worst_vswr: 1.04, worst_mhz: 18000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true },
   });
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [done] }) }));
+  // The server is one source of truth: a late plan makes the screen call «preview», which must answer the state as it is
+  // now (recorded or not) — a fixed unrecorded answer made the test depend on whether the plan beat the «Сохранить» click.
+  let server = state({ session: session({ steps: allPassed, items: [done] }) });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => server);
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => server);
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
-  const record = vi.spyOn(vnaBenchApi, "record").mockResolvedValue(state({ session: session({ steps: allPassed,
-    items: [{ ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" }] }) }));
+  const record = vi.spyOn(vnaBenchApi, "record").mockImplementation(async () => {
+    server = state({ session: session({ steps: allPassed,
+      items: [{ ...done, recorded_at: "2026-11-19T15:10:00+03:00", recorded_to: "карточка СИ.035", label_instrument_id: "si-035" }] }) });
+    return server;
+  });
   const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue({ status: "queued", job_ids: ["j1"] });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
@@ -632,6 +705,79 @@ it("polls the state while the agent runs a command and offers to abort it", asyn
   expect(read.mock.calls.length).toBe(calls);
 });
 
+it("shows a stopped session that waits for the switched-off VNA instead of a calibration timer", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
+    device: { ...state().device, vna_online: false },
+    session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+      steps: [step("calibration", "running")] }),
+  }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ: включите ВАЦ и S2VNA/)).toBeInTheDocument();
+  expect(screen.queryByText(/Калибровка АКМ:/)).not.toBeInTheDocument();
+  expect(screen.queryByText("Идёт калибровка АКМ.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
+});
+
+// «Закрыть без ВАЦ» (04.12.2026): остановленный сеанс ждёт выключенный ВАЦ — администратор закрывает его без прибора.
+const stopped = (extra: Partial<VnaBenchSession> = {}) => state({
+  device: { ...state().device, vna_online: false },
+  session: session({ state: "aborting", owned: false, can_recover: true,
+    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" }, ...extra }),
+});
+
+it("offers an administrator «Закрыть без ВАЦ» on the stopped-session banner, with a confirm", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: true, close_without_vna_reason: null }));
+  const closeWithoutVna = vi.spyOn(vnaBenchApi, "closeWithoutVna").mockResolvedValue(state({ session: null }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
+  expect(closeWithoutVna).not.toHaveBeenCalled();
+  expect(confirm.mock.calls[0][0]).toBe("Сеанс будет закрыт без возврата настроек прибора. Настройки вернутся автоматически, "
+    + "когда ВАЦ снова подключат; до этого новый сеанс на этом приборе не откроется.");
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
+  await waitFor(() => expect(closeWithoutVna).toHaveBeenCalledWith("s1", 3));
+});
+
+it("shows an administrator why «Закрыть без ВАЦ» is not available yet, and nothing to others", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false,
+    close_without_vna_reason: "ВАЦ пропал меньше 10 минут назад — закрыть без ВАЦ можно после 03.12 15:22 МСК" }));
+  const { unmount } = render(<VnaBench canEdit />);
+  expect(await screen.findByText(/закрыть без ВАЦ можно после 03.12 15:22 МСК/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
+  unmount();
+  // Не администратор: сервер не даёт ни флага, ни причины — на баннере только ожидание ВАЦ.
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false, close_without_vna_reason: null }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/закрыть без ВАЦ можно/)).not.toBeInTheDocument();
+});
+
+it("keeps the instrument fenced after «Закрыть без ВАЦ» and lets an administrator waive a lost backup", async () => {
+  const fence = { session_id: "s0", version: 7, closed_at: "2026-12-03T15:31:00+03:00", closed_by: "Артемий", pc: "ОТК-121",
+    note: "ждёт восстановления настроек прошлого сеанса", can_waive_restore: true };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: fence }));
+  const waive = vi.spyOn(vnaBenchApi, "waiveRestore").mockResolvedValue(state({ session: null, restore_fence: null }));
+  const { unmount } = render(<VnaBench canEdit />);
+  expect(await screen.findByText(/ВАЦ ждёт восстановления настроек прошлого сеанса: сеанс закрыт без ВАЦ 03.12 15:31 \(Артемий\)/))
+    .toBeInTheDocument();
+  expect(screen.getByText(/когда ВАЦ подключат к ПК ОТК-121/)).toBeInTheDocument();
+  expect(screen.getByText(/ПК ОТК-121 занят управлением ВАЦ — сканы на нём ждут\./)).toBeInTheDocument();
+  const label = "Резервная копия настроек утеряна — снять блокировку (проверьте настройки ВАЦ вручную)";
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(waive).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(waive).toHaveBeenCalledWith("s0", 7));
+  unmount();
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: null, restore_fence: { ...fence, can_waive_restore: false } }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/ВАЦ ждёт восстановления настроек прошлого сеанса/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument();
+});
+
 it("lists the weekly and monthly checks with due dates and guides a monthly check by the server's phases", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, checks: [{
     id: "c1", version: 2, kind: "monthly", status: "running", result_text: null, refusal: null, started_at: "2026-11-19T15:00:00+03:00", finished_at: null,
@@ -697,7 +843,11 @@ it("is switched on only when the server answers the bench state", async () => {
 it("measures the same object again after a final verdict, with its chain", async () => {
   const done = item({ connections: [{ no: 1, status: "failed", max_vswr: 1.2, max_mhz: 9000, measured_at: null }],
     verdict: { code: "fail", worst_vswr: 1.2, worst_mhz: 9000, norm_vswr: 1.06, uncertainty: 0.012, reason: null, final: true } });
-  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [done] }) }));
+  // The server is one source of truth: a late plan makes the screen call «preview», which must answer the state as it is
+  // now (recorded or not) — a fixed unrecorded answer made the test depend on whether the plan beat the «Сохранить» click.
+  let server = state({ session: session({ steps: allPassed, items: [done] }) });
+  vi.spyOn(vnaBenchApi, "state").mockImplementation(async () => server);
+  vi.spyOn(vnaBenchApi, "preview").mockImplementation(async () => server);
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [si035] });
   vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
@@ -899,4 +1049,78 @@ it("keeps three decimals in the connections table when the repeats differ visibl
   expect(await screen.findByText(/разброс 0,0030/)).toBeInTheDocument();
   const rows = screen.getByRole("table", { name: "Подключения" }).querySelectorAll("tbody td.num:nth-child(2)");
   expect([...rows].map((cell) => cell.textContent)).toEqual(["1,061", "1,064", "1,062"]);
+});
+
+// Парный переход (деление пары): СИ.050 (SMA→BNC) + СИ.051 (BNC→SMA).
+const pairPlan: VnaBenchPlan = { ...plan, pair_series: "BNC", pair_choices: [{ instrument_id: "si-051", number: "СИ.051", name: "Переход BNC–SMA", text: "BNC" }] };
+const pairVerdict = { code: "pass" as const, worst_vswr: 1.08, worst_mhz: 3100, norm_vswr: 1.15, uncertainty: 0.02, reason: null, final: true };
+
+it("offers the pair select from plan.pair_choices and sends pair_with; none removes it", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035, verdict: pairVerdict })] }) }));
+  const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(pairPlan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByText(/^Оснастка и частота/));
+  const select = await screen.findByLabelText("Парный переход (деление пары)");
+  expect(optionTexts(select)).toEqual(["нет", "СИ.051 · Переход BNC–SMA"]);
+  expect(select).toHaveValue("");
+  fireEvent.change(select, { target: { value: "si-051" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", { ...si035, pair_with: "si-051" }));
+  expect(screen.getByText("Оснастка и частота · напрямую, парный переход")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Парный переход (деление пары)"), { target: { value: "" } });
+  await waitFor(() => expect(planned).toHaveBeenLastCalledWith("s1", si035));
+  expect(planned.mock.calls.at(-1)?.[1]).not.toHaveProperty("pair_with");
+});
+
+it("has no pair select when the plan offers no choices; the key carries the pair", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035, verdict: pairVerdict })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByText(/^Оснастка и частота/));
+  expect(screen.queryByLabelText("Парный переход (деление пары)")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
+});
+
+it("shows one verdict line per half, the muted estimate line and the server's recorded_to", async () => {
+  const paired: VnaBenchTarget = { ...si035, pair_with: "si-051" };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    target: { ...paired, pair_number: "СИ.051" }, plan: pairPlan, recorded_at: "2026-12-04T10:00:00+03:00", recorded_to: "карточки СИ.050 и СИ.051",
+    label_instrument_ids: ["si-050", "si-051"],
+    verdict: { ...pairVerdict, pair_series: "BNC", halves: [
+      { instrument_id: "si-050", number: "СИ.050", verdict: "pass", worst_vswr: 1.081, worst_mhz: 3100, split_u: { gamma_res: 0.01, loss_res_db: 0.02, vswr_extra: 0.02, loss_extra_db: 0.02, vswr: 0.04, loss_db: 0.06 } },
+      { instrument_id: "si-051", number: "СИ.051", verdict: "fail", worst_vswr: 1.23, worst_mhz: 2400 }] },
+  })] }) }));
+  const print = vi.spyOn(productionApi, "printInstrumentLabel").mockResolvedValue(undefined as never);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(pairPlan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  const halves = await screen.findByRole("group", { name: "Половины пары" });
+  const lines = within(halves).getAllByText(/СИ\.05/);
+  expect(lines).toHaveLength(2);
+  expect(halves).toHaveTextContent("СИ.050 Годен · КСВН 1,081 · 3 100 МГц");
+  expect(halves).toHaveTextContent("СИ.051 Не годен · КСВН 1,23 · 2 400 МГц");
+  expect(within(halves).getByText("оценка: U расширена — меры серии BNC ещё не закуплены")).toBeInTheDocument();
+  expect(screen.getByText(/Записано: карточки СИ.050 и СИ.051/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Печать этикеток" }));
+  await waitFor(() => expect(print.mock.calls.map((call) => call[0])).toEqual(["si-050", "si-051"]));
+});
+
+it("shows the server text of pair_invalid and pair_split refusals", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({
+    target: { ...si035, pair_with: "si-051" }, refusal: { code: "pair_split", message: "Пару нельзя разделить: фаза неоднозначна" } })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue({ ...pairPlan, refusal: { code: "pair_invalid", message: "Пара не стыкуется по BNC" } });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("Пару нельзя разделить: фаза неоднозначна")).toBeInTheDocument();
+  expect((await screen.findAllByText("Пара не стыкуется по BNC")).length).toBeGreaterThan(0);
+});
+
+it("renders an unpaired run unchanged", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed, items: [item({ target: si035, verdict: pairVerdict })] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText(/наибольший КСВН 1,08 /)).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
 });

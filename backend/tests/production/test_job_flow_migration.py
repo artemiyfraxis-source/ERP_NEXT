@@ -93,6 +93,10 @@ def test_existing_tasks_keep_their_data_get_the_default_plan_and_constraints_hol
         connection.execute("ALTER TABLE production_tasks ADD COLUMN launch_seq INTEGER")
         # И норма ОТК задания (0228).
         connection.execute("ALTER TABLE production_tasks ADD COLUMN qc_norm_revision INTEGER")
+        # И закрытие задания (0239): момент, автор, основание.
+        connection.execute("ALTER TABLE production_tasks ADD COLUMN finished_at DATETIME")
+        connection.execute("ALTER TABLE production_tasks ADD COLUMN finished_by VARCHAR(255)")
+        connection.execute("ALTER TABLE production_tasks ADD COLUMN finish_basis VARCHAR(16)")
         # И операции ЭТК полуфабриката (0120).
         connection.execute("ALTER TABLE production_operations ADD COLUMN etk_ops JSON")
 

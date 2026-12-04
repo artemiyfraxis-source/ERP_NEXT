@@ -1642,6 +1642,8 @@ export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "u
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
+  /** Можно перевыпустить: у пользователя право ОТК на правку, последняя версия архива — по нынешнему замеру. */
+  reissuable?: boolean;
 }
 export interface PassportProjectCard {
   project: string; customer: string | null; items: number; passports: number;
@@ -1650,7 +1652,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string;
+  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {
@@ -1681,6 +1683,8 @@ export interface InstrumentFile {
   uploaded_by_name: string;
   /** Эталонная кривая СИ: с ней еженедельно сравнивают контрольную меру (СТО ФРАК-002-2026, разд. 14). */
   is_reference?: boolean;
+  /** false: запись журнала (замер ВАЦ) или эталонная кривая — удалять нельзя (СТО ФРАК-002-2026, 15.4). */
+  deletable?: boolean;
 }
 
 export interface ProductionInstrument {
@@ -4590,6 +4594,10 @@ export const productionApi = {
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
   /** PDF паспорта качества (архив 0226 после «Годно»). */
   vswrPassportPdfUrl: (taskId: string, position: number) => `/api/production/vswr/tasks/${taskId}/serials/${position}/passport.pdf`,
+  /** «Перевыпустить»: новая версия выданного паспорта по тому же замеру; прежние остаются в архиве. Адрес — из `pdf_url`. */
+  reissuePassport: (pdfUrl: string, reason: string) =>
+    api<{ old_version: number; new_version: number; file_name: string }>(
+      pdfUrl.replace(/\/(batch-)?passport\.pdf$/, "/$1passport/reissue"), { method: "POST", body: JSON.stringify({ reason }) }),
   passportProjects: () => api<{ projects: PassportProject[] }>("/api/production/passports"),
   passportProject: (project: string) =>
     api<PassportProjectCard>(`/api/production/passports/project?project=${encodeURIComponent(project)}`),
@@ -4657,6 +4665,8 @@ export const productionPlanApi = {
     preview_token?: string;
     /** «Этап КБ»: человек подтвердил отмену заданий с выполненной работой (без него — 409 `worked_tasks`). */
     confirm_cancel?: boolean;
+    /** «ОТК», хотя не всё сделано: человек подтвердил (без него — 409 `not_ready`). */
+    confirm_not_ready?: boolean;
   }) => api<{ event: ProductionPlanEvent }>("/api/production/plan/events", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -4982,6 +4992,13 @@ export const techcardsApi = {
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/operations/${encodeURIComponent(operationKey)}`, {
       method: "PUT",
       body: JSON.stringify(toTemplate ? { version, operation, to_template: true } : { version, operation }),
+    }),
+  /** «ЭТК: правка размеров» (наладчик, 20.11.2026): зачистка начала / конца резки провода, мм; новая ревизия
+   *  «правка наладчика», технологу — уведомление. */
+  editSizes: (cardId: string, version: number, operationKey: string, sizes: { strip_front_mm?: string; strip_back_mm?: string }) =>
+    api<ProjectTechcard>(`/api/techcards/projects/${cardId}/operations/${encodeURIComponent(operationKey)}/sizes`, {
+      method: "PATCH",
+      body: JSON.stringify({ version, ...sizes }),
     }),
   /** «Сохранить ПФ»: операции ЭТК по полуфабрикатам (блоки схемы, порядок операций в блоке — порядок работы). */
   saveRoute: (cardId: string, version: number, route: Record<string, unknown>) =>
@@ -5352,6 +5369,12 @@ export interface StagePreviewKb {
   /** Что смена закроет в этой КБ и что оставит (с причиной). */
   close?: StageCloseItem[];
   keep?: StageKeepItem[];
+  not_ready?: StageNotReadyItem[];
+}
+
+/** КБ, которая не готова к «ОТК»: сделано меньше тиража или ничего нет в коробках (`confirm_not_ready`). */
+export interface StageNotReadyItem {
+  item_index: string; label: string; name: string; planned: string; made: string; boxed: string; text: string;
 }
 
 /** Закрываемое ручной сменой вперёд: задание цеха, заявка на комплектацию, резерв техкарты. */
@@ -5361,11 +5384,13 @@ export interface StageCloseItem {
   worked?: boolean;
   work?: string;
 }
-/** 409 смены этапа: задания с выполненной работой не подтверждены к отмене (`ApiError.detail`). */
+/** 409 смены этапа: задания с выполненной работой не подтверждены к отмене (`worked_tasks`) или перевод в «ОТК»,
+ *  хотя не всё сделано (`not_ready`); при обоих — оба списка (`ApiError.detail`). */
 export interface StageWorkedConflict {
-  code: "worked_tasks";
+  code: "worked_tasks" | "not_ready";
   message: string;
   tasks: Array<{ id: string; number: string; name: string; work: string }>;
+  not_ready?: StageNotReadyItem[];
   preview_token: string;
 }
 export interface StageKeepItem { kind: string; label: string; reason: string }
@@ -5388,6 +5413,8 @@ export interface StagePreview {
   totals?: StageCascadeTotals;
   /** «Назад ничего не открывается» — для хода назад и «авто». */
   cascade_note?: string;
+  /** Перевод в «ОТК»: КБ, у которых сделано меньше тиража или ничего нет в коробках. */
+  not_ready?: StageNotReadyItem[];
   /** Уходит с записью: изменилось закрываемое с момента предпросмотра — сервер ответит 409. */
   preview_token?: string;
 }
@@ -5603,7 +5630,7 @@ export interface KitsetJournalEvent {
 }
 
 /** Смена статуса проекта в один клик (POST …/status): этап на все КБ, «авто», закрытие, блокер. */
-export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }
+export type ProjectStatusAction = { action: "status"; value: string; text?: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }
   | { action: "block"; value: string; text: string }
   | { action: "unblock"; text?: string }
   | { action: "marker"; field: ProjectMarkerField; value: ProjectMarkerValue };
@@ -5812,7 +5839,7 @@ export const kitsetsApi = {
       `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline }) },
     ),
   remove: (project: string) => api<{ res: KitsetDeleteResult }>(kitsetPath(project), { method: "DELETE" }),
-  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean }) =>
+  mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }) =>
     api<{ msg: string }>(`${kitsetPath(project)}/marks`, { method: "POST", body: JSON.stringify(payload) }),
   stagePreview: (project: string, value: string, kb = "") =>
     api<StagePreview>(`${kitsetPath(project)}/status/preview?value=${encodeURIComponent(value)}&kb=${encodeURIComponent(kb)}`),

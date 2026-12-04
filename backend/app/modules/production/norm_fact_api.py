@@ -14,11 +14,11 @@ from sqlalchemy import func, select
 from app.shared.clock import moscow_today
 from app.shared.http_auth import Principal, production_overview_principal
 
-from .api import _period, production_uow_factory
+from .api import _period, production_read_uow_factory
 from .application import UnitOfWork
 from .infrastructure import ProductionOperationRow, ProductionOutputRow, ProductionTaskRow, ProductionWorkSessionRow, ProductionWorkTimeLogRow
 from .launchable import operation_code, stage_name
-from .norm_fact import FAST, MIN_FACTS, SLOW, Fact, OperatorRow, Spread, Submission, TemplateRow, by_operator, by_template, facts
+from .norm_fact import COUNTED_SINCE, FAST, MIN_FACTS, SLOW, Fact, OperatorRow, Spread, Submission, TemplateRow, by_operator, by_template, counted_window, facts
 from .worklog import WorkEvent, earned_norm_seconds
 
 
@@ -138,7 +138,7 @@ def _fact(fact: Fact) -> dict:
 @router.get("")
 def norm_fact_report(
     _principal: Annotated[Principal, Depends(production_overview_principal)],
-    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
     today: Annotated[date, Depends(moscow_today)],
     date_from: date | None = None,
     date_to: date | None = None,
@@ -147,13 +147,16 @@ def norm_fact_report(
     date_to = date_to or today
     date_from = date_from or date_to - timedelta(days=DEFAULT_DAYS - 1)
     since, until = _period(date_from, date_to)
-    with uow_factory() as uow:
-        submissions = _logged(uow.session, since, until) + _before_log(uow, since, until)
+    window = counted_window(since, until)
+    submissions: list[Submission] = []
+    if window is not None:
+        with uow_factory() as uow:
+            submissions = _logged(uow.session, *window) + _before_log(uow, *window)
     items = facts(submissions)
     templates = by_template(items)
     operators = by_operator(items, templates)
     return {
-        "date_from": date_from.isoformat(), "date_to": date_to.isoformat(),
+        "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "counted_since": COUNTED_SINCE,
         "thresholds": {"min_facts": MIN_FACTS, "slow": SLOW, "fast": FAST},
         "templates": [_template(row) for row in templates],
         "operators": [_operator(row) for row in operators],

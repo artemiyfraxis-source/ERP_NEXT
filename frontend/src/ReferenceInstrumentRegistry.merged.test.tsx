@@ -633,6 +633,15 @@ it("marks one .s2p measurement as the reference curve, asking before replacing t
   await waitFor(() => expect(screen.getByRole("button", { name: "Сделать эталонной кривой: Замер ВАЦ 16.11.2026, СИ.005.s2p" })).toBeInTheDocument());
 });
 
+it("offers no delete for VNA journal measurements and the reference curve, only for ordinary files", async () => {
+  const file = (id: string, name: string, deletable: boolean, is_reference = false) => ({ id, kind: "Прочее" as const, file_name: name, size: 9, uploaded_at: "2026-11-16", uploaded_by_name: "Иванов", is_reference, deletable });
+  await setup([{ ...unverified, files: [file("a", "Замер ВАЦ 16.11.2026, СИ.005.s2p", false, true), file("b", "Замер ВАЦ 18.11.2026, СИ.005.s2p", false), file("c", "паспорт.pdf", true)] }]);
+  open(unverified.inventory_number);
+  expect(screen.getByRole("button", { name: "Удалить файл паспорт.pdf" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Удалить файл Замер ВАЦ 18.11.2026, СИ.005.s2p" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Удалить файл Замер ВАЦ 16.11.2026, СИ.005.s2p" })).not.toBeInTheDocument();
+});
+
 it("shows passport presence and file counts in the registry", async () => {
   await setup([{ ...instrument, files: [{ id: "p", kind: "Паспорт", file_name: "паспорт.pdf", size: 12, uploaded_at: "2026-11-12", uploaded_by_name: "Иванов" }] }]);
   expect(screen.getByText("1 · паспорт")).toBeInTheDocument();

@@ -7,10 +7,10 @@ from datetime import date, datetime, time, timezone
 from decimal import Decimal
 import json
 import re
-from typing import Sequence
+from typing import Callable, Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, delete, func, or_, select, text, update, false
+from sqlalchemy import JSON, event, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, delete, func, or_, select, text, update, false
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, relationship, sessionmaker, validates
 
@@ -25,7 +25,7 @@ from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, O
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
 from .instrument_serials import InstrumentSerialContext
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
-from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
+from .domain import DEFAULT_SHIFT, MARKS_ISSUED_EVENT, MARKS_RELEASED_EVENT, RESTORED_EVENT, EtkOperation, FinishBasis, FlowMode, MarkEvent, OperationInput, OperationShare, OperatorSkill, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift
 from .plan import (
     KIT_STAGES, PLAN_BLOCKERS, PLAN_KINDS, PLAN_STAGE_AUTO, PROJECT_TERMINALS, PlanEvent, PlanProjectSnapshot,
     KbProgress, KB_PROGRESS_FIELDS,
@@ -81,6 +81,15 @@ from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
+# Закрытие задания (миграция 0239, её замороженная копия): «Выполнено» — с моментом, автором и основанием, любой
+# другой статус — без них. Основание: этапы, сдача площадки или отгрузка.
+TASK_FINISHED_CHECK = (
+    "(status = 'Выполнено' AND finished_at IS NOT NULL AND finished_by IS NOT NULL AND finished_by <> '' "
+    "AND finish_basis IS NOT NULL) "
+    "OR (status <> 'Выполнено' AND finished_at IS NULL AND finished_by IS NULL AND finish_basis IS NULL)"
+)
+TASK_FINISH_BASIS_CHECK = "finish_basis IS NULL OR finish_basis IN ('stages', 'delivery', 'shipment')"
+
 
 class ProductionTaskRow(Base):
     __tablename__ = "production_tasks"
@@ -102,6 +111,9 @@ class ProductionTaskRow(Base):
             "qc_norm_revision IS NULL OR (techcard_revision IS NOT NULL AND qc_norm_revision > techcard_revision)",
             name="ck_production_tasks_qc_norm_revision",
         ),
+        # Миграция 0239: момент, автор и основание закрытия есть ровно у выполненного задания.
+        CheckConstraint(TASK_FINISHED_CHECK, name="ck_production_tasks_finished"),
+        CheckConstraint(TASK_FINISH_BASIS_CHECK, name="ck_production_tasks_finish_basis"),
         # Миграция 0113: один номер запуска на КБ — два запуска одной КБ из одного состояния не создадут два задания.
         Index("ux_production_tasks_techcard_launch_seq", "techcard_id", "launch_seq", unique=True),
     )
@@ -136,6 +148,10 @@ class ProductionTaskRow(Base):
     project_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     # Номер запуска КБ (1, 2, … по техкарте; launch_task); NULL — задание без техкарты.
     launch_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Закрытие задания (0239): когда, кто и почему стало «Выполнено»; NULL у незакрытого (CHECK выше).
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    finish_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -1053,6 +1069,8 @@ class SqlAlchemyProductionRepository:
             techcard_id=row.techcard_id, techcard_revision=row.techcard_revision, qc_norm_revision=row.qc_norm_revision,
             flow_mode=FlowMode(row.flow_mode or FlowMode.MIXED.value),
             transfer_batch=row.transfer_batch, early_quantity=row.early_quantity, team=tuple(teams.get(row.id, ())),
+            finished_at=row.finished_at, finished_by=row.finished_by,
+            finish_basis=FinishBasis(row.finish_basis) if row.finish_basis else None,
         ) for row in rows]
 
     def get(self, task_id: UUID) -> ProductionTask | None:
@@ -1245,6 +1263,9 @@ class SqlAlchemyProductionRepository:
         row.flow_mode = task.flow_mode.value
         row.transfer_batch = task.transfer_batch
         row.early_quantity = task.early_quantity
+        row.finished_at = task.finished_at
+        row.finished_by = task.finished_by
+        row.finish_basis = task.finish_basis.value if task.finish_basis else None
         try:
             self.session.flush()
         except IntegrityError as error:
@@ -1733,6 +1754,15 @@ class SqlAlchemyBoxRepository:
         if operator_id is not None:
             statement = statement.where(ProductionBoxRow.operator_id == operator_id)
         rows = self.session.scalars(statement.order_by(ProductionBoxRow.created_at.desc(), ProductionBoxRow.id.desc()).limit(limit))
+        return [self._domain(row) for row in rows]
+
+    def for_tasks(self, task_ids) -> list[ProductionBox]:
+        """Boxes of all the given tasks in one query."""
+        ids = list(task_ids)
+        if not ids:
+            return []
+        rows = self.session.scalars(select(ProductionBoxRow).where(ProductionBoxRow.task_id.in_(ids))
+                                    .order_by(ProductionBoxRow.created_at, ProductionBoxRow.id))
         return [self._domain(row) for row in rows]
 
     def reserve_number(self) -> str:
@@ -2881,6 +2911,10 @@ class SqlAlchemyProductionUnitOfWork:
                 self.session.rollback()
                 self.session.close()
                 raise
+        self._bind_repositories()
+        return self
+
+    def _bind_repositories(self) -> None:
         self.production = SqlAlchemyProductionRepository(self.session, self.resources)
         self.cutting = SqlAlchemyCuttingRepository(self.session)
         self.operators = SqlAlchemyOperatorRepository(self.session)
@@ -2910,7 +2944,6 @@ class SqlAlchemyProductionUnitOfWork:
         self.audit = SqlAlchemyAuditRepository(self.session)
         # Годный замер КСВН → приёмка по замеру и паспорт (vswr.publish_passed), в той же транзакции.
         self.outbox = SqlAlchemyOutboxRepository(self.session)
-        return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if self.session is None: return
@@ -2923,3 +2956,112 @@ class SqlAlchemyProductionUnitOfWork:
             self.resources.flush()
         self.session.commit()
         self.committed = True
+
+
+class ReadOnlyProductionUnitOfWork(RuntimeError):
+    """A write, flush, commit or lock tried through the read-only production unit of work: a programming error."""
+
+
+# Row locks and advisory locks are writer business: a read that takes one queues behind writers again (prod 23.11).
+_LOCKING_SQL = re.compile(r"pg_advisory|\bfor\s+(?:no\s+key\s+|key\s+)?(?:update|share)\b", re.IGNORECASE)
+_QUERY_ONLY = "erp_production_query_only"  # pool-record flag: this SQLite connection was switched to query_only
+# Execution option of a read session's own Connection: its statements run query_only, every other Connection's do not.
+_READ_ONLY_OPTION = "erp_production_read_only"
+
+
+def _refuse_flush(session, flush_context, instances) -> None:
+    raise ReadOnlyProductionUnitOfWork("Чтение производства не пишет: изменения в сессии только для чтения")
+
+
+def _refuse_locks(state) -> None:
+    """SQLite ignores FOR UPDATE and has no advisory locks — refuse them here so tests on SQLite catch what PostgreSQL
+    would queue on (FOR UPDATE is also refused by a READ ONLY transaction; pg_advisory_xact_lock is not)."""
+    statement = state.statement
+    if state.is_insert or state.is_update or state.is_delete:
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не пишет")
+    if getattr(statement, "_for_update_arg", None) is not None:  # select(...).with_for_update(), get(with_for_update=)
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не берёт строки под замок (FOR UPDATE)")
+    if not getattr(statement, "is_select", False) and _LOCKING_SQL.search(str(statement)):
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не берёт замки")
+
+
+def _read_only_transaction(session, transaction, connection) -> None:
+    """Every transaction of a read session: PostgreSQL — a consistent read-only snapshot as its first statement;
+    SQLite — query_only on the connection until it returns to the pool."""
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    elif connection.dialect.name == "sqlite":
+        connection.execution_options(**{_READ_ONLY_OPTION: True})   # this Connection only (in place, SQLAlchemy 2)
+        connection.exec_driver_sql("PRAGMA query_only = 1")
+
+
+def _sqlite_mode(connection, cursor, statement, parameters, context, executemany) -> None:
+    """Engine `before_cursor_execute` (SQLite): query_only is a property of the DBAPI connection, and StaticPool (the
+    in-memory tests) gives that ONE connection to a read session and to any writer open meanwhile — so the mode follows
+    the Connection issuing the statement, not the session that last set it (CI f3f998c: a writer saw query_only = 1)."""
+    read_only = bool(connection.get_execution_options().get(_READ_ONLY_OPTION))
+    proxied = connection.connection
+    if bool(proxied.info.get(_QUERY_ONLY)) != read_only:
+        proxied.dbapi_connection.execute(f"PRAGMA query_only = {int(read_only)}")
+        if read_only:
+            proxied.info[_QUERY_ONLY] = True
+        else:
+            proxied.info.pop(_QUERY_ONLY, None)
+
+
+def _writable_again(dbapi_connection, connection_record) -> None:
+    """Pool check-in: a pooled SQLite connection must not stay read-only for the next (writing) user."""
+    if connection_record is not None and connection_record.info.pop(_QUERY_ONLY, False) and dbapi_connection is not None:
+        dbapi_connection.execute("PRAGMA query_only = 0")
+
+
+def open_read_only_session(session_factory: Callable[[], Session], prepare: Callable[[Session], None] | None = None) -> Session:
+    """A session for GET reads: PostgreSQL READ ONLY snapshot / SQLite query_only, flush and row locks refused, the
+    transaction begun at once. `prepare(session)` runs inside the same guard; any failure closes the session.
+    Shared by SqlAlchemyProductionReadUnitOfWork and the stage cascade's read unit of work."""
+    session = session_factory()
+    try:
+        engine = session.get_bind().engine
+        if engine.dialect.name == "sqlite" and not event.contains(engine.pool, "checkin", _writable_again):
+            event.listen(engine.pool, "checkin", _writable_again)
+        if engine.dialect.name == "sqlite" and not event.contains(engine, "before_cursor_execute", _sqlite_mode):
+            event.listen(engine, "before_cursor_execute", _sqlite_mode)
+        event.listen(session, "after_begin", _read_only_transaction)
+        event.listen(session, "before_flush", _refuse_flush)
+        event.listen(session, "do_orm_execute", _refuse_locks)
+        session.connection()  # begin now: the snapshot is the screen's, and SQLite is query_only before any read
+        if prepare is not None:
+            prepare(session)
+    except Exception:
+        session.close()
+        raise
+    return session
+
+
+class SqlAlchemyProductionReadUnitOfWork(SqlAlchemyProductionUnitOfWork):
+    """Production reads for GET screens (VNA bench polls every 2 s; prod 23.11 a pool drained behind one lock).
+
+    No production-resources lock, no BEGIN IMMEDIATE: PostgreSQL runs a REPEATABLE READ, READ ONLY transaction (one
+    snapshot for the whole screen, refused writes and FOR UPDATE), SQLite runs with PRAGMA query_only. commit() and
+    any flush raise; exit always rolls back. `resources` stays for describing assignments — reading them takes no lock.
+    """
+
+    def __enter__(self):
+        self.committed = False
+
+        def resources(session):
+            self.resources = self.resource_factory(session) if self.resource_factory is not None else None
+
+        self.session = open_read_only_session(self.session_factory, resources)
+        self._bind_repositories()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        if self.session is None: return
+        try:
+            self.session.rollback()
+        finally:
+            self.session.close()
+
+    def commit(self) -> None:
+        raise ReadOnlyProductionUnitOfWork("Чтение производства не фиксирует изменений — нужна пишущая единица работы")

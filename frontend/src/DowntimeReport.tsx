@@ -3,6 +3,7 @@ import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { downtimeApi, downtimeDuration, type Downtime, type DowntimeGroup, type DowntimeReport as Report, type DowntimeReportRow } from "./downtimeApi";
 import { formatDay, formatMoment } from "./format";
+import { CountedSince } from "./CountedSince";
 import "./downtime.css";
 
 /** Отчёт «Простои» за период: сумма по причинам или по сотрудникам и доля от работы по журналу времени; ниже —
@@ -94,6 +95,7 @@ export function DowntimeReport({ close }: { close: () => void }) {
         })}
         <label>с<input type="date" aria-label="Начало периода" value={period.from} max={period.to} onChange={(event) => event.target.value && setPeriod({ ...period, from: event.target.value })} /></label>
         <label>по<input type="date" aria-label="Конец периода" value={period.to} min={period.from} onChange={(event) => event.target.value && setPeriod({ ...period, to: event.target.value })} /></label>
+        <CountedSince since={report?.counted_since} />
       </div>
       <div className="seg-tabs dwn-group" role="radiogroup" aria-label="Группировка">
         {([["reason", "По причинам"], ["operator", "По сотрудникам"]] as Array<[DowntimeGroup, string]>).map(([key, title]) =>
