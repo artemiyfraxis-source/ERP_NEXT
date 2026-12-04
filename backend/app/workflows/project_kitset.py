@@ -191,6 +191,22 @@ class KitsetAlreadyExists(KitsetValidationError):
     """`create_only` and the project already has a card."""
 
 
+class KitsetPartnerManaged(KitsetValidationError):
+    """The project is led from the partner's ERP (an adopted link): a calc refresh would fight the feed."""
+
+
+PARTNER_MANAGED_MESSAGE = "проект ведётся из ERP партнёра"
+
+
+def partner_managed(uow, project: str) -> bool:
+    """An adopted partner link leads this project: its composition comes from the feed, not from a calc."""
+    links = getattr(uow, "partner_projects", None)
+    if links is None:
+        return False
+    link = links.by_our_key(project_key(project))
+    return link is not None and link.adopted_at is not None
+
+
 @dataclass
 class LoadKitsetResult:
     project: str
@@ -404,6 +420,8 @@ def load_kitset(
         current = uow.kitsets.get(data.project)
         if current is not None and command.create_only:
             raise KitsetAlreadyExists(f"Проект {current.project} уже заведён")
+        if not command.create_only and partner_managed(uow, data.project):
+            raise KitsetPartnerManaged(PARTNER_MANAGED_MESSAGE)
         if customer_is_placeholder(data.customer):
             if current is None or customer_is_placeholder(current.customer):
                 raise KitsetValidationError("Не заполнен заказчик (ЗКЗ!B3) — заполните его в расчёте")

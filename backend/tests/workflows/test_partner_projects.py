@@ -168,7 +168,7 @@ def test_a_bad_key_raises():
 def test_the_poll_hands_the_feed_and_the_mode_to_the_reconcile_seam_and_dry_run_forces_report():
     calls = []
 
-    def reconcile(feed, mode, now, sessions, dry_run):
+    def reconcile(feed, mode, now, sessions, dry_run, exclude=frozenset()):
         calls.append((len(feed["projects"]), mode, dry_run))
         return ("ok",)
 
@@ -329,12 +329,12 @@ def _kb(index, *rows, run=10):
     return {"index": index, "name": f"Жгут {index}", "run": run, "components": list(rows)}
 
 
-def _feed(v591="v1", a_per=2, b_per=5, extra=()):
+def _feed(v591="v1", a_per=2, b_per=5, extra=(), f_per=1):
     return {"generated_at": "2026-12-04T09:00:00", "projects": [
         # exact match; КБ2 only ours (zeroed), КБ3 only the partner's (added); C dropped; E an unknown type; T tolling
         _project("591К.3", v591, [
             _kb("КБ1", _row("A", a_per), _row("B", b_per), _row("E", 1, type_="Загадка"), _row("T", 1, tolling=True)),
-            _kb("КБ3", _row("F", 1)),
+            _kb("КБ3", _row("F", f_per)),
         ]),
         _project("708К.", "w1", [_kb("КБ1", _row("X", 1))]),  # short form: ours is 708К.1
         # a repeated article, a row without «на 1 шт», a row without an article (live feed, 04.12.2026)
@@ -342,7 +342,8 @@ def _feed(v591="v1", a_per=2, b_per=5, extra=()):
                                       _row("MK", None, type_="Маркировка"), {**_row("", 1), "type": None})],
                  customer="АО «Новый»"),
         _project("99999К.1", "t1", [_kb("КБ1", _row("Y", 1))], customer="Тестовый контрагент"),
-        _project("650К.1", "c1", [_kb("КБ1", _row("Y", 1))], customer="ООО «Бета»"),  # ours is ООО «Альфа»
+        # ours is ООО «Альфа»: another customer is a note, never a flag (round 4, C)
+        _project("650К.1", "c1", [_kb("КБ1", _row("Y", 1))], customer="ООО «Бета»"),
         _project("000К.1", "z1", [_kb("КБ1", _row("Z", 1))]),  # a number against the rules
         _project("660К.1", "d1", [_kb("КБ1", _row("R", "много"))]),  # unreadable
         *extra,
@@ -363,7 +364,7 @@ def _seed(sessions):
         uow.kitsets.save(_kitset("708К.1", "АО «Заказчик»", KitAssembly("КБ1", "Жгут КБ1", D(10), (
             KitComponent("X", "Провод", per_unit=D(1)),))))
         uow.kitsets.save(_kitset("100К.1", "АО «Свой»", KitAssembly("КБ1", "Жгут", D(1), ())))
-        uow.kitsets.save(_kitset("650К.1", "ООО «Альфа»", KitAssembly("КБ1", "Жгут", D(1), (
+        uow.kitsets.save(_kitset("650К.1", "ООО «Альфа»", KitAssembly("КБ1", "Жгут", D(10), (
             KitComponent("Y", "Провод", per_unit=D(1)),))))
         uow.commit()
 
@@ -402,11 +403,12 @@ def test_report_and_dry_run_write_nothing_and_name_every_category(sessions, mode
     assert "Совпали с нашими: 3, из них по короткому номеру 1: 708К. ↔ 708К.1" in text
     assert "Только у партнёра (к заведению): 4: 000К.1, 660К.1, 800К.1, 99999К.1" in text
     assert "Только у нас (не трогаем): 1: 100К.1" in text
-    assert "С пометками: 5" in text and "99999К.1: тестовый заказчик «Тестовый контрагент»" in text
+    assert "С пометками: 3" in text and "99999К.1: тестовый заказчик «Тестовый контрагент»" in text
+    assert "Замечания (не мешают): 2" in text
     assert "650К.1: заказчик: у партнёра «ООО «Бета»», у нас «ООО «Альфа»»" in text
     assert "000К.1: номер «000К.1» не по правилам" in text
     assert "591К.3: КБ: только у партнёра КБ3; только у нас КБ2" in text
-    assert "Неизвестные типы партнёра: «Загадка» — 1 строка" in text
+    assert "Типы партнёра без нашего вида (записаны как есть): «Загадка» — 1 строка" in text
     assert "Не разобраны: 1" in text and "660К.1: КБ1, строка 1: per» — не число" in text.replace("«КБ1", "КБ1")
     assert "Без «на 1 шт» у партнёра (записано 0): 1 строка — 800К.1 КБ1 «MK»" in text
     assert "Без артикула (в набор не взяты): 1 строка — 800К.1 КБ1 ×1" in text
@@ -420,12 +422,14 @@ def test_link_mode_links_every_parsed_project_and_adopts_only_the_unflagged_matc
     kitsets, links, state = _state(sessions)
     assert kitsets == kitsets_before
     assert sorted(links) == ["000К.1", "591К.3", "650К.1", "708К.1", "800К.1", "99999К.1"]
-    assert {key for key, link in links.items() if link.adopted_at} == {"591К.3", "708К.1"}
+    assert {key for key, link in links.items() if link.adopted_at} == {"591К.3", "650К.1", "708К.1"}
+    assert {key: link.our_project_key for key, link in links.items() if link.our_project_key} == {
+        "591К.3": "591К.3", "650К.1": "650К.1", "708К.1": "708К.1"}
     assert all(link.last_applied_version is None and link.last_seen_at == NOW for link in links.values())
     assert links["708К.1"].partner_number == "708К." and links["591К.3"].version == "v1"
     assert links["591К.3"].stage == "Производство" and str(links["591К.3"].invoiced_at) == "2026-11-20"
     assert state.previous_size == 7 and state.last_poll_at == NOW and state.last_nonempty_at == NOW
-    assert "взято на ведение сейчас: 2 (591К.3, 708К.)" in text
+    assert "взято на ведение сейчас: 3 (591К.3, 708К., 650К.1)" in text
     assert _events(sessions) == []
 
 
@@ -435,20 +439,24 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     kitsets, links, _ = _state(sessions)
     ours = kitsets["591К.3"]
     assert ours.version == 2 and ours.calc_source == "partner:591К.3" and ours.updated_by == pp.PARTNER_WHO
-    assert _per(ours, "КБ1", "A") == 2 and _per(ours, "КБ1", "B") == 5  # the partner's value
+    assert _per(ours, "КБ1", "A") == 2  # the same value
+    # First contact: ours set and differing — ours kept, the partner's value stored for the next poll.
+    assert _per(ours, "КБ1", "B") == 3
+    assert next(row for row in ours.assembly("КБ1").components if row.article == "B").src_per == 5
     assert _per(ours, "КБ1", "C") == 0  # dropped by the partner
     assert _per(ours, "КБ1", "M") == 1  # added by a technologist: kept
-    assert _per(ours, "КБ2", "D") == 0  # a КБ the partner no longer lists: zeroed, not removed
+    assert _per(ours, "КБ2", "D") == 4  # first contact: a КБ only ours is reported, never zeroed
     assert _per(ours, "КБ3", "F") == 1 and _per(ours, "КБ1", "E") == 1  # a new КБ, a new row
     assert next(row for row in ours.assembly("КБ1").components if row.article == "T").tolling is True
     assert ours.assembly("КБ1").calc_ops == () and ours.assembly("КБ3").calc_ops == ()  # never a Google read
     assert links["591К.3"].last_applied_version == "v1" and links["708К.1"].last_applied_version == "w1"
-    assert links["650К.1"].adopted_at is None and links["650К.1"].last_applied_version is None
-    assert kitsets["650К.1"].version == 1 and kitsets["100К.1"].version == 1
+    assert links["650К.1"].last_applied_version == "c1" and kitsets["650К.1"].customer == "ООО «Альфа»"
+    assert kitsets["100К.1"].version == 1
     [event] = _events(sessions)
     assert event["project"] == "591К.3" and event["version"] == "v1" and "КБ3" in event["kbs"]
-    assert "flag" not in event
+    assert "flag" not in event and "КБ2" not in event["kbs"]
     assert "Состав обновлён партнёром: 1 — 591К.3" in text
+    assert "Расхождение нормы (оставлено ERP): 1" in text and "Первый контакт: КБ только у нас (не обнулены): 1" in text
 
     versions = {project: kitset.version for project, kitset in kitsets.items()}
     loaded = len(_events(sessions, "techcards.kitset_loaded"))
@@ -458,15 +466,17 @@ def test_full_mode_merges_the_adopted_composition_and_a_second_poll_changes_noth
     assert len(_events(sessions)) == 1 and len(_events(sessions, "techcards.kitset_loaded")) == loaded
     assert links["591К.3"].last_seen_at == LATER and state.last_poll_at == LATER
 
-    # A person changes A in ERP; the partner's next version moves A and B: A is kept, B follows the partner.
+    # A person changes A in ERP; the partner's next version moves A, B and F: A is kept (a person's value), B is
+    # kept (ours differs from the partner's stored value), F follows the partner; КБ2 is zeroed now (no first contact).
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         current = uow.kitsets.get("591К.3")
         edited, _ = current.with_edits([{"index": "КБ1", "art": "A", "per": "7"}], who="Технолог", now=LATER)
         uow.kitsets.save(edited)
         uow.commit()
-    _reconcile(sessions, _feed(v591="v2", a_per=9, b_per=6), pp.Mode.FULL, now=LATER)
+    _reconcile(sessions, _feed(v591="v2", a_per=9, b_per=6, f_per=4), pp.Mode.FULL, now=LATER)
     kitsets, links, _ = _state(sessions)
-    assert _per(kitsets["591К.3"], "КБ1", "A") == 7 and _per(kitsets["591К.3"], "КБ1", "B") == 6
+    assert _per(kitsets["591К.3"], "КБ1", "A") == 7 and _per(kitsets["591К.3"], "КБ1", "B") == 3
+    assert _per(kitsets["591К.3"], "КБ3", "F") == 4 and _per(kitsets["591К.3"], "КБ2", "D") == 0
     assert links["591К.3"].last_applied_version == "v2" and len(_events(sessions)) == 2
 
 
@@ -521,8 +531,12 @@ def test_a_change_after_an_issued_tk_or_a_launched_task_is_flagged_and_the_task_
 
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
     [event] = _events(sessions)
-    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1, КБ2"
-    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1, КБ2" in text
+    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1"  # КБ2 kept on first contact
+    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1" in text
+    text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)  # КБ2 is dropped now: the launched task
+    event = _events(sessions)[-1]
+    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ2"
+    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ2" in text
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         stored = uow.production.get(task.id)
     assert (stored.techcard_revision, stored.version) == (1, task.version)
@@ -625,7 +639,7 @@ def test_reserves_are_resynced_after_a_changed_merge_and_a_creation_but_not_afte
     monkeypatch.setattr(kitset_reserve, "resync_project", spy)
     _seed(sessions)
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
-    assert sorted(project for project, _, _ in calls) == ["591К.3", "708К.1", "800К.1"]
+    assert sorted(project for project, _, _ in calls) == ["591К.3", "650К.1", "708К.1", "800К.1"]
     assert all(actor == pp.PARTNER_ACTOR and units for _, actor, units in calls) and "резервы" not in text
     calls.clear()
     _reconcile(sessions, _feed(), pp.Mode.FULL, now=LATER)
@@ -652,12 +666,12 @@ def test_an_exception_in_one_merge_leaves_the_others_written(sessions, monkeypat
     _seed(sessions)
     real = pp._apply
 
-    def broken(uow, project, ours, now, launched):
+    def broken(uow, project, ours, now, launched, first_contact):
         if project.number == "591К.3":
             uow.kitsets.save(replace(uow.kitsets.get(ours), customer="испорчено"))
             uow.session.flush()
             raise RuntimeError("boom")
-        return real(uow, project, ours, now, launched)
+        return real(uow, project, ours, now, launched, first_contact)
 
     monkeypatch.setattr(pp, "_apply", broken)
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
@@ -718,4 +732,102 @@ def test_a_repeated_article_blocks_nothing_and_both_copies_are_written(sessions)
     kitsets, links, _ = _state(sessions)
     assert links["591К.3"].adopted_at == NOW and links["591К.3"].last_applied_version == "v1"
     assert [row.per_unit for row in kitsets["591К.3"].assembly("КБ1").components if row.article == "A"] == [2, 4]
-    assert "591К.3: КБ: только у партнёра КБ3; только у нас КБ2" in text  # the only flag
+    assert "591К.3: КБ: только у партнёра КБ3; только у нас КБ2" in text  # a note, not a flag
+
+
+
+# ── round 4: the link wins over the number, the exclusion list ──
+
+
+def test_a_renamed_project_of_ours_keeps_its_link_and_the_next_full_poll_creates_nothing(sessions):
+    from app.workflows.rename_project import rename_project
+
+    _seed(sessions)
+    _reconcile(sessions, _feed(), pp.Mode.FULL)
+    _, links_before, _ = _state(sessions)
+    assert links_before["591К.3"].our_project_key == "591К.3"
+    rename_project(sessions.kw["bind"], "591К.3", "592К.3", apply=True, now=LATER)
+    loaded = len(_events(sessions, "techcards.kitset_loaded"))
+    text = _reconcile(sessions, _feed(v591="v2", f_per=7), pp.Mode.FULL, now=LATER)
+    kitsets, links, _ = _state(sessions)
+    assert "591К.3" not in kitsets and "Заведены из ленты: 0" in text
+    assert len(_events(sessions, "techcards.kitset_loaded")) == loaded
+    assert (links["591К.3"].partner_number, links["591К.3"].our_project_key) == ("591К.3", "592К.3")
+    assert links["591К.3"].last_applied_version == "v2" and set(links) == set(links_before)
+    assert _per(kitsets["592К.3"], "КБ3", "F") == 7  # the composition update went to the renamed project
+    assert "Совпали с нашими: 4, по связи 4; связь при другом номере: 591К.3 ↔ 592К.3" in text
+
+
+def test_an_excluded_project_is_never_touched_in_full_mode(sessions):
+    _seed(sessions)
+    feed = _feed(extra=(_project("810К.1", "e1", [_kb("КБ1", _row("A", 1))], customer="АО «Новый»"),))
+    text = "\n".join(pp.reconcile(feed, pp.Mode.FULL, NOW, sessions, False,
+                                   pp.load_exclude({pp.EXCLUDE_ENV: " 591К.3 , 810К.1"})))
+    kitsets, links, state = _state(sessions)
+    # 591К.3 matched ours, 810К.1 only the partner's: neither linked, merged nor created.
+    assert "591К.3" not in links and "810К.1" not in links and "810К.1" not in kitsets
+    assert kitsets["591К.3"].version == 1 and kitsets["591К.3"].calc_source.startswith("https://")
+    assert all(event["project"] != "591К.3" for event in _events(sessions))
+    # The others proceed.
+    assert links["708К.1"].last_applied_version == "w1" and "800К.1" in kitsets
+    assert "исключён: 2 — 591К.3, 810К.1" in text and state.previous_size == 8  # listed: counted for the guard
+    assert "591К.3" not in text.split("исключён")[0] and "Только у нас (не трогаем): 1: 100К.1" in text
+
+    # An excluded project that already has a link: the link is neither refreshed nor counted as missing.
+    _reconcile(sessions, _small("101К.1", "102К.1", "103К.1", "104К.1"), pp.Mode.LINK, now=LATER)
+    before = _state(sessions)[1]["101К.1"]
+    for minute in (1, 2, 3):
+        pp.reconcile(_small("102К.1", "103К.1", "104К.1"), pp.Mode.LINK, datetime(2026, 12, 4, 13, minute), sessions,
+                     False, frozenset({"101К.1"}))
+    assert _state(sessions)[1]["101К.1"] == before
+
+
+def test_the_exclusion_list_is_read_from_the_env_through_project_key():
+    config = pp.load_config({**ENV, pp.EXCLUDE_ENV: "708К., 591к.3,, "})
+    assert config.exclude == frozenset({"708К.1", "591К.3"})
+    assert pp.load_config({}).exclude == frozenset() and pp.load_config(ENV).exclude == frozenset()
+
+
+def test_a_p_number_is_flagged_and_never_created(sessions):
+    text = _reconcile(sessions, _small("П2599-1.1"), pp.Mode.FULL)
+    kitsets, links, _ = _state(sessions)
+    assert kitsets == {} and links["П2599-1.1"].adopted_at is None
+    assert "П2599-1.1: номер «П2599-1.1» не формата проекта ERP" in text
+
+
+def test_the_partner_deadline_fills_only_an_empty_one_and_in_kp_dash_is_customer_material(sessions):
+    from datetime import date
+
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.modules.production.plan_application import AddPlanEventCommand, add_plan_event
+    from app.workflows.project_kitset import project_deadline
+
+    _seed(sessions)
+    production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    add_plan_event(AddPlanEventCommand(
+        project="708К.1", kind="deadline", blocker="", text="вручную", deadline=date(2026, 12, 31),
+        known_projects=("708К.1",), actor=pp.PARTNER_ACTOR, now=NOW,
+    ), production())
+    feed = _feed()
+    for number, day in (("591К.3", "2026-12-20"), ("708К.", "2026-12-21"), ("800К.1", "2026-12-22")):
+        project = next(item for item in feed["projects"] if item["project"] == number)
+        project["deadline"] = day
+    feed["projects"][2]["assemblies"][0]["components"][0]["in_kp"] = "—"  # 800К.1 КБ1 P (first copy)
+    text = _reconcile(sessions, feed, pp.Mode.FULL)
+    assert project_deadline("591К.3", production) == date(2026, 12, 20)  # ours was empty: filled
+    assert project_deadline("708К.1", production) == date(2026, 12, 31)  # a person's date: never written over
+    assert project_deadline("800К.1", production) == date(2026, 12, 22)  # created with it
+    assert "Дедлайн из ERP партнёра (у нас не было): 591К.3 — 20.12.2026" in text
+    kitsets, _, _ = _state(sessions)
+    assert [row.tolling for row in kitsets["800К.1"].assembly("КБ1").components] == [True, True, False, False]
+
+
+def test_a_feed_without_the_optional_fields_writes_no_deadline(sessions):
+    from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+    from app.workflows.project_kitset import project_deadline
+
+    _seed(sessions)
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
+    production = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    assert all(project_deadline(number, production) is None for number in ("591К.3", "708К.1", "800К.1"))
+    assert "Дедлайн" not in text

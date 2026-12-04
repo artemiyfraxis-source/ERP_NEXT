@@ -6,13 +6,15 @@ from decimal import Decimal
 import pytest
 
 from app.modules.techcards.kitsets import (
-    KitAssembly, KitComponent, KitLot, Kitset, SupplyRow, customer_is_placeholder, issue_tasks, supply_lines,
+    KitAssembly, KitComponent, KitLot, Kitset, SupplyRow, customer_is_placeholder, issue_tasks, project_number_valid,
+    supply_lines,
 )
 from app.modules.techcards.kitset_infrastructure import _component, _component_json
 from app.modules.techcards.partner_feed import (
-    ADDED, ADOPTED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, DROPPED, KEPT, MATCHED, MATCHED_SHORT, OURS_ONLY,
+    ADDED, ADOPTED, AMBIGUOUS, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, ASSEMBLY_KEPT, COMPOSITION_CHANGES, DIVERGED, DROPPED,
+    KEPT, LINKED, REPLACED, SPELLING, MATCHED, MATCHED_SHORT, OURS_ONLY,
     PARTNER_ONLY, PER_MISSING, RUN, RUN_KEPT, UNKNOWN_TYPE, UPDATED, PartnerFeedError, empty_articles,
-    is_test_counterparty, match_report, missing_per, missing_poll, parse_feed, unknown_types, write_from_partner,
+    customer_key, is_test_counterparty, match_report, missing_per, missing_poll, parse_feed, unknown_types, write_from_partner,
 )
 
 NOW = datetime(2026, 12, 4, 12, 0)
@@ -63,6 +65,7 @@ def test_parse_reads_the_feed_and_ignores_extra_fields():
     assert (wire.per, wire.scrap, wire.type, wire.tolling, wire.in_kp) == (
         Decimal("1.5"), Decimal("5"), "Провод", False, "Да")
     assert parsed.keys == frozenset({"708К.1"})
+    assert item.deadline is None  # the optional field absent: as before
 
 
 def test_a_malformed_project_is_rejected_alone_with_its_reason():
@@ -174,14 +177,16 @@ def test_match_report_sorts_projects_into_groups_and_flags():
     assert by_key["708К.1"].status == MATCHED and by_key["708К.1"].flags == ()
     assert by_key["720К.1"].status == MATCHED_SHORT
     assert (by_key["720К.1"].partner, by_key["720К.1"].ours) == ("720К.1", "720К.")
-    assert any("заказчик" in flag for flag in by_key["730К.1"].flags)
-    assert by_key["740К.2"].flags == ("КБ: только у нас КБ9",)
+    # Another customer and another КБ set are notes, never flags.
+    assert by_key["730К.1"].flags == () and any("заказчик" in note for note in by_key["730К.1"].notes)
+    assert by_key["740К.2"].flags == () and by_key["740К.2"].notes == ("КБ: только у нас КБ9",)
     assert by_key["000К.1"].status == PARTNER_ONLY and "не по правилам" in by_key["000К.1"].flags[0]
     assert by_key["760К.1"].status == PARTNER_ONLY and by_key["760К.1"].flags == ()
     assert by_key["750К.1"].status == OURS_ONLY
     assert {entry.key for entry in report.matched} == {"708К.1", "720К.1", "730К.1", "740К.2"}
     assert [entry.key for entry in report.matched_short] == ["720К.1"]
-    assert {entry.key for entry in report.flagged} == {"730К.1", "740К.2", "000К.1"}
+    assert {entry.key for entry in report.flagged} == {"000К.1"}
+    assert {entry.key for entry in report.noted} == {"730К.1", "740К.2"}
     assert [entry.key for entry in report.ours_only] == ["750К.1"]
 
 
@@ -330,18 +335,33 @@ def test_partner_takes_over_a_manual_row_with_the_same_article_keeping_the_perso
     assert [change.kind for change in merge.changes] == [KEPT]
 
 
-def test_a_calc_era_row_adopts_the_partner_value_but_a_zeroed_one_stays_zero():
+def test_first_contact_keeps_a_set_value_of_ours_and_takes_the_partner_value_only_where_ours_is_unset():
     lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-1")
     current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
-        row("A", "4", lot=lot, name="Куплено так", link="https://shop/a"), row("Z", "0"),
+        row("A", "1", lot=lot, name="Куплено так", link="https://shop/a"), row("Z", "0"),
     ))])
-    merge = write_from_partner(partner(kb("КБ1", 10, component("A", per=2), component("Z", per=1))),
+    # A marker: the partner says 0,01 a piece, we have 1 — ours stays, the partner value is stored and reported.
+    merge = write_from_partner(partner(kb("КБ1", 10, component("A", per="0.01"), component("Z", per=1))),
                                current, who="Лента", now=NOW)
-    first, zeroed = merge.kitset.assemblies[0].components
+    first, unset = merge.kitset.assemblies[0].components
     assert (first.per_unit, first.src_per, first.lot, first.name, first.link) == (
-        Decimal("2"), Decimal("2"), lot, "Куплено так", "https://shop/a")
-    assert zeroed.per_unit == 0 and zeroed.src_per == Decimal("1")
-    assert [change.kind for change in merge.changes] == [ADOPTED, KEPT]
+        Decimal("1"), Decimal("0.01"), lot, "Куплено так", "https://shop/a")
+    assert (unset.per_unit, unset.src_per) == (1, 1)
+    assert [change.kind for change in merge.changes] == [DIVERGED, ADOPTED]
+    assert "расхождение нормы" in merge.changes[0].detail and not any(
+        change.kind == DIVERGED for change in merge.changes if change.kind in COMPOSITION_CHANGES)
+    # From then on the partner applies only while ours equals the stored value: A stays 1, Z follows.
+    again = write_from_partner(partner(kb("КБ1", 10, component("A", per="0.02"), component("Z", per=3))),
+                               merge.kitset, who="Лента", now=NOW).kitset
+    assert [row_.per_unit for row_ in again.assemblies[0].components] == [1, 3]
+
+
+def test_a_missing_partner_value_never_overwrites_ours():
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (row("M", "2", src="2"),))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("M", per=None))), current, who="Лента", now=NOW)
+    (kept,) = merge.kitset.assemblies[0].components
+    assert (kept.per_unit, kept.src_per) == (2, 2) and not merge.changed
+    assert [change.kind for change in merge.changes] == [PER_MISSING]
 
 
 def test_an_assembly_the_partner_drops_stays_with_rows_zeroed():
@@ -438,7 +458,7 @@ def test_a_calc_era_row_without_a_drawing_name_still_matches_on_the_article():
 def test_a_row_without_per_is_kept_at_zero_and_reported_and_a_later_value_wins():
     first = write_from_partner(partner(kb("КБ1", 10, component("M", per=None))), None, who="Лента", now=NOW)
     (made,) = first.kitset.assembly("КБ1").components
-    assert (made.per_unit, made.src_per) == (0, 0)
+    assert (made.per_unit, made.src_per) == (0, None)
     assert [(change.kind, change.article) for change in first.changes if change.kind == PER_MISSING] == [(PER_MISSING, "M")]
     later = write_from_partner(partner(kb("КБ1", 10, component("M", per=4))), first.kitset, who="Лента", now=NOW)
     assert later.kitset.assembly("КБ1").components[0].per_unit == 4 and later.changed
@@ -453,9 +473,149 @@ def test_the_partners_test_customer_is_flagged_but_a_real_test_named_company_is_
 
 def test_a_dash_customer_is_a_placeholder_flagged_on_a_new_project_and_never_written_over_ours():
     assert customer_is_placeholder("-")
-    # «П2599-1.2» is a valid ERP number (`project_number_valid` knows the П form); the dash customer flags it.
-    report = match_report(parse_feed(feed(project("П2599-1.2", customer="-"))), [])
+    report = match_report(parse_feed(feed(project("901К.1", customer="-"))), [])
     assert report.entries[0].flags == ("заказчик не указан («-»)",)
     current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), ())])
     merged = write_from_partner(partner(kb("КБ1", 10), customer="-"), current, who="Лента", now=NOW).kitset
     assert merged.customer == "ООО «Ромашка»"
+
+
+
+# ── round 4: link first, П-numbers, customer spelling, article spelling, first contact ──
+
+
+def test_a_p_number_passes_the_erp_check_but_is_flagged_as_not_a_project_number():
+    assert project_number_valid("П2599-1.1")
+    report = match_report(parse_feed(feed(project("П2599-1.1"), project("57МФ.4"))), [])
+    flags = {entry.partner: entry.flags for entry in report.entries}
+    assert flags == {"П2599-1.1": ("номер «П2599-1.1» не формата проекта ERP",), "57МФ.4": ()}
+
+
+def test_a_link_wins_over_the_number_and_a_linked_kitset_is_never_matched_by_number_again():
+    ours = [kitset("950К.1", [KitAssembly("КБ1", "Жгут", Decimal("10"))]),
+            kitset("708К.1", [KitAssembly("КБ1", "Жгут", Decimal("10"))])]
+    parsed = parse_feed(feed(project("708К.1"), project("709К.1")))
+    # 708К.1 of the partner is linked to our 950К.1 (renamed); our 708К.1 is linked to the partner's 709К.1.
+    report = match_report(parsed, ours, links={"708К.1": "950К.1", "709К.1": "708К.1"})
+    by_key = {entry.key: entry for entry in report.entries}
+    assert (by_key["708К.1"].status, by_key["708К.1"].ours, by_key["708К.1"].flags) == (LINKED, "950К.1", ())
+    assert (by_key["709К.1"].status, by_key["709К.1"].ours) == (LINKED, "708К.1")
+    assert report.ours_only == () and len(report.matched) == 2
+    # Unlinked 708К.1 of the partner would match our 708К.1 by number — but that kitset is someone else's link.
+    taken = match_report(parse_feed(feed(project("708К.1"))), ours, links={"709К.1": "708К.1"})
+    (entry,) = [item for item in taken.entries if item.key == "708К.1"]
+    assert entry.flags == ("наш проект 708К.1 связан с другим проектом партнёра",)
+    gone = match_report(parse_feed(feed(project("708К.1"))), [], links={"708К.1": "950К.1"})
+    assert gone.entries[0].status == PARTNER_ONLY and gone.entries[0].flags == ("наш проект по связи (950К.1) не найден",)
+
+
+@pytest.mark.parametrize("theirs, ours_", [
+    ('ООО "Ромашка"', "Ромашка ООО"),
+    ("ИП Иванов А.А.", "Иванов А. А."),
+    ("АО «Завод „Пример“»", 'АО "Завод "Пример""'),
+    ("Петров Сергей ИП", "ИП Сергей Петров"),
+])
+def test_a_customer_written_otherwise_is_the_same_customer(theirs, ours_):
+    assert customer_key(theirs) == customer_key(ours_)
+    report = match_report(parse_feed(feed(project("708К.1", customer=theirs))), [kitset(customer=ours_, assemblies=[
+        KitAssembly("КБ1", "Жгут", Decimal("10"))])])
+    assert report.entries[0].flags == () and report.entries[0].notes == ()
+
+
+def test_another_customer_is_a_note_never_a_flag():
+    report = match_report(parse_feed(feed(project("708К.1", customer="ООО «Другая»"))), [kitset(assemblies=[
+        KitAssembly("КБ1", "Жгут", Decimal("10"))])])
+    assert report.entries[0].flags == () and "заказчик" in report.entries[0].notes[0]
+
+
+@pytest.mark.parametrize("ours_art, theirs_art", [
+    ("ТРУБКА ТВ-50 17ММ СИНЯЯ", "ТВ-50 17ММ СИНЯЯ"),
+    ("ЛАК УР-999", "УР-999"),
+    ("ТРУБКА РАДИАНТ ТСП-300 11ММ", "ТСП-300 11ММ"),
+    ("ТУТ 7/3,5ММ, СИНЯЯ", "ТУТ 7/3,5ММ СИНЯЯ"),
+    ("МАРКЕР СИРЕНЕВЫЙ ТОНКИЙ", "Маркер сиреневый"),
+])
+def test_an_article_written_otherwise_keeps_our_article_lot_and_place(ours_art, theirs_art):
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-7")
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
+        row("FIRST", "1", src="1"), row(ours_art, "2", src="2", lot=lot)))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("FIRST", per=1), component(theirs_art, per=3))),
+                               current, who="Лента", now=NOW)
+    first, same = merge.kitset.assemblies[0].components
+    assert (same.article, same.lot, same.per_unit) == (ours_art, lot, 3)
+    spelling = [change for change in merge.changes if change.kind == SPELLING]
+    assert spelling and f"партнёр «{theirs_art}», у нас «{ours_art}»" in spelling[0].detail
+    assert not any(change.kind in (ADDED, DROPPED, REPLACED) for change in merge.changes)
+
+
+def test_an_ambiguous_spelling_matches_nothing_and_is_reported():
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
+        row("ТУТ 7/3,5ММ СИНЯЯ ДЛИННАЯ", "1", src="1"), row("ТУТ 7/3,5ММ СИНЯЯ КОРОТКАЯ", "1", src="1")))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("ТУТ 7/3,5ММ, СИНЯЯ", per=1))), current, who="Лента", now=NOW)
+    assert [change.kind for change in merge.changes if change.kind == AMBIGUOUS] == [AMBIGUOUS, AMBIGUOUS]
+    assert [row_.article for row_ in merge.kitset.assemblies[0].components][-1] == "ТУТ 7/3,5ММ, СИНЯЯ"  # a new row
+
+
+def test_a_dropped_row_with_a_bound_grn_is_a_replacement_listed_on_its_own():
+    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-9")
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
+        row("A", "2", src="2", lot=lot), row("B", "1", src="1")))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("C", per=1))), current, who="Лента", now=NOW)
+    kinds = {change.article: change.kind for change in merge.changes if change.kind in (REPLACED, DROPPED)}
+    assert kinds == {"A": REPLACED, "B": DROPPED} and merge.changed
+    assert "замена" in next(change.detail for change in merge.changes if change.kind == REPLACED)
+    assert merge.kitset.assemblies[0].components[0].per_unit == 0
+
+
+def test_first_contact_leaves_a_kb_only_ours_as_it_is():
+    current = kitset(assemblies=[
+        KitAssembly("КБ1", "Жгут", Decimal("10"), (row("A", "2", src="2"),)),
+        KitAssembly("КБ2", "Кабель", Decimal("3"), (row("B", "2"),)),
+    ])
+    first = write_from_partner(partner(kb("КБ1", 10, component("A"))), current, who="Лента", now=NOW, first_contact=True)
+    assert first.kitset.assembly("КБ2").components[0].per_unit == 2
+    assert [change.kind for change in first.changes] == [ASSEMBLY_KEPT] and not first.changed
+    later = write_from_partner(partner(kb("КБ1", 10, component("A"))), current, who="Лента", now=NOW)
+    assert later.kitset.assembly("КБ2").components[0].per_unit == 0
+
+
+def test_an_unknown_partner_word_never_replaces_a_kind_of_ours():
+    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (
+        KitComponent("ТУТ 6/3", "ТУТ", per_unit=Decimal("1"), src_per=Decimal("1")),))])
+    merge = write_from_partner(partner(kb("КБ1", 10, component("ТУТ 6/3", type="Оболочка", per=1))), current,
+                               who="Лента", now=NOW)
+    assert merge.kitset.assemblies[0].components[0].type == "ТУТ" and not merge.changed
+
+
+
+# ── round 4 additions: in_kp «-» / «—» is tolling, the optional deadline ──
+
+
+@pytest.mark.parametrize("in_kp", ["-", "—", " — "])
+def test_in_kp_dash_is_customer_material_left_out_of_supply_and_issue(in_kp):
+    merge = write_from_partner(partner(kb("КБ1", 10, component("A"), component("T", in_kp=in_kp))), None,
+                               who="Лента", now=NOW)
+    built = merge.kitset
+    assert [item.tolling for item in built.assemblies[0].components] == [False, True]
+    assert [line.article for line in supply_lines(built, [])] == ["A"]
+    (task,) = issue_tasks(built, set())
+    assert [item.article for item in task.items] == ["A"]
+
+
+@pytest.mark.parametrize("in_kp", ["Да", "да", "", "Нет"])
+def test_other_in_kp_words_leave_the_row_ours_to_buy(in_kp):
+    assert partner(kb("КБ1", 10, component("A", in_kp=in_kp))).assemblies[0].components[0].tolling is False
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-20", date(2026, 12, 20)), ("2026-12-20T00:00:00+03:00", date(2026, 12, 20)), (None, None), ("", None),
+])
+def test_the_optional_deadline_is_read_as_a_day(value, expected):
+    assert parse_feed(feed(project(deadline=value))).projects[0].deadline == expected
+
+
+@pytest.mark.parametrize("value", ["20.12.2026", 20261220, ["2026-12-20"]])
+def test_a_malformed_deadline_rejects_only_its_project(value):
+    parsed = parse_feed(feed(project("708К.1", deadline=value), project("709К.1")))
+    assert [item.number for item in parsed.projects] == ["709К.1"]
+    assert "deadline" in parsed.rejected[0].reason

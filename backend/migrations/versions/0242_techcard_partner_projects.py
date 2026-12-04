@@ -88,16 +88,6 @@ def upgrade() -> None:
         sa.CheckConstraint("id = 1", name="ck_techcard_partner_feed_state_single_row"),
         sa.CheckConstraint("previous_size >= 0", name="ck_techcard_partner_feed_state_previous_size"),
     )
-    op.create_table(
-        STATE_TABLE,
-        sa.Column("id", sa.Integer(), primary_key=True, autoincrement=False),
-        sa.Column("previous_size", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("last_poll_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("last_status", sa.Text(), nullable=False, server_default=""),
-        sa.Column("last_nonempty_at", sa.DateTime(timezone=True), nullable=True),
-        sa.CheckConstraint("id = 1", name="ck_techcard_partner_feed_state_single_row"),
-        sa.CheckConstraint("previous_size >= 0", name="ck_techcard_partner_feed_state_previous_size"),
-    )
 
 
 def downgrade() -> None:

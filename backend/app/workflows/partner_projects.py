@@ -22,7 +22,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 import json
 import logging
@@ -41,12 +41,25 @@ from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.modules.techcards.kitsets import CalcKitset, Kitset, KitsetValidationError, customer_is_placeholder
+from app.modules.techcards.kitsets import (
+    CalcKitset, Kitset, KitsetValidationError, customer_is_placeholder, project_key,
+)
 from app.modules.techcards.partner_feed import (
     ADDED,
+    AMBIGUOUS,
     ASSEMBLY_ADDED,
+    ASSEMBLY_KEPT,
     COMPOSITION_CHANGES,
+    DIVERGED,
+    LINKED,
+    MATCHED,
+    MATCHED_SHORT,
+    OURS_ONLY,
+    PARTNER_ONLY,
+    PER_MISSING,
+    REPLACED,
     RUN,
+    SPELLING,
     MatchEntry,
     MatchReport,
     MissingPoll,
@@ -62,6 +75,7 @@ from app.modules.techcards.partner_feed import (
     unknown_types,
     write_from_partner,
 )
+from app.modules.techcards.partner_types import map_partner_type
 from app.modules.techcards.partner_link_infrastructure import PartnerFeedState, PartnerProjectLink
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.events import AuditEvent
@@ -72,6 +86,7 @@ _log = logging.getLogger(__name__)
 URL_ENV = "PARTNER_PROJECTS_URL"
 KEY_ENV = "PARTNER_PROJECTS_KEY"
 MODE_ENV = "PARTNER_PROJECTS_MODE"
+EXCLUDE_ENV = "PARTNER_PROJECTS_EXCLUDE"
 # One poll per 5 minutes (plan §1); the worker thread owns the beat.
 INTERVAL_SECONDS = 300.0
 TIMEOUT_SECONDS = 20.0
@@ -100,10 +115,19 @@ class PartnerConfig:
     url: str
     key: str = field(repr=False)
     mode: Mode
+    # Partner projects the bridge never touches (`project_key` of each number in `PARTNER_PROJECTS_EXCLUDE`).
+    exclude: frozenset[str] = frozenset()
 
     @property
     def enabled(self) -> bool:
         return self.mode is not Mode.OFF
+
+
+def load_exclude(env: Mapping[str, str] | None = None) -> frozenset[str]:
+    """`PARTNER_PROJECTS_EXCLUDE`: comma-separated partner numbers → their `project_key`s (empty by default)."""
+    env = os.environ if env is None else env
+    return frozenset(
+        key for key in (project_key(part) for part in (env.get(EXCLUDE_ENV) or "").split(",")) if key)
 
 
 def load_config(env: Mapping[str, str] | None = None) -> PartnerConfig:
@@ -118,15 +142,16 @@ def load_config(env: Mapping[str, str] | None = None) -> PartnerConfig:
     except ValueError:
         raise PartnerConfigError(
             f"{MODE_ENV}={raw!r}: допустимо {', '.join(m.value for m in Mode)}") from None
+    exclude = load_exclude(env)
     if not url:
-        return PartnerConfig(url="", key="", mode=Mode.OFF)
+        return PartnerConfig(url="", key="", mode=Mode.OFF, exclude=exclude)
     if not url.startswith("https://"):
         raise PartnerConfigError(f"{URL_ENV}: нужен адрес https://")
     if mode is not Mode.OFF and not key:
         raise PartnerConfigError(f"{KEY_ENV} не задан, а {MODE_ENV}={mode.value}")
     if key and not _KEY_RE.fullmatch(key):
         raise PartnerConfigError(f"{KEY_ENV}: ключ содержит недопустимые символы")
-    return PartnerConfig(url=url, key=key, mode=mode)
+    return PartnerConfig(url=url, key=key, mode=mode, exclude=exclude)
 
 
 class FeedError(RuntimeError):
@@ -201,21 +226,29 @@ class PollResult:
     report: tuple[str, ...] = ()
 
 
-Reconcile = Callable[[dict[str, Any], Mode, datetime, "sessionmaker[Session] | None", bool], tuple[str, ...]]
+Reconcile = Callable[[dict[str, Any], Mode, datetime, "sessionmaker[Session] | None", bool, frozenset[str]],
+                     tuple[str, ...]]
 
 PARTNER_WHO = "ERP партнёра"
 PARTNER_ACTOR = Actor(uuid5(NAMESPACE_URL, "erp-next:partner-projects"), PARTNER_WHO, "ERP")
 CHANGED_EVENT = "techcards.kitset_partner_changed"
 AFTER_TK_FLAG = "Состав изменён партнёром после выдачи ТК"
-# A КБ-set difference alone does not stop adoption: the merge adds the partner's new КБ and zeroes the dropped ones.
-# Every other `match_report` flag does (a number against the rules, a project the feed could not be read for, the
-# partner's test customer, a new project without a customer, another customer). A repeated article in a КБ is no flag:
-# the live feed has them, the merge keeps every copy.
-_KB_SET_FLAG = "КБ: "
+# Every `match_report` flag stops adoption and creation; its notes (another КБ set, a customer written otherwise) do
+# not. A repeated article in a КБ is neither: the live feed has them, the merge keeps every copy.
+_MATCHED = (MATCHED, MATCHED_SHORT, LINKED)
+# Merge changes reported line by line (a person reads them; nothing here stops a merge).
+_MERGE_NOTES = (
+    (SPELLING, "Написание артикула"),
+    (DIVERGED, "Расхождение нормы (оставлено ERP)"),
+    (PER_MISSING, "Нет значения у партнёра (оставлено ERP)"),
+    (AMBIGUOUS, "Написание артикула подходит к нескольким строкам (не сопоставлено)"),
+    (REPLACED, "Замена — строка с ГРН убрана партнёром"),
+    (ASSEMBLY_KEPT, "Первый контакт: КБ только у нас (не обнулены)"),
+)
 
 
 def _blockers(entry: MatchEntry) -> tuple[str, ...]:
-    return tuple(flag for flag in entry.flags if not flag.startswith(_KB_SET_FLAG))
+    return entry.flags
 
 
 def _list(values, limit: int = 20) -> str:
@@ -241,9 +274,12 @@ class _Missing:
 
 
 def _missing(feed: PartnerFeed, links: list[PartnerProjectLink], state: PartnerFeedState | None,
-             now: datetime) -> _Missing:
-    """`missing_poll` against the stored links and feed state; the new counters and state, not written yet."""
+             now: datetime, exclude: frozenset[str] = frozenset()) -> _Missing:
+    """`missing_poll` against the stored links and feed state; the new counters and state, not written yet. An
+    excluded project's link is left out (never counted, never written); the excluded ones listed this poll still
+    count as seen for the feed size the guard compares."""
     seen = feed.keys
+    links = [link for link in links if link.project_key not in exclude]
     result = missing_poll({link.project_key: link.missing_polls for link in links}, seen,
                           previous_size=(state.previous_size or None) if state is not None else None)
     updated: dict[str, PartnerProjectLink] = {}
@@ -271,11 +307,41 @@ def _missing(feed: PartnerFeed, links: list[PartnerProjectLink], state: PartnerF
     return _Missing(result, updated, new_state, status)
 
 
-def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mode: Mode, dry_run: bool) -> list[str]:
-    lines = [f"проектов в ленте: {len(feed.keys)}, режим «{mode.value}»" + (", без записи" if dry_run else "")]
+def _type_choices(projects) -> dict[tuple[str, str], int]:
+    """Partner type words written otherwise than our kind → (word, kind) → rows: the mapping the bridge chose."""
+    found: dict[tuple[str, str], int] = {}
+    for project in projects:
+        for assembly in project.assemblies:
+            for component in assembly.components:
+                mapped = map_partner_type(component.type)
+                if mapped.known and mapped.partner != mapped.kind:
+                    found[(mapped.partner, mapped.kind)] = found.get((mapped.partner, mapped.kind), 0) + 1
+    return found
+
+
+def _split(feed: PartnerFeed, report: MatchReport, exclude: frozenset[str]) -> tuple[PartnerFeed, MatchReport, list[str]]:
+    """The feed and the report without the excluded projects, and the excluded ones' numbers."""
+    if not exclude:
+        return feed, report, []
+    numbers = [item.number or item.key for item in [*feed.projects, *feed.rejected] if item.key in exclude]
+    kept = replace(feed, projects=tuple(item for item in feed.projects if item.key not in exclude),
+                   rejected=tuple(item for item in feed.rejected if item.key not in exclude))
+    entries = tuple(entry for entry in report.entries if entry.status == OURS_ONLY or entry.key not in exclude)
+    return kept, MatchReport(entries), numbers
+
+
+def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mode: Mode, dry_run: bool,
+                  excluded: list[str], listed: int) -> list[str]:
+    lines = [f"проектов в ленте: {listed}, режим «{mode.value}»" + (", без записи" if dry_run else "")]
+    if excluded:
+        lines.append(f"исключён: {len(excluded)} — {_list(excluded)}")
     short = [f"{entry.partner} ↔ {entry.ours}" for entry in report.matched_short]
+    linked = [f"{entry.partner} ↔ {entry.ours}" for entry in report.linked
+              if project_key(entry.partner) != project_key(entry.ours)]
     lines.append(f"Совпали с нашими: {len(report.matched)}" + (
-        f", из них по короткому номеру {len(short)}: {_list(short)}" if short else ""))
+        f", по связи {len(report.linked)}" if report.linked else "") + (
+        f", из них по короткому номеру {len(short)}: {_list(short)}" if short else "") + (
+        f"; связь при другом номере: {_list(linked)}" if linked else ""))
     partner_only = [entry.partner or entry.key for entry in report.partner_only]
     lines.append(f"Только у партнёра (к заведению): {len(partner_only)}" + (
         f": {_list(partner_only)}" if partner_only else ""))
@@ -283,9 +349,16 @@ def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mod
     lines.append(f"Только у нас (не трогаем): {len(ours_only)}" + (f": {_list(ours_only)}" if ours_only else ""))
     lines.append(f"С пометками: {len(report.flagged)}")
     lines += [f"  {entry.partner or entry.ours or entry.key}: {'; '.join(entry.flags)}" for entry in report.flagged]
+    if report.noted:
+        lines.append(f"Замечания (не мешают): {len(report.noted)}")
+        lines += [f"  {entry.partner or entry.ours or entry.key}: {'; '.join(entry.notes)}" for entry in report.noted]
+    choices = _type_choices(feed.projects)
+    if choices:
+        lines.append("Типы партнёра → наши: " + ", ".join(
+            f"«{word}» → {kind} ({_rows(count)})" for (word, kind), count in sorted(choices.items())))
     unknown = unknown_types(feed.projects)
     if unknown:
-        lines.append("Неизвестные типы партнёра: " + ", ".join(
+        lines.append("Типы партнёра без нашего вида (записаны как есть): " + ", ".join(
             f"«{word or '(пусто)'}» — {_rows(count)}" for word, count in sorted(unknown.items())))
     no_per = missing_per(feed.projects)
     if no_per:
@@ -330,15 +403,15 @@ def _count(merge: PartnerMerge) -> int:
     return sum(change.kind in COMPOSITION_CHANGES for change in merge.changes)
 
 
-def _apply(uow, project: PartnerProject, ours: str, now: datetime,
-           launched: set[str]) -> tuple[PartnerMerge, list[str], bool] | None:
+def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set[str],
+           first_contact: bool) -> tuple[PartnerMerge, list[str], bool] | None:
     """The partner composition over our kitset, saved like a calc refresh (only when it differs; the bool — saved). A
     composition change is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром
     после выдачи ТК» in that event. ETK and tasks are not touched. None — our kitset is gone."""
     current = uow.kitsets.get(ours)
     if current is None:
         return None
-    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now)
+    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact)
     saved = not _same_kitset(merge.kitset, current)
     if saved:
         uow.kitsets.save(merge.kitset)
@@ -391,8 +464,8 @@ def _create(project: PartnerProject, now: datetime, sessions: sessionmaker[Sessi
                       assemblies=kitset.assemblies)
     try:
         result = load_kitset(
-            LoadKitsetCommand(data=data, number=project.number, deadline=None, ship={}, actor=PARTNER_ACTOR, now=now,
-                              create_only=True),
+            LoadKitsetCommand(data=data, number=project.number, deadline=project.deadline, ship={},
+                              actor=PARTNER_ACTOR, now=now, create_only=True),
             lambda: SqlAlchemyTechcardsUnitOfWork(sessions), lambda: SqlAlchemyProductionUnitOfWork(sessions),
             lambda: SqlAlchemyShippingUnitOfWork(sessions), KitsetNameQueue(sessions).enqueue,
         )
@@ -441,6 +514,32 @@ def _enqueue_names(projects: list[str], sessions: sessionmaker[Session]) -> list
     return notes
 
 
+def _fill_deadlines(deadlines: list[tuple[str, date]], now: datetime,
+                    sessions: sessionmaker[Session]) -> tuple[list[str], list[str]]:
+    """The partner's deadline for a project of ours without one — the calc load's path (a «ДЛ» plan event). A deadline
+    of ours (typed by a person or set earlier) is never written over. Never fails the poll: (report lines, errors)."""
+    if not deadlines:
+        return [], []
+    from app.modules.production.plan_application import AddPlanEventCommand, add_plan_event
+    from app.workflows.project_kitset import project_deadline
+
+    factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)  # noqa: E731
+    notes, filled = [], []
+    for project, deadline in deadlines:
+        try:
+            if project_deadline(project, factory) is not None:
+                continue
+            add_plan_event(AddPlanEventCommand(
+                project=project, kind="deadline", blocker="", text="из ERP партнёра", deadline=deadline,
+                known_projects=(project,), actor=PARTNER_ACTOR, now=now,
+            ), factory())
+            filled.append(f"{project} — {deadline.strftime('%d.%m.%Y')}")
+        except Exception as error:  # noqa: BLE001 — one project never stops the poll
+            _log.exception("partner project %s: deadline failed", project)
+            notes.append(f"  {project}: дедлайн — {type(error).__name__}")
+    return ([f"Дедлайн из ERP партнёра (у нас не было): {_list(filled)}"] if filled else []), notes
+
+
 def _resync_reserves(projects: list[str], now: datetime, sessions: sessionmaker[Session]) -> list[str]:
     """After the commit, as the calc load API does after `load_kitset`: the rows holding a ГРН reserve follow the
     stored kitset (a zeroed row releases, a changed run re-counts). Never fails the poll: errors become report lines."""
@@ -464,7 +563,7 @@ def _resync_reserves(projects: list[str], now: datetime, sessions: sessionmaker[
 
 
 def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: sessionmaker[Session] | None,
-              dry_run: bool) -> tuple[str, ...]:
+              dry_run: bool, exclude: frozenset[str] = frozenset()) -> tuple[str, ...]:
     """One poll's feed against our kitsets and the link rows; the report lines (Russian).
 
     report / dry run — nothing written. link — link rows for every parsed project, the missing counters and the feed
@@ -473,7 +572,12 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
     issued ТК or a launched task); a partner-only project without a flag is created through `load_kitset`. The link
     rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
-    before it (its project is adopted in that transaction, a failure there is healed by the next poll)."""
+    before it (its project is adopted in that transaction, a failure there is healed by the next poll).
+
+    A link wins over the number: a partner project whose link names our kitset (`our_project_key`) matches it after a
+    rename too; adoption and creation store that key. The first merge of a project (`last_applied_version` None) never
+    zeroes our КБ the partner does not list. `exclude` (keys) — never touched in any mode: no link, no counting, no
+    merge, no creation; reported as «исключён» and counted as listed for the missing guard."""
     feed = parse_feed(feed_json)
     ours: list[Kitset] = []
     links: list[PartnerProjectLink] = []
@@ -481,10 +585,14 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     if sessions is not None:
         with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
             ours, links, state = uow.kitsets.list(), uow.partner_projects.list(), uow.partner_feed_state.get()
-    report = match_report(feed, ours)
+    our_keys = {link.project_key: link.our_project_key for link in links if link.our_project_key}
+    full_feed, listed = feed, len(feed.keys)
+    report = match_report(feed, ours, links=our_keys)
+    feed, report, excluded = _split(feed, report, exclude)
     writes = sessions is not None and not dry_run and mode in (Mode.LINK, Mode.FULL)
     if not writes:
-        return tuple(_report_lines(feed, report, _missing(feed, links, state, now), mode, True))
+        return tuple(_report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True,
+                                   excluded, listed))
 
     entries = {entry.key: entry for entry in report.entries}
     known = {link.project_key: link for link in links}
@@ -494,7 +602,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     if mode is Mode.FULL:
         for project in feed.projects:
             entry = entries[project.key]
-            if entry.status != "partner_only" or _blockers(entry):
+            if entry.status != PARTNER_ONLY or _blockers(entry):
                 continue
             if customer_is_placeholder(project.customer):
                 outcome.append(f"  {project.number}: не заведён — у партнёра не указан заказчик")
@@ -511,9 +619,11 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         launched = _launched_kbs(pending, sessions)
 
     adopted, applied, after_tk, ship, names = [], [], [], [], []
+    merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
+    deadlines: list[tuple[str, date]] = []
     resync = [feed.project(key).number for key in sorted(created)]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
-        missing = _missing(feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now)
+        missing = _missing(full_feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now, exclude)
         for project in feed.projects:
             entry = entries[project.key]
             link = missing.links.get(project.key)
@@ -525,19 +635,22 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                 )
             link = replace(link, partner_number=project.number, version=project.version, stage=project.stage,
                            invoiced_at=project.invoiced_at, paid_at=project.paid_at, last_seen_at=now, updated_at=now)
-            matched = entry.status in ("matched", "matched_short") and not _blockers(entry)
+            matched = entry.status in _MATCHED and not _blockers(entry)
             if project.key in created:
-                link = replace(link, adopted_at=link.adopted_at or now, last_applied_version=project.version)
+                link = replace(link, adopted_at=link.adopted_at or now, last_applied_version=project.version,
+                               our_project_key=link.our_project_key or project.key)
                 adopted.append(project.number)
             elif matched:
-                if link.adopted_at is None:
-                    link = replace(link, adopted_at=now)
-                    adopted.append(project.number)
+                if link.adopted_at is None or not link.our_project_key:
+                    if link.adopted_at is None:
+                        adopted.append(project.number)
+                    link = replace(link, adopted_at=link.adopted_at or now, our_project_key=project_key(entry.ours))
                 if mode is Mode.FULL and link.last_applied_version != project.version:
                     try:
                         # One project's failure rolls back only its own savepoint; the poll and the links go on.
                         with uow.session.begin_nested():
-                            applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()))
+                            applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()),
+                                                 first_contact=link.last_applied_version is None)
                     except Exception as error:  # noqa: BLE001
                         _log.exception("partner project %s: merge failed", project.number)
                         outcome.append(f"  проект {project.number}: не записан — {type(error).__name__}")
@@ -547,6 +660,11 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                         failed = False
                     if applied_now is not None:
                         merge, hit, saved = applied_now
+                        for change in merge.changes:
+                            if change.kind in merge_notes:
+                                merge_notes[change.kind].append(
+                                    " ".join(part for part in (merge.kitset.project, change.index, change.article)
+                                             if part) + f": {change.detail}")
                         if saved:
                             resync.append(merge.kitset.project)
                         if merge.changed:
@@ -559,6 +677,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                                 names.append(merge.kitset.project)
                     if not failed:
                         link = replace(link, last_applied_version=project.version)
+                        if project.deadline is not None and applied_now is not None:
+                            deadlines.append((applied_now[0].kitset.project, project.deadline))
             uow.partner_projects.put(link)
         # Rejected projects carry no version: only a link they already have is refreshed (seen, not missing).
         for key, link in missing.links.items():
@@ -567,7 +687,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         uow.partner_feed_state.put(missing.state)
         uow.commit()
 
-    lines = _report_lines(feed, report, missing, mode, False)
+    lines = _report_lines(feed, report, missing, mode, False, excluded, listed)
     lines.append(f"Связей с проектами партнёра: {len(feed.projects)}; взято на ведение сейчас: {len(adopted)}" + (
         f" ({_list(adopted)})" if adopted else ""))
     if mode is Mode.FULL:
@@ -576,8 +696,17 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         lines.append(f"Состав обновлён партнёром: {len(applied)}" + (f" — {_list(applied)}" if applied else ""))
         if after_tk:
             lines.append(f"{AFTER_TK_FLAG}: {_list(after_tk)}")
+        for kind, title in _MERGE_NOTES:
+            if merge_notes[kind]:
+                lines.append(f"{title}: {len(merge_notes[kind])}")
+                lines += [f"  {text}" for text in merge_notes[kind][:50]]
+                if len(merge_notes[kind]) > 50:
+                    lines.append(f"  … и ещё {len(merge_notes[kind]) - 50}")
         outcome += _queue_shipping(ship, now, sessions)
         outcome += _resync_reserves(resync, now, sessions)
+        filled, failed_deadlines = _fill_deadlines(deadlines, now, sessions)
+        lines += filled
+        outcome += failed_deadlines
         outcome += _enqueue_names(names, sessions)
     if outcome:
         lines.append("Не всё прошло:")
@@ -598,7 +727,7 @@ def poll(now: datetime, sessions: sessionmaker[Session] | None, *, config: Partn
         except FeedDisabled as warning:
             return PollResult(mode=config.mode, warning=str(warning))
     mode = Mode.REPORT if dry_run else config.mode
-    lines = reconcile(feed, mode, now, sessions, dry_run or mode is Mode.REPORT)
+    lines = reconcile(feed, mode, now, sessions, dry_run or mode is Mode.REPORT, config.exclude)
     return PollResult(mode=mode, projects=len(feed["projects"]), report=tuple(lines))
 
 
@@ -622,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     feed = None
     if args.from_file is not None:
         feed = parse_feed_json(args.from_file.read_bytes())
-        config = PartnerConfig(url="", key="", mode=Mode.REPORT)
+        config = PartnerConfig(url="", key="", mode=Mode.REPORT, exclude=load_exclude())
     else:
         config = load_config()
         if not config.enabled:

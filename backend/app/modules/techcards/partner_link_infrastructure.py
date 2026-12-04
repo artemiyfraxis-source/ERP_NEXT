@@ -101,6 +101,12 @@ class SqlAlchemyPartnerProjectRepository:
         row = self._row(project_key)
         return _domain(row) if row is not None else None
 
+    def by_our_key(self, our_project_key: str) -> PartnerProjectLink | None:
+        """The link that leads our project (`our_project_key` is UNIQUE), or None."""
+        row = self.session.scalar(
+            select(PartnerProjectRow).where(PartnerProjectRow.our_project_key == our_project_key))
+        return _domain(row) if row is not None else None
+
     def list(self) -> list[PartnerProjectLink]:
         rows = self.session.scalars(select(PartnerProjectRow).order_by(PartnerProjectRow.project_key))
         return [_domain(row) for row in rows]

@@ -1,8 +1,9 @@
 """The partner's ERP project feed → our «Проекты» (plan «partner bridge», 04.12.2026). Pure rules: no DB, no HTTP.
 
 The feed is the partner's full list of live projects each poll (shipped and archived ones are absent):
-{generated_at, projects: [{project, customer, stage, invoiced_at, paid_at, version, assemblies: [{index, name, run,
-components: [{type, name, drawing_name, art, per, linear, scrap, link, supplier, in_kp, tolling}]}]}]}.
+{generated_at, projects: [{project, customer, stage, invoiced_at, paid_at, deadline?, version, assemblies: [{index,
+name, run, components: [{type, name, drawing_name, art, per, linear, scrap, link, supplier, in_kp, tolling}]}]}]}.
+`version` — the partner's sha256 of the content without version, invoiced_at and paid_at.
 
 - `parse_feed` reads it into frozen records: unknown fields are ignored, a missing or malformed required field rejects
   that project (with the reason) and not the whole feed; a feed without a project list is refused as a whole.
@@ -81,8 +82,11 @@ class PartnerComponent:
     link: str = ""
     supplier: str = ""
     in_kp: str = ""
-    tolling: bool = False  # customer material: never purchased, never issued from our stock
-    linear: Any = None  # kept as received, never used: its meaning is not settled (1 on every live row)
+    # customer material (`tolling`, or `in_kp` «-» / «—» in the partner's code): never purchased, never issued
+    tolling: bool = False
+    # A linear-metre multiplier (the partner's code); `per` is already in metres for linear material, so it is kept as
+    # received and never applied (1 on every live row).
+    linear: Any = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ class PartnerProject:
     invoiced_at: date | None = None
     paid_at: datetime | None = None
     assemblies: tuple[PartnerAssembly, ...] = ()
+    deadline: date | None = None  # optional; fills our project's deadline only while ours is empty
 
     def assembly(self, index: str) -> PartnerAssembly | None:
         wanted = _index(index)
@@ -197,6 +202,26 @@ def _date(value: object, field: str) -> date | None:
         raise _Rejected(f"«{field}» — не дата: {value!r}") from None
 
 
+def _day(value: object, field: str) -> date | None:
+    """A date or a date-time (its day): the optional `deadline`."""
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise _Rejected(f"«{field}» — не дата: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(value).date()
+    except ValueError:
+        raise _Rejected(f"«{field}» — не дата: {value!r}") from None
+
+
+# `in_kp` «-» / «—» is customer material in the partner's code, the same as `tolling: true`.
+_TOLLING_IN_KP = frozenset({"-", "—", "–"})
+
+
 def _datetime(value: object, field: str) -> datetime | None:
     if value in (None, ""):
         return None
@@ -243,6 +268,7 @@ def _component(raw: object, where: str) -> PartnerComponent | None:
     art = text("art")
     if not art:
         return None
+    in_kp = text("in_kp")
     return PartnerComponent(
         art=art,
         type=text("type"),
@@ -252,8 +278,8 @@ def _component(raw: object, where: str) -> PartnerComponent | None:
         drawing_name=text("drawing_name"),
         link=text("link"),
         supplier=text("supplier"),
-        in_kp=text("in_kp"),
-        tolling=_flag(data.get("tolling"), f"{where}: tolling"),
+        in_kp=in_kp,
+        tolling=_flag(data.get("tolling"), f"{where}: tolling") or in_kp in _TOLLING_IN_KP,
         linear=data.get("linear"),
     )
 
@@ -293,6 +319,7 @@ def _project(data: Mapping[str, Any], number: str) -> PartnerProject:
         invoiced_at=_date(data.get("invoiced_at"), "invoiced_at"),
         paid_at=_datetime(data.get("paid_at"), "paid_at"),
         assemblies=assemblies,
+        deadline=_day(data.get("deadline"), "deadline"),
     )
 
 
@@ -374,6 +401,7 @@ def unknown_types(projects: Iterable[PartnerProject]) -> dict[str, int]:
 
 MATCHED = "matched"
 MATCHED_SHORT = "matched_short"  # same key, other spelling: «708К.» ↔ «708К.1»
+LINKED = "linked"  # by the link row (`our_project_key`), whatever the numbers say now
 PARTNER_ONLY = "partner_only"
 OURS_ONLY = "ours_only"
 
@@ -384,7 +412,8 @@ class MatchEntry:
     status: str
     partner: str = ""  # the partner's number
     ours: str = ""  # our project number
-    flags: tuple[str, ...] = ()
+    flags: tuple[str, ...] = ()  # each one stops adoption and creation
+    notes: tuple[str, ...] = ()  # reported only: another КБ set, a customer written otherwise
 
 
 @dataclass(frozen=True)
@@ -396,7 +425,11 @@ class MatchReport:
 
     @property
     def matched(self) -> tuple[MatchEntry, ...]:
-        return self._with(MATCHED, MATCHED_SHORT)
+        return self._with(MATCHED, MATCHED_SHORT, LINKED)
+
+    @property
+    def linked(self) -> tuple[MatchEntry, ...]:
+        return self._with(LINKED)
 
     @property
     def matched_short(self) -> tuple[MatchEntry, ...]:
@@ -414,6 +447,10 @@ class MatchReport:
     def flagged(self) -> tuple[MatchEntry, ...]:
         return tuple(item for item in self.entries if item.flags)
 
+    @property
+    def noted(self) -> tuple[MatchEntry, ...]:
+        return tuple(item for item in self.entries if item.notes)
+
 
 def _spelling(value: object) -> str:
     """`project_key` without the short-form fold: what tells «708К.» from «708К.1»."""
@@ -424,32 +461,69 @@ def _customer(value: object) -> str:
     return re.sub(r"[\s\"'«»“”„]+", " ", str(value or "")).strip().casefold().replace("ё", "е")
 
 
-def match_report(feed: PartnerFeed, ours: Iterable[Kitset]) -> MatchReport:
-    """The feed beside our kitsets, by `project_key`. Flags: a number failing `project_number_valid` («000К.1»),
-    a project the feed could not be read for, the partner's test customer, a partner-only project without a customer
-    («-» is a placeholder), another customer (both named, names differ), another КБ set."""
+_LEGAL_FORMS = frozenset({"ооо", "ип", "ао", "зао", "пао", "оао", "нао"})
+
+
+def customer_key(value: object) -> str:
+    """A customer name as written either way: quotes, punctuation, legal forms, spaces and word order out
+    («ООО "Ромашка"» = «Ромашка ООО», «ИП Иванов А.А.» = «Иванов А. А.»)."""
+    words = re.findall(r"[0-9a-zа-я]+", str(value or "").casefold().replace("ё", "е"))
+    return " ".join(sorted(word for word in words if word not in _LEGAL_FORMS))
+
+
+# The ERP project number proper: digits and «К…» or «МФ». A П-number passes `project_number_valid` but is not a project
+# the bridge creates or adopts (coordinator 04.12.2026).
+_ERP_FORM = re.compile(r"^[1-9]\d*(?:К|МФ)")
+
+
+def match_report(feed: PartnerFeed, ours: Iterable[Kitset], links: Mapping[str, str] | None = None) -> MatchReport:
+    """The feed beside our kitsets. A partner project with a link (`links`: partner key → our kitset key) matches
+    that kitset whatever the numbers say now (a renamed project of ours); only an unlinked one matches by
+    `project_key` («708К.» = «708К.1»), and never a kitset already linked to another partner project.
+
+    Flags stop adoption and creation: a number failing `project_number_valid` («000К.1») or not of the ERP project form
+    (a П-number), a project the feed could not be read for, the partner's test customer, a new project without a
+    customer («-» is a placeholder), a linked kitset that is gone, a kitset linked to another partner project. Notes are
+    reported only: another КБ set, a customer written otherwise (`customer_key`)."""
+    links = dict(links or {})
     our_by_key = {project_key(kitset.project): kitset for kitset in ours}
+    linked_ours = set(links.values())
+    used: set[str] = set()
     entries: list[MatchEntry] = []
     for item in [*feed.projects, *feed.rejected]:
-        kitset = our_by_key.get(item.key) if item.key else None
         flags: list[str] = []
-        if not project_number_valid(item.number):
-            flags.append(f"номер «{item.number}» не по правилам" if item.number else "нет номера проекта")
+        notes: list[str] = []
+        if not item.number:
+            flags.append("нет номера проекта")
+        elif not project_number_valid(item.number):
+            flags.append(f"номер «{item.number}» не по правилам")
+        elif not _ERP_FORM.match(re.sub(r"\s+", "", item.number.upper())):
+            flags.append(f"номер «{item.number}» не формата проекта ERP")
         if isinstance(item, RejectedProject):
             flags.append(f"не разобран: {item.reason}")
         if isinstance(item, PartnerProject) and is_test_counterparty(item.customer):
             flags.append(f"тестовый заказчик «{item.customer}»")
+        our_key = links.get(item.key) if item.key else None
+        if our_key is not None:
+            kitset = our_by_key.get(our_key)
+            if kitset is None:
+                flags.append(f"наш проект по связи ({our_key}) не найден")
+        else:
+            kitset = our_by_key.get(item.key) if item.key else None
+            if kitset is not None and project_key(kitset.project) in linked_ours:
+                flags.append(f"наш проект {kitset.project} связан с другим проектом партнёра")
         if kitset is None:
             if isinstance(item, PartnerProject) and customer_is_placeholder(item.customer):
                 flags.append(f"заказчик не указан («{item.customer}»)" if item.customer else "заказчик не указан")
             entries.append(MatchEntry(item.key, PARTNER_ONLY, partner=item.number, flags=tuple(flags)))
             continue
+        used.add(project_key(kitset.project))
         if isinstance(item, PartnerProject):
             if (
                 not customer_is_placeholder(item.customer) and not customer_is_placeholder(kitset.customer)
-                and _customer(item.customer) != _customer(kitset.customer)
+                and customer_key(item.customer) != customer_key(kitset.customer)
             ):
-                flags.append(f"заказчик: у партнёра «{item.customer}», у нас «{kitset.customer}»")
+                notes.append(f"заказчик: у партнёра «{item.customer}», у нас «{kitset.customer}»")
             theirs = {assembly.index for assembly in item.assemblies}
             mine = {_index(assembly.index) for assembly in kitset.assemblies}
             if theirs != mine:
@@ -458,13 +532,16 @@ def match_report(feed: PartnerFeed, ours: Iterable[Kitset]) -> MatchReport:
                     parts.append("только у партнёра " + ", ".join(sorted(theirs - mine)))
                 if mine - theirs:
                     parts.append("только у нас " + ", ".join(sorted(mine - theirs)))
-                flags.append("КБ: " + "; ".join(parts))
-        status = MATCHED if _spelling(item.number) == _spelling(kitset.project) else MATCHED_SHORT
-        entries.append(MatchEntry(item.key, status, partner=item.number, ours=kitset.project, flags=tuple(flags)))
-    listed = feed.keys
+                notes.append("КБ: " + "; ".join(parts))
+        if our_key is not None:
+            status = LINKED
+        else:
+            status = MATCHED if _spelling(item.number) == _spelling(kitset.project) else MATCHED_SHORT
+        entries.append(MatchEntry(item.key, status, partner=item.number, ours=kitset.project, flags=tuple(flags),
+                                  notes=tuple(notes)))
     entries += [
         MatchEntry(key, OURS_ONLY, ours=kitset.project)
-        for key, kitset in our_by_key.items() if key not in listed
+        for key, kitset in our_by_key.items() if key not in used
     ]
     return MatchReport(tuple(sorted(entries, key=lambda entry: (entry.status, entry.key))))
 
@@ -525,9 +602,14 @@ ASSEMBLY_DROPPED = "assembly_dropped"
 RUN = "run"
 RUN_KEPT = "run_kept"  # a run typed in ERP kept
 UNKNOWN_TYPE = "unknown_type"
-PER_MISSING = "per_missing"  # the partner gave no «на 1 шт»: written as 0
+PER_MISSING = "per_missing"  # the partner gave no «на 1 шт»: a new row gets 0, ours keeps its number
+DIVERGED = "norm_diverged"  # first contact, ours set and differing: ours kept, the partner value stored as `src_*`
+SPELLING = "art_spelling"  # matched on a loose spelling of the article: our article (and ГРН) kept
+AMBIGUOUS = "art_ambiguous"  # a loose spelling fits several rows: nothing matched by it
+REPLACED = "replaced"  # «замена»: a row with a bound ГРН the partner no longer lists → 0
+ASSEMBLY_KEPT = "assembly_kept"  # first contact: a КБ only ours stays as it is
 
-COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
+COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, REPLACED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
 
 
 @dataclass(frozen=True)
@@ -560,10 +642,39 @@ def _shown(value: Decimal | None) -> str:
     return text.replace(".", ",")
 
 
-def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, ...]) -> dict[int, int]:
-    """Our row position → the partner row position it is. First on article + «наименование по КД», in order of
-    occurrence among equal keys; then what is left on the article alone, in order (a calc-era row has no КД name, a
-    partner may rename one). Two rows with one article never collapse into one."""
+# A leading type word one side writes into the article and the other does not («ТРУБКА ТВ-50 …» / «ТВ-50 …»).
+_TYPE_WORDS = tuple(sorted((
+    "трубка радиант", "трубка термоусадочная", "трубка", "лак", "провод", "кабель", "разъем", "соединитель",
+    "терминал", "контакт", "маркер", "лента",
+), key=len, reverse=True))
+LOOSE_MIN = 4  # a shorter loose article («A», «X1») matches nothing loosely
+
+
+def _loose(value: object) -> str:
+    """The article for a loose match: case, «ё», spaces, commas and quotes out, a leading type word dropped."""
+    text = re.sub(r"[\s,;:\"'«»“”„()]+", " ", str(value or "").casefold().replace("ё", "е")).strip()
+    for word in _TYPE_WORDS:
+        if text.startswith(word + " "):
+            return text[len(word) + 1:]
+    return text
+
+
+def _loosely_same(left: str, right: str) -> bool:
+    if min(len(left), len(right)) < LOOSE_MIN:
+        return False
+    short, long = sorted((left, right), key=len)
+    return short == long or long.startswith(short + " ") or long.endswith(" " + short)
+
+
+def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, ...]) -> tuple[
+        dict[int, int], set[int], list[tuple[str, int]]]:
+    """Our row position → the partner row position it is, the positions matched loosely, and the articles of ours a
+    loose spelling fits ambiguously (with the candidate count).
+
+    First on article + «наименование по КД», in order of occurrence among equal keys; then what is left on the article
+    alone, in order (a calc-era row has no КД name, a partner may rename one); then, still within the КБ, on a loose
+    spelling (`_loose`: equal, or one a word-boundary prefix or suffix of the other) — only where the pair is the one
+    candidate both ways. Two rows with one article never collapse into one."""
     matched: dict[int, int] = {}
     for key_of_ours, key_of_theirs in (
         (lambda row: (_art_key(row.article), _drawing_key(row.drawing_name)),
@@ -581,7 +692,28 @@ def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, 
             queue = waiting.get(key_of_ours(row))
             if queue:
                 matched[position] = queue.pop(0)
-    return matched
+    free_ours = [position for position in range(len(ours)) if position not in matched]
+    taken = set(matched.values())
+    free_theirs = [position for position in range(len(theirs)) if position not in taken]
+    loose_ours = {position: _loose(ours[position].article) for position in free_ours}
+    loose_theirs = {position: _loose(theirs[position].art) for position in free_theirs}
+    candidates = {
+        mine: [other for other in free_theirs if _loosely_same(loose_ours[mine], loose_theirs[other])]
+        for mine in free_ours
+    }
+    backwards: dict[int, list[int]] = {}
+    for mine, others in candidates.items():
+        for other in others:
+            backwards.setdefault(other, []).append(mine)
+    fuzzy: set[int] = set()
+    ambiguous: list[tuple[str, int]] = []
+    for mine, others in candidates.items():
+        if len(others) == 1 and len(backwards[others[0]]) == 1:
+            matched[mine] = others[0]
+            fuzzy.add(mine)
+        elif len(others) > 1 or any(len(backwards[other]) > 1 for other in others):
+            ambiguous.append((ours[mine].article, max(len(others), *(len(backwards[o]) for o in others))))
+    return matched, fuzzy, ambiguous
 
 
 class _Merge:
@@ -591,37 +723,45 @@ class _Merge:
     def note(self, kind: str, index: str, article: str = "", detail: str = "") -> None:
         self.changes.append(RowChange(kind, index, article, detail))
 
-    def new_row(self, index: str, partner: PartnerComponent) -> KitComponent:
+    def new_row(self, index: str, partner: PartnerComponent, *, note_missing: bool = True) -> KitComponent:
         mapped = map_partner_type(partner.type)
         if not mapped.known:
             self.note(UNKNOWN_TYPE, index, partner.art, mapped.partner)
         scrap = partner.scrap if partner.scrap is not None else default_scrap(mapped.kind)
-        # No «на 1 шт» from the partner: 0, never a guessed 1 — nothing is bought or issued for it until someone types
-        # it; 0 is stored as the partner's value too, so a value the partner sends later still wins.
+        # No «на 1 шт» from the partner: a new row gets 0, never a guessed 1 — nothing is bought or issued for it until
+        # someone types it; no partner value is stored, so the first value the partner sends is the first contact.
         per = partner.per
-        if per is None:
+        if per is None and note_missing:
             self.note(PER_MISSING, index, partner.art, "у партнёра не указано «на 1 шт» — записано 0")
-            per = Decimal("0")
         return KitComponent(
             article=partner.art, type=mapped.kind, name=partner.name, link=partner.link,
-            per_unit=per, scrap_pct=scrap, tolling=partner.tolling, supplier=partner.supplier,
-            in_kp=partner.in_kp, src_per=per, src_scrap=scrap, drawing_name=partner.drawing_name,
+            per_unit=per if per is not None else Decimal("0"), scrap_pct=scrap, tolling=partner.tolling,
+            supplier=partner.supplier, in_kp=partner.in_kp, src_per=per,
+            # No «% брака» from the partner: the kind's default is what it implies, stored as its value.
+            src_scrap=scrap, drawing_name=partner.drawing_name,
         )
 
     def _value(self, index: str, row: KitComponent, field: str, ours: Decimal, stored: Decimal | None,
                theirs: Decimal) -> Decimal:
-        """The partner wins unless a person changed the value in ERP (`ours` differs from the stored partner value).
-        No stored value (a calc-era row): the partner wins, except a row a person added (`manual`) or zeroed."""
+        """The partner wins only while ours still equals the partner value stored with the row (`src_*`).
+
+        First contact (nothing stored — a calc-era or hand-typed row): a differing partner value is taken only where
+        ours is unset (0); otherwise ours stays and the difference is reported («расхождение нормы»), the partner value
+        is stored, and from then on a partner change applies only while ours still equals it. A row a technologist
+        added (`manual`) keeps its numbers."""
         label = "на 1 шт" if field == "per" else "% брака"
         if stored is None:
-            person = row.manual or (field == "per" and ours == 0)
-            if person:
-                if ours != theirs:
-                    self.note(KEPT, index, row.article, f"{label}: в ERP {_shown(ours)}, у партнёра {_shown(theirs)}")
+            if ours == theirs:
                 return ours
-            if ours != theirs:
+            if row.manual:
+                self.note(KEPT, index, row.article, f"{label}: в ERP {_shown(ours)}, у партнёра {_shown(theirs)}")
+                return ours
+            if ours == 0:
                 self.note(ADOPTED, index, row.article, f"{label}: {_shown(ours)} → {_shown(theirs)}")
-            return theirs
+                return theirs
+            self.note(DIVERGED, index, row.article,
+                      f"расхождение нормы, {label}: в ERP {_shown(ours)}, у партнёра {_shown(theirs)} — оставлено ERP")
+            return ours
         if ours != stored:
             if ours != theirs:
                 self.note(KEPT, index, row.article, f"{label}: в ERP {_shown(ours)}, у партнёра {_shown(theirs)}")
@@ -630,34 +770,55 @@ class _Merge:
             self.note(UPDATED, index, row.article, f"{label}: {_shown(ours)} → {_shown(theirs)}")
         return theirs
 
-    def merged_row(self, index: str, row: KitComponent, partner: PartnerComponent) -> KitComponent:
-        fresh = self.new_row(index, partner)
-        per = self._value(index, row, "per", row.per_unit, row.src_per, fresh.per_unit)
-        scrap = self._value(index, row, "scrap", row.scrap_pct, row.src_scrap, fresh.scrap_pct)
+    def merged_row(self, index: str, row: KitComponent, partner: PartnerComponent, *, loose: bool = False) -> KitComponent:
+        fresh = self.new_row(index, partner, note_missing=False)
+        # None never overwrites a number: no partner value — ours and the stored one stay.
+        if partner.per is None:
+            self.note(PER_MISSING, index, row.article,
+                      f"у партнёра не указано «на 1 шт» — в ERP оставлено {_shown(row.per_unit)}")
+            per, src_per = row.per_unit, row.src_per
+        else:
+            per, src_per = self._value(index, row, "per", row.per_unit, row.src_per, partner.per), partner.per
+        if partner.scrap is None:
+            scrap, src_scrap = row.scrap_pct, row.src_scrap
+        else:
+            scrap = self._value(index, row, "scrap", row.scrap_pct, row.src_scrap, partner.scrap)
+            src_scrap = partner.scrap
+        if loose:
+            self.note(SPELLING, index, row.article, f"написание артикула: партнёр «{partner.art}», у нас «{row.article}»")
+        # A partner word we do not know never replaces a kind of ours.
+        kind = fresh.type if map_partner_type(partner.type).known or not row.type else row.type
         # Поставщик и «в КП» просто следуют за партнёром: на состав они не влияют.
         moved = [
-            label for label, old, new in (
-                ("тип", row.type, fresh.type), ("давальческий", row.tolling, fresh.tolling),
-                ("артикул", row.article, fresh.article),
-            ) if old != new
+            label for label, old, new in (("тип", row.type, kind), ("давальческий", row.tolling, fresh.tolling))
+            if old != new
         ]
         if moved:
-            self.note(UPDATED, index, fresh.article, ", ".join(moved))
-        # Наименование и ссылка — как в `write_from_calc`: заполненное в ERP (человеком или с сайта поставщика)
-        # сильнее пришедшего; пустое берётся у партнёра. Партия склада — только наша.
+            self.note(UPDATED, index, row.article, ", ".join(moved))
+        # Артикул, партия склада (ГРН) и место строки — наши. Наименование и ссылка — как в `write_from_calc`:
+        # заполненное в ERP (человеком или с сайта поставщика) сильнее пришедшего; пустое берётся у партнёра.
         return replace(
-            fresh, per_unit=per, scrap_pct=scrap, name=row.name or fresh.name, link=row.link or fresh.link,
-            lot=row.lot,
+            fresh, article=row.article, type=kind, per_unit=per, scrap_pct=scrap, src_per=src_per,
+            src_scrap=src_scrap, name=row.name or fresh.name, link=row.link or fresh.link, lot=row.lot,
+            manual=False,
         )
 
     def dropped_row(self, index: str, row: KitComponent) -> KitComponent:
         if row.manual or row.per_unit == 0:
             return row
-        self.note(DROPPED, index, row.article, f"на 1 шт: {_shown(row.per_unit)} → 0")
+        if row.lot is not None:
+            # A row bound to a warehouse lot is never zeroed silently: «замена», listed in the report.
+            self.note(REPLACED, index, row.article,
+                      f"замена: строка с ГРН {row.lot.grn or '—'} убрана партнёром, на 1 шт {_shown(row.per_unit)} → 0")
+        else:
+            self.note(DROPPED, index, row.article, f"на 1 шт: {_shown(row.per_unit)} → 0")
         return replace(row, per_unit=Decimal("0"), src_per=Decimal("0"))
 
     def assembly(self, previous: KitAssembly, partner: PartnerAssembly) -> KitAssembly:
-        matched = _match_rows(previous.components, partner.components)
+        matched, loose, ambiguous = _match_rows(previous.components, partner.components)
+        for article, count in ambiguous:
+            self.note(AMBIGUOUS, previous.index, article,
+                      f"написание артикула подходит к нескольким строкам ({count}) — не сопоставлено")
         taken = set(matched.values())
         components = []
         # Строки остаются на своих местах (номера kit-N генератора не сдвигаются), новые встают в конец.
@@ -666,7 +827,7 @@ class _Merge:
             if found is None:
                 components.append(self.dropped_row(previous.index, row))
                 continue
-            components.append(self.merged_row(previous.index, row, partner.components[found]))
+            components.append(self.merged_row(previous.index, row, partner.components[found], loose=position in loose))
         for position, component in enumerate(partner.components):
             if position not in taken:
                 components.append(self.new_row(previous.index, component))
@@ -684,7 +845,8 @@ class _Merge:
         )
 
 
-def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime) -> PartnerMerge:
+def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
+                       first_contact: bool = False) -> PartnerMerge:
     """The partner project merged into our kitset (not `write_from_calc`: the partner, not a Google calc).
 
     Rows match on КБ + article. «На 1 шт» and «% брака»: the partner's value, unless the ERP value differs from the
@@ -692,13 +854,20 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     no longer lists gets «на 1 шт» 0 (never removed, rows keep their places); rows a technologist added (`manual`)
     and a run typed in ERP (`run_manual`) stay. A КБ the partner no longer lists stays with its rows zeroed.
     `tolling` rows are written with the flag — supply, issue and reserves skip them. Every assembly, a dropped one
-    too, gets `calc_ops` () where none were read: a partner project never reads a Google calc."""
+    too, gets `calc_ops` () where none were read: a partner project never reads a Google calc.
+
+    `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours is reported and
+    left as it is, never zeroed (`ASSEMBLY_KEPT`)."""
     merge = _Merge()
     assemblies: list[KitAssembly] = []
     for previous in current.assemblies if current is not None else ():
         partner = project.assembly(previous.index)
         if partner is not None:
             assemblies.append(merge.assembly(previous, partner))
+            continue
+        if first_contact:
+            merge.note(ASSEMBLY_KEPT, previous.index, detail="КБ только у нас — оставлена как есть")
+            assemblies.append(replace(previous, calc_ops=previous.calc_ops if previous.calc_ops is not None else ()))
             continue
         merge.note(ASSEMBLY_DROPPED, previous.index)
         # A dropped КБ of a partner project never falls back to the Google calc either.
@@ -716,8 +885,10 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
         ))
     kitset = Kitset(
         project=current.project if current is not None else project.number,
-        # «-» from the partner is no customer: ours stays.
-        customer=(current.customer if current is not None and customer_is_placeholder(project.customer)
+        # Our customer stays once set (the partner's spelling differs at most: reported by `match_report`); «-» from
+        # the partner is no customer.
+        customer=(current.customer if current is not None and (
+            customer_is_placeholder(project.customer) or not customer_is_placeholder(current.customer))
                   else project.customer or (current.customer if current is not None else "")),
         calc_source=CALC_SOURCE_PREFIX + project.number,
         assemblies=tuple(assemblies),
