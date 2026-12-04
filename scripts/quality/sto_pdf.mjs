@@ -1,8 +1,17 @@
 #!/usr/bin/env node
-// PDF of the company standards (СТО ФРАК-001-2026, -002-2026, -003-2026) from their Markdown in docs/quality, in the
-// owner's layout: title page (organisation, «СТАНДАРТ ОРГАНИЗАЦИИ», designation, title, «Издание официальное», edition,
-// «УТВЕРЖДАЮ» with blanks), «Предисловие» on page 1, Times 11 pt justified text, ruled section headings, tables with
-// a repeated grey header, footer «СТО ФРАК-00X-2026 … Page n of N». Printed by headless Chromium (Playwright).
+// PDF of the company standards (СТО ФРАК-001-2026, -002-2026, -003-2026) from their Markdown in docs/quality, laid out as
+// a printed standard after ГОСТ Р 1.5-2012 (adapted to СТО per ГОСТ Р 1.4-2004):
+//   – title sheet on its own page (organisation, «СТАНДАРТ ОРГАНИЗАЦИИ», designation, «УТВЕРЖДАЮ», title,
+//     «Издание официальное», edition mark), no page number;
+//   – «Предисловие» and «Содержание» (generated, with page numbers) on their own pages, numbered II, III, …;
+//   – first page of the text with the ГОСТ Р 1.5 heading block and «Дата введения», Arabic numbering from 1;
+//   – running header with the designation (odd pages right, even pages left) and the page number at the outer
+//     bottom corner on every page but the title sheet;
+//   – Times New Roman 12 pt justified, 1.25 cm paragraph indent, lists with «–» / «1)», tables with the caption above
+//     and the header row repeated, formulas centred with the number at the right, each приложение from a new page,
+//     «Лист регистрации изменений» last, from a new page. Black on white, no web styling.
+// Printed by headless Chromium (Playwright) in two passes: the first finds the page of every section (from the PDF
+// outline), the second prints the «Содержание» with those numbers and restarts the page counter after it.
 //
 //   node scripts/quality/sto_pdf.mjs            — all documents
 //   node scripts/quality/sto_pdf.mjs 001        — one of them (001 | 002 | 003)
@@ -147,11 +156,12 @@ function inline(text) {
   return html.replace(/\u0000(\d+)\u0000/g, (_m, n) => `<span class="code">${codes[Number(n)]}</span>`);
 }
 
-function renderList(list) {
+/** Перечисления as in ГОСТ Р 1.5: a dash for plain items, «1)» for numbered ones, from the paragraph indent. */
+function renderList(list, depth = 1) {
   const tag = list.ordered ? "ol" : "ul";
-  const start = list.ordered && list.start && list.start !== 1 ? ` start="${list.start}"` : "";
-  return `<${tag}${start}>${list.items.map((item) =>
-    `<li>${inline(item.text)}${item.children ? renderList(item.children) : ""}</li>`).join("")}</${tag}>`;
+  const start = list.ordered ? ` style="counter-reset: item ${(list.start || 1) - 1}"` : "";
+  return `<${tag} class="d${Math.min(depth, 3)}"${start}>${list.items.map((item) =>
+    `<li>${inline(item.text)}${item.children ? renderList(item.children, depth + 1) : ""}</li>`).join("")}</${tag}>`;
 }
 
 /** The defect tables of СТО-001 (Код … Основание): the owner's column widths. */
@@ -175,17 +185,23 @@ function renderTable(block) {
     + `<tbody>${block.rows.map((row) => `<tr>${row.map((text, index) => cell("td", text, index)).join("")}</tr>`).join("")}</tbody></table>`;
 }
 
+const APPENDIX = /^Приложение\s+(\S+)\s*(\(([^)]*)\))?\.?\s*(.*)$/;
+
+/** Every level-2 heading is an <h2> (the PDF outline of the first pass gives their pages); nothing else is. */
 function renderHeading(block, inAppendix) {
-  const appendix = /^Приложение\s+(\S+)\s*(\(([^)]*)\))?\.?\s*(.*)$/.exec(block.text);
+  const appendix = APPENDIX.exec(block.text);
   if (block.level === 2 && appendix) {
-    return `<section class="appendix-head"><div class="appendix-name">Приложение ${escape(appendix[1])}</div>`
-      + (appendix[3] ? `<div class="appendix-kind">(${escape(appendix[3])})</div>` : "")
-      + (appendix[4] ? `<div class="appendix-title">${inline(appendix[4])}</div>` : "") + "</section>";
+    return `<h2 class="appendix"><span class="appendix-name">Приложение ${escape(appendix[1])}</span>`
+      + (appendix[3] ? `<span class="appendix-kind">(${escape(appendix[3])})</span>` : "")
+      + (appendix[4] ? `<span class="appendix-title">${inline(appendix[4])}</span>` : "") + "</h2>";
   }
-  const level = Math.min(Math.max(block.level, 2), 4);
-  const kind = block.level === 2 && /^Лист регистрации изменений/.test(block.text) ? ' class="new-page"'
-    : inAppendix && level > 2 ? ' class="appx"' : "";
-  return `<h${level}${kind}>${inline(block.text)}</h${level}>`;
+  if (block.level <= 2) {
+    const kind = /^Лист регистрации изменений/.test(block.text) ? ' class="centre new-page"'
+      : /^(Содержание изменений|Предисловие)/.test(block.text) ? ' class="centre"' : "";
+    return `<h2${kind}>${inline(block.text)}</h2>`;
+  }
+  const level = Math.min(block.level, 4);
+  return `<h${level}${inAppendix ? ' class="appx"' : ""}>${inline(block.text)}</h${level}>`;
 }
 
 /** «Предисловие» as in ГОСТ Р 1.5: the item number and its lead words («РАЗРАБОТАН», «ВЗАМЕН» …) in bold. */
@@ -206,15 +222,16 @@ function renderBody(blocks) {
   });
   return blocks.map((block, index) => {
     if (block.kind === "h") { if (block.level <= 2) section = block.text; return renderHeading(block, /^Приложение/.test(section)); }
-    if (block.kind === "hr") return "<hr>";
+    if (block.kind === "hr") return "";
     if (block.kind === "table") return renderTable(block);
     if (block.kind === "list") return renderList(block.tree);
     const text = block.text;
     if (/^\*\*Нормативные требования:?\*\*/.test(text)) return `<p class="norms">${inline(text)}</p>`;
-    if (/^(\*\*)?Таблица\s+[\dА-ЯA-Z][\w.]*\s+[—–-]/.test(text)) return `<p class="caption">${inline(text)}</p>`;
-    if (/^Предисловие/.test(section)) return `<p class="flush">${preface(inline(text))}</p>`;
+    if (/^(\*\*)?Таблица\s+[\dА-ЯA-Z][\w.]*\s+[—–-]/.test(text)) return `<p class="caption">${inline(text.replace(/\*\*/g, ""))}</p>`;
+    if (/^(\*\*)?Примечани[ея]/.test(text)) return `<p class="note">${inline(text)}</p>`;
+    if (/^Предисловие/.test(section)) return `<p>${preface(inline(text))}</p>`;
     const formula = text.length < 200 ? FORMULA.exec(text) : null;
-    if (formula) return `<p class="formula"><span>${inline(formula[1])}</span><span>(${escape(formula[2])})</span></p>`;
+    if (formula) return `<p class="formula"><span>${inline(formula[1])}</span><span class="number">(${escape(formula[2])})</span></p>`;
     if (where[index]) return `<p class="where${where[index + 1] ? "" : " last"}">${inline(text)}</p>`;
     return `<p>${inline(text)}</p>`;
   }).join("\n");
@@ -222,64 +239,106 @@ function renderBody(blocks) {
 
 // ---------------------------------------------------------------- page
 
+const FONT = `"Times New Roman", Tinos, "Liberation Serif", serif`;
+/** Page margins (ГОСТ 2.105 / ГОСТ Р 1.5 practice): left 25, right 10, top and bottom 20 mm. */
+const MARGIN = "20mm 10mm 20mm 25mm";
+const BOX = `font-family: ${FONT}; font-size: 11pt; color: #000;`;
+
 const CSS = `
-  @page { size: A4; margin: 18mm 18mm 25mm 18mm; }
+  @page { size: A4; margin: ${MARGIN}; }
   * { box-sizing: border-box; }
-  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #fff; }
-  body { margin: 0; font-family: "Times New Roman", Tinos, "Liberation Serif", serif; font-size: 11pt; line-height: 1.5;
-    color: #111827; }
-  .title-page { margin-bottom: 8pt; }
-  .org { padding: 1pt 0 0 10mm; font-weight: bold; font-size: 11pt; letter-spacing: 0.5pt; line-height: 1.4; }
-  .kind { padding-left: 10mm; margin-top: 6.8pt; font-weight: bold; font-size: 12pt; letter-spacing: 1.05pt; line-height: 1.4; }
-  .designation { margin-top: 9.8pt; text-align: right; font-weight: bold; font-size: 14pt; line-height: 1.4; }
-  .title { margin-top: 10.7pt; text-align: center; font-weight: bold; font-size: 13pt; line-height: 1.33; padding: 0 2mm; }
-  .edition-row { display: flex; justify-content: space-between; margin-top: 2.5pt; padding: 0 0 0 10mm;
-    font-size: 10.5pt; color: #374151; line-height: 1.5; }
-  .heavy-rule { margin-top: 10.9pt; border-top: 1.4pt solid #111827; }
-  .approve { margin: 13.3pt 0 0 52%; font-size: 10pt; line-height: 1.5; }
-  .approve .head { font-weight: bold; margin-bottom: -0.5pt; }
-  .approve .blank { margin-top: 15pt; }
-  h2 { font-size: 12.5pt; font-weight: bold; line-height: 1.35; margin: 17pt 0 6pt; padding-bottom: 2pt;
-    border-bottom: 0.75pt solid #374151; break-after: avoid; }
-  .title-page + h2 { margin-top: 20pt; }
-  h3 { font-size: 11.5pt; font-weight: bold; line-height: 1.35; margin: 16pt 0 8pt; break-after: avoid; }
-  h4 { font-size: 11pt; font-weight: bold; line-height: 1.35; margin: 12pt 0 6pt; break-after: avoid; }
-  h2.new-page { break-before: page; }
-  p { margin: 0 0 14.5pt; text-align: justify; text-indent: 10mm; orphans: 2; widows: 2; }
-  p.flush { text-indent: 0; }
-  p.norms { text-indent: 0; font-size: 9.5pt; line-height: 1.45; color: #374151; margin-bottom: 10pt; }
-  p.formula { display: flex; justify-content: space-between; text-indent: 0; padding-left: 12mm; text-align: left;
-    margin: -3pt 0 21pt; }
+  html { background: #fff; }
+  body { margin: 0; font-family: ${FONT}; font-size: 12pt; line-height: 1.3; color: #000; }
+  .title-page { page: title; height: 256mm; display: flex; flex-direction: column; }
+  .prelim { page: prelim; break-before: page; }
+  .toc { page: toc; break-before: page; }
+  .main { page: main; break-before: page; }
+  .title-page .org { text-align: center; font-weight: bold; font-size: 12pt; letter-spacing: 0.3pt; }
+  .title-page .kind-row { display: flex; justify-content: space-between; align-items: baseline; margin-top: 14mm;
+    padding-bottom: 2mm; border-bottom: 2.25pt double #000; }
+  .title-page .kind { font-weight: bold; font-size: 14pt; letter-spacing: 1.5pt; }
+  .title-page .designation { font-weight: bold; font-size: 16pt; }
+  .title-page .approve { width: max-content; margin: 12mm 0 0 auto; line-height: 1.5; }
+  .title-page .approve .head { font-weight: bold; }
+  .title-page .approve .blank { margin-top: 10pt; }
+  .title-page .title { margin: auto 0; text-align: center; font-weight: bold; font-size: 16pt; line-height: 1.35; }
+  .title-page .bottom { display: flex; justify-content: space-between; padding-top: 2mm; border-top: 0.75pt solid #000; }
+  .first-head { text-align: center; margin-bottom: 10pt; }
+  .first-head .org { font-size: 12pt; }
+  .first-head .kind { font-weight: bold; font-size: 14pt; letter-spacing: 1.5pt; margin-top: 2pt; padding-bottom: 2mm;
+    border-bottom: 2.25pt double #000; }
+  .first-head .title { font-weight: bold; font-size: 14pt; line-height: 1.35; padding: 4mm 0; border-bottom: 0.75pt solid #000; }
+  .first-head .date { text-align: right; margin-top: 4mm; font-weight: bold; }
+  h2, h3, h4 { font-size: 12pt; font-weight: bold; line-height: 1.3; margin: 12pt 0 6pt; text-indent: 12.5mm;
+    break-after: avoid; }
+  h3, h4 { margin: 8pt 0 4pt; }
+  h2.centre { text-indent: 0; text-align: center; }
+  h2.new-page, h2.appendix { break-before: page; }
+  h2.appendix { text-indent: 0; text-align: center; margin: 0 0 12pt; font-weight: normal; }
+  h2.appendix span { display: block; }
+  .appendix-name { font-weight: bold; }
+  .appendix-title { font-weight: bold; margin-top: 4pt; }
+  p { margin: 0 0 3pt; text-align: justify; text-indent: 12.5mm; orphans: 2; widows: 2; }
+  p.norms, p.note { font-size: 11pt; }
+  p.formula { position: relative; text-indent: 0; text-align: center; margin: 6pt 0; padding: 0 14mm; }
+  p.formula .number { position: absolute; right: 0; }
   p.where { text-indent: 0; margin-bottom: 0; text-align: left; }
-  p.where.last { margin-bottom: 14.5pt; }
-  p.caption { text-indent: 0; text-align: left; font-size: 10pt; font-weight: bold; margin: 4pt 0 8pt; break-after: avoid; }
-  ul, ol { margin: 0 0 14.5pt; padding-left: 14mm; text-align: justify; }
-  li { margin: 0 0 3pt; }
-  li > ul, li > ol { margin: 2.5pt 0 0; padding-left: 7mm; }
+  p.where.last { margin-bottom: 6pt; }
+  p.caption { text-indent: 0; text-align: left; margin: 8pt 0 2pt; break-after: avoid; }
+  ul, ol { list-style: none; margin: 0 0 3pt; padding: 0; }
+  li { text-align: justify; margin: 0 0 1pt; }
+  ul.d1 > li, ol.d1 > li { text-indent: 12.5mm; }
+  ul.d2 > li, ol.d2 > li { text-indent: 25mm; }
+  ul.d3 > li, ol.d3 > li { text-indent: 37.5mm; }
+  ul > li::before { content: "– "; }
+  ol > li { counter-increment: item; }
+  ol > li::before { content: counter(item) ") "; }
+  li > ul, li > ol { margin: 1pt 0 0; }
   sup, sub { font-size: 72%; line-height: 0; }
   .code { font-family: inherit; }
-  hr { border: 0; border-top: 0.75pt solid #9ca3af; margin: 10pt 0; }
-  table { width: 100%; border-collapse: collapse; margin: 4pt 0 16pt; font-size: 9.5pt; line-height: 12.75pt; }
+  table { width: 100%; border-collapse: collapse; margin: 0 0 8pt; font-size: 10pt; line-height: 1.2; }
   thead { display: table-header-group; }
   tr { break-inside: avoid; }
-  th, td { border: 0.75pt solid #1f2937; padding: 4.5pt 5.25pt; text-align: left; vertical-align: top;
-}
-  th { background: #f3f4f6; font-weight: bold; text-align: center; vertical-align: middle; }
-  .appendix-head { margin: 18pt 0 14pt 10mm; break-inside: avoid; break-after: avoid; }
-  .appendix-name { font-size: 12pt; font-weight: bold; line-height: 1.5; }
-  .appendix-kind { margin-top: 3.2pt; font-size: 10.5pt; font-style: italic; line-height: 1.5; }
-  .appendix-title { margin-top: 2.5pt; font-size: 11.5pt; font-weight: bold; line-height: 1.35; }
-  h3.appx, h4.appx { font-size: 11pt; padding-left: 10mm; }
+  th, td { border: 0.5pt solid #000; padding: 2pt 4pt; text-align: left; vertical-align: top; text-indent: 0; }
+  th { font-weight: normal; text-align: center; vertical-align: middle; }
+  .toc-row { display: flex; align-items: flex-end; margin: 0 0 3pt; }
+  .toc-text { flex: 0 1 auto; }
+  .toc-dots { flex: 1 0 12mm; margin: 0 2pt 3pt; border-bottom: 1pt dotted #000; }
+  .toc-page { flex: 0 0 9mm; text-align: right; }
 `;
+
+const ROMAN = [["M", 1000], ["CM", 900], ["D", 500], ["CD", 400], ["C", 100], ["XC", 90], ["L", 50], ["XL", 40],
+  ["X", 10], ["IX", 9], ["V", 5], ["IV", 4], ["I", 1]];
+function roman(number) {
+  let rest = number; let text = "";
+  for (const [digit, value] of ROMAN) while (rest >= value) { text += digit; rest -= value; }
+  return text;
+}
+
+/**
+ * Page furniture as CSS page-margin boxes: no header/footer on the title sheet; II, III … on the preliminary pages;
+ * the «Содержание» page (sheet `tocPage` of the file) carries its Roman number as text and moves the page counter
+ * back to 0, so the text starts at 1. Chromium decides left/right by the sheet index (sheet 1 is a right page):
+ * for the text the sides follow the printed number — odd numbers outer right, even numbers outer left.
+ */
+function pageCss(designation, tocPage) {
+  const header = (side) => `@top-${side} { content: "${designation}"; ${BOX} vertical-align: bottom; padding-bottom: 4mm; }`;
+  const number = (side, content) => `@bottom-${side} { content: ${content}; ${BOX} vertical-align: top; padding-top: 4mm; }`;
+  const tocSide = tocPage % 2 ? "right" : "left";
+  const oddSide = tocPage % 2 ? "left" : "right";
+  const evenSide = oddSide === "right" ? "left" : "right";
+  return `
+  @page prelim:right { ${header("right")} ${number("right", "counter(page, upper-roman)")} }
+  @page prelim:left { ${header("left")} ${number("left", "counter(page, upper-roman)")} }
+  @page toc { counter-increment: page ${-(tocPage - 1)}; ${header(tocSide)} ${number(tocSide, `"${roman(tocPage)}"`)} }
+  @page main:${oddSide} { ${header("right")} ${number("right", "counter(page)")} }
+  @page main:${evenSide} { ${header("left")} ${number("left", "counter(page)")} }`;
+}
 
 function titlePage(designation, title, edition) {
   return `<section class="title-page">
   <div class="org">${escape(ORGANISATION)}</div>
-  <div class="kind">СТАНДАРТ ОРГАНИЗАЦИИ</div>
-  <div class="designation">${escape(designation)}</div>
-  <div class="title">${title.map((line) => `<div>${escape(line)}</div>`).join("")}</div>
-  <div class="edition-row"><span>Издание официальное</span><span>${escape(edition)}</span></div>
-  <div class="heavy-rule"></div>
+  <div class="kind-row"><span class="kind">СТАНДАРТ ОРГАНИЗАЦИИ</span><span class="designation">${escape(designation)}</span></div>
   <div class="approve">
     <div class="head">УТВЕРЖДАЮ</div>
     <div>${escape(APPROVER)}</div>
@@ -287,15 +346,35 @@ function titlePage(designation, title, edition) {
     <div>«____» _______________ 2026 г.</div>
     <div>Приказ № _________ от «____» _________ 2026 г.</div>
   </div>
+  <div class="title">${title.map((line) => `<div>${escape(line)}</div>`).join("")}</div>
+  <div class="bottom"><span>Издание официальное</span><span>${escape(edition)}</span></div>
 </section>`;
 }
 
-const footer = (designation) => `<div style="width:100%; margin:0 18mm; margin-bottom:7.9mm; padding-top:4.1mm; border-top:0.75pt solid #9ca3af;
-  display:flex; justify-content:space-between; font-family:'Times New Roman',Tinos,'Liberation Serif',serif; font-size:8.5pt;
-  color:#4b5563; -webkit-print-color-adjust:exact;"><span>${escape(designation)}</span>
-  <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`;
+/** The ГОСТ Р 1.5 heading of the first page of the text. */
+const firstHead = (title) => `<div class="first-head">
+  <div class="org">${escape(ORGANISATION)}</div>
+  <div class="kind">СТАНДАРТ ОРГАНИЗАЦИИ</div>
+  <div class="title">${title.map((line) => `<div>${escape(line)}</div>`).join("")}</div>
+  <div class="date">Дата введения — «____» _______________ 2026 г.</div>
+</div>`;
 
-/** The .md → { designation, edition text, PDF date, body HTML }. */
+/** «Содержание»: every level-2 heading of the text (sections, приложения, лист регистрации) with its page. */
+function contents(entries, pages) {
+  return `<section class="toc"><h2 class="centre">Содержание</h2>
+${entries.map((entry, index) => {
+    const appendix = APPENDIX.exec(entry);
+    const text = appendix ? `Приложение ${appendix[1]}${appendix[3] ? ` (${appendix[3]})` : ""}${appendix[4] ? ` ${appendix[4]}` : ""}` : entry;
+    return `<div class="toc-row"><span class="toc-text">${inline(text)}</span><span class="toc-dots"></span>`
+      + `<span class="toc-page">${pages ? pages[index] : "00"}</span></div>`;
+  }).join("\n")}</section>`;
+}
+
+/**
+ * The .md → { designation, edition text, PDF date, entries of «Содержание», html(paging) }. `paging` — from the
+ * first pass: { tocPage, pages } (sheet of «Содержание» in the file and the printed page of every entry); without it
+ * the page numbers are placeholders of the same width class.
+ */
 export function buildDocument(markdown, config) {
   const blocks = parse(markdown);
   const designation = blocks.find((block) => block.kind === "h" && block.level === 1)?.text ?? "";
@@ -310,19 +389,88 @@ export function buildDocument(markdown, config) {
     if (block.kind === "h" && block.level === 2) skip = /^История изменений/.test(block.text);
     return !skip;
   });
-  const body = renderBody(issued);
+  // «Предисловие» (if any) is the preliminary part; the text starts at the next level-2 heading.
+  const hasPreface = issued[0]?.kind === "h" && /^Предисловие/.test(issued[0].text);
+  let split = hasPreface ? issued.findIndex((block, index) => index > 0 && block.kind === "h" && block.level <= 2) : 0;
+  if (split < 0) split = issued.length;
+  const prelim = issued.slice(0, split);
+  const text = issued.slice(split);
+  const entries = text.filter((block) => block.kind === "h" && block.level <= 2).map((block) => block.text);
   const docTitle = `${designation} — ${config.title.join(" ").replace(/\s+/g, " ")}`;
-  const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escape(docTitle)}</title>
-<style>${CSS}</style></head><body>${titlePage(designation, config.title, edition)}
-${body}</body></html>`;
-  return { designation, edition, date, html };
+  const html = (paging) => `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>${escape(docTitle)}</title>
+<style>${CSS}${pageCss(designation, paging?.tocPage ?? 3)}</style></head><body>${titlePage(designation, config.title, edition)}
+${prelim.length ? `<section class="prelim">${renderBody(prelim)}</section>` : ""}
+${contents(entries, paging?.pages)}
+<section class="main">${firstHead(config.title)}
+${renderBody(text)}</section></body></html>`;
+  return { designation, edition, date, entries, html };
 }
+
+// ---------------------------------------------------------------- PDF outline → pages
+
+/** Sheet (1-based) of every top-level outline item, in order; Chromium makes the outline from the <h2> headings. */
+export function outlinePages(pdf) {
+  const text = pdf.toString("latin1");
+  const objects = new Map();
+  for (const match of text.matchAll(/(\d+) 0 obj\s*(<<[\s\S]*?>>)\s*(?:stream|endobj)/g)) objects.set(match[1], match[2]);
+  const ref = (dict, key) => new RegExp(`/${key}\\s+(\\d+) 0 R`).exec(dict ?? "")?.[1];
+  const catalog = [...objects.values()].find((dict) => /\/Type\s*\/Catalog/.test(dict));
+  const sheets = [];
+  const walk = (id) => {
+    const dict = objects.get(id) ?? "";
+    if (/\/Type\s*\/Pages/.test(dict)) {
+      for (const kid of (/\/Kids\s*\[([^\]]*)\]/.exec(dict)?.[1] ?? "").matchAll(/(\d+) 0 R/g)) walk(kid[1]);
+    } else sheets.push(id);
+  };
+  walk(ref(catalog, "Pages"));
+  const sheetOf = new Map(sheets.map((id, index) => [id, index + 1]));
+  const pages = [];
+  for (let item = ref(objects.get(ref(catalog, "Outlines")), "First"); item; item = ref(objects.get(item), "Next")) {
+    const target = /\/Dest\s*\[\s*(\d+) 0 R/.exec(objects.get(item) ?? "")?.[1];
+    pages.push(sheetOf.get(target) ?? 0);
+  }
+  return pages;
+}
+
+const pageCount = (pdf) => (pdf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) ?? []).length;
 
 /** Chromium writes the print time into /CreationDate and /ModDate; the edition date keeps the bytes reproducible. */
 function pinDates(pdf, date) {
   const text = pdf.toString("latin1").replace(/\/(CreationDate|ModDate) \(D:\d{14}([^)]*)\)/g,
     (_m, key, zone) => `/${key} (D:${date}000000${zone})`);
   return Buffer.from(text, "latin1");
+}
+
+/**
+ * Two passes: sheets of the headings, then the PDF with «Содержание» filled in; checks the layout did not move.
+ * The measuring prints are tagged (Chromium builds the outline only from the structure tree); the issued one is not —
+ * the tags would triple the file.
+ */
+async function printDocument(page, document) {
+  const print = async (paging, measure = true) => {
+    await page.setContent(document.html(paging), { waitUntil: "load" });
+    return page.pdf({ preferCSSPageSize: true, printBackground: true, ...(measure ? { outline: true, tagged: true } : {}) });
+  };
+  const sheetsOf = (pdf) => {
+    const outline = outlinePages(pdf);
+    const hasPreface = outline.length === document.entries.length + 2;
+    if (outline.length !== document.entries.length + (hasPreface ? 2 : 1)) {
+      throw new Error(`${document.designation}: в оглавлении PDF ${outline.length} заголовков, ожидалось ${document.entries.length + 2}`);
+    }
+    const tocPage = outline[hasPreface ? 1 : 0];
+    return { tocPage, text: outline.slice(hasPreface ? 2 : 1) };
+  };
+  const first = sheetsOf(await print(null));
+  if (first.text[0] !== first.tocPage + 1) throw new Error(`${document.designation}: «Содержание» не помещается на одну страницу`);
+  const paging = { tocPage: first.tocPage, pages: first.text.map((sheet) => sheet - first.tocPage) };
+  const measured = await print(paging);
+  const second = sheetsOf(measured);
+  if (second.tocPage !== first.tocPage || second.text.join() !== first.text.join()) {
+    throw new Error(`${document.designation}: страницы разделов сдвинулись между проходами`);
+  }
+  const pdf = await print(paging, false);
+  if (pageCount(pdf) !== pageCount(measured)) throw new Error(`${document.designation}: число страниц изменилось при печати`);
+  return pdf;
 }
 
 async function main() {
@@ -335,18 +483,13 @@ async function main() {
     const page = await browser.newPage();
     for (const id of ids) {
       const config = DOCUMENTS[id];
-      const { designation, edition, date, html } = buildDocument(readFileSync(path.join(ROOT, config.source), "utf8"), config);
-      await page.setContent(html, { waitUntil: "load" });
-      const pdf = await page.pdf({
-        preferCSSPageSize: true, printBackground: true, displayHeaderFooter: true,
-        headerTemplate: "<span></span>", footerTemplate: footer(designation),
-        margin: { top: "18mm", right: "18mm", bottom: "25mm", left: "18mm" },
-      });
+      const document = buildDocument(readFileSync(path.join(ROOT, config.source), "utf8"), config);
+      const pdf = await printDocument(page, document);
       const output = path.join(ROOT, config.output);
       mkdirSync(path.dirname(output), { recursive: true });
-      const bytes = pinDates(pdf, date);
+      const bytes = pinDates(pdf, document.date);
       writeFileSync(output, bytes);
-      console.log(`${config.output}: ${designation}, ${edition || "редакция не найдена"}, ${(bytes.length / 1024).toFixed(0)} КБ`);
+      console.log(`${config.output}: ${document.designation}, ${document.edition || "редакция не найдена"}, ${(bytes.length / 1024).toFixed(0)} КБ`);
     }
   } finally {
     await browser.close();
