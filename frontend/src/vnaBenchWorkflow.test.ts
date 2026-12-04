@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { benchMainAction } from "./vnaBenchWorkflow";
+import { benchMainAction, benchTargetKey } from "./vnaBenchWorkflow";
 import type { VnaBenchItem, VnaBenchPlan, VnaBenchState, VnaBenchStep, VnaBenchStepKey, VnaBenchTarget } from "./vnaBenchApi";
 
 const target: VnaBenchTarget = { kind: "instrument", instrument_id: "si35", number: "СИ.035", name: "Переход", serial_number: null };
@@ -101,4 +101,11 @@ describe("the single workplace action", () => {
     value.session = null;
     expect(benchMainAction(value, assembly, null).label).toBe("Открыть сеанс для КБ");
   });
+});
+
+it("keys a paired instrument target as si:A+B", () => {
+  const base = { kind: "instrument" as const, instrument_id: "a", number: "СИ.050", name: "", serial_number: null };
+  expect(benchTargetKey(base)).toBe("si:a");
+  expect(benchTargetKey({ ...base, pair_with: "b" })).toBe("si:a+b");
+  expect(benchTargetKey({ ...base, pair_with: null })).toBe("si:a");
 });

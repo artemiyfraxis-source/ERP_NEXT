@@ -816,7 +816,8 @@ function PlanCard({ plan }: { plan: VnaBenchPlan }) {
 /** Оснастка — карточки СИ со своим файлом .s2p (СТО 12.2: без своего файла замер с оснасткой не выполняют). */
 const fixtureSummary = (target: Extract<VnaBenchTarget, { kind: "instrument" }>) => {
   const count = fixtureChain(target.left).length + fixtureChain(target.right).length;
-  return count ? `с оснасткой (${count})` : "напрямую";
+  const chain = count ? `с оснасткой (${count})` : "напрямую";
+  return target.pair_with ? `${chain}, парный переход` : chain;
 };
 const isFixture = (instrument: ProductionInstrument, exclude: string) => instrument.id !== exclude
   && instrument.files.some((file) => /\.s2p$/i.test(file.file_name));
@@ -965,9 +966,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   }, [linkedNumber]);
 
   /** Оснастка или верхняя частота изменились — тот же объект, новый план. */
-  function retarget(change: Partial<{ left: VnaBenchFixture[] | null; right: VnaBenchFixture[] | null; fmax_ghz: number | null }>) {
+  function retarget(change: Partial<{ left: VnaBenchFixture[] | null; right: VnaBenchFixture[] | null; fmax_ghz: number | null; pair_with: string | null }>) {
     if (!target) return;
     const next = { ...target, ...change } as VnaBenchTarget;
+    if (next.kind === "instrument" && !next.pair_with) delete next.pair_with;  // без пары поля нет — обычный замер
     if (next.kind === "instrument") for (const side of ["left", "right"] as const) {
       if (next[side] !== undefined) next[side] = fixtureChain(next[side]).length ? fixtureChain(next[side]) : null;  // сервер получает список или null
     }
@@ -1208,6 +1210,13 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
           value={fixtureChain(target.left)} disabled={busy || inProgress} onChange={(left) => retarget({ left })} />
         <FixtureChain side="right" options={(fixtures ?? []).filter((f) => isFixture(f, target.instrument_id) && !fixtureChain(target.left).some((x) => x.instrument_id === f.id))}
           value={fixtureChain(target.right)} disabled={busy || inProgress} onChange={(right) => retarget({ right })} />
+        {(plan.pair_choices?.length || target.pair_with) && <label className="vna-bench-pair">Парный переход (деление пары)
+          <select name="vna-pair-with" value={target.pair_with ?? ""} disabled={busy || inProgress}
+            onChange={(event) => retarget({ pair_with: event.target.value || null })}>
+            <option value="">нет</option>
+            {(plan.pair_choices ?? []).map((choice) => <option key={choice.instrument_id} value={choice.instrument_id}>{choice.number} · {choice.name}</option>)}
+          </select>
+        </label>}
         <label className="vna-bench-fmax">Верхняя частота, ГГц
           <input name="vna-fmax" autoComplete="off" spellCheck={false} inputMode="decimal" value={fmaxText} disabled={busy || inProgress} aria-invalid={Boolean(fmaxError)}
             aria-describedby={fmaxError ? "vna-bench-fmax-error" : undefined}
@@ -1303,6 +1312,24 @@ function verdictNumbers(verdict: VnaBenchVerdict, item: VnaBenchItem): string {
   return parts.join(" · ");
 }
 
+/** Парный переход: по строке на половину пары (номер, вердикт, худший КСВН) и одна приглушённая про расширенную U. */
+function PairHalves({ item }: { item: VnaBenchItem }) {
+  const halves = item.verdict?.halves;
+  if (!item.target || item.target.kind !== "instrument" || !item.target.pair_with || !halves?.length) return null;
+  const series = item.verdict?.pair_series ?? item.plan?.pair_series;
+  return <div className="vna-bench-halves" role="group" aria-label="Половины пары">
+    {halves.map((half) => {
+      const tone = { pass: "tone-ok", border: "tone-warn", fail: "tone-danger", not_assessed: "muted-text" }[half.verdict];
+      return <p key={half.number} className="num">
+        <strong>{half.number}</strong>{" "}
+        <span className={tone}>{VERDICT_WORDS[half.verdict]}</span>
+        {half.worst_vswr !== null && <> · КСВН {vswr(half.worst_vswr)}{half.worst_mhz !== null ? ` · ${formatNumber(half.worst_mhz, { digits: 0 })} МГц` : ""}</>}
+      </p>;
+    })}
+    <p className="muted-text">оценка: U расширена — меры серии {series ?? "этой серии"} ещё не закуплены</p>
+  </div>;
+}
+
 /** Под кнопками замера: отказ, подключения серии, запись в карточку СИ и этикетка; вердикт и график — в VerdictBoard. */
 function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   const [printing, setPrinting] = useState(false);
@@ -1310,10 +1337,12 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   const [printError, setPrintError] = useState("");
   const verdict = item.verdict;
 
-  async function printLabel(id: string) {
+  const labelIds = item.label_instrument_ids?.length ? item.label_instrument_ids : item.label_instrument_id ? [item.label_instrument_id] : [];
+
+  async function printLabel(ids: string[]) {
     setPrinting(true); setPrinted(""); setPrintError("");
     try {
-      await productionApi.printInstrumentLabel(id, 1);
+      for (const id of ids) await productionApi.printInstrumentLabel(id, 1);
       setPrinted("Этикетка отправлена на принтер.");
     } catch (reason) {
       setPrintError(failureText(reason, "Этикетка не напечатана"));
@@ -1328,6 +1357,7 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
   return <div className="vna-bench-result">
     {item.refusal && <div className="error-banner" role="alert">{refusalText(item.refusal)}</div>}
     {verdict && <p className="muted-text num">{verdictNumbers(verdict, item)}</p>}
+    <PairHalves item={item} />
     {verdict?.instrument_check && <p><InstrumentCheckLine check={verdict.instrument_check} /></p>}
     {item.target.kind === "instrument" && item.target.ports && <p className="muted-text">Порты ВАЦ: {item.target.ports}</p>}
     {item.connections.length > 1 && <table className="vna-bench-connections" aria-label="Подключения">
@@ -1343,8 +1373,8 @@ function ItemResult({ item, busy }: { item: VnaBenchItem; busy: boolean }) {
     {item.recorded_at
       ? <div className="vna-bench-recorded">
         <span className="tone-ok">Записано{item.recorded_to ? `: ${item.recorded_to}` : ""}, {formatMoment(item.recorded_at)}</span>
-        {item.label_instrument_id && <button type="button" className="secondary" disabled={printing || busy}
-          onClick={() => void printLabel(item.label_instrument_id as string)}>{printing ? "Печать…" : "Печать этикетки"}</button>}
+        {labelIds.length > 0 && <button type="button" className="secondary" disabled={printing || busy}
+          onClick={() => void printLabel(labelIds)}>{printing ? "Печать…" : labelIds.length > 1 ? "Печать этикеток" : "Печать этикетки"}</button>}
       </div> : null}
     {printed && <div className="success-banner" role="status">{printed}</div>}
     {printError && <div className="error-banner" role="alert">{printError}</div>}
