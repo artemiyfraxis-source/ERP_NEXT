@@ -64,21 +64,18 @@ const columns: DataColumn<InstrumentRow>[] = ([
       {item.depth > 0 && <span aria-hidden="true">↳ </span>}{item.name}
       {item.kind === "Принадлежность" && <small> · {formatNumber(item.quantity)} шт</small>}
     </span> },
-  { key: "parentLabel", title: "Прибор", value: (item) => item.parentLabel, width: 88,
-    render: (item) => item.parentNumber || "—" },
-  // Полное имя прибора — в Excel всегда (и в виде «По приборам», где колонки «Прибор» нет).
-  { key: "parentFull", title: "Прибор полностью", value: (item) => item.parentLabel, hidden: true, export: true },
+  // Владелец 04.12.2026: «прибор — странное понятие, тут просто список средств для ОТК» — колонки «Прибор» нет;
+  // принадлежность прибора видна в виде «По приборам» и выгружается в Excel.
+  { key: "parentFull", title: "Прибор", value: (item) => item.parentLabel, hidden: true, export: true },
   { key: "doc_designation", title: "Обозн.", hint: "Обозначение для документов", value: (item) => item.doc_designation, width: 96, hidden: true, export: true },
-  { key: "category", title: "Кат.", hint: "Категория: СИ — средство измерений, ИО — испытательное оборудование, ВО — вспомогательное оборудование",
-    value: (item) => instrumentCategory(item), filter: true, width: 64,
-    render: (item) => <span title={instrumentCategoryTitles[instrumentCategory(item)]}>{instrumentCategory(item)}</span> },
+  // Категория полностью (владелец 04.12.2026): сокращение — только приставка инвентарного номера.
+  { key: "category", title: "Категория", value: (item) => instrumentCategoryTitles[instrumentCategory(item)], filter: true, width: 236 },
   { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
   { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 132 },
   { key: "status", title: "Статус", value: (item) => item.status, filter: true, width: 144,
     render: (item) => <StatusChip status={item.status} title={item.status}>{item.status === "Поверка не подтверждена" ? "Не подтверждена" : item.status}</StatusChip> },
-  { key: "storage_location", title: "Место", value: (item) => item.storage_location, filter: true, width: 96 },
   { key: "files", title: "Файлы", value: (item) => item.files?.length
     ? `${item.files.length}${item.files.some((file) => file.kind === "Паспорт") ? " · паспорт" : ""}` : "—", width: 112 },
   { key: "manufacturer", title: "Производитель", value: (item) => item.manufacturer, filter: true, hidden: true, export: true },
@@ -224,7 +221,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
   // Колонка «Инв. №» шире, только когда в реестре есть прежние номера («ВО.012 ранее СИ.045»).
   const renamed = instruments.some((item) => previousNumbers(item).length > 0);
   const baseColumns = renamed ? columns : columns.map((column) => column.key === "inventory_number" ? { ...column, width: 88 } : column);
-  const treeColumns = [...baseColumns.filter((column) => column.key !== "parentLabel"), ...ownColumns];
+  const treeColumns = [...baseColumns, ...ownColumns];
 
   return <div className="panel instrument-registry">
     <div className="manual-stock-head"><h2>Средства измерений</h2>

@@ -1,20 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ApiError, failureText, productionApi, referencesApi, warehouseApi,
-  type InstrumentCategory, type InstrumentFileKind, type InstrumentInput, type InstrumentKind, type ProductionInstrument, type WarehouseLot,
+  type InstrumentCategory, type InstrumentInput, type InstrumentKind, type ProductionInstrument, type WarehouseLot,
 } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDay, formatMoment, formatNumber } from "./format";
+import { formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { InstrumentRfInterfaces } from "./InstrumentRfInterfaces";
 import { InstrumentMatings } from "./InstrumentMatings";
-import { InstrumentVnaChecks } from "./InstrumentVnaChecks";
-import { InstrumentConcession } from "./InstrumentConcession";
-import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
+import { InstrumentCard } from "./InstrumentCard";
 
-const fileKinds: InstrumentFileKind[] = ["Паспорт", "Свидетельство о поверке", "Руководство", "Прочее"];
 const conflictText = "Запись изменил другой пользователь — обновите";
-const errorText = (reason: unknown) => reason instanceof ApiError && reason.status === 409
+export const errorText = (reason: unknown) => reason instanceof ApiError && reason.status === 409
   ? conflictText : failureText(reason, "Не удалось сохранить запись");
 
 export const instrumentCategoryTitles: Record<InstrumentCategory, string> = {
@@ -40,7 +37,7 @@ export function findByNumber<T extends ProductionInstrument>(items: readonly T[]
   return items.find((item) => same(item.inventory_number)) ?? items.find((item) => previousNumbers(item).some(same));
 }
 /** У ИО номер и даты в полях поверки — аттестация. */
-const evidenceWords = (category: InstrumentCategory) => category === "ИО"
+export const evidenceWords = (category: InstrumentCategory) => category === "ИО"
   ? { title: "Аттестация", add: "Добавить аттестацию", number: "№ аттестата", done: "Аттестовано", due: "Аттестация до",
     pending: "Аттестация не подтверждена", required: "Укажите номер аттестата и даты аттестации.", order: "Срок аттестации не может быть раньше даты аттестации." }
   : { title: "Поверка", add: "Добавить поверку", number: "№ свидетельства о поверке", done: "Поверено", due: "Поверка до",
@@ -49,7 +46,7 @@ const evidenceWords = (category: InstrumentCategory) => category === "ИО"
 function initialDraft(instrument: ProductionInstrument | null, kind: InstrumentKind, parentId: string | null, category?: InstrumentCategory): InstrumentInput {
   return {
     inventory_number: instrument?.inventory_number ?? "", name: instrument?.name ?? "", instrument_type: instrument?.instrument_type ?? "",
-    kind: instrument?.kind ?? kind, parent_id: instrument?.parent_id ?? parentId,
+    kind: instrument?.kind ?? kind, parent_id: instrument ? instrument.parent_id : parentId,
     category: instrument ? instrumentCategory(instrument) : category ?? instrumentCategory({ kind }),
     vna_app: instrument?.vna_app ?? "",
     serial_number: instrument?.serial_number ?? "", manufacturer: instrument?.manufacturer ?? "", doc_designation: instrument?.doc_designation ?? "",
@@ -62,7 +59,7 @@ function initialDraft(instrument: ProductionInstrument | null, kind: InstrumentK
   };
 }
 
-function fileBase64(file: File): Promise<string> {
+export function fileBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(",")[1]);
@@ -72,9 +69,7 @@ function fileBase64(file: File): Promise<string> {
   });
 }
 
-export function InstrumentWindow({ instrument, kind, category: newCategory, parentId, instruments, close, onChanged, onAccessory,
-  source = "production", canEditIdentity = true, canEditCustom = false, customColumns = [], referenceFields = source === "references",
-}: {
+type InstrumentWindowProps = {
   instrument: ProductionInstrument | null;
   kind: InstrumentKind;
   /** Категория новой записи; без неё — по виду. */
@@ -90,7 +85,32 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
   customColumns?: string[];
   /** Артикул, категория, примечание и история — поля реестра в «Базе данных»; у ОТК-режима `production` они тоже есть. */
   referenceFields?: boolean;
-}) {
+};
+
+/** Карточка СИ (владелец 04.12.2026): сохранённая запись открывается просмотром, правка — окном «Изменить» поверх;
+ *  новая запись — сразу окном правки, после сохранения — карточкой. */
+export function InstrumentWindow(props: InstrumentWindowProps) {
+  const [record, setRecord] = useState(props.instrument);
+  const [editing, setEditing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [saved, setSaved] = useState<{ text: string; at: number } | null>(null);
+  const source = props.source ?? "production";
+  const canEditIdentity = props.canEditIdentity ?? true;
+  const announce = () => setSaved({ text: "Запись сохранена", at: Date.now() });
+  if (!record) return <InstrumentEditWindow {...props} instrument={null} onRecord={(created) => { setRecord(created); announce(); }} />;
+  return <>
+    <InstrumentCard record={record} onRecord={setRecord} source={source} canEditIdentity={canEditIdentity}
+      canEdit={canEditIdentity || Boolean(props.canEditCustom)} referenceFields={props.referenceFields ?? source === "references"}
+      customColumns={props.customColumns ?? []} revision={revision} close={props.close} onChanged={props.onChanged}
+      onAccessory={props.onAccessory} onEdit={() => setEditing(true)} saved={saved} />
+    {editing && <InstrumentEditWindow {...props} instrument={record} onRecord={setRecord} onSaved={announce}
+      close={() => { setEditing(false); setRevision((value) => value + 1); }} />}
+  </>;
+}
+
+function InstrumentEditWindow({ instrument, kind, category: newCategory, parentId, instruments, close, onChanged, onRecord, onSaved,
+  source = "production", canEditIdentity = true, canEditCustom = false, customColumns = [], referenceFields = source === "references",
+}: InstrumentWindowProps & { onRecord: (saved: ProductionInstrument) => void; onSaved?: () => void }) {
   const [record, setRecord] = useState(instrument);
   const [draft, setDraft] = useState(() => initialDraft(instrument, kind, parentId, newCategory));
   const [numbers, setNumbers] = useState<Record<InstrumentCategory, string> | null>(null);
@@ -106,17 +126,10 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
   const [notice, setNotice] = useState("");
   const [conflict, setConflict] = useState(false);
   const [verification, setVerification] = useState(false);
-  const [stock, setStock] = useState(false);
-  const [labels, setLabels] = useState(false);
-  const [fileKind, setFileKind] = useState<InstrumentFileKind>("Паспорт");
   const [numberAttempt, setNumberAttempt] = useState(0);
-  const [history, setHistory] = useState<Awaited<ReturnType<typeof referencesApi.instrumentHistory>> | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyError, setHistoryError] = useState("");
   const productionActions = source === "production" && canEditIdentity;
   const identityReason = "Паспорт СИ изменяет сотрудник с правом правки ОТК";
   const verificationInput = useRef<HTMLInputElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const dirty = rfDirty || matingsDirty || JSON.stringify(draft) !== JSON.stringify(baseline);
   const editingIdentity = canEditIdentity && (!record || Object.entries(draft).some(([key, value]) =>
     key !== "custom_fields" && value !== baseline[key as keyof InstrumentInput]));
@@ -170,6 +183,7 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
 
   function accept(saved: ProductionInstrument) {
     setRecord(saved);
+    onRecord(saved);
     const next = initialDraft(saved, saved.kind, saved.parent_id);
     setDraft(next);
     setBaseline(next);
@@ -212,27 +226,16 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
       accept(result.instrument);
       setNotice("Запись сохранена");
       await onChanged();
+      // Сохранено — назад к карточке; несохранённые ВЧ-интерфейсы или сочленения держат окно открытым.
+      if (record && !rfDirty && !matingsDirty) { onSaved?.(); close(); }
     });
   }
 
-  async function refreshFiles() {
-    const result = await productionApi.instruments();
-    const fresh = result.instruments.find((item) => item.id === record?.id);
-    if (!fresh) throw new Error("Запись не найдена — обновите реестр");
-    // A file operation must not overwrite unsaved form fields or silently rebase their version.
-    setRecord((current) => current ? { ...current, files: fresh.files } : current);
-    await onChanged();
-  }
-
   const newTitle = accessory ? "принадлежность" : instrumentCategoryTitles[category].toLocaleLowerCase("ru");
-  return <PageWindow label={record ? `Средство измерений: ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
+  return <PageWindow label={record ? `Изменить: ${record.inventory_number} · ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
     <div className="panel instrument-window" aria-busy={busy}>
-      <header className="page-head"><h2>{record ? <>{record.inventory_number} · {record.name}<PreviousNumbers item={record} /></> : `Новая запись: ${newTitle}`}</h2>
+      <header className="page-head"><h2>{record ? <>Изменить: {record.inventory_number} · {record.name}<PreviousNumbers item={record} /></> : `Новая запись: ${newTitle}`}</h2>
         <div className="header-actions">
-          {record && source === "production" && <a className="primary small instrument-passport" href={productionApi.instrumentPassportUrl(record.id)}
-          target="_blank" rel="noopener noreferrer">Паспорт (PDF)</a>}
-          {record && source === "production" && <button type="button" className="secondary small" disabled={busy || rfBusy || dirty || conflict}
-          title={dirty ? "Сначала сохраните изменения" : undefined} onClick={() => setLabels(true)}>Печать этикетки</button>}
           <button type="button" className="secondary small" disabled={busy || rfBusy} onClick={requestClose}>Закрыть</button></div></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {notice && <div className="success-banner" role="status">{notice}</div>}
@@ -301,20 +304,6 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
             onChange={(event) => field("custom_fields", { ...draft.custom_fields, [column]: event.target.value })} /></label>)}</div>
         </section>}
           <div className="form-actions"><button className="primary small" type="submit" disabled={busy || rfBusy || numberLoading || conflict || (!canEditIdentity && !canEditCustom)}>{busy ? "Сохранение…" : "Сохранить"}</button>
-            {productionActions && record?.kind === "Принадлежность" && record.warehouse_writeoff_id && record.status === "Действует" &&
-              <button type="button" className="secondary" disabled={busy || rfBusy || conflict} onClick={() => {
-                if (!window.confirm("Вернуть принадлежность на склад и отметить «Не используется»?")) return;
-                if (dirty && !window.confirm("Несохранённые изменения будут потеряны. Продолжить?")) return;
-                void run(async () => {
-                  const result = await productionApi.returnInstrumentToStock(record.id, record.version);
-                  accept(result.instrument); setNotice("Принадлежность возвращена на склад"); await onChanged();
-                });
-              }}>Вернуть на склад</button>}
-            {productionActions && record && record.status !== "Не используется" && <button type="button" className="danger small" disabled={busy || rfBusy || conflict} onClick={() => {
-              if (!window.confirm("Списать прибор / отметить «Не используется»?")) return;
-              if (dirty && !window.confirm("Несохранённые изменения будут потеряны. Продолжить?")) return;
-              void run(async () => { const result = await productionApi.updateInstrument(record.id, { version: record.version, status: "Не используется" }); accept(result.instrument); setNotice("Прибор не используется"); await onChanged(); });
-            }}>Списать / Не используется</button>}
           </div>
       </form>
       {source === "production" && <InstrumentRfInterfaces instrumentId={record?.id} locked={busy || !canEditIdentity} onDirty={setRfDirty} onBusy={setRfBusy}
@@ -323,57 +312,9 @@ export function InstrumentWindow({ instrument, kind, category: newCategory, pare
           setRfRevision((value) => value + 1);
           await onChanged();
         }} />}
-      {record && source === "production" && <InstrumentConcession instrumentId={record.id} refreshKey={rfRevision} />}
       {record && source === "production" && <InstrumentMatings instrumentId={record.id} locked={busy || rfBusy || !canEditIdentity} refreshKey={rfRevision} onChanged={onChanged}
         onDirty={setMatingsDirty} onBusy={setMatingsBusy} />}
-      {record && source === "production" && <InstrumentVnaChecks instrumentId={record.id} refreshKey={rfRevision} />}
-      <section className="instrument-files"><h3>Файлы</h3>
-        {record ? <>
-          {source === "references" && <p className="muted-text">Документы СИ загружает контролёр ОТК.</p>}
-          {productionActions && <div className="instrument-upload"><label>Вид файла<select disabled={busy} value={fileKind} onChange={(event) => setFileKind(event.target.value as InstrumentFileKind)}>{fileKinds.map((value) => <option key={value}>{value}</option>)}</select></label>
-            <div><button type="button" className="secondary small" disabled={busy} onClick={() => fileInput.current?.click()}>Загрузить файл…</button>
-              <input ref={fileInput} type="file" hidden aria-label="Загрузить файл" disabled={busy} onChange={(event) => {
-              const file = event.target.files?.[0]; event.target.value = "";
-              if (file) void run(async () => { await productionApi.uploadInstrumentFile(record.id, { kind: fileKind, file_name: file.name, content_base64: await fileBase64(file) }); setNotice("Файл загружен"); await refreshFiles(); });
-            }} /></div>
-          </div>}
-          {fileKinds.map((value) => <div className="instrument-file-group" key={value}><h4>{value}</h4>
-            {!(record.files ?? []).some((file) => file.kind === value) && <span className="muted-text">Файлов нет</span>}
-            {(record.files ?? []).filter((file) => file.kind === value).map((file) => <div className="instrument-file" key={file.id}>
-              <a href={(source === "references" ? referencesApi : productionApi).instrumentFileUrl(record.id, file.id)} target="_blank" rel="noopener noreferrer">{file.file_name}</a>
-              <span>{formatNumber(file.size)} байт · {formatDay(file.uploaded_at)} · {file.uploaded_by_name}</span>
-              {file.is_reference && <span className="tone-ok instrument-file-reference">Эталонная кривая</span>}
-              {productionActions && !file.is_reference && /\.s2p$/i.test(file.file_name) && <button type="button" className="secondary small" disabled={busy}
-                aria-label={`Сделать эталонной кривой: ${file.file_name}`} onClick={() => {
-                  const current = (record.files ?? []).find((item) => item.is_reference);
-                  if (current && !window.confirm(`Эталонной кривой сейчас назначен «${current.file_name}». Заменить на «${file.file_name}»?`)) return;
-                  void run(async () => { await productionApi.setInstrumentReferenceCurve(record.id, file.id); setNotice("Эталонная кривая назначена"); await refreshFiles(); });
-                }}>Сделать эталонной кривой</button>}
-              {productionActions && file.deletable !== false && <button className="danger small" disabled={busy} aria-label={`Удалить файл ${file.file_name}`} onClick={() => {
-                if (window.confirm(`Удалить файл «${file.file_name}»?`)) void run(async () => { await productionApi.deleteInstrumentFile(record.id, file.id); setNotice("Файл удалён"); await refreshFiles(); });
-              }}>Удалить</button>}
-            </div>)}
-          </div>)}
-        </> : <p className="muted-text">Сохраните запись, чтобы прикрепить файлы.</p>}
-      </section>
-      {record && referenceFields && <section><h3>История</h3>
-        <button type="button" className="secondary small" disabled={historyLoading} onClick={() => {
-          setHistoryLoading(true); setHistoryError("");
-          void referencesApi.instrumentHistory(record.id).then(setHistory)
-            .catch((reason) => setHistoryError(failureText(reason, "Не удалось загрузить историю")))
-            .finally(() => setHistoryLoading(false));
-        }}>{historyLoading ? "Загрузка…" : history ? "Обновить историю" : "Показать историю"}</button>
-        {historyError && <p className="error-banner" role="alert">{historyError}</p>}
-        {history && <div aria-live="polite">{history.events.length ? history.events.map((event) => <p key={event.id}>
-          <span className="tnum">{formatMoment(event.occurred_at)}</span> · {event.actor_name || "Сотрудник"} · Изменение записи
-        </p>) : <p className="muted-text">Изменений нет</p>}</div>}
-      </section>}
-      {record && productionActions && !accessory && <div className="form-actions"><button className="secondary small" disabled={busy} onClick={() => {
-        if (!dirty || window.confirm("Открыть принадлежность без сохранения изменений?")) onAccessory(record.id);
-      }}>+ Принадлежность</button><button className="secondary small" disabled={busy} onClick={() => setStock(true)}>+ Со склада</button></div>}
     </div>
-    {stock && record && <InstrumentStockWindow parent={record} close={() => setStock(false)} onChanged={onChanged} />}
-    {labels && record && <InstrumentLabelPrint instruments={[record]} close={() => setLabels(false)} />}
   </PageWindow>;
 }
 
@@ -398,7 +339,7 @@ const lotColumns: DataColumn<WarehouseLot>[] = [
   { key: "unit", title: "Ед.", value: (lot) => lot.unit },
 ];
 
-function InstrumentStockWindow({ parent, close, onChanged }: { parent: ProductionInstrument; close: () => void; onChanged: () => Promise<void> }) {
+export function InstrumentStockWindow({ parent, close, onChanged }: { parent: ProductionInstrument; close: () => void; onChanged: () => Promise<void> }) {
   const [lots, setLots] = useState<WarehouseLot[]>([]);
   const [selected, setSelected] = useState<WarehouseLot | null>(null);
   const [query, setQuery] = useState("");

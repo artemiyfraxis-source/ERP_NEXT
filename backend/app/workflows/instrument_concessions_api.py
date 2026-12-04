@@ -7,26 +7,30 @@ way if a bench session is named), never rewrites it, and is journaled on grant a
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.production.api import production_uow_factory
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.infrastructure import SqlAlchemyInstrumentRepository
+from app.modules.production.infrastructure import (ProductionInstrumentFileRow, ProductionInstrumentRow,
+                                                    SqlAlchemyInstrumentRepository)
 from app.modules.production.instrument_characterization import orientation, series_cap_ghz
 from app.modules.production.instrument_concession_infrastructure import (InstrumentConcessionRow, active_row,
-                                                                         domain as concession_of)
+                                                                         concession_for, domain as concession_of)
 from app.modules.production.instrument_concessions import VSWR_MARGIN, bound
 from app.modules.production.instrument_norms import ghz_text, norm_for
 from app.modules.production.rf_infrastructure import RfRepository
-from app.modules.production.vna_session_infrastructure import VnaBenchItemRow
+from app.modules.production.vna_characterization import is_characterization_file
+from app.modules.production.vna_session_infrastructure import VnaBenchItemRow, VnaSessionRow
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, require_full_access
@@ -63,11 +67,54 @@ def _measured(session, item, rf):
     return file_id, measured, repeats, _application(item, rf, measured, repeats)
 
 
+def _norm_at(norm, ghz: float) -> float | None:
+    limit = norm.limit(ghz) if norm else None
+    return round(limit, 3) if limit is not None else None
+
+
 def _bound(item, rf, measured, fmax_ghz: float):
     file_id, current, repeats, judged = measured
     top = min(current.band[1], series_cap_ghz(tuple(p.series for p in rf.interfaces)) or current.band[1])
     return bound((current, *repeats), norm_for(item.name, item.doc_designation or "", rf), fmax_ghz, top_ghz=top,
                  applicable_ghz=judged.limit_ghz)
+
+
+def _measurements(session, instrument_id) -> tuple[list[dict], dict | None]:
+    """«Замеры на ВАЦ» of the card: every `.s2p`, newest first, with what the bench knows of it (the VNA, the
+    connection's verdict, its worst point — not for a split pair's half, measured jointly), and the reference curve:
+    the marked file, else the newest VNA measurement not judged unfit (owner 04.12.2026: «эталон выбирается сам»)."""
+    file = ProductionInstrumentFileRow
+    files = session.execute(select(file.id, file.file_name, file.is_reference).where(
+        file.instrument_id == instrument_id, func.lower(file.file_name).like("%.s2p"),
+    ).order_by(file.uploaded_at.desc(), file.id.desc())).all()
+    ids = {row.id for row in files}
+    bench: dict = {}
+    if ids:
+        item = VnaBenchItemRow
+        rows = session.scalars(select(item).where(or_(
+            item.recorded_file_id.in_(ids), item.result["pair_file_id"].as_string().in_([str(i) for i in ids])))).all()
+        sessions = dict(session.execute(select(VnaSessionRow.id, VnaSessionRow.instrument_id).where(
+            VnaSessionRow.id.in_({row.session_id for row in rows})))) if rows else {}
+        numbers = dict(session.execute(select(ProductionInstrumentRow.id, ProductionInstrumentRow.inventory_number).where(
+            ProductionInstrumentRow.id.in_(set(sessions.values()))))) if sessions else {}
+        for row in rows:
+            pair = (row.result or {}).get("pair_file_id")
+            own = row.recorded_file_id if row.recorded_file_id in ids else UUID(pair)
+            bench[own] = (row, numbers.get(sessions.get(row.session_id), ""), bool(pair))
+    result, auto = [], None
+    for row in files:
+        found = bench.get(row.id)
+        model = re.match(r"^Замер\s+ВАЦ\s+([^,]+?)\s*,", row.file_name, re.I)
+        verdict = found[0].verdict if found else None
+        worst = (found[0].result or {}) if found and not found[2] else {}
+        result.append(dict(file_id=str(row.id), vna=found[1] if found and found[1] else model[1] if model else "",
+                           verdict=verdict, worst_vswr=worst.get("worst_vswr"), worst_mhz=worst.get("worst_mhz")))
+        if auto is None and is_characterization_file(row.file_name) and verdict != "fail":
+            auto = row.id
+    marked = next((row.id for row in files if row.is_reference), None)
+    reference = (dict(file_id=str(marked), auto=False) if marked else
+                 dict(file_id=str(auto), auto=True) if auto else None)
+    return result, reference
 
 
 def _concession_view(row: InstrumentConcessionRow | None, file_id) -> dict | None:
@@ -91,6 +138,7 @@ def _state(session, item, principal, fmax_ghz: float | None = None) -> dict:
                 orientation_mark=mark, ports=ports_text((last_bench.result or {}).get("ports")) if last_bench else "",
                 measured=None, active=_concession_view(active_row(session, item.id), file_id),
                 preview=None, unrecorded=None)
+    view["measurements"], view["reference"] = _measurements(session, item.id)
     if measured is None:
         bench = unrecorded_bench_result(session, item.id)
         if bench:
@@ -98,10 +146,15 @@ def _state(session, item, principal, fmax_ghz: float | None = None) -> dict:
         return view
     _, current, repeats, judged = measured
     norm = norm_for(item.name, item.doc_designation or "", rf)
+    # The label's grid as printed (`instrument_labels.band_cells`): the bands within the range, a concession included.
+    concession = concession_for(session, item.id, file_id)
+    printed = replace(judged, concession=concession) if concession is not None else judged
     view["measured"] = dict(file_id=str(file_id), measured_on=current.measured_on.isoformat(),
                             connections=1 + len(repeats), range_line=judged.range_line,
                             applicable_ghz=judged.limit_ghz, top_ghz=current.band[1],
-                            norm=norm.brief(*current.band) if norm else "")
+                            norm=norm.brief(*current.band) if norm else "", vswr_spread=judged.vswr_spread,
+                            bands=[dict(stop_ghz=step.stop_ghz, vswr=step.vswr_round, loss_db=step.loss_round,
+                                        norm_vswr=_norm_at(norm, step.stop_ghz)) for step in printed.bands])
     if fmax_ghz is not None:
         try:
             result = _bound(item, rf, measured, fmax_ghz)

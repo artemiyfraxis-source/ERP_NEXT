@@ -1876,14 +1876,30 @@ export type InstrumentConcessionState = {
   orientation_mark: boolean;
   ports: string;
   measured: { file_id: string; measured_on: string; connections: number; range_line: string; applicable_ghz: number | null;
-    top_ghz: number; norm: string } | null;
+    top_ghz: number; norm: string;
+    /** Разброс худших КСВН повторных подключений; null — подключение одно. */
+    vswr_spread?: number | null;
+    /** Сетка этикетки: полосы в пределах применения, круглые пределы (null — «>2») и норма КСВН на границе полосы. */
+    bands?: InstrumentBand[] } | null;
   active: { id: string; fmax_ghz: number; line: string; label_line: string; granted_at: string; granted_by: string;
     current: boolean } | null;
   preview: { fmax_ghz: number; allowed: boolean; refusal: string; worst_vswr?: number; worst_vswr_ghz?: number;
     norm_at_worst?: number | null; excess?: number; excess_ghz?: number; excess_value?: number; excess_norm?: number;
     max_loss_db?: number; max_loss_ghz?: number; line?: string } | null;
   unrecorded: { measured_on: string; range_line: string } | null;
+  /** «Замеры на ВАЦ»: каждый `.s2p` карточки, новые сверху, с тем, что о нём знает стенд. */
+  measurements?: InstrumentMeasurement[];
+  /** Эталонная кривая: отмеченный файл, иначе (`auto`) — последний замер, не признанный негодным. */
+  reference?: { file_id: string; auto: boolean } | null;
 };
+export interface InstrumentBand { stop_ghz: number; vswr: number | null; loss_db: number | null; norm_vswr: number | null }
+export interface InstrumentMeasurement {
+  file_id: string;
+  vna: string;
+  verdict: "pass" | "fail" | "border" | "not_judged" | null;
+  worst_vswr: number | null;
+  worst_mhz: number | null;
+}
 export const instrumentConcessionApi = {
   get: (id: string, fmaxGhz?: number) => api<InstrumentConcessionState>(
     `/api/production/instruments/${encodeURIComponent(id)}/concession${fmaxGhz ? `?fmax_ghz=${fmaxGhz}` : ""}`),

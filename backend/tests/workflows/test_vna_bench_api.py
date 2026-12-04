@@ -638,6 +638,38 @@ def test_failed_label_render_keeps_the_record(env, monkeypatch):
     assert item["label_message"] == "Этикетка не напечатана: код не помещается"
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_recorded_pass_moves_a_kept_reference_curve_to_itself(env, marked):
+    """Owner 04.12.2026 «эталон выбирается сам»: a card with a reference curve (the control standard) takes the newest
+    годный measurement as it; a card without one gets no mark (the weekly check finds the control standard by it)."""
+    old = uuid4()
+    with env["sessions"]() as db:
+        db.add(ProductionInstrumentFileRow(id=old, instrument_id=env["ids"]["dut"], kind="Прочее",
+            file_name="Замер ВАЦ S50180, АКМ, 01.10.2026, СИ.035.s2p", content=touchstone([1e7, 18e9], [0j, 0j], [1 + 0j, 1 + 0j]),
+            uploaded_at=env["clock"].now - timedelta(days=60), uploaded_by=db.scalar(select(IdentityUserRow.id)),
+            is_reference=marked))
+        db.commit()
+    view = calibrate(env)
+    measure(env, view)
+    env["stub"].drive()
+    item = state(env)["session"]["items"][0]
+    assert item["verdict"]["code"] == "pass"
+    assert item["recorded_at"] is not None   # the bench records the final verdict by itself
+    with env["sessions"]() as db:
+        marks = dict(db.execute(select(ProductionInstrumentFileRow.id, ProductionInstrumentFileRow.is_reference).where(
+            ProductionInstrumentFileRow.instrument_id == env["ids"]["dut"])).all())
+        recorded = db.scalar(select(VnaBenchItemRow.recorded_file_id))
+        events = db.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.instrument_reference_curve_set")).all()
+    assert len(marks) == 2
+    if marked:
+        assert marks == {old: False, recorded: True}
+        assert [(e.details["file_id"], e.details["previous_file_id"], e.details["auto"]) for e in events] == [
+            (str(recorded), str(old), True)]
+    else:
+        assert not any(marks.values()) and events == []
+
+
 def test_refusals_before_and_during_items(env):
     view = post(env, "/sessions")
     env["stub"].drive()
