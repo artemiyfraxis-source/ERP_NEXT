@@ -1,7 +1,7 @@
 """Задание закрывается по отгрузке (владелец 03.12.2026): КБ уехала целиком → её «Запущено» задания «Выполнено»
 с основанием «отгрузка», моментом отгрузки и тем, кто отгрузил; дозапись уже отгруженного — проверка и запись."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -12,9 +12,9 @@ from app.modules.production.domain import (
     FinishBasis, ProductionOperation, ProductionStatus, ProductionTask,
 )
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
-from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC
+from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC, shipped_moment
 from app.modules.shipping.domain import FinishedGood, GoodMove, GoodsState, MoveKind
-from app.shared.clock import moscow_now
+from app.shared.clock import MOSCOW, moscow_now
 from app.shared.events import OutboxMessage
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOutboxRepository
 from app.workflows.shipped_tasks import (
@@ -282,3 +282,59 @@ def test_backfill_lists_covered_tasks_by_default_and_closes_them_only_with_apply
     assert (event.details["basis"], event.details["backfill"]) == ("shipment", True)
     # Второй прогон: закрытое уже не «Запущено» — в списке его нет.
     assert "ПЗ-0001" not in {row.number for row in backfill(_uow(sessions), SHIPPED_AT, apply=False)}
+
+
+# --- дата отгрузки, введённая задним числом -------------------------------------------------------------------------
+
+
+BACKDATED = date(2026, 9, 15)
+BACKDATED_AT = datetime(2026, 9, 15, 9, 0)  # введённая дата, время записи
+
+
+def test_shipped_moment_is_the_entered_date_with_the_recording_time():
+    recorded = datetime(2026, 9, 22, 9, 30, tzinfo=MOSCOW)
+    assert shipped_moment(None, recorded) == recorded
+    assert shipped_moment(date(2026, 9, 22), recorded) == recorded
+    assert shipped_moment(date(2026, 9, 15), recorded) == datetime(2026, 9, 15, 9, 30, tzinfo=MOSCOW)
+
+
+def _ship_backdated(client, sessions) -> dict:
+    good = _stock(client)
+    card = _card(client, shipping_point="Москва", upd_type="БУМАГА")
+    _decide(client)
+    app.dependency_overrides[moscow_now] = lambda: SHIPPED_AT
+    packed = _ship(client, _body([(_current(client, good), "6")], addressee_version=card["version"]), key="p-1")
+    assert packed.status_code == 200, packed.text
+    shipment = packed.json()["shipment"]
+    # «Отгрузить без данных» с фактической датой отгрузки — неделей раньше записи.
+    shipped = client.post(f"/api/shipping/shipments/{shipment['id']}/ship", json={
+        "version": shipment["version"], "missing_reason": "уехало без отметки", "ship_date": BACKDATED.isoformat(),
+    })
+    assert shipped.status_code == 200, shipped.text
+    assert shipped.json()["shipment"]["shipped_at"] == BACKDATED.isoformat()
+    return shipped.json()["shipment"]
+
+
+def test_backdated_shipment_closes_the_task_on_the_entered_date(env):
+    client, sessions = env
+    task_id = _launch(sessions, "ПЗ-0001")
+    _ship_backdated(client, sessions)
+
+    assert _drain(sessions) == [("ПЗ-0001",)]
+    assert _closure(_task(sessions, task_id)) == (ProductionStatus.DONE, FinishBasis.SHIPMENT, BACKDATED_AT, "Администратор")
+
+
+def test_backfill_takes_the_entered_shipment_date_too(env):
+    client, sessions = env
+    task_id = _launch(sessions, "ПЗ-0001")
+    shipment = _ship_backdated(client, sessions)
+    with sessions() as session:
+        for row in session.scalars(select(OutboxMessageRow).where(OutboxMessageRow.topic == GOODS_SHIPPED_OUT_TOPIC)):
+            session.delete(row)
+        session.commit()
+
+    rows = backfill(_uow(sessions), SHIPPED_AT + timedelta(days=60), apply=True)
+
+    assert [(row.number, row.at, row.shipment) for row in rows if row.closes] == [
+        ("ПЗ-0001", BACKDATED_AT, shipment["number"])]
+    assert _closure(_task(sessions, task_id)) == (ProductionStatus.DONE, FinishBasis.SHIPMENT, BACKDATED_AT, "Администратор")

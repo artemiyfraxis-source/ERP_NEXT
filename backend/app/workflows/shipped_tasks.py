@@ -3,7 +3,8 @@
 Правило покрытия — то же, что «КБ уехала целиком» (`FinishedGood.shipped_out`, `production.api.shipped_task_ids`):
 по готовой продукции КБ отгружено (`sent`: отправки «Отгружена»/«Закрыта», «до ERP») не меньше заказанного, заказ
 известен. Тогда каждое «Запущено» задание этой КБ (`kit_stage_key` проекта и КБ), запущенное до отгрузки, становится
-«Выполнено» с основанием «отгрузка» (0239): момент — отгрузка, закрывшая КБ, автор — кто отгрузил. «Выполнено» и
+«Выполнено» с основанием «отгрузка» (0239): момент — отгрузка, закрывшая КБ (введённая дата отгрузки, иначе
+момент записи — `shipped_moment`), автор — кто отгрузил. «Выполнено» и
 «Отменено» не трогаются, частичная отгрузка не закрывает ничего, задание, запущенное уже после отгрузки КБ (переделка),
 остаётся в работе.
 
@@ -11,8 +12,8 @@
   целиком»), `dispatch_next_goods_shipped_out` в `outbox_worker` закрывает задания пишущей единицей работы
   производства — с замком ресурсов, как любой переход задания; повтор сообщения ничего не меняет.
 * Уже отгруженное: `python -m app.workflows.shipped_tasks [--apply]` — без `--apply` только список: какие «Запущено»
-  задания покрыты отгрузками и что получат (момент и автор — ход «Отгружено» журнала ГП, после которого КБ уехала
-  целиком), какие нет и почему. С `--apply` пишет тем же путём.
+  задания покрыты отгрузками и что получат (автор — ход «Отгружено» журнала ГП, после которого КБ уехала целиком;
+  момент — его время, а у отгрузки с введённой датой — эта дата), какие нет и почему. С `--apply` пишет тем же путём.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.plan import kit_stage_key
-from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC
+from app.modules.shipping.application import GOODS_SHIPPED_OUT_TOPIC, shipped_moment
 from app.modules.shipping.domain import FinishedGood, GoodMove, GoodsState, MoveKind
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.events import AuditEvent
@@ -204,13 +205,13 @@ def _number(value: Decimal) -> str:
     return format(Decimal(value).normalize(), "f")
 
 
-def _plan(uow) -> tuple[list[BackfillRow], dict[UUID, tuple[ProductionTask, GoodMove]]]:
+def _plan(uow) -> tuple[list[BackfillRow], dict[UUID, tuple[ProductionTask, GoodMove, datetime]]]:
     from app.modules.shipping.infrastructure import SqlAlchemyShipmentRepository
 
     running = uow.production.with_status(ProductionStatus.RUNNING)
     shipments = SqlAlchemyShipmentRepository(uow.session)
     rows: list[BackfillRow] = []
-    closing: dict[UUID, tuple[ProductionTask, GoodMove]] = {}
+    closing: dict[UUID, tuple[ProductionTask, GoodMove, datetime]] = {}
     goods_of: dict[str, list[FinishedGood]] = {}
     moves_of: dict[str, list[GoodMove]] = {}
     for task in sorted(running, key=lambda item: item.number):
@@ -232,15 +233,16 @@ def _plan(uow) -> tuple[list[BackfillRow], dict[UUID, tuple[ProductionTask, Good
             rows.append(_with(row, reason="в журнале ГП нет отгрузки, после которой КБ уехала целиком"))
             continue
         shipment = shipments.get(move.shipment_id) if move.shipment_id else None
-        row = _with(row, at=move.occurred_at, by=move.actor, shipment=shipment.number if shipment else "до ERP")
-        if as_utc(task.created_at) > as_utc(move.occurred_at):
+        at = shipped_moment(shipment.shipped_at if shipment else None, move.occurred_at)
+        row = _with(row, at=at, by=move.actor, shipment=shipment.number if shipment else "до ERP")
+        if as_utc(task.created_at) > as_utc(at):
             rows.append(_with(row, reason="задание запущено уже после отгрузки КБ"))
             continue
         if not str(move.actor or "").strip():
             rows.append(_with(row, reason="у хода отгрузки нет автора"))
             continue
         rows.append(row)
-        closing[task.id] = (task, move)
+        closing[task.id] = (task, move, at)
     return rows, closing
 
 
@@ -258,9 +260,9 @@ def backfill(uow_factory: Callable[[], object], now: datetime, *, apply: bool) -
                 uow.production.lock_projects(projects=projects)
         rows, closing = _plan(uow)
         if apply and closing:
-            for task, move in closing.values():
+            for task, move, at in closing.values():
                 actor = Actor(id=move.actor_id or BACKFILL_ACTOR_ID, name=move.actor.strip(), department="")
-                _close(uow, task, move.occurred_at, actor, {
+                _close(uow, task, at, actor, {
                     "backfill": True, "recorded_at": now.isoformat(),
                     "shipment_id": str(move.shipment_id) if move.shipment_id else None,
                     "good_id": str(move.finished_good_id),
