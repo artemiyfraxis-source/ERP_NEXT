@@ -36,12 +36,14 @@ class PartnerProjectLink:
     missing_since: datetime | None = None
     adopted_at: datetime | None = None
     last_applied_version: str | None = None
+    our_project_key: str | None = None  # OUR project (kitset key) the partner project is linked to; follows a rename
 
 
 class PartnerProjectRow(Base):
     __tablename__ = "techcard_partner_projects"
     __table_args__ = (
         UniqueConstraint("project_key", name="uq_techcard_partner_projects_project_key"),
+        UniqueConstraint("our_project_key", name="uq_techcard_partner_projects_our_project_key"),
         CheckConstraint(
             "project_key <> '' AND partner_number <> '' AND version <> ''",
             name="ck_techcard_partner_projects_identity",
@@ -54,6 +56,10 @@ class PartnerProjectRow(Base):
         CheckConstraint(
             "last_applied_version IS NULL OR adopted_at IS NOT NULL",
             name="ck_techcard_partner_projects_applied_adopted",
+        ),
+        CheckConstraint(
+            "adopted_at IS NULL OR (our_project_key IS NOT NULL AND our_project_key <> '')",
+            name="ck_techcard_partner_projects_adopted_ours",
         ),
     )
 
@@ -69,13 +75,14 @@ class PartnerProjectRow(Base):
     missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     adopted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_applied_version: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    our_project_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 _FIELDS = (
     "project_key", "partner_number", "version", "stage", "invoiced_at", "paid_at", "last_seen_at", "missing_polls",
-    "missing_since", "adopted_at", "last_applied_version", "created_at", "updated_at",
+    "missing_since", "adopted_at", "last_applied_version", "our_project_key", "created_at", "updated_at",
 )
 
 

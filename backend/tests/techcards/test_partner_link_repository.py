@@ -49,7 +49,7 @@ def test_put_adds_a_project_and_overwrites_it_by_project_key(sessions):
     _put(sessions, _link())
     later = NOW + timedelta(minutes=5)
     missing = _link(version="hash-2", paid_at=later, missing_polls=2, missing_since=later, adopted_at=later,
-                    last_applied_version="hash-2", last_seen_at=later, updated_at=later)
+                    last_applied_version="hash-2", our_project_key="708К.1", last_seen_at=later, updated_at=later)
     _put(sessions, missing)
     _put(sessions, _link(project_key="591К.3", partner_number="591К.3"))
 

@@ -10,7 +10,11 @@
 Что держит база, а не код:
 - строка на проект одна: UNIQUE (project_key); № сравнения, № партнёра и версия не пустые;
 - счётчик пропусков не отрицательный, и «нет в ленте с …» стоит тогда и только тогда, когда счётчик больше нуля;
-- применённая версия состава бывает только у проекта, взятого на ведение (adopted_at).
+- применённая версия состава бывает только у проекта, взятого на ведение (adopted_at);
+- `our_project_key` — НАШ проект (ключ набора), к которому привязан проект партнёра: у взятого на ведение он есть,
+  один наш проект привязан не больше чем к одному проекту партнёра (UNIQUE). Переименование нашего проекта
+  (`rename_project`) переписывает его, а `project_key`/`partner_number` — номер партнёра — не трогает: связь
+  важнее совпадения номеров, дубль проекта после переименования не заводится.
 
 Рядом — `techcard_partner_feed_state`, состояние ленты в одну строку (id = 1): размер последней непустой ленты
 (`previous_size` ≥ 0 — защита от «пропало больше 30 % разом»), время и итог последнего опроса, время последней непустой
@@ -26,7 +30,7 @@ import sqlalchemy as sa
 
 
 revision: str = "0242_techcard_partner_projects"
-down_revision: str | None = "0240_instrument_category"
+down_revision: str | None = "0241_instrument_number_history"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -51,9 +55,11 @@ def upgrade() -> None:
         sa.Column("missing_since", sa.DateTime(timezone=True), nullable=True),
         sa.Column("adopted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_applied_version", sa.String(255), nullable=True),
+        sa.Column("our_project_key", sa.String(255), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
         sa.UniqueConstraint("project_key", name="uq_techcard_partner_projects_project_key"),
+        sa.UniqueConstraint("our_project_key", name="uq_techcard_partner_projects_our_project_key"),
         sa.CheckConstraint(
             "project_key <> '' AND partner_number <> '' AND version <> ''",
             name="ck_techcard_partner_projects_identity",
@@ -66,6 +72,10 @@ def upgrade() -> None:
         sa.CheckConstraint(
             "last_applied_version IS NULL OR adopted_at IS NOT NULL",
             name="ck_techcard_partner_projects_applied_adopted",
+        ),
+        sa.CheckConstraint(
+            "adopted_at IS NULL OR (our_project_key IS NOT NULL AND our_project_key <> '')",
+            name="ck_techcard_partner_projects_adopted_ours",
         ),
     )
     op.create_table(

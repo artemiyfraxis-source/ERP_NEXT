@@ -9,15 +9,15 @@ from sqlalchemy import create_engine
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_box_luhn_migration import _config
 
-PARENT = "0240_instrument_category"
+PARENT = "0241_instrument_number_history"
 REVISION = "0242_techcard_partner_projects"
 TABLE = "techcard_partner_projects"
 STATE_TABLE = "techcard_partner_feed_state"
 
 _ROW = (
     "INSERT INTO techcard_partner_projects (id, project_key, partner_number, version, stage, invoiced_at, paid_at, "
-    "last_seen_at, missing_polls, missing_since, adopted_at, last_applied_version, created_at, updated_at) "
-    "VALUES (?, ?, ?, ?, '', '2026-11-20', NULL, '2026-12-04 10:00:00', ?, ?, ?, ?, "
+    "last_seen_at, missing_polls, missing_since, adopted_at, last_applied_version, our_project_key, created_at, updated_at) "
+    "VALUES (?, ?, ?, ?, '', '2026-11-20', NULL, '2026-12-04 10:00:00', ?, ?, ?, ?, ?, "
     "'2026-12-04 10:00:00', '2026-12-04 10:00:00')"
 )
 
@@ -49,18 +49,20 @@ def test_migration_creates_the_empty_table_with_its_checks_and_drops_only_it(tmp
         assert after.pop(TABLE) == 0
         assert after.pop(STATE_TABLE) == 0
         assert after == before
-        db.execute(_ROW, ("a1", "708К.1", "708К.", "hash-1", 0, None, None, None))
-        db.execute(_ROW, ("a2", "591К.3", "591К.3", "hash-2", 3, "2026-12-04 09:00:00", "2026-12-01 10:00:00", "hash-2"))
+        db.execute(_ROW, ("a1", "708К.1", "708К.", "hash-1", 0, None, None, None, None))
+        db.execute(_ROW, ("a2", "591К.3", "591К.3", "hash-2", 3, "2026-12-04 09:00:00", "2026-12-01 10:00:00", "hash-2", "591К.3"))
         assert db.execute(f"SELECT missing_polls, stage FROM {TABLE} WHERE id = 'a1'").fetchone() == (0, "")
         for values in (
-            ("b1", "708К.1", "708К.1", "hash-3", 0, None, None, None),  # второй строки на проект нет
-            ("b2", "100К.1", "100К.1", "hash-3", -1, "2026-12-04 09:00:00", None, None),
-            ("b3", "100К.1", "100К.1", "hash-3", 1, None, None, None),
-            ("b4", "100К.1", "100К.1", "hash-3", 0, "2026-12-04 09:00:00", None, None),
-            ("b5", "100К.1", "100К.1", "hash-3", 0, None, None, "hash-3"),
-            ("b6", "", "100К.1", "hash-3", 0, None, None, None),
-            ("b7", "100К.1", "", "hash-3", 0, None, None, None),
-            ("b8", "100К.1", "100К.1", "", 0, None, None, None),
+            ("b1", "708К.1", "708К.1", "hash-3", 0, None, None, None, None),  # второй строки на проект нет
+            ("b2", "100К.1", "100К.1", "hash-3", -1, "2026-12-04 09:00:00", None, None, None),
+            ("b3", "100К.1", "100К.1", "hash-3", 1, None, None, None, None),
+            ("b4", "100К.1", "100К.1", "hash-3", 0, "2026-12-04 09:00:00", None, None, None),
+            ("b5", "100К.1", "100К.1", "hash-3", 0, None, None, "hash-3", None),
+            ("b6", "", "100К.1", "hash-3", 0, None, None, None, None),
+            ("b7", "100К.1", "", "hash-3", 0, None, None, None, None),
+            ("b8", "100К.1", "100К.1", "", 0, None, None, None, None),
+            ("b9", "100К.1", "100К.1", "hash-3", 0, None, "2026-12-01 10:00:00", None, None),  # на ведении — без нашего проекта нельзя
+            ("b10", "100К.1", "100К.1", "hash-3", 0, None, None, None, "591К.3"),  # наш проект уже привязан
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 db.execute(_ROW, values)
