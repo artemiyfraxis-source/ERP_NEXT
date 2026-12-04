@@ -72,13 +72,13 @@ export function progressText(control: VswrControl, required: { total: number; me
   return `померено ${required.measured} из ${required.total}${required.failed ? ` · брак ${required.failed}` : ""}`;
 }
 
-/* «На границе» (владелец 19.11: «годен / брак / на границе») — решение сервера по правилу СТО ФРАК-002-2026 п. 13.3, как
-   у паспорта СИ: наибольший КСВН в пределах ±U ВАЦ от нормы — на границе допуска. Сборке сервер разрешает один перемер (разъём повернуть на 120° и подключить снова), дальше решает
-   контролёр ОТК; три подключения — у СИ, не у сборки.
-   Экран границу не вычисляет; нет решения сервера — вердикт как записан. */
-export type VswrTone = "pass" | "edge" | "fail" | "none";
+/* Решение сервера по СТО ФРАК-002-2026 п. 13.3 (владелец 04.12.2026: «убрать понятие на границе»): решает один замер —
+   наибольший КСВН ≤ норма + U ВАЦ — годен, выше — брак. «На границе» — только у замеров, записанных до 04.12.2026: их
+   экран показывает как записаны (перемер, решение контролёра). Экран вердикт не вычисляет. */
+export type VswrTone = "pass" | "held" | "edge" | "fail" | "none";
 export const VSWR_TONES: Record<VswrTone, { label: string; tone: Tone; hint: string }> = {
   pass: { label: "Годен", tone: "success", hint: "в норме" },
+  held: { label: "Ждёт подтверждения ОТК", tone: "warning", hint: "годен по стенду, но измерен через переход без подтверждённых данных — решает контролёр ОТК" },
   edge: { label: "На границе", tone: "warning", hint: "в пределах погрешности ВАЦ от нормы — перемер: поверните разъём на 120° и подключите снова" },
   fail: { label: "Брак", tone: "danger", hint: "не соответствует норме" },
   none: { label: "Не измерено", tone: "neutral", hint: "замера нет" },
@@ -86,6 +86,7 @@ export const VSWR_TONES: Record<VswrTone, { label: string; tone: Tone; hint: str
 
 export function vswrTone(measurement: Pick<VswrMeasurement, "verdict" | "decision"> | null): VswrTone {
   if (!measurement) return "none";
+  if (measurement.verdict === "held" || measurement.decision?.status === "held") return "held";
   if (measurement.verdict === "border" || measurement.decision?.status === "border") return "edge";
   return measurement.verdict === "fail" ? "fail" : "pass";
 }
@@ -297,7 +298,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
         {result.verdict === "fail" && canReject && <button className="secondary small" onClick={() => onReject({
           taskId: task.id, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), result),
         })}>В брак ОТК</button>}
-        {onPassport && result.verdict !== "border" && <button className="secondary small" onClick={() => void onPassport()}>Паспорт</button>}
+        {onPassport && result.verdict !== "border" && result.verdict !== "held" && <button className="secondary small" onClick={() => void onPassport()}>Паспорт</button>}
         <button className="secondary small" onClick={close}>Закрыть</button>
         {result.verdict === "border" && onRepeat
           ? <button ref={nextButton} className="primary small" onClick={onRepeat}>Повторный замер (поворот 120°)</button>

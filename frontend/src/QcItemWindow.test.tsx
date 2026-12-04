@@ -79,6 +79,7 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
   const ready = card({ vswr, checks: card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok })) }, { version: 4, state: "open" });
   expect(acceptProblems(card())).toEqual(["«Внешний осмотр» — не проверено", "«Размеры» — не проверено", "«Маркировка» — не проверено", "КСВН не померен"]);
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual(["КСВН на границе допуска — нужен повтор"]);
+  expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "held" } })).toEqual(["КСВН ждёт подтверждения ОТК"]);
   expect(vswrLine(vswr)).toBe("1,27 при 11 820 МГц · годно");
   open(ready);
   fireEvent.click(await screen.findByRole("button", { name: "Годен" }));

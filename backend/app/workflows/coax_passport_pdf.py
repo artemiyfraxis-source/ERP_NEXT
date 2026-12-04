@@ -124,6 +124,16 @@ def norm_max_of(norm: Mapping[str, Any]) -> float | None:
     return written_norm(norm.get("vswr_max")) if norm.get("status") == "ok" else None
 
 
+def above_norm(worst: Any, norm_max: Any) -> bool:
+    """Пик выше нормы: годна, если не выше нормы + U ВАЦ (СТО ФРАК-002-2026 п. 13.3, решает один замер)."""
+    return worst is not None and norm_max is not None and float(worst) > float(norm_max)
+
+
+def allowance_text(worst: Any, norm_max: Any, allowance: Any) -> str:
+    """«, U ВАЦ ±0,027» — когда пик выше нормы и U известна: число, по которому решено (13.3); иначе ""."""
+    return f", U ВАЦ ±{number(allowance, 3)}" if above_norm(worst, norm_max) and allowance else ""
+
+
 def loss_max_of(norm: Mapping[str, Any]) -> float | None:
     """Норма вносимых потерь сборки, дБ (`norm.loss`, `insertion_loss_norm`); не определена — None."""
     loss = norm.get("loss") if isinstance(norm.get("loss"), Mapping) else {}
@@ -158,7 +168,9 @@ def measured_text(passport: Mapping[str, Any]) -> str:
     measurement = (check or {}).get("measurement") or {}
     if measurement.get("max_vswr") is not None:
         at = measurement.get("max_vswr_mhz")
-        return number(measurement["max_vswr"], 3) + (f" (наибольший, на {frequency_text(at)})" if at is not None else "")
+        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        return (number(measurement["max_vswr"], 3) + (f" (наибольший, на {frequency_text(at)})" if at is not None else "")
+                + allowance_text(measurement["max_vswr"], norm_max_of(passport.get("norm") or {}), allowance))
     sample = passport.get("vswr_sample")
     if sample:
         return f"выборочный контроль 1 из {sample['every']}"
@@ -741,13 +753,17 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         worst, at = measurement.get("max_vswr"), measurement.get("max_vswr_mhz")
         # Строка КСВН — решение по одному КСВН; решение изделия (`verdict`) — худшее из КСВН и затухания.
         vswr = check.get("vswr_verdict") or check.get("verdict")
-        border = vswr == "border"
-        value = DASH if worst is None else f"пик {number(worst, 3 if border else 2)}" + (
-            f" (на {peak_frequency(at)})" if at is not None else "")
+        border = vswr == "border"   # только замеры до 04.12.2026: теперь решает один замер (≤ норма + U)
         norm_max = norm_max_of(norm)
+        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        # Годен выше нормы, но в пределах её погрешности (СТО п. 13.3): три знака и U — числа, по которым решено.
+        over = above_norm(worst, norm_max)
+        value = DASH if worst is None else f"пик {number(worst, 3 if border or over else 2)}" + (
+            f" (на {peak_frequency(at)})" if at is not None else "")
         if worst is not None and norm_max is not None:
             value += f", норма ≤ {number(norm_max)}"
-        allowance = (measurement.get("decision") or {}).get("uncertainty")
+        if not border:
+            value += allowance_text(worst, norm_max, allowance)
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
@@ -769,14 +785,28 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
     return results, plain
 
 
-DRAFT_MARK = "на границе — требуется перемер"
-DRAFT_TEXT = ("КСВН на границе допуска (в пределах ± U ВАЦ от нормы, СТО ФРАК-002-2026 п. 13.3) — требуется перемер; "
-              "паспорт не выдаётся до повторного замера или решения контролёра (п. 12.4)")
+DRAFTS = {
+    # «На границе допуска» — только замеры до 04.12.2026.
+    "border": ("на границе — требуется перемер",
+               "КСВН на границе допуска (в пределах ± U ВАЦ от нормы, СТО ФРАК-002-2026 п. 13.3) — требуется перемер; "
+               "паспорт не выдаётся до повторного замера или решения контролёра (п. 12.4)"),
+    # «Годно» через переход без подтверждённых данных — до подтверждения контролёра ОТК.
+    "held": ("ждёт подтверждения ОТК",
+             "КСВН годен по стенду, но измерен через переход без подтверждённых данных — паспорт не выдаётся до "
+             "подтверждения контролёра ОТК"),
+}
+
+
+def draft_reason(passport: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Почему паспорт только черновик (в архив не идёт): (метка в шапке, текст приёмки); None — не черновик."""
+    for check in passport.get("checks") or ():
+        if check.get("verdict") in DRAFTS:
+            return DRAFTS[check["verdict"]]
+    return None
 
 
 def is_draft(passport: Mapping[str, Any]) -> bool:
-    """Изделие «на границе допуска» (три зоны, как у стенда ВАЦ): паспорт только черновиком, в архив не идёт."""
-    return any(check.get("verdict") == "border" for check in passport.get("checks") or ())
+    return draft_reason(passport) is not None
 
 
 def _accepted(passport: Mapping[str, Any]) -> bool:
@@ -795,8 +825,9 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     name = product.get("name") or etk.get("product_name") or "Изделие"
     pdf.section("3 Свидетельство о приёмке", keep=40)
     identity = f"{name}, обозначение {product_designation(factory) or DASH}, заводской номер {factory or 'не выдан'},"
-    if is_draft(passport):
-        pdf.paragraph(f"{identity} решение о приёмке не принято: {DRAFT_TEXT}.", bold=True)
+    draft = draft_reason(passport)
+    if draft is not None:
+        pdf.paragraph(f"{identity} решение о приёмке не принято: {draft[1]}.", bold=True)
     else:
         pdf.paragraph(acceptance_text(passport, factory, _accepted(passport)))
     results, plain = _acceptance_rows(passport)
@@ -841,7 +872,8 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     pdf.set_title(f"Паспорт {designation}")
     pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
     qr_size = 22.0 if public_url else 0.0
-    meta = (f"ЧЕРНОВИК: {DRAFT_MARK}",) if is_draft(passport) else ()
+    draft = draft_reason(passport)
+    meta = (f"ЧЕРНОВИК: {draft[0]}",) if draft is not None else ()
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
         _qr(pdf, public_url, top, qr_size)

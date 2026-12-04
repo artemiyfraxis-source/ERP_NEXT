@@ -782,3 +782,21 @@ def test_the_electronic_passport_shows_the_short_norm():
     view = public_api.public_item_passport(passport)
     html = public_api.public_item_passport_html(view, pdf_path="/x.pdf")
     assert "ГОСТ 3.1129-93, п. 6.3" in html and "Повторить осмотр" not in html
+
+
+def test_a_pass_above_the_norm_shows_the_vna_uncertainty_and_a_held_pass_is_a_draft():
+    """Review #1191: wherever a pass shows a peak above the norm, the U it was decided with follows («, U ВАЦ ±…»), as in
+    the acceptance row; a pass held for the ОТК confirmation is a draft with its own reason, not «на границе»."""
+    from app.workflows.coax_passport_archive import passport_status
+    from app.workflows.coax_passport_pdf import allowance_text, draft_reason, is_draft, measured_text
+
+    assert allowance_text(1.36, 1.35, 0.0273) == ", U ВАЦ ±0,027"
+    assert allowance_text(1.34, 1.35, 0.0273) == "" and allowance_text(1.36, 1.35, None) == ""
+    passport = {"norm": {"status": "ok", "vswr_max": 1.35}, "checks": [{"kind": "vswr", "verdict": "pass", "measurement": {
+        "max_vswr": 1.36, "max_vswr_mhz": 3000, "decision": {"uncertainty": 0.0273}}}]}
+    assert ", U ВАЦ ±0,027" in measured_text(passport)
+    held = {"checks": [{"verdict": "held"}]}
+    assert is_draft(held) and draft_reason(held)[0] == "ждёт подтверждения ОТК"
+    assert draft_reason({"checks": [{"verdict": "border"}]})[0] == "на границе — требуется перемер"
+    assert not is_draft(passport)
+    assert passport_status("1", {"checks": [{"verdict": "held"}]}) == "ждёт подтверждения ОТК"

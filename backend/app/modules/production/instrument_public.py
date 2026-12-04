@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from .instrument_control import CONTROL_INTERVAL_MONTHS, RECHECK_MATINGS, ControlDue, control_due, recheck_text
 from .instrument_characterization import Application, Characterization, application, connector_line, impedance_warning, number
 from .instrument_norms import (Assessment, ItemSpec, LossAssessment, LossUncertainty, Uncertainty, ghz_text, item_spec,
-                               REPEAT_TEXT, _num, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
+                               _num, spread_text, loss_uncertainty_for, norm_for, norms_data, resolve_vna, uncertainty_for)
 from .instrument_serials import article_of
 from .rf_interfaces import RfDetails, ROLE_LABELS, is_adapter_name, parse_interfaces
 from .traceability import INSTRUMENT_NUMBER_PATTERN, InstrumentKind, MeasurementInstrument
@@ -237,7 +237,7 @@ def public_passport(item: MeasurementInstrument, rf: RfDetails, measured: Charac
 
 def conclusion(passport: PublicPassport) -> PassportConclusion | None:
     """Short by owner decision 18.11: norm (the bands that apply), result, range within the norm, method, control, signer.
-    The decision rule and the uncertainty stay in the code: a margin under the uncertainty reads «на границе допуска»."""
+    The decision rule and the uncertainty stay in the code: one measurement, ≤ norm + U conforms (СТО п. 13.3)."""
     measured, check, usage = passport.measurement, passport.norm_check, passport.usage
     if measured is None or check is None or usage is None:
         return None
@@ -260,18 +260,13 @@ def conclusion(passport: PublicPassport) -> PassportConclusion | None:
 
 
 def combined_verdict(check, loss) -> str:
-    """One rule for VSWR and loss: a failure of either fails the item; else a border of either asks for the repeat."""
-    loss = loss if loss is not None and loss.status in ("pass", "border", "fail") else None
+    """One rule for VSWR and loss: a failure of either fails the item."""
+    loss = loss if loss is not None and loss.status in ("pass", "fail") else None
     if check.status == "fail":
         return check.verdict + ("; вносимые потери тоже вне нормы" if loss and loss.status == "fail" else "")
     if loss and loss.status == "fail":
         above = f" выше {ghz_text(loss.last_pass_ghz)} ГГц" if loss.last_pass_ghz is not None else ""
         return f"Не соответствует норме по вносимым потерям{above}"
-    if check.status == "border" or (loss and loss.status == "border"):
-        which = [name for name, a in (("КСВН", check), ("потери", loss)) if a and a.status == "border"]
-        passes = [a.last_pass_ghz for a in (check, loss) if a and a.status == "border"]
-        above = f" выше {ghz_text(min(passes))} ГГц" if None not in passes else ""
-        return f"На границе допуска ({', '.join(which)}){above} — {REPEAT_TEXT}"
     return check.verdict
 
 

@@ -995,7 +995,7 @@ def _adhoc_limit(norm: dict) -> float | None:
 
 
 NO_NORM_REASON = "Норма КСВН не определена — решает контролёр"
-ADHOC_CONNECTIONS = 2   # «на границе»: первое подключение и один перемер; дальше — решение контролёра
+ADHOC_CONNECTIONS = 2   # старые серии «на границе» (до 04.12.2026): подключение и один перемер; дальше — контролёр
 
 
 class _Decision:
@@ -1059,7 +1059,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
         total = bench.REPEATS if border else 1
     elif run["kind"] == "adhoc":
         target = _adhoc_target(run["adhoc"])
-        # «На границе» — один перемер (подключение 2); дальше решает контролёр (владелец 01.12.2026).
+        # Решает один замер (владелец 04.12.2026); старая серия «на границе» — один перемер, дальше решает контролёр.
         total = len(rows) + (1 if rows and rows[-1].verdict == "border" and len(rows) < ADHOC_CONNECTIONS else 0)
         total = max(1, total)
     else:
@@ -1067,7 +1067,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                       position=run["product_position"],
                       serial=_factory_numbers(uow, UUID(run["task_id"])).get(run["product_position"]) if run.get("task_id") else None,
                       name=run.get("task_name", ""), item=run.get("task_item", ""), **(run.get("ports") or {}))
-        # «На границе» — один перемер (record_vswr): ясно годен или не годен — решение по нему, снова в ±U — контролёр.
+        # Решает один замер (record_vswr); старый замер «на границе» (до 04.12.2026) — перемер, он решает сам.
         total = max(1, len(rows) + (1 if rows and rows[-1].verdict == "border" else 0))
     connections = [dict(no=n, status="failed" if it.verdict == "fail" else "passed",
                         max_vswr=it.result.get("worst_vswr", it.result.get("max_vswr")),
@@ -1105,7 +1105,7 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
                        reason=(decision.verdict_reason if decision else
                                decided.result.get("range_line") or decided.result.get("reason") or None),
                        final=final or decision is not None,
-                       # КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак» (владелец 01.12.2026).
+                       # Старая КБ «на границе» и после перемера: решает контролёр — «Принять» или «Брак».
                        decision_needed=needed,
                        # «Годно» через переход без подтверждённых данных (СТО ФРАК-002, #1151): совещательное — паспорт и
                        # приёмка только после подтверждения контролёра с причиной.
@@ -3256,7 +3256,8 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
 
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/connections")
 def next_connection(session_id: UUID, item_id: str, payload: Version, principal: Person, now: Now, factory: Factory):
-    """12.4: «на границе» — the next connection after turning the connector by ~120° (the cables stay put)."""
+    """Legacy 12.4 (rows stored «на границе» before 04.12.2026): the next connection after turning the connector by ~120°
+    (the cables stay put). New measurements are never «на границе» — one measurement decides (СТО п. 13.3)."""
     def action(uow, repository, row):
         _version(row, payload.version)
         run = next((r for r in _runs(row) if r["run_id"] == item_id and r["kind"] in ITEMS), None)
@@ -3508,7 +3509,8 @@ class DecisionInput(Version):
 @router.post(PREFIX + "/sessions/{session_id}/items/{item_id}/decision")
 def decide(session_id: UUID, item_id: str, payload: DecisionInput, principal: Person, now: Now, factory: Factory):
     """«Принять» / «Брак» (владелец 01.12.2026): КБ «на границе» и после перемера — решает контролёр; решение — попытка
-    изделия в «Замерах КСВН» с вердиктом рукой контролёра и причиной (`border_decision`)."""
+    изделия в «Замерах КСВН» с вердиктом рукой контролёра и причиной (`border_decision`). С 04.12.2026 «на границе»
+    новых замеров нет (решает один замер) — остаются старые открытые серии и сборки из базы без нормы."""
     def action(uow, repository, row):
         _planar_only(row)
         _version(row, payload.version)
@@ -4350,8 +4352,8 @@ def _instrument_matings(row, item):
 
 
 def _assembly(uow, repository, row, command, artifact, item, data, now):
-    """12.3 via the ОТК record (record_vswr): its 13.3 rule decides «на границе» and the repeat; the attempt is the
-    record of the sweep (in «Замеры КСВН» at once, as every ОТК attempt)."""
+    """12.3 via the ОТК record (record_vswr): its 13.3 rule decides by this one measurement; the attempt is the record of
+    the sweep (in «Замеры КСВН» at once, as every ОТК attempt)."""
     result = command.result
     settings = {**result["profile"], "session_id": str(row.id), "instrument_serial": result["serial"],
                 "orientation": "both", "port_to_end": {"1": "A", "2": "B"}, "traces": list(result["profile"]["traces"]),
@@ -4412,10 +4414,28 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     return {}
 
 
+def _adhoc_uncertainty(table, measured: TwoPort, limit: float, peak_mhz: float) -> tuple[float | None, bool]:
+    """СТО п. 13.3.1, as the КБ of a task (`vswr.point_uncertainty`): every in-band point is judged with the U of its own
+    band for the norm value. The deciding U: the point exceeding [Норма + U(f)] the most (брак, even when the peak sits
+    in a coarser band within its own U); else the highest point within ±U(f) of the norm; else the U at the peak.
+    → (U, whether any point is above Норма + U(f)); without a known VNA U — (None, False)."""
+    if table is None:
+        return None, False
+    fail = near = None
+    for frequency, a, b in zip(measured.frequencies, measured.s11, measured.s22):
+        value, u = round(max(vswr(a), vswr(b)), 4), table.for_value(frequency / 1e9, limit)   # at the peak's precision
+        if value > limit + u + 1e-12:
+            if fail is None or value - limit - u > fail[0]:
+                fail = (value - limit - u, u)
+        elif value >= limit - u and (near is None or value > near[0]):
+            near = (value, u)
+    chosen = fail or near
+    return (chosen[1] if chosen else table.for_value(peak_mhz / 1000, limit)), fail is not None
+
+
 def _adhoc(uow, repository, row, command, artifact, item, data, now):
-    """Сборка из базы: наибольший КСВН max(S11, S22) в полосе её нормы по комплектующим. «На границе» — наибольший КСВН
-    в пределах ±U ВАЦ от нормы (то же правило, что у КБ задания); тогда — перемер с поворотом разъёма на 120°, и если
-    перемер тоже на границе, решает контролёр («Принять» / «Брак», владелец 01.12.2026)."""
+    """Сборка из базы: наибольший КСВН max(S11, S22) в полосе её нормы по комплектующим. Решает один замер (СТО п. 13.3,
+    владелец 04.12.2026 — то же правило, что у КБ задания): ≤ норма + U ВАЦ — годна, выше — не годна; без перемера."""
     desc, plan_card = item["adhoc"], item["plan"]
     top = plan_card["band_mhz"][1] * 1e6
     measured = select_band(data, top)
@@ -4431,15 +4451,13 @@ def _adhoc(uow, repository, row, command, artifact, item, data, now):
             band_mhz=plan_card["band_mhz"], temperatures=command.result["temperatures"]), now)
         return {}
     table = uncertainty_for(row.snapshot.get("vna_model") or bench.VNA_MODEL)
-    u = table.for_value(mhz / 1000, limit) if table else None
+    u, failing = _adhoc_uncertainty(table, measured, limit, mhz)
     reason = ""
     if u is not None and not vswr_resolvable(limit, u):
         verdict = "pass" if worst <= limit else "fail"
-        reason = f"Норма {number_text(limit, 3)} ниже точности ВАЦ — решено по норме без зоны «на границе»"
-    elif u is not None and abs(worst - limit) <= u:
-        verdict = "border"
-        reason = ("Перемер тоже на границе допуска — решает контролёр" if item["connection_no"] >= ADHOC_CONNECTIONS
-                  else "На границе допуска — перемерьте: поверните разъём на 120° и подключите снова")
+        reason = f"Норма {number_text(limit, 3)} ниже точности ВАЦ — решено прямым сравнением с нормой"
+    elif u is not None:
+        verdict = "fail" if failing else "pass"
     else:
         verdict = "pass" if worst <= limit else "fail"
     # СТО ФРАК-002 (#1151): «Годно» через переход без подтверждённых данных — совещательное, паспорт после подтверждения.

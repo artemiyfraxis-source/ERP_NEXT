@@ -11,7 +11,7 @@ from app.shared.clock import MOSCOW
 from .instrument_concessions import Concession
 from .instrument_serials import CONNECTOR_LETTERS, IN_HOUSE_SERIAL
 from .rf_interfaces import RfDetails, parse_interfaces
-from .instrument_norms import (REPEAT_CONNECTIONS, Assessment, LossAssessment, LossUncertainty, Norm, Uncertainty, assess,
+from .instrument_norms import (Assessment, LossAssessment, LossUncertainty, Norm, Uncertainty, assess,
                               assess_loss, ghz_text, loss_db, norms_data, transfer_points, vswr_spread, worst)
 from .traceability import InstrumentFile
 from .vna_characterization import is_characterization_file
@@ -122,7 +122,7 @@ class Application:
         if self.limit_ghz:
             return f"Применять до {number(self.limit_ghz)} ГГц"
         statuses = {a.status for a in (self.check, self.loss_check) if a is not None}
-        return "Не соответствует норме" if "fail" in statuses else "На границе допуска — повторить замер"
+        return "Не соответствует норме" if "fail" in statuses else ""
 
     def table_lines(self, long: bool = False) -> tuple[str, str, str]:
         """Three monospace rows: the band edges, VSWR and loss upper bounds (round values) per band.
@@ -162,8 +162,7 @@ def fit_ghz(check: Assessment | None, loss: LossAssessment | None) -> float | No
     (1 / 3 / 6 / 12 / 18 GHz) holding the first point above the norm + U (owner decisions 18.11, 01.12)."""
     if check is None or check.status not in ("pass", "border", "fail"):
         return None
-    # Owner 01.12.2026: a point within ±U of the norm («на границе допуска») never cuts the range — only a clear excess
-    # above the limit + U does (СИ.034: КСВН 1,123 at 5,53 GHz under 1,144 ± 0,021 had cut it to 3 GHz).
+    # Owner 01.12.2026: only an excess above the limit + U cuts the range — the point the decision fails on (СИ.034: КСВН 1,123 at 5,53 GHz under 1,144 ± 0,021 had cut it to 3 GHz).
     failing = [a for a in (check, loss) if a is not None and a.status in ("pass", "border", "fail")
                and a.excess_ghz is not None]
     if not failing:
@@ -181,8 +180,8 @@ def application(summary, series: tuple[str, ...] = (), norm: Norm | None = None,
                 repeats: tuple = ()) -> Application:
     """Worst-case limits per classic band (cumulative from the lowest frequency) and the range within the item's norm.
 
-    `repeats` — the other connections of the same control (rotated 120°): with REPEAT_CONNECTIONS in all the worst one
-    decides and a result still within the uncertainty fails; before that it reads «на границе допуска»."""
+    `repeats` — earlier connections of the same control (a legacy 3-connection series, rotated 120°): the worst one
+    decides. One measurement decides by itself (СТО ФРАК-002-2026 п. 13.3, owner 04.12.2026): ≤ limit + U — pass."""
     first, second, transfer = summary.points("S11"), summary.points("S22"), transfer_points(summary)
     highest = min(first[-1][0] / 1e9, series_cap_ghz(series) or math.inf)
     steps = []
@@ -192,9 +191,8 @@ def application(summary, series: tuple[str, ...] = (), norm: Norm | None = None,
         loss = max((loss_db(v) for f, v in transfer if f <= edge), default=math.inf)
         steps.append(StepLimits(stop, vswr, loss))
     connections = (summary, *repeats)
-    repeated = len(connections) >= REPEAT_CONNECTIONS
-    check = worst([assess(m, norm, uncertainty, repeated=repeated) for m in connections])
-    loss_check = worst([assess_loss(m, norm.loss if norm else None, loss_uncertainty, repeated=repeated) for m in connections])
+    check = worst([assess(m, norm, uncertainty) for m in connections])
+    loss_check = worst([assess_loss(m, norm.loss if norm else None, loss_uncertainty) for m in connections])
     peaks = [max((v for pts in (m.points("S11"), m.points("S22")) for _, v in pts), default=None) for m in connections]
     return Application(tuple(steps), fit_ghz(check, loss_check), check, loss_check, vswr_spread=vswr_spread(peaks))
 

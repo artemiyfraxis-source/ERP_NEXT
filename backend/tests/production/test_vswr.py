@@ -265,7 +265,7 @@ def test_long_sweep_trace_is_thinned_but_keeps_the_in_band_peak(setup):
 
 def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule():
     """СТО 13.3: U for the norm value, rounded half up to 0,0001 — the same number in the passport and the ОТК record;
-    (норма − 1) < 2U — no «на границе» zone, the norm alone decides."""
+    (норма − 1) < 2U — the norm alone decides. One measurement decides (owner 04.12.2026): ≤ norm + U — pass."""
     from types import SimpleNamespace
 
     from app.modules.production.instrument_norms import uncertainty_for
@@ -275,7 +275,7 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
     assert vna_uncertainty(planar, Decimal("5000"), Decimal("1.05")) == Decimal("0.0165")   # 0,0165375 → 0,0165
     assert uncertainty_for("S50180").for_value(5, 1.05) == 0.0165
     assert vna_uncertainty(planar, Decimal("1800"), Decimal("1.35")) == Decimal("0.0273")   # 0,0273375 → 0,0273
-    assert decide_by_rule(Decimal("1.3773"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.3773"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.PASS
     assert decide_by_rule(Decimal("1.3774"), Decimal("1800"), Decimal("1.35"), Decimal("0.0273"), [])[0] is VswrVerdict.FAIL
     # 1,02: not resolvable at any band — decided by the norm alone, never «на границе».
     for mhz in ("5000", "12000"):
@@ -283,32 +283,34 @@ def test_otk_and_passport_use_one_rounded_uncertainty_and_one_resolvability_rule
         verdict, reason, _, _ = decide_by_rule(Decimal("1.019"), Decimal(mhz), Decimal("1.02"), u, [])
         assert verdict is VswrVerdict.PASS and "ниже точности ВАЦ" in reason
         assert decide_by_rule(Decimal("1.021"), Decimal(mhz), Decimal("1.02"), u, [])[0] is VswrVerdict.FAIL
-    # 1,05: a border zone in the whole band now (СТО 13.3 п. 5: U ±0,0165 / ±0,0221, 2U < 0,05); with the proportional
-    # U of изм. 1 it had none above 10 GHz and 1,06 at 12 GHz failed at once.
-    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.BORDER
+    # 1,05: judged with U in the whole band (СТО 13.3.4: U ±0,0165 / ±0,0221, 2U < 0,05) — 1,06 is within norm + U.
+    assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.PASS
+    assert decide_by_rule(Decimal("1.0666"), Decimal("5000"), Decimal("1.05"), Decimal("0.0165"), [])[0] is VswrVerdict.FAIL
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.05"))
-    assert u12 == Decimal("0.0221") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.BORDER
-    # Review #1082: U per point, each in its own band — norm 1,35: 1,32 at 8 ГГц is a clear pass (U 0,0273), but 1,319
-    # at 12 ГГц is within U 0,0365 of the norm: the КБ is «на границе», as the СИ passport would judge it.
+    assert u12 == Decimal("0.0221") and decide_by_rule(Decimal("1.06"), Decimal("12000"), Decimal("1.05"), u12, [])[0] is VswrVerdict.PASS
+    # Review #1082: U per point, each in its own band — norm 1,35: 1,32 at 8 ГГц and 1,319 at 12 ГГц (within U 0,0365 of
+    # the norm) both conform: one measurement, ≤ norm + U.
     from app.modules.production.vswr import point_uncertainty
     u, mhz = point_uncertainty(planar, [(8e9, 1.32), (12e9, 1.319)], Decimal("1.32"), Decimal("8000"), Decimal("1.35"))
     assert (u, mhz) == (Decimal("0.0365"), Decimal("12000.000"))
-    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"), u, [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"), u, [])[0] is VswrVerdict.PASS
     assert decide_by_rule(Decimal("1.32"), Decimal("8000"), Decimal("1.35"),
                           vna_uncertainty(planar, Decimal("8000"), Decimal("1.35")), [])[0] is VswrVerdict.PASS   # peak only
-    # An adapter's widening never switches the ±U zone off (13.3 п. 5 judges the VNA's own U).
+    # An adapter's widening never switches the U zone off (13.3.4 judges the VNA's own U): 1,06 with U 0,05 conforms.
     assert decide_by_rule(Decimal("1.06"), Decimal("5000"), Decimal("1.05"), Decimal("0.05"), [],
-                          Decimal("0.0165"))[0] is VswrVerdict.BORDER
-    # 1,10: border zone everywhere.
+                          Decimal("0.0165"))[0] is VswrVerdict.PASS
+    # 1,10: judged with U everywhere — 1,12 at 12 ГГц is within 1,10 + 0,0242.
     u12 = vna_uncertainty(planar, Decimal("12000"), Decimal("1.10"))
-    assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.BORDER
+    assert decide_by_rule(Decimal("1.12"), Decimal("12000"), Decimal("1.10"), u12, [])[0] is VswrVerdict.PASS
+    verdict, reason, repeat_of, _ = decide_by_rule(Decimal("1.13"), Decimal("12000"), Decimal("1.10"), u12, [])
+    assert verdict is VswrVerdict.FAIL and repeat_of is None and "границ" not in reason
 
 
 
 def test_each_point_is_judged_with_the_u_of_its_own_band(setup):
     """СТО ред. 3 п. 13.3.1: norm 1,32 — 1,349 at 5 ГГц is above 1,32 + U 0,0261 (formula (1)), while the peak 1,35 at
-    15 ГГц is within its own U 0,0348 (formula (2)): the КБ is брак at once, not «на границе» — also on the re-measure
-    of a «на границе» item. The record keeps the peak and the U of the deciding point with its frequency."""
+    15 ГГц is within its own U 0,0348 (formula (2)): the КБ is брак at once. The record keeps the peak and the U of the
+    deciding point with its frequency. One measurement decides (owner 04.12.2026): no «на границе», no re-measure."""
     from types import SimpleNamespace
 
     from app.modules.production.vswr import point_uncertainty
@@ -332,12 +334,14 @@ def test_each_point_is_judged_with_the_u_of_its_own_band(setup):
     failed = _record(setup, 1, [(1000, 1.10), (5000, 1.349), (15000, 1.35)], norm=norm, instrument_id=vna.id)
     assert failed.verdict is VswrVerdict.FAIL and failed.max_vswr == Decimal("1.3500"), failed.verdict_reason
     assert failed.uncertainty == Decimal("0.0261") and failed.file_meta["uncertainty_at_mhz"] == 5000.0
-    # The same peak with every other point clear: «на границе» by the U of its own band.
-    border = _record(setup, 2, [(1000, 1.10), (5000, 1.30), (15000, 1.35)], norm=norm, instrument_id=vna.id)
-    assert border.verdict is VswrVerdict.BORDER and border.uncertainty == Decimal("0.0348")
+    # The same peak with every other point clear: above the norm, within norm + U of its own band — годно at once,
+    # stored with repeat_of NULL (0243 lets a first measurement pass above the norm within its U).
+    passed = _record(setup, 2, [(1000, 1.10), (5000, 1.30), (15000, 1.35)], norm=norm, instrument_id=vna.id)
+    assert passed.verdict is VswrVerdict.PASS and passed.uncertainty == Decimal("0.0348") and passed.repeat_of is None
+    assert "границ" not in passed.verdict_reason and "0,0348" in passed.verdict_reason
     again = _record(setup, 2, [(1000, 1.10), (1500, 1.11), (5000, 1.349), (15000, 1.35)], norm=norm,
                     instrument_id=vna.id, file_name="sn2-repeat.csv")
-    assert again.repeat_of == border.id and again.verdict is VswrVerdict.FAIL, again.verdict_reason
+    assert again.repeat_of is None and again.verdict is VswrVerdict.FAIL, again.verdict_reason
     assert again.uncertainty == Decimal("0.0261")
 
 
@@ -400,7 +404,7 @@ def test_a_pass_held_for_the_controller_is_not_ready_and_confirm_needs_a_reason(
         verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="", inspector_id=uuid4(), inspector_name="К",
         measured_at=datetime(2026, 12, 4, tzinfo=timezone.utc), file_name="a.s2p", points=2, complete=True,
         file_meta={CONFIRMATION_KEY: "замер через переход СИ.054 без подтверждённых данных производителя"})
-    assert awaits_confirmation(held) and held.outcome is VswrVerdict.BORDER
+    assert awaits_confirmation(held) and held.outcome is VswrVerdict.HELD
     assert verdict_name(held) == "Требует подтверждения контролёра"
     review = SimpleNamespace(checks=[SimpleNamespace(required=True, kind="vswr", result="ok", title="КСВН")])
     assert acceptance_problems(review, held) == [

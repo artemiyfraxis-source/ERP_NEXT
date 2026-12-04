@@ -78,7 +78,7 @@ from .traceability import (
     next_box_code,
     operator_short_code,
 )
-from .vswr import HELD, LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
+from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
 from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
@@ -770,6 +770,8 @@ class ProductionQcInstrumentRow(Base):
 # ещё «на границе» (повтор не закончен). Допуск 1e-6 — только шум float в SQLite на самой границе ±U (в PG numeric точен).
 # С ред. 2 СТО (12.4.1) перемер КБ строже: годно — только ниже нормы − U, снова в ±U — «на границе» до решения
 # контролёра. Ограничение это допускает (оно шире); ужесточать его — отдельная миграция.
+# С 04.12.2026 (0243, владелец: «убрать понятие на границе») решает один замер: годно ≤ нормы + U и у первого замера;
+# «на границе» и правило повтора остаются для строк, записанных раньше.
 # Затухание (0226): пик и частота вместе; нормы или пика нет — только undefined; иначе pass ⇔ пик ≤ нормы.
 VSWR_LOSS_CHECK = (
     "(loss_peak_db IS NULL) = (loss_peak_mhz IS NULL) AND (loss_norm_db IS NULL OR loss_norm_db > 0) AND ("
@@ -779,7 +781,8 @@ VSWR_LOSS_CHECK = (
 )
 VSWR_AUTO_VERDICT = (
     "verdict_manual OR (complete IS FALSE AND verdict = 'fail') OR (norm_vswr_max IS NOT NULL AND ("
-    "(repeat_of IS NULL AND ((verdict = 'pass' AND max_vswr <= norm_vswr_max)"
+    "(repeat_of IS NULL AND ((verdict = 'pass' AND (max_vswr <= norm_vswr_max"
+    " OR (uncertainty IS NOT NULL AND max_vswr <= norm_vswr_max + uncertainty + 0.000001)))"
     " OR (verdict = 'fail' AND max_vswr > norm_vswr_max)"
     " OR (verdict = 'border' AND uncertainty IS NOT NULL AND abs(max_vswr - norm_vswr_max) <= uncertainty + 0.000001)))"
     " OR (repeat_of IS NOT NULL AND uncertainty IS NOT NULL AND ((verdict = 'fail' AND max_vswr > norm_vswr_max + uncertainty - 0.000001)"
@@ -2487,9 +2490,10 @@ class SqlAlchemySerialRepository:
         if len(rows) < accepted + rejected:
             raise ProductionValidationError("Недостаточно свободных серийных номеров задания")
         verdicts = SqlAlchemyVswrRepository(self.session).latest_verdicts([row.id for row in rows])
-        # «На границе допуска» (повтор не закончен) годным не принимается, в брак — после явного брака.
+        # «На границе допуска» (замер до 04.12.2026, повтор не закончен) и «ждёт подтверждения ОТК» годными не
+        # принимаются, в брак — после явного брака.
         failed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.FAIL] + [
-            row for row in rows if verdicts.get(row.id) is VswrVerdict.BORDER]
+            row for row in rows if verdicts.get(row.id) in (VswrVerdict.BORDER, VswrVerdict.HELD)]
         passed = [row for row in rows if verdicts.get(row.id) is VswrVerdict.PASS]
         unmeasured = [row for row in rows if row.id not in verdicts]
         candidates = passed + unmeasured
@@ -2648,9 +2652,8 @@ class SqlAlchemyVswrRepository:
         latest: dict[UUID, tuple[int, str]] = {}
         for serial_id, attempt, verdict, loss, manual, meta in rows:
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — as «на границе».
-                ready = readiness(verdict, loss, manual, meta)
-                latest[serial_id] = (attempt, VswrVerdict.BORDER.value if ready == HELD else ready)
+                # A pass waiting for the controller's confirmation (`vswr.readiness`) is not ready yet — «held».
+                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta))
         return {serial_id: VswrVerdict(verdict) for serial_id, (_attempt, verdict) in latest.items()}
 
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None:
