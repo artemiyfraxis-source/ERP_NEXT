@@ -92,7 +92,7 @@ def _goods_state(good: FinishedGoodRow) -> str:
 
 def _vswr_verdict(measured) -> dict[str, str]:
     """КСВН вердикт строки реестра: «held» — «Годно» через переход без подтверждённых данных ждёт контролёра."""
-    if readiness(measured.verdict, "", measured.verdict_manual, measured.file_meta) == HELD:
+    if readiness(measured.verdict, measured.loss_verdict or "", measured.verdict_manual, measured.file_meta) == HELD:
         return {"verdict": HELD, "verdict_name": HELD_NAME}
     return {"verdict": measured.verdict, "verdict_name": VERDICT_NAMES.get(VswrVerdict(measured.verdict), measured.verdict)}
 
