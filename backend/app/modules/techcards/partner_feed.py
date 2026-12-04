@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
-from typing import Any, Collection, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from .kitsets import (
     KitAssembly,
@@ -612,7 +612,9 @@ SPELLING = "art_spelling"  # matched on a loose spelling of the article: our art
 AMBIGUOUS = "art_ambiguous"  # a loose spelling fits several rows: nothing matched by it
 REPLACED = "replaced"  # «замена»: a row with a bound ГРН the partner no longer lists → 0
 ASSEMBLY_KEPT = "assembly_kept"  # first contact: a КБ only ours stays as it is
-ROW_KEPT = "row_kept"  # first contact: a row of ours the partner composition does not match stays as it is
+# First contact: a row of ours the partner composition does not match, holding a ГРН or a reserve, stays as it is
+# («замена: наша строка с ГРН оставлена»); one without either is zeroed like a dropped row (`DROPPED`).
+ROW_KEPT = "row_kept"
 
 COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, REPLACED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
 
@@ -724,9 +726,10 @@ def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, 
 
 
 class _Merge:
-    def __init__(self, first_contact: bool = False) -> None:
+    def __init__(self, first_contact: bool = False, reserved: Callable[[str, str], bool] | None = None) -> None:
         self.changes: list[RowChange] = []
         self.first_contact = first_contact
+        self.reserved = reserved or (lambda index, article: False)
 
     def note(self, kind: str, index: str, article: str = "", detail: str = "") -> None:
         self.changes.append(RowChange(kind, index, article, detail))
@@ -832,12 +835,14 @@ class _Merge:
         # Строки остаются на своих местах (номера kit-N генератора не сдвигаются), новые встают в конец.
         for position, row in enumerate(previous.components):
             found = matched.get(position)
-            if found is None and self.first_contact:
-                # First contact: a row of ours the partner does not match (another spelling, an ambiguous one) is
-                # reported and left exactly as it is — its number, ГРН and reserve too.
-                if not row.manual and row.per_unit != 0:
-                    self.note(ROW_KEPT, previous.index, row.article,
-                              "у партнёра не сопоставлена — оставлена как есть (первый контакт)")
+            if found is None and self.first_contact and not row.manual and row.per_unit != 0 and (
+                    row.lot is not None or self.reserved(previous.index, row.article)):
+                # First contact: a row of ours the partner does not match (another spelling, an ambiguous one) that
+                # holds a ГРН or a reserve is left exactly as it is — its number, ГРН and reserve; one without is
+                # zeroed below like a dropped row, so the old and the partner's new part are never both bought.
+                held = f"с ГРН {row.lot.grn or '—'}" if row.lot is not None else "с резервом"
+                self.note(ROW_KEPT, previous.index, row.article,
+                          f"замена: наша строка {held} оставлена, на 1 шт {_shown(row.per_unit)} (первый контакт)")
                 components.append(row)
                 continue
             if found is None:
@@ -862,7 +867,8 @@ class _Merge:
 
 
 def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
-                       first_contact: bool = False) -> PartnerMerge:
+                       first_contact: bool = False,
+                       reserved: Callable[[str, str], bool] | None = None) -> PartnerMerge:
     """The partner project merged into our kitset (not `write_from_calc`: the partner, not a Google calc).
 
     Rows match on КБ + article. «На 1 шт» and «% брака»: the partner's value, unless the ERP value differs from the
@@ -872,10 +878,12 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     `tolling` rows are written with the flag — supply, issue and reserves skip them. Every assembly, a dropped one
     too, gets `calc_ops` () where none were read: a partner project never reads a Google calc.
 
-    `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours (`ASSEMBLY_KEPT`)
-    and a row of ours the partner does not match in a shared КБ (`ROW_KEPT`) are reported and left as they are, never
-    zeroed; the partner's unmatched rows are still added."""
-    merge = _Merge(first_contact)
+    `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours is reported and
+    left as it is (`ASSEMBLY_KEPT`). In a shared КБ a row of ours the partner does not match (or matches ambiguously)
+    is zeroed like a dropped row, unless it holds a ГРН (`lot`) or a reserve (`reserved(КБ, article)` — the caller
+    reads the fulfillment reserves): then it stays as it is, reported as «замена» (`ROW_KEPT`). The partner's unmatched
+    rows are added either way."""
+    merge = _Merge(first_contact, reserved)
     assemblies: list[KitAssembly] = []
     for previous in current.assemblies if current is not None else ():
         partner = project.assembly(previous.index)
