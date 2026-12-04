@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.domain import ProductionStatus
+from app.modules.production.plan import normalize_project_number
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -605,6 +606,12 @@ def _register(kitsets: list[Kitset], now: datetime, sessions: sessionmaker[Sessi
     return notes
 
 
+def _lock_order(project: str) -> str:
+    """The key `lock_project_run` locks a project under: loops that may lock several projects in one transaction walk
+    them in this order, as plan reflows, shipping and `rename_project` do — never a lock-order deadlock."""
+    return normalize_project_number(project)
+
+
 def _fill_deadlines(deadlines: list[tuple[str, date]], now: datetime,
                     sessions: sessionmaker[Session]) -> tuple[list[str], list[str]]:
     """The partner's deadline for a project of ours without one — the calc load's path (a «ДЛ» plan event). A deadline
@@ -692,8 +699,11 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     unfinished: set[str] = set()  # created, the registry / deadline left for the next poll's merge
     launched: dict[str, set[str]] = {}
     reserved: dict[str, set[tuple[str, str]]] = {}
+    # Projects in lock order (`_lock_order` of our project, else the partner's number): the write transaction below
+    # takes a project lock per saved card and holds them all to its commit.
+    ordered = sorted(feed.projects, key=lambda item: _lock_order(entries[item.key].ours or item.number))
     if mode is Mode.FULL:
-        for project in feed.projects:
+        for project in ordered:
             entry = entries[project.key]
             if entry.status != PARTNER_ONLY or _blockers(entry):
                 continue
@@ -718,10 +728,10 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
     deadlines: list[tuple[str, date]] = []
     register: list[Kitset] = []
-    resync = [feed.project(key).number for key in sorted(created)]
+    resync = [feed.project(key).number for key in created]
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         missing = _missing(full_feed, uow.partner_projects.list(), uow.partner_feed_state.get(), now, exclude)
-        for project in feed.projects:
+        for project in ordered:
             entry = entries[project.key]
             link = missing.links.get(project.key)
             if link is None:
@@ -819,6 +829,12 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                 lines += [f"  {text}" for text in merge_notes[kind][:50]]
                 if len(merge_notes[kind]) > 50:
                     lines.append(f"  … и ещё {len(merge_notes[kind]) - 50}")
+        # Each of these is one transaction per project; still walked in lock order.
+        ship.sort(key=lambda kitset: _lock_order(kitset.project))
+        resync.sort(key=_lock_order)
+        register.sort(key=lambda kitset: _lock_order(kitset.project))
+        deadlines.sort(key=lambda item: _lock_order(item[0]))
+        names.sort(key=_lock_order)
         outcome += _queue_shipping(ship, now, sessions)
         outcome += _resync_reserves(resync, now, sessions)
         outcome += _register(register, now, sessions)

@@ -429,7 +429,7 @@ def test_link_mode_links_every_parsed_project_and_adopts_only_the_unflagged_matc
     assert links["708К.1"].partner_number == "708К." and links["591К.3"].version == "v1"
     assert links["591К.3"].stage == "Производство" and str(links["591К.3"].invoiced_at) == "2026-11-20"
     assert state.previous_size == 7 and state.last_poll_at == NOW and state.last_nonempty_at == NOW
-    assert "взято на ведение сейчас: 3 (591К.3, 708К., 650К.1)" in text
+    assert "взято на ведение сейчас: 3 (591К.3, 650К.1, 708К.)" in text  # in lock order
     assert _events(sessions) == []
 
 
@@ -1067,3 +1067,25 @@ def test_a_card_a_person_saves_during_the_poll_is_skipped_and_retried_on_the_nex
     assert ours.version == 3 and ours.updated_by == pp.PARTNER_WHO
     assert next(row for row in ours.assembly("КБ1").components if row.article == "A").lot == lot  # ГРН kept
     assert [event["project"] for event in _events(sessions)] == ["591К.3"]
+
+
+
+def test_one_poll_takes_the_project_locks_of_its_merges_in_sorted_order(sessions, monkeypatch):
+    """The write transaction holds a `project-kb-run` lock per saved card to its commit: taken in feed order they
+    could deadlock against plan reflows, shipping and `rename_project`, which lock in sorted order."""
+    from app.modules.techcards import kitset_infrastructure
+
+    _seed(sessions)
+    locked = []
+    real = kitset_infrastructure.lock_project_run
+
+    def record(session, project):
+        locked.append(project)
+        return real(session, project)
+
+    monkeypatch.setattr(kitset_infrastructure, "lock_project_run", record)
+    feed = _feed()
+    feed["projects"].reverse()  # the feed order must not matter
+    _reconcile(sessions, feed, pp.Mode.FULL)
+    merged = [project for project in locked if project in {"591К.3", "650К.1", "708К.1"}]
+    assert merged == ["591К.3", "650К.1", "708К.1"]
