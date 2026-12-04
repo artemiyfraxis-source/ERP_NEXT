@@ -562,6 +562,15 @@ class VnaSessionRepository:
             item.recorded_file_id, item.recorded_at = file_id, now
             self.session.flush()
 
+    def record_pair_file(self, item: VnaBenchItemRow, file_id, now):
+        """T6: the partner half of a split pair is on its own card — once, kept in the row's result (`pair_file_id`):
+        `recorded_file_id` holds the item A's half (the CHECK keeps it to kind instrument)."""
+        if not (item.result or {}).get("pair_file_id"):
+            item.result = {**(item.result or {}), "pair_file_id": str(file_id)}
+            if item.recorded_at is None:
+                item.recorded_at = now
+            self.session.flush()
+
     def items(self, session_id, run_id=None) -> list[VnaBenchItemRow]:
         query = select(VnaBenchItemRow).where(VnaBenchItemRow.session_id == session_id)
         if run_id is not None:
