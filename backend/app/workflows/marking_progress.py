@@ -23,6 +23,7 @@ from uuid import UUID
 
 from sqlalchemy import Text, cast, or_, select
 
+from app.modules.production.application import occupied_numbers
 from app.modules.production.domain import mark_serial_range
 from app.modules.production.marking_outside import MarkingOutsidePrintRow
 from app.modules.production.marking_sources import TOKEN, expand_serial, labels, serial_source
@@ -300,6 +301,7 @@ def serial_range_of(task, uow, document=None):
     project = uow.production.for_project(task.project)
     ids = [item.id for item in project]
     designation, _template, legacy = factory_scope(task, document, uow, strict=False)
-    return mark_serial_range(task, project, uow.production.mark_events(ids), uow.serials.stored_ranges(ids),
-                             None if legacy else designation)
+    count_by = None if legacy else designation
+    return mark_serial_range(task, project, uow.production.mark_events(ids),
+                             occupied_numbers(uow, task.project, ids, count_by), count_by)
 

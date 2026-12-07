@@ -75,6 +75,7 @@ class Serials:
     def stored_ranges(self, task_ids):
         return {task_id: (min(k for k, _n in rows.values()), max(k for k, _n in rows.values()), designation)
                 for task_id, (designation, rows) in self.numbers.items() if task_id in set(task_ids)}
+    def archive_last_serial(self, project, designation): return 0
     def assign_factory_numbers(self, task_id, designation, numbers):
         if task_id in self.numbers:
             return []
