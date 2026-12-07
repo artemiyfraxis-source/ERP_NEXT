@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } from "./ProductionPage";
-import { forgetOpenProject, removalChanges } from "./MasterBoard";
+import { removalChanges } from "./masterBoardModel";
 import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction } from "./api";
 import { machineLink } from "./ProjectEtk";
 
@@ -53,7 +53,7 @@ function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => { vi.restoreAllMocks(); forgetOpenProject(); });
+afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, "", "/"); });
 
 const connectedAction: TaskMachineAction = {
   etk_position: 2, equipment_id: "equipment-uuid", inventory_number: "ОБ.019", display_name: "Резка кабеля", model: "Станок резки",
@@ -146,10 +146,10 @@ it.each([["port_busy", "Порт занят"], ["no_plc", "Нет связи с 
   },
 );
 
-async function openBoardProject(project: string) {
-  fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${project.replace(/\./g, "\\.")}`) }));
+// Карточка задания открывается ссылкой `?task=` (из полосы Ганта — «Открыть задание»).
+function openTaskLink(taskId: string) {
+  window.history.replaceState({}, "", `/?task=${taskId}`);
 }
-
 function masterFetch(extra: (path: string, init?: RequestInit) => Response | null, tasks: ProductionTask[] = []) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -158,6 +158,11 @@ function masterFetch(extra: (path: string, init?: RequestInit) => Response | nul
     if (path.includes("/operations/") && path.includes("/resources?")) return json({ enabled: false });
     if (path === "/api/production/board/resources") return json({ items: JSON.parse(String(init?.body)).items.map((_: unknown, index: number) => ({ index, resources: null })) });
     if (path === "/api/production/tasks") return json({ tasks, next_cursor: null });
+    if (path.startsWith("/api/production/today")) return json({ today: "2026-09-22", now: "2026-09-22T08:00:00", working_day: true, shift: { start: "09:00", finish: "17:30" }, site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: true, people: [], plan: [], handed: [], overdue: { operations: [], tasks: [], projects: [] }, stuck: [] });
+    if (path.startsWith("/api/techcards/kitsets")) return json({ items: [], statuses: [] });
+    if (path === "/api/production/launchable") return json({ items: [] });
+    if (path.startsWith("/api/production/board?")) return json({ project: "591K.3", tasks: [], future: [], skipped: [] });
+    if (path.startsWith("/api/production/plan")) return json({ rows: [] });
     if (path === "/api/production/operators") return json({ operators: [
       { id: "10000000-0000-0000-0000-000000000002", name: "Оператор", site: "ЦАР" },
       { id: "10000000-0000-0000-0000-000000000003", name: "Новичок", site: "ЦАР" },
@@ -193,9 +198,8 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
     return null;
   }, [withFact]);
 
+  openTaskLink(task.id);
   render(<ProductionPage principal={principal} />);
-  await openBoardProject("591K.3");
-  fireEvent.click(await screen.findByRole("button", { name: /ПЗ-0001/ }));
   expect(await screen.findByText(/сдано 6 из 10, брак 1 · в коробках 4 \+ 2 ждут ОТК/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /Разделка/ }));
   expect(await screen.findByText("нет допуска", { exact: false })).toBeInTheDocument();
@@ -224,10 +228,9 @@ it("does not assign a production operation until its physical machine is explici
     }
     return null;
   }, [task]);
+  openTaskLink(task.id);
   render(<ProductionPage principal={principal} />);
-  await openBoardProject("591K.3");
-  fireEvent.click(await screen.findByRole("button", { name: /ПЗ-0001/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Разделка/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /Разделка/ }));
   const selector = await screen.findByLabelText("Станок · операция ЭТК 4");
   expect(screen.getByRole("button", { name: "Назначить" })).toBeDisabled();
   expect(posts).toEqual([]);
@@ -250,10 +253,9 @@ it("applies schedule bindings by operation id only after explicit machine select
     if (path.endsWith("/schedule/apply")) { posts.push(JSON.parse(String(init?.body))); return json({ task }); }
     return null;
   }, [task]);
+  openTaskLink(task.id);
   render(<ProductionPage principal={principal} />);
-  await openBoardProject("591K.3");
-  fireEvent.click(await screen.findByRole("button", { name: /ПЗ-0001/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Авторасчёт плана" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Авторасчёт плана" }));
   const selector = await screen.findByLabelText("Станок · операция ЭТК 4");
   expect(screen.getByRole("button", { name: "Применить" })).toBeDisabled();
   fireEvent.change(selector, { target: { value: "ОБ.004:2" } });
@@ -587,275 +589,7 @@ it("shows each cutting assignment once as a card", async () => {
   expect(screen.queryByText("Операции вам пока не назначены", { exact: false })).toBeNull();
 });
 
-it.each([false, true])("lets the master hand out operations of issued projects with machine runtime %s", async (machineRuntime) => {
-  const bodies: Array<{ path: string; body: unknown }> = [];
-  const open: ProductionTask = { ...task, assigned: 0, operations: [
-    { ...task.operations[0], operator_ids: [] },
-    { ...task.operations[0], id: "71000000-0000-0000-0000-000000000002", position: 2, stage: "Обжим", code: "OP-02", operator_ids: ["10000000-0000-0000-0000-000000000002"],
-      planned_start: "2026-09-22T10:00:00", planned_finish: "2026-09-22T14:00:00" },
-  ] };
-  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-09-22T08:00:00"));
-  masterFetch((path, init) => {
-    if (path === "/api/production/operators") return json({ operators: [
-      { id: "10000000-0000-0000-0000-000000000002", name: "Рыбкина Ольга", site: "ЦАР", department: "Монтаж" },
-      { id: "10000000-0000-0000-0000-000000000003", name: "Попов Игнат", site: "ЦАР", department: "Монтаж" },
-    ] });
-    if (path === "/api/techcards/kitsets?sort=upd") return json({ statuses: ["Новый", "ТК готова", "В работе", "Отгружено"], items: [{
-      project: "591K.3", customer: "ООО «Тест»", calc_source: "", updated_at: "2026-09-28T15:19:00+03:00", updated_by: "",
-      assemblies: 1, lines: 7, kbs: ["КБ1"], status: "В работе", blocker: "",
-      kb_stages: [{ index: "КБ1", status: "В работе", tc: true, kit: false, review: null }],
-    }] });
-    if (path === "/api/production/launchable") return json({ items: [{
-      techcard_id: "80000000-0000-0000-0000-000000000009", project: "708К.4", index: "КБ2", item: "708К.4КБ2",
-      name: "Кабель", customer: "", run: "5", deadline: "2026-10-10", launched: 0, operations: 4,
-    }] });
-    if (path === "/api/production/board/resources") return json({ items: [{ index: 0, resources: machineRuntime ? { enabled: true, task_version: 2,
-      requirements: [{ etk_position: 8, family: "Резка", machines: [{ id: "ОБ.008:2", name: "Резка", model: "EW", site: "ЦАР" }] }] } : null }] });
-    if (init?.method === "POST") {
-      bodies.push({ path, body: JSON.parse(String(init.body)) });
-      return json({ task: open, warnings: [], plan: { start: null, finish: null, warnings: [] }, dry: false });
-    }
-    return null;
-  }, [open]);
-
-  render(<ProductionPage principal={principal} />);
-  expect(await screen.findByRole("region", { name: "Проекты и операции" })).toBeInTheDocument();
-  expect(await screen.findByText("Рыбкина Ольга", { selector: ".mb-week th b" })).toBeInTheDocument();
-  // Окно 10:00–14:00 без обеда 13:00–13:30 — 3,5 ч на часах; чистых 7 ч из 8 ч смены: 3,5 × 7 / 8 ≈ 3,1 ч.
-  expect(screen.getByTitle("Рыбкина Ольга, 22.09: 3,1 из 7 ч")).toHaveTextContent("3,1/7");
-  expect(screen.getByTitle("Попов Игнат, 22.09: 0 из 7 ч")).toBeInTheDocument();
-  expect(screen.getByText("без исполнителя: 1")).toBeInTheDocument();
-  expect(screen.getByText("без исполнителя 1 из 2")).toBeInTheDocument();
-  expect(await screen.findByText("к запуску 1")).toBeInTheDocument(); // счётчик запуска приходит отдельным запросом
-  expect(screen.getByText("ООО «Тест»")).toBeInTheDocument();
-  expect(screen.queryByText("ТК на все КБ")).toBeNull(); // сказано отметкой «ТК готова» (владелец 29.10)
-
-  await openBoardProject("591K.3");
-  // Проект открывается окном (владелец 22.10): операции, исполнители, план; операция — своим окном поверх.
-  const project = await screen.findByRole("dialog", { name: "Проект 591K.3" });
-  fireEvent.click(within(project).getByRole("button", { name: /Разделка/ }));
-  expect(within(project).getByText("Обжим")).toBeInTheDocument();
-  expect(within(project).getByText("22.09 10:00–14:00")).toBeInTheDocument();
-  const step = screen.getByRole("dialog", { name: "Операция 1. Разделка" });
-  // Свободный день — пустая ячейка, как в «Загрузке по людям» плана (РП-4).
-  expect(within(step).getByTitle("Попов Игнат, 22.09: 0 из 7 ч").textContent).toBe("");
-  // Клик по дню — раскладка по часам: у Рыбкиной 10:00–14:00 занято, выбор часа ставит операцию ровно с него.
-  fireEvent.click(within(step).getByRole("button", { name: "День Рыбкина Ольга 22.09" }));
-  expect(within(step).getByTitle("11:00–12:00: Обжим · 591K.3 · КБ1")).toBeInTheDocument();
-  // Занятый час не принимает вторую операцию: на нём нет кнопки, свободные — есть. «Назначить на день» ставит после
-  // работы этого дня (ничего не сдвигая) и показывает, до скольких: 10 шт × 60 с / 1,2 + 120 с на 8/7 → 12 мин.
-  expect(within(step).queryByRole("button", { name: "Назначить Рыбкина Ольга на 22.09 с 11:00" })).not.toBeInTheDocument();
-  expect(within(step).getByRole("button", { name: "Назначить на 22.09 с 14:00" })).toBeInTheDocument();
-  expect(within(step).getByText("до 14:12")).toBeInTheDocument();
-  // Дробление: штук монтажнику — по умолчанию все 10; Попову ставим 4 с обеда — начало сдвигается на конец обеда.
-  expect(within(step).getByLabelText("Штук монтажнику")).toHaveValue(10);
-  fireEvent.change(within(step).getByLabelText("Штук монтажнику"), { target: { value: "4" } });
-  fireEvent.click(within(step).getByRole("button", { name: "День Попов Игнат 23.09" }));
-  fireEvent.click(within(step).getByRole("button", { name: "Назначить Попов Игнат на 23.09 с 13:30" }));
-  if (machineRuntime) {
-    const machines = await screen.findByRole("dialog", { name: "Станки для назначения" });
-    expect(bodies.filter((entry) => entry.path.endsWith("/share") || entry.path.endsWith("/assign"))).toEqual([]);
-    expect(within(machines).getByRole("button", { name: "Назначить с выбранными станками" })).toBeDisabled();
-    fireEvent.change(within(machines).getByLabelText("Станок · операция ЭТК 8"), { target: { value: "ОБ.008:2" } });
-    fireEvent.click(within(machines).getByRole("button", { name: "Назначить с выбранными станками" }));
-  }
-  await waitFor(() => expect(bodies.at(-1)).toEqual({
-    path: `/api/production/tasks/${open.id}/operations/${open.operations[0].id}/share`,
-    body: { version: 2, operator_id: "10000000-0000-0000-0000-000000000003", quantity: 4, requested_start: "2026-09-23T13:30",
-      ...(machineRuntime ? { machine_bindings: [{ etk_position: 8, machine_id: "ОБ.008:2" }] } : {}) },
-  }));
-  // Окно операции остаётся (можно дробить дальше); Esc — назад к окну проекта.
-  fireEvent.keyDown(screen.getByRole("dialog", { name: "Операция 1. Разделка" }), { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: /^Операция/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("dialog", { name: "Проект 591K.3" })).toBeInTheDocument();
-  // Снять — крестиком на исполнителе, без отдельной кнопки у каждого; сначала окно с тем, что изменится (16.10).
-  const posted = bodies.length;
-  fireEvent.click(within(project).getByRole("button", { name: "Снять Рыбкина Ольга" }));
-  const confirm = await screen.findByRole("dialog", { name: "Снять Рыбкина Ольга с этапа" });
-  expect(bodies).toHaveLength(posted);
-  expect(within(confirm).getByText("План Рыбкина Ольга 22.09 10:00–14:00 освободится.")).toBeInTheDocument();
-  expect(within(confirm).getByText("Этап останется без исполнителя — его нужно будет назначить заново.")).toBeInTheDocument();
-  fireEvent.click(within(confirm).getByRole("button", { name: "Отмена" }));
-  expect(screen.queryByRole("dialog", { name: "Снять Рыбкина Ольга с этапа" })).not.toBeInTheDocument();
-  expect(bodies).toHaveLength(posted);
-  fireEvent.click(within(project).getByRole("button", { name: "Снять Рыбкина Ольга" }));
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Снять Рыбкина Ольга с этапа" })).getByRole("button", { name: "Снять Рыбкина Ольга" }));
-  await waitFor(() => expect(bodies.at(-1)).toEqual({
-    path: `/api/production/tasks/${open.id}/operations/${open.operations[1].id}/share`,
-    body: { version: 2, operator_id: "10000000-0000-0000-0000-000000000002", remove: true },
-  }));
-
-  // «Назначить только …» (16.10): весь этап одному монтажнику одним нажатием, ближайший рабочий день и час — на кнопке.
-  fireEvent.click(within(project).getByRole("button", { name: "Обжим" }));
-  const only = within(screen.getByRole("dialog", { name: "Операция 2. Обжим" })).getByRole("group", { name: "Весь этап одному монтажнику" });
-  expect(within(only).getByLabelText("Монтажник на весь этап")).toHaveValue("10000000-0000-0000-0000-000000000002");
-  fireEvent.change(within(only).getByLabelText("Монтажник на весь этап"), { target: { value: "10000000-0000-0000-0000-000000000003" } });
-  expect(within(only).getByLabelText("День начала")).toHaveValue("2026-09-22");
-  expect(within(only).getByText("Остальные исполнители будут сняты — все 10 шт получит Попов Игнат.")).toBeInTheDocument();
-  fireEvent.click(within(only).getByRole("button", { name: "Назначить только Попов Игнат на 22.09 с 09:00" }));
-  if (machineRuntime) {
-    const machines = await screen.findByRole("dialog", { name: "Станки для назначения" });
-    expect(within(machines).getByLabelText("Станок · операция ЭТК 8")).toHaveValue("");
-    fireEvent.change(within(machines).getByLabelText("Станок · операция ЭТК 8"), { target: { value: "ОБ.008:2" } });
-    fireEvent.click(within(machines).getByRole("button", { name: "Назначить с выбранными станками" }));
-  }
-  await waitFor(() => expect(bodies.at(-1)).toEqual({
-    path: `/api/production/tasks/${open.id}/operations/${open.operations[1].id}/share`,
-    body: { version: 2, operator_id: "10000000-0000-0000-0000-000000000003", quantity: 10, requested_start: "2026-09-22T09:00",
-      ...(machineRuntime ? { machine_bindings: [{ etk_position: 8, machine_id: "ОБ.008:2" }] } : {}) },
-  }));
-  // Другой день — кнопка говорит его.
-  fireEvent.change(within(only).getByLabelText("День начала"), { target: { value: "2026-09-24" } });
-  expect(within(only).getByRole("button", { name: "Назначить только Попов Игнат на 24.09 с 09:00" })).toBeInTheDocument();
-
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Операция 2. Обжим" })).getByRole("button", { name: "Закрыть" }));
-  fireEvent.click(within(project).getByRole("button", { name: "Закрыть" }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  await openBoardProject("708К.4");
-  // КБ без задания — справкой, без кнопки «Создать задание» (владелец 19.10): задание создаёт первое действие.
-  expect(await screen.findByText(/техкарта выдана, задания ещё нет/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Создать задание" })).toBeNull();
-  vi.useRealTimers();
-});
-
-// Доска мастера (владелец 19.10): операции КБ с выданной техкартой и вид «По оборудованию» с назначением группы.
 const WHO = "10000000-0000-0000-0000-000000000002";
-const TECHCARD = "80000000-0000-0000-0000-0000000000f1";
-const boardOp = (id: string, position: number, stage: string, norm: number, equipment: { key: string; label: string; limited: boolean }): ProductionOperation & { equipment: typeof equipment } => ({
-  ...task.operations[0], id, position, stage, code: "", norm_seconds: norm, operator_ids: [], planned_start: null, planned_finish: null, assigned_by: null, equipment,
-});
-const cutter = { key: "cut", label: "Станок резки", limited: true };
-const press = { key: "press", label: "Пресс", limited: false };
-const realTask: ProductionTask = { ...task, id: "70000000-0000-0000-0000-0000000000a1", version: 2, project: "708К.4", item: "708К.4КБ1", assigned: 0, quantity: 10,
-  operations: [boardOp("71000000-0000-0000-0000-0000000000a1", 1, "Резка", 600, cutter)] };
-const futureTask: ProductionTask = { ...task, id: "70000000-0000-0000-0000-0000000000f1", number: "Новое · 708К.4 КБ2", version: 1, project: "708К.4", item: "708К.4КБ2",
-  assigned: 0, quantity: 5, pending: true, techcard_id: TECHCARD, techcard_version: 3,
-  operations: [boardOp("71000000-0000-0000-0000-0000000000f1", 1, "Резка", 1200, cutter), boardOp("71000000-0000-0000-0000-0000000000f2", 2, "Опрессовка", 3600, press)] };
-
-function boardFetch(posts: unknown[], answer: unknown = { tasks: [], created: [], placed: [], refused: [], warnings: [] }) {
-  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-09-22T08:00:00"));
-  masterFetch((path, init) => {
-    if (path === "/api/production/board/assign" && init?.method === "POST") { posts.push(JSON.parse(String(init.body))); return json(answer); }
-    if (path === "/api/production/board/manual-output" && init?.method === "POST") {
-      posts.push({ output: JSON.parse(String(init.body)) });
-      return json({ task: realTask, operation_id: realTask.operations[0].id, box: {}, filled: [], warnings: ["Создано задание ПЗ-0001. Записано 2 шт на этап 1."] });
-    }
-    if (path.startsWith("/api/production/board?")) return json({ project: "708К.4", tasks: [realTask], future: [futureTask], skipped: [
-      { techcard_id: "x", techcard_version: 1, project: "708К.4", index: "КБ3", name: "", reason: "не задан тираж" }] });
-    return null;
-  }, [realTask]);
-}
-
-it("shows a future operation as a new task and assigns it by the techcard reference", async () => {
-  const posts: unknown[] = [];
-  boardFetch(posts);
-  render(<ProductionPage principal={principal} />);
-  await openBoardProject("708К.4");
-  const block = (await screen.findByText("новое задание")).closest(".mb-task") as HTMLElement;
-  expect(within(block).getByText("Опрессовка")).toBeInTheDocument();
-  expect(screen.getByText(/не задан тираж/)).toBeInTheDocument();
-  fireEvent.click(within(block).getByRole("button", { name: "Резка" }));
-  const only = screen.getByRole("group", { name: "Весь этап одному монтажнику" });
-  fireEvent.click(within(only).getByRole("button", { name: "Назначить только Оператор на 22.09 с 09:00" }));
-  await waitFor(() => expect(posts).toEqual([{
-    operator_id: WHO, requested_start: "2026-09-22T09:00",
-    items: [{ techcard_id: TECHCARD, techcard_version: 3, position: 1 }],
-  }]));
-  vi.useRealTimers();
-});
-
-it("records ready pieces on a new task: the task is created with the run typed in the project window (owner 22.10)", async () => {
-  const posts: unknown[] = [];
-  boardFetch(posts);
-  render(<ProductionPage principal={principal} />);
-  await openBoardProject("708К.4");
-  const project = await screen.findByRole("dialog", { name: "Проект 708К.4" });
-  const block = (await within(project).findByText("новое задание")).closest(".mb-task") as HTMLElement;
-  // Тираж — по умолчанию весь тираж КБ, можно меньше; больше — подсказка, и в расчёт идёт весь тираж.
-  const run = within(block).getByRole("spinbutton", { name: "Тираж 708К.4 · КБ2" });
-  expect(run).toHaveValue(5);
-  fireEvent.change(run, { target: { value: "9" } });
-  expect(within(block).getByText("от 1 до 5")).toBeInTheDocument();
-  fireEvent.change(run, { target: { value: "3" } });
-  expect(within(block).getByText(/× 3/)).toBeInTheDocument();
-  fireEvent.click(within(block).getByRole("button", { name: "Резка" }));
-  const step = screen.getByRole("dialog", { name: "Операция 1. Резка" });
-  const made = within(step).getByRole("group", { name: "Уже сделано без терминала" });
-  // Исполнителей у нового задания нет — только «без исполнителя»; задание создастся вместе с записью.
-  expect(within(made).getAllByRole("option").map((item) => item.textContent)).toEqual(["без исполнителя"]);
-  expect(within(made).getByText("осталось 3")).toBeInTheDocument();
-  fireEvent.change(within(made).getByRole("spinbutton", { name: "Готовых штук" }), { target: { value: "2" } });
-  fireEvent.click(within(made).getByRole("button", { name: "Записать готовыми 2 шт" }));
-  await waitFor(() => expect(posts).toEqual([{ output: {
-    techcard_id: TECHCARD, techcard_version: 3, position: 1, good_quantity: 2, fill_inputs: false, run: 3,
-  } }]));
-  // Окно переходит на ту же операцию созданного задания; итог виден в окне.
-  const after = await screen.findByRole("dialog", { name: "Операция 1. Резка" });
-  expect(await within(after).findByText("Создано задание ПЗ-0001. Записано 2 шт на этап 1.")).toHaveClass("success-banner");
-  expect(within(after).getByText(/^ПЗ-0001 · 708К\.4 · КБ1/)).toBeInTheDocument();
-  vi.useRealTimers();
-});
-
-it("assigns a new task with the run from the project window", async () => {
-  const posts: unknown[] = [];
-  boardFetch(posts);
-  render(<ProductionPage principal={principal} />);
-  await openBoardProject("708К.4");
-  const project = await screen.findByRole("dialog", { name: "Проект 708К.4" });
-  fireEvent.change(await within(project).findByRole("spinbutton", { name: "Тираж 708К.4 · КБ2" }), { target: { value: "4" } });
-  const block = within(project).getByText("новое задание").closest(".mb-task") as HTMLElement;
-  fireEvent.click(within(block).getByRole("button", { name: "Опрессовка" }));
-  const step = screen.getByRole("dialog", { name: "Операция 2. Опрессовка" });
-  expect(within(step).queryByRole("button", { name: "Точное время — на Ганте" })).not.toBeInTheDocument();
-  fireEvent.click(within(within(step).getByRole("group", { name: "Весь этап одному монтажнику" })).getByRole("button", { name: /^Назначить только Оператор на 22\.09 с / }));
-  await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]).toMatchObject({ operator_id: WHO, items: [{ techcard_id: TECHCARD, techcard_version: 3, position: 2, run: 4 }] });
-  vi.useRealTimers();
-});
-
-it("offers the rest of a partly launched run as a new task and sends what the board saw launched (owner 22.10)", async () => {
-  const posts: unknown[] = [];
-  // Тираж КБ 5, запущено 2 (ПЗ-0001 на 2 шт): к запуску — новое задание на остаток 3.
-  const launchedTask: ProductionTask = { ...realTask, project: "708К.4", item: "708К.4КБ2", quantity: 2 };
-  const rest = { ...futureTask, quantity: 3, run: "5", launched: 2 };
-  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-09-22T08:00:00"));
-  masterFetch((path, init) => {
-    if (path === "/api/production/board/assign" && init?.method === "POST") {
-      posts.push(JSON.parse(String(init.body)));
-      return json({ tasks: [], created: [], placed: [], refused: [], warnings: [] });
-    }
-    if (path.startsWith("/api/production/board?")) return json({ project: "708К.4", tasks: [launchedTask], future: [rest], skipped: [] });
-    if (path === "/api/production/launchable") return json({ items: [{
-      techcard_id: TECHCARD, project: "708К.4", index: "КБ2", item: "708К.4КБ2", name: "Кабель", customer: "", run: "5",
-      deadline: "2026-10-10", launched: 2, operations: 2,
-    }] });
-    return null;
-  }, [launchedTask]);
-  render(<ProductionPage principal={principal} />);
-  // Задание по КБ есть, но тираж запущен не весь — КБ всё ещё к запуску.
-  expect(await screen.findByText("к запуску 1")).toBeInTheDocument();
-  await openBoardProject("708К.4");
-  const project = await screen.findByRole("dialog", { name: "Проект 708К.4" });
-  const block = (await within(project).findByText("новое задание")).closest(".mb-task") as HTMLElement;
-  const run = within(block).getByRole("spinbutton", { name: "Тираж 708К.4 · КБ2" });
-  expect(run).toHaveValue(3);
-  expect(run).toHaveAttribute("max", "3");
-  expect(within(block).getByText("из 3")).toBeInTheDocument();
-  expect(within(block).getByText("остаток: тираж КБ 5, запущено 2")).toBeInTheDocument();
-  fireEvent.change(run, { target: { value: "4" } });
-  expect(within(block).getByText("от 1 до 3")).toBeInTheDocument();
-  fireEvent.change(run, { target: { value: "3" } });
-  fireEvent.click(within(block).getByRole("button", { name: "Резка" }));
-  const step = screen.getByRole("dialog", { name: "Операция 1. Резка" });
-  fireEvent.click(within(within(step).getByRole("group", { name: "Весь этап одному монтажнику" })).getByRole("button", { name: /^Назначить только Оператор на 22\.09 с / }));
-  await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]).toMatchObject({ items: [{ techcard_id: TECHCARD, techcard_version: 3, position: 1, launched: 2 }] });
-  expect((posts[0] as { items: Array<Record<string, unknown>> }).items[0]).not.toHaveProperty("run");
-  vi.useRealTimers();
-});
 
 it("warns in the remove window that the last fitter of an untouched task cancels it", () => {
   const operators = [{ id: WHO, name: "Оператор", site: "ЦАР", department: "" }];
@@ -867,80 +601,6 @@ it("warns in the remove window that the last fitter of an untouched task cancels
   expect(removalChanges(worked.operations[0], WHO, operators, worked)).not.toContain(line);
   const crew = { ...untouched, operations: [{ ...untouched.operations[0], operator_ids: [WHO, "10000000-0000-0000-0000-000000000003"] }] };
   expect(removalChanges(crew.operations[0], WHO, operators, crew)).not.toContain(line);
-});
-
-it("groups unassigned operations by equipment and assigns the whole group in one request", async () => {
-  const posts: unknown[] = [];
-  boardFetch(posts, { tasks: [], created: [], placed: [], warnings: ["Станок резки занят 22.09 с 09:00"],
-    refused: [{ task_id: null, techcard_id: TECHCARD, operation_id: null, position: 1, reason: "нет допуска" }] });
-  try {
-    render(<ProductionPage principal={principal} />);
-    await openBoardProject("708К.4");
-    fireEvent.click(await screen.findByRole("radio", { name: "По оборудованию" }));
-    expect(localStorage.getItem("erp.masterBoard.view")).toBe("equipment");
-    const cut = (await screen.findByText("Станок резки")).closest(".mb-group") as HTMLElement;
-    expect(within(cut).getByText("2 операции · 0,5 ч по норме")).toBeInTheDocument();
-    expect(within(cut).getAllByRole("row")).toHaveLength(3);
-    const pressGroup = screen.getByText("Пресс").closest(".mb-group") as HTMLElement;
-    expect(within(pressGroup).getByText("1 операция · 1,0 ч по норме")).toBeInTheDocument();
-    expect(within(cut).getByLabelText("День начала группы Станок резки")).toHaveValue("2026-09-22");
-    fireEvent.click(within(cut).getByRole("button", { name: "Назначить группу на 22.09 с 09:00" }));
-    await waitFor(() => expect(posts).toEqual([{
-      operator_id: WHO, requested_start: "2026-09-22T09:00",
-      items: [
-        { task_id: realTask.id, task_version: 2, operation_id: realTask.operations[0].id },
-        { techcard_id: TECHCARD, techcard_version: 3, position: 1 },
-      ],
-    }]));
-    expect(await screen.findByText(/Не назначено: .*этап 1: нет допуска/)).toBeInTheDocument();
-    expect(screen.getByText("Станок резки занят 22.09 с 09:00")).toBeInTheDocument();
-  } finally {
-    localStorage.removeItem("erp.masterBoard.view");
-    vi.useRealTimers();
-  }
-});
-
-it("plans ZHUK like TSAR: the ZHUK master sees his people by hours, a handed task stays out of their load", async () => {
-  // Владелец 29.10: «ЖУК — показать и планировать как ЦАР»; «Отдать в ЖУК» целиком остаётся вариантом для задания.
-  const zinger = "10000000-0000-0000-0000-000000000005";
-  const mine: ProductionTask = { ...task, operations: [{
-    ...task.operations[0], operator_ids: [zinger], planned_start: "2026-09-22T10:00:00", planned_finish: "2026-09-22T14:00:00",
-  }] };
-  // Отданное целиком (с устаревшей долей Зингера) — в часы людей не входит: 3,1 ч, а не 4,9.
-  const handed: ProductionTask = { ...task, id: "70000000-0000-0000-0000-000000000002", number: "ПЗ-0002", item: "591K.3.КБ2", handed_to: "ЖУК",
-    operations: [{ ...task.operations[0], id: "71000000-0000-0000-0000-000000000009", operator_ids: [zinger],
-      planned_start: "2026-09-22T14:00:00", planned_finish: "2026-09-22T16:00:00" }] };
-  let sent: unknown;
-  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-09-22T08:00:00"));
-  try {
-    masterFetch((path, init) => {
-      if (path === "/api/production/operators") return json({ viewer_site: "ЖУК", operators: [
-        { id: zinger, name: "Зингер Антон", site: "ЖУК", department: "Монтаж" },
-        { id: "10000000-0000-0000-0000-000000000002", name: "Рыбкина Ольга", site: "ЦАР", department: "Монтаж" },
-      ] });
-      if (path === "/api/production/launchable") return json({ items: [] });
-      if (path === `/api/production/tasks/${task.id}/handover`) {
-        sent = JSON.parse(String(init?.body));
-        return json({ task: { ...mine, handed_to: "ЖУК" } });
-      }
-      return null;
-    }, [mine, handed]);
-
-    render(<ProductionPage principal={principal} />);
-    expect(await screen.findByText("Зингер Антон", { selector: ".mb-week th b" })).toBeInTheDocument();
-    expect(screen.queryByText("Рыбкина Ольга", { selector: ".mb-week th b" })).toBeNull(); // мастер ЖУК — только ЖУК
-    expect(screen.getByText("ЖУК", { selector: ".mb-week th small" })).toBeInTheDocument();
-    expect(screen.getByTitle("Зингер Антон, 22.09: 3,1 из 7 ч")).toHaveTextContent("3,1/7");
-    expect(screen.queryByText(/без раскладки/)).toBeNull();
-    await openBoardProject("591K.3");
-    expect(await screen.findByRole("button", { name: "Автопланирование" })).toBeInTheDocument();
-    expect(screen.getByText("Отдано в ЖУК")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК" }));
-    await waitFor(() => expect(sent).toEqual({ version: mine.version, site: "ЖУК" }));
-  } finally {
-    vi.useRealTimers();
-  }
 });
 
 // Сетевой график (ARCH-TRACK-2, B4): две нарезки идут в сборку, сборка — финал; вторая нарезка режет по 2 на изделие.
@@ -970,9 +630,8 @@ const operatorPrincipal: Principal = {
 
 it("shows on the task Gantt where the assembly takes its parts from, and how many each branch must hand in", async () => {
   masterFetch(() => null, [branched]);
+  openTaskLink(task.id);
   render(<ProductionPage principal={principal} />);
-  await openBoardProject("591K.3");
-  fireEvent.click(await screen.findByRole("button", { name: /ПЗ-0001/ }));
 
   // «Из этапов …» — только на сборке; у нарезок (начало веток) этой строки нет.
   expect(await screen.findAllByText(FEEDS)).toHaveLength(1);
@@ -1079,8 +738,12 @@ it("keeps only planning on the resource planning screen: no box confirmation, no
   expect(screen.queryByRole("heading", { name: "Коробки на подтверждение" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Подтвердить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Вернуть…" })).not.toBeInTheDocument();
-  // Отдельного шага «Запустить задание» нет (владелец 22.10): задание создаёт первое действие из окна проекта.
-  expect(screen.getByRole("button", { name: "Автоплан" })).toBeInTheDocument();
+  // Отдельного шага «Запустить задание» нет (владелец 22.10): задание создаёт первое действие доски.
+  // Вкладок и окон «Простои» / «Автоплан» нет: заголовок — только «Календарь цеха» и «Компетенции».
+  expect(screen.getByRole("button", { name: "Компетенции" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Автоплан" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Простои" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Запустить задание" })).not.toBeInTheDocument();
   for (const title of ["Очередь ОТК", "Средства измерения", "Брак ОТК", "Брак цеха"]) {
     expect(screen.queryByRole("heading", { name: title })).not.toBeInTheDocument();
@@ -1100,7 +763,7 @@ it("gives the planning actions by edit on production alone, whatever the level i
   for (const level of ["tech_lead", "foreman", "operator", "commercial"]) {
     masterFetch(() => null, [task]);
     const view = render(<ProductionPage principal={{ ...principal, roles: [level], access_level: level, permissions: { production: "edit" } }} />);
-    expect(await screen.findByRole("button", { name: "Автоплан" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Компетенции" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Календарь цеха" })).toBeInTheDocument();
     view.unmount();
     vi.restoreAllMocks();

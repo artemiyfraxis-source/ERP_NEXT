@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { failureText, type ProductionShift } from "./api";
 import { formatDayMonth } from "./format";
 import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoadDay, type MachineLoadItem, type MachineLoadRow } from "./machineLoadApi";
-import { DEFAULT_SHIFT, workingDay } from "./MasterBoard";
+import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
 import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, isoOf, loadDays } from "./PeopleLoad";
 import { periodWords } from "./PlanLoadSheet";
 import { windowText } from "./productionGraph";
