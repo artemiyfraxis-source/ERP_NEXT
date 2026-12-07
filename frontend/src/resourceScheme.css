@@ -1,0 +1,39 @@
+/* Схема ПФ под Гантом «Ресурсного планирования»: блоки по уровням сети, стрелки входов, статус-строка. Только токены. */
+.rs { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.rs-head { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.rs-head h2 { margin: 0; font-size: 14px; }
+.rs-count { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rs-sp { flex: 1; }
+.rs-empty { margin: 0; padding: 18px 12px; color: var(--muted-foreground); font-size: 13px; }
+.rs-sug { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; min-height: 30px; font-size: 12px; background: var(--panel-soft); border-bottom: 1px solid var(--border); }
+.rs-ok { color: var(--tone-ok); font-weight: 600; }
+.rs-cand { padding: 2px 8px; border: 1px solid var(--primary); border-radius: 4px; background: var(--card); color: var(--foreground); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.rs-cand:hover { background: var(--sheet-selected); }
+.rs-cand.off { border-color: var(--border); color: var(--muted-foreground); background: var(--panel-soft); cursor: not-allowed; }
+.rs-scroll { flex: 1; min-height: 0; overflow: auto; padding: 10px; }
+.rs-canvas { position: relative; }
+.rs-canvas svg { position: absolute; inset: 0; pointer-events: none; }
+.rs-arrow { fill: none; stroke: var(--chip-box); stroke-width: 1.5; }
+.rs-tip { fill: var(--chip-box); }
+.rs-block { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 12px; overflow: hidden; }
+.rs-block:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.rs-block.free { border-style: dashed; border-color: var(--chip-box); cursor: pointer; }
+.rs-block.free[draggable="true"] { cursor: grab; }
+.rs-block.free:hover, .rs-block.sel { border-color: var(--primary); background: var(--sheet-selected); }
+.rs-block.sel { border-style: solid; box-shadow: 0 0 0 1px var(--primary); }
+.rs-block.assigned { border-color: var(--primary); }
+.rs-block.progress { border-color: var(--primary); background: var(--sheet-selected); }
+.rs-block.done { opacity: 0.55; background: var(--panel-soft); }
+.rs-block.ghost { border-style: dashed; border-color: var(--primary); cursor: pointer; }
+.rs-top { display: flex; align-items: baseline; gap: 6px; }
+.rs-no { font-weight: 700; }
+.rs-final { padding: 0 4px; border-radius: 3px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
+.rs-h { margin-left: auto; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.rs-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-ops { color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-status { display: flex; align-items: center; gap: 4px; margin-top: auto; font-variant-numeric: tabular-nums; }
+.rs-status span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-block.free .rs-status { color: var(--muted-foreground); }
+.rs-block.ghost .rs-status { color: var(--primary); font-weight: 600; }
+.rs-block.progress .rs-status { color: var(--primary); font-weight: 600; }
+.rs-show { padding: 0 4px; border: 0; background: none; color: var(--primary); font-size: 11px; text-decoration: underline; cursor: pointer; }
