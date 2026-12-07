@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentRequest, Principal } from "./api";
 
@@ -59,9 +59,15 @@ async function openKb(project: string, kb: string) {
   fireEvent.click(within(tabs).getByRole("tab", { name: (name) => name === kb || name.startsWith(`${kb} `) }));
 }
 
+/* The screen opens on the board; these tests keep their intent (actions, permissions, project card) on the table tab,
+   the board has its own tests in FulfillmentBoard.test.tsx. */
+beforeEach(() => {
+  window.localStorage.setItem("erp.fulfillment.view", "table");
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
-  window.localStorage.removeItem("erp.fulfillment.give.stages");
+  window.localStorage.removeItem("erp.fulfillment.view");
 });
 
 it("takes a kit off the handout point with «Вернуть в комплектацию» and offers no cancel there", async () => {
@@ -100,8 +106,9 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
     kit("k4", "REQ.26.0000004", "719К.2 · КБ3 · Жгут", "Новая"),
   ]);
 
+  window.localStorage.removeItem("erp.fulfillment.view");  // the board: the card opens the project in a window
   render(<FulfillmentPage principal={principal} mode="pick" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^719К\.2/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть 719К.2" }));
 
   const tabs = screen.getByRole("tablist", { name: "Заявки проекта" });
   expect(within(tabs).getByText("КБ1 · отменена · REQ.26.0000001")).toHaveClass("chip-cancelled");
@@ -109,29 +116,22 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
   expect(screen.getByText(/КБ: 2 · отменено: 1/)).toBeInTheDocument();
 });
 
-it("opens «Выдача со списанием» on «Укомплектован» + «КБ Возвращена» and remembers the chips", async () => {
+it("«Выдача со списанием» opens on the board: a kit to hand out, one in the shop and one returned each in its own column; the table keeps the stage chips", async () => {
   serve([
     kit("k1", "REQ.26.0000001", "Ручная 1", "Укомплектован"),
     kit("k2", "REQ.26.0000002", "Ручная 2", "КБ Выдана", { lines: [issuedLine] }),
     kit("k3", "REQ.26.0000003", "Ручная 3", "КБ Возвращена", { lines: [issuedLine] }),
   ]);
-
-  const { unmount } = render(<FulfillmentPage principal={principal} mode="give" />);
-  expect(await screen.findByRole("button", { name: "Укомплектован · 1" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", { name: "КБ Возвращена · 1" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("button", { name: "Все · 3" })).toHaveAttribute("aria-pressed", "false");
-  expect(screen.getAllByText("REQ.26.0000001").length).toBeGreaterThan(0);
-  expect(screen.queryByText("REQ.26.0000002")).not.toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "КБ Выдана · 1" }));
-  expect(screen.getAllByText("REQ.26.0000002").length).toBeGreaterThan(0);
-  expect(JSON.parse(window.localStorage.getItem("erp.fulfillment.give.stages")!)).toEqual(["Укомплектован", "Готов к выдаче", "КБ Возвращена", "КБ Выдана"]);
-  unmount();
+  window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="give" />);
-  expect(await screen.findByRole("button", { name: "КБ Выдана · 1" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "Все · 3" }));
-  expect(screen.getByRole("button", { name: "Укомплектован · 1" })).toHaveAttribute("aria-pressed", "false");
+  expect(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: "Открыть REQ.26.0000001" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "В цехе" })).getByRole("button", { name: "Открыть REQ.26.0000002" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Возвращено" })).getByRole("button", { name: "Открыть REQ.26.0000003" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
+  expect(await screen.findByRole("button", { name: "Укомплектован · 1" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Все · 3" })).toBeInTheDocument();
 });
 
 it("hands out a shortage of an issued kit as «Довыдача» with the reason", async () => {
