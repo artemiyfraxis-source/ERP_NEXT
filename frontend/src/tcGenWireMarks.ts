@@ -242,6 +242,10 @@ export function wireMarkTubeBySize(names: string[], sizeMm: number): string {
   return (fits.find((name) => LIGHT_TUBE.test(name)) || fits[0] || "");
 }
 
+/** Трубка маркиратора без артикула в справочнике — наименованием с Ø: «Трубка термоусаживаемая маркировочная Ø 3,2 мм». Одно имя
+ *  для маркировки проводов и меток по КД на TP80E. */
+export const markerTubeName = (mm: number): string => `Трубка термоусаживаемая маркировочная Ø ${mmRu(mm)} мм`;
+
 export const WIRE_MARK_LEN_MM = "15";
 export const WIRE_MARK_DIST_MM = "20";
 

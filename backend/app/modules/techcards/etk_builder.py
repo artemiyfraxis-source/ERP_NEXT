@@ -1404,12 +1404,16 @@ def _components(
         return []
     if operation_type == "cutTut" and (_wire_marks(op) or _mark_cover(op) or _kd_print(op)) and (parts := _tut_parts(op)) and all(_decimal(part["len"]) > 0 for part in parts):
         # Маркировка проводов, метки по КД на трубке TP80E и прозрачная трубка поверх: трубка в комплектации в метрах — отрезков
-        # × длина на партию (расходник принтера, не позиция состава); отрезки разной длины одной трубки — одной строкой.
-        metres: dict[str, dict[str, Any]] = {}
-        for part in parts:
-            row = metres.setdefault(part["art"], {"name": part["name"], "m": Decimal(0)})
-            row["m"] += part["count"] * _decimal(part["len"]) / 1000
-        return [{"art": art, "name": row["name"], "norm": _format(row["m"] * quantity), "unit": "М."} for art, row in metres.items()]
+        # × длина на партию (расходник принтера, не позиция состава).
+        if _kd_print(op):
+            # Метки по КД: отрезки разной длины одной трубки — одной строкой.
+            metres: dict[str, dict[str, Any]] = {}
+            for part in parts:
+                row = metres.setdefault(part["art"], {"name": part["name"], "m": Decimal(0)})
+                row["m"] += part["count"] * _decimal(part["len"]) / 1000
+            return [{"art": art, "name": row["name"], "norm": _format(row["m"] * quantity), "unit": "М."} for art, row in metres.items()]
+        return [{"art": part["art"], "name": part["name"], "norm": _format(part["count"] * _decimal(part["len"]) / 1000 * quantity),
+                 "unit": "М."} for part in parts]
     if operation_type == "cutTut" and _tut_parts(op):
         # Резка трубок нескольких позиций состава (маркировка «5», «I3»…): каждая — своей строкой, отрезков на партию.
         return [{"art": part["art"], "name": part["name"], "norm": _format(part["count"] * quantity), "unit": "Шт."} for part in _tut_parts(op)]

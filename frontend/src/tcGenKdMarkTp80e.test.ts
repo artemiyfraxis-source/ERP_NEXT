@@ -13,7 +13,8 @@ import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
  */
 const TP80E: GenData = { ...DSA, templates: [...DSA.templates,
   { id: "print-mark-печать-маркировки-на-трубке-и-ленте", title: "PRINT_MARK | Печать маркировки на трубке и ленте", category: "Монтаж маркировки" }] };
-const T32 = "Термотрубка маркировочная Ø 3,2 мм", T6 = "Термотрубка маркировочная Ø 6 мм";
+// Трубки TP80E нет в справочнике — наименование то же, что у маркировки проводов (markerTubeName).
+const T32 = "Трубка термоусаживаемая маркировочная Ø 3,2 мм", T6 = "Трубка термоусаживаемая маркировочная Ø 6 мм";
 
 function harness() {
   const S = fullHarness(TP80E);
@@ -67,6 +68,18 @@ it("«Сложная сборка»: печать TP80E (PRINT_MARK) с Ø по 
   expect(graph.blocks.find((b) => b.key === "pf-wmprint")).toMatchObject({ name: "Напечатанная маркировка", kit: true });
   expect(graph.edges.filter((e) => e.from === "pf-wmprint").map((e) => [e.to, e.items])).toEqual([
     ["pf-final", ["Маркировка «SA2.OUT» — 1 шт", "Маркировка «FRX.713К.4.КБ1.{№:3}» — 1 шт"]], ["pf-A1", ["Маркировка «02.201» — 1 шт"]]]);
+  // Резка Godex отдаёт только свою трубку состава: напечатанные метки TP80E приходят один раз, из ПФ принтера.
+  expect(graph.edges.filter((e) => e.from === "pf-mark").map((e) => [e.to, e.items])).toEqual([["pf-A2", ["Маркировка «I3» — 1 шт"]]]);
+  const into = (text: string) => graph.edges.filter((e) => e.items.some((item) => item.startsWith(`Маркировка ${text}`))).map((e) => e.from);
+  expect([into("«02.201»"), into("«SA2.OUT»"), into("«I3»")]).toEqual([["pf-wmprint"], ["pf-wmprint"], ["pf-mark"]]);
+});
+
+it("трубка этого Ø из справочника БД.МАТ — как у маркировки проводов (светлая первой); позиции состава не берутся", () => {
+  const refs = [{ name: "ТУТ 6/3 черная", group: "ТУТ", unit: "м" }, { name: "ТУТ 6/3 белая", group: "ТУТ", unit: "м" },
+    { name: "ТУТ 3,2/1,6 белая", group: "ТУТ", unit: "м" }];
+  const D: GenData = { ...TP80E, markMats: refs, components: [...TP80E.components, { id: "kit32", type: "Маркировка", name: "ТУТ 3,2/1,6 желтая", art: "ТУТ 3,2/1,6 желтая", qty: 1 }] };
+  const print = makeGen(D, harness()).getActiveOps().find((o) => o.opKey === KD_PRINT_KEY)!;
+  expect(print.tutParts!.map((p) => [p.art, p.len])).toEqual([["ТУТ 3,2/1,6 белая", "15"], ["ТУТ 6/3 белая", "15"], ["ТУТ 6/3 белая", "30"]]);
 });
 
 it("конфиг сборки: печать несёт kdPrint, метки и надписи; сохранённая карта возвращает строки TP80E", () => {
@@ -77,6 +90,17 @@ it("конфиг сборки: печать несёт kdPrint, метки и н
   const rows = markRowsFromConfig(cfg).filter((row) => row.material === MARK_KIND_TP80E);
   expect(rows.map((row) => [row.target, row.text, row.place])).toEqual([
     ["Провод НВ4 0,2 белый", "SA2.OUT", "dist"], ["Разъём 5 (SMR-02V-B)", "02.201", "conn"], ["Изделие КБ1", "FRX.713К.4.КБ1.{№:3}", "item"]]);
+});
+
+it("открытие без снимка формы: строки в прежнем порядке, длина по умолчанию не запоминается, заданная — да", () => {
+  const S0 = harness();
+  const S = { ...S0, markRows: [S0.markRows[0], newMarkRow({ target: "Изделие КБ1", text: "КБ1", material: "Хлястик", place: "item" }),
+    { ...S0.markRows[1], len: "22" }, S0.markRows[2]] };
+  const rows = markRowsFromConfig(makeGen(TP80E, S).buildConfig());
+  expect(rows.map((row) => [row.text, row.material, row.len ?? ""])).toEqual([
+    ["SA2.OUT", MARK_KIND_TP80E, ""], ["КБ1", "Хлястик", ""], ["02.201", MARK_KIND_TP80E, "22"], ["FRX.713К.4.КБ1.{№:3}", MARK_KIND_TP80E, ""]]);
+  // Автодлина пересчитывается: номер в надписи — 30 мм.
+  expect(kdMarkLen({ text: rows[0].text + ".{№}", len: rows[0].len })).toBe(30);
 });
 
 it("простая сборка: метка TP80E — печать, надеть, усадить; остальные метки — «Маркировка», как раньше", () => {

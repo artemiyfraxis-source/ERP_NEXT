@@ -6,7 +6,7 @@
  * в партии, его разворачивает задание (markSerial.ts).
  */
 import { hasMarkSerial } from "./markSerial";
-import { markTubeOfSizes, mmRu, WIRE_MARK_LEN_MM } from "./tcGenWireMarks";
+import { markerTubeName, markTubeOfSizes, WIRE_MARK_LEN_MM } from "./tcGenWireMarks";
 
 /** Где метка: у разъёма, на обоих концах провода, на расстоянии от конца, по КД, своё место. */
 export type MarkPlace = "conn" | "ends" | "dist" | "kd" | "item" | "free";
@@ -20,6 +20,9 @@ export type MarkSpec = {
   art: string; name: string; qty: number; target: string; text: string; place: string; placeKind: MarkPlace; placeMm: string;
   /** Длина отрезка трубки, мм — только у трубок и только если задана. */
   lengthMm?: number;
+  /** Метка TP80E (печать KD_PRINT_KEY): номер строки среди меток формы — форма без снимка открывается в прежнем порядке;
+   *  `autoLen` — длина не задана, взята по умолчанию (kdMarkLen) и пересчитывается при открытии. */
+  row?: number; autoLen?: boolean;
 };
 
 export const MARK_PLACES: ReadonlyArray<readonly [MarkPlace, string]> = [
@@ -45,8 +48,8 @@ export const markIsTp80e = (material: string): boolean => norm(String(material |
 /** Ø трубки TP80E под метку: меньший из KD_MARK_TUBE_SIZES_MM не меньше Ø под меткой + 0,5 мм; толще всех — самый большой,
  *  Ø неизвестен — самый малый (правило маркировки проводов, markTubeOfSizes). */
 export const kdMarkTubeMm = (diaUnder: number): number => markTubeOfSizes(diaUnder, KD_MARK_TUBE_SIZES_MM);
-/** Наименование расходника: «Термотрубка маркировочная Ø 3,2 мм». */
-export const kdMarkTubeName = (mm: number): string => `Термотрубка маркировочная Ø ${mmRu(mm)} мм`;
+/** Наименование расходника без справочника — то же, что у маркировки проводов (markerTubeName). */
+export const kdMarkTubeName = (mm: number): string => markerTubeName(mm);
 /** Длина метки TP80E, мм: заданная в строке; без неё — заводской номер (`{№}`) длиннее, как у коаксиала
  *  (COAX_SERIAL_TUBE_MM), прочие — стандартная метка провода (WIRE_MARK_LEN_MM). */
 export function kdMarkLen(row: Pick<MarkRow, "len" | "text">): number {
@@ -150,15 +153,16 @@ export type MarkTube = { spec: MarkSpec; art: string; name: string; shrink: bool
  *  из справочника, которую ещё печатают) — операция «Маркировка», как раньше. Метки «Термотрубка TP80E (авто Ø)»
  *  (владелец 07.12) — трубки при любой сборке: Ø — `tubeMm(строка)`, материал — расходник, длина — kdMarkLen.
  *  `kitTubes: false` — трубки состава остаются в «Маркировке» (не «Сложная сборка»). */
-export function markTubeSplit(rows: MarkRow[], comps: CompLike[], opts: { tubeMm?: (row: MarkRow) => number; kitTubes?: boolean } = {}):
-  { tubes: MarkTube[]; rest: MarkSpec[] } {
+export function markTubeSplit(rows: MarkRow[], comps: CompLike[],
+  opts: { tubeMm?: (row: MarkRow) => number; tubeName?: (mm: number) => string; kitTubes?: boolean } = {}): { tubes: MarkTube[]; rest: MarkSpec[] } {
   const tubes: MarkTube[] = [], rest: MarkSpec[] = [];
-  rows.filter(markRowActive).forEach((row) => {
+  rows.filter(markRowActive).forEach((row, index) => {
     const [spec] = markSpecs([row], comps);
     if (markIsTp80e(row.material)) {
       const mm = opts.tubeMm ? opts.tubeMm(row) : kdMarkTubeMm(0);
-      const name = kdMarkTubeName(mm), len = kdMarkLen(row);
-      tubes.push({ spec: { ...spec, art: name, name, lengthMm: len }, art: name, name, shrink: true, len: String(len), printedMm: mm });
+      const name = (opts.tubeName || kdMarkTubeName)(mm), len = kdMarkLen(row);
+      tubes.push({ spec: { ...spec, art: name, name, lengthMm: len, row: index, ...(markLength(row.len) === undefined ? { autoLen: true } : {}) },
+        art: name, name, shrink: true, len: String(len), printedMm: mm });
       return;
     }
     if (opts.kitTubes === false) { rest.push(spec); return; }
@@ -188,9 +192,12 @@ export function markRowsFromConfig(config: unknown): MarkRow[] {
     const op = ops.find((item) => item && typeof item === "object" && pick(item as Record<string, unknown>)) as { marks?: unknown } | undefined;
     return Array.isArray(op?.marks) ? op!.marks as Array<Record<string, unknown>> : [];
   };
-  // Метки TP80E (владелец 07.12) — у их печати (KD_PRINT_KEY), материал строки — «Термотрубка TP80E (авто Ø)».
-  const printed = marksOf((item) => item.opKey === KD_PRINT_KEY).map((mark) => ({ ...mark, tp80e: true }));
-  const marks = [...marksOf((item) => item.type === "insMark"), ...printed];
+  // Метки TP80E (владелец 07.12) — у их печати (KD_PRINT_KEY), материал строки — «Термотрубка TP80E (авто Ø)»; встают на своё
+  // место среди меток формы (`row`), длина по умолчанию (`autoLen`) не запоминается.
+  const marks: Array<Record<string, unknown>> = [...marksOf((item) => item.type === "insMark")];
+  marksOf((item) => item.opKey === KD_PRINT_KEY).map((mark) => ({ ...mark, tp80e: true }))
+    .sort((a, b) => (Number.isInteger(a.row) ? Number(a.row) : Infinity) - (Number.isInteger(b.row) ? Number(b.row) : Infinity))
+    .forEach((mark) => { marks.splice(Number.isInteger(mark.row) ? Math.min(Number(mark.row), marks.length) : marks.length, 0, mark); });
   if (!marks.some((mark) => mark && (mark.text || mark.target))) return [];
   const str = (value: unknown) => (value === undefined || value === null ? "" : String(value));
   return marks.map((mark) => {
@@ -198,7 +205,7 @@ export function markRowsFromConfig(config: unknown): MarkRow[] {
     return newMarkRow({
       target: str(mark.target), text: str(mark.text), material: mark.tp80e ? MARK_KIND_TP80E : str(mark.art || mark.name), place: kind,
       mm: str(mark.placeMm), where: kind === "free" ? str(mark.place) : "", qty: str(mark.qty) || "1",
-      ...(markLength(str(mark.lengthMm)) !== undefined ? { len: str(mark.lengthMm).replace(".", ",") } : {}),
+      ...(!mark.autoLen && markLength(str(mark.lengthMm)) !== undefined ? { len: str(mark.lengthMm).replace(".", ",") } : {}),
     });
   });
 }

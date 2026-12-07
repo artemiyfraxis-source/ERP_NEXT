@@ -9,9 +9,10 @@ from copy import deepcopy
 from app.modules.production.cutting import pf_kind, printed
 from app.modules.techcards.etk_builder import _takes_tut
 from tests.techcards.test_etk_crimp_batches import CONFIG, build, op_by_key
+from tests.techcards.test_etk_wire_marks import wire_mark_config
 
 
-T32, T6 = "Термотрубка маркировочная Ø 3,2 мм", "Термотрубка маркировочная Ø 6 мм"
+T32, T6 = "Трубка термоусаживаемая маркировочная Ø 3,2 мм", "Трубка термоусаживаемая маркировочная Ø 6 мм"
 SERIAL = "FRX.713К.4.КБ1.{№:3}"
 MARKS = [
     {"art": T32, "name": T32, "qty": 1, "target": "Провод НВ4 0,2 белый", "text": "SA2.OUT", "place": "20 мм от конца",
@@ -62,3 +63,12 @@ def test_kd_print_is_a_printing_pf_and_its_tubes_are_put_on_by_the_marking():
     assert pf_kind([(cut["type"], printed(raw[index], cut["code"]))]) == "labels"
     assert _takes_tut("onMark", "cutKdMark") and _takes_tut("onMark", "cutMark") and not _takes_tut("onMark", "cutMarkX")
     assert op_by_key(document, "onMarkA1")["components"] == []
+
+
+def test_only_kd_print_folds_pieces_of_one_tube_wire_marks_keep_a_row_per_piece():
+    config = wire_mark_config()
+    cut = next(op for op in config["ops"] if op["opKey"] == "cutMark")
+    cut["tutParts"] = [{"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "count": 2, "len": "15"},
+                       {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "count": 2, "len": "20"}]
+    assert op_by_key(build(config), "cutMark")["components"] == [
+        {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "norm": "15", "unit": "М."}, {"art": "ТУТ 4/2мм", "name": "ТУТ 4/2мм", "norm": "20", "unit": "М."}]
