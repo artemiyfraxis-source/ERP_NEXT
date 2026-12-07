@@ -273,6 +273,7 @@ def build_plan(task, now: datetime, uow_factory, techcards_factory, refs_factory
         "missing_instruments": missing,
         "vswr": vswr,
         "defects": [{"code": row["code"], "section": row["section"], "designation": row["designation"], "defect": row["defect"],
-                     "criterion": row["criterion"], "class": row["class"]} for row in defects],
+                     "criterion": row["criterion"], "class": row["class"], "action": row.get("action", "")}
+                    for row in defects],
         "sto": sto_reference([str(operation.get("code") or "") for operation in operations]),
     }, context

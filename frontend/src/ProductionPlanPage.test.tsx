@@ -54,6 +54,14 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+// Переехавшие сюда «Загрузка в нормочасах» и «Норма и факт» ходят за своими данными: в старых тестах им отвечает 404,
+// чтобы общий ответ `plan` не попадал в чужие разборщики.
+const MOVED = ["/api/production/workload", "/api/production/norm-fact", "/api/production/machine-speed"];
+function mockFetch(impl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+    MOVED.some((path) => String(input).startsWith(path)) ? json({ detail: "нет данных" }, 404) : impl(input, init));
+}
+
 beforeEach(() => setPersonalViewsUser("1"));
 afterEach(() => { vi.restoreAllMocks(); forgetPersonalViews(); window.localStorage.removeItem("erp-zg-columns"); window.localStorage.removeItem("erp-zg-columns:user:1"); window.history.replaceState({}, "", "/"); });
 
@@ -62,7 +70,7 @@ function sheetRow(project: string) {
 }
 
 it("shows the shop sheet «ЗАГРУЗ» columns in the sheet order", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input) === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: {} }) : json(plan));
+  mockFetch(async (input) => String(input) === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: {} }) : json(plan));
   render(<ProductionPlanPage principal={principal} />);
 
   expect(await screen.findByRole("heading", { name: "Производственный план" })).toBeInTheDocument();
@@ -97,7 +105,7 @@ it("shows the shop sheet «ЗАГРУЗ» columns in the sheet order", async () 
 });
 
 it("writes the sheet header in full words (no abbreviations) and keeps the meaning in tooltips", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input) === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: {} }) : json(plan));
+  mockFetch(async (input) => String(input) === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: {} }) : json(plan));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
 
@@ -128,7 +136,7 @@ it("writes the sheet header in full words (no abbreviations) and keeps the meani
 });
 
 it("shows an empty plan as the calendar grid with one hint row, no sideways scroll and no «0» counter", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...plan, rows: [] }));
+  mockFetch(async () => json({ ...plan, rows: [] }));
   render(<ProductionPlanPage principal={principal} />);
   const text = await screen.findByText("Проектов в плане нет — заведите проект в «Проектах».");
 
@@ -143,7 +151,7 @@ it("shows an empty plan as the calendar grid with one hint row, no sideways scro
 });
 
 it("draws yes/no columns as narrow ✓ / — toggles with the full sheet name in the tooltip", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
   const row = sheetRow("708К.4");
@@ -166,7 +174,7 @@ it("draws yes/no columns as narrow ✓ / — toggles with the full sheet name in
 
 it("lets the viewer choose the sheet columns, keeps the sheet order and returns to the screen-width default", async () => {
   window.localStorage.removeItem("erp-zg-columns");
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
   const labels = () => Array.from(document.querySelectorAll(".zg-col-head")).map((item) => item.textContent);
@@ -217,7 +225,7 @@ it("groups the sheet by stage in the plan order, overdue first, closed last on d
     row({ project: "705К.1", customer: "Эпсилон", terminal: true, stage: "Отменён" }),
     row({ project: "706К.1", customer: "Зета", stage: "Отгружено" }),
   ] };
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input) === "/api/production/calendar"
+  mockFetch(async (input) => String(input) === "/api/production/calendar"
     ? json({ holidays: ["2026-09-24"], absences: [], shift: {} }) : json(groupedBoard));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("Альфа");
@@ -284,7 +292,7 @@ it("groupSheetRows: a blocked project stays in its stage; an unknown stage goes 
 
 it("edits sheet cells inline: a checkbox, back to the ERP value, a day note and the deadline", async () => {
   const payloads: Record<string, unknown>[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  mockFetch(async (input, init) => {
     if (String(input) === "/api/production/plan/events") {
       payloads.push(JSON.parse(String(init?.body)));
       return json({ event: plan.rows[0].events[0] }, 201);
@@ -317,7 +325,7 @@ it("edits sheet cells inline: a checkbox, back to the ERP value, a day note and 
 });
 
 it("draws the calendar: work days in the project colour, quantity on the first day, deadline and arrival marks", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   render(<ProductionPlanPage principal={{ ...principal, roles: ["tech_lead"], access_level: "tech_lead", permissions: { production: "view" } }} />);
   await screen.findByText("708К.4");
   const days = Array.from(sheetRow("708К.4").querySelectorAll(".zg-day"));
@@ -379,7 +387,7 @@ const loadTask = (operations: unknown[], deadline: string | null = "2026-09-22")
   planned_start: null, planned_finish: null, assigned: 2, operations,
 });
 function mockLoad(tasks: unknown[], operators: unknown[], absences: unknown[] = []) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  mockFetch(async (input) => {
     const path = String(input);
     if (path === "/api/production/calendar") return json({ holidays: [], absences, shift: {} });
     if (path === "/api/production/tasks") return json({ tasks, next_cursor: null });
@@ -468,7 +476,7 @@ it("shows the project stage in the shared chip with the blocker beside it and si
     row({ project: "708К.2", group: "active", stage: "Новый", blocker: null }),
     row({ project: "614К.1", group: "active", stage: "В работе", blocker: null }),
   ] };
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(mixed));
+  mockFetch(async () => json(mixed));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("621К.2");
 
@@ -499,7 +507,7 @@ it("sizes the status column by the stage chip and the blocker chip beside it", (
 it("changes the stage, blocks and closes a project without a card from the status chip, through the plan journal (one status everywhere)", async () => {
   const bare = row({ project: "709К.1", group: "active", stage: "Новый", blocker: null });
   const payloads: Record<string, unknown>[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+  mockFetch(async (input, init) => {
     const url = String(input);
     if (url.startsWith("/api/production/plan/stage-preview")) return json(stagePreview({ project: "709К.1", value: "В работе" }));
     if (url === "/api/production/plan/events") { payloads.push(JSON.parse(String(init?.body))); return json({ event: plan.rows[0].events[0] }, 201); }
@@ -530,7 +538,7 @@ it("changes the stage, blocks and closes a project without a card from the statu
 });
 
 it("opens the project card from both the number and the customer, never resource planning", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   const places: string[] = [];
   const listener = () => places.push(window.location.search);
   window.addEventListener("popstate", listener);
@@ -549,7 +557,7 @@ it("opens the project card from both the number and the customer, never resource
 });
 
 it("shows the project number without a link when project access is unavailable", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   const limited: Principal = { ...principal, roles: ["viewer"], access_level: "viewer", permissions: { prodplan: "view" } };
   render(<ProductionPlanPage principal={limited} />);
   expect(await screen.findByText("708К.4")).toBeInTheDocument();
@@ -558,7 +566,7 @@ it("shows the project number without a link when project access is unavailable",
 
 it("hides the comment column first and shows a comment as a mark at the project number", async () => {
   window.localStorage.setItem("erp-zg-columns:user:1", JSON.stringify({ order: [], hidden: ["comment"], autoFit: false }));
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   render(<ProductionPlanPage principal={principal} />);
   const number = await screen.findByText("708К.4");
   expect(number.querySelector(".zg-note-mark")).not.toBeNull();
@@ -567,7 +575,7 @@ it("hides the comment column first and shows a comment as a mark at the project 
 });
 
 it("switches the calendar to weeks: one column a week, bar, launch and deadline inside the week, choice remembered", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  mockFetch(async () => json(plan));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("708К.4");
   fireEvent.click(screen.getByRole("button", { name: "Недели" }));
@@ -591,7 +599,7 @@ it("switches the calendar to weeks: one column a week, bar, launch and deadline 
 
 it("opens a sheet cell editor from the keyboard and shows «—» in empty cells", async () => {
   const bare = row({ project: "709К.1", deadline: null, days_left: null, group: "active", sheet: { ...sheet, ready: cell(""), kit_arrival: cell("") } });
-  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ ...plan, rows: [bare] }));
+  mockFetch(async () => json({ ...plan, rows: [bare] }));
   render(<ProductionPlanPage principal={principal} />);
   await screen.findByText("709К.1");
   const ready = sheetRow("709К.1").querySelector<HTMLElement>(".zg-col-ready")!;
@@ -640,4 +648,32 @@ it("полоса «срок»: сегодня → дедлайн, просроч
   expect(weekMarks(weeks[1], row).span).toBeNull();
   const late = deadlineSpan({ ...row, deadline: "2026-10-06" }, "2026-10-14");
   expect(weekMarks(weeks[1], { ...row, deadline: "2026-10-06" }, late).span).toEqual({ from: 1 / 7, to: 1, late: true });
+});
+
+// «Загрузка в нормочасах», «Норма и факт» и «Простои» переехали сюда из «Ресурсного планирования» (владелец 07.12.2026).
+it("shows the workload and norm-vs-fact sections and opens «Простои» from the page", async () => {
+  const requested: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    requested.push(path);
+    if (path === "/api/production/calendar") return json({ holidays: [], absences: [], shift: {} });
+    if (path === "/api/production/workload") return json({ today: "2026-09-22", horizon_to: "2026-10-22", shift_hours: 8, sites: [], unassigned: "", shop: "", kinds: [], people: {}, projects: [], weeks: [], bottlenecks: [], no_run: [] });
+    if (path.startsWith("/api/production/downtime")) return json({ detail: "нет данных" }, 404);
+    if (MOVED.some((moved) => path.startsWith(moved))) return json({ detail: "нет данных" }, 404);
+    return json(plan);
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  expect(await screen.findByRole("region", { name: "Загрузка в нормочасах" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Норма и факт" })).toBeInTheDocument();
+  await waitFor(() => expect(requested).toContain("/api/production/workload"));
+  fireEvent.click(screen.getByRole("button", { name: "Открыть отчёт" }));
+  await waitFor(() => expect(requested.some((path) => path.startsWith("/api/production/downtime"))).toBe(true));
+});
+
+it("hides the moved sections without view access to «Ресурсное планирование»", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(plan));
+  render(<ProductionPlanPage principal={{ ...principal, access_level: "viewer", permissions: { warehouse: "view" } }} />);
+  await screen.findByRole("heading", { name: "Производственный план" });
+  expect(screen.queryByRole("region", { name: "Норма и факт" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть отчёт" })).not.toBeInTheDocument();
 });

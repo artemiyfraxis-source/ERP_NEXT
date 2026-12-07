@@ -185,6 +185,15 @@ def apply(
             "tasks": [{"id": str(task.id), "number": task.number, "version": task.version} for task in applied.tasks],
             "created": [{"id": str(task.id), "number": task.number} for task in applied.created],
             "warnings": factory_number_warnings(uow_factory, applied.created),
+            # Окна долей до применения — тело для «Отменить» на доске (/board/restore).
+            "before": [{
+                "task_id": str(item.task_id), "task_version": item.task_version, "operation_id": str(item.operation_id),
+                "operator_id": str(item.operator_id) if item.operator_id else None,
+                "remove_operator_id": str(item.remove_operator_id) if item.remove_operator_id else None,
+                "start": item.start.isoformat() if item.start else None,
+                "finish": item.finish.isoformat() if item.finish else None,
+                "quantity": item.quantity,
+            } for item in applied.before],
         }
 
     return _handle(execute)

@@ -504,7 +504,7 @@ it("opens native production fulfillment at the issues route", async () => {
   render(<App />);
 
   expect(await screen.findByRole("heading", { name: "Запросы на комплектацию", level: 1 })).toBeInTheDocument();
-  expect(await screen.findByText("Заявок на комплектацию нет. Они появятся из состава производственного комплекта.")).toBeInTheDocument();
+  expect(await screen.findByText("Новых заявок, где ничего не набрано, нет.")).toBeInTheDocument();
 });
 
 it("opens native resource planning at the production route", async () => {
@@ -847,8 +847,10 @@ it("NAV-1: handout is its own route and shows only requests waiting for the shop
   render(<App />);
 
   expect(await screen.findByRole("heading", { name: "Выдача со списанием", level: 1 })).toBeInTheDocument();
-  expect(await screen.findByText("FRX-ISS-2")).toBeInTheDocument();
-  expect(screen.queryByText("FRX-ISS-1")).not.toBeInTheDocument();
+  // The board: the picked kit is a card «К выдаче»; a «Новая» one waits folded in «Набирается» → «Не начата».
+  const toIssue = await screen.findByRole("region", { name: "К выдаче" });
+  expect(within(toIssue).getByRole("button", { name: "Открыть FRX-ISS-2" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть FRX-ISS-1" })).not.toBeInTheDocument();
 });
 
 it("shows the unread bell on every screen and opens the inbox, which clears it", async () => {

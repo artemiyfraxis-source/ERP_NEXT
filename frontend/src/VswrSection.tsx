@@ -97,7 +97,7 @@ const verdictChip = (measurement: VswrMeasurement | null) => {
 };
 
 const LOOKALIKE: Record<string, string> = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", X: "Х", Y: "У" };
-const scanKey = (text: string) => text.trim().toUpperCase().replace(/[A-Z]/g, (char) => LOOKALIKE[char] ?? char).replace(/\s+/g, "");
+export const scanKey = (text: string) => text.trim().toUpperCase().replace(/[A-Z]/g, (char) => LOOKALIKE[char] ?? char).replace(/\s+/g, "");
 
 /** Скан серийного номера → задание и позиция. Понимает номер ERP «ПЗ-0003-0004», заводской «FRX.<проект>.<PN>.<n>»
     (n — позиция в задании этого проекта; выбранное задание первым) и просто номер позиции в выбранном задании. */

@@ -33,18 +33,11 @@ import type { MarkSerialRange } from "./markSerial";
 import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { Gantt, type GanttBar, type GanttRow } from "./Gantt";
 import { formatDay, formatMoment } from "./format";
-import { MasterBoard, type ProjectDeadlines } from "./MasterBoard";
-import { AutoplanPanel } from "./AutoplanPanel";
 import { PageWindow } from "./PageWindow";
+import { ResourceBoard } from "./ResourceBoard";
+import type { ProjectDeadlines } from "./masterBoardModel";
 import { DowntimeControl } from "./DowntimeControl";
 import { DataTable } from "./DataTable";
-import { DowntimeReport } from "./DowntimeReport";
-import { ProductionNormFact } from "./ProductionNormFact";
-import { CuttingQueue } from "./CuttingQueue";
-import { ShopWorkloadView } from "./ShopWorkload";
-import { LaunchReady } from "./LaunchReady";
-import { ProductionToday } from "./ProductionToday";
-import { ProductionPassports } from "./ProductionPassports";
 import { JobPanel } from "./JobPlan";
 import { AutoTextarea } from "./AutoTextarea";
 import { StatusChip } from "./StatusChip";
@@ -61,12 +54,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
-  const [showAutoplan, setShowAutoplan] = useState(false);
   const [showCalendar, setShowCalendar] = useState(false);
   const [showSkills, setShowSkills] = useState(false);
-  const [showDowntime, setShowDowntime] = useState(false);
-  // Вкладки «Ресурсного планирования»: «Сегодня» мастера участка, доска мастера, «Загрузка» (прогноз готовности) и отчёт «Норма и факт».
-  const [view, setView] = useState<"today" | "board" | "workload" | "normfact" | "cutqueue" | "passports">("board");
   const [holidays, setHolidays] = useState<string[]>([]);
   const [skills, setSkills] = useState<ProductionSkill[]>([]);
   const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
@@ -183,30 +172,13 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
           {viewable.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>}
-      {canOverview && !mine && <div className="page-actions"><button className="secondary" onClick={() => setShowDowntime(true)}>Простои</button>{canEdit && <><button className="secondary" onClick={() => setShowAutoplan(true)}>Автоплан</button><button className="secondary" onClick={() => setShowCalendar(true)}>Календарь цеха</button><button className="secondary" onClick={() => setShowSkills(true)}>Компетенции</button></>}</div>}
+      {canOverview && !mine && canEdit && <div className="page-actions"><button className="secondary" onClick={() => setShowCalendar(true)}>Календарь цеха</button><button className="secondary" onClick={() => setShowSkills(true)}>Компетенции</button></div>}
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
     {mine && viewAs && <div className={`view-strip${acting ? " acting" : ""}`} role="status"><span>{acting ? `Работаете за сотрудника ${viewedName}` : `Вид сотрудника ${viewedName} — только просмотр`}</span><button type="button" className="secondary" onClick={() => setViewAs("")}>Вернуться к моим заданиям</button></div>}
-    {showDowntime && canOverview && !mine && <PageWindow label="Простои" dismissable close={() => setShowDowntime(false)}><DowntimeReport close={() => setShowDowntime(false)} /></PageWindow>}
     {showCalendar && canEdit && <PageWindow label="Календарь цеха" close={() => setShowCalendar(false)}><CalendarForm operators={operators} close={() => setShowCalendar(false)} /></PageWindow>}
     {showSkills && canEdit && <PageWindow label="Компетенции" width={1280} close={() => { setShowSkills(false); void reload(); }}><SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></PageWindow>}
-    {showAutoplan && canEdit && <AutoplanPanel projectDeadlines={projectDeadlines} close={() => setShowAutoplan(false)} onApplied={(count, created) => { setShowAutoplan(false); setNotice(`Назначено ${count} операций${created ? `, создано заданий: ${created}` : ""}`); void reload(); }} />}
-    {!mine && canEdit && !selectedTask && <LaunchReady refresh={tasks.length} onLaunched={(text) => { setNotice(text); void reload(); }} />}
-    {!mine && canOverview && !selectedTask && <div className="seg-tabs" role="tablist" aria-label="Вид">
-      <button type="button" role="tab" aria-selected={view === "today"} className={view === "today" ? "on" : undefined} onClick={() => setView("today")}>Сегодня</button>
-      <button type="button" role="tab" aria-selected={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Доска</button>
-      <button type="button" role="tab" aria-selected={view === "workload"} className={view === "workload" ? "on" : undefined} onClick={() => setView("workload")}>Загрузка</button>
-      <button type="button" role="tab" aria-selected={view === "normfact"} className={view === "normfact" ? "on" : undefined} onClick={() => setView("normfact")}>Норма и факт</button>
-      {canSee(principal, "myops") && <button type="button" role="tab" aria-selected={view === "cutqueue"} className={view === "cutqueue" ? "on" : undefined} onClick={() => setView("cutqueue")}>Очередь резки</button>}
-      <button type="button" role="tab" aria-selected={view === "passports"} className={view === "passports" ? "on" : undefined} onClick={() => setView("passports")}>Паспорта</button>
-    </div>}
-    {!mine && canOverview && !selectedTask && view === "today" && <ProductionToday principal={principal} openSkills={canEdit ? () => setShowSkills(true) : undefined} openWorkload={() => setView("workload")}
-      openTask={(taskId, operationId) => { if (tasks.some((task) => task.id === taskId)) { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); } }} />}
-    {!mine && canOverview && !selectedTask && view === "workload" && <ShopWorkloadView />}
-    {!mine && canOverview && !selectedTask && view === "normfact" && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}
-    {!mine && canOverview && !selectedTask && view === "cutqueue" && canSee(principal, "myops") && <CuttingQueue readOnly />}
-    {!mine && canOverview && !selectedTask && view === "passports" && <ProductionPassports />}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}
@@ -230,11 +202,11 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       mutate={mutate}
       back={() => { setSelectedTaskId(""); setSelectedOperationId(""); }}
     />}
-    {!mine && !selectedTask && loaded && canOverview && view === "board" && <MasterBoard
+    {!mine && !selectedTask && loaded && canOverview && <ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
       shift={shift} holidays={holidays} projectDeadlines={projectDeadlines}
-      canEdit={canEdit} busy={busy} mutate={mutate} error={error} notice={notice}
-      openProjectCard={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
+      canEdit={canEdit} busy={busy} mutate={mutate}
+      openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
       openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
     />}
     {mine && loaded && !tasks.length && !cuttingGroups.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}

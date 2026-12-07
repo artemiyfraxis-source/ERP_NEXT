@@ -822,6 +822,9 @@ def _remove_share(
     operation: ProductionOperation,
     current: OperationShare | None,
     command: AssignShareCommand,
+    *,
+    commit: bool = True,
+    cancel: bool = True,
 ) -> tuple[ProductionTask, PlanResult, tuple[str, ...]]:
     """Снять монтажника с операции. Нельзя, пока у него открыта работа по ней (иначе не сдать выработку) и когда свою часть
     он уже сделал. Из бригады — окно оставшихся пересчитывается на меньший состав, их работа после сдвигается."""
@@ -836,7 +839,7 @@ def _remove_share(
     if current.finished_at is not None:
         raise ProductionValidationError(f"{name} уже закончил(а) свою часть — снимать нечего")
     # След работы — до записи: снятая доля могла быть «взята» (started_at уходит вместе с ней).
-    unstarted = not _has_work(task, uow)
+    unstarted = cancel and not _has_work(task, uow)
     rest = tuple(share for share in operation.shares if share.operator_id != command.operator_id)
     sources: dict[NodeKey, tuple[datetime, datetime] | None] = {}
     crew = [share for share in rest if share.quantity is None and share.planned_start is not None and share.planned_finish is not None]
@@ -865,7 +868,8 @@ def _remove_share(
         if cancelled:
             lines.insert(0, f"Задание {result.number} отменено: снят последний исполнитель, работы по нему не было — "
                             f"{result.project} {result.item} снова к запуску на {result.quantity} шт")
-    uow.commit()
+    if commit:
+        uow.commit()
     return result, PlanResult(None, None, ()), tuple(lines)
 
 

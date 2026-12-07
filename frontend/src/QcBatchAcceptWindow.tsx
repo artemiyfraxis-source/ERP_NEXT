@@ -1,0 +1,283 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, failureText } from "./api";
+import { formatMoment } from "./format";
+import { PageWindow } from "./PageWindow";
+import { scanKey } from "./VswrSection";
+import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptDefect, type QcBatchAcceptResult } from "./qualityApi";
+
+const MAX_DEFECTS = 10;
+type Decision = "rework" | "reject";
+interface DefectRow { code: string | null; name: string; cls: string; location: string }
+interface Sifted { decision: Decision; defects: DefectRow[] }
+
+/** Ключ сравнения номеров: двойники латиницы/кириллицы (scanKey) и «KB» латиницей = «КБ» (В и Б сведены к одной букве с обеих сторон). */
+const numberKey = (text: string) => scanKey(text).replace(/В/g, "Б");
+const defectLabel = (defect: Pick<DefectRow, "code" | "name">) => (defect.code ? `${defect.code} ${defect.name}` : defect.name);
+const fromCatalogue = (defect: QcBatchAcceptDefect): DefectRow => ({ code: defect.code, name: defect.name, cls: defect.class, location: "" });
+const clsTone = (cls: string) => (/критич/i.test(cls) ? "tone-danger" : "tone-warn");
+
+/** «Принять партию» (владелец 07.12.2026): все сданные в ОТК изделия КБ принимаются одним действием, кроме отсеянных —
+ *  у отсеянного дефект по СТО (или своя причина), место дефекта и решение «доработка / брак». */
+export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: string; close: () => void; onAccepted?: () => void }) {
+  const [card, setCard] = useState<QcBatchAcceptCard | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [sifted, setSifted] = useState<Record<string, Sifted>>({});
+  const [active, setActive] = useState("");
+  const [scan, setScan] = useState("");
+  const [scanError, setScanError] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [custom, setCustom] = useState<string | null>(null);
+  const [stoText, setStoText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
+  const [result, setResult] = useState<{ value: QcBatchAcceptResult; at: string } | null>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(() => {
+    setLoadError(""); setError(""); setStale(false); setCard(null);
+    let live = true;
+    qualityApi.getBatchAccept(taskId).then((value) => {
+      if (!live) return;
+      // Изделия с негодным замером отсеяны заранее: дефект и место предложены сервером, снять отсев нельзя.
+      const pre: Record<string, Sifted> = {};
+      for (const item of value.items) {
+        if (item.blocked == null) continue;
+        const known = item.suggest ? value.defects.find((defect) => defect.code === item.suggest!.code) : undefined;
+        pre[item.serial_id] = {
+          decision: known?.decision ?? "rework",
+          // Код вне каталога задания не показываем голым: дефект не выбран, место остаётся.
+          defects: item.suggest ? [known ? { code: known.code, name: known.name, cls: known.class, location: item.suggest.location } : { code: null, name: "", cls: "", location: item.suggest.location }] : [],
+        };
+      }
+      setSifted(pre); setActive(""); setCard(value);
+    }).catch((reason) => { if (live) setLoadError(failureText(reason, "Партия не загрузилась")); });
+    return () => { live = false; };
+  }, [taskId]);
+  useEffect(() => load(), [load]);
+  useEffect(() => { if (card && !result) scanRef.current?.focus(); }, [card, result]);
+
+  const items = card?.items ?? [];
+  const byNumber = useMemo(() => new Map(items.map((item) => [numberKey(item.number), item])), [items]);
+  const catalogue = card?.defects ?? [];
+  const quick = catalogue.filter((defect) => defect.quick);
+
+  const siftedItems = items.filter((item) => sifted[item.serial_id]);
+  const rework = siftedItems.filter((item) => sifted[item.serial_id].decision === "rework").length;
+  const reject = siftedItems.length - rework;
+  const accept = items.length - siftedItems.length;
+  const activeItem = items.find((item) => item.serial_id === active && sifted[item.serial_id]);
+
+  function sift(serialId: string) {
+    setSifted((prev) => (prev[serialId] ? prev : { ...prev, [serialId]: { decision: "rework", defects: [] } }));
+    setActive(serialId); setAdding(false); setCustom(null);
+  }
+  function unsift(serialId: string) {
+    setSifted((prev) => { const { [serialId]: _, ...rest } = prev; return rest; });
+    setActive((prev) => (prev === serialId ? "" : prev));
+  }
+  function submitScan() {
+    const text = scan.trim();
+    if (!text) return;
+    const item = byNumber.get(numberKey(text));
+    if (!item) { setScanError(`Нет среди сданных в ОТК: ${text}`); }
+    else { setScanError(""); sift(item.serial_id); }
+    setScan("");
+  }
+  function patch(serialId: string, change: (value: Sifted) => Sifted) {
+    setSifted((prev) => (prev[serialId] ? { ...prev, [serialId]: change(prev[serialId]) } : prev));
+  }
+  /** Дефект в активное изделие: «+ ещё дефект» добавляет, иначе заменяет первый (место дефекта остаётся). */
+  function pickDefect(defect: DefectRow, decision: Decision | null) {
+    if (!activeItem) return;
+    const id = activeItem.serial_id;
+    patch(id, (row) => {
+      if (adding && row.defects.length < MAX_DEFECTS) return { ...row, defects: [...row.defects, defect] };
+      if (!row.defects.length) return { decision: decision ?? row.decision, defects: [defect] };
+      return { decision: decision ?? row.decision, defects: [{ ...defect, location: row.defects[0].location }, ...row.defects.slice(1)] };
+    });
+    setAdding(false); setCustom(null);
+  }
+  function pickCatalogue(defect: QcBatchAcceptDefect) { pickDefect(fromCatalogue(defect), defect.decision); }
+  function pickFromSelect(text: string) {
+    const found = catalogue.find((defect) => `${defect.code} ${defect.name}` === text);
+    if (found) { pickCatalogue(found); setStoText(""); } else setStoText(text);
+  }
+  function addCustom() {
+    const name = (custom ?? "").trim();
+    if (!name) return;
+    pickDefect({ code: null, name: name.slice(0, 255), cls: "", location: "" }, null);
+  }
+  function removeDefect(serialId: string, index: number) {
+    patch(serialId, (row) => ({ ...row, defects: row.defects.filter((_, at) => at !== index) }));
+  }
+  function setLocation(serialId: string, index: number, location: string) {
+    patch(serialId, (row) => ({ ...row, defects: row.defects.map((defect, at) => (at === index ? { ...defect, location } : defect)) }));
+  }
+
+  // Пока у отсеянного нет дефекта или места дефекта, кнопка недоступна — и подсказка говорит, у какого изделия.
+  let hint = "";
+  for (const item of siftedItems) {
+    const row = sifted[item.serial_id];
+    if (!row.defects.length || !row.defects[0].name) { hint = `у ${item.number} не выбран дефект`; break; }
+    if (row.defects.some((defect) => !defect.location.trim())) { hint = `у ${item.number} не указано, где дефект`; break; }
+  }
+  const canSubmit = !!card && !busy && !stale && items.length > 0 && !hint;
+
+  async function submit() {
+    if (!card || !canSubmit) return;
+    setBusy(true); setError("");
+    try {
+      const body = siftedItems.map((item) => {
+        const row = sifted[item.serial_id];
+        return {
+          serial_id: item.serial_id, decision: row.decision,
+          defects: row.defects.map((defect) => (defect.code
+            ? { code: defect.code, location: defect.location.trim() }
+            : { code: null, name: defect.name, location: defect.location.trim() })),
+        };
+      });
+      const value = await qualityApi.postBatchAccept(card.task.id, card.task.version, body, card.items.map((item) => item.serial_id));
+      setResult({ value, at: new Date().toISOString() });
+      onAccepted?.();
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) { setStale(true); setError(failureText(reason, "Задание изменилось — обновите окно")); }
+      else setError(failureText(reason, "Партия не принята"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const title = card ? `Принять партию · ${card.task.project} · ${card.task.kb}` : "Принять партию";
+  return <PageWindow label={title} close={close} width="min(1460px, 100%)">
+    <div className="panel qca">
+      <header className="qca-head">
+        <h2>{title}</h2>
+        {card && <span className="qca-name" title={card.task.name}>{card.task.name}</span>}
+        <span className="sp" />
+        <button type="button" className="secondary" onClick={close}>Закрыть</button>
+      </header>
+      {loadError && <p className="error-banner qca-msg" role="alert">{loadError} <button type="button" className="secondary small" onClick={() => load()}>Обновить</button></p>}
+      {!card && !loadError && <p className="empty qcp-load">Загрузка…</p>}
+      {card && result && <ResultView result={result.value} at={result.at} close={close} />}
+      {card && !result && <>
+        <div className="qca-body">
+          <div className="qca-sum">
+            <div className="qca-tile"><span className="l">Сдано в ОТК</span><b className="tabular">{items.length}</b></div>
+            <div className="qca-tile ok"><span className="l">Принять</span><b className="tabular">{accept}</b></div>
+            <div className={`qca-tile${rework ? " rw" : ""}`}><span className="l">На доработку</span><b className="tabular">{rework}</b></div>
+            <div className={`qca-tile${reject ? " bad" : ""}`}><span className="l">Брак</span><b className="tabular">{reject}</b></div>
+            <div className="qca-tile wide"><span className="l">Контроль ОТК по ЭТК</span><span className="t">{card.control_text || "—"}</span></div>
+          </div>
+          <div className="qca-bar">
+            <label className="qca-scan">
+              <span className="visually-hidden-text">Номер изделия для отсева</span>
+              <input ref={scanRef} value={scan} placeholder="Сканируйте изделие, чтобы отсеять…" autoComplete="off"
+                onChange={(event) => { setScan(event.target.value); setScanError(""); }}
+                onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); submitScan(); } }} />
+            </label>
+            <span className="muted qca-note">или галочка в списке · не отсеянные принимаются все
+              {card.not_handed > 0 && <> · ещё не сданы цехом: <b className="tabular">{card.not_handed}</b> шт.</>}</span>
+          </div>
+          {scanError && <p className="error-banner qca-msg" role="alert">{scanError}</p>}
+          {activeItem
+            ? <div className="qca-chips" aria-label={`Дефекты ${activeItem.number}`}>
+              <b>Дефект изделия {activeItem.number} — выберите или найдите в СТО:</b>
+              <div className="chips">
+                {quick.map((defect) => <button key={defect.code} type="button" className={`chip${sifted[activeItem.serial_id].defects.some((d) => d.code === defect.code) ? " on" : ""}`}
+                  aria-pressed={sifted[activeItem.serial_id].defects.some((d) => d.code === defect.code)} onClick={() => pickCatalogue(defect)}>
+                  <i>{defect.code}</i>{defect.name}</button>)}
+                <label className="chip more">
+                  <span className="visually-hidden-text">Все дефекты СТО по операциям задания</span>
+                  <input list="qca-sto" placeholder="Все дефекты СТО по операциям задания…" value={stoText} onChange={(event) => pickFromSelect(event.target.value)} />
+                  <datalist id="qca-sto">{catalogue.map((defect) => <option key={defect.code} value={`${defect.code} ${defect.name}`} />)}</datalist>
+                </label>
+                <button type="button" className="chip more" onClick={() => setCustom(custom == null ? "" : null)}>Другая причина…</button>
+                <button type="button" className={`chip more${adding ? " on" : ""}`} aria-pressed={adding} disabled={sifted[activeItem.serial_id].defects.length === 0 || sifted[activeItem.serial_id].defects.length >= MAX_DEFECTS}
+                  onClick={() => setAdding(!adding)}>+ ещё дефект</button>
+              </div>
+              {custom != null && <div className="qca-custom">
+                <label><span className="visually-hidden-text">Своя причина дефекта</span>
+                  <input value={custom} maxLength={255} placeholder="Что не так — своими словами" autoFocus onChange={(event) => setCustom(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustom(); } }} /></label>
+                <button type="button" className="secondary small" disabled={!custom.trim()} onClick={addCustom}>Добавить</button>
+              </div>}
+              {sifted[activeItem.serial_id].defects.length > 0 && <ul className="qca-dlist">
+                {sifted[activeItem.serial_id].defects.map((defect, index) => <li key={index}>
+                  <span className="qca-dname" title={defectLabel(defect)}>{defectLabel(defect)}</span>
+                  {index > 0 && <label><span className="visually-hidden-text">{`Где дефект ${index + 1}: ${activeItem.number}`}</span>
+                    <input className={defect.location.trim() ? "" : "bad"} value={defect.location} maxLength={500} placeholder="где и что именно"
+                      onChange={(event) => setLocation(activeItem.serial_id, index, event.target.value)} /></label>}
+                  <button type="button" className="secondary small" aria-label={`Убрать дефект ${defectLabel(defect)}`}
+                    onClick={() => removeDefect(activeItem.serial_id, index)}>✕</button>
+                </li>)}
+              </ul>}
+            </div>
+            : siftedItems.length > 0 && <p className="muted qca-note">Выберите отсеянное изделие в списке, чтобы указать дефект.</p>}
+          <div className="qca-table qcp-table"><table aria-label="Изделия партии">
+            <thead><tr>
+              <th className="c-cb">Отсеять</th><th className="c-sn">Заводской №</th><th className="c-time">Сдано</th>
+              {card.columns.map((column) => <th key={column.key} className="c-val">{column.title}</th>)}
+              <th>Дефект по СТО</th><th className="c-loc">Где и что именно</th><th className="c-cls">Класс</th><th className="c-dec">Решение</th>
+            </tr></thead>
+            <tbody>{items.length === 0
+              ? <tr className="qcb-empty"><td colSpan={7 + card.columns.length}>В ОТК пока ничего не сдано</td></tr>
+              : items.map((item) => {
+                const row = sifted[item.serial_id];
+                const first = row?.defects[0];
+                const rest = row ? row.defects.length - 1 : 0;
+                return <tr key={item.serial_id} className={[row ? (row.decision === "reject" ? "bad" : "rw") : "", active === item.serial_id && row ? "act" : ""].filter(Boolean).join(" ") || undefined}
+                  tabIndex={row ? 0 : undefined} aria-label={row ? `Изделие ${item.number}` : undefined}
+                  onClick={() => { if (row) { setActive(item.serial_id); setAdding(false); setCustom(null); } }}
+                  onKeyDown={(event) => { if (row && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setActive(item.serial_id); setAdding(false); setCustom(null); } }}>
+                  <td><input type="checkbox" checked={!!row} disabled={item.blocked != null} title={item.blocked ?? undefined}
+                    aria-label={`Отсеять ${item.number}`} onClick={(event) => event.stopPropagation()}
+                    onChange={() => (row ? unsift(item.serial_id) : sift(item.serial_id))} /></td>
+                  <td className="serial">{item.number}</td>
+                  <td className="tabular">{formatMoment(item.handed_at) || "—"}</td>
+                  {card.columns.map((column) => {
+                    const value = item.values[column.key];
+                    return <td key={column.key} className={`tabular${value?.bad ? " tone-danger" : ""}`}>{value ? (value.bad ? <b>{value.text}</b> : value.text) : <span className="qcb-zero">—</span>}</td>;
+                  })}
+                  <td className="qca-def" title={first ? defectLabel(first) : undefined}>{first ? defectLabel(first) : ""}{rest > 0 && <b className="qca-more"> +{rest}</b>}</td>
+                  <td>{row && <label><span className="visually-hidden-text">{`Где и что именно: ${item.number}`}</span>
+                    <input className={`qca-loc${first && first.location.trim() ? "" : " bad"}`} value={first?.location ?? ""} maxLength={500} disabled={!first}
+                      placeholder={first ? "где и что именно" : "сначала выберите дефект"} onClick={(event) => event.stopPropagation()}
+                      onChange={(event) => setLocation(item.serial_id, 0, event.target.value)} /></label>}</td>
+                  <td className={first?.cls ? `qca-cls ${clsTone(first.cls)}` : "qca-cls"}>{first?.cls || (row ? "—" : "")}</td>
+                  <td>{row && <span className="qca-dec" role="group" aria-label={`Решение ${item.number}`}>
+                    <button type="button" className={row.decision === "rework" ? "on-rw" : ""} aria-pressed={row.decision === "rework"}
+                      onClick={(event) => { event.stopPropagation(); patch(item.serial_id, (value) => ({ ...value, decision: "rework" })); }}>Доработка</button>
+                    <button type="button" className={row.decision === "reject" ? "on-bad" : ""} aria-pressed={row.decision === "reject"}
+                      onClick={(event) => { event.stopPropagation(); patch(item.serial_id, (value) => ({ ...value, decision: "reject" })); }}>Брак</button>
+                  </span>}{!row && <span className="tone-ok">годен</span>}</td>
+                </tr>;
+              })}</tbody>
+          </table></div>
+        </div>
+        {error && <div className="error-banner qca-msg" role="alert">{error}{stale && <> <button type="button" className="secondary small" onClick={() => load()}>Обновить окно</button></>}</div>}
+        <footer className="qca-foot">
+          <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>
+            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять всю партию (${items.length} шт.)` : `Принять ${accept} шт. · доработка ${rework} · брак ${reject}`}</button>
+          <span className={hint ? "tone-danger qca-note" : "muted qca-note"}>{hint || (siftedItems.length
+            ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему в «Ресурсном планировании»" : "")}</span>
+          <span className="sp" />
+          <button type="button" className="secondary" onClick={close}>Отмена</button>
+        </footer>
+      </>}
+    </div>
+  </PageWindow>;
+}
+
+function ResultView({ result, at, close }: { result: QcBatchAcceptResult; at: string; close: () => void }) {
+  return <>
+    <div className="qca-body qca-done" role="status">
+      <h3>Партия принята {formatMoment(at)}</h3>
+      <p>Принято: <b className="tone-ok tabular">{result.accepted}</b> шт.</p>
+      {result.rework > 0 && <p>На доработку: <b className="tone-warn tabular">{result.rework}</b> шт. — монтажнику в «Мои задания»</p>}
+      {result.rejected > 0 && <p>Брак: <b className="tone-danger tabular">{result.rejected}</b> шт.{result.defect_numbers.length > 0 && <> · {result.defect_numbers.join(", ")}</>}</p>}
+      <p className="muted">{result.passport === "printed" ? "Паспорт на партию отправлен на принтер ОТК" : "Паспорт на партию не печатался"}</p>
+    </div>
+    <footer className="qca-foot"><span className="sp" /><button type="button" className="primary" autoFocus onClick={close}>Закрыть</button></footer>
+  </>;
+}

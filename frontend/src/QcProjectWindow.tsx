@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { projectLabel } from "./QcBoard";
+import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
 type SerialRow = QcTaskCard["items"][number];
@@ -43,7 +44,7 @@ const rowProps = (open: () => void) => ({
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); },
 });
 
-function KbHead({ kb, suffix }: { kb: QcProjectKb; suffix: boolean }) {
+function KbHead({ kb, suffix, onAccept }: { kb: QcProjectKb; suffix: boolean; onAccept?: () => void }) {
   const counts = kb.counts;
   const norm = kb.vswr_mode !== "none" && kb.vswr_norm != null ? ` · норма КСВН ≤ ${num(kb.vswr_norm)}` : "";
   const waiting = counts.waiting;
@@ -61,6 +62,7 @@ function KbHead({ kb, suffix }: { kb: QcProjectKb; suffix: boolean }) {
       {counts.rework > 0 && <> · доработка <b className="tone-warn">{counts.rework}</b></>}
       {counts.rejected > 0 && <> · брак <b className="tone-danger">{counts.rejected}</b></>}
       {counts.scrapped > 0 && <> · списано <b>{counts.scrapped}</b></>}</span>
+    {onAccept && <button type="button" className="primary small qca-open" onClick={onAccept}>Принять партию ({waiting} шт.)</button>}
   </div>;
 }
 
@@ -152,7 +154,7 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
 
 /** Карточка проекта в ОТК (владелец 07.12.2026): шапка и сводка, затем блок на каждую КБ проекта — изделия таблицей, без
  *  сворачивания принятых. Действия строки открывают карточку задания на этом изделии. */
-export function QcProjectWindow({ project, board, canQuality, highlight = "", refreshed = null, close, onOpenTask, onOpenBatch }: {
+export function QcProjectWindow({ project, board, canQuality, highlight = "", refreshed = null, close, onOpenTask, onOpenBatch, onChanged }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
@@ -163,8 +165,12 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", re
   close: () => void;
   onOpenTask: (taskId: string, serialId?: string) => void;
   onOpenBatch: (group: QcBoardGroup) => void;
+  /** Партия принята: доску стоит перечитать (счётчики КБ). */
+  onChanged?: () => void;
 }) {
   const counts = project.counts;
+  const [acceptTask, setAcceptTask] = useState("");
+  const [accepted, setAccepted] = useState<{ taskId: string; n: number } | null>(null);
   const perKb = new Map<string, number>();
   for (const kb of project.kbs) perKb.set(kb.kb, (perKb.get(kb.kb) ?? 0) + 1);
   return <PageWindow label={`ОТК · проект ${projectLabel(project.project)}`} close={close} width="min(1440px, 100%)">
@@ -186,12 +192,15 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", re
       </div>
       <div className="qcp-body">
         {project.kbs.map((kb) => <section key={kb.task_id} className="qcp-kb" aria-label={`${kb.kb} ${kb.name}`}>
-          <KbHead kb={kb} suffix={(perKb.get(kb.kb) ?? 0) > 1} />
+          <KbHead kb={kb} suffix={(perKb.get(kb.kb) ?? 0) > 1}
+            onAccept={canQuality && !kb.batch && kb.counts.waiting > 0 ? () => setAcceptTask(kb.task_id) : undefined} />
           {kb.counts.idle === kb.counts.items ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
             : kb.batch ? <BatchTable kb={kb} board={board} canQuality={canQuality} onOpenTask={onOpenTask} onOpenBatch={onOpenBatch} />
-            : <SerialTable kb={kb} refresh={refreshed?.taskId === kb.task_id ? refreshed.n : 0} canQuality={canQuality} highlight={highlight} onOpenTask={onOpenTask} />}
+            : <SerialTable kb={kb} refresh={(refreshed?.taskId === kb.task_id ? refreshed.n : 0) + (accepted?.taskId === kb.task_id ? accepted.n : 0)} canQuality={canQuality} highlight={highlight} onOpenTask={onOpenTask} />}
         </section>)}
       </div>
     </div>
+    {acceptTask && <QcBatchAcceptWindow taskId={acceptTask} close={() => setAcceptTask("")}
+      onAccepted={() => { setAccepted((prev) => ({ taskId: acceptTask, n: prev?.taskId === acceptTask ? prev.n + 1 : 1 })); onChanged?.(); }} />}
   </PageWindow>;
 }

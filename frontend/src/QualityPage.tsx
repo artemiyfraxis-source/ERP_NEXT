@@ -23,6 +23,7 @@ import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
 import { QcDecisionWindow, defectStandards, sectionLabel, vswrDefectCode } from "./QcRejectWindow";
 import { QualityMethods } from "./QualityMethods";
+import { ProductionPassports } from "./ProductionPassports";
 import { qualityApi, type PassportQueue, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition, type QcProject } from "./qualityApi";
 import "./quality.css";
 
@@ -33,11 +34,12 @@ function urlShowVswr(): boolean {
   return new URLSearchParams(window.location.search).get("tab") === "vswr";
 }
 
-type QualityTab = "board" | "methods";
+type QualityTab = "board" | "methods" | "passports";
 
 /** Вкладка ОТК из адреса: `&tab=methods` — «Методики» (СТО ФРАК-002 и ФРАК-001), иначе доска. */
 function urlTab(): QualityTab {
-  return new URLSearchParams(window.location.search).get("tab") === "methods" ? "methods" : "board";
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return tab === "methods" || tab === "passports" ? tab : "board";
 }
 
 /* «ОТК» (владелец 27.11.2026, план ОТК v2): одна доска изделий — «Ждут ОТК», «На доработке», «Брак — решение», «Принято».
@@ -83,7 +85,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   function pickTab(next: QualityTab) {
     setTab(next);
     const url = new URL(window.location.href);
-    if (next === "methods") url.searchParams.set("tab", "methods");
+    if (next !== "board") url.searchParams.set("tab", next);
     else { url.searchParams.delete("tab"); url.searchParams.delete("doc"); }
     window.history.replaceState(window.history.state, "", url);
   }
@@ -148,11 +150,13 @@ export function QualityPage({ principal }: { principal: Principal }) {
       <div className="seg-tabs" role="tablist" aria-label="Вид ОТК">
         <button type="button" role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : undefined} onClick={() => pickTab("board")}>Доска</button>
         <button type="button" role="tab" aria-selected={tab === "methods"} className={tab === "methods" ? "on" : undefined} onClick={() => pickTab("methods")}>Методики</button>
+        <button type="button" role="tab" aria-selected={tab === "passports"} className={tab === "passports" ? "on" : undefined} onClick={() => pickTab("passports")}>Паспорта</button>
       </div>
       {tab === "board" && board && board.expired_instruments > 0 && <a className="qcb-si-alert" href="/?section=references&tab=ob_measuring">
         СИ не действуют: <b className="tabular">{board.expired_instruments}</b> — открыть реестр</a>}
     </header>
     {tab === "methods" && <QualityMethods />}
+    {tab === "passports" && <ProductionPassports />}
     {tab === "board" && <>
     {error && !windowOpen && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
@@ -165,7 +169,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
       onDecide={(group, item) => setDeciding({ group, item })} />}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
       close={() => setOpenProject(null)} onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
-      onOpenBatch={(group) => setBatch(group)} />}
+      onOpenBatch={(group) => setBatch(group)} onChanged={() => void reload()} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
