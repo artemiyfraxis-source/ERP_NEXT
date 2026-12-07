@@ -1,0 +1,94 @@
+/**
+ * Контракт новой доски «Ресурсное планирование» (Гант по людям + проекты → КБ + схема ПФ).
+ * Общий для ResourceBoard / ResourceGantt / ResourceProjects (оболочка) и ResourceScheme / pfGraph / useBoardAutoplan (схема).
+ * Времена — миллисекунды эпохи (как loadWindow в masterBoard-хелперах).
+ */
+import type { BoardTask } from "./api";
+import type { BoardWindowBefore } from "./boardMoveApi";
+
+/** Ключ ПФ: id операции задания или `${techcard_id}:${position}` для КБ без задания (`future` доски). */
+export type PfKey = string;
+
+/** Окно работы одного человека по ПФ (доля операции). */
+export interface PfSlot {
+  operatorId: string;
+  operatorName: string;
+  start: number;
+  finish: number;
+  /** Доля по штукам (null — бригада/весь ПФ). */
+  quantity: number | null;
+}
+
+export type PfState = "free" | "assigned" | "progress" | "done";
+
+/** Блок схемы ПФ — одна операция задания (или будущего задания) КБ. */
+export interface PfNode {
+  key: PfKey;
+  taskId: string | null;
+  techcardId: string | null;
+  position: number;
+  /** Русское название ПФ / операции (никогда не код). */
+  title: string;
+  /** Короткий список операций ЭТК внутри ПФ, «Резка · Зачистка · Обжим». */
+  ops: string;
+  /** Норма на весь остаток, секунды. */
+  seconds: number;
+  /** Ключи ПФ-входов (стрелки схемы ведут из них в этот блок). */
+  inputs: PfKey[];
+  final: boolean;
+  /** Уровень в сети (0 — без входов), для раскладки и автоплана. */
+  level: number;
+  state: PfState;
+  slots: PfSlot[];
+}
+
+/** Предложение автораспределения по одному ПФ (пунктир на Ганте и схеме). */
+export interface GhostSlot extends PfSlot {
+  key: PfKey;
+  taskId: string | null;
+  techcardId: string | null;
+  position: number;
+  isNew: boolean;
+}
+
+/** Охват «Автораспределить»: проект целиком или одна КБ. */
+export interface AutoplanScope {
+  project: string;
+  /** Одна КБ: id задания или id техкарты (КБ без задания). Нет — весь проект. */
+  kb?: { taskId: string | null; techcardId: string | null };
+}
+
+/** Состояние предпросмотра автораспределения (useBoardAutoplan). */
+export interface AutoplanDraft {
+  scope: AutoplanScope;
+  ghosts: GhostSlot[];
+  /** Когда всё будет готово (мс) и успевает ли к ДЛ проекта. */
+  finish: number | null;
+  meetsDeadline: boolean | null;
+  unplaced: Array<{ key: PfKey | null; reason: string }>;
+  warnings: string[];
+  fingerprint: string;
+}
+
+/** «Кому быстрее всего»: кандидат на ПФ. */
+export interface PfCandidate {
+  operatorId: string;
+  operatorName: string;
+  start: number;
+  finish: number;
+  /** Почему нельзя (нет допуска, отсутствует) — тогда кандидат показан серым, не предлагается первым. */
+  blocked?: string;
+}
+
+/** Одна КБ в правой панели: задание или будущее задание доски. */
+export interface KbRef {
+  task: BoardTask;
+  isFuture: boolean;
+}
+
+/** Шаг отмены: окна `before` из ответа move/assign (или собранные после «Применить» автоплана) → boardMoveApi.restore. */
+export interface UndoStep {
+  /** Что отменяется, для тоста: «Перенос 2-ПФ1 на Иванова». */
+  label: string;
+  before: BoardWindowBefore[];
+}
