@@ -48,6 +48,7 @@
 .qcb-table td.key, .qcp-table td.serial { font-weight: 700; }
 .qcp-table td.serial { font-variant-numeric: tabular-nums; width: 220px; }
 .qcb-table td.name { max-width: 0; width: 28%; overflow: hidden; text-overflow: ellipsis; }
+.qcb-accepted td.name { width: 55%; }
 .qcp-table td.note { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .qcb-table td.act, .qcp-table td.act { width: 1%; text-align: right; }
 .qcb-table tr.hot > td:first-child, .qcp-table tr.hot > td:first-child { box-shadow: inset 3px 0 var(--tone-danger); }

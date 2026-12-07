@@ -212,3 +212,11 @@ it("«Без проверки» with a VSWR the ETK requires and no passing meas
   expect(screen.queryByText(/Проверка не требуется/)).toBeNull();
   expect(screen.queryByText(/принимается по образцу/)).toBeNull();
 });
+
+it("shows a stored criterion without repeated steps and a device value in Russian with two decimals", async () => {
+  const { criterionText, resultValue } = await import("./QcItemWindow");
+  expect(criterionText("Пайка под лупой; Флюса нет; Пайка под лупой")).toBe("Пайка под лупой; Флюса нет");
+  expect(resultValue("1.5970")).toBe("1,60");
+  expect(resultValue("1000")).toBe("1000");
+  expect(resultValue("500 МОм")).toBe("500 МОм");
+});
