@@ -72,7 +72,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const [tiles, setTiles] = useState<{ items: KitsetTile[]; statuses: string[] }>({ items: [], statuses: [] });
   const urlProject = useRef(urlParam("project")).current;
   const [open, setOpen] = useState<string[]>(urlProject ? [urlProject] : []);
-  const [selectedKb, setSelectedKb] = useState<{ project: string; taskId: string } | null>(null);
+  const [selectedKb, setSelectedKb] = useState<{ project: string; taskId: string; techcardId?: string | null } | null>(null);
   const [boards, setBoards] = useState<Record<string, BoardData | null | undefined>>({});
   const [boardTick, setBoardTick] = useState(0);
   const [runs, setRuns] = useState<Record<string, string>>({});
@@ -117,7 +117,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   useEffect(() => {
     if (!canEdit) return;
     productionApi.launchable().then((result) => setReady(result.items)).catch(() => setReady([]));
-  }, [canEdit, tasks.length]);
+  }, [canEdit, tasks, boardTick]);
 
   // Доски открытых проектов и проекта выбранной КБ: операции с выданной техкартой и будущие задания.
   const wanted = Array.from(new Set([...open, selectedKb?.project ?? ""].filter(Boolean)));
@@ -141,7 +141,14 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     const task = board?.tasks.find((item) => item.id === selectedKb.taskId);
     if (task) return { task, isFuture: false };
     const future = futureTasks.find((item) => item.id === selectedKb.taskId);
-    return future ? { task: future, isFuture: true } : null;
+    if (future) return { task: future, isFuture: true };
+    // После «Применить» / первого назначения будущая КБ стала заданием, после «Отменить» — снова будущей: та же техкарта.
+    const card = selectedKb.techcardId;
+    if (!card) return null;
+    const launched = board?.tasks.find((item) => item.techcard_id === card);
+    if (launched) return { task: launched, isFuture: false };
+    const again = futureTasks.find((item) => item.techcard_id === card);
+    return again ? { task: again, isFuture: true } : null;
   }, [selectedKb, boards, futureTasks]);
   const pool: ProductionTask[] = useMemo(() => [...live, ...futureTasks], [live, futureTasks]);
   const fullRun = useMemo(() => new Map(Object.values(boards).flatMap((board) => board?.future ?? []).map((item) => [item.id, item.quantity])), [boards]);
@@ -171,7 +178,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   }
 
   function selectKb(project: string, item: KbRef) {
-    setSelectedKb({ project, taskId: item.task.id });
+    setSelectedKb({ project, taskId: item.task.id, techcardId: item.task.techcard_id ?? null });
     setSelectedPf(null);
     autoplan.cancel();
   }
@@ -351,7 +358,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
 
   function showOnScheme(task: ProductionTask, op: ProductionOperation) {
     setOpen((old) => (old.includes(task.project) ? old : [...old, task.project]));
-    setSelectedKb({ project: task.project, taskId: task.id });
+    setSelectedKb({ project: task.project, taskId: task.id, techcardId: task.techcard_id ?? null });
     setSelectedPf(null);
     showOnGantt(pfKey(task as BoardTask, op.position, op.id));
   }
@@ -454,7 +461,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       </section>
       <ResourceProjects
         tasks={tasks} ready={ready} tiles={tiles} projectDeadlines={projectDeadlines} stuck={today?.stuck ?? []} boards={boards} open={open}
-        selected={selectedKb} runs={runs} today={todayIso} canEdit={canEdit} busy={Boolean(busy)} autoplanBusy={autoplan.busy}
+        selected={selectedKb && kb ? { project: selectedKb.project, taskId: kb.task.id } : selectedKb} runs={runs} today={todayIso} canEdit={canEdit} busy={Boolean(busy)} autoplanBusy={autoplan.busy}
         canOpenProject={Boolean(openProject)}
         onToggle={toggleProject} onSelect={selectKb} onRun={(techcardId, text) => setRuns((old) => ({ ...old, [techcardId]: text }))}
         onAutoplan={previewScope} onHandBack={(task) => handOver(task, "")} onOpenProject={(project) => openProject?.(project)}
