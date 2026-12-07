@@ -61,8 +61,8 @@ function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body:
 
 async function openKit(principalUsed: Principal = principal, mode: "pick" | "give" = "give") {
   render(<FulfillmentPage principal={principalUsed} mode={mode} />);
-  fireEvent.click(await screen.findByRole("button", { name: /^663К\.1/ }));
-  fireEvent.click(screen.getByRole("tab", { name: /^КБ7/ }));
+  // The handout board offers «Выдать набранное…» on the card of the kit itself.
+  await screen.findByRole("button", { name: "Выдать набранное…" });
 }
 
 afterEach(() => {
@@ -146,8 +146,9 @@ it("shows no «Выдать набранное…» on the picking screen, witho
   for (const [shown, who, mode] of cases) {
     mockApi([shown], []);
     const view = render(<FulfillmentPage principal={who} mode={mode} />);
-    if (mode === "pick") fireEvent.click(await screen.findByRole("button", { name: /^Все · / }));
-    fireEvent.click(await screen.findByRole("button", { name: /^663К\.1/ }));
+    const titles = await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+    expect(screen.queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
+    fireEvent.click(titles[0]);
     fireEvent.click(screen.getByRole("tab", { name: /^КБ7/ }));
     expect(screen.queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
     view.unmount();
