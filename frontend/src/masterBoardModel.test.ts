@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ProductionShift, ProductionTask } from "./api";
+import type { ProductionOperation, ProductionShift, ProductionTask } from "./api";
 import {
-  appendStart, dayHours, daySlots, defaultPieces, earliestStart, overrunsOn, remainderOf, workFinish, type LoadClock,
-} from "./MasterBoard";
+  appendStart, dayHours, opProgress, daySlots, defaultPieces, earliestStart, overrunsOn, remainderOf, workFinish, type LoadClock,
+} from "./masterBoardModel";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "7" };
 const installer = "10000000-0000-0000-0000-000000000002";
@@ -153,3 +153,54 @@ describe("затянувшаяся доля занимает монтажник�
     expect(clockOf(appendStart(installer, "2026-10-23", [overdue({ output: "450" })], shift, "", now, away)!)).toBe("10:09");
   });
 });
+
+// Прогресс операции для мастера: сдано / ждёт ОТК / план истёк / позже срока задания.
+const PROGRESS_NOW = new Date("2026-10-05T12:00:00").getTime();
+
+function progressOp(patch: Partial<ProductionOperation> & { id: string; position: number; stage: string }): ProductionOperation {
+  return {
+    code: "", description: "", seconds_per_unit: "1", setup_seconds: "0", norm_seconds: 600, operator_ids: [],
+    planned_start: "2026-10-06T09:00:00", planned_finish: "2026-10-06T10:00:00", assigned_by: null, shares: [],
+    required_quantity: "500", fact: { good: "0", defect: "0", processed: "0" }, wip: { ok: "0", closed: "0" }, state: "не начата",
+    ...patch,
+  };
+}
+
+function progressTask(id: string, project: string, operations: ProductionOperation[], patch: Partial<ProductionTask> = {}): ProductionTask {
+  return {
+    id, number: `ПЗ-${id}`, version: 1, created_at: "2026-10-01T08:00:00", project, item: "КБ1", name: "", quantity: 500,
+    fulfillment_request_id: null, deadline: "2026-10-10", status: "Запущено", launched_by: "Мастер", handed_to: "",
+    planned_start: null, planned_finish: null, assigned: 0, operations, ...patch,
+  } as ProductionTask;
+}
+
+const progressTasks = [
+  progressTask("1", "AAA", [
+    progressOp({ id: "o1", position: 1, stage: "Резка", fact: { good: "250", defect: "0", processed: "250" }, wip: { ok: "0", closed: "50" }, state: "в работе" }),
+    progressOp({ id: "o2", position: 2, stage: "Опрессовка", planned_start: "2026-10-04T09:00:00", planned_finish: "2026-10-04T12:00:00" }),
+    progressOp({ id: "o3", position: 3, stage: "Пайка", planned_finish: "2026-10-12T10:00:00" }),
+    progressOp({ id: "o4", position: 4, stage: "Сдача", fact: { good: "500", defect: "0", processed: "500" }, state: "выполнена" }),
+  ]),
+  progressTask("2", "BBB", [progressOp({ id: "o5", position: 1, stage: "Маркировка" })]),
+];
+
+
+describe("opProgress", () => {
+  it("считает сдано, ждут ОТК и процент из полей API", () => {
+    const progress = opProgress(progressTasks[0], progressTasks[0].operations[0], PROGRESS_NOW);
+    expect(progress).toMatchObject({ required: 500, good: 250, waiting: 50, percent: 50, flags: ["wait"] });
+  });
+
+  it("не начато и план истёк только без факта и без «взял»", () => {
+    expect(opProgress(progressTasks[0], progressTasks[0].operations[1], PROGRESS_NOW).flags).toEqual(["late"]);
+    const taken = progressOp({ id: "x", position: 1, stage: "Резка", planned_start: "2026-10-04T09:00:00", shares: [{ operator_id: "u", quantity: null, planned_start: null, planned_finish: null, started_at: "2026-10-04T09:05:00", finished_at: null }] });
+    expect(opProgress(progressTasks[0], taken, PROGRESS_NOW).flags).toEqual([]);
+    expect(opProgress(progressTasks[0], progressTasks[0].operations[0], PROGRESS_NOW).flags).not.toContain("late");
+  });
+
+  it("позже срока задания — плановый конец после даты задания; у выполненной флагов нет", () => {
+    expect(opProgress(progressTasks[0], progressTasks[0].operations[2], PROGRESS_NOW).flags).toEqual(["over"]);
+    expect(opProgress(progressTasks[0], progressTasks[0].operations[3], PROGRESS_NOW)).toMatchObject({ percent: 100, flags: [] });
+  });
+});
+
