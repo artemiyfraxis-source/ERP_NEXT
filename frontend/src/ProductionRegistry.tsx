@@ -73,7 +73,8 @@ export function groupColumns(openCard: (group: RegistryGroup) => void, show = { 
     // КБ — сама ссылка на карточку КБ (отдельная колонка «Карточка» отнимала ширину у «Периода» на 16").
     { key: "item", title: "КБ", value: (row) => row.item, render: (row) => <><button type="button" className="link-button reg-fn"
       aria-label={`Карточка КБ ${row.project} · ${row.item}`} title="Карточка КБ" onClick={(event) => { stop(event); openCard(row); }}>{row.item}</button>
-      {row.no_serials && <span className="reg-tag" title="Склад принял и отгрузил КБ по штукам, заводских номеров нет">без номеров</span>}</> },
+      {row.no_serials && <span className="reg-tag" title="Склад принял и отгрузил КБ по штукам, заводских номеров нет">без номеров</span>}
+      {!row.no_serials && row.unnumbered > 0 && <span className="reg-tag" title="Штук склада ГП сверх изделий КБ: в счётчиках, заводских номеров у них нет">+{row.unnumbered} без номеров</span>}</> },
     { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 140,
       render: (row) => <>{row.name || empty}{row.cancelled && <span className="muted"> · задание отменено</span>}</> },
     { key: "tasks", title: "Задания", value: (row) => row.tasks.map((task) => task.number).join(", "),

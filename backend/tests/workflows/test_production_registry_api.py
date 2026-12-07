@@ -216,6 +216,25 @@ def test_shipped_status_is_derived_from_warehouse_goods_accepted_serials_first(p
     assert len(handed) == 2 and all(row["stored_status"] == "В работе" and not row["no_qc"] for row in handed)
 
 
+def test_warehouse_pieces_beyond_the_kb_items_count_as_unnumbered_not_lost(production_api):  # noqa: F811
+    client, _ = production_api
+    _measured(client)
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    items = client.get("/api/production/registry").json()["groups"][0]["items"]
+    _goods(project, "КБ1", accepted=items + 7, packed=items + 4, sent=items + 4)   # склад принял сверх изделий КБ
+
+    body = client.get("/api/production/registry").json()
+    group = next(entry for entry in body["groups"] if entry["item"] == "КБ1")
+    assert group["unnumbered"] == 7 and group["items"] == items
+    assert group["counts"]["Отгружено"] == items + 4 and group["counts"]["Сдано на ГП"] == 3
+    assert body["counts"]["Отгружено"] == items + 4 and body["items"] == items + 7
+    tab = client.get("/api/production/registry", params={"status": "Сдано на ГП"}).json()
+    assert tab["items"] == 3
+    card = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"}).json()
+    assert card["unnumbered"] == 7 and card["counts"]["Отгружено"] == items + 4
+
+
 def test_goods_without_serials_form_a_group_in_pieces_with_filters_and_a_card(production_api):  # noqa: F811
     client, _ = production_api
     _measured(client)

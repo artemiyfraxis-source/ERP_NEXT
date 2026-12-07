@@ -18,7 +18,7 @@ const COAX: RegistryGroup = {
   tasks: [{ id: "t1", number: "ПЗ-000123", quantity: 3, cancelled: false }], quantity: 3, items: 3,
   counts: counts({ "В работе": 2, "Принято ОТК": 1 }), numbered: 3, measured: 1, passed: 1, passports: 1,
   controls: ["vswr"], date_from: "2026-11-30", date_to: "2026-12-01", last: "2026-12-01T10:00:00+00:00", cancelled: false,
-  no_serials: false, no_qc: 0, goods: null,
+  no_serials: false, unnumbered: 0, no_qc: 0, goods: null,
 };
 const HARNESS: RegistryGroup = {
   ...COAX, key: "713К.4␟КБ2", project: "713К.4", item: "КБ2", name: "Жгут питания", controls: ["visual", "continuity"],
