@@ -790,7 +790,7 @@ function MyQueue({ principal, tasks, cuttingGroups = [], master = false, session
   };
   // Начатая — первой, невыполненное — по дням плана; выполненное свёрнуто ниже, чтобы «Начать» не искали под сделанным.
   const grouped = new Set(cuttingGroups.flatMap((group) => cuttingRows(group).map((row) => `${row.task_id}:${row.operation_id}`)));
-  const standalone = tasks.filter((task) => !grouped.has(`${task.id}:${task.operations[0]?.id}`));
+  const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
   const active = standalone.filter((task) => !isDone(task)).sort((left, right) => Number(isRunning(right)) - Number(isRunning(left)));
   const finished = standalone.filter(isDone);
   // Простой — на задание: полоса с «Закончить простой» — на первой невыполненной карточке задания, на остальных — строка.
