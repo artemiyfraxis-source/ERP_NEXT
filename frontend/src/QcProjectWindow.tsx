@@ -118,13 +118,13 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
   const history = (board.batch_history ?? []).filter((entry) => entry.task_id === kb.task_id)
     .sort((left, right) => right.inspected_at.localeCompare(left.inspected_at));
   return <div className="qcp-table"><table aria-label={`Коробки ${kb.kb}`}>
-    <thead><tr><th>Коробка</th><th className="num">Шт</th><th>Состояние</th><th>Сдано</th><th>Проверил</th><th>Замечание</th><th /></tr></thead>
+    <thead><tr><th>Коробка</th><th className="num">Шт</th><th>Состояние</th><th>Сдано</th><th>Принято</th><th>Проверил</th><th>Замечание</th><th /></tr></thead>
     <tbody>
       {waiting.map((group) => <tr key={group.key} {...rowProps(() => (canQuality ? onOpenBatch(group) : onOpenTask(kb.task_id)))}>
         <td className="serial">{group.box?.code ?? group.box?.number}</td>
         <td className="num tabular">{group.box?.available}</td>
         <td><span className="qcb-tag wait">ждёт ОТК</span></td>
-        <td className="tabular">{formatMoment(group.handed_at) || "—"}</td><td>—</td><td className="note muted">—</td>
+        <td className="tabular">{formatMoment(group.handed_at) || "—"}</td><td>—</td><td>—</td><td className="note muted">—</td>
         <td className="act">{canQuality
           ? <button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); onOpenBatch(group); }}>Принять партию</button>
           : <button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); onOpenTask(kb.task_id); }}>Открыть</button>}</td>
@@ -134,12 +134,12 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
         return <tr key={`${entry.box}:${entry.inspected_at}`} className={entry.rejected ? "hot" : undefined} {...rowProps(() => onOpenTask(kb.task_id))}>
           <td className="serial">{entry.box}</td><td className="num tabular">{entry.quantity}</td>
           <td><span className={`qcb-tag ${entry.rejected ? "bad" : "ok"}`}>{entry.rejected ? "брак" : "годен"}</span></td>
-          <td className="tabular">{formatMoment(entry.inspected_at) || "—"}</td><td>{entry.inspector || "—"}</td>
+          <td className="tabular">{formatMoment(entry.handed_at ?? null) || "—"}</td><td className="tabular">{formatMoment(entry.inspected_at) || "—"}</td><td>{entry.inspector || "—"}</td>
           <td className={`note${entry.rejected ? " tone-danger" : ""}`} title={note}>{note || "—"}</td>
           <td className="act"><button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); onOpenTask(kb.task_id); }}>Открыть</button></td>
         </tr>;
       })}
-      {!waiting.length && !history.length && <tr className="qcb-empty"><td colSpan={7}>Коробок нет</td></tr>}
+      {!waiting.length && !history.length && <tr className="qcb-empty"><td colSpan={8}>Коробок нет</td></tr>}
     </tbody>
   </table></div>;
 }

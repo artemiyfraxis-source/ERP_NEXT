@@ -190,7 +190,8 @@ def history_rows(inspections: Iterable[BoxInspectionRecord]) -> list[dict[str, A
     ordered = sorted(inspections, key=lambda item: (moment(item.inspected_at), str(item.id)), reverse=True)
     return [{"task_id": str(item.task_id), "box": item.box, "quantity": item.accepted + item.rejected,
              "accepted": item.accepted, "rejected": item.rejected, "inspector": item.inspector,
-             "inspected_at": item.inspected_at.isoformat()} for item in ordered]
+             "inspected_at": item.inspected_at.isoformat(),
+             "handed_at": _iso(item.handed_at)} for item in ordered]
 
 
 # --- Загрузка ---------------------------------------------------------------------------------------------------------

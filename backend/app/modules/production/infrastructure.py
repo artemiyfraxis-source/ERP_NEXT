@@ -2678,6 +2678,7 @@ class BoxInspectionRecord:
     rejected: int
     inspector: str
     inspected_at: datetime
+    handed_at: datetime | None = None
 
 
 class SqlAlchemyQcRepository:
@@ -2719,7 +2720,7 @@ class SqlAlchemyQcRepository:
 
     def box_inspections(self, *, since: datetime | None = None, task_ids=None) -> list[BoxInspectionRecord]:
         """Приёмки коробок одним запросом (с именем контролёра и кодом коробки): с `since` и/или по заданиям."""
-        query = (select(ProductionQcInspectionRow, ProductionBoxRow.task_id, ProductionBoxRow.code, ProductionBoxRow.number,
+        query = (select(ProductionQcInspectionRow, ProductionBoxRow.task_id, ProductionBoxRow.code, ProductionBoxRow.number, ProductionBoxRow.closed_at,
                         IdentityUserRow.name)
                  .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
                  .join(IdentityUserRow, IdentityUserRow.id == ProductionQcInspectionRow.inspector_id))
@@ -2730,8 +2731,8 @@ class SqlAlchemyQcRepository:
         rows = self.session.execute(query.order_by(ProductionQcInspectionRow.inspected_at, ProductionQcInspectionRow.id))
         return [BoxInspectionRecord(id=row.id, task_id=task_id, box=code or number or "", accepted=row.accepted,
                                     rejected=row.rejected, inspector=" ".join(str(name or "").split()),
-                                    inspected_at=row.inspected_at)
-                for row, task_id, code, number, name in rows]
+                                    inspected_at=row.inspected_at, handed_at=closed_at)
+                for row, task_id, code, number, closed_at, name in rows]
 
     def decision_for(self, inspection_id: UUID) -> QcDecision | None:
         row = self.session.scalar(select(ProductionQcDecisionRow).where(

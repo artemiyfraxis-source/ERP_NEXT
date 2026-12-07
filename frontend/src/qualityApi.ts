@@ -75,7 +75,7 @@ export interface QcProject {
 }
 
 /** Приёмка коробки партией (последние `accepted_days` дней). */
-export interface QcBatchInspection { task_id: string; box: string; quantity: number; accepted: number; rejected: number; inspector: string; inspected_at: string }
+export interface QcBatchInspection { task_id: string; box: string; quantity: number; accepted: number; rejected: number; inspector: string; inspected_at: string; handed_at?: string | null }
 
 export interface QcBoard {
   groups: QcBoardGroup[]; workshop_defects: number; expired_instruments: number; accepted_days: number;

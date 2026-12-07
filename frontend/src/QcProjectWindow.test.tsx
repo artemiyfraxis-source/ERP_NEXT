@@ -138,21 +138,22 @@ it("has no ПЗ number for a КБ with one task", async () => {
 it("lists boxes of a batch КБ with «Принять партию» and the earlier inspections", async () => {
   const group = { key: "box:b1", column: "waiting", kind: "batch", task: { id: "t4" }, control: "", handed_at: "2026-12-06T15:05:00+03:00", items: [], vswr: null,
     box: { id: "b1", number: "000011-7", code: "К-118", available: "40" } } as unknown as QcBoard["groups"][number];
-  const history = [{ task_id: "t4", box: "К-104", quantity: 60, accepted: 60, rejected: 0, inspector: "Ильин А.", inspected_at: "2026-12-05T10:00:00+03:00" },
+  const history = [{ task_id: "t4", box: "К-104", quantity: 60, accepted: 60, rejected: 0, inspector: "Ильин А.", inspected_at: "2026-12-05T10:00:00+03:00", handed_at: "2026-12-04T17:20:00+03:00" },
     { task_id: "t4", box: "К-109", quantity: 20, accepted: 19, rejected: 1, inspector: "Соколова Е.", inspected_at: "2026-12-06T10:00:00+03:00" },
     { task_id: "other", box: "К-1", quantity: 1, accepted: 1, rejected: 0, inspector: "X", inspected_at: "2026-12-06T10:00:00+03:00" }];
   const { onOpenBatch } = show({ project: project([kb({ batch: true, vswr_mode: "none" })]), board: board({ groups: [group], batch_history: history }) });
   const table = await screen.findByRole("table", { name: "Коробки КБ4" });
-  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано", "Проверил", "Замечание", ""]);
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано", "Принято", "Проверил", "Замечание", ""]);
   const rows = within(table).getAllByRole("row").slice(1);
   expect(rows.map((entry) => entry.querySelector("td")?.textContent)).toEqual(["К-118", "К-109", "К-104"]);
   expect(rows[1]).toHaveTextContent("брак");
   expect(rows[1]).toHaveTextContent("1 шт — брак");
   expect(within(rows[2]).getByRole("button")).toHaveTextContent("Открыть");
-  // «Сдано» — момент самой коробки: приёмка для принятых, сдача коробки для ждущих, не общий момент КБ.
+  // «Сдано» — сдача самой коробки (не общий момент КБ), «Принято» — приёмка ОТК.
   expect(rows[0]).toHaveTextContent("06.12 15:05");
   expect(rows[1]).toHaveTextContent("06.12 10:00");
   expect(rows[2]).toHaveTextContent("05.12 10:00");
+  expect(rows[2]).toHaveTextContent("04.12 17:20");
   fireEvent.click(within(rows[0]).getByRole("button", { name: "Принять партию" }));
   expect(onOpenBatch).toHaveBeenCalledWith(group);
   expect(qualityApi.task).not.toHaveBeenCalled();
