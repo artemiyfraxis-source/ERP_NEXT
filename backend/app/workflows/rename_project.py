@@ -246,6 +246,13 @@ def _changes(table: Table, row: dict[str, Any], old: str, new: str) -> dict[str,
 
         values["recipe"] = {**row["recipe"], "project": values["project_key"]}
         values["recipe_key"] = digest(values["recipe"])
+    if (table.name == "production_cutting_members" and isinstance(values.get("row_snapshot"), dict)
+            and "lines" in values["row_snapshot"] and "line_recipe_key" in values["row_snapshot"]):
+        # A combined group member (recipe version 3) pins `line_recipe_key == digest(lines)`; renamed line texts move it.
+        from app.modules.production.cutting import digest
+
+        values["row_snapshot"] = {**values["row_snapshot"],
+                                  "line_recipe_key": digest(values["row_snapshot"]["lines"])}
     if table.name == "project_tasks" and "project" in values and row.get("status") == "open":
         from app.workflows.arbiter import KINDS
 

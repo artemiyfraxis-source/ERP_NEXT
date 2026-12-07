@@ -1,0 +1,58 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Назначить</title><style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--primary-foreground:#fff;--accent:#f0f1f5;--muted-foreground:#5f6b85;--border:#e2e4ea;
+--table-head:#f3f6f6;--table-head-fg:#3d4a5c;--table-zebra:#f3f6f7;--sheet-selected:#eef8f6;--tone-ok:#15803d;--tone-warn:#a16207;--tone-danger:#b91c1c;
+--warn-soft:#fff7e6;--warn-border:#f0b44c;--bg-teal-10:#e9f0ef;--fg-teal-1:#0e5f58;--bg-amber-5:#fff4d1;--ln-amber-2:#e0a800;--fg-amber-1:#7a5800;--control-radius:8px;--font-mono:ui-monospace,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--background);color:var(--foreground);font:14px/1.4 "Open Sans","Segoe UI",Roboto,Arial,sans-serif;width:1536px}
+button,input,select{font:inherit;font-size:14px}button{cursor:pointer}
+.page{padding:16px 24px 24px}
+.crumbs{font-size:12px;color:var(--muted-foreground);margin-bottom:8px}
+.page-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+h1{font-size:20px;margin:0;font-weight:600}
+.tabs{display:inline-flex;gap:2px;background:#e9eeee;border-radius:8px;padding:2px;margin-left:12px}
+.tabs span{padding:4px 12px;border-radius:6px;font-size:13px;color:#4b5a58;font-weight:600}.tabs .on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.spacer{flex:1}
+.primary,.secondary{border:1px solid transparent;border-radius:var(--control-radius);padding:5px 14px;font-weight:600;line-height:20px}
+.primary{color:#fff;background:var(--primary)}.secondary{border-color:var(--border);background:var(--card);color:var(--foreground)}
+.small{padding:2px 12px;font-size:13px;line-height:20px}
+.panel{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px 16px}
+.facts{display:flex;flex-wrap:wrap;gap:4px 32px;align-items:baseline}
+.facts div{display:flex;gap:8px;align-items:baseline}.facts dt{color:var(--muted-foreground);font-size:13px}.facts dd{margin:0;font-weight:600;font-size:15px;font-variant-numeric:tabular-nums}
+.bar{width:160px;height:6px;background:#e5ebea;border-radius:3px;overflow:hidden;display:inline-block;vertical-align:middle;margin-left:4px}.bar i{display:block;height:100%;background:var(--primary)}
+.toolbar{display:flex;gap:8px;align-items:center;margin:12px 0 8px}
+.toolbar input{height:32px;border:1px solid var(--border);border-radius:8px;padding:0 10px;width:300px}
+.tag{display:inline-flex;align-items:center;gap:4px;padding:2px 4px 2px 8px;border-radius:999px;background:var(--accent);font-size:12px}.tag b{font-weight:400;color:var(--muted-foreground);padding:0 4px}
+.legend{font-size:12px;color:var(--muted-foreground);display:flex;gap:16px}
+.tw{background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th{color:var(--table-head-fg);background:var(--table-head);font-size:12px;font-weight:600;text-align:left;padding:6px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:4px 12px;height:32px;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:middle}
+.n{text-align:right}.k{font-weight:700}.m{color:var(--muted-foreground)}.mono{font-family:var(--font-mono)}
+tr.sep td{background:var(--bg-teal-10);color:var(--fg-teal-1);font-weight:600;font-size:13px;height:30px;border-top:1px solid #cfdcda}
+tr.sep .cnt{float:right;font-weight:600}
+tr.done td{color:#7b8794}tr.done td.k{color:#5f6b85}
+tr.part td{background:var(--sheet-selected)}
+tr:not(.sep):hover td{background:#e6f4f1}
+.ok{color:var(--tone-ok);font-weight:600}.warn{color:var(--tone-warn);font-weight:600}.dz{color:var(--muted-foreground)}
+.chip{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:999px;background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--fg-amber-1);font-size:12px;font-weight:600}
+.cnum{width:56px;height:26px;border:1px solid var(--primary);border-radius:6px;text-align:right;padding:0 6px;font-variant-numeric:tabular-nums;background:#fff}
+td.act{text-align:right;width:120px}
+.who{display:inline-flex;gap:6px;align-items:center}
+.stat{font-size:12px;font-weight:600;border-radius:999px;padding:1px 8px}
+</style></head><body><div class="page"><div class="crumbs">Производство › Задания цеха › Сводные задания › Сводное задание РЗ-0021 · Резка проводов</div>
+<div class="page-head"><h1>Сводное задание РЗ-0021 · Резка проводов</h1><div class="tabs"><span class="on">Резка проводов</span><span class="">Печать маркировки</span><span class="">Резка трубок</span></div><span class="spacer"></span><button class="secondary">Печать листа</button><button class="secondary">Назначить…</button></div>
+<div class="panel"><dl class="facts"><div><dt>Проект</dt><dd>663К.2 · партия 4 шт</dd></div><div><dt>Сдано КБ</dt><dd>3 из 17</dd></div><div><dt>Выполнено</dt><dd>23 из 268 шт<span class="bar"><i style="width:9%"></i></span></dd></div><div><dt>Станок</dt><dd>Резка и зачистка ОБ.019</dd></div><div><dt>Оператор</dt><dd>Макарова Полина</dd></div><div><dt>Дата</dt><dd>08.12.2026, вт</dd></div><div><dt>Заказы</dt><dd>ПЗ-0085…ПЗ-0101</dd></div><div><dt>Статус</dt><dd><span class="stat" style="background:#e3f5f1;color:#0e6f68">В работе</span></dd></div></dl></div><div class="tw" style="height:520px;margin-top:12px"></div><div style="position:fixed;inset:0;background:rgba(0,26,24,.38);display:flex;align-items:flex-start;justify-content:center;padding-top:120px">
+<div class="page-window" style="width:580px;background:var(--card);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25);padding:18px">
+<div style="display:flex;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border)"><h2 style="margin:0;font-size:16px;font-weight:600;flex:1">Назначить: РЗ-0021 · Резка проводов</h2><button class="secondary small" aria-label="Закрыть">✕</button></div>
+<div class="m" style="font-size:13px;margin-bottom:14px">663К.2 · партия 4 шт · 67 строк · 17 КБ · 268 шт</div>
+<style>.f{display:grid;grid-template-columns:90px 1fr;gap:12px 12px;align-items:center}.f label{color:var(--muted-foreground);font-size:13px}
+select,.f input{height:34px;border:1px solid var(--border);border-radius:8px;padding:0 10px;background:#fff;width:100%}
+.seg{display:inline-flex;background:#e9eeee;border-radius:8px;padding:2px;gap:2px}.seg span{white-space:nowrap;padding:5px 12px;border-radius:6px;font-weight:600;font-size:13px;color:#4b5a58}.seg .on{background:#fff;color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.1);outline:2px solid var(--primary)}</style>
+<div class="f">
+<label>Оператор</label><select><option>Макарова Полина</option></select>
+<label>Дата</label><div style="display:flex;gap:8px;align-items:center"><div class="seg"><span>Сегодня, 07.12</span><span class="on">Завтра, 08.12</span></div><input type="text" value="08.12.2026" style="width:120px" aria-label="Другая дата"></div>
+<label>Станок</label><select><option>Резка и зачистка ОБ.019</option></select>
+</div>
+<div class="m" style="font-size:12px;margin-top:10px">Задание появится у оператора на 08.12.2026 (вт). Загрузка станка на эту дату: 2 задания.</div>
+<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border)"><button class="secondary">Отмена</button><button class="primary">Назначить на 08.12</button></div>
+</div></div></div></body></html>

@@ -13,12 +13,14 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (Principal, production_edit_principal, production_overview_principal,
                                   production_view_principal, production_view_work_principal, section_allowed)
-from .api import (MachineBindingPayload, production_uow_factory, techcards_uow_factory, cutting_current_cards,
+from .api import (MachineBindingPayload, production_read_uow_factory, production_uow_factory, techcards_uow_factory,
+                  cutting_current_cards,
                   cutting_refresh_cards, mark_stale_etk, _performer, _replay_key, MaterialInputPayload,
                   pinned_card, _item_index, TechcardStatus)
 from . import cutting_queue
 from .application import ConcurrentProductionUpdate, UnitOfWork
-from .cutting_application import assign_group, check_access, describe_group, split_group, revalidate_group, refresh_group_etk
+from .cutting_application import (assign_group, assign_options, check_access, describe_group, split_group,
+                                  revalidate_group, refresh_group_etk)
 from .domain import ProductionValidationError
 from .resource_assignments import MachineBinding
 from .resource_claims import ResourceConflict
@@ -100,6 +102,7 @@ class GroupAssignPayload(VersionPayload):
     operator_ids: list[UUID] = Field(min_length=1, max_length=100)
     requested_start: datetime | None = None
     machine_bindings: dict[UUID, list[MachineBindingPayload]] = Field(default_factory=dict, max_length=100)
+    machine_id: UUID | None = None  # one physical unit for every row (combined group): bindings per КБ from its ETK
 
 
 class SplitPayload(VersionPayload):
@@ -114,7 +117,19 @@ def assign(group_id: UUID, payload: GroupAssignPayload,
     bindings = {identifier: tuple(MachineBinding(item.etk_position, item.machine_id) for item in items)
                 for identifier, items in payload.machine_bindings.items()}
     return {"group": _handle(lambda: assign_group(group_id, payload.version, payload.operator_ids,
-            payload.requested_start, bindings, principal.actor, now, factory()))}
+            payload.requested_start, bindings, principal.actor, now, factory(), machine_id=payload.machine_id))}
+
+
+@router.get("/{group_id}/assign-options")
+def group_assign_options(group_id: UUID, principal: Annotated[Principal, Depends(production_edit_principal)],
+                         factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)]):
+    """«Назначить…»: operators of the group's site, machines of the model its КБ need, the machine to preselect."""
+    with factory() as uow:
+        group = uow.cutting.get(group_id)
+        if group is None:
+            raise HTTPException(404, "Группа не найдена")
+        _handle(lambda: check_access(group, uow, principal.actor))
+        return assign_options(group, uow)
 
 
 @router.post("/{group_id}/split")
@@ -169,6 +184,13 @@ class GroupSubmitPayload(VersionPayload):
     rows: list[GroupOutputPayload] = Field(min_length=1, max_length=1000)
 
 
+class GroupLinePayload(VersionPayload):
+    """«Готово» (quantity > 0) / «Вернуть» (quantity < 0) on one line of a combined group."""
+    member_id: UUID
+    line_key: str = Field(min_length=1, max_length=64)
+    quantity: int = Field(ge=-1_000_000, le=1_000_000)
+
+
 class GroupDowntimePayload(VersionPayload):
     reason: DowntimeReason
     comment: str = Field(default="", max_length=COMMENT_LIMIT)
@@ -202,6 +224,18 @@ def submit_group_work(group_id: UUID, payload: GroupSubmitPayload,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
     on_behalf_of: UUID | None = None):
     return _work_action(group_id, payload, "submit", principal, now, factory, idempotency_key, on_behalf_of)
+
+
+@router.post("/{group_id}/line")
+def line_group_work(group_id: UUID, payload: GroupLinePayload,
+    principal: Annotated[Principal, Depends(production_view_work_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
+    on_behalf_of: UUID | None = None):
+    if _replay_key(idempotency_key) is None:
+        raise HTTPException(422, "Нужен ключ повтора")
+    return _work_action(group_id, payload, "line", principal, now, factory, idempotency_key, on_behalf_of)
 
 
 @router.post("/{group_id}/downtime/start")

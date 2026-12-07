@@ -233,6 +233,60 @@ still do). A key of one kind never equals a key of another, so a group never mix
 proposal add `kind` (`cut|labels|tubes`) and `kind_name`. Launch-ready runs items sharing any proposed group in one
 transaction.
 
+## Сводное задание: combined group per kind and machine (owner 07.12.2026)
+
+Recipe version 3 (`cutting_batch.py`). Identity `{version: 3, kind, project, site, machine}` — `machine` is the
+`equipment_model_id`, else the inventory number, of the PF's own «Оборудование»; the stored `group.recipe` is exactly
+that identity and `recipe_key == digest(recipe)` (the project rename recomputes it). A member stays a whole PF; its
+`row_snapshot` carries `lines` (one per wire / tube / mark of its own ETK operations, key `"{etk_position}:{index}"`,
+`per_unit` = pieces per PF unit), `line_recipe_key`, `machine {key, label}`, `etk_codes`, `pf_per_assembly`,
+`pieces_per_assembly`, `cut_length_mm` (first line, compat), `labels: []`, `cables_per_assembly: "1"`.
+`blank_quantity` = Σ per_unit × PF units. `task_changed` compares a v3 member with its own row (codes, unit factor).
+
+Which path (`cutting._preferred_recipe`): a coax-only PF (`coaxCut`/`coaxCutTut`: 708К / 831К) keeps the strict
+recipe (versions 1/2) — its queue and ОБ.019 flow read it. Any other preparation PF goes combined; a PF the combined
+path refuses (kinds mixed in one PF) still groups by the strict recipe when that accepts it, else the combined reason
+is the refusal. Refusals: kinds mixed (`MIXED`), ops on different machines, several wire cuts in the ETK and this one
+without routed `wires` («провода операции №n не разведены» — the global list is never copied). Missing strip mode,
+length or material only add a line warning «нет в ЭТК: …». Existing groups keep their path by `recipe_version`
+(`recipe_for_operation(version=…)`, `_baseline_key`); «Обновить из ЭТК» / restructure of an unstarted strict group
+regroups its rows into the combined group (the group adopts the key when all its rows move).
+
+Reads: for `recipe_version === 3` the group adds `machine {model, label, unit_id, unit_label} | null`,
+`progress {kb_done, kb_total, pieces_done, pieces_total}`, `lines` (all active members' lines in work order:
+cut — wire → strip A → strip B → marking → length DESC → project → КБ → task; tubes — material → length DESC → КБ;
+labels — material → КБ → place; КБ numbers sort numerically) and per row `lines` + `kb_done`. A line:
+`member_id, task_id, task_number, item, item_name, project, key, kind, setup_key, setup_change, setup_text, art, name,
+length_mm, strip_a/strip_b {length_mm, mode} | null, marking, text, place, plan, done, left, returnable, warnings`
+(`returnable` — pieces «Вернуть» may take back: done above (good + defects of the КБ) × per_unit).
+
+Actions:
+- `POST /api/production/cutting-groups/{id}/line` `{version, member_id, line_key, quantity}`, `Idempotency-Key`
+  required → `{group, outputs}`. Only in the group's active session (not paused). Adds `quantity` (negative —
+  «Вернуть») to `production_cutting_line_progress` capped at the line plan, never below 0 nor below what the КБ already
+  handed in (good + defects) × per_unit — a return stops there; a no-op refuses («Строка уже выполнена» / «Нечего
+  вернуть» / «Эти отрезки уже сданы в КБ»). Sets handed in through the КБ window (`submit`: «Брак…» defects and good
+  typed there) count as made pieces: every line of that КБ gains per_unit × sets, capped at plan, in the same
+  transaction. The КБ's whole units covered by all its
+  lines (min ⌊done ÷ per_unit⌋) not yet posted go through the group submission as good output (no material inputs).
+  A replayed key returns the recorded result.
+- `GET /api/production/cutting-groups/{id}/assign-options` → `{operators [{id, name}], machines [{id, label, model}],
+  default_machine_id}` — machines of the model the КБ need on the group's site.
+- `POST /{id}/assign` gains optional `machine_id`: each member binds every ETK position whose required model is that
+  unit's model (positions differ between КБ); a КБ whose ETK needs no machine is skipped (assigned without one); a КБ
+  needing another model is refused by name; a machine no КБ needs is refused. Without `machine_id` the group is
+  assigned without machines. Explicit `machine_bindings` of a row win. Group start compares the SET of bound machines
+  of the bound КБ only. The screen asks for a machine only when the group names a machine model and options exist.
+
+Coax stays strict: a PF holding `coaxCut`/`coaxCutTut` always takes the strict recipe (v1/v2), whatever else it holds;
+another PF of an ETK with a coax cut goes combined only when the strict recipe refuses it — so refresh/restructure
+(`version=None`) never moves a 708К / 831К group into v3. The group machine is the first «Оборудование» row the
+resource resolver reads as a machine (`is_machine_row`; supporting equipment skipped).
+
+Until the machine side reads lines (W5): v3 groups are not rows of «Очередь резки» and its «Готово» refuses their PFs
+(«Сводное задание … сдают на его карточке»); ОБ.019 transfer/setup finds no wire nominal in a v3 recipe and refuses
+with its own «В группе нет резки провода».
+
 ## Restructure unstarted tasks in place (owner 20.11)
 
 `restructure_project` (whole project, CLI); per group over HTTP through `refresh-etk` above — both use `rebuild_task`:

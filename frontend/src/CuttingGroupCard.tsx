@@ -5,7 +5,7 @@ import { PageWindow } from "./PageWindow";
 import { formatMoment, formatNumber } from "./format";
 import { machineControlApi, type CuttingMachineRun } from "./machineControlApi";
 import { windowText } from "./productionGraph";
-import { cuttingLabels, cuttingRows, cuttingState, cuttingLabelsPage, cuttingLabelsTitle, cuttingKindTitle, cuttingLook, cuttingProjects, labelTotals, machineGood, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type MarkingProgress, type CuttingLabel, type CuttingMember, type CuttingSubmission, type CuttingWorkResult, type TubeTotal } from "./cuttingGroups";
+import { cuttingLabels, cuttingRows, cuttingState, cuttingLabelsPage, cuttingLabelsTitle, cuttingKindTitle, cuttingLook, cuttingProjects, batchLines, taskRange, type CuttingKind, type CuttingLine, labelTotals, machineGood, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type MarkingProgress, type CuttingLabel, type CuttingMember, type CuttingSubmission, type CuttingWorkResult, type TubeTotal } from "./cuttingGroups";
 import { clock, useNow, workedSeconds } from "./productionTime";
 import { DOWNTIME_REASONS, type DowntimeReason } from "./downtimeApi";
 import type { MarkSerialRange } from "./markSerial";
@@ -14,6 +14,7 @@ import { openPrintDocument } from "./print";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
 import { MarkingOutsideWindow } from "./MarkingOutsideWindow";
+import { CuttingAssignWindow, CuttingBatchTable } from "./CuttingBatchTable";
 import "./cuttingGroups.css";
 
 const rowKey = (row: CuttingMember) => row.id;
@@ -35,7 +36,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const [group, setGroup] = useState(initialGroup);
   useEffect(() => setGroup(initialGroup), [initialGroup]);
   const rows = cuttingRows(group);
-  const [view, setView] = useState<"" | "submit" | "instruction" | "labels" | "downtime" | "remaining" | "outside">("");
+  const [view, setView] = useState<"" | "submit" | "instruction" | "labels" | "downtime" | "remaining" | "outside" | "assign">("");
   const look = cuttingLook(group);
   const canPrint = useCanPrint();
   // «Печать этикеток»: printed / remaining per КБ from the print queue; reloaded after the print window closes.
@@ -78,7 +79,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     finally { inFlight.current = false; setPending(false); }
   }
   // «Готово» по строке (владелец 20.11): годные одной КБ уходят общей сдачей группы с одной строкой; брак — окно «Брак…».
-  const perRow = look === "cut" || look === "mixed";
+  const batch = look === "batch";
+  const perRow = look === "cut" || look === "mixed" || batch;
   const [rowQty, setRowQty] = useState<Record<string, string>>({});
   const rowRetry = useRef<Record<string, { payload: string; key: string }>>({});
   const left = (row: CuttingMember) => Math.max(0, Number(row.operation_quantity) - Number(row.good) - Number(row.defects));
@@ -94,10 +96,22 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     const key = rowRetry.current[row.id].key;
     void act(() => productionApi.submitCuttingGroup(group.id, group.version, result, { onBehalfOf, key }));
   }
+  // Combined group: «Готово» / «Вернуть» per line; the same payload retried keeps its key (a lost reply never posts twice).
+  const lineRetry = useRef<Record<string, { payload: string; key: string }>>({});
+  function lineDone(line: CuttingLine, quantity: number) {
+    const body = { version: group.version, member_id: line.member_id, line_key: line.key, quantity };
+    const payload = JSON.stringify(body);
+    const id = `${line.member_id}:${line.key}`;
+    if (lineRetry.current[id]?.payload !== payload) lineRetry.current[id] = { payload, key: crypto.randomUUID() };
+    const key = lineRetry.current[id].key;
+    void act(async () => ({ ...(await productionApi.cuttingGroupLine(group.id, body, { onBehalfOf, key })), outputs: [] }));
+  }
   const [instructionId, setInstructionId] = useState(rows[0]?.id ?? "");
   const instruction = rows.find((row) => row.id === instructionId) ?? rows[0];
   if (!rows.length) return null;
   const done = rows.every((row) => row.state === "done");
+  const lines = batch ? batchLines(group) : [];
+  const batchKind = group.kind ?? "cut";
   const progressOf = (row: CuttingMember) => progress?.rows.find((item) => item.task_id === row.task_id);
   const working = !readOnly && !done && ownsSession && session?.status === "В работе" && !group.partial_view;
   // Почему «Готово» по строке недоступно: видна не вся группа — сдают на полной карточке; группу ведёт другой — его
@@ -147,7 +161,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const labelSum = look === "labels" ? labelTotals(rows, progress) : null;
   const labelHint = labelSum && labelSum.remaining > 0 && cuttingProjects(rows).length > 1 ? sharesText(labelSum.projects) : "";
   const doneCount = rows.filter((row) => row.state === "done").length;
-  const summary = look === "labels" || look === "tubes";
+  const summary = look === "labels" || look === "tubes" || batch;
   const tubeColumns: DataColumn<(typeof tubeRows)[number]>[] = [
     { key: "item", title: "КБ", value: (row) => row.item, render: (row) => <b>{row.item}</b> },
     { key: "material", title: "Материал", value: (row) => row.material, grow: true },
@@ -168,8 +182,13 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     { key: "state", title: "Состояние", value: (row) => cuttingState[row.state] },
     ...doneColumns,
   ];
-  const title = look === "mixed" ? `Резка · ${group.project} · ПФ-1 Заготовки · ${rows.length} КБ`
-    : `${cuttingKindTitle[look]} · ${group.project} · ${rows.length} КБ`;
+  const pieces = group.progress;
+  const kbDone = group.progress?.kb_done ?? doneCount;
+  const kbTotal = group.progress?.kb_total ?? rows.length;
+  const batchTitle = `${cuttingKindTitle[batchKind]} · ${group.project} · ${rows.length} КБ`;
+  const sizes = [...new Set(rows.map((row) => row.assembly_quantity))];
+  const title = batch ? batchTitle : look === "mixed" ? `Резка · ${group.project} · ПФ-1 Заготовки · ${rows.length} КБ`
+    : `${cuttingKindTitle[look as CuttingKind]} · ${group.project} · ${rows.length} КБ`;
   return <section className={`mo-card cutting-group${done ? " done" : ""}`} aria-label={title}>
     <div className="mo-h">
       <div className="mo-name"><h2><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setView("instruction")}>{title}</button></h2><small>{group.number} · {group.site}</small></div>
@@ -184,6 +203,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
             : <button type="button" className="secondary" disabled={disabled || !ownsSession || group.partial_view} aria-haspopup="dialog"
               onClick={() => { setError(""); setView("downtime"); }}>Простой</button>}
         </>}
+        {batch && master && !readOnly && !done && !session && group.state === "open" && <button type="button" className="secondary" disabled={disabled}
+          aria-haspopup="dialog" onClick={() => setView("assign")}>Назначить…</button>}
         {canRefreshEtk && !readOnly && group.state === "open" && group.etk_stale && <button type="button" className="secondary" disabled={disabled}
           onClick={() => void act(async () => ({ ...(await productionApi.refreshCuttingGroupEtk(group.id, group.version)), outputs: [] }))}>Обновить из ЭТК</button>}
         <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setView("instruction")}>{summary ? "Подробно" : "Инструкция"}</button>
@@ -194,9 +215,21 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         {(look === "mixed" || look === "labels") && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setView("labels")}>Этикетки группы</button>}
       </div>
     </div>
+    {batch && <dl className="cutting-facts" aria-label="Сводка группы">
+      <div><dt>Проект</dt><dd>{group.project}{sizes.length === 1 ? ` · партия ${formatNumber(sizes[0])} шт` : ""}</dd></div>
+      <div><dt>Заказы</dt><dd>{taskRange(rows)}</dd></div>
+      <div><dt>Сдано КБ</dt><dd>{kbDone} из {kbTotal}</dd></div>
+      {pieces && <div><dt>Выполнено</dt><dd>{formatNumber(pieces.pieces_done)} из {formatNumber(pieces.pieces_total)} шт
+        <progress className="cutting-bar" max={pieces.pieces_total || 1} value={pieces.pieces_done} aria-label="Выполнено штук" /></dd></div>}
+      <div><dt>Станок</dt><dd>{group.machine?.label ?? "—"}{group.machine?.unit_label ? ` · ${group.machine.unit_label}` : ""}</dd></div>
+      <div><dt>Оператор</dt><dd>{session?.operator_name || "—"}</dd></div>
+      <div><dt>Дата</dt><dd>{windowText(group.planned_start, group.planned_finish)}</dd></div>
+      <div><dt>Статус</dt><dd>{done ? "Выполнено" : session ? (session.status === "Пауза" ? "На простое" : "В работе") : cuttingState[rows[0].state]}</dd></div>
+    </dl>}
+    {batch && <CuttingBatchTable kind={batchKind} lines={lines} canAct={!readOnly && !done} pending={disabled} waitHint={waitHint} onLine={lineDone} />}
     <div className="mo-s mo-plan">План {windowText(group.planned_start, group.planned_finish)} {master && <> · норма {formatNumber(group.norm_seconds / 60)} мин</>}</div>
-    <div className="mo-s">{done ? "Выполнено" : summary ? `Сдано КБ: ${doneCount} из ${rows.length}`
-      : `Осталось: ${rows.reduce((total, row) => total + left(row), 0)} шт`}</div>
+    {!batch && <div className="mo-s">{done ? "Выполнено" : summary ? `Сдано КБ: ${doneCount} из ${rows.length}`
+      : `Осталось: ${rows.reduce((total, row) => total + left(row), 0)} шт`}</div>}
     {look === "labels" && <dl className="cutting-totals" role="group" aria-label="Этикетки группы, шт">
       <div><dt>Всего этикеток, шт</dt><dd>{labelSum ? formatNumber(labelSum.total) : "—"}</dd></div>
       <div><dt>Напечатано, шт</dt><dd>{labelSum ? formatNumber(labelSum.printed) : "—"}</dd></div>
@@ -220,13 +253,15 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {view === "labels" && <GroupLabels key={`${group.id}:${group.version}`} group={group} close={() => setView("")} />}
     {view === "remaining" && <MarkingPrintWindow source={{ group_id: group.id, version: group.version }} remaining title={`${group.project} · ${group.number}`}
       close={() => { setView(""); setProgressTick((tick) => tick + 1); }} />}
+    {view === "assign" && <CuttingAssignWindow group={group} close={() => setView("")} onAssigned={setGroup}
+      summary={`${group.project} · ${lines.length} строк · ${rows.length} КБ · ${formatNumber(group.progress?.pieces_total ?? 0)} шт`} />}
     {view === "outside" && <MarkingOutsideWindow group={group} close={() => setView("")} onChange={() => setProgressTick((tick) => tick + 1)} />}
     {view === "instruction" && instruction && <PageWindow label={summary ? "Подробно по КБ" : "Инструкция группы резки"} width={1400} close={() => setView("")}>
       <div className="panel cutting-group-instruction">
       {error && <div className="error-banner" role="alert">{error}</div>}
       {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
       {perRow && !readOnly && waitHint && <div className="warning-inline">{waitHint}</div>}
-      {look === "tubes"
+      {look === "batch" ? null : look === "tubes"
         ? <DataTable rows={tubeRows} columns={tubeColumns} rowKey={(row) => row.id} label="Трубки по КБ" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
         : <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look]} rowKey={rowKey} label={look === "labels" ? "Этикетки по КБ группы" : "КБ группы резки"} compactBelow={Infinity} pageSize={1000} phoneCards={false} />}
       <label className="cutting-instruction-picker">КБ<select value={instruction.id} onChange={(event) => setInstructionId(event.target.value)}>

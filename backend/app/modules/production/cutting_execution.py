@@ -8,13 +8,14 @@ from sqlalchemy import select
 
 from app.modules.fulfillment.domain import FulfillmentStatus
 from .application import ConcurrentProductionUpdate, lock_reflow_projects, record_fact
-from .cutting import cutting_project_label, digest
+from .cutting import BATCH_RECIPE_VERSION, cutting_project_label, digest
 from .cutting_application import audit, check_access, describe_group, locked_group, row_behind
 from .cutting_infrastructure import CuttingActionRow, CuttingOutputRow, CuttingWorkRow
 from .domain import ProductionStatus, ProductionValidationError
 from .downtime import Downtime, DowntimeReason
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
 from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, operation_quantity, record_work_output
+from .cutting_batch import units_ready
 from .traceability import MaterialInput, WorkSession, WorkStatus
 from .worklog import WorkEvent
 
@@ -36,7 +37,7 @@ def _members(group, worker, uow):
     return result
 
 
-def _same_machines(members, worker, uow):
+def _same_machines(group, members, worker, uow):
     if getattr(uow, "resources", None) is None:
         return
     from .resource_assignment_infrastructure import ResourceAllocationMemberRow, ResourceAllocationMachineRow
@@ -48,9 +49,12 @@ def _same_machines(members, worker, uow):
             ResourceAllocationMemberRow.current.is_(True)))
         if allocation is None:
             raise ProductionValidationError("Назначьте исполнителя и оборудование всей группы")
-        bindings.append(set(uow.session.execute(select(
-            ResourceAllocationMachineRow.etk_position, ResourceAllocationMachineRow.machine_id,
-        ).where(ResourceAllocationMachineRow.allocation_id == allocation.allocation_id)).all()))
+        # The SET of machines only: ETK positions differ between КБ of a combined group (owner 07.12).
+        bindings.append(set(uow.session.scalars(select(ResourceAllocationMachineRow.machine_id).where(
+            ResourceAllocationMachineRow.allocation_id == allocation.allocation_id))))
+    if group.recipe_version == BATCH_RECIPE_VERSION:
+        # A КБ whose ETK needs no machine is assigned without one (`machine_bindings`): only the bound КБ must agree.
+        bindings = [binding for binding in bindings if binding]
     if any(binding != bindings[0] for binding in bindings[1:]):
         raise ProductionValidationError("Для общей резки назначьте одинаковое оборудование всем КБ")
 
@@ -66,7 +70,7 @@ def _start(group, members, actor, worker, now, key, uow):
         raise ProductionValidationError("КБ группы уже начата другим исполнителем")
     if all(uow.outputs.total_for_operation(op.id) >= operation_quantity(task, op) for _, task, op in members):
         raise ProductionValidationError("Группа уже выполнена")
-    _same_machines(members, worker, uow)
+    _same_machines(group, members, worker, uow)
     _, task, operation = next((member, task, op) for member, task, op in members
                               if uow.outputs.total_for_operation(op.id) < operation_quantity(task, op))
     session = WorkSession.start(task.id, operation.id, worker.id, now)
@@ -102,7 +106,7 @@ def _materials(task, values, uow):
     return materials
 
 
-def _submit(group, members, work, session, payload, actor, worker, now, key, uow):
+def _submit(group, members, work, session, payload, actor, worker, now, key, uow, *, fill_lines=True):
     if session.status is not WorkStatus.ACTIVE:
         raise ProductionValidationError("Сначала закончите простой группы")
     rows = payload["rows"]
@@ -143,6 +147,8 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
         uow.session.flush()
         uow.session.add(CuttingOutputRow(output_id=output.id, session_id=session.id,
                                         member_id=member.id, action_key=key))
+        if fill_lines and group.recipe_version == BATCH_RECIPE_VERSION:
+            fill_member_lines(member, operation_quantity(task, op), uow.outputs.total_for_operation(op.id), now, uow)
         results.append({"member_id": str(member.id), "output_id": str(output.id),
                         "box_id": str(box.id), "box_number": box.number})
     work.accounted_seconds = elapsed
@@ -150,6 +156,75 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
         uow.work.save(session.complete(now))
         work.closed = True
     return results
+
+
+def fill_member_lines(member, target, posted, now, uow):
+    """Sets handed in through the КБ window («Брак…»: defects, and good typed there) of a combined group member count as
+    made pieces (owner 07.12): every line of the member is raised to what the КБ has handed in in total (good + defects)
+    × per_unit, capped at its plan — the lines never fall behind the КБ, so its remaining sets can still be ticked and
+    posted; a line already ahead (pieces cut for a set not yet handed in) keeps its count."""
+    lines = member.row_snapshot.get("lines") or []
+    if not lines or posted <= 0:
+        return
+    done = uow.cutting.line_progress([member.id])
+    for line in lines:
+        per_unit = Decimal(line["per_unit"])
+        current = done.get((member.id, line["key"]), Decimal(0))
+        new = line_floor(per_unit, target, posted)
+        if new > current:
+            uow.cutting.set_line_progress(member.id, line["key"], new, now)
+
+
+def line_floor(per_unit, target, posted):
+    """Pieces of a line «Вернуть» may not go below: what the КБ already handed in (good + defects) × per_unit."""
+    return min(per_unit * target, posted * per_unit)
+
+
+def _line(group, members, work, session, payload, actor, worker, now, key, uow):
+    """«Готово» / «Вернуть» on one line of a combined group: adds `quantity` pieces to the line, capped at its plan and
+    never below 0 nor below what the КБ already handed in (good + defects, `line_floor`). The КБ's whole units the lines
+    now cover (min over its lines of ⌊done ÷ per_unit⌋) that are not yet posted go through `_submit` as good output of
+    that КБ."""
+    if group.recipe_version != BATCH_RECIPE_VERSION:
+        raise ProductionValidationError("Построчно сдаётся только сводное задание")
+    if session.status is not WorkStatus.ACTIVE:
+        raise ProductionValidationError("Сначала закончите простой группы")
+    found = {str(member.id): (member, task, op) for member, task, op in members}.get(str(payload["member_id"]))
+    if found is None:
+        raise ProductionValidationError("Этого КБ нет в задании")
+    member, task, operation = found
+    lines = member.row_snapshot.get("lines") or []
+    line = next((item for item in lines if item["key"] == payload["line_key"]), None)
+    if line is None:
+        raise ProductionValidationError("Строки нет у этого КБ")
+    quantity = Decimal(str(payload["quantity"]))
+    if not quantity.is_finite() or quantity == 0 or quantity != quantity.to_integral_value():
+        raise ProductionValidationError("Укажите целое число штук")
+    target = operation_quantity(task, operation)
+    per_unit = Decimal(line["per_unit"])
+    plan = per_unit * target
+    done = uow.cutting.line_progress([member.id])
+    current = done.get((member.id, line["key"]), Decimal(0))
+    posted = uow.outputs.total_for_operation(operation.id)
+    floor = line_floor(per_unit, target, posted)
+    if quantity > 0:
+        new = min(plan, current + quantity)
+    else:
+        # A return stops at what the КБ handed in; it never raises a line that lags behind it.
+        new = max(Decimal(0), current + quantity, min(floor, current))
+    if new == current:
+        if quantity > 0:
+            raise ProductionValidationError("Строка уже выполнена")
+        raise ProductionValidationError("Эти отрезки уже сданы в КБ — вернуть нельзя" if current > 0 else "Нечего вернуть")
+    uow.cutting.set_line_progress(member.id, line["key"], new, now)
+    progress = {key: value for (owner, key), value in done.items() if owner == member.id}
+    progress[line["key"]] = new
+    ready = min(units_ready(lines, progress), target)
+    if ready <= posted:
+        return []
+    return _submit(group, members, work, session, {"rows": [{
+        "member_id": str(member.id), "good_quantity": str(ready - posted), "defect_quantity": "0"}]},
+        actor, worker, now, key, uow, fill_lines=False)
 
 
 def _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow):
@@ -221,6 +296,8 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
                 raise ProductionValidationError("Группа не начата этим исполнителем")
             if action == "submit":
                 outputs = _submit(group, members, work, session, payload, actor, worker, now, key, uow)
+            elif action == "line":
+                outputs = _line(group, members, work, session, payload, actor, worker, now, key, uow)
             else:
                 _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow)
         group.version += 1

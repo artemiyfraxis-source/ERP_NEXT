@@ -10,7 +10,7 @@ from sqlalchemy import (JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Fo
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
-from .cutting import CuttingRecipe, digest
+from .cutting import BATCH_RECIPE_VERSION, CuttingRecipe, digest
 from .domain import ProductionStatus, ProductionValidationError
 
 
@@ -91,6 +91,38 @@ class CuttingOutputRow(Base):
     session_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_cutting_work.session_id", ondelete="RESTRICT"), nullable=False)
     member_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_cutting_members.id", ondelete="RESTRICT"), nullable=False)
     action_key: Mapped[str] = mapped_column(String(255), ForeignKey("production_cutting_actions.key", ondelete="RESTRICT"), nullable=False)
+
+
+class CuttingLineProgressRow(Base):
+    """Pieces cut on one line of a combined group member (owner 07.12, «Готово» per row). Progress never lives in the
+    member's row_snapshot: `place` compares the snapshot to see a change. Capped at the line's plan by the application."""
+    __tablename__ = "production_cutting_line_progress"
+    __table_args__ = (CheckConstraint("done >= 0", name="ck_cutting_line_progress_done"),)
+    member_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_cutting_members.id", ondelete="CASCADE"),
+                                            primary_key=True)
+    line_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    done: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+def blank_quantity(task, recipe_row, operation_id):
+    """Pieces of one member: a combined member — Σ per_unit of its lines × its PF units; strict — cables × assemblies."""
+    if "lines" in recipe_row:
+        return Decimal(task.operation_units(operation_id)) * sum(
+            (Decimal(line["per_unit"]) for line in recipe_row["lines"]), Decimal(0))
+    return task.quantity * Decimal(recipe_row["cables_per_assembly"])
+
+
+def member_route(group, member):
+    """(ETK operation codes, PF units per assembly) a member was grouped with: a combined group (version 3) has no common
+    route — each member keeps its own in its row; a strict group has one. None — unknown: a strict row (split or
+    cancelled) left in a group that later took the combined key."""
+    if group.recipe_version == BATCH_RECIPE_VERSION:
+        row = member.row_snapshot or {}
+        if "etk_codes" not in row or "pf_per_assembly" not in row:
+            return None
+        return list(row["etk_codes"]), Decimal(row["pf_per_assembly"])
+    return [op["code"] for op in group.recipe["operations"]], Decimal(group.recipe["pf_per_assembly"])
 
 
 class SqlAlchemyCuttingRepository:
@@ -206,7 +238,7 @@ class SqlAlchemyCuttingRepository:
         The caller deactivated any other active membership of the PF and holds the project/group/task locks."""
         snapshot = {**recipe.row, "document": deepcopy(document), "validated_card_version": card_version,
                     "techcard_revision": task.techcard_revision}
-        blanks = task.quantity * Decimal(recipe.row["cables_per_assembly"])
+        blanks = blank_quantity(task, recipe.row, recipe.operation_id)
         row = self.session.scalar(select(CuttingMemberRow).where(
             CuttingMemberRow.group_id == group.id, CuttingMemberRow.operation_id == recipe.operation_id))
         if row is None:
@@ -254,7 +286,7 @@ class SqlAlchemyCuttingRepository:
             group.version += 1
         self.session.add(CuttingMemberRow(id=uuid4(), group_id=group.id, task_id=task.id,
             operation_id=recipe.operation_id, position=max((m.position for m in self.members(group.id, active=False)), default=0) + 1,
-            assembly_quantity=task.quantity, blank_quantity=task.quantity * Decimal(recipe.row["cables_per_assembly"]),
+            assembly_quantity=task.quantity, blank_quantity=blank_quantity(task, recipe.row, recipe.operation_id),
             row_snapshot={**recipe.row, "document": deepcopy(document), "validated_card_version": card_version,
                           "techcard_revision": task.techcard_revision}, state="active"))
         self.session.flush()
@@ -276,9 +308,10 @@ class SqlAlchemyCuttingRepository:
                 continue
             if task.status is not ProductionStatus.CANCELLED:
                 operation = task.operation(member.operation_id)
-                if (task.quantity != member.assembly_quantity or operation.inputs
-                        or [op.code for op in operation.etk_ops] != [op["code"] for op in group.recipe["operations"]]
-                        or Decimal(task.unit_factors[operation.id]) != Decimal(group.recipe["pf_per_assembly"])):
+                route = member_route(group, member)
+                if (task.quantity != member.assembly_quantity or operation.inputs or route is not None and (
+                        [op.code for op in operation.etk_ops] != route[0]
+                        or Decimal(task.unit_factors[operation.id]) != route[1])):
                     raise ProductionValidationError("Маршрут или тираж группы резки изменился — сначала отделите строку")
                 if (task.techcard_revision != previous_revision
                         and task.techcard_revision != member.row_snapshot.get("techcard_revision")
@@ -299,6 +332,21 @@ class SqlAlchemyCuttingRepository:
             if group.state == "open":
                 group.state, group.started_at = "frozen", now
                 group.version += 1
+
+    def line_progress(self, member_ids):
+        """{(member id, line key): pieces done} of the given members."""
+        if not member_ids:
+            return {}
+        return {(row.member_id, row.line_key): Decimal(row.done) for row in self.session.scalars(
+            select(CuttingLineProgressRow).where(CuttingLineProgressRow.member_id.in_(tuple(member_ids))))}
+
+    def set_line_progress(self, member_id, line_key, done, now):
+        row = self.session.get(CuttingLineProgressRow, (member_id, line_key))
+        if row is None:
+            self.session.add(CuttingLineProgressRow(member_id=member_id, line_key=line_key, done=done, updated_at=now))
+        else:
+            row.done, row.updated_at = done, now
+        self.session.flush()
 
     def preserve_task(self, task_id):
         return self.session.scalar(select(CuttingMemberRow.id).where(CuttingMemberRow.task_id == task_id).limit(1)) is not None

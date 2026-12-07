@@ -40,6 +40,7 @@ from app.shared.identity import Actor
 from .application import ConcurrentProductionUpdate, UnitOfWork, launch_task
 from .board import BOARD_KEY_PREFIX, CardSnapshot, launch_command, _open_card, run_of, unlaunched_cards
 from .cutting import cutting_recipes, digest
+from .cutting_batch import machine_rows
 from .cutting_application import describe_group
 from .domain import ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, unit_factors
 from .launchable import ReadyCard, launch_operations, preview_operations
@@ -188,7 +189,8 @@ def preview_cutting(command: LaunchReadyCommand, uow, ready: Sequence[ReadyCard]
         try:
             quantity = run_of(card, item.quantity)
             operations = launch_operations(card.route.steps, quantity)
-            recipes, reasons = cutting_recipes(card.project, site, card.document, operations)
+            recipes, reasons = cutting_recipes(card.project, site, card.document, operations,
+                                               machine_row=machine_rows(uow))
         except ProductionValidationError as error:
             recipes, reasons = [], [(None, str(error))]
         if not recipes:
