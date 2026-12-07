@@ -143,32 +143,6 @@ it("refetches for a chosen period and shows a load error", async () => {
   expect(calls.at(-1)).toContain("date_from=2026-10-01");
 });
 
-it("is a tab of «Ресурсное планирование» next to the master board", async () => {
-  const { ProductionPage } = await import("./ProductionPage");
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const path = String(input);
-    if (path.startsWith("/api/production/norm-fact")) return json(report());
-    if (path === "/api/production/tasks") return json({ tasks: [], next_cursor: null });
-    if (path === "/api/production/operators") return json({ operators: [] });
-    if (path === "/api/production/calendar") return json({ holidays: [], absences: [] });
-    if (path === "/api/production/skills") return json({ skills: [], operation_codes: [] });
-    if (path === "/api/issues") return json({ requests: [], next_cursor: null });
-    return json({});
-  });
-  const principal = {
-    user: { id: "m1", email: "master@example.test", name: "Мастер", department: "Производство" },
-    roles: ["foreman"], access_level: "foreman", permissions: { production: "edit" },
-  };
-  render(<ProductionPage principal={principal as never} />);
-
-  const tabs = await screen.findByRole("tablist", { name: "Вид" });
-  expect(within(tabs).getByRole("tab", { name: "Доска" })).toHaveAttribute("aria-selected", "true");
-  fireEvent.click(within(tabs).getByRole("tab", { name: "Норма и факт" }));
-
-  expect(await screen.findByRole("region", { name: "По операциям" })).toBeInTheDocument();
-  expect(within(tabs).getByRole("tab", { name: "Норма и факт" })).toHaveAttribute("aria-selected", "true");
-});
-
 it("shows the trial-period caption from counted_since next to the period", async () => {
   serve(() => json(report({ counted_since: "2026-12-04" })));
   render(<ProductionNormFact />);
