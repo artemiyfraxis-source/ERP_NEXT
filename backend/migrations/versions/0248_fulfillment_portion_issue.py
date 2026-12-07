@@ -34,7 +34,7 @@ import sqlalchemy as sa
 
 
 revision: str = "0248_fulfillment_portion_issue"
-down_revision: str | None = "0246_archive_factory_numbers"
+down_revision: str | None = "0247_qc_review_defects"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 DESTRUCTIVE = False

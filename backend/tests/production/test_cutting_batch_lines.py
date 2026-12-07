@@ -93,8 +93,8 @@ def test_multi_wire_pf_gives_one_line_per_wire_with_its_own_length_strip_and_cou
     assert [(line["key"], line["art"], line["length_mm"], line["qty"], line["per_unit"]) for line in lines] == [
         ("1:1", "НВ4 0,75 белый", "220", "2", "2"), ("1:2", "НВ4 0,75 желтый", "180", "1", "1")]
     assert lines[0]["strip_a"] == {"length_mm": "6", "mode": ""} and lines[0]["strip_b"] == {"length_mm": "6", "mode": ""}
-    # The generator writes no full/partial mode for wires: a warning, never a refusal.
-    assert any("режим зачистки" in warning for warning in lines[0]["warnings"])
+    # The generator writes no full/partial mode for wires: neither a refusal nor a warning on every line (owner 07.12).
+    assert not any("режим зачистки" in warning for warning in lines[0]["warnings"])
     assert lines[0]["setup_text"] == "Заправьте НВ4 0,75 белый · зачистка А 6 мм / Б 6 мм"
 
 

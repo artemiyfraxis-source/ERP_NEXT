@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>ОТК — приёмка партии v2, макет 07.12.2026</title>
+<style>
+:root{--foreground:#001a18;--primary:#00b09b;--muted-foreground:#5f6b85;--border:#e2e4ea;--tone-ok:#15803d;--tone-warn:#a16207;--tone-danger:#b91c1c;--info:#1d4ed8;
+--panel-soft:#f4f7f7;--ok-soft:#ecfdf3;--danger-soft:#fdecea;--danger-line:#f5b5ae;--warn-soft:#fff7e6;--info-soft:#eef4ff;--table-head:#f3f6f6;--sheet-line:#e7ebee;font-family:"Open Sans","Segoe UI",Roboto,Arial,sans-serif;color:var(--foreground)}
+*{box-sizing:border-box}body{margin:0;background:rgba(0,26,24,.38);font-size:14px;height:100vh;padding:16px 24px;overflow:hidden}
+.tabular{font-variant-numeric:tabular-nums}.muted{color:var(--muted-foreground)}.ok{color:var(--tone-ok)}.danger{color:var(--tone-danger)}.warn{color:var(--tone-warn)}
+button{font:inherit;cursor:pointer}.primary,.secondary{border:1px solid transparent;border-radius:8px;padding:6px 14px;font-weight:600;font-size:13px;line-height:20px;white-space:nowrap}
+.primary{color:#fff;background:var(--primary)}.secondary{border-color:var(--border);background:#fff}
+.win{background:#fff;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25);max-width:1460px;margin:0 auto;display:flex;flex-direction:column;max-height:calc(100vh - 32px)}
+.head{display:flex;align-items:center;gap:14px;padding:12px 20px;border-bottom:1px solid var(--border)}.head h2{margin:0;font-size:19px;white-space:nowrap}.head .sub{color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sp{flex:1}
+.body{padding:12px 20px;display:grid;gap:10px;overflow:auto;flex:1;grid-auto-rows:max-content}
+.sum{display:grid;grid-template-columns:1fr 1fr 1fr 1fr 2.2fr;gap:10px}.s{border:1px solid var(--border);border-radius:10px;padding:6px 14px}.s .l{font-size:12px;color:var(--muted-foreground);font-weight:600}.s .v{font-size:21px;font-weight:700}
+.s.okb{background:var(--ok-soft);border-color:#b7e4c7}.s.rw{background:var(--warn-soft);border-color:#f0d19a}.s.bad{background:var(--danger-soft);border-color:var(--danger-line)}.s .t{font-size:13px;padding-top:3px;line-height:1.35}
+.bar{display:flex;gap:10px;align-items:center}.scan{height:34px;width:330px;border:2px solid var(--primary);border-radius:8px;padding:0 12px;font-size:14px;display:flex;align-items:center;color:var(--muted-foreground);flex:none}
+.quick{border:1px solid #c9d8f5;background:var(--info-soft);border-radius:10px;padding:8px 12px;display:grid;gap:6px}.quick b{font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1px solid var(--border);background:#fff;border-radius:999px;padding:3px 10px;font-size:12px;white-space:nowrap}.chip i{font-style:normal;color:var(--muted-foreground);margin-right:4px}.chip.on{background:var(--tone-danger);border-color:var(--tone-danger);color:#fff}.chip.on i{color:#fde2df}.chip.more{border-style:dashed}
+.warnline{background:var(--warn-soft);border:1px solid #f0b44c;border-radius:8px;padding:6px 12px;font-size:13px}
+.tbl{border:1px solid var(--border);border-radius:10px;overflow:hidden}table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+th{background:var(--table-head);font-weight:600;text-align:left;padding:0 8px;height:30px;border-bottom:1px solid var(--border);font-size:12px;color:#3d4a5c;white-space:nowrap}
+td{padding:0 8px;height:32px;border-bottom:1px solid var(--sheet-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}tr:nth-child(even) td{background:#fafbfb}
+tr.rw td{background:#fffaf0!important}tr.bad td{background:var(--danger-soft)!important}tr.act td{box-shadow:inset 0 2px 0 #9db8ef,inset 0 -2px 0 #9db8ef}td.sn{font-weight:700}
+.cb{width:16px;height:16px;border:1.5px solid #9aa5a3;border-radius:4px;display:inline-block;vertical-align:middle}.cb.on{background:var(--tone-danger);border-color:var(--tone-danger);position:relative}.cb.on:after{content:"";position:absolute;left:4px;top:0;width:5px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.f{display:block;border:1px solid var(--border);border-radius:6px;padding:0 8px;height:24px;line-height:22px;font-size:12px;background:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.f.empty{color:var(--tone-danger);border-color:var(--danger-line)}
+.dec{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;font-size:12px}.dec span{padding:2px 8px}.dec span+span{border-left:1px solid var(--border)}.dec .on-rw{background:#fdf0d5;color:var(--tone-warn);font-weight:700}.dec .on-bad{background:var(--tone-danger);color:#fff;font-weight:700}
+.cls{font-size:11px;color:var(--tone-danger);font-weight:700}.cls.z{color:var(--tone-warn)}
+.foot{display:flex;gap:10px;align-items:center;padding:12px 20px;border-top:1px solid var(--border)}.note{font-size:13px;color:var(--muted-foreground)}
+</style></head><body><div class="win" id="w"></div>
+<script>
+const Q = new URLSearchParams(location.search), K = Q.get("k") || "harness", S = Q.get("s") || "out";
+const KIND = {
+ harness: { kb: "844Ж.КБ2", name: "Жгут питания ЖП-12, 6 цепей, разъёмы Х1, Х2 · 1 200 мм", control: "прозвонка цепей и сопротивление изоляции — каждое изделие · внешний осмотр партии",
+   cols: [["Прозвонка", 120, (i) => ({ 7: "КЗ", 21: "ошибка схемы" }[i] || "6 из 6")], ["Изоляция, МОм", 110, (i) => i === 41 ? "0,8" : String(480 + (i * 37) % 400)]],
+   chips: [["4.13.1", "Обрыв цепи"], ["4.13.1", "КЗ"], ["4.13.1", "Ошибка схемы"], ["4.7.8", "Неверная распиновка"], ["4.9.20", "Провод не в своей ветви"], ["4.13.2", "Сопротивление цепи выше нормы"], ["4.13.3", "Изоляция ниже нормы"], ["4.13.4", "Пробой изоляции"], ["4.3.15", "Отрыв обжима"], ["4.6.1", "Маркировка не по КД"], ["4.9.19", "Длины ветвей не по плазу"]],
+   out: { 7: ["4.13.1", "Обрыв, КЗ, ошибка таблицы соединений", "КЗ между Х1:3 и Х1:5", "rw", "К"],
+          21: ["4.13.1", "Обрыв, КЗ, ошибка таблицы соединений", "ошибка схемы: перепутаны Х2:2 ↔ Х2:5", "rw", "К"],
+          41: ["4.13.3", "Сопротивление изоляции ниже нормы", "цепь 4 — экран: 0,8 МОм при норме ≥ 100", "bad", "К"] }, active: 7, activeChip: 1 },
+ coax: { kb: "831К.КБ4", name: "Кабельная сборка SMA-Male — SMA-Male RG58C/U 500 мм", control: "КСВН ≤ 1,70 в 1–6 000 МГц — 1 из 10 · внешний осмотр партии",
+   cols: [["КСВН", 80, (i) => i % 10 === 1 ? (i === 21 ? "1,82" : "1,4" + (i % 7)) : "—"]],
+   chips: [["5.8.1", "КСВН вне нормы"], ["5.8.2", "Затухание выше нормы"], ["5.6.7", "Обрыв / замыкание центр. контакта"], ["5.6.1", "Заглубление контакта"], ["5.3.1", "Экран из-под гильзы"], ["5.3.3", "Недожим / пережим гильзы"], ["5.5.1", "Избыток припоя"], ["5.2.3", "Порез диэлектрика"], ["5.6.5", "Крышка не до упора"], ["4.1.1", "Длина вне допуска"]],
+   out: { 7: ["5.3.1", "Гильза коаксиала: проволоки экрана из-под гильзы", "конец А", "rw", "К"],
+          21: ["5.8.1", "КСВН вне нормы", "1,82 при 5 940 МГц > 1,70 (замер ВАЦ 05.12 12:25)", "rw", "К"],
+          41: ["5.2.3", "Коаксиал: порезы, надрывы, трещины диэлектрика", "конец Б, у среза", "bad", "К"] }, active: 7, activeChip: 4 },
+ wire: { kb: "851П.КБ1", name: "Провод МГШВ 0,35 красный с наконечниками НШВИ, 300 мм", control: "без замеров · внешний осмотр и длина — партии",
+   cols: [],
+   chips: [["4.1.1", "Длина вне допуска"], ["4.3.14", "Высота обжима"], ["4.3.15", "Отрыв обжима"], ["4.3.5", "Проволочки вне обжима"], ["4.3.3", "Нет вылета жил"], ["4.6.2", "Нет маркировки"], ["4.6.3", "Маркировка нечитаема"]],
+   out: { 7: ["4.3.15", "Обжимное соединение: усилие отрыва ниже нормы", "конец Б снимается рукой", "rw", "К"],
+          21: ["4.1.1", "Длина провода / коаксиала вне допуска", "286 мм при 300 ± 5", "bad", "К"],
+          41: ["4.3.5", "Терминал: проволочки вне зоны обжима", "конец А", "rw", "К"] }, active: 7, activeChip: 2 } }[K];
+const N = 50, OUT = S === "all" ? {} : KIND.out, ids = Object.keys(OUT).map(Number);
+const rw = ids.filter((i) => OUT[i][3] === "rw").length, bad = ids.length - rw, acc = N - ids.length;
+const t = (i) => `${i <= 25 ? "05" : "06"}.12 ${String(9 + Math.floor(((i - 1) % 25) / 3)).padStart(2, "0")}:${String((((i - 1) % 3) * 20 + 5)).padStart(2, "0")}`;
+const rows = Array.from({ length: N }, (_, k) => k + 1).map((i) => { const o = OUT[i];
+  const dec = o ? `<span class="dec"><span class="${o[3] === "rw" ? "on-rw" : ""}">Доработка</span><span class="${o[3] === "bad" ? "on-bad" : ""}">Брак</span></span>` : `<span class="ok">годен</span>`;
+  return `<tr class="${o ? o[3] : ""} ${o && i === KIND.active && S !== "all" ? "act" : ""}"><td><span class="cb ${o ? "on" : ""}"></span></td><td class="sn tabular">FRX.${KIND.kb}.${i}</td><td class="tabular">${t(i)}</td>
+   ${KIND.cols.map((c) => { const v = c[2](i); return `<td class="tabular ${/КЗ|ошибка|обрыв/.test(v) || (c[0] === "КСВН" && v === "1,82") || (c[0].startsWith("Изоляция") && v === "0,8") ? "danger" : ""}">${v}</td>`; }).join("")}
+   <td>${o ? `<span class="f">${o[0]} ${o[1]}</span>` : ""}</td><td>${o ? `<span class="f">${o[2]}</span>` : ""}</td><td>${o ? `<span class="cls">${o[4] === "К" ? "критический" : "значительный"}</span>` : ""}</td><td>${dec}</td></tr>`; }).join("");
+const a = KIND.active;
+const quick = S === "all" ? "" : `<div class="quick"><b>Дефект изделия FRX.${KIND.kb}.${a} — выберите или найдите в СТО:</b><div class="chips">${KIND.chips.map((c, n) => `<span class="chip ${n === KIND.activeChip ? "on" : ""}"><i>${c[0]}</i>${c[1]}</span>`).join("")}<span class="chip more">Все дефекты СТО по операциям задания…</span><span class="chip more">Другая причина…</span><span class="chip more">+ ещё дефект</span></div></div>`;
+const warn = K === "coax" ? `<div class="warnline">КСВН по ЭТК — 1 из 10: замерены образцы FRX.${KIND.kb}.1, .11, .21, .31, .41. Изделие с негодным последним замером (.21) отсеяно автоматически — принять его нельзя.</div>` : "";
+const cols = KIND.cols.map((c) => `<th style="width:${c[1]}px">${c[0]}</th>`).join("");
+document.getElementById("w").innerHTML = `<div class="head"><h2>Принять партию · ${KIND.kb.replace(".КБ", ". · КБ")}</h2><span class="sub">${KIND.name}</span><span class="sp"></span><button class="secondary">Закрыть</button></div>
+<div class="body">
+ <div class="sum"><div class="s"><span class="l">Сдано в ОТК</span><div class="v tabular">${N}</div></div><div class="s okb"><span class="l">Принять</span><div class="v ok tabular">${acc}</div></div>
+  <div class="s ${rw ? "rw" : ""}"><span class="l">На доработку</span><div class="v tabular ${rw ? "warn" : "muted"}">${rw}</div></div><div class="s ${bad ? "bad" : ""}"><span class="l">Брак</span><div class="v tabular ${bad ? "danger" : "muted"}">${bad}</div></div>
+  <div class="s"><span class="l">Контроль ОТК по ЭТК</span><div class="t">${KIND.control}</div></div></div>
+ <div class="bar"><span class="scan">Сканируйте изделие, чтобы отсеять…</span><span class="note">или галочка в списке · не отсеянные принимаются все · ещё не сданы цехом: 0 шт.</span></div>
+ ${warn}${quick}
+ <div class="tbl"><table><thead><tr><th style="width:62px">Отсеять</th><th style="width:170px">Заводской №</th><th style="width:92px">Сдано</th>${cols}<th>Дефект по СТО</th><th style="width:270px">Где и что именно</th><th style="width:96px">Класс</th><th style="width:150px">Решение</th></tr></thead><tbody>${rows}</tbody></table></div>
+</div>
+<div class="foot"><button class="primary">${ids.length ? `Принять ${acc} шт. · доработка ${rw} · брак ${bad}` : `Принять всю партию (${N} шт.)`}</button>
+ <span class="note">${ids.length ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему в «Ресурсном планировании»" : ""}</span><span class="sp"></span><button class="secondary">Отмена</button></div>`;
+</script></body></html>

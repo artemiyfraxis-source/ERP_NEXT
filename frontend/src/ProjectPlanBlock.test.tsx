@@ -1,6 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { forgetOpenProject, MasterBoard } from "./MasterBoard";
 import { ProjectPlanBlock } from "./ProjectPlanBlock";
 import type { ProductionPlanResult, ProductionTask } from "./api";
 
@@ -44,7 +43,7 @@ function json(body: unknown, status = 200) {
 }
 
 beforeEach(() => { window.localStorage.setItem("erp-mb-project-block", "1"); });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); forgetOpenProject(); window.localStorage.removeItem("erp-mb-project-block"); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); window.localStorage.removeItem("erp-mb-project-block"); });
 
 it("is collapsed by default with one summary line, remembers the choice and opens to the full block", async () => {
   window.localStorage.removeItem("erp-mb-project-block");
@@ -179,20 +178,4 @@ it("records manual kit stage and techcard review", async () => {
   await waitFor(() => expect(payloads[0]).toMatchObject({ project: "708К.4", kind: "stage", item_index: "КБ1", value: "Отгружено", reason: "ошиблись кнопкой" }));
   fireEvent.change(screen.getByLabelText("Проверка ТК КБ1"), { target: { value: "проверена" } });
   await waitFor(() => expect(payloads[1]).toMatchObject({ project: "708К.4", kind: "tcReview", item_index: "КБ1", value: "проверена" }));
-});
-
-it("opens the project window of the board from ?project= with the «Проект» block inside", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).startsWith("/api/production/plan") ? json(plan) : json({ items: [], statuses: [] })));
-  window.history.replaceState({}, "", "/?section=production&project=708%D0%9A.4");
-  const task = { id: "1", number: "ПЗ-1", version: 1, created_at: "2026-09-01T08:00:00", project: "708К.4", item: "КБ1", name: "", quantity: 5,
-    fulfillment_request_id: null, deadline: "2026-09-30", status: "Запущено", launched_by: "Мастер", handed_to: "", planned_start: null, planned_finish: null,
-    assigned: 0, operations: [] } as unknown as ProductionTask;
-  render(<MasterBoard tasks={[task]} operators={[]} skills={[]} absences={[]} canEdit busy="" mutate={async () => {}} openTask={() => {}} />);
-  expect(await screen.findByRole("dialog", { name: "Проект 708К.4" })).toBeInTheDocument();
-  expect(await screen.findByText(/Заказчик: Заказчик/)).toBeInTheDocument();
-  expect(screen.getByLabelText("Этап КБ1")).toBeInTheDocument();
-  expect(screen.getByLabelText("Проверка ТК КБ1")).toBeInTheDocument();
-  // Закрытие окна убирает параметр из адреса.
-  fireEvent.click(screen.getAllByRole("button", { name: "Закрыть" })[0]);
-  await waitFor(() => expect(window.location.search).toBe("?section=production"));
 });

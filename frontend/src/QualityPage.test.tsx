@@ -515,3 +515,22 @@ it("opens the project card from the ?project= link", async () => {
   render(<QualityPage principal={qc} />);
   expect(await screen.findByRole("dialog", { name: "ОТК · проект 591K.3" })).toBeInTheDocument();
 });
+
+// «Паспорта» переехали из «Ресурсного планирования» (владелец 07.12.2026): третья вкладка ОТК, `&tab=passports`.
+it("opens the passports tab by click and from the address, and keeps it in the address", async () => {
+  qualityFetch({ get: (path) => path === "/api/production/passports" ? json({ projects: [] }) : null });
+  const first = render(<QualityPage principal={qc} />);
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Паспорта" }));
+  expect(await screen.findByText(/Паспортов пока нет/)).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Паспорта" })).toHaveAttribute("aria-selected", "true");
+  expect(window.location.search).toContain("tab=passports");
+  fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
+  expect(window.location.search).not.toContain("tab=");
+  first.unmount();
+  window.history.replaceState({}, "", "/?section=quality&tab=passports");
+  render(<QualityPage principal={qc} />);
+  expect(await screen.findByText(/Паспортов пока нет/)).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Паспорта" })).toHaveAttribute("aria-selected", "true");
+});

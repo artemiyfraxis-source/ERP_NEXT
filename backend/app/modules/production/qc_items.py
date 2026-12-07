@@ -121,6 +121,7 @@ class QcReviewRepository(Protocol):
     def save(self, review: QcReview, expected_version: int) -> None: ...
     def queue_boxes(self, task_id: UUID | None = None) -> Sequence[ProductionBox]: ...
     def set_serial_status(self, serial_id: UUID, status: SerialStatus, expected: SerialStatus) -> None: ...
+    def add_defects(self, review_id: UUID, defects: Sequence["ReviewDefect"]) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -385,6 +386,28 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
     return problems
 
 
+def _sift(uow, serial: SerialUnit, review: QcReview, decision: str, decided: dict, *, reason: str = "",
+          defect_character: str = "", defect_description: str = "") -> tuple[QcReview, dict]:
+    """«На доработку» (причина; изделие монтажнику — «Мои задания») или «Брак» (дефект СТО + описание, номер Б-N) —
+    одно правило для решения по изделию и для отсеянных при приёмке партией. → (решённая попытка, что в журнал)."""
+    if decision == "rework":
+        reason = str(reason or "").strip()
+        if not reason:
+            raise ProductionValidationError("Укажите, что доработать")
+        updated = replace(review, state=ReviewState.REWORK, reason=reason, **decided)
+        uow.qc_reviews.set_serial_status(serial.id, SerialStatus.REWORK, SerialStatus.IN_PROGRESS)
+        return updated, {"reason": reason}
+    character = str(defect_character or "").strip()
+    description = str(defect_description or "").strip()
+    if not character or not description:
+        raise ProductionValidationError("Для брака ОТК обязательны причина по СТО и описание")
+    number = f"Б-{uow.defects.reserve_number()}"
+    updated = replace(review, state=ReviewState.REJECTED, defect_number=number, defect_character=character,
+                      defect_description=description, **decided)
+    uow.qc_reviews.set_serial_status(serial.id, SerialStatus.DEFECT, SerialStatus.IN_PROGRESS)
+    return updated, {"defect_number": number, "defect_character": character}
+
+
 def decide_item(command: DecideItemCommand, uow) -> QcReview:
     with uow:
         serial, task = _locked_serial(uow, command.serial_id)
@@ -409,23 +432,11 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
                 details["automatic"] = AUTOMATIC_ACCEPTANCE
                 if command.operator is not None:
                     details.update(operator=command.operator.name, operator_id=str(command.operator.id))
-        elif command.decision == "rework":
-            reason = str(command.reason or "").strip()
-            if not reason:
-                raise ProductionValidationError("Укажите, что доработать")
-            updated = replace(review, state=ReviewState.REWORK, reason=reason, **decided)
-            uow.qc_reviews.set_serial_status(serial.id, SerialStatus.REWORK, SerialStatus.IN_PROGRESS)
-            details["reason"] = reason
-        elif command.decision == "reject":
-            character = str(command.defect_character or "").strip()
-            description = str(command.defect_description or "").strip()
-            if not character or not description:
-                raise ProductionValidationError("Для брака ОТК обязательны причина по СТО и описание")
-            number = f"Б-{uow.defects.reserve_number()}"
-            updated = replace(review, state=ReviewState.REJECTED, defect_number=number, defect_character=character,
-                              defect_description=description, **decided)
-            uow.qc_reviews.set_serial_status(serial.id, SerialStatus.DEFECT, SerialStatus.IN_PROGRESS)
-            details.update(defect_number=number, defect_character=character)
+        elif command.decision in ("rework", "reject"):
+            updated, found = _sift(uow, serial, review, command.decision, decided, reason=command.reason,
+                                   defect_character=command.defect_character,
+                                   defect_description=command.defect_description)
+            details.update(found)
         else:
             raise ProductionValidationError("Решение ОТК — «Годен», «На доработку» или «Брак»")
         uow.qc_reviews.save(updated, review.version)
@@ -589,9 +600,13 @@ def conceded(review: QcReview | None) -> bool:
 
 
 def vswr_cleared(required: bool, measurement: VswrMeasurement | None, review: QcReview | None) -> bool:
-    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»."""
+    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»;
+    принятое «партией ОТК» без замера своей попытки (замера нет или он до «Сдать после доработки») — тоже: в паспорте
+    только выполненные замеры (владелец 07.12.2026). Негодный, «на границе» или ждущий подтверждения замер своей
+    попытки — никогда."""
     return (not required or (measurement is not None and measurement.outcome is VswrVerdict.PASS)
-            or conceded(review))
+            or conceded(review) or (accepted_by_batch(review) and current_vswr(
+                measurement, review.opened_at if review.attempt > 1 else None) is None))
 
 
 def vswr_withheld(serials: Sequence[SerialUnit], latest: Mapping[UUID, QcReview],
@@ -679,7 +694,9 @@ def coverable(mode: str, every: int | None, queue: TaskQueue, serials: Sequence[
             continue
         sample = by_position.get(position)
         review = queue.latest.get(sample.id) if sample is not None else None
-        if review is not None and review.state is ReviewState.ACCEPTED and not accepted_by_sample(review):
+        # Образец, принятый партией ОТК, сам не проверен — изделий своей группы он не покрывает.
+        if (review is not None and review.state is ReviewState.ACCEPTED and not accepted_by_sample(review)
+                and not accepted_by_batch(review)):
             found.append(CoveredItem(serial, sample))
     return found
 
@@ -844,3 +861,282 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) 
                 act_reference="; ".join(dict.fromkeys(item.act_reference for item in scrapped))))
         inspected.append(box.id)
     return inspected
+
+
+# --- Приёмка партией ОТК (владелец 07.12.2026: «принять партию, кроме отсеянных») -------------------------------------
+#
+# Одно действие на задание (КБ с заводскими номерами): ОТК принимает все сданные в ОТК и ещё не решённые изделия
+# (ждут или проверяются), кроме отсеянных. Отсеянное — 1–10 дефектов (СТО задания или свой текст) с местом и решение
+# «На доработку» / «Брак» — то же правило, что у решения по изделию (`_sift`). Любой режим «Контроля ОТК», и на
+# сплошном контроле тоже; замер, которого требует ЭТК, не обязателен — в паспорт идут только выполненные замеры
+# (решения владельца 07.12.2026). Изделие, чей последний замер негоден (или проверка открытой попытки «не годно»),
+# принять нельзя — только отсеять.
+
+BY_BATCH = "Принято партией ОТК"
+BATCH_VALUE = "партией"
+DEFECTS_MAX = 10
+LOCATION_MAX = 500
+DEFECT_NAME_MAX = 255
+DEFECT_CODE_MAX = 32
+# Подсказка дефекта для отсева по негодной проверке открытой попытки (СТО ФРАК-001-2026, разд. 4.13).
+FAILED_CHECK_CODES = {"continuity": "4.13.1", "insulation": "4.13.3"}
+
+
+def accepted_by_batch(review: QcReview | None) -> bool:
+    """Изделие принято «партией ОТК» (а не своим чек-листом и не по выборке)."""
+    return review is not None and review.state is ReviewState.ACCEPTED and review.reason.startswith(BY_BATCH)
+
+
+@dataclass(frozen=True)
+class ReviewDefect:
+    """Дефект отсеянного изделия (`production_qc_review_defects`): код и класс СТО (свой текст — без кода), где и что."""
+    position: int
+    code: str | None
+    name: str
+    defect_class: str | None
+    location: str
+
+    @property
+    def title(self) -> str:
+        return f"{self.code} {self.name}" if self.code else self.name
+
+
+@dataclass(frozen=True)
+class SiftedItem:
+    serial_id: UUID
+    decision: str   # rework | reject
+    defects: tuple[ReviewDefect, ...]
+
+
+@dataclass(frozen=True)
+class BatchBlock:
+    """Почему изделие не принимается партией и что подсказать для отсева (`code` None — подсказки нет)."""
+    reason: str
+    code: str | None = None
+    location: str = ""
+
+
+def vswr_text(value) -> str:
+    return f"{float(value):.2f}".replace(".", ",")
+
+
+def _mhz_text(value) -> str:
+    return f"{int(round(float(value))):,}".replace(",", " ")
+
+
+def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) -> BatchBlock | None:
+    """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), «на границе» (нужен повтор) или ждёт
+    подтверждения ОТК (#1151), или проверка открытой попытки «не годно». `measurement` — замер текущей попытки
+    (`attempt_measurement`): замер до «Сдать после доработки» не в счёт — изделие без замера."""
+    if measurement is not None and measurement.outcome is VswrVerdict.BORDER:
+        return BatchBlock("КСВН на границе — нужен повторный замер")
+    if measurement is not None and measurement.outcome is VswrVerdict.HELD:
+        return BatchBlock("замер КСВН ждёт подтверждения ОТК")
+    if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
+        if measurement.verdict is VswrVerdict.FAIL:
+            norm = f" > {vswr_text(measurement.norm_vswr_max)}" if measurement.norm_vswr_max is not None else ""
+            return BatchBlock("последний замер КСВН негоден", "5.8.1",
+                              f"{vswr_text(measurement.max_vswr)} при {_mhz_text(measurement.max_vswr_mhz)} МГц{norm}")
+        location = "затухание выше нормы"
+        if measurement.loss_peak_db is not None:
+            location = f"{vswr_text(measurement.loss_peak_db)} дБ"
+            if measurement.loss_peak_mhz is not None:
+                location += f" при {_mhz_text(measurement.loss_peak_mhz)} МГц"
+            if measurement.loss_norm_db is not None:
+                location += f" > {vswr_text(measurement.loss_norm_db)} дБ"
+        return BatchBlock("последний замер: затухание выше нормы", "5.8.2", location)
+    if review is not None and review.state is ReviewState.OPEN:
+        failed = next((check for check in review.checks if check.result == "fail"), None)
+        if failed is not None:
+            code = FAILED_CHECK_CODES.get(failed.kind)
+            return BatchBlock(f"«{failed.title}» — не годно", code,
+                              (failed.value or f"{failed.title}: не годно") if code else "")
+    return None
+
+
+def batch_candidates(queue: TaskQueue) -> list[SerialUnit]:
+    """Сданные в ОТК и ещё не решённые изделия задания: без попытки (ждут) или с открытой попыткой (проверяются) —
+    по порядку заводских номеров. На доработке, в браке и уже решённые — не здесь."""
+    open_ = [serial for serial in queue.reviewed
+             if (review := queue.latest.get(serial.id)) is not None and review.state is ReviewState.OPEN]
+    return sorted((*open_, *queue.waiting), key=lambda serial: serial.position)
+
+
+def not_handed(serials: Sequence[SerialUnit], queue: TaskQueue) -> int:
+    """Изделия задания, которые цех ещё не сдал в ОТК: без попытки ОТК, не в очереди и не приняты коробкой."""
+    waiting = {serial.id for serial in queue.waiting}
+    return sum(1 for serial in serials if serial.id not in waiting and queue.latest.get(serial.id) is None
+               and serial.status is SerialStatus.IN_PROGRESS and serial.current_box_id is None)
+
+
+def attempt_measurement(serial: SerialUnit, review: QcReview | None, reviews: Sequence[QcReview],
+                        last: VswrMeasurement | None) -> VswrMeasurement | None:
+    """Замер текущей попытки ОТК изделия (`review` — его последняя попытка): первая — любой последний замер, после
+    доработки — только сделанный после «Сдать после доработки»; иначе None (изделие без замера)."""
+    if last is None:
+        return None
+    attempt = review.attempt if review is not None and review.state is ReviewState.OPEN else (
+        (review.attempt + 1) if review is not None else 1)
+    return current_vswr(last, vswr_since([item for item in reviews if item.serial_id == serial.id], attempt))
+
+
+@dataclass(frozen=True)
+class AcceptBatchCommand:
+    task_id: UUID
+    expected_version: int
+    sifted: tuple[SiftedItem, ...]
+    checklist_of: Callable[[SerialUnit], Sequence[ReviewCheck]]
+    etk_revision: int | None
+    actor: Actor
+    now: datetime
+    # Изделия, которые контролёр видел в окне; None — без проверки. Другой набор — партия изменилась (409).
+    expected_items: frozenset[UUID] | None = None
+
+
+@dataclass(frozen=True)
+class BatchAcceptResult:
+    accepted: tuple[UUID, ...]
+    rework: tuple[UUID, ...]
+    rejected: tuple[UUID, ...]
+    defect_numbers: tuple[str, ...]
+
+
+def _number(serial: SerialUnit) -> str:
+    return serial.factory_number or f"№ {serial.position}"
+
+
+def _validated_sift(item: SiftedItem, serial: SerialUnit) -> tuple[ReviewDefect, ...]:
+    if item.decision not in ("rework", "reject"):
+        raise ProductionValidationError("Решение по отсеянному изделию — «На доработку» или «Брак»")
+    if not 1 <= len(item.defects) <= DEFECTS_MAX:
+        raise ProductionValidationError(f"{_number(serial)}: у отсеянного изделия — от 1 до {DEFECTS_MAX} дефектов")
+    defects = []
+    for position, defect in enumerate(item.defects, 1):
+        code = str(defect.code or "").strip() or None
+        name = str(defect.name or "").strip()
+        location = str(defect.location or "").strip()
+        if not name:
+            raise ProductionValidationError(f"{_number(serial)}: укажите дефект")
+        if code is not None and len(code) > DEFECT_CODE_MAX:
+            raise ProductionValidationError(f"{_number(serial)}: код дефекта длиннее {DEFECT_CODE_MAX} знаков")
+        if len(name) > DEFECT_NAME_MAX:
+            raise ProductionValidationError(f"{_number(serial)}: дефект длиннее {DEFECT_NAME_MAX} знаков")
+        if not location:
+            raise ProductionValidationError(f"{_number(serial)}: укажите, где и что именно (дефект «{name}»)")
+        if len(location) > LOCATION_MAX:
+            raise ProductionValidationError(f"{_number(serial)}: «где и что» длиннее {LOCATION_MAX} знаков")
+        defects.append(ReviewDefect(position=position, code=code, name=name,
+                                    defect_class=(str(defect.defect_class or "").strip()[:DEFECT_CODE_MAX] or None),
+                                    location=location))
+    return tuple(defects)
+
+
+def _batch_checks(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None) -> tuple[ReviewCheck, ...]:
+    """Чек-лист принятого партией: проверенное по изделию остаётся как есть; КСВН — годный замер текущей попытки, если
+    он есть (ссылка на замер); остальное — «партией», не обязательно (в паспорт не идёт — значения не выдумываются)."""
+    rows = []
+    for check in checks:
+        if check.kind == "vswr" and measurement is not None:
+            rows.append(replace(check, required=False, result="ok", value=f"{measurement.max_vswr}",
+                                vswr_measurement_id=measurement.id, instrument_id=measurement.instrument_id,
+                                checked_by=measurement.inspector_name or "ВАЦ", checked_at=measurement.measured_at))
+        elif check.result is not None and check.kind != "vswr":
+            rows.append(check)
+        else:
+            rows.append(replace(check, required=False, value=BATCH_VALUE, result=None, checked_by="", checked_at=None,
+                                vswr_measurement_id=None))
+    return tuple(rows)
+
+
+def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
+    """«Принять партию»: в одной транзакции под замком задания (версия задания — как на экране) отсеянные изделия —
+    «На доработку» / «Брак» с дефектами (`production_qc_review_defects`), остальные сданные в ОТК — «Годен» с причиной
+    «Принято партией ОТК»; журнал `production.qc_item_decided` (отсеянные, `batch`) и
+    `production.qc_item_accepted_by_batch`; коробки — `finalize_task_boxes`."""
+    with uow:
+        uow.production.lock(command.task_id)
+        task = uow.production.get(command.task_id)
+        if task is None:
+            raise KeyError("Задание не найдено")
+        if task.version != command.expected_version:
+            raise ConcurrentProductionUpdate("Задание изменилось — обновите окно")
+        _check_norm_revision(task, command.etk_revision)
+        serials = {serial.id: serial for serial in uow.serials.list_for_task(task.id)}
+        reviews = list(uow.qc_reviews.for_task(task.id))
+        queue = _queue(uow, task)
+        candidates = batch_candidates(queue)
+        ids = {serial.id for serial in candidates}
+        if command.expected_items is not None and command.expected_items != ids:
+            raise ConcurrentProductionUpdate("Партия изменилась — обновите окно")
+        sifted: dict[UUID, tuple[SiftedItem, tuple[ReviewDefect, ...]]] = {}
+        for item in command.sifted:
+            serial = serials.get(item.serial_id)
+            if serial is None:
+                raise ProductionValidationError("Отсеянное изделие не из этого задания — обновите окно")
+            if item.serial_id in sifted:
+                raise ProductionValidationError(f"{_number(serial)}: изделие отсеяно дважды")
+            if item.serial_id not in ids:
+                raise ProductionValidationError(f"{_number(serial)} не в очереди ОТК задания — обновите окно")
+            sifted[item.serial_id] = (item, _validated_sift(item, serial))
+        if not candidates:
+            raise ProductionValidationError("Принимать нечего: сданных в ОТК и не решённых изделий задания нет")
+        last = latest_measurements(list(uow.vswr.list_for_task(task.id)))
+        blocked = [(serial, block) for serial in candidates if serial.id not in sifted
+                   and (block := batch_block(queue.latest.get(serial.id), attempt_measurement(
+                       serial, queue.latest.get(serial.id), reviews, last.get(serial.id)))) is not None]
+        if blocked:
+            raise ProductionValidationError(
+                "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
+                + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
+        accepted, rework, rejected, numbers = [], [], [], []
+        reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "")
+        for serial in candidates:
+            latest = queue.latest.get(serial.id)
+            review = latest if latest is not None and latest.state is ReviewState.OPEN else None
+            if review is None:
+                # Ждёт ОТК без попытки: попытка открывается сейчас с чек-листом ЭТК изделия (без строк — «Приёмка по ЭТК»).
+                checklist = tuple(command.checklist_of(serial)) or (ReviewCheck(
+                    position=1, kind="visual", title="Приёмка по ЭТК", criterion="по технологической документации",
+                    source="ЭТК «Контроль ОТК»", tools="—", required=False),)
+                review = QcReview(id=uuid4(), serial_id=serial.id, attempt=(latest.attempt + 1) if latest else 1,
+                                  state=ReviewState.OPEN, version=1, etk_revision=command.etk_revision,
+                                  opened_at=command.now, checks=_validated_checklist(checklist))
+                fresh_review = True
+            else:
+                fresh_review = False
+            decided = dict(inspector_id=command.actor.id, inspector_name=command.actor.name,
+                           decided_at=command.now, version=review.version + 1)
+            if serial.id in sifted:
+                item, defects = sifted[serial.id]
+                if fresh_review:
+                    uow.qc_reviews.add(review)
+                text = "; ".join(f"{defect.title}: {defect.location}" for defect in defects)
+                updated, found = _sift(uow, serial, review, item.decision, decided, reason=text,
+                                       defect_character=defects[0].title[:DEFECT_NAME_MAX],
+                                       defect_description="; ".join(defect.location for defect in defects))
+                uow.qc_reviews.save(updated, review.version)
+                uow.qc_reviews.add_defects(updated.id, defects)
+                _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, {
+                    "attempt": review.attempt, "decision": item.decision, "batch": True, **found,
+                    "defects": [{"code": defect.code, "name": defect.name, "class": defect.defect_class,
+                                 "location": defect.location} for defect in defects]})
+                (rework if item.decision == "rework" else rejected).append(serial.id)
+                if updated.defect_number:
+                    numbers.append(updated.defect_number)
+                continue
+            measurement = attempt_measurement(serial, review, reviews, last.get(serial.id))
+            if measurement is not None and measurement.outcome is not VswrVerdict.PASS:
+                measurement = None   # «ждёт подтверждения» / «на границе» — не годный замер: в паспорт не идёт
+            updated = replace(review, state=ReviewState.ACCEPTED, reason=reason,
+                              checks=_batch_checks(review.checks, measurement), **decided)
+            if fresh_review:
+                uow.qc_reviews.add(replace(updated, version=1))
+            else:
+                uow.qc_reviews.save(updated, review.version)
+            _audit(uow, serial.id, "production.qc_item_accepted_by_batch", command.actor, command.now, {
+                "attempt": review.attempt, "reason": reason, "accepted": len(candidates) - len(sifted),
+                "sifted": len(sifted), "vswr_measurement_id": str(measurement.id) if measurement else None})
+            accepted.append(serial.id)
+        finalize_task_boxes(uow, task, command.actor, command.now)
+        uow.commit()
+        return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers))

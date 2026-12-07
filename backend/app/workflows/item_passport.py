@@ -26,7 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
-from app.modules.production.qc_items import SAMPLE_MODES, QcReview, ReviewState, latest_reviews
+from app.modules.production.qc_items import SAMPLE_MODES, QcReview, ReviewState, accepted_by_batch, latest_reviews
 from app.modules.techcards.etk_builder import otk_control, vswr_required
 from app.shared.clock import MOSCOW
 from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, issued_pdf, passport_file_name
@@ -327,6 +327,11 @@ def serial_passport(uow_factory, techcards_factory, refs_factory, task, position
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
         measured = serial is not None and uow.vswr.latest_for_serial(serial.id) is not None
+        latest = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id) if serial is not None else None
+    if accepted_by_batch(latest):
+        # Принято «партией ОТК» (владелец 07.12.2026) — паспорт на партию принятых партией, как у выборки: замера у
+        # изделия может не быть, в паспорте только выполненные замеры.
+        return batch_passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     if not (measured or is_coax(document)):
         return item_passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)
     passport = passport_data(uow_factory, techcards_factory, refs_factory, task, position, now)

@@ -40,6 +40,7 @@ from .application import (
     DuplicateLaunch,
     UnitOfWork,
     _busy,
+    _live_tasks,
     _load_clock,
     _progress,
     _shift,
@@ -66,6 +67,9 @@ from .board import (
     CardSnapshot,
     NewTask,
     Skipped,
+    WindowBefore,
+    _changed,
+    _windows,
     card_key,
     future_task as _new_task,
     launch_command as _launch_command,
@@ -151,6 +155,8 @@ class AppliedAutoplan:
     created: tuple[ProductionTask, ...]
     operations: int
     preview: AutoplanPreview
+    # Окна долей, что применение изменило, как были до (тело для /board/restore).
+    before: tuple[WindowBefore, ...] = ()
 
 
 def _round_up(moment: datetime) -> datetime:
@@ -502,6 +508,12 @@ def apply_autoplan(
             if placement is None or placement.task_id != task_id or placement.operator_id != operator_id:
                 raise StaleAutoplan("План изменился после предпросмотра — пересчитайте автоплан")
             chosen.setdefault(task_id, {})[operation_id] = placement
+        # Окна до записи: живые задания цеха (для «Отменить» на доске); задания вне горизонта — как в расчёте.
+        live_before = _live_tasks(uow, now)
+        for task_id in chosen:
+            if task_id in preview.tasks and task_id not in live_before:
+                live_before[task_id] = localize(preview.tasks[task_id], now)
+        windows = _windows(live_before)
         mark = f"{AUTOPLAN_MARK}{actor.name}"
         updated: list[ProductionTask] = []
         created: list[ProductionTask] = []
@@ -573,7 +585,8 @@ def apply_autoplan(
             },
         ))
         uow.commit()
-        return AppliedAutoplan(tuple(updated), tuple(created), len(applied), preview)
+        after = {**live_before, **{item.id: localize(item, now) for item in (*created, *updated)}}
+        return AppliedAutoplan(tuple(updated), tuple(created), len(applied), preview, _changed(windows, after))
 
 
 def _merged(intervals: Sequence[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:

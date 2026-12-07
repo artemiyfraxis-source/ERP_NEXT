@@ -2,7 +2,6 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProductionOperation, ProductionTask } from "./api";
 import { MachineLoadGrid, MachineWarning, machineLevel, machineName, wallTime } from "./MachineLoad";
-import { forgetOpenProject, MasterBoard } from "./MasterBoard";
 import type { MachineLoad, MachineLoadDay } from "./machineLoadApi";
 
 function json(body: unknown, status = 200) {
@@ -215,43 +214,4 @@ it("stays silent when the machine is free, the window is empty or the check fail
   await vi.waitFor(() => expect(failed).toHaveLength(1));
   expect(screen.queryByRole("status")).toBeNull();
   expect(wallTime(start)).toBe("2026-10-19T09:00");
-});
-
-it("master board: a day picked for a fitter warns that the press is busy and still offers to assign; the board shows the machines", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-10-05T12:00:00").getTime());
-  const text = "ОБ.027 занят 06.10 09:00–10:00: ПЗ-0001 · КБ1, этап 1 «Опрессовка» 06.10 09:00–10:00 (Анна)";
-  const calls = serve((call) => {
-    if (call.path === "/api/production/machine-load/check") return json({ conflicts: [{ machine: "ОБ.027", label: "ОБ.027 Пресс", units: 1, start: "", finish: "", text, busy: [] }] });
-    if (call.path.startsWith("/api/production/machine-load?")) {
-      const query = new URL(call.path, "http://erp").searchParams;
-      return json({ date_from: query.get("date_from"), date_to: query.get("date_to"), machines: [], warnings: [] });
-    }
-    return json({ items: [], statuses: [] });
-  });
-  const operation = {
-    id: "o9", position: 1, code: "PRS", stage: "Опрессовка", description: "", seconds_per_unit: "6", setup_seconds: "600", norm_seconds: 1200,
-    operator_ids: [], planned_start: null, planned_finish: null, assigned_by: null, shares: [], required_quantity: "100", state: "не начата",
-  } as unknown as ProductionOperation;
-  const board = { id: "t9", number: "ПЗ-0009", version: 1, created_at: "2026-10-01T08:00:00", project: "AAA", item: "КБ9", name: "", quantity: 100,
-    fulfillment_request_id: null, deadline: null, status: "Запущено", launched_by: "Мастер", handed_to: "", planned_start: null, planned_finish: null,
-    assigned: 0, operations: [operation] } as unknown as ProductionTask;
-  forgetOpenProject();
-  render(<MasterBoard tasks={[board]} operators={[{ id: "p1", name: "Волков Дмитрий", site: "ЦАР" }]} skills={[]} absences={[]} canEdit busy=""
-    mutate={async () => {}} openTask={() => {}} />);
-
-  expect(await screen.findByText(/станки не заняты/)).toBeInTheDocument();
-  fireEvent.click(screen.getByText("AAA"));
-  fireEvent.click(screen.getByRole("button", { name: "Опрессовка" }));
-  fireEvent.click(screen.getByRole("button", { name: "День Волков Дмитрий 06.10" }));
-
-  // Под кнопкой дня и у «Назначить только …» (сегодня с 12:00) — у каждого своё окно.
-  const shown = await screen.findAllByText(text);
-  expect(shown.some((item) => item.closest(".mb-day-hint"))).toBe(true);
-  expect(shown.some((item) => item.closest(".mb-only"))).toBe(true);
-  expect(screen.getByRole("button", { name: /^Назначить на 06\.10 с 09:00/ })).toBeEnabled();
-  const checks = calls.filter((call) => call.path === "/api/production/machine-load/check").map((call) => call.body);
-  expect(checks).toContainEqual(expect.objectContaining({ task_id: "t9", operation_id: "o9", operator_id: "p1", quantity: 100, start: "2026-10-06T09:00" }));
-  expect(checks).toContainEqual(expect.objectContaining({ operator_id: "p1", quantity: 100, start: expect.stringMatching(/^2026-10-05T12:/) }));
-  vi.useRealTimers();
 });

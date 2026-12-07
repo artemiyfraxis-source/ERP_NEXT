@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from app.shared.events import AuditEvent
 from .application import AssignProductionCommand, ConcurrentProductionUpdate, _audit, _checked_names, assign_task, lock_reflow_projects
 from .domain import ProductionStatus, ProductionValidationError, restructured_operations
-from .cutting import (BATCH_RECIPE_VERSION, KIND_NAMES, TUBES, cutting_project_label, cutting_recipes, number,
+from .cutting import (BATCH_RECIPE_VERSION, TUBES, kind_name, cutting_project_label, cutting_recipes, number,
                       recipe_for_operation, recipe_kind)
 from .cutting_batch import machine_rows
 from .plan import normalize_project_number
@@ -117,7 +117,7 @@ def _existing_proposal(candidates):
     if not assignment["planning_consistent"]:
         warnings.append("Плановые окна различаются: общее окно не задано; планы строк сохранены")
     return {"recipe_key": first.key, "recipe_version": first.snapshot["version"], "kind": first.kind,
-            "kind_name": KIND_NAMES[first.kind],
+            "kind_name": kind_name(first.kind, first.snapshot["version"]),
             "project": cutting_project_label(candidates[0][0].project, candidates[0][2]), "site": first.snapshot["site"],
             "recipe_summary": _recipe_summary(first),
             "members": members, "warnings": warnings, **assignment}
@@ -1185,7 +1185,7 @@ def describe_group(group, uow):
                 "pause_started_at": session.pause_started_at.isoformat() if session.pause_started_at else None} if session else None,
             "downtime": downtime,
             "recipe_version": group.recipe_version, "recipe_key": group.recipe_key,
-            "kind": recipe_kind(group.recipe), "kind_name": KIND_NAMES[recipe_kind(group.recipe)],
+            "kind": recipe_kind(group.recipe), "kind_name": kind_name(recipe_kind(group.recipe), group.recipe_version),
             "project": project, "site": group.site, "state": group.state,
             "membership_frozen": group.state == "frozen", "rows": rows,
             **common_assignment(active),
@@ -1233,7 +1233,8 @@ def _batch_view(group, members, rows, uow):
                         "marking": line.get("marking") or "", "text": line.get("text") or "",
                         "place": line.get("place") or "", "plan": _json_number(plan), "done": _json_number(done),
                         "left": _json_number(plan - done), "returnable": _json_number(returnable),
-                        "warnings": list(line.get("warnings") or [])})
+                        # Lines stored before #1218 still carry «режим зачистки» (generator never writes the mode).
+                        "warnings": [item for item in line.get("warnings") or [] if "режим зачистки" not in item]})
         row["kb_done"] = row["state"] == "done" or bool(own) and all(item["left"] == 0 for item in own)
         if member.state == "active":
             flat.extend(own)

@@ -1,5 +1,6 @@
 import type { GrnInput, GrnPassport, MaterialOwner, QualityState } from "./grn";
 import type { CuttingAssignOptions, CuttingGroup, CuttingSubmission, CuttingWorkResult, MarkingProgress } from "./cuttingGroups";
+import type { BoardWindowBefore } from "./boardMoveApi";
 import type { Sto, TdFinding, TdIssue, TdIssueInput, TdPrintModel } from "./tdTypes";
 
 export type AccessMode = "view" | "edit";
@@ -4527,7 +4528,7 @@ export const productionApi = {
     body: JSON.stringify(payload),
   }),
   autoplanApply: (payload: AutoplanRequest & { items: Array<{ task_id: string; operation_id: string; operator_id: string; machine_bindings?: ProductionMachineBinding[] }>; fingerprint: string }) =>
-    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }> }>("/api/production/autoplan/apply", {
+    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }>; before?: BoardWindowBefore[] }>("/api/production/autoplan/apply", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
