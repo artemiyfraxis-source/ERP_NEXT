@@ -405,9 +405,10 @@ def test_a_return_stops_at_what_the_kb_handed_in(started):
     defect = submit_defect(client, operator, group, "КБ2", 1)
     assert defect.status_code == 200, defect.text
     group = defect.json()["group"]
-    # 5 + 2 (one defect set × 2 per set); the line may give back only what is above the handed-in set.
-    assert line_of(group, "КБ2", "1:1")["done"] == 7 and line_of(group, "КБ2", "1:1")["returnable"] == 5
-    back = post_line(client, operator, group, "КБ2", "1:1", -7)
+    # The defect set was among the 5 pieces already ticked (line is ahead of the handed-in 1 set × 2 per set): the line
+    # keeps 5, and may give back only what is above the handed-in set.
+    assert line_of(group, "КБ2", "1:1")["done"] == 5 and line_of(group, "КБ2", "1:1")["returnable"] == 3
+    back = post_line(client, operator, group, "КБ2", "1:1", -5)
     assert back.status_code == 200, back.text
     assert line_of(back.json()["group"], "КБ2", "1:1")["done"] == 2
 

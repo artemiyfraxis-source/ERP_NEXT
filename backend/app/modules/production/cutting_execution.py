@@ -148,7 +148,7 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
         uow.session.add(CuttingOutputRow(output_id=output.id, session_id=session.id,
                                         member_id=member.id, action_key=key))
         if fill_lines and group.recipe_version == BATCH_RECIPE_VERSION:
-            fill_member_lines(member, operation_quantity(task, op), good + defect, now, uow)
+            fill_member_lines(member, operation_quantity(task, op), uow.outputs.total_for_operation(op.id), now, uow)
         results.append({"member_id": str(member.id), "output_id": str(output.id),
                         "box_id": str(box.id), "box_number": box.number})
     work.accounted_seconds = elapsed
@@ -158,18 +158,19 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
     return results
 
 
-def fill_member_lines(member, target, units, now, uow):
+def fill_member_lines(member, target, posted, now, uow):
     """Sets handed in through the КБ window («Брак…»: defects, and good typed there) of a combined group member count as
-    made pieces (owner 07.12): every line of the member gains per_unit × units, capped at its plan — the lines never
-    fall behind what the КБ handed in, so its remaining sets can still be ticked and posted."""
+    made pieces (owner 07.12): every line of the member is raised to what the КБ has handed in in total (good + defects)
+    × per_unit, capped at its plan — the lines never fall behind the КБ, so its remaining sets can still be ticked and
+    posted; a line already ahead (pieces cut for a set not yet handed in) keeps its count."""
     lines = member.row_snapshot.get("lines") or []
-    if not lines or units <= 0:
+    if not lines or posted <= 0:
         return
     done = uow.cutting.line_progress([member.id])
     for line in lines:
         per_unit = Decimal(line["per_unit"])
         current = done.get((member.id, line["key"]), Decimal(0))
-        new = min(per_unit * target, current + per_unit * units)
+        new = line_floor(per_unit, target, posted)
         if new > current:
             uow.cutting.set_line_progress(member.id, line["key"], new, now)
 
