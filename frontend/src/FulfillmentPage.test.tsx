@@ -365,7 +365,7 @@ it("the picking table opens on «К набору»: new and short requests only,
   render(<FulfillmentPage principal={principal} mode="pick" />);
   const group = await screen.findByRole("group", { name: "Быстрый отбор" });
   expect(within(group).getByRole("button", { name: "К набору · 2" })).toHaveAttribute("aria-pressed", "true");
-  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["К набору · 2", "Не начата · 1", "Недоукомплектован · 1", "Укомплектован · 2", "Все · 4"]);
+  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["К набору · 2", "Не начата · 1", "Недоукомплектован · 1", "Укомплектован · 2", "Выдана частично · 0", "Все · 4"]);
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^708К.4/ }).length).toBeGreaterThan(0);
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
