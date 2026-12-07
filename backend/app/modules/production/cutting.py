@@ -19,6 +19,10 @@ from .plan import normalize_project_number
 # explicit `kind` in the key. Keys of different kinds can never be equal (owner 20.11: cut, labels, tubes — separate tasks).
 RECIPE_VERSION = 1
 KIND_RECIPE_VERSION = 2
+# Version 3 — the combined group («сводное задание», owner 07.12): kind + project + site + machine, lines per member
+# (`cutting_batch`). Coax PFs keep versions 1/2 (`_preferred_recipe`).
+BATCH_RECIPE_VERSION = 3
+COAX_TYPES = frozenset({"coaxCut", "coaxCutTut"})
 SUPPORTED = frozenset({"coaxCut", "coaxCutTut", "cutWire", "cutWireStrip", "cutTut"})
 CABLE_CUTS = frozenset({"coaxCut", "cutWire", "cutWireStrip"})
 CUT, LABELS, TUBES = "cut", "labels", "tubes"
@@ -176,13 +180,14 @@ def cutting_recipe(project: str, site: str, document: Mapping | None,
 
 def cutting_recipes(project: str, site: str, document: Mapping | None, operations: Sequence[ProductionOperation],
                     ) -> tuple[list[CuttingRecipe], list[tuple[UUID, str]]]:
-    """One recipe per input-less preparation PF (owner 20.11: cable cut, labels and tubes are separate grouped tasks).
+    """One recipe per input-less preparation PF (owner 20.11: cable cut, labels and tubes are separate grouped tasks):
+    the combined recipe (version 3, `cutting_batch`, owner 07.12) where it applies, else the strict one.
     Returns the eligible recipes in route order and (PF id, reason) for preparation PFs that cannot be grouped."""
     if not document or not operations:
         return [], []
     recipes, refused = [], []
     for pf in _preparation_pfs(document, operations):
-        recipe, reason = _pf_recipe(project, site, document, operations, pf)
+        recipe, reason = _preferred_recipe(project, site, document, operations, pf)
         if recipe is None:
             refused.append((pf.id, reason))
         else:
@@ -191,12 +196,45 @@ def cutting_recipes(project: str, site: str, document: Mapping | None, operation
 
 
 def recipe_for_operation(project: str, site: str, document: Mapping | None,
-                         operations: Sequence[ProductionOperation], operation_id: UUID) -> tuple[CuttingRecipe | None, str]:
-    """The recipe of one given PF (a group member), whatever its position in the route."""
+                         operations: Sequence[ProductionOperation], operation_id: UUID, *,
+                         version: int | None = None) -> tuple[CuttingRecipe | None, str]:
+    """The recipe of one given PF (a group member), whatever its position in the route. `version` — the group's recipe
+    version: 3 only the combined recipe, 1/2 only the strict one (a group keeps the path it was made on); None — the
+    path a new launch takes (`cutting_recipes`)."""
     pf = next((op for op in operations if op.id == operation_id), None)
     if not document or pf is None:
         return None, "Нет выданного снимка ЭТК" if pf is not None else "ПФ нет в задании"
+    if version is None:
+        return _preferred_recipe(project, site, document, operations, pf)
+    if version == BATCH_RECIPE_VERSION:
+        from .cutting_batch import combined_recipe
+
+        return combined_recipe(project, site, document, operations, pf)
     return _pf_recipe(project, site, document, operations, pf)
+
+
+def _coax_only(document: Mapping, pf: ProductionOperation) -> bool:
+    try:
+        own = _own_ops(document, pf)
+    except (ValueError, IndexError):
+        return False
+    return bool(own) and all(op.get("type") in COAX_TYPES for op, _raw in own)
+
+
+def _preferred_recipe(project: str, site: str, document: Mapping, operations: Sequence[ProductionOperation],
+                      pf: ProductionOperation) -> tuple[CuttingRecipe | None, str]:
+    """Coax PFs (708К / 831К: cut, labels, tubes of a coax assembly) keep the strict recipe — their machine flow
+    (queue, ОБ.019 transfer) reads it. Any other PF goes into the combined group of its kind and machine; a PF the
+    combined path refuses (a mixed «Заготовки» PF) still groups by the strict recipe when that accepts it."""
+    if _coax_only(document, pf):
+        return _pf_recipe(project, site, document, operations, pf)
+    from .cutting_batch import combined_recipe
+
+    recipe, reason = combined_recipe(project, site, document, operations, pf)
+    if recipe is not None:
+        return recipe, ""
+    legacy, _legacy_reason = _pf_recipe(project, site, document, operations, pf)
+    return (legacy, "") if legacy is not None else (None, reason)
 
 
 def _pf_recipe(project: str, site: str, document: Mapping, operations: Sequence[ProductionOperation],

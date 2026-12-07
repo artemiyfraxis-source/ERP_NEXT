@@ -8,13 +8,14 @@ from sqlalchemy import select
 
 from app.modules.fulfillment.domain import FulfillmentStatus
 from .application import ConcurrentProductionUpdate, lock_reflow_projects, record_fact
-from .cutting import cutting_project_label, digest
+from .cutting import BATCH_RECIPE_VERSION, cutting_project_label, digest
 from .cutting_application import audit, check_access, describe_group, locked_group, row_behind
 from .cutting_infrastructure import CuttingActionRow, CuttingOutputRow, CuttingWorkRow
 from .domain import ProductionStatus, ProductionValidationError
 from .downtime import Downtime, DowntimeReason
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
 from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, operation_quantity, record_work_output
+from .cutting_batch import units_ready
 from .traceability import MaterialInput, WorkSession, WorkStatus
 from .worklog import WorkEvent
 
@@ -48,9 +49,9 @@ def _same_machines(members, worker, uow):
             ResourceAllocationMemberRow.current.is_(True)))
         if allocation is None:
             raise ProductionValidationError("Назначьте исполнителя и оборудование всей группы")
-        bindings.append(set(uow.session.execute(select(
-            ResourceAllocationMachineRow.etk_position, ResourceAllocationMachineRow.machine_id,
-        ).where(ResourceAllocationMachineRow.allocation_id == allocation.allocation_id)).all()))
+        # The SET of machines only: ETK positions differ between КБ of a combined group (owner 07.12).
+        bindings.append(set(uow.session.scalars(select(ResourceAllocationMachineRow.machine_id).where(
+            ResourceAllocationMachineRow.allocation_id == allocation.allocation_id))))
     if any(binding != bindings[0] for binding in bindings[1:]):
         raise ProductionValidationError("Для общей резки назначьте одинаковое оборудование всем КБ")
 
@@ -152,6 +153,47 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
     return results
 
 
+def _line(group, members, work, session, payload, actor, worker, now, key, uow):
+    """«Готово» / «Вернуть» on one line of a combined group: adds `quantity` pieces to the line, capped at its plan and
+    never below 0 nor below what the КБ already handed in. The КБ's whole units the lines now cover (min over its lines
+    of ⌊done ÷ per_unit⌋) that are not yet posted go through `_submit` as good output of that КБ."""
+    if group.recipe_version != BATCH_RECIPE_VERSION:
+        raise ProductionValidationError("Построчно сдаётся только сводное задание")
+    if session.status is not WorkStatus.ACTIVE:
+        raise ProductionValidationError("Сначала закончите простой группы")
+    found = {str(member.id): (member, task, op) for member, task, op in members}.get(str(payload["member_id"]))
+    if found is None:
+        raise ProductionValidationError("Этого КБ нет в задании")
+    member, task, operation = found
+    lines = member.row_snapshot.get("lines") or []
+    line = next((item for item in lines if item["key"] == payload["line_key"]), None)
+    if line is None:
+        raise ProductionValidationError("Строки нет у этого КБ")
+    quantity = Decimal(str(payload["quantity"]))
+    if not quantity.is_finite() or quantity == 0 or quantity != quantity.to_integral_value():
+        raise ProductionValidationError("Укажите целое число штук")
+    target = operation_quantity(task, operation)
+    per_unit = Decimal(line["per_unit"])
+    plan = per_unit * target
+    done = uow.cutting.line_progress([member.id])
+    current = done.get((member.id, line["key"]), Decimal(0))
+    new = min(plan, max(Decimal(0), current + quantity))
+    if new == current:
+        raise ProductionValidationError("Строка уже выполнена" if quantity > 0 else "Нечего вернуть")
+    posted = uow.outputs.total_for_operation(operation.id)
+    if quantity < 0 and new < min(plan, posted * per_unit):
+        raise ProductionValidationError("Эти отрезки уже сданы в КБ — вернуть нельзя")
+    uow.cutting.set_line_progress(member.id, line["key"], new, now)
+    progress = {key: value for (owner, key), value in done.items() if owner == member.id}
+    progress[line["key"]] = new
+    ready = min(units_ready(lines, progress), target)
+    if ready <= posted:
+        return []
+    return _submit(group, members, work, session, {"rows": [{
+        "member_id": str(member.id), "good_quantity": str(ready - posted), "defect_quantity": "0"}]},
+        actor, worker, now, key, uow)
+
+
 def _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow):
     repository = SqlAlchemyDowntimeRepository(uow.session)
     member, task, operation = next(row for row in members if row[2].id == session.operation_id)
@@ -221,6 +263,8 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
                 raise ProductionValidationError("Группа не начата этим исполнителем")
             if action == "submit":
                 outputs = _submit(group, members, work, session, payload, actor, worker, now, key, uow)
+            elif action == "line":
+                outputs = _line(group, members, work, session, payload, actor, worker, now, key, uow)
             else:
                 _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow)
         group.version += 1

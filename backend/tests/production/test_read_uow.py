@@ -357,6 +357,7 @@ def seeded_app(engine, resources=None):
             "task_id": task["id"], "operation_id": task["operations"][0]["id"], "box_id": submitted.json()["box"]["id"],
             "instrument_id": instrument["id"], "file_id": file.json()["file"]["id"], "operation_key": "1",
             "session_id": str(UUID(int=99)), "item_id": "none",  # the bench passport of a session that does not exist: 404
+            "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)

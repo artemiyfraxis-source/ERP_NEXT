@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 from app.shared.events import AuditEvent
 from .application import AssignProductionCommand, ConcurrentProductionUpdate, _audit, _checked_names, assign_task, lock_reflow_projects
 from .domain import ProductionStatus, ProductionValidationError, restructured_operations
-from .cutting import (KIND_NAMES, TUBES, cutting_project_label, cutting_recipes, number, recipe_for_operation,
-                      recipe_kind)
+from .cutting import (BATCH_RECIPE_VERSION, KIND_NAMES, TUBES, cutting_project_label, cutting_recipes, number,
+                      recipe_for_operation, recipe_kind)
 from .plan import normalize_project_number
 
 
@@ -71,13 +71,32 @@ def _existing_candidates(task, load_card, actor, uow):
         reason = uow.cutting.execution_reason(operation)
         if not reason and operation is not first and _site(task, operation, uow, actor) != site:
             reason = "ПФ задания на разных площадках"
-        if not reason and [op.code for op in operation.etk_ops] != [op["code"] for op in recipe.snapshot["operations"]]:
+        if not reason and [op.code for op in operation.etk_ops] != recipe_codes(recipe):
             reason = "Операции ПФ расходятся с выданной ЭТК"
         if reason:
             reasons.append(reason)
         else:
             candidates.append((task, recipe, document, version))
     return candidates, reasons, grouped
+
+
+def recipe_codes(recipe):
+    """ETK operation codes a recipe was built from: a combined recipe keeps them in its row."""
+    if recipe.snapshot.get("version") == BATCH_RECIPE_VERSION:
+        return list(recipe.row.get("etk_codes") or [])
+    return [op["code"] for op in recipe.snapshot["operations"]]
+
+
+def _recipe_summary(recipe):
+    if recipe.snapshot.get("version") == BATCH_RECIPE_VERSION:
+        return {"machine": recipe.row.get("machine"), "operations": recipe_codes(recipe),
+                "lines": len(recipe.row.get("lines") or []), "settings": []}
+    # Labels and tubes recipes (version 2) carry no cable.
+    return {"cable": recipe.snapshot.get("cable"), "cables_per_assembly": recipe.snapshot["cables_per_assembly"],
+            "operations": [op["code"] for op in recipe.snapshot["operations"]],
+            "settings": [{"code": op["code"], "parameters": op["parameters"], "fields": op["fields"],
+                          "tooling": recipe.tooling[i] if i < len(recipe.tooling) else op["card"]["tooling"]}
+                         for i, op in enumerate(recipe.snapshot["operations"])]}
 
 
 def _existing_proposal(candidates):
@@ -99,12 +118,7 @@ def _existing_proposal(candidates):
     return {"recipe_key": first.key, "recipe_version": first.snapshot["version"], "kind": first.kind,
             "kind_name": KIND_NAMES[first.kind],
             "project": cutting_project_label(candidates[0][0].project, candidates[0][2]), "site": first.snapshot["site"],
-            "recipe_summary": {"cable": first.snapshot["cable"],
-                "cables_per_assembly": first.snapshot["cables_per_assembly"],
-                "operations": [op["code"] for op in first.snapshot["operations"]],
-                "settings": [{"code": op["code"], "parameters": op["parameters"], "fields": op["fields"],
-                              "tooling": first.tooling[i] if i < len(first.tooling) else op["card"]["tooling"]}
-                             for i, op in enumerate(first.snapshot["operations"])]},
+            "recipe_summary": _recipe_summary(first),
             "members": members, "warnings": warnings, **assignment}
 
 
@@ -272,7 +286,52 @@ def audit(group, action, uow, actor, now, **details):
                             actor=actor, occurred_at=now, details=details))
 
 
-def assign_group(group_id, version, operator_ids, requested_start, bindings, actor, now, uow):
+def _resolver(uow):
+    resources = getattr(uow, "resources", None)
+    resolver = getattr(resources, "resolver", None) if resources is not None else None
+    if resolver is None or not hasattr(resolver, "requirements"):
+        return None
+    return resolver
+
+
+def machine_bindings(group, members, machine_id, explicit, uow):
+    """Bindings of one physical machine for every member (owner 07.12: «один станок на всё сводное задание»): each
+    member binds every ETK position whose required model is the machine's model (positions differ between КБ). A КБ
+    whose ETK needs another model, or no model this machine is, is refused by its КБ. Explicit bindings of a row win."""
+    from .resource_assignments import MachineBinding
+    from .resource_claims import ResourceConflict
+
+    resolver = _resolver(uow)
+    if resolver is None:
+        raise ProductionValidationError("Назначение оборудования ещё не подключено")
+    machine = next((unit for unit in resolver.catalog() if str(unit.id) == str(machine_id)), None)
+    if machine is None:
+        raise ProductionValidationError("Станка нет в БД.ОБ")
+    if group.site and machine.site and machine.site != group.site:
+        raise ProductionValidationError(f"Станок {machine.inventory_number} стоит на другой площадке, чем задание")
+    result, refused = dict(explicit), []
+    for member in members:
+        if member.operation_id in result:
+            continue
+        task = uow.production.get(member.task_id)
+        try:
+            required = resolver.requirements(task, task.operation(member.operation_id))
+        except (ResourceConflict, ValueError) as error:
+            refused.append(f"{task.item}: {error}")
+            continue
+        models = {position: model for position, model in required.items() if model}
+        other = sorted(position for position, model in models.items() if model != machine.model_id)
+        if other or not models:
+            refused.append(f"{task.item}: станок {machine.inventory_number} не подходит к ЭТК"
+                           + (f" (операция №{other[0]} требует другую модель)" if other else ""))
+            continue
+        result[member.operation_id] = tuple(MachineBinding(position, str(machine.id)) for position in sorted(models))
+    if refused:
+        raise ProductionValidationError("Станок не назначен: " + "; ".join(refused))
+    return result
+
+
+def assign_group(group_id, version, operator_ids, requested_start, bindings, actor, now, uow, *, machine_id=None):
     with uow:
         group = locked_group(group_id, version, uow, actor, now)
         if group.state != "open":
@@ -285,6 +344,8 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
             raise ProductionValidationError("Исполнители группы должны работать на одной площадке")
         if set(bindings) - {m.operation_id for m in members}:
             raise ProductionValidationError("Оборудование указано для чужой строки")
+        if machine_id is not None:
+            bindings = machine_bindings(group, members, machine_id, bindings, uow)
         cursor = requested_start
         for member in members:
             task = uow.production.get(member.task_id)
@@ -292,10 +353,62 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
                 operation_id=member.operation_id, operator_ids=tuple(operator_ids), requested_start=cursor,
                 actor=actor, now=now, machine_bindings=bindings.get(member.operation_id)), uow)
             cursor = plan.finish
-        audit(group, "assigned", uow, actor, now, operators=[str(i) for i in operator_ids])
+        audit(group, "assigned", uow, actor, now, operators=[str(i) for i in operator_ids],
+              **({"machine_id": str(machine_id)} if machine_id is not None else {}))
         result = describe_group(group, uow)
         uow.commit()
         return result
+
+
+def assign_options(group, uow):
+    """Choices of the «Назначить…» window: operators of the group's site, physical machines of the model its КБ need
+    (on that site) and the machine to preselect — the one bound to every row, else the card's own unit, else the only
+    one."""
+    operators = sorted(({"id": str(op.id), "name": op.name} for op in uow.operators.list()
+                        if not group.site or op.site == group.site), key=lambda item: (item["name"], item["id"]))
+    machines, default = [], None
+    resolver = _resolver(uow)
+    members = uow.cutting.members(group.id)
+    if resolver is not None and members:
+        from .resource_claims import ResourceConflict
+
+        models = set()
+        for member in members:
+            task = uow.production.get(member.task_id)
+            try:
+                models |= {model for model in resolver.requirements(task, task.operation(member.operation_id)).values()
+                           if model}
+            except (ResourceConflict, ValueError):
+                continue
+        units = [unit for unit in resolver.catalog() if unit.model_id in models and unit.operational
+                 and (not group.site or unit.site == group.site)]
+        machines = [{"id": str(unit.id), "label": f"{unit.inventory_number} {unit.name}".strip(), "model": unit.model}
+                    for unit in sorted(units, key=lambda unit: (unit.inventory_number, str(unit.id)))]
+        bound = _bound_units(uow, [member.operation_id for member in members])
+        ids = {item["id"] for item in machines}
+        identity = "".join(str((group.recipe or {}).get("machine") or "").split()).upper()
+        if len(bound) == 1 and next(iter(bound)) in ids:
+            default = next(iter(bound))
+        elif identity and (own := next((unit for unit in units
+                                        if "".join(unit.inventory_number.split()).upper() == identity), None)):
+            default = str(own.id)
+        elif len(machines) == 1:
+            default = machines[0]["id"]
+    return {"operators": operators, "machines": machines, "default_machine_id": default}
+
+
+def _bound_units(uow, operation_ids):
+    """Machine unit ids bound to the current allocations of these PFs."""
+    from sqlalchemy import select
+
+    from .resource_assignment_infrastructure import ResourceAllocationMachineRow, ResourceAllocationMemberRow
+
+    if not operation_ids:
+        return set()
+    allocations = select(ResourceAllocationMemberRow.allocation_id).where(
+        ResourceAllocationMemberRow.operation_id.in_(tuple(operation_ids)), ResourceAllocationMemberRow.current.is_(True))
+    return {str(value) for value in uow.session.scalars(select(ResourceAllocationMachineRow.machine_id).where(
+        ResourceAllocationMachineRow.allocation_id.in_(allocations)))}
 
 
 def split_group(group_id, version, member_ids, actor, now, uow, *, cancel=False):
@@ -320,11 +433,13 @@ def split_group(group_id, version, member_ids, actor, now, uow, *, cancel=False)
         return result
 
 
-def _baseline_key(group, member, task):
-    """The member's pinned recipe key computed with the CURRENT code (the stored group key may come from older code)."""
+def _baseline_key(group, member, task, *, current_path=False):
+    """The member's pinned recipe key computed with the CURRENT code (the stored group key may come from older code), on
+    the group's own path (strict or combined, by its recipe version); `current_path` — on the path a new launch takes."""
     pinned = member.row_snapshot.get("document")
     if pinned:
-        recipe, _ = recipe_for_operation(task.project, group.site, pinned, task.operations, member.operation_id)
+        recipe, _ = recipe_for_operation(task.project, group.site, pinned, task.operations, member.operation_id,
+                                         version=None if current_path else group.recipe_version)
         if recipe is not None:
             return recipe.key
     return group.recipe_key
@@ -373,7 +488,8 @@ def _master_splits(operation_id, uow):
 def _separated(task, operation_id, key, uow):
     """The master took this ungrouped PF out of a group and its recipe is still that row's recipe: regrouping honours
     the separation."""
-    return any(_baseline_key(uow.cutting.get(row.group_id), row, task) == key for row in _master_splits(operation_id, uow))
+    return any(_baseline_key(uow.cutting.get(row.group_id), row, task, current_path=True) == key
+               for row in _master_splits(operation_id, uow))
 
 
 def revalidate_group(group_id, version, current, actor, now, uow):
@@ -391,7 +507,8 @@ def revalidate_group(group_id, version, current, actor, now, uow):
                     f"{task.item}: задание перекреплено к другой ревизии ЭТК, а строка группы работает по прежней — "
                     "нажмите «Обновить из ЭТК»")
             document, card_version = current.get(task.id, (None, None))
-            recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id)
+            recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id,
+                                                  version=group.recipe_version)
             if recipe is None or recipe.key != _baseline_key(group, member, task) or any(
                 member.row_snapshot.get(key) != value for key, value in recipe.row.items()
             ):
@@ -1050,7 +1167,7 @@ def describe_group(group, uow):
         item = SqlAlchemyDowntimeRepository(uow.session).get(work.downtime_id)
         downtime = {"id": str(item.id), "reason": item.reason.value, "reason_name": item.reason_name,
                     "comment": item.comment, "started_at": item.started_at.isoformat()}
-    return {"id": str(group.id), "number": group.number, "version": group.version,
+    view = {"id": str(group.id), "number": group.number, "version": group.version,
             "session": {"id": str(session.id), "task_id": str(session.task_id),
                 "operation_id": str(session.operation_id), "operator_id": str(session.operator_id),
                 "operator_name": runner.name if runner else "", "cutting_group_id": str(group.id), "started_at": session.started_at.isoformat(),
@@ -1064,3 +1181,67 @@ def describe_group(group, uow):
             **common_assignment(active),
             "planned_start": min(starts) if starts else None, "planned_finish": max(finishes) if finishes else None,
             "norm_seconds": sum(row["norm_seconds"] for row in active)}
+    if group.recipe_version == BATCH_RECIPE_VERSION:
+        view.update(_batch_view(group, members, rows, uow))
+    return view
+
+
+def _json_number(value):
+    value = Decimal(value)
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _strip_view(side):
+    if side is None:
+        return None
+    length = side.get("length_mm")
+    return {"length_mm": None if length in (None, "") else _json_number(length), "mode": side.get("mode") or ""}
+
+
+def _batch_view(group, members, rows, uow):
+    """The combined group («сводное задание», recipe version 3): every member's lines with plan/done/left for its
+    quantity, all active lines in work order (`order_lines`) with setup separators, КБ and piece progress, the machine."""
+    from .cutting_batch import order_lines
+
+    progress = uow.cutting.line_progress([member.id for member in members])
+    flat = []
+    for member, row in zip(members, rows):
+        units = Decimal(row["operation_quantity"])
+        own = []
+        for line in member.row_snapshot.get("lines") or []:
+            plan = Decimal(line["per_unit"]) * units
+            done = min(progress.get((member.id, line["key"]), Decimal(0)), plan)
+            own.append({"member_id": row["id"], "task_id": row["task_id"], "task_number": row["task_number"],
+                        "item": row["item"], "item_name": row["name"], "project": row["project"],
+                        "key": line["key"], "kind": line["kind"], "setup_key": line["setup_key"], "setup_change": False,
+                        "setup_text": line["setup_text"], "art": line["art"], "name": line["name"],
+                        "length_mm": None if line["length_mm"] in (None, "") else _json_number(line["length_mm"]),
+                        "strip_a": _strip_view(line.get("strip_a")), "strip_b": _strip_view(line.get("strip_b")),
+                        "marking": line.get("marking") or "", "text": line.get("text") or "",
+                        "place": line.get("place") or "", "plan": _json_number(plan), "done": _json_number(done),
+                        "left": _json_number(plan - done), "warnings": list(line.get("warnings") or [])})
+        row["kb_done"] = row["state"] == "done" or bool(own) and all(item["left"] == 0 for item in own)
+        if member.state == "active":
+            flat.extend(own)
+        row["lines"] = own
+    ordered = order_lines(flat)
+    by_line = {(item["member_id"], item["key"]): item for item in ordered}
+    for row in rows:
+        row["lines"] = [by_line.get((item["member_id"], item["key"]), item) for item in row["lines"]]
+    active = [row for row in rows if row["membership_state"] == "active"]
+    identity = str((group.recipe or {}).get("machine") or "")
+    label = next((((member.row_snapshot or {}).get("machine") or {}).get("label") for member in members
+                  if ((member.row_snapshot or {}).get("machine") or {}).get("label")), "") or identity
+    bound = _bound_units(uow, [member.operation_id for member in members if member.state == "active"])
+    unit_id = next(iter(bound)) if len(bound) == 1 else None
+    unit_label = None
+    resolver = _resolver(uow) if unit_id else None
+    if resolver is not None:
+        unit = next((item for item in resolver.catalog() if str(item.id) == unit_id), None)
+        unit_label = f"{unit.inventory_number} {unit.name}".strip() if unit else None
+    return {"machine": {"model": identity, "label": label, "unit_id": unit_id, "unit_label": unit_label}
+            if identity or unit_id else None,
+            "progress": {"kb_done": sum(1 for row in active if row["kb_done"]), "kb_total": len(active),
+                         "pieces_done": _json_number(sum((Decimal(str(item["done"])) for item in ordered), Decimal(0))),
+                         "pieces_total": _json_number(sum((Decimal(str(item["plan"])) for item in ordered), Decimal(0)))},
+            "lines": ordered}

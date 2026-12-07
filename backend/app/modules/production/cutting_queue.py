@@ -25,7 +25,8 @@ from sqlalchemy import select
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow
 from .application import AssignProductionCommand, ConcurrentProductionUpdate, assign_task, lock_reflow_projects
-from .cutting import CABLE_CUTS, CUT, cutting_project_label, digest, recipe_kind
+from .cutting import BATCH_RECIPE_VERSION, CABLE_CUTS, CUT, cutting_project_label, digest, recipe_kind
+from .cutting_batch import setup_identity
 from .cutting_application import check_access, check_group_sites
 from .cutting_infrastructure import CuttingGroupRow, CuttingMemberRow, CuttingWorkRow
 from .domain import ProductionStatus, ProductionValidationError
@@ -48,6 +49,7 @@ GROUP_STARTED = "Группа {number} начата на карточке — с
 NO_RECORD = "Вас нет в справочнике сотрудников — «Готово» без него вводит мастер"
 NO_SITE = "У вас в справочнике сотрудников не указана площадка — «Готово» без неё вводит мастер"
 NOT_A_CUT = "В очереди резки сдаётся только резка кабеля — этот ПФ сдают на его карточке"
+BATCH_CARD = "Сводное задание {number} сдают на его карточке, построчно"
 RECEIPT = "production.cutting_queue_done"
 _RECEIPTS = UUID("6f1c2a52-6d0e-4d43-9a43-2a7c1f0e0951")
 MODE_NAMES = {"full": "полная", "partial": "частичная"}
@@ -260,10 +262,6 @@ def cut_values(document: Mapping | None, operation, *, known_cut: bool = False,
             "length": length, "sides": sides, "marking": marking, "warnings": warnings, "confirmed": True}
 
 
-def _side_key(side: dict | None) -> tuple[str, str, str]:
-    return ("", "", "") if side is None else (side["value"], side["mode"], side["diameters"])
-
-
 def _setup_text(values: dict) -> str:
     wire = values["wire"] or _wire_name(values["wire_name"], "") or "провод (нет в ЭТК)"
     parts = [f"Заправьте {wire}"]
@@ -360,9 +358,11 @@ def collect(uow, actor) -> list[dict]:
         return (planned, done) if done < planned else None
 
     member_ops = set(uow.session.scalars(select(CuttingMemberRow.operation_id).where(CuttingMemberRow.state == "active")))
+    # A combined group (version 3) is worked line by line on its own card; until the machine side reads its lines its
+    # PFs are not queue rows (they stay out of the standalone rows too: they are active members).
     groups = [group for group in uow.session.scalars(select(CuttingGroupRow).where(
         CuttingGroupRow.state.in_(("open", "frozen"))).order_by(CuttingGroupRow.created_at, CuttingGroupRow.id))
-        if recipe_kind(group.recipe) == CUT]
+        if recipe_kind(group.recipe) == CUT and group.recipe_version != BATCH_RECIPE_VERSION]
     members = uow.session.execute(select(
         CuttingMemberRow.id, CuttingMemberRow.group_id, CuttingMemberRow.task_id, CuttingMemberRow.operation_id,
     ).where(CuttingMemberRow.state == "active", CuttingMemberRow.group_id.in_([group.id for group in groups]))
@@ -485,8 +485,7 @@ def queue_rows(candidates: list[dict], documents: Mapping[DocumentKey, Mapping |
             "warnings": values["warnings"],
             "blocked": item["blocked"] or (None if values["confirmed"] else UNCONFIRMED),
             "setup_text": _setup_text(values),
-            "_setup": ((values["wire"] or values["wire_name"]).casefold(), _side_key(sides["A"]), _side_key(sides["B"]),
-                       values["marking"]),
+            "_setup": setup_identity(values["wire"] or values["wire_name"], sides["A"], sides["B"], values["marking"]),
             "_order": (values["length"] is None, values["length"] or Decimal(0), project, task.item, task.number),
         })
     rows.sort(key=lambda row: (row["_setup"], row["_order"]))
@@ -575,6 +574,8 @@ def mark_done(task_id: UUID, operation_id: UUID, quantity: int, key: str, actor,
         if member is not None:
             # Lock order of every cutting path: project → group → task.
             group = uow.cutting.get(member.group_id, lock=True)
+            if group.recipe_version == BATCH_RECIPE_VERSION:
+                raise ProductionValidationError(BATCH_CARD.format(number=group.number))
             if group.state not in ("open", "frozen") or recipe_kind(group.recipe) != CUT:
                 raise ProductionValidationError(NOT_A_CUT)
             check_access(group, uow, actor)
