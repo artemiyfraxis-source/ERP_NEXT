@@ -56,7 +56,7 @@ G_EQUIPMENT = "Оборудование"
 G_KITS = "Комплектация и выдача"
 # The stages of the two screens of one request (FulfillmentPage MODES): picking, then handing out; closed — archive.
 _PICK_STAGES = frozenset({"Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче"})
-_GIVE_STAGES = frozenset({"КБ Выдана", "КБ Возвращена"})
+_GIVE_STAGES = frozenset({"Выдана частично", "КБ Выдана", "КБ Возвращена"})
 _CLOSED_STAGES = frozenset({"Готово", "Отменена"})
 
 

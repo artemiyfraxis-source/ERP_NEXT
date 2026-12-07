@@ -217,7 +217,7 @@ def kit_stage_facts(
                     current, review=KitReview("не проверена", "ТК выдана", "генератор", card.updated_at),
                 )
     picked = {
-        FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.ISSUED,
+        FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
         FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
     }
     for request in fulfillment:

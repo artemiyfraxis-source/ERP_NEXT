@@ -20,7 +20,7 @@ from app.shared.persistence import create_schema
 from tests.factories import Actor
 
 
-def stage_three_setup(*, fulfillment: bool):
+def stage_three_setup(*, fulfillment: bool, partly: bool = False):
     engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     create_schema(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
@@ -38,12 +38,14 @@ def stage_three_setup(*, fulfillment: bool):
                 id=request_id, number="REQ.26.0001", source_idempotency_key="kit-v1",
                 source_fingerprint="f" * 64, version=1, created_at=now,
                 requester="Инженер", purpose="591K.3", deadline=None,
-                status=FulfillmentStatus.ISSUED.value, handout_location=None, return_location=None,
+                status=(FulfillmentStatus.PARTLY_ISSUED if partly else FulfillmentStatus.ISSUED).value,
+                handout_location=None, return_location=None,
+                **({"kb_quantity": 10, "pieces_issued": 4} if partly else {}),
             ))
             session.add(FulfillmentLineRow(
                 id=line_id, request_id=request_id, position=0, requirement_id=line_id,
-                article="WIRE-1", name="Провод", unit="м", requirement=Decimal("10"),
-                reserved=Decimal("0"), issued=Decimal("10"), returned_good=Decimal("0"),
+                article="WIRE-1", name="Провод", unit="м", requirement=Decimal("4" if partly else "10"),
+                reserved=Decimal("0"), issued=Decimal("4" if partly else "10"), returned_good=Decimal("0"),
                 defective_returned=Decimal("0"), defective_missing=Decimal("0"),
                 lot_id=uuid4(), lot_warehouse="01", lot_grn="PPM.26.0000001",
                 lot_package="П1", lot_storage_location="A-01",
@@ -90,6 +92,23 @@ def test_first_operation_consumes_issued_grn_and_package_into_output_box():
     assert source.consumed == Decimal("3")
     assert source.available == Decimal("7")
     assert edges == 1
+    engine.dispose()
+
+
+def test_partly_issued_kit_lets_the_shop_consume_its_issued_lines():
+    """Выдача частями (владелец 07.12.2026): пока комплект «Выдана частично», цех списывает с уже выданных строк."""
+    engine, _sessions, factory, _master, operator, task, line_id, now = stage_three_setup(fulfillment=True, partly=True)
+    work = start_work(StartWorkCommand(
+        task_id=task.id, operation_id=task.operations[0].id, box_numbers=(), actor=operator, now=now,
+        materials=(MaterialInput(line_id, Decimal("3")),),
+    ), factory())
+    submit_work(SubmitWorkCommand(
+        session_id=work.id, actor=operator, now=now, good_quantity=Decimal("2"), defect_quantity=Decimal("0"),
+    ), factory())
+    with factory() as uow:
+        assert uow.materials.request_status(task.fulfillment_request_id) is FulfillmentStatus.PARTLY_ISSUED
+        source = uow.materials.source(task.fulfillment_request_id, line_id)
+    assert source.consumed == Decimal("3") and source.available == Decimal("1")
     engine.dispose()
 
 

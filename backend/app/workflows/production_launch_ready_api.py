@@ -46,7 +46,7 @@ router = APIRouter(prefix="/api/production/launch-ready", tags=["production"])
 # Заявка на комплект от «Укомплектован» и дальше — тот же набор, что факт «kit» лестницы (`kit_stage_facts`);
 # порядок — для подписи «Комплект»: показывается самый дальний статус заявок КБ.
 KIT_ORDER = (
-    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.ISSUED,
+    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
     FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
 )
 

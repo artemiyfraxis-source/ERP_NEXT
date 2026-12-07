@@ -35,6 +35,7 @@ from app.shared.print_sheet import PrintSheet
 from .domain import (
     DEFAULT_HANDOUT_PLACE,
     EXTRA_AFTER,
+    KEEP_KB,
     DuplicateKitRequest,
     FulfillmentKind,
     FulfillmentLine,
@@ -44,6 +45,8 @@ from .domain import (
     ItemNeed,
     KitReserve,
     LotSnapshot,
+    OverReportCut,
+    PortionTake,
     item_index_key,
     item_line_key,
     kb_number,
@@ -146,6 +149,9 @@ class CreateFulfillmentCommand:
     short_note: tuple[str, ...] = ()
     # MAIN — the kit of a КБ (one live per project + КБ); EXTRA — «Довыдача» on top of an issued kit.
     kind: FulfillmentKind = FulfillmentKind.MAIN
+    # How many pieces the КБ is (the kitset run, `kb_quantity_of`): a main kit from a kitset is issued in portions by
+    # it; None — a manual request, a «Довыдача»: issued whole only.
+    kb_quantity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +300,7 @@ def _creation_fingerprint(command: CreateFulfillmentCommand) -> str:
         ],
         **({"short_note": list(command.short_note)} if command.short_note else {}),
         **({"kind": command.kind.value} if command.kind is not FulfillmentKind.MAIN else {}),
+        **({"kb_quantity": command.kb_quantity} if command.kb_quantity is not None else {}),
     }
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return sha256(encoded.encode("utf-8")).hexdigest()
@@ -791,6 +798,7 @@ def create_fulfillment(
             lines=command.lines,
             created_at=command.now,
             kind=command.kind,
+            kb_quantity=command.kb_quantity,
         )
         # issueCreateTasks_: a line with a picked lot reserves min(need, БАЛАНС − РЕЗЕРВ) right away; what the lot
         # does not cover becomes a row without a lot (waits for a delivery, shows in НЕДОБОР); a lot that is gone or
@@ -1559,6 +1567,170 @@ def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[Fulfillmen
         return tuple(issued)
 
 
+@dataclass(frozen=True)
+class IssuePortionCommand(VersionedFulfillmentCommand):
+    """«Выдать на N шт»: `pieces` more pieces of the КБ go to the shop."""
+
+    pieces: int
+
+
+def portion_preview(request_id: UUID, pieces: int, uow: UnitOfWork) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
+    """What «выдать на `pieces` шт» would take, line by line — read only; the screen shows it and never rounds itself."""
+    with uow:
+        request = uow.fulfillment.get(request_id)
+        if request is None:
+            raise KeyError(f"Fulfillment request not found: {request_id}")
+        return request, request.portion_plan(pieces)
+
+
+def _take_brief(take: PortionTake) -> dict:
+    line = take.line
+    return {
+        "line_id": str(take.issued_line_id) if take.issued_line_id else None, "from_line_id": str(line.id),
+        "article": line.article, "name": line.name, "unit": line.unit, "quantity": _display_number(take.quantity),
+        "grn": line.lot.grn if line.lot else None, **({"off_book": True} if line.off_book else {}),
+    }
+
+
+def issue_portion(command: IssuePortionCommand, uow: UnitOfWork) -> FulfillmentRequest:
+    """«Выдать на N шт» (owner 07.12.2026) in one transaction: the request takes the portion (`issue_portion`), every
+    lot line it took from posts reserve → списано for that quantity (one shared lot map: two lines on one lot post one
+    after the other) and one СПИСАНИЕ row per new issued line, `source_key` fulfillment-issue:<issued line id> — a new id
+    per portion, so the UNIQUE journal key holds and a replay can't post twice. «Есть, но не заведено» moves no stock.
+    The version the screen showed is checked first: a double click finds it moved on (409), nothing is written."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, takes = request.issue_portion(command.pieces)
+        updated = updated.stamped(command.now)
+        project = project_of(request.purpose)
+        lots: dict[UUID, StockLot] = {}
+        for take in takes:
+            line = take.line
+            if line.off_book:  # «есть, но не заведено»: no lot, no stock movement, no СПИСАНИЕ row
+                continue
+            if line.lot is None:
+                raise FulfillmentValidationError(f"«{line.name}»: у позиции не выбрана партия")
+            lot = lots.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
+            if lot is None:
+                raise KeyError(f"Warehouse lot not found: {line.lot.lot_id}")
+            lots[lot.id] = lot.issue_reserved(take.quantity, **_stock_scope(lot, project, uow), on_date=command.now.date())
+            uow.warehouse.add(lots[lot.id])
+        for take in takes:
+            line = take.line
+            if line.off_book:
+                continue
+            lot = lots[line.lot.lot_id]
+            uow.writeoffs.add(WriteOffEntry.for_lot(
+                lot,
+                kind="issue",
+                quantity=take.quantity,
+                name=line.name,
+                reason=issue_writeoff_reason(request.number),
+                purpose="",
+                author=ISSUE_WRITEOFF_AUTHOR,
+                actor_id=command.actor.id,
+                actor_name=command.actor.name,
+                occurred_at=command.now,
+                remaining_after=lot.balance,
+                source_key=f"fulfillment-issue:{take.issued_line_id}",
+            ))
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.issued_portion", command.actor, command.now, {
+            "key": f"portion:{request.id}:v{request.version}",
+            "pieces": command.pieces,
+            "before": request.pieces_issued,
+            "after": updated.pieces_issued,
+            "kb_quantity": updated.kb_quantity,
+            "status": updated.status.value,
+            "lines": [_take_brief(take) for take in takes],
+        }, uow)
+        uow.commit()
+        return updated
+
+
+@dataclass(frozen=True)
+class ConfirmOverReportCommand(VersionedFulfillmentCommand):
+    """The handout confirms `pieces` of the over-report; `delivered` — pieces of the КБ the shop handed in, read by the
+    caller from production just before (the domain refuses more than delivered − issued)."""
+
+    pieces: int
+    delivered: int
+
+
+@dataclass(frozen=True)
+class OverReportResult:
+    request: FulfillmentRequest
+    cut: OverReportCut
+
+
+def confirm_over_report(command: ConfirmOverReportCommand, uow: UnitOfWork) -> OverReportResult:
+    """«Сдано больше, чем выдано» confirmed (owner 07.12.2026): the КБ shrinks by the confirmed pieces
+    (`FulfillmentRequest.confirm_over_report`) and every lot reserve the cut took goes back to its lot (newest ГРН
+    first). Issued lines, write-offs, the kitset run and ГП «Заказано» are untouched; production and close are never
+    refused by this."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, cut = request.confirm_over_report(command.pieces, command.delivered)
+        updated = updated.stamped(command.now)
+        _release_cut(cut, uow)
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.over_report_confirmed", command.actor, command.now, {
+            "excess": command.pieces,
+            "delivered": command.delivered,
+            "pieces_issued": updated.pieces_issued,
+            "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
+            **_cut_brief(cut),
+            "status": updated.status.value,
+        }, uow)
+        _audit_auto_complete(request, updated, command.actor, command.now, uow)
+        uow.commit()
+        return OverReportResult(request=updated, cut=cut)
+
+
+def _release_cut(cut: OverReportCut, uow: UnitOfWork) -> None:
+    """Every lot reserve a cut took goes back to its lot (one shared lot map: two lines on one lot release in turn)."""
+    lots: dict[UUID, StockLot] = {}
+    for item in cut.released:
+        lot_id = item.line.lot.lot_id
+        lot = lots.get(lot_id) or uow.warehouse.get(lot_id)
+        if lot is None:
+            raise KeyError(f"Warehouse lot not found: {lot_id}")
+        lots[lot_id] = lot.release_reserve(item.quantity)
+        uow.warehouse.add(lots[lot_id])
+
+
+def _cut_brief(cut: OverReportCut) -> dict:
+    return {
+        "released": [
+            {"line_id": str(item.line.id), "lot": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
+             "name": item.line.name, "unit": item.line.unit, "quantity": _display_number(item.quantity)}
+            for item in cut.released
+        ],
+        "cut_waiting": _display_number(cut.waiting),
+        "cut_off_book": _display_number(cut.off_book),
+    }
+
+
+def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> OverReportResult:
+    """«Закрыть остаток» (owner 07.12.2026): a partly issued КБ whose production stopped becomes the pieces issued —
+    every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «КБ Выдана» and the
+    usual return / close follows. Issued lines and write-offs are untouched. A version that moved on → 409."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, cut = request.close_remainder()
+        updated = updated.stamped(command.now)
+        _release_cut(cut, uow)
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.remainder_closed", command.actor, command.now, {
+            "pieces_issued": updated.pieces_issued,
+            "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
+            **_cut_brief(cut),
+            "status": updated.status.value,
+        }, uow)
+        uow.commit()
+        return OverReportResult(request=updated, cut=cut)
+
+
 def mark_returned(command: MarkReturnedCommand, uow: UnitOfWork) -> FulfillmentRequest:
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
@@ -1672,6 +1844,8 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
     needs: tuple[ItemNeed, ...]
     run_from: str = ""
     run_to: str = ""
+    # The КБ's new piece count (`kb_quantity_of` of the new run; None — not whole); KEEP_KB — leave it as it is.
+    kb_quantity: int | None | object = KEEP_KB
 
 
 def _needs_by_item(request: FulfillmentRequest) -> dict[tuple[str, str], tuple[str, Decimal]]:
@@ -1707,7 +1881,7 @@ def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRe
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
         _refuse_after_extra(request, uow)
-        resized = request.resized(command.needs)
+        resized = request.resized(command.needs, command.kb_quantity)
         if resized is request:
             return request
         updated = resized.stamped(command.now)
@@ -1723,6 +1897,8 @@ def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRe
         }
         _audit(updated, "fulfillment.resized_to_run", command.actor, command.now, {
             "run": f"{command.run_from} → {command.run_to}", "status": updated.status.value, "items": items,
+            **({"kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}"}
+               if updated.kb_quantity != request.kb_quantity else {}),
         }, uow)
         uow.commit()
         return updated

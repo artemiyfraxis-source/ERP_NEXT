@@ -51,7 +51,7 @@ from app.modules.production.workload import SITES, UNASSIGNED
 router = APIRouter(prefix="/api/production/today", tags=["production"])
 
 PICKED = frozenset({
-    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.ISSUED,
+    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
     FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
 })
 

@@ -40,7 +40,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    item_index_key,
+    item_index_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -611,7 +611,7 @@ def _resize_kit_request(
         return resize_to_run(ResizeToRunCommand(
             request_id=current.id, expected_version=current.version, needs=needs,
             run_from=kit_number_payload(run_from), run_to=kit_number_payload(assembly.run),
-            actor=command.actor, now=command.now,
+            kb_quantity=kb_quantity_of(assembly.run), actor=command.actor, now=command.now,
         ), fulfillment_uow())
 
     try:
@@ -1667,6 +1667,7 @@ def issue_from_kitset(
         request = create_fulfillment(CreateFulfillmentCommand(
             idempotency_key=f"kitset:{kitset.project}:{task.index}:{uuid4()}",
             purpose=task.purpose, deadline=deadline, lines=tuple(lines), actor=actor, now=now,
+            kb_quantity=kb_quantity_of(next((item.run for item in kitset.assemblies if item.index == task.index), None)),
         ), fulfillment_uow())
         shortfall = list(task.waiting)
         for item in task.items:
