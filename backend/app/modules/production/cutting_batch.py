@@ -102,10 +102,14 @@ def _op_kind(op: Mapping, raw: Mapping) -> str:
 
 
 def _strip_side(strip: Mapping, side: str, warnings: list[str]) -> dict | None:
-    """One strip side of a wire cut: None — that end is not stripped. Lenient: the queue's own reading and warnings."""
+    """One strip side of a wire cut: None — that end is not stripped. Lenient: the queue's own reading and warnings,
+    except the missing full/partial mode — the generator never writes it for wires, so on a combined group it flagged
+    every line (owner 07.12, 663К.2: 58 of 58); the strip length is what the operator sets."""
     from .cutting_queue import _wire_side
 
-    found = _wire_side(strip, side, warnings)
+    own: list[str] = []
+    found = _wire_side(strip, side, own)
+    warnings.extend(item for item in own if "режим зачистки" not in item)
     if found is None:
         return None
     return {"length_mm": _plain(_amount(strip.get("len" + side.upper()))), "mode": found["mode"]}

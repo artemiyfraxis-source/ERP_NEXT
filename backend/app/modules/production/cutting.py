@@ -27,6 +27,12 @@ SUPPORTED = frozenset({"coaxCut", "coaxCutTut", "cutWire", "cutWireStrip", "cutT
 CABLE_CUTS = frozenset({"coaxCut", "cutWire", "cutWireStrip"})
 CUT, LABELS, TUBES = "cut", "labels", "tubes"
 KIND_NAMES = {CUT: "Резка кабеля", LABELS: "Печать маркировки", TUBES: "Резка трубок"}
+# Combined group (recipe v3): the cut kind holds hook-up wires of harnesses — the owner's word is «Резка проводов» (07.12).
+BATCH_KIND_NAMES = {**KIND_NAMES, CUT: "Резка проводов"}
+
+
+def kind_name(kind: str, recipe_version: int) -> str:
+    return (BATCH_KIND_NAMES if recipe_version == BATCH_RECIPE_VERSION else KIND_NAMES)[kind]
 
 
 def recipe_kind(snapshot: Mapping | None) -> str:
