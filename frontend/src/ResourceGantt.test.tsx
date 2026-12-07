@@ -131,6 +131,16 @@ describe("Гант по людям", () => {
     expect(onDropBar).not.toHaveBeenCalled();
   });
 
+  it("доля, которую взяли в работу, не перетаскивается и бросок такой полосы ничего не переносит", () => {
+    const onDropBar = vi.fn();
+    const taken = operation({
+      id: "o1", position: 1, stage: "Опрессовка", operator_ids: ["p1"], planned_start: "2026-12-08T09:00:00", planned_finish: "2026-12-08T12:00:00",
+      shares: [share("p1", "2026-12-08T09:00:00", "2026-12-08T12:00:00", { started_at: "2026-12-08T09:05:00" })],
+    });
+    render(<ResourceGantt {...props({ onDropBar, tasks: [task("1", "AAA", [taken])] })} />);
+    expect(screen.getByRole("button", { name: /Опрессовка/ })).toHaveAttribute("draggable", "false");
+  });
+
   it("поповер полосы: план и факт, «Снять», «Показать на схеме», «Открыть задание», «Отдать в ЖУК»", () => {
     const actions = props();
     render(<ResourceGantt {...actions} />);

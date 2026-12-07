@@ -26,6 +26,7 @@ from .board import (
     BoardMoveCommand,
     BoardOutputCommand,
     BoardRestoreCommand,
+    BoardUnassignCommand,
     Equipment,
     RestoreItem,
     assign_board,
@@ -36,6 +37,7 @@ from .board import (
     move_board,
     record_board_output,
     restore_board,
+    unassign_board,
     unlaunched_cards,
 )
 from .domain import ProductionStatus, ProductionTask
@@ -305,6 +307,35 @@ def move(
     )
     done = _handle(lambda: move_board(command, uow_factory()))
     return _assigned_body(done, payload.to_operator_id, now, uow_factory, techcards_factory, references_factory)
+
+
+class UnassignPayload(BaseModel):
+    task_id: UUID
+    task_version: int = Field(ge=1)
+    operation_id: UUID
+    operator_id: UUID
+
+
+@router.post("/unassign")
+def unassign(
+    payload: UnassignPayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Снять» монтажника с операции с доски: как снятие на экране задания, плюс before — окна долей, что изменились
+    (снятая и сдвинутые у бригады), как были до, — тело для /restore. Устаревшая версия задания — 409. Если снятие
+    отменило задание, before пуст."""
+    command = BoardUnassignCommand(
+        task_id=payload.task_id, task_version=payload.task_version, operation_id=payload.operation_id,
+        operator_id=payload.operator_id, actor=principal.actor, now=now,
+    )
+    done = _handle(lambda: unassign_board(command, uow_factory()))
+    return {
+        "task": _result(done.tasks[0]),
+        "warnings": list(done.warnings),
+        "before": _before_body(done.before),
+    }
 
 
 class RestoreItemPayload(BaseModel):

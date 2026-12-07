@@ -87,3 +87,45 @@ it("a stale fingerprint (409) shows the board-changed message", async () => {
   act(() => result.current.cancel());
   expect(result.current.error).toBe("");
 });
+
+const press = { enabled: true, task_version: 3, requirements: [{ etk_position: 1, family: "Пресс", machines: [{ id: "m1", name: "Пресс", model: "X", site: "ЦАР" }] }] };
+const withMachines: AutoplanPreview = { ...preview, proposals: [proposal({ resources: press }), preview.proposals[1]] };
+
+it("предложение со станками: draft.machines, «Применить» без выбора не пишет, с выбором шлёт machine_bindings", async () => {
+  vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
+  vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue(withMachines);
+  const apply = vi.spyOn(productionApi, "autoplanApply").mockResolvedValue({ applied: 2, tasks: [], created: [], before: [
+    { task_id: "t1", task_version: 4, operation_id: "o1", operator_id: null, remove_operator_id: "p1", start: null, finish: null, quantity: null }] });
+  const onApplied = vi.fn();
+  const { result } = renderHook(() => useBoardAutoplan({ site: "", deadlineOf: () => null, onApplied }));
+  await act(() => result.current.preview({ project: "708К" }));
+  expect(result.current.draft?.machines).toEqual([{ operationId: "o1", version: 3, resources: press, label: "ПЗ-1 · Резка · Иванов И." }]);
+  await act(() => result.current.apply());
+  expect(apply).not.toHaveBeenCalled();
+  expect(result.current.error).toContain("станки");
+  await act(() => result.current.apply({ o1: [{ etk_position: 1, machine_id: "m1" }] }));
+  expect(apply.mock.calls[0][0].items).toEqual([
+    { task_id: "t1", operation_id: "o1", operator_id: "p1", machine_bindings: [{ etk_position: 1, machine_id: "m1" }] },
+    { task_id: "n1", operation_id: "nop", operator_id: "p2" },
+  ]);
+  // Окна до применения — от сервера (он вернёт и сдвинутое), без догадок по предложению.
+  expect(onApplied.mock.calls[0][0].before).toEqual([
+    { task_id: "t1", task_version: 4, operation_id: "o1", operator_id: null, remove_operator_id: "p1", start: null, finish: null, quantity: null }]);
+});
+
+it("пока идёт «Применить», новый расчёт не стартует и не перетирает состояние", async () => {
+  vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
+  const run = vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue(preview);
+  let finish: (value: Awaited<ReturnType<typeof productionApi.autoplanApply>>) => void = () => {};
+  vi.spyOn(productionApi, "autoplanApply").mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  vi.spyOn(productionApi, "list").mockResolvedValue({ tasks: [], next_cursor: null } as never);
+  const { result } = renderHook(() => useBoardAutoplan({ site: "", deadlineOf: () => null, onApplied: vi.fn() }));
+  await act(() => result.current.preview({ project: "708К" }));
+  let applying: Promise<void> = Promise.resolve();
+  act(() => { applying = result.current.apply(); });
+  await act(() => result.current.preview({ project: "708К", kb: { taskId: "t1", techcardId: null } }));
+  expect(run).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ applied: 2, tasks: [{ id: "t1", number: "ПЗ-1", version: 4 }], created: [] }); await applying; });
+  expect(result.current.draft).toBeNull();
+  expect(result.current.busy).toBe(false);
+});

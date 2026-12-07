@@ -735,6 +735,11 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
             raise StaleBoard(f"{task.number} · этап {operation.position}: монтажник уже не назначен — обновите доску")
         if command.from_operator_id != command.to_operator_id and operation.share_of(command.to_operator_id) is not None:
             raise ProductionValidationError(f"{task.number} · этап {operation.position}: монтажник уже назначен на эту операцию")
+        where = f"{task.number} · этап {operation.position}: {stage_name(operation.stage)}"
+        if current.started_at is not None or current.finished_at is not None:
+            raise ProductionValidationError(f"{where} уже взял(а) работу — переносить нельзя")
+        if current.quantity is None and len(operation.shares) > 1:
+            raise ProductionValidationError(f"{where}: бригадную долю переносите через окно задания")
         windows = _windows(tasks)
         quantity = current.quantity
         warnings: list[str] = []
@@ -764,6 +769,53 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
             tasks=(tasks[task.id],), created=(),
             placed=(Placed(task.id, operation.id, operation.position, share.quantity if share else None, plan.start, plan.finish),),
             refused=(), warnings=tuple(dict.fromkeys(warnings)), before=_changed(windows, tasks),
+        )
+
+
+@dataclass(frozen=True)
+class BoardUnassignCommand:
+    task_id: UUID
+    task_version: int
+    operation_id: UUID
+    operator_id: UUID
+    actor: Actor
+    now: datetime
+
+
+def unassign_board(command: BoardUnassignCommand, uow: UnitOfWork) -> BoardAssigned:
+    """«Снять» с доски: доля снимается тем же расчётом, что на экране задания (`_remove_share`), а окна, что сдвинулись у
+    бригады, и доля, что была, возвращаются в before — тело для /restore. Задание, оставшееся без исполнителей и без
+    работы, отменяется (его before пуст: `restore` его не оживляет, шаг отмены клиент не создаёт)."""
+    now = command.now
+    with uow:
+        lock_reflow_projects(uow, (command.task_id,), now)
+        uow.production.lock(command.task_id)
+        loaded = uow.production.get(command.task_id)
+        if loaded is None:
+            raise StaleBoard("Задание не найдено — обновите доску")
+        if loaded.version != command.task_version:
+            raise StaleBoard(f"Задание {loaded.number} изменилось — обновите доску")
+        if getattr(uow, "cutting", None) is not None:
+            uow.cutting.assert_standalone(command.operation_id)
+        tasks = _live_tasks(uow, now)
+        task = tasks.get(loaded.id) or localize(loaded, now)
+        tasks[task.id] = task
+        operation = next((item for item in task.operations if item.id == command.operation_id), None)
+        if operation is None:
+            raise StaleBoard(f"{task.number}: операции нет в задании — обновите доску")
+        current = operation.share_of(command.operator_id)
+        if current is None:
+            raise StaleBoard(f"{task.number} · этап {operation.position}: монтажник уже не назначен — обновите доску")
+        windows = _windows(tasks)
+        result, _, lines = _remove_share(uow, tasks, task, operation, current, AssignShareCommand(
+            task_id=task.id, expected_version=task.version, operation_id=operation.id,
+            operator_id=command.operator_id, quantity=None, requested_start=None, actor=command.actor,
+            now=now, remove=True,
+        ), commit=False)
+        uow.commit()
+        return BoardAssigned(
+            tasks=(result,), created=(), placed=(), refused=(), warnings=tuple(dict.fromkeys(lines)),
+            before=() if result.status is ProductionStatus.CANCELLED else _changed(windows, tasks),
         )
 
 
