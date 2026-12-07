@@ -16,7 +16,7 @@ const STATE_TAG: Record<string, { cls: string; label: string }> = {
   idle: { cls: "idle", label: "не сдано в ОТК" },
 };
 
-const num = (value: number) => formatNumber(value, { digits: 2 });
+const num = (value: number) => formatNumber(value, { digits: 2, minDigits: 2 });
 
 /** Состояние изделия словами: «принят по образцу FRX.831К.КБ4.2» — для изделий партии, принятых по выборке. */
 function stateTag(item: SerialRow): { cls: string; label: string } {
@@ -50,10 +50,14 @@ function KbHead({ kb, suffix }: { kb: QcProjectKb; suffix: boolean }) {
   return <div className="qcp-kb-head">
     <b className="kb">{kb.kb}</b>{suffix && <span className="muted tabular"> ({kb.task_number})</span>}
     <span className="nm" title={kb.name}>{kb.name}</span>
-    <span className={`ctl${kb.escalated ? " esc" : kb.vswr_mode !== "none" ? " vswr" : ""}`}>Контроль: {kb.control || "—"}{norm}</span>
+    {(kb.control || norm || kb.batch) && <span className={`ctl${kb.escalated ? " esc" : kb.vswr_mode !== "none" ? " vswr" : ""}`}>
+      Контроль: {kb.control || (kb.batch ? "партией" : "")}{kb.control || kb.batch ? norm : norm.replace(/^ · /, "")}</span>}
     {kb.escalated && <span className="ctl esc">сплошной — выборка не прошла</span>}
     <span className="sp" />
-    <span className="cnts tabular">{counts.items} шт · ждут <b>{waiting}</b> · годны <b className="tone-ok">{counts.accepted}</b>
+    <span className="cnts tabular">{counts.items} шт
+      {counts.idle > 0 && <> · не сдано <b>{counts.idle}</b></>}
+      {waiting > 0 && <> · ждут <b>{waiting}</b></>}
+      {counts.accepted > 0 && <> · годны <b className="tone-ok">{counts.accepted}</b></>}
       {counts.rework > 0 && <> · доработка <b className="tone-warn">{counts.rework}</b></>}
       {counts.rejected > 0 && <> · брак <b className="tone-danger">{counts.rejected}</b></>}
       {counts.scrapped > 0 && <> · списано <b>{counts.scrapped}</b></>}</span>
@@ -83,7 +87,8 @@ function SerialTable({ kb, refresh, canQuality, highlight, onOpenTask }: {
   const rows = [...card.items].sort((left, right) => left.position - right.position);
   return <>
     {error && <p className="error-banner" role="alert">{error}</p>}
-    <div className="qcp-table"><table aria-label={`Изделия ${kb.kb}`}>
+    <div className="qcp-table"><table className="qcp-serials" aria-label={`Изделия ${kb.kb}`}>
+      <colgroup><col className="c-serial" /><col className="c-state" />{showVswr && <col className="c-vswr" />}<col className="c-time" /><col className="c-who" /><col className="c-time" /><col /><col className="c-act" /></colgroup>
       <thead><tr><th>Зав. номер</th><th>Состояние</th>{showVswr && <th className="num">КСВН</th>}<th>Сдано</th><th>Проверил</th><th>Когда</th><th>Замечание</th><th /></tr></thead>
       <tbody>{rows.map((item) => {
         const tag = stateTag(item);
@@ -99,9 +104,9 @@ function SerialTable({ kb, refresh, canQuality, highlight, onOpenTask }: {
           <td><span className={`qcb-tag ${tag.cls}`}>{tag.label}</span></td>
           {showVswr && <td className={`num tabular${over ? " tone-danger" : ""}`}>{item.vswr ? (over ? <b>{num(item.vswr.max_vswr)}</b> : num(item.vswr.max_vswr)) : <span className="qcb-zero">—</span>}</td>}
           <td className="tabular">{formatMoment(card.handed_at ?? kb.handed_at) || "—"}</td>
-          <td>{item.inspector || "—"}</td>
-          <td className="tabular">{formatMoment(item.decided_at) || "—"}</td>
-          <td className={`note${item.state === "rejected" ? " tone-danger" : item.state === "rework" ? " tone-warn" : ""}`} title={note}>{note || "—"}</td>
+          <td>{item.inspector}</td>
+          <td className="tabular">{formatMoment(item.decided_at)}</td>
+          <td className={`note${item.state === "rejected" ? " tone-danger" : item.state === "rework" ? " tone-warn" : ""}`} title={note}>{note}</td>
           <td className="act"><button type="button" className={action.primary ? "primary small" : "secondary small"}
             onClick={(event) => { event.stopPropagation(); open(); }}>{action.label}</button></td>
         </tr>;
@@ -117,25 +122,26 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
   const waiting = board.groups.filter((group) => group.kind === "batch" && group.task?.id === kb.task_id);
   const history = (board.batch_history ?? []).filter((entry) => entry.task_id === kb.task_id)
     .sort((left, right) => right.inspected_at.localeCompare(left.inspected_at));
-  return <div className="qcp-table"><table aria-label={`Коробки ${kb.kb}`}>
+  return <div className="qcp-table"><table className="qcp-boxes" aria-label={`Коробки ${kb.kb}`}>
+    <colgroup><col className="c-serial" /><col className="c-qty" /><col className="c-state" /><col className="c-time" /><col className="c-time" /><col className="c-who" /><col /><col className="c-act" /></colgroup>
     <thead><tr><th>Коробка</th><th className="num">Шт</th><th>Состояние</th><th>Сдано</th><th>Принято</th><th>Проверил</th><th>Замечание</th><th /></tr></thead>
     <tbody>
       {waiting.map((group) => <tr key={group.key} {...rowProps(() => (canQuality ? onOpenBatch(group) : onOpenTask(kb.task_id)))}>
         <td className="serial">{group.box?.code ?? group.box?.number}</td>
         <td className="num tabular">{group.box?.available}</td>
         <td><span className="qcb-tag wait">ждёт ОТК</span></td>
-        <td className="tabular">{formatMoment(group.handed_at) || "—"}</td><td>—</td><td>—</td><td className="note muted">—</td>
+        <td className="tabular">{formatMoment(group.handed_at)}</td><td /><td /><td className="note" />
         <td className="act">{canQuality
           ? <button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); onOpenBatch(group); }}>Принять партию</button>
           : <button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); onOpenTask(kb.task_id); }}>Открыть</button>}</td>
       </tr>)}
       {history.map((entry) => {
-        const note = entry.rejected ? `${entry.rejected} шт — брак` : "";
+        const note = entry.rejected ? `брак ${entry.rejected} шт` : "";
         return <tr key={`${entry.box}:${entry.inspected_at}`} className={entry.rejected ? "hot" : undefined} {...rowProps(() => onOpenTask(kb.task_id))}>
           <td className="serial">{entry.box}</td><td className="num tabular">{entry.quantity}</td>
-          <td><span className={`qcb-tag ${entry.rejected ? "bad" : "ok"}`}>{entry.rejected ? "брак" : "годен"}</span></td>
-          <td className="tabular">{formatMoment(entry.handed_at ?? null) || "—"}</td><td className="tabular">{formatMoment(entry.inspected_at) || "—"}</td><td>{entry.inspector || "—"}</td>
-          <td className={`note${entry.rejected ? " tone-danger" : ""}`} title={note}>{note || "—"}</td>
+          <td><span className={`qcb-tag ${entry.accepted ? "ok" : "bad"}`}>{entry.accepted ? "принята" : "брак"}</span></td>
+          <td className="tabular">{formatMoment(entry.handed_at ?? null)}</td><td className="tabular">{formatMoment(entry.inspected_at)}</td><td>{entry.inspector}</td>
+          <td className={`note${entry.rejected ? " tone-danger" : ""}`} title={note}>{note}</td>
           <td className="act"><button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); onOpenTask(kb.task_id); }}>Открыть</button></td>
         </tr>;
       })}

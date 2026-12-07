@@ -53,7 +53,7 @@ it("shows the head, the facts line and a per-serial table with the VSWR column a
     ["Зав. номер", "Состояние", "КСВН", "Сдано", "Проверил", "Когда", "Замечание", ""]);
   const accepted = within(table).getByRole("row", { name: /FRX\.831К\.КБ4\.1/ });
   expect(within(accepted).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
-    ["FRX.831К.КБ4.1", "годен", "1,31", "07.12 08:30", "Соколова Е.", "07.12 09:40", "—", "Открыть"]);
+    ["FRX.831К.КБ4.1", "годен", "1,31", "07.12 08:30", "Соколова Е.", "07.12 09:40", "", "Открыть"]);
   expect(accepted).toBeVisible();
 });
 
@@ -61,8 +61,8 @@ it("marks a measured value over the norm in red and keeps the rejected row strip
   show();
   const rejected = await screen.findByRole("row", { name: /FRX\.831К\.КБ4\.2/ });
   expect(rejected).toHaveClass("hot");
-  expect(within(rejected).getByText("2,1").closest("td")).toHaveClass("tone-danger");
-  expect(within(rejected).getByText("2,1").tagName).toBe("B");
+  expect(within(rejected).getByText("2,10").closest("td")).toHaveClass("tone-danger");
+  expect(within(rejected).getByText("2,10").tagName).toBe("B");
   expect(within(screen.getByRole("row", { name: /FRX\.831К\.КБ4\.1/ })).getByText("1,31").closest("td")).not.toHaveClass("tone-danger");
   expect(rejected).toHaveTextContent("КСВН вне нормы");
 });
@@ -146,8 +146,8 @@ it("lists boxes of a batch КБ with «Принять партию» and the ear
   expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Коробка", "Шт", "Состояние", "Сдано", "Принято", "Проверил", "Замечание", ""]);
   const rows = within(table).getAllByRole("row").slice(1);
   expect(rows.map((entry) => entry.querySelector("td")?.textContent)).toEqual(["К-118", "К-109", "К-104"]);
-  expect(rows[1]).toHaveTextContent("брак");
-  expect(rows[1]).toHaveTextContent("1 шт — брак");
+  expect(rows[1]).toHaveTextContent("принята");
+  expect(rows[1]).toHaveTextContent("брак 1 шт");
   expect(within(rows[2]).getByRole("button")).toHaveTextContent("Открыть");
   // «Сдано» — сдача самой коробки (не общий момент КБ), «Принято» — приёмка ОТК.
   expect(rows[0]).toHaveTextContent("06.12 15:05");

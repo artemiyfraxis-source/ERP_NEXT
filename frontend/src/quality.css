@@ -174,3 +174,14 @@
 .qc-item-embedded .qc-item-head h3 { margin: 0; font-size: 15px; }
 .qc-tile-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .qc-vna-prepare { min-height: 44px; padding: 8px 24px; font-size: 15px; }
+
+/* Таблицы КБ в карточке проекта — одинаковые колонки, чтобы блоки КБ стояли ровно друг под другом. */
+.qcp-serials, .qcp-boxes { table-layout: fixed; }
+.qcp-table col.c-serial { width: 210px; }
+.qcp-table col.c-state { width: 150px; }
+.qcp-table col.c-vswr { width: 80px; }
+.qcp-table col.c-qty { width: 80px; }
+.qcp-table col.c-time { width: 110px; }
+.qcp-table col.c-who { width: 150px; }
+.qcp-table col.c-act { width: 190px; }
+.qcp-table td { overflow: hidden; text-overflow: ellipsis; }
