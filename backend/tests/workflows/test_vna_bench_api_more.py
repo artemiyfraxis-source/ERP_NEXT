@@ -1040,7 +1040,7 @@ def test_a_sma_assembly_with_only_unconfirmed_simple_adapters_is_measured_withou
     """The unconfirmed SMA adapter is never corrected; its norm (ESCC 3402/003, up to 18 ГГц) widens U in the record."""
     task_id, stand, permanent, chains = _unconfirmed_sma_assembly(env, monkeypatch, "escc-3402-003-sma")
     assert sorted(chains["unconfirmed_adapters"]) == sorted(str(stand[n]) for n in ("СИ.054", "СИ.055"))
-    assert any(w.startswith("Переходник СИ.054 — данные производителя не подтверждены") for w in chains["warnings"])
+    assert any(w.startswith("Переход СИ.054 — данные производителя не подтверждены") for w in chains["warnings"])
     _, adapters, plan, item, _, settings, _ = _measure_adapter_assembly(env, task_id)
     by_number = {a["inventory_number"]: a for a in adapters}
     assert set(by_number) == {"СИ.050", "СИ.051", "СИ.054", "СИ.055"}

@@ -77,7 +77,7 @@ def frequency_limit_note(rf: RfDetails) -> str:
 
 
 def _unconfirmed_note(asset):
-    return (f"Переходник {asset.number or asset.label} — данные производителя не подтверждены: замер без поправки, "
+    return (f"Переход {asset.number or asset.label} — данные производителя не подтверждены: замер без поправки, "
             f"неопределённость расширена" + frequency_limit_note(asset.rf))
 
 
@@ -116,7 +116,7 @@ def _band_refusals(paths, planes, band_ghz, cache: dict) -> list[str]:
 
 def _pooled_notes(adapters) -> list[str]:
     """A pooled card (quantity > 1) with a file: the file is not taken as the piece's own characterization."""
-    return [f"Переходник {a.number or a.label}: {pooled_file_text(a.quantity)}"
+    return [f"Переход {a.number or a.label}: {pooled_file_text(a.quantity)}"
             for a in {a.id: a for a in adapters}.values() if a.quantity > 1 and a.file_band_ghz is not None]
 
 

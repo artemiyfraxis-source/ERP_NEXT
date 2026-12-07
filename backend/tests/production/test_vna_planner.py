@@ -361,7 +361,7 @@ def test_unconfirmed_simple_adapter_gives_a_qualified_plan_after_35_ff(dut_male)
     assert result["calibration_method"] == "АКМ" and result["method"] == "через переходник после калибровки"
     assert tail_labels(result) == [["СИ.008/009", simple.label]] * 2
     assert result["unconfirmed_adapters"] == [str(simple.id)]
-    note = f"Переходник {simple.number} — {QUALIFIED_NOTE}" + ("; предел частоты не указан" if dut_male else "")
+    note = f"Переход {simple.number} — {QUALIFIED_NOTE}" + ("; предел частоты не указан" if dut_male else "")
     assert note in result["warnings"]
 
 
@@ -512,12 +512,12 @@ def test_a_pooled_card_file_is_never_the_piece_own():
     vna, items = band_items(sma_mf("СИ.061", file_band=(0.001, 18), norm_id="escc-3402-003-sma"))
     result = plan(vna, dut, *items, band_rule=True)
     assert result["status"] == "qualified" and "де-эмбеддинг" not in result["method"]
-    assert f"Переходник СИ.061: {pooled_file_text(2)}" in result["warnings"]
+    assert f"Переход СИ.061: {pooled_file_text(2)}" in result["warnings"]
     # an unconfirmed pooled card named for lack of a basis says the same about its file
     vna, cable, permanent, kit, acm, ff35 = port_fixture()
     loose = replace(unconfirmed(True, False, basis="", number="СИ.057"), file_band_ghz=(0.001, 18))
     result = plan(vna, dut, cable, *permanent, kit, acm, ff35, loose, band_rule=True)
-    assert result["status"] == "blocked" and f"Переходник СИ.057: {pooled_file_text(2)}" in result["problems"]
+    assert result["status"] == "blocked" and f"Переход СИ.057: {pooled_file_text(2)}" in result["problems"]
 
 
 def test_a_reversal_plan_after_a_refused_two_port_chain_names_the_refusal_as_a_warning():
