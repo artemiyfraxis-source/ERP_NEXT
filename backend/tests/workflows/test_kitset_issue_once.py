@@ -89,3 +89,47 @@ def test_719k2_only_the_cancelled_kb1_goes_again(factory):
     assert len(live) == 12
     assert sum("· КБ1 ·" in request.purpose for request in live) == 1
     assert result.created[0]["no"] == "REQ.26.0000013"  # a new number, not the cancelled one's
+
+
+def _resize(factory, card, index: str, run_from: str, run_to: str):
+    from dataclasses import replace
+    from app.workflows.project_kitset import ChangeRunCommand, _resize_kit_request
+    assemblies = tuple(replace(item, run=Decimal(run_to)) if item.index == index else item for item in card.assemblies)
+    resized = replace(card, assemblies=assemblies)
+    command = ChangeRunCommand(card.project, index, Decimal(run_to), 1, ACTOR, NOW)
+    return _resize_kit_request(resized, resized.assembly(index), Decimal(run_from), command, factory, None)
+
+
+def test_kb_quantity_is_the_run_on_create_and_follows_a_resize(factory):
+    """Выдача частями (владелец 07.12.2026): КБ в штуках = тираж КБ; смена тиража двигает и количество КБ."""
+    card = kitset("180К.11", 1)
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    assert requests(factory)[0].kb_quantity == 2
+
+    _resize(factory, card, "КБ1", "2", "5")
+
+    request = requests(factory)[0]
+    assert request.kb_quantity == 5 and request.lines[0].requirement == Decimal("10")
+
+
+def test_a_fractional_run_leaves_no_kb_quantity(factory):
+    card = kitset("180К.11", 1)
+    card = card.__class__(**{**card.__dict__, "assemblies": tuple(
+        item.__class__(**{**item.__dict__, "run": Decimal("2.5")}) for item in card.assemblies)})
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    assert requests(factory)[0].kb_quantity is None
+
+
+def test_a_partly_issued_kit_is_not_resized(factory):
+    from dataclasses import replace
+    card = kitset("180К.11", 1)
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory)
+    with factory() as uow:
+        request = uow.fulfillment.list(limit=1)[0]
+        uow.fulfillment.add(replace(request, status=FulfillmentStatus.PARTLY_ISSUED, pieces_issued=1, version=request.version + 1))
+        uow.commit()
+
+    with pytest.raises(Exception, match="выдан"):
+        _resize(factory, card, "КБ1", "2", "5")
+
+    assert requests(factory)[0].kb_quantity == 2

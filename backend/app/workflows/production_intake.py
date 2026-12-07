@@ -62,7 +62,7 @@ ZERO = Decimal("0")
 LIVE_TASKS = (ProductionStatus.RUNNING.value, ProductionStatus.DONE.value)
 # Заявки на комплект, которые лестница читает как «КБ набрана» (тот же набор, что в `kit_stage_facts`).
 PICKED_KITS = (
-    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.ISSUED,
+    FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
     FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
 )
 

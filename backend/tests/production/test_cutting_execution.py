@@ -438,3 +438,25 @@ def test_group_with_live_resource_claims(assigned, mode):
     assert result.status_code == 200, result.text
     with sessions() as db:
         assert not db.scalars(select(ActiveResourceRow)).all()
+
+
+@pytest.mark.parametrize("status, allowed", [("ISSUED", True), ("PARTLY_ISSUED", True), ("COMPLETE", False), ("READY", False)])
+def test_cutting_materials_gate_accepts_issued_and_partly_issued_kits(status, allowed):
+    """Выдача частями (владелец 07.12.2026): с «Выдана частично» резка списывает материал выданных строк."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from app.modules.fulfillment.domain import FulfillmentStatus
+    from app.modules.production.cutting_execution import _materials
+    from app.modules.production.domain import ProductionValidationError
+    line = uuid4()
+    materials = SimpleNamespace(
+        request_status=lambda _request: FulfillmentStatus[status],
+        source=lambda _request, _line: SimpleNamespace(available=Decimal("5")),
+    )
+    task = SimpleNamespace(fulfillment_request_id=uuid4())
+    values = [{"fulfillment_line_id": str(line), "quantity": "3"}]
+    if allowed:
+        assert _materials(task, values, SimpleNamespace(materials=materials))[0].quantity == Decimal("3")
+    else:
+        with pytest.raises(ProductionValidationError, match="ещё не выдан"):
+            _materials(task, values, SimpleNamespace(materials=materials))

@@ -79,3 +79,18 @@ def test_issued_techcard_keeps_the_stages_a_manual_pick_skipped():
     assert marks[key].skipped == ("ТК готова", "КБ набрана")
     assert marks[key].stage == "В работе"
     assert marks[key].review is not None and marks[key].review.text == "ТК выдана"
+
+
+def test_a_partly_issued_kit_counts_as_picked():
+    key = kit_stage_key("33МФ.2", "КБ1")
+    assert key in _kit_facts(FulfillmentStatus.PARTLY_ISSUED)["kit"]
+
+
+def test_every_reader_of_a_picked_kit_includes_the_partly_issued_one():
+    from app.workflows.production_intake import PICKED_KITS
+    from app.workflows.production_launch_ready_api import KIT_ORDER
+    from app.workflows.production_today_api import PICKED
+    from app.workflows.search_api import _GIVE_STAGES
+    for readers in (PICKED_KITS, KIT_ORDER, PICKED):
+        assert FulfillmentStatus.PARTLY_ISSUED in readers
+    assert FulfillmentStatus.PARTLY_ISSUED.value in _GIVE_STAGES

@@ -28,6 +28,7 @@ from app.modules.requests.domain import ValidationError as CalcValidationError
 from app.shared.print_sheet import PrintSheet
 from app.workflows import issue_calc
 from app.workflows.fulfillment_links import links_for_requests
+from app.workflows.kit_pieces import delivered_pieces_for, over_reported
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
 
 from .application import (
@@ -85,6 +86,7 @@ from .domain import (
 
 
 router = APIRouter(prefix="/api/issues", tags=["fulfillment"])
+_IN_SHOP_STATUSES = frozenset({FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED})
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
 NonnegativeQuantity = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=6)]
 OptionalQuantity = Annotated[Decimal | None, Field(max_digits=18, decimal_places=6)]
@@ -306,11 +308,18 @@ def requests(
             if request.status is FulfillmentStatus.COMPLETE or request.partly_issuable
         }
     links = links_for_requests(page, getattr(http_request.app.state, "techcards_uow_factory", None))
+    # «Сдано больше, чем выдано»: one batched read of production for the whole page (null — production not wired or the
+    # kit has no КБ quantity).
+    # Only kits in the shop: a 300-row list must not read production for every closed project.
+    in_shop = [request for request in page if request.status in _IN_SHOP_STATUSES]
+    ready = delivered_pieces_for(in_shop, getattr(http_request.app.state, "production_read_uow_factory", None))
     results = []
     for request in page:
         result = _result(request)
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
+        result["ready_pieces"] = ready.get(request.id)
+        result["over_reported"] = over_reported(result["ready_pieces"], request.pieces_issued)
         if request.id in places:
             result["handout_place"] = places[request.id]
         results.append(result)

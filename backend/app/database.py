@@ -36,6 +36,7 @@ from .modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork
 from .workflows.stage_names import install_stage_name_loader
 from .workflows import etk_refresh  # noqa: F401 — registers the refresh-request trigger on every session
 from .workflows.kitset_names import KitsetNameQueue
+from .workflows.kit_pieces import delivered_pieces_reader
 from .workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
 from .workflows.project_registry import InternalAwareProjectRegistry, PlanSnapshotProjectRegistry
 from .workflows.receiving_stock import WarehouseStockBalanceLookup
@@ -209,6 +210,7 @@ def configure_database(app: FastAPI, database_url: str, *, equipment_enabled: bo
     else:
         app.state.equipment_setup_uow_factory = None
     app.state.shipping_uow_factory = build_shipping_uow_factory(engine)
+    app.state.kit_delivered_reader = delivered_pieces_reader(app.state.production_read_uow_factory)
     app.state.references_uow_factory = build_references_uow_factory(engine)
     app.state.operations_uow_factory = build_operations_uow_factory(engine)
     app.state.techcards_uow_factory = build_techcards_uow_factory(engine)
