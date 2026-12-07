@@ -822,6 +822,26 @@ def shipping():
             "terms": "САМОВЫВОЗ", "upd_type": "БУМАГА", "lines": [{"good_id": g2["id"], "quantity": "15"}]})
         if made:
             print("  shipment 2:", made["shipment"]["status"])
+    # Реестр изделий: КБ, которую склад принял и отгрузил по штукам, без заводских номеров (как КБ до 14.10 на проде).
+    wh.ok("POST", "/api/shipping/goods", "goods", json={
+        "project": "591К.3", "item_index": "КБ3", "customer": "ООО «Приборы»", "article": "КШ-591-3",
+        "name": "Шлейф управления без номеров", "ordered": "200", "unit": "шт"})
+    bare = next((g for g in wh.ok("GET", "/api/shipping/goods")["goods"] if g["project"] == "591К.3" and g["item_index"] == "КБ3"), None)
+    if bare and wh.ok("POST", "/api/shipping/finished-goods/accept", "acceptances", json={"lines": [
+            {"project": "591К.3", "item_index": "КБ3", "quantity": "200", "confirm_beyond_tasks": True}]}):
+        bare = next(g for g in wh.ok("GET", "/api/shipping/goods")["goods"] if g["project"] == "591К.3" and g["item_index"] == "КБ3")
+        made = wh.ok("POST", "/api/shipping/shipments", "shipments", json={
+            "customer": "ООО «Приборы»", "receiver": "ООО «Приборы»", "shipping_point": "г. Москва, ул. Складская, 3",
+            "contact": "Орлов П.", "phone": "+7 900 555-01-91", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
+            "lines": [{"good_id": bare["id"], "quantity": "150"}]})
+        if made:
+            sh = made["shipment"]
+            docs = wh.ok("PUT", f"/api/shipping/shipments/{sh['id']}/documents", json={
+                "version": sh["version"], "upd_type": "ЭДО", "upd_number": "УПД-0591/1", "upd_date": D(-1), "track_number": "САМОВЫВОЗ-1"})
+            if docs:
+                sh = docs["shipment"]
+            done = wh.ok("POST", f"/api/shipping/shipments/{sh['id']}/ship", "shipments_shipped", json={"version": sh["version"]})
+            print("  КБ без номеров 591К.3 КБ3 ->", (done or {}).get("shipment", {}).get("status"))
 
 
 # ── 10. Notifications ───────────────────────────────────────────────────────────────────────────────
