@@ -148,209 +148,242 @@ button { font: inherit; cursor: pointer; }
 .tray .sug { margin: 0 12px 8px; display: flex; flex-direction: column; gap: 4px; }
 .sug button { text-align: left; border: 1px solid var(--border); background: #fff; border-radius: 8px; padding: 6px 10px; font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
 .sug button:hover { border-color: var(--primary); background: #f4fbfa; }
-.sug button b { font-weight: 600; font-size: 13px; }
+.sug button b { font-weight: 600; font-size: 13px; white-space: nowrap; }
 .sug .cap { font-size: 11px; color: var(--muted-foreground); }
 .drag { cursor: grab; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .drag .x { border: 0; background: none; color: var(--primary-ink); font-size: 12px; font-weight: 600; padding: 0; }
-.kind, .st { cursor: pointer; user-select: none; }
-.kind .tg { cursor: pointer; }
-.kind[draggable="true"] { cursor: grab; }
+.pr { padding: 8px 12px; border-bottom: 1px solid var(--border); cursor: pointer; display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 8px; align-items: baseline; }
+.pr:hover { background: #f4f8f8; }
+.pr .tw { color: var(--muted-foreground); font-size: 10px; }
+.pr .n { font-weight: 700; font-size: 14px; }
+.pr .cu { grid-column: 2 / -1; color: var(--muted-foreground); font-size: 12px; }
+.pr .meta { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pr .meta .auto { margin-left: auto; }
+.pr.open { background: #f4fbfa; box-shadow: inset 3px 0 var(--primary); }
+.pr .dl { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dl.late { color: var(--tone-danger); } .dl.soon { color: var(--tone-warn); } .dl.ok { color: var(--muted-foreground); }
+.kbr { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; padding: 6px 12px 4px 30px; font-size: 13px; border-bottom: 1px solid var(--sheet-line); background: #fbfcfc; align-items: baseline; }
+.kbr b { font-weight: 700; }
+.kbr small { color: var(--muted-foreground); font-size: 11px; margin-left: 6px; }
+.kbr .w { color: var(--tone-warn); font-weight: 600; font-size: 12px; }
+.pf { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 6px; align-items: center; padding: 5px 12px 5px 30px; font-size: 12px; border-bottom: 1px solid var(--sheet-line); cursor: pointer; user-select: none; }
+.pf:hover { background: #f4f8f8; }
+.pf.on { background: var(--primary-soft); }
+.pf b { font-weight: 600; }
+.pf small { color: var(--muted-foreground); font-size: 11px; }
+.pf .h { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.pf.wait { color: var(--muted-foreground); }
+.pr.stop { cursor: default; background: #fbf8f7; }
+.pr.stop .n, .pr.stop .cu { color: #8a9396; }
 .bar[draggable="true"] { cursor: grab; }
 .g-row.dropok .g-lane { background-color: #eaf7f4; }
 .g-row.dropok .g-name { box-shadow: inset 3px 0 var(--primary); }
 .g-row.can .g-lane { cursor: copy; }
+.autobar { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 10px 14px; border: 1px solid var(--primary); background: #f4fbfa; border-radius: 10px; font-size: 13px; }
+.autobar b { font-weight: 600; }
+.autobar .sp { flex: 1; }
+.autobar .ok { color: var(--tone-ok); font-weight: 600; } .autobar .bad { color: var(--tone-danger); font-weight: 600; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #102a27; color: #fff; border-radius: 10px; padding: 10px 16px; font-size: 13px; display: flex; gap: 16px; align-items: center; box-shadow: 0 8px 24px rgba(0,0,0,.25); z-index: 10; }
 .toast button { border: 0; background: none; color: #7fe3d3; font-weight: 700; font-size: 13px; padding: 0; }
 .hint { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: #eef4ff; color: #1e3a8a; font-size: 13px; display: flex; gap: 12px; align-items: center; }
 .hint b { font-weight: 600; }
-.hint button { margin-left: auto; border: 0; background: none; color: #1e3a8a; font-weight: 600; font-size: 12px; }
-.empty-tray { padding: 24px 12px; text-align: center; color: var(--muted-foreground); font-size: 13px; }
+.hint button { margin-left: auto; border: 0; background: none; color: #1e3a8a; font-weight: 600; font-size: 12px; white-space: nowrap; }
 .pop .x { position: absolute; right: 10px; top: 6px; border: 0; background: none; font-size: 18px; color: var(--muted-foreground); }
+.search { width: calc(100% - 24px); }
 </style>
 <script>
 const fmt = (n) => String(Math.round(n * 10) / 10).replace(".", ",");
-const WEEK = 40, NOW = 5.33;
+let WEEK = 40; const NOW = 5.33;
 const pct = (h) => `${h / WEEK * 100}%`;
 const PC = { "663К.2": "p1", "663К.3": "p2", "713К.4": "p3", "719К.3": "p4" };
-const DAYS = [["пн", "07.12"], ["вт", "08.12"], ["ср", "09.12"], ["чт", "10.12"], ["пт", "11.12"]];
+const DAYS = [["пн", "07.12"], ["вт", "08.12"], ["ср", "09.12"], ["чт", "10.12"], ["пт", "11.12"], ["пн", "14.12"], ["вт", "15.12"], ["ср", "16.12"], ["чт", "17.12"], ["пт", "18.12"]];
 function when(h) {
-  if (h >= WEEK) return "на след. неделе";
+  if (h >= 80) return "после 18.12";
   const d = Math.floor(h / 8 + 1e-9), w = h - d * 8;
-  let clock = 8 + w + (w >= 4 ? 1 : 0);
-  const hh = Math.floor(clock + 1e-9), mm = Math.round((clock - hh) * 60 / 10) * 10;
-  return `${DAYS[d][0]} ${DAYS[d][1]} ${String(hh).padStart(2, "0")}:${String(mm % 60).padStart(2, "0")}`;
+  const clock = 8 + w + (w >= 4 ? 1 : 0);
+  let hh = Math.floor(clock + 1e-9), mm = Math.round((clock - hh) * 6) * 10;
+  if (mm === 60) { hh += 1; mm = 0; }
+  return `${DAYS[d][0]} ${DAYS[d][1]} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
 }
+const people = (n) => `${n} ${n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "человека" : "человек"}`;
+const plural = (n, a, b, c) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c}`;
 const NOCRIMP = new Set(["Соколова Мария", "Волкова Наталья", "Фёдорова Татьяна"]);
 let uid = 0;
 const bar = (s, l, pr, kb, what, extra = {}) => ({ id: ++uid, s, l, pr, kb, what, ...extra });
+/* ПФ: [номер, название, операции, часы] — единица выдачи работы. */
+const PROJECTS = [
+  { pr: "663К.3", cu: "ООО «НПК РТС»", dl: "07.12", dlc: "late", kbs: [
+    { kb: "КБ1", q: 20, pfs: [[2, "Пайка", "оп. 2", 3.5], [3, "Сборка в корпус", "оп. 3", 3]] },
+    { kb: "КБ2", q: 20, na: "нет ЭТК", pfs: [] } ] },
+  { pr: "719К.3", cu: "ООО «Райт Групп»", dl: "10.12", dlc: "soon", kbs: [
+    { kb: "КБ1", q: 12, pfs: [[2, "Разделка и пайка", "оп. 2–3", 4], [3, "Обжим оплётки", "оп. 4", 1.2]] } ] },
+  { pr: "663К.2", cu: "ООО «НПК РТС»", dl: "14.12", dlc: "ok", kbs: [
+    { kb: "КБ7", q: 40, pfs: [[1, "Резка и зачистка", "оп. 1", 2.5], [2, "Опрессовка контактов", "оп. 2", 6], [3, "Сборка в корпус", "оп. 3", 4]] },
+    { kb: "КБ10", q: 40, pfs: [[1, "Резка и зачистка", "оп. 1", 1.5], [2, "Опрессовка контактов", "оп. 2", 2.5], [3, "Сборка и маркировка", "оп. 3–4", 3]] } ] },
+  { pr: "713К.4", cu: "АО «Концерн ВКО»", dl: "18.12", dlc: "ok", kbs: [
+    { kb: "КБ1", q: 10, pfs: [[1, "Резка и зачистка", "оп. 1–9", 6.5], [2, "Опрессовка контактов", "оп. 10–23", 18], [3, "Пайка сростков", "оп. 24–29", 11], [4, "Сборка разъёмов", "оп. 30–36", 14], [5, "Термоусадка и маркировка", "оп. 37–39", 5.5], [6, "Вязка и прозвонка", "оп. 40–41", 7]] },
+    { kb: "КБ2", q: 10, pfs: [[5, "Термоусадка и маркировка", "оп. 32–34", 4], [6, "Вязка и прозвонка", "оп. 35–36", 8]] } ] },
+];
+const STOPPED = [["345К.3", "СТОП"], ["345К.4", "СТОП"], ["359К.2", "СТОП"], ["708К.", "СТОП"], ["97К.13", "ОЖИД КОМПЛ"]];
 let state = {
   people: [
-    { n: "Петров Алексей", w: [bar(0, 8, "663К.2", "КБ5", "опрессовка"), bar(8, 8, "713К.4", "КБ2", "этапы 1–9 · резка"), bar(16, 8.5, "713К.4", "КБ2", "этапы 10–17 · опрессовка")] },
-    { n: "Смирнова Елена", w: [bar(0, 8, "663К.2", "КБ6", "пайка"), bar(24, 2, "663К.3", "КБ1", "резка")] },
-    { n: "Кузнецов Илья", w: [bar(0, 6, "663К.2", "КБ4", "пайка"), bar(6, 8.5, "663К.2", "КБ4", "маркировка, сборка"), bar(14.5, 18, "713К.4", "КБ2", "этапы 18–31 · сборка")] },
-    { n: "Соколова Мария", w: [bar(0, 9.5, "663К.2", "КБ3", "опрессовка · затянулось +1,5 ч", { late: true }), bar(9.5, 12, "663К.2", "КБ3", "сборка в корпус")] },
+    { n: "Петров Алексей", w: [bar(0, 8, "663К.2", "КБ5", "ПФ-2 · опрессовка"), bar(8, 8, "713К.4", "КБ2", "ПФ-1 · резка"), bar(16, 8.5, "713К.4", "КБ2", "ПФ-2 · опрессовка")] },
+    { n: "Смирнова Елена", w: [bar(0, 8, "663К.2", "КБ6", "ПФ-3 · пайка"), bar(24, 2, "663К.3", "КБ1", "ПФ-1 · резка")] },
+    { n: "Кузнецов Илья", w: [bar(0, 6, "663К.2", "КБ4", "ПФ-3 · пайка"), bar(6, 8.5, "663К.2", "КБ4", "ПФ-4 · сборка"), bar(14.5, 18, "713К.4", "КБ2", "ПФ-4 · сборка разъёмов")] },
+    { n: "Соколова Мария", w: [bar(0, 9.5, "663К.2", "КБ3", "ПФ-2 · затянулось +1,5 ч", { late: true }), bar(9.5, 12, "663К.2", "КБ3", "ПФ-3 · сборка")] },
     { n: "Попов Дмитрий", absent: "отпуск до 18.12", w: [] },
-    { n: "Лебедева Ольга", w: [bar(0, 4, "719К.3", "КБ1", "резка коаксиального")] },
-    { n: "Морозов Сергей", w: [bar(0, 13, "663К.2", "КБ8", "этапы 1–3"), bar(13, 24, "663К.2", "КБ6", "опрессовка")] },
-    { n: "Волкова Наталья", w: [bar(0, 8, "663К.3", "КБ1", "термоусадка")] },
-    { n: "Новиков Павел", w: [bar(0, 10.5, "663К.2", "КБ2", "резка с разделкой")] },
+    { n: "Лебедева Ольга", w: [bar(0, 4, "719К.3", "КБ1", "ПФ-1 · резка")] },
+    { n: "Морозов Сергей", w: [bar(0, 13, "663К.2", "КБ8", "ПФ-1…3"), bar(13, 24, "663К.2", "КБ6", "ПФ-2 · опрессовка")] },
+    { n: "Волкова Наталья", w: [bar(0, 8, "663К.3", "КБ1", "ПФ-4 · термоусадка")] },
+    { n: "Новиков Павел", w: [bar(0, 10.5, "663К.2", "КБ2", "ПФ-1 · резка")] },
     { n: "Фёдорова Татьяна", w: [] },
-    { n: "Орлов Виктор", w: [bar(0, 13, "663К.2", "КБ9", "пайка"), bar(13, 9, "663К.2", "КБ9", "сборка")] },
+    { n: "Орлов Виктор", w: [bar(0, 13, "663К.2", "КБ9", "ПФ-3 · пайка"), bar(13, 9, "663К.2", "КБ9", "ПФ-4 · сборка")] },
   ],
-  kbs: [
-    { id: "663К.3.КБ1", pr: "663К.3", dl: "07.12", dlc: "late", kinds: [["Пайка", [[2, "Пайка выводов", 3.5]]], ["Сборка в корпус", [[3, "Сборка в корпус", 3]]]] },
-    { id: "663К.3.КБ2", pr: "663К.3", dl: "07.12", dlc: "late", na: "нет ЭТК", kinds: [] },
-    { id: "719К.3.КБ1", pr: "719К.3", dl: "10.12", dlc: "soon", kinds: [["Разделка", [[2, "Разделка коаксиального кабеля", 1.6]]], ["Пайка", [[3, "Пайка центрального контакта", 2.4]]], ["Опрессовка контактов", [[4, "Обжим оплётки", 1.2]]]] },
-    { id: "713К.4.КБ1", pr: "713К.4", dl: "18.12", dlc: "ok", kinds: [
-      ["Резка и зачистка", Array.from({ length: 9 }, (_, i) => [i + 1, `Резка провода W${i + 1}`, 0.7])],
-      ["Опрессовка контактов", [["X1 — 24 контакта", 2.2], ["X2 — 24 контакта", 2.2], ["X3 — 12 контактов", 1.2], ["X4 — 12 контактов", 1.2], ["X5 — 8 контактов", 0.9], ["X6 — 8 контактов", 0.9], ["X7 — 6 контактов", 0.7], ["X8 — 6 контактов", 0.7], ["X9 — 4 контакта", 0.5], ["X10 — 4 контакта", 0.5], ["наконечники НШВ — 16 шт", 2.6], ["наконечники НКИ — 8 шт", 1.6], ["гильзы — 6 шт", 1.4], ["экраны — 4 шт", 1.4]].map((x, i) => [10 + i, `Опрессовка ${x[0]}`, x[1]])],
-      ["Пайка", Array.from({ length: 6 }, (_, i) => [24 + i, `Пайка сростка S${i + 1}`, 1.8])],
-      ["Сборка разъёмов", Array.from({ length: 7 }, (_, i) => [30 + i, `Сборка разъёма X${i + 1}`, 2])],
-      ["Термоусадка и маркировка", [[37, "Термоусадка", 2], [38, "Маркировка проводов", 2], [39, "Маркировка жгута", 1.5]]],
-      ["Вязка жгута", [[40, "Вязка жгута", 4]]],
-      ["Проверка прозвонкой", [[41, "Проверка прозвонкой", 3]]],
-    ] },
-    { id: "713К.4.КБ2", pr: "713К.4", dl: "18.12", dlc: "ok", kinds: [["Пайка", [[32, "Пайка сростков", 4]]], ["Термоусадка и маркировка", [[33, "Термоусадка", 2], [34, "Маркировка", 2]]], ["Вязка жгута", [[35, "Вязка жгута", 4]]]] },
-    { id: "663К.2.КБ7", pr: "663К.2", dl: "14.12", dlc: "ok", kinds: [["Резка и зачистка", [[1, "Резка с разделкой", 2.5]]], ["Опрессовка контактов", [[2, "Опрессовка контактов", 6]]], ["Сборка в корпус", [[3, "Сборка в корпус", 4]]]] },
-    { id: "663К.2.КБ10", pr: "663К.2", dl: "14.12", dlc: "ok", kinds: [["Резка и зачистка", [[1, "Резка с разделкой", 1.5]]], ["Опрессовка контактов", [[2, "Опрессовка контактов", 2.5]]], ["Сборка в корпус", [[3, "Сборка в корпус", 2]]], ["Термоусадка и маркировка", [[4, "Маркировка", 1]]]] },
-  ],
+  projects: PROJECTS,
 };
-let open = new Set(["713К.4.КБ1"]), openKind = new Set(["713К.4.КБ1|Опрессовка контактов"]);
-let sel = new Set(), popBar = null, toast = null, history = [], search = "";
-
-const stageKey = (kb, no) => `${kb}|${no}`;
-function selected() {
-  const out = [];
-  for (const kb of state.kbs) for (const [kind, st] of kb.kinds) for (const s of st) if (sel.has(stageKey(kb.id, s[0]))) out.push({ kb, kind, s });
-  return out;
-}
-const selHours = () => selected().reduce((a, x) => a + x.s[2], 0);
+let open = new Set(["713К.4"]), sel = new Set(), popBar = null, toast = null, history = [], search = "", auto = null;
+const key = (pr, kb, pf) => `${pr}|${kb}|${pf}`;
+function allPfs() { const out = []; for (const p of state.projects) for (const k of p.kbs) for (const f of k.pfs) out.push({ p, k, f, key: key(p.pr, k.kb, f[0]) }); return out; }
+const selected = () => allPfs().filter((x) => sel.has(x.key));
 const busyOf = (p) => p.w.reduce((a, b) => a + b.l, 0);
-const canDo = (p, items) => !p.absent && !(NOCRIMP.has(p.n) && items.some((x) => x.kind === "Опрессовка контактов"));
-function firstFree(p, from, len) {
+const needsCrimp = (items) => items.some((x) => /опрессовка|обжим/i.test(x.f[1]));
+const canDo = (p, items) => !p.absent && !(NOCRIMP.has(p.n) && needsCrimp(items));
+function firstFree(w, from, len) {
   let s = Math.max(from, NOW);
-  const ws = [...p.w].sort((a, b) => a.s - b.s);
-  for (const b of ws) { if (b.s + b.l <= s) continue; if (b.s >= s + len) break; s = b.s + b.l; }
+  for (const b of [...w].sort((a, c) => a.s - c.s)) { if (b.s + b.l <= s) continue; if (b.s >= s + len) break; s = b.s + b.l; }
   return s;
 }
-function blocks(items) {
-  const out = [];
-  for (const x of items) {
-    const last = out[out.length - 1];
-    if (last && last.kb === x.kb && last.kind === x.kind) { last.items.push(x); continue; }
-    out.push({ kb: x.kb, kind: x.kind, items: [x] });
-  }
-  return out.map((b) => {
-    const nos = b.items.map((x) => x.s[0]);
-    const range = nos.length > 1 ? `этапы ${nos[0]}–${nos[nos.length - 1]}` : `этап ${nos[0]}`;
-    return { ...b, l: b.items.reduce((a, x) => a + x.s[2], 0), label: `${range} · ${b.kind.toLowerCase()}` };
-  });
+/* Предыдущий ПФ этой же КБ должен кончиться раньше: «вход» берётся из предыдущего ПФ. */
+function readyAt(x, extra = []) {
+  let t = NOW;
+  for (const p of state.people) for (const b of [...p.w, ...extra.filter((e) => e.pi === state.people.indexOf(p)).map((e) => e.b)]) if (b.pr === x.p.pr && b.kb === x.k.kb && b.pf < x.f[0]) t = Math.max(t, b.s + b.l);
+  return t;
 }
-function plan(p, from, items) {
-  let at = from, first = null, end = 0;
-  const bars = blocks(items).map((b) => { const s = firstFree({ w: [...p.w] }, at, b.l); at = s + b.l; if (first === null) first = s; end = s + b.l; return { b, s }; });
-  return { bars, start: first, end };
+const pfBar = (x, s) => bar(s, x.f[3], x.p.pr, x.k.kb, `ПФ-${x.f[0]} · ${x.f[1].toLowerCase()}`, { pf: x.f[0], src: { pr: x.p.pr, kb: x.k.kb, f: x.f } });
+function removePf(x) { const k = state.projects.find((p) => p.pr === x.p.pr).kbs.find((k) => k.kb === x.k.kb); k.pfs = k.pfs.filter((f) => f[0] !== x.f[0]); }
+function placeFor(p, from, items) {
+  const w = [...p.w]; let first = null, end = 0; const out = [];
+  for (const x of items) { const s = firstFree(w, Math.max(from, readyAt(x)), x.f[3]); const b = pfBar(x, s); w.push(b); out.push(b); if (first === null) first = s; end = s + x.f[3]; }
+  return { out, start: first, end };
 }
-function snapshot() { return JSON.stringify(state); }
+const snap = () => JSON.stringify(state);
 function assign(pi, from) {
   const items = selected(), p = state.people[pi];
-  if (!items.length || !canDo(p, items)) return;
-  history.push(snapshot());
-  const { bars, start, end } = plan(p, from, items);
-  for (const { b, s } of bars) {
-    p.w.push(bar(s, b.l, b.kb.pr, b.kb.id.split(".").pop(), b.label, { stages: b.items.map((x) => ({ kb: x.kb.id, kind: x.kind, s: x.s })) }));
-    for (const x of b.items) { const k = state.kbs.find((z) => z.id === x.kb.id); k.kinds = k.kinds.map(([n, st]) => [n, st.filter((s) => s[0] !== x.s[0] || n !== x.kind)]).filter(([, st]) => st.length); }
-  }
-  state.kbs = state.kbs.filter((k) => k.kinds.length || k.na);
-  toast = `${p.n.split(" ")[0]}: ${items.length} ${items.length === 1 ? "этап" : items.length < 5 ? "этапа" : "этапов"}, ${when(start)} → ${when(end)}`;
+  if (!items.length) return;
+  if (!canDo(p, items)) { toast = p.absent ? `${p.n}: ${p.absent}` : `${p.n}: нет допуска на опрессовку`; return render(); }
+  history.push(snap());
+  const { out, start, end } = placeFor(p, from, items);
+  p.w.push(...out); items.forEach(removePf);
+  toast = `${p.n.split(" ")[0]}: ${plural(items.length, "ПФ", "ПФ", "ПФ")}, ${when(start)} → ${when(end)}`;
   sel.clear(); popBar = null; render();
 }
 function unassign(pi, id) {
-  history.push(snapshot());
+  history.push(snap());
   const p = state.people[pi], b = p.w.find((x) => x.id === id);
   p.w = p.w.filter((x) => x.id !== id);
-  for (const st of b.stages || []) {
-    let k = state.kbs.find((z) => z.id === st.kb);
-    if (!k) { k = { id: st.kb, pr: b.pr, dl: "18.12", dlc: "ok", kinds: [] }; state.kbs.push(k); }
-    let kind = k.kinds.find(([n]) => n === st.kind);
-    if (!kind) { kind = [st.kind, []]; k.kinds.push(kind); }
-    kind[1].push(st.s); kind[1].sort((a, c) => a[0] - c[0]);
-  }
-  toast = `Снято с ${p.n.split(" ")[0]}: ${b.pr}.${b.kb} · ${b.what} — вернулось в «Не назначено»`;
-  popBar = null; render();
+  if (b.src) { const k = state.projects.find((q) => q.pr === b.src.pr).kbs.find((q) => q.kb === b.src.kb); k.pfs.push(b.src.f); k.pfs.sort((a, c) => a[0] - c[0]); }
+  toast = `Снято с ${p.n.split(" ")[0]}: ${b.pr}.${b.kb} · ${b.what}`; popBar = null; render();
 }
 function move(fromPi, id, toPi, from) {
   const src = state.people[fromPi], b = src.w.find((x) => x.id === id), dst = state.people[toPi];
   if (!b || dst.absent) return;
-  if (NOCRIMP.has(dst.n) && /опрессовка/.test(b.what)) { toast = `${dst.n}: нет допуска на опрессовку`; render(); return; }
-  history.push(snapshot());
+  if (NOCRIMP.has(dst.n) && /опрессовка|обжим/.test(b.what)) { toast = `${dst.n}: нет допуска на опрессовку`; return render(); }
+  history.push(snap());
   src.w = src.w.filter((x) => x.id !== id);
-  const s = firstFree(dst, from, b.l);
-  dst.w.push({ ...b, s, late: false });
-  toast = `${b.pr}.${b.kb} · ${b.what} → ${dst.n.split(" ")[0]}, ${when(s)} → ${when(s + b.l)}`;
-  popBar = null; render();
+  const s = firstFree(dst.w, from, b.l); dst.w.push({ ...b, s, late: false });
+  toast = `${b.pr}.${b.kb} · ${b.what} → ${dst.n.split(" ")[0]}, ${when(s)} → ${when(s + b.l)}`; popBar = null; render();
 }
-function undo() { if (!history.length) return; state = JSON.parse(history.pop()); toast = "Отменено"; render(); }
+function undo() { if (!history.length) return; state = JSON.parse(history.pop()); toast = "Отменено"; auto = null; render(); }
 function suggest() {
   const items = selected();
-  return state.people.map((p, i) => ({ p, i, ok: canDo(p, items) })).filter((x) => x.ok)
-    .map((x) => ({ ...x, ...plan(x.p, NOW, items) })).sort((a, b) => a.end - b.end).slice(0, 3);
+  return state.people.map((p, i) => ({ p, i })).filter((x) => canDo(x.p, items)).map((x) => ({ ...x, ...placeFor(x.p, NOW, items) })).sort((a, b) => a.end - b.end).slice(0, 3);
+}
+/* Автораспределение: ПФ по порядку, каждому — кто закончит раньше с допуском; следующий ПФ КБ — после предыдущего. */
+function autoplan(pr, kb) {
+  const items = allPfs().filter((x) => x.p.pr === pr && (!kb || x.k.kb === kb));
+  const ghost = [];
+  for (const x of items) {
+    let best = null;
+    state.people.forEach((p, pi) => {
+      if (!canDo(p, [x])) return;
+      const w = [...p.w, ...ghost.filter((g) => g.pi === pi).map((g) => g.b)];
+      const s = firstFree(w, readyAt(x, ghost), x.f[3]);
+      if (!best || s + x.f[3] < best.s + x.f[3]) best = { pi, s };
+    });
+    if (best) ghost.push({ pi: best.pi, b: pfBar(x, best.s), x });
+  }
+  const end = Math.max(...ghost.map((g) => g.b.s + g.b.l));
+  auto = { pr, kb, ghost, end };
+  if (end > 40) WEEK = 80;
+  render();
+}
+function applyAuto() {
+  history.push(snap());
+  for (const g of auto.ghost) { state.people[g.pi].w.push(g.b); removePf(g.x); }
+  toast = `Автораспределение ${auto.kb ? `${auto.pr}.${auto.kb}` : auto.pr}: ${plural(auto.ghost.length, "ПФ", "ПФ", "ПФ")}, готово ${when(auto.end)}`;
+  auto = null; render();
 }
 function dayFromEvent(lane, ev) { const r = lane.getBoundingClientRect(); return Math.max(0, Math.min(4, Math.floor((ev.clientX - r.left) / r.width * 5))) * 8; }
+const dlHours = { "07.12": 8, "10.12": 32, "14.12": 40 + 8, "18.12": 40 + 32 };
 
 function render() {
   const items = selected(), any = items.length > 0;
-  const days = DAYS.map((d, i) => `<div class="g-day${i === 0 ? " today" : ""}"><b>${d[1]}</b>${d[0]}${i === 0 ? " · сегодня" : ""}</div>`).join("");
-  let rows = `<div class="g-row head"><div class="g-name">${any ? "Нажмите или перетащите на человека" : "Монтажник"}</div><div class="g-lane">${days}</div></div>`;
+  const nd = WEEK / 8; const days = DAYS.slice(0, nd).map((d, i) => `<div class="g-day${i === 0 ? " today" : ""}"><b>${d[1]}</b>${d[0]}${i === 0 ? " · сегодня" : ""}</div>`).join("");
+  let rows = `<div class="g-row head"><div class="g-name">${any ? "Нажмите или перетащите на человека" : "Монтажник"}</div><div class="g-lane" style="grid-template-columns:repeat(${nd},1fr)">${days}</div></div>`;
   state.people.forEach((p, i) => {
     let lane = `<div class="past" style="width:${pct(NOW)}"></div><div class="now" style="left:${pct(NOW)}"></div>${i === 0 ? `<div class="now-tag" style="left:${pct(NOW)}">14:20</div>` : ""}`;
     if (p.absent) lane += `<div class="absent">${p.absent}</div>`;
-    for (const b of p.w) {
-      const st = b.late ? "late" : b.s + b.l <= NOW ? "done" : b.s < NOW ? "run" : "";
-      const s = Math.min(b.s, WEEK), l = Math.min(b.l, WEEK - s);
+    const ghosts = auto ? auto.ghost.filter((g) => g.pi === i).map((g) => ({ ...g.b, ghost: true })) : [];
+    for (const b of [...p.w, ...ghosts]) {
+      const st = b.ghost ? "ghost" : b.late ? "late" : b.s + b.l <= NOW ? "done" : b.s < NOW ? "run" : "";
+      const s = Math.min(b.s, WEEK), l = Math.min(b.l + b.s - s, WEEK - s);
       if (l <= 0) continue;
-      lane += `<div class="bar ${PC[b.pr]} ${st}${popBar && popBar.id === b.id ? " sel" : ""}" draggable="${b.s + b.l > NOW && !b.late}" data-p="${i}" data-id="${b.id}" style="left:calc(${pct(s)} + 2px);width:calc(${pct(l)} - 4px)" title="${b.pr}.${b.kb} · ${b.what} · ${fmt(b.l)} ч">${l < 3 ? "" : l < 5 ? `<b>${b.kb}</b>` : `<b>${b.pr}.${b.kb}</b><span class="s">${b.what}</span>`}</div>`;
+      lane += `<div class="bar ${b.ghost ? "" : PC[b.pr]} ${st}${popBar && popBar.id === b.id ? " sel" : ""}" draggable="${!b.ghost && b.s + b.l > NOW && !b.late}" data-p="${i}" data-id="${b.id}" style="left:calc(${pct(s)} + 2px);width:calc(${pct(l)} - 4px)" title="${b.pr}.${b.kb} · ${b.what} · ${fmt(b.l)} ч">${l * 40 / WEEK < 3 ? "" : l * 40 / WEEK < 5 ? `<b>${b.kb}</b>` : `<b>${b.pr}.${b.kb}</b><span class="s">${b.what}</span>`}</div>`;
     }
-    const ok = any && canDo(p, items), free = WEEK - busyOf(p);
+    const ok = any && canDo(p, items), free = WEEK - busyOf(p) - ghosts.reduce((a, g) => a + g.l, 0);
     const note = p.absent ? "отпуск" : any && !ok ? "нет допуска: опрессовка" : `свободно ${fmt(Math.max(0, free))} ч`;
-    rows += `<div class="g-row${any && !ok ? " noskill" : ""}${ok ? " can" : ""}" data-p="${i}"><div class="g-name"><b>${p.n}</b><small class="${!p.absent && free < 8 && !(any && !ok) ? "lo" : ""}">${note}</small></div><div class="g-lane">${lane}</div></div>`;
+    rows += `<div class="g-row${any && !ok ? " noskill" : ""}${ok ? " can" : ""}" data-p="${i}"><div class="g-name"><b>${p.n}</b><small class="${!p.absent && free < 8 && !(any && !ok) ? "lo" : ""}">${note}</small></div><div class="g-lane" style="background-size:${100 / nd}% 100%">${lane}</div></div>`;
   });
   let pop = "";
   if (popBar) {
     const p = state.people[popBar.p], b = p.w.find((x) => x.id === popBar.id);
     if (b) pop = `<div class="pop" data-row="${popBar.p + 1}" style="left:calc(172px + (100% - 172px) * ${Math.min(0.55, b.s / WEEK)})"><button class="x" data-act="close">×</button>
-      <h3>${b.pr}.${b.kb} · ${b.what}</h3><div class="l">${p.n} · ${fmt(b.l)} ч</div>
-      <div class="l">План <b>${when(b.s)} → ${when(b.s + b.l)}</b></div>
+      <h3>${b.pr}.${b.kb} · ${b.what}</h3><div class="l">${p.n} · ${fmt(b.l)} ч</div><div class="l">План <b>${when(b.s)} → ${when(b.s + b.l)}</b></div>
       ${b.late ? `<div class="warn">Затянулось — следующая работа сдвинулась</div>` : b.s + b.l <= NOW ? `<div class="ok">Сделано</div>` : `<div class="l">Перенести — перетащите полосу на другой день или человека</div>`}
-      <div class="acts">${b.s + b.l > NOW ? `<button class="secondary small" data-act="unassign">Снять — вернуть в «Не назначено»</button>` : ""}</div></div>`;
+      <div class="acts">${b.s + b.l > NOW ? `<button class="secondary small" data-act="unassign">Снять — вернуть в проект</button>` : ""}</div></div>`;
   }
-  const legend = `<div class="legend"><span><i style="background:var(--p1);border-color:var(--p1b)"></i>663К.2</span><span><i style="background:var(--p2);border-color:var(--p2b)"></i>663К.3</span><span><i style="background:var(--p3);border-color:var(--p3b)"></i>713К.4</span><span><i style="background:var(--p4);border-color:var(--p4b)"></i>719К.3</span><span><i style="background:var(--danger-soft);border-color:#f0a39b"></i>затянулось</span><span>▌ в работе сейчас · бледное — сделано</span></div>`;
-  const gantt = `<section class="panel"><div class="p-head"><h2>Монтажники</h2><span class="count">ЦАР · 11</span><div class="seg-tabs mini"><button class="on">ЦАР</button><button>ЖУК</button></div><span class="sp"></span><span class="period">7–11 декабря 2026</span><div class="seg-tabs mini"><button>День</button><button class="on">Неделя</button><button>2 недели</button></div><button class="secondary small">←</button><button class="secondary small">Сегодня</button><button class="secondary small">→</button></div><div class="g">${rows}${pop}</div>${legend}</section>`;
+  const legend = `<div class="legend"><span><i style="background:var(--p1);border-color:var(--p1b)"></i>663К.2</span><span><i style="background:var(--p2);border-color:var(--p2b)"></i>663К.3</span><span><i style="background:var(--p3);border-color:var(--p3b)"></i>713К.4</span><span><i style="background:var(--p4);border-color:var(--p4b)"></i>719К.3</span><span><i style="background:var(--danger-soft);border-color:#f0a39b"></i>затянулось</span>${auto ? `<span><i style="background:repeating-linear-gradient(135deg,#d6f3ee 0 3px,#fff 3px 6px);border-color:var(--primary)"></i>предложено автораспределением</span>` : ""}<span>▌ в работе сейчас · бледное — сделано</span></div>`;
+  const gantt = `<section class="panel"><div class="p-head"><h2>Монтажники</h2><span class="count">ЦАР · 11</span><div class="seg-tabs mini"><button class="on">ЦАР</button><button>ЖУК</button></div><span class="sp"></span><span class="period">${WEEK === 40 ? "7–11 декабря 2026" : "7–18 декабря 2026"}</span><div class="seg-tabs mini"><button>День</button><button class="${WEEK === 40 ? "on" : ""}" data-act="w1">Неделя</button><button class="${WEEK === 80 ? "on" : ""}" data-act="w2">2 недели</button></div><button class="secondary small">←</button><button class="secondary small">Сегодня</button><button class="secondary small">→</button></div><div class="g">${rows}${pop}</div>${legend}</section>`;
 
-  const total = state.kbs.reduce((a, k) => a + k.kinds.reduce((c, [, st]) => c + st.length, 0), 0);
-  const hrs = state.kbs.reduce((a, k) => a + k.kinds.reduce((c, [, st]) => c + st.reduce((d, s) => d + s[2], 0), 0), 0);
   let list = "";
-  for (const k of state.kbs.filter((x) => !search || x.id.toLowerCase().includes(search.toLowerCase()))) {
-    const n = k.kinds.reduce((c, [, st]) => c + st.length, 0), h = k.kinds.reduce((c, [, st]) => c + st.reduce((d, s) => d + s[2], 0), 0);
-    const isOpen = open.has(k.id) && !k.na;
-    list += `<div class="kb${isOpen ? " open" : ""}${k.na ? " na" : ""}" data-kb="${k.id}"><span class="tw">${k.na ? "" : isOpen ? "▾" : "▸"}</span><span class="n">${k.id}</span><span class="dl ${k.dlc}">ДЛ ${k.dl}</span><small>${k.na ? `<span class="w">${k.na}</span>` : `${n} ${n === 1 ? "этап" : n < 5 ? "этапа" : "этапов"} · ${fmt(h)} ч`}</small></div>`;
+  for (const p of state.projects.filter((x) => !search || x.pr.toLowerCase().includes(search.toLowerCase()))) {
+    const pfs = p.kbs.reduce((a, k) => a + k.pfs.length, 0), h = p.kbs.reduce((a, k) => a + k.pfs.reduce((c, f) => c + f[3], 0), 0);
+    const isOpen = open.has(p.pr);
+    list += `<div class="pr${isOpen ? " open" : ""}" data-pr="${p.pr}"><span class="tw">${isOpen ? "▾" : "▸"}</span><span class="n">${p.pr}</span><span class="dl ${p.dlc}">ДЛ ${p.dl}</span><span class="cu">${p.cu}</span>
+      <span class="meta">${pfs ? `<span class="muted">${plural(pfs, "ПФ", "ПФ", "ПФ")} · ${fmt(h)} ч</span><button class="secondary small auto" data-auto="${p.pr}">Автораспределить</button>` : `<span class="ok" style="color:var(--tone-ok);font-weight:600">всё распределено</span>`}</span></div>`;
     if (!isOpen) continue;
-    for (const [kind, st] of k.kinds) {
-      const all = st.every((s) => sel.has(stageKey(k.id, s[0]))), some = st.some((s) => sel.has(stageKey(k.id, s[0])));
-      const ko = openKind.has(`${k.id}|${kind}`);
-      const range = st.length > 1 ? `этапы ${st[0][0]}–${st[st.length - 1][0]}` : `этап ${st[0][0]}`;
-      list += `<div class="kind${all ? " on" : ""}" draggable="true" data-kind="${kind}" data-kbk="${k.id}"><span class="ck${all ? " on" : ""}"${some && !all ? ' style="background:#bfe9e2;border-color:var(--primary)"' : ""}></span><b><span class="tg" data-tg="1">${st.length > 1 ? (ko ? "▾" : "▸") : "·"}</span> ${kind} · ${range}</b><span class="h">${fmt(st.reduce((d, s) => d + s[2], 0))} ч</span></div>`;
-      if (ko && st.length > 1) for (const s of st) { const on = sel.has(stageKey(k.id, s[0])); list += `<div class="st${on ? " on" : ""}" data-st="${s[0]}" data-kbk="${k.id}"><span class="ck${on ? " on" : ""}"></span><span class="no">${s[0]}.</span><span>${s[1]}</span><span class="h">${fmt(s[2])}</span></div>`; }
+    for (const k of p.kbs) {
+      const kh = k.pfs.reduce((c, f) => c + f[3], 0);
+      list += `<div class="kbr"><span><b>${k.kb}</b><small>× ${k.q} шт${k.na ? "" : ` · ${plural(k.pfs.length, "ПФ", "ПФ", "ПФ")} · ${fmt(kh)} ч`}</small></span>${k.na ? `<span class="w">${k.na}</span>` : k.pfs.length > 1 ? `<button class="link" data-auto="${p.pr}" data-kb="${k.kb}">Автораспределить КБ</button>` : ""}</div>`;
+      for (const f of k.pfs) {
+        const kk = key(p.pr, k.kb, f[0]), on = sel.has(kk);
+        list += `<div class="pf${on ? " on" : ""}" draggable="true" data-key="${kk}"><span class="ck${on ? " on" : ""}"></span><span><b>ПФ-${f[0]} · ${f[1]}</b> <small>${f[2]}</small></span><span class="h">${fmt(f[3])} ч</span></div>`;
+      }
     }
   }
-  if (!state.kbs.some((k) => !k.na)) list = `<div class="empty-tray">Всё распределено</div>`;
+  list += STOPPED.map(([pr, why]) => `<div class="pr stop"><span class="tw"></span><span class="n">${pr}</span><span class="tag ${why === "СТОП" ? "t-danger" : "t-warn"}" style="display:inline-block;padding:0 7px;border-radius:999px;font-size:11px;font-weight:600;background:${why === "СТОП" ? "var(--danger-soft)" : "#fff7e6"};color:${why === "СТОП" ? "var(--tone-danger)" : "var(--tone-warn)"}">${why}</span></div>`).join("");
   let sug = "";
   if (any) sug = `<div class="sug"><span class="cap">Кому быстрее всего:</span>${suggest().map((x) => `<button data-sug="${x.i}"><b>${x.p.n}</b><span>${when(x.start)} → ${when(x.end)}</span></button>`).join("")}</div>`;
-  const drag = any ? `<div class="drag" draggable="true" id="dragsel"><span>Выбрано ${items.length} · ${fmt(selHours())} ч — нажмите человека слева или перетащите</span><button class="x" data-act="clear">Сбросить</button></div>` : "";
-  const tray = `<aside class="panel tray"><div class="p-head"><h2>Не назначено</h2><span class="count">${total} этапов · ${fmt(hrs)} ч</span></div><input class="search" id="q" placeholder="№ проекта или КБ" value="${search}" style="width:calc(100% - 24px)">${drag}${sug}<div class="kbl">${list}</div><div class="tray-foot">На стопе: <b>345К.3, 345К.4, 359К.2, 708К.</b><br>Ждут комплект: <b>97К.13</b></div></aside>`;
+  const drag = any ? `<div class="drag" draggable="true" id="dragsel"><span>Выбрано ${plural(items.length, "ПФ", "ПФ", "ПФ")} · ${fmt(items.reduce((a, x) => a + x.f[3], 0))} ч — нажмите человека слева или перетащите</span><button class="x" data-act="clear">Сбросить</button></div>` : "";
+  const tray = `<aside class="panel tray"><div class="p-head"><h2>Проекты</h2><span class="count">по сроку ДЛ</span></div><input class="search" id="q" placeholder="№ проекта" value="${search}">${drag}${sug}<div class="kbl">${list}</div></aside>`;
 
-  const hint = `<div class="hint"><b>Прототип — всё нажимается.</b> Отметьте этапы справа (галочка на виде работ — все его этапы), затем нажмите человека слева в нужный день, перетащите или выберите из «Кому быстрее всего». Полосы можно таскать и снимать.<button data-act="reset">Начать заново</button></div>`;
-  document.getElementById("app").innerHTML = head() + hint + `<div class="layout">${gantt}${tray}</div>` + (toast ? `<div class="toast"><span>${toast}</span>${history.length ? `<button data-act="undo">Отменить</button>` : ""}</div>` : "");
+  let autoBar = "";
+  if (auto) {
+    const dl = dlHours[state.projects.find((p) => p.pr === auto.pr).dl] ?? 999;
+    autoBar = `<div class="autobar"><b>Автораспределение ${auto.kb ? `${auto.pr}.${auto.kb}` : auto.pr}</b><span>${plural(auto.ghost.length, "ПФ", "ПФ", "ПФ")} на ${people(new Set(auto.ghost.map((g) => g.pi)).size)} · готово ${when(auto.end)}</span>${auto.end <= dl ? `<span class="ok">успевает к ДЛ</span>` : `<span class="bad">не успевает к ДЛ</span>`}<span class="sp"></span><button class="secondary" data-act="cancelauto">Отмена</button><button class="primary" data-act="applyauto">Применить</button></div>`;
+  }
+  const hint = `<div class="hint"><b>Прототип — всё нажимается.</b> Справа проект → КБ → ПФ. Отметьте ПФ и нажмите человека слева (или перетащите, или «Кому быстрее всего»). «Автораспределить» на проекте или КБ — предложение пунктиром, «Применить» или «Отмена».<button data-act="reset">Начать заново</button></div>`;
+  document.getElementById("app").innerHTML = head() + hint + autoBar + `<div class="layout">${gantt}${tray}</div>` + (toast ? `<div class="toast"><span>${toast}</span>${history.length ? `<button data-act="undo">Отменить</button>` : ""}</div>` : "");
   const pe = document.querySelector(".pop");
   if (pe) { const row = document.querySelectorAll(".g-row")[Number(pe.dataset.row)]; pe.style.top = `${row.offsetTop + row.offsetHeight + 4}px`; }
   const q = document.getElementById("q");
@@ -362,34 +395,34 @@ function head() {
 const INITIAL = JSON.stringify(state);
 let dragging = null;
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-act],[data-sug],.bar,.kind,.st,.kb,.g-row");
+  const t = ev.target.closest("[data-act],[data-sug],[data-auto],.bar,.pf,.pr,.g-row");
   if (!t) return;
   const act = t.dataset.act;
   if (act === "undo") return undo();
   if (act === "clear") { sel.clear(); return render(); }
   if (act === "close") { popBar = null; return render(); }
-  if (act === "reset") { state = JSON.parse(INITIAL); sel.clear(); history = []; toast = null; popBar = null; return render(); }
+  if (act === "reset") { state = JSON.parse(INITIAL); sel.clear(); history = []; toast = null; popBar = null; auto = null; return render(); }
   if (act === "unassign") return unassign(popBar.p, popBar.id);
+  if (act === "applyauto") return applyAuto();
+  if (act === "w1") { WEEK = 40; return render(); }
+  if (act === "w2") { WEEK = 80; return render(); }
+  if (act === "cancelauto") { auto = null; return render(); }
+  if (t.dataset.auto) { sel.clear(); return autoplan(t.dataset.auto, t.dataset.kb); }
   if (t.dataset.sug !== undefined) return assign(Number(t.dataset.sug), NOW);
   if (t.classList.contains("bar")) {
+    if (t.classList.contains("ghost")) return;
     if (selected().length) { const row = t.closest(".g-row"); return assign(Number(row.dataset.p), dayFromEvent(row.querySelector(".g-lane"), ev)); }
     popBar = { p: Number(t.dataset.p), id: Number(t.dataset.id) }; return render();
   }
-  if (t.classList.contains("kind")) {
-    const kb = t.dataset.kbk, kind = t.dataset.kind, k = state.kbs.find((x) => x.id === kb), st = k.kinds.find(([n]) => n === kind)[1];
-    if (ev.target.closest("[data-tg]")) { const key = `${kb}|${kind}`; openKind.has(key) ? openKind.delete(key) : openKind.add(key); return render(); }
-    const all = st.every((s) => sel.has(stageKey(kb, s[0])));
-    st.forEach((s) => all ? sel.delete(stageKey(kb, s[0])) : sel.add(stageKey(kb, s[0]))); return render();
-  }
-  if (t.classList.contains("st")) { const key = stageKey(t.dataset.kbk, Number(t.dataset.st)); sel.has(key) ? sel.delete(key) : sel.add(key); return render(); }
-  if (t.classList.contains("kb")) { const id = t.dataset.kb; if (t.classList.contains("na")) return; open.has(id) ? open.delete(id) : open.add(id); return render(); }
-  if (t.classList.contains("g-row") && !t.classList.contains("head") && selected().length) { const lane = t.querySelector(".g-lane"); return assign(Number(t.dataset.p), dayFromEvent(lane, ev)); }
+  if (t.classList.contains("pf")) { const k = t.dataset.key; sel.has(k) ? sel.delete(k) : sel.add(k); auto = null; return render(); }
+  if (t.classList.contains("pr")) { if (t.classList.contains("stop")) return; const id = t.dataset.pr; open.has(id) ? open.delete(id) : open.add(id); return render(); }
+  if (t.classList.contains("g-row") && !t.classList.contains("head") && selected().length) return assign(Number(t.dataset.p), dayFromEvent(t.querySelector(".g-lane"), ev));
   if (popBar && !ev.target.closest(".pop")) { popBar = null; render(); }
 });
 document.addEventListener("dragstart", (ev) => {
-  const b = ev.target.closest?.(".bar"), k = ev.target.closest?.(".kind"), s = ev.target.closest?.("#dragsel");
+  const b = ev.target.closest?.(".bar"), f = ev.target.closest?.(".pf"), s = ev.target.closest?.("#dragsel");
   if (b) dragging = { bar: Number(b.dataset.id), p: Number(b.dataset.p) };
-  else if (k) { const kb = k.dataset.kbk, st = state.kbs.find((x) => x.id === kb).kinds.find(([n]) => n === k.dataset.kind)[1]; if (!st.every((x) => sel.has(stageKey(kb, x[0])))) { st.forEach((x) => sel.add(stageKey(kb, x[0]))); } dragging = { sel: true }; }
+  else if (f) { sel.add(f.dataset.key); dragging = { sel: true }; }
   else if (s) dragging = { sel: true };
   ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", "x");
 });
@@ -400,11 +433,9 @@ document.addEventListener("drop", (ev) => {
   if (d.bar) move(d.p, d.bar, pi, from); else assign(pi, from);
 });
 document.addEventListener("dragend", () => { dragging = null; document.querySelectorAll(".dropok").forEach((r) => r.classList.remove("dropok")); });
-document.addEventListener("keydown", (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") undo(); if (ev.key === "Escape") { sel.clear(); popBar = null; render(); } });
-const pre = new URLSearchParams(location.search).get("s");
-if (pre === "sel" || pre === "done") ["713К.4.КБ1|" ].forEach(() => { for (let i = 10; i <= 23; i++) sel.add(stageKey("713К.4.КБ1", i)); });
+document.addEventListener("keydown", (ev) => { if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") undo(); if (ev.key === "Escape") { sel.clear(); popBar = null; auto = null; render(); } });
+document.querySelectorAll("[draggable]").forEach(() => {});
 render();
-if (pre === "done") assign(5, 8);
 </script>
 
 </body>
