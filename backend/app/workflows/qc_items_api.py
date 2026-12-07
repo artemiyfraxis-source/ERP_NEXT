@@ -40,6 +40,7 @@ from app.modules.production.qc_items import (
     record_check,
     NotTaskMember,
     VswrMissing,
+    accepted_by_batch,
     accepted_by_sample,
     coverable,
     failed_latest,
@@ -422,7 +423,10 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         queue = task_queue(boxes, serials, reviews)
         control = context.get("control") if context["coax"] else None
         withheld = vswr_withheld(serials, queue.latest, measurements, vswr_requirement(control, context["document"]))
-        batch = batch_summary(uow, task, serials, queue.latest, withheld) if otk.sampled else None
+        # «Контроль ОТК» каждое изделие — паспорт на партию только у принятых «партией ОТК» (если такие есть).
+        by_batch = not otk.sampled and any(accepted_by_batch(review) for review in queue.latest.values())
+        batch = (batch_summary(uow, task, serials, queue.latest, withheld, by_batch=by_batch)
+                 if otk.sampled or by_batch else None)
     in_queue = {serial.id for serial in (*queue.reviewed, *queue.waiting)}
     by_position = {serial.position: serial for serial in serials}
     covered = coverable(otk.mode, otk.every, queue, serials, otk.escalation, failed_latest(measurements)) if otk.sampled else []
@@ -749,3 +753,10 @@ def qc_rework_done(serial_id: UUID, principal: Annotated[Principal, Depends(prod
     except NotTaskMember as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
     return {"serial_id": str(serial.id), "status": SerialStatus.IN_PROGRESS.value, "attempt": review.attempt}
+
+
+# «Принять партию» (владелец 07.12.2026) — свой файл, маршруты на этом же роутере (`/api/production/qc/...`).
+from . import qc_batch_accept  # noqa: E402
+
+router.add_api_route("/qc/tasks/{task_id}/batch-accept", qc_batch_accept.qc_batch_accept_view, methods=["GET"])
+router.add_api_route("/qc/tasks/{task_id}/batch-accept", qc_batch_accept.qc_batch_accept, methods=["POST"])

@@ -79,7 +79,7 @@ from .traceability import (
     operator_short_code,
 )
 from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
-from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewState
+from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewDefect, ReviewState
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
 # Закрытие задания (миграция 0239, её замороженная копия): «Выполнено» — с моментом, автором и основанием, любой
@@ -988,6 +988,30 @@ class ProductionQcReviewCheckRow(Base):
     vswr_measurement_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_vswr_measurements.id", ondelete="RESTRICT"), nullable=True)
     checked_by: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# 0246: дефекты отсеянного при приёмке партией ОТК изделия (qc_items.accept_batch). Те же правила, что в миграции.
+QC_REVIEW_DEFECT_CHECKS = {
+    "ck_production_qc_review_defect_position": "position >= 1",
+    "ck_production_qc_review_defect_name": "length(trim(name)) > 0",
+    "ck_production_qc_review_defect_location": "length(trim(location)) > 0",
+    "ck_production_qc_review_defect_code": "code IS NULL OR length(trim(code)) > 0",
+}
+
+
+class ProductionQcReviewDefectRow(Base):
+    __tablename__ = "production_qc_review_defects"
+    __table_args__ = (
+        UniqueConstraint("review_id", "position", name="uq_production_qc_review_defect_position"),
+        *(CheckConstraint(sql, name=name) for name, sql in QC_REVIEW_DEFECT_CHECKS.items()),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    review_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_qc_reviews.id", ondelete="CASCADE"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer(), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    defect_class: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    location: Mapped[str] = mapped_column(String(500), nullable=False)
 
 
 _HYDRATE_CHUNK = 500  # task ids per IN list: well under SQLite's and PostgreSQL's bound-parameter limits
@@ -2906,6 +2930,26 @@ class SqlAlchemyQcReviewRepository:
         ).values(status=status.value).execution_options(synchronize_session=False)).rowcount
         if changed != 1:
             raise ConcurrentProductionUpdate("Изделие изменилось — обновите карточку")
+
+    def add_defects(self, review_id: UUID, defects: Sequence[ReviewDefect]) -> None:
+        """Дефекты отсеянного изделия (0246) — по порядку, как их указал контролёр."""
+        self.session.add_all(ProductionQcReviewDefectRow(
+            id=uuid4(), review_id=review_id, position=defect.position, code=defect.code, name=defect.name,
+            defect_class=defect.defect_class, location=defect.location) for defect in defects)
+        self.session.flush()
+
+    def defects(self, review_ids: Sequence[UUID]) -> dict[UUID, list[ReviewDefect]]:
+        """Дефекты попыток ОТК по id попытки, по порядку."""
+        if not review_ids:
+            return {}
+        found: dict[UUID, list[ReviewDefect]] = {}
+        for row in self.session.scalars(select(ProductionQcReviewDefectRow).where(
+                ProductionQcReviewDefectRow.review_id.in_(list(review_ids))).order_by(
+                ProductionQcReviewDefectRow.review_id, ProductionQcReviewDefectRow.position)):
+            found.setdefault(row.review_id, []).append(ReviewDefect(
+                position=row.position, code=row.code, name=row.name, defect_class=row.defect_class,
+                location=row.location))
+        return found
 
 
 class SqlAlchemyGenealogyRepository:

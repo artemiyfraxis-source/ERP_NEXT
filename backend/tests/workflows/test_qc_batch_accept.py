@@ -1,0 +1,330 @@
+"""ОТК «Принять партию» (владелец 07.12.2026): окно (колонки по чек-листу, негодные — к отсеву, дефекты СТО с 4.13),
+приёмка всех сданных кроме отсеянных одной транзакцией, дефекты отсеянных, паспорт на партию принятых."""
+
+import sqlite3
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from sqlalchemy import create_engine, select
+
+from app.main import app
+from app.modules.production.infrastructure import (
+    ProductionQcInspectionRow,
+    ProductionQcReviewDefectRow,
+    ProductionQcReviewRow,
+    ProductionSerialRow,
+)
+from app.modules.production.qc_items import BY_BATCH, TaskQueue, accepted_by_batch, coverable, QcReview, ReviewState
+from app.shared.persistence import AuditEventRow
+from app.workflows.batch_passport import BY_BATCH_LINE
+from tests.migrations.seed_any_revision import seed
+from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_qc_items import QUALITY, _caliper, _card, _coax_task, _decide, _hand
+from tests.production.test_qc_items_migration import _config
+from tests.workflows.test_coax_passport_pdf import TEST_SECRET
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _instrument, _launch
+from tests.workflows.test_item_passport import _multimeter, _pass_checks
+from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
+from tests.workflows.test_otk_sample import _harness, _task_card
+from app.workflows import coax_public_passport as public_api
+
+
+@pytest.fixture(autouse=True)
+def configured(monkeypatch, tmp_path):
+    monkeypatch.setenv("ERP_PUBLIC_BASE_URL", "https://erp.example.test")
+    monkeypatch.setenv("ERP_PASSPORT_SECRET", TEST_SECRET)
+    monkeypatch.setattr(public_api, "PUBLIC_PASSPORT_LIMITS", public_api.PublicPassportLimits(tmp_path / "limits"))
+
+
+def _window(client, task):
+    response = client.get(f"/api/production/qc/tasks/{task['id']}/batch-accept")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _post(client, task, version, sifted=(), **extra):
+    return client.post(f"/api/production/qc/tasks/{task['id']}/batch-accept",
+                       json={"version": version, "sifted": list(sifted), **extra})
+
+
+def _sift(item, decision, *defects):
+    return {"serial_id": item["serial_id"], "decision": decision, "defects": list(defects)}
+
+
+def _reviews(serial_id):
+    with app.state.production_uow_factory() as uow:
+        return [(row.state, row.reason, row.defect_number, row.defect_character, row.defect_description)
+                for row in uow.session.scalars(select(ProductionQcReviewRow).where(
+                    ProductionQcReviewRow.serial_id == UUID(str(serial_id))).order_by(ProductionQcReviewRow.attempt))]
+
+
+def _status(serial_id):
+    with app.state.production_uow_factory() as uow:
+        return uow.session.get(ProductionSerialRow, UUID(str(serial_id))).status
+
+
+def _audit(event_type):
+    with app.state.production_uow_factory() as uow:
+        return [(str(row.aggregate_id), row.details) for row in uow.session.scalars(
+            select(AuditEventRow).where(AuditEventRow.event_type == event_type))]
+
+
+def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_accepted(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "all"}), key="batch-1", quantity=6)
+    _hand(task, 5)
+    window = _window(client, task)
+    assert window["task"]["number"] == task["number"] and window["task"]["version"] == task["version"]
+    assert window["not_handed"] == 1 and [item["position"] for item in window["items"]] == [1, 2, 3, 4, 5]
+    assert window["columns"] == [{"key": "continuity", "title": "Прозвонка"}]
+    assert all(item["values"] == {} and item["blocked"] is None and item["handed_at"] for item in window["items"])
+    defects = {row["code"]: row for row in window["defects"]}
+    # Раздел 4.13 — всегда; решение по умолчанию — из действия СТО; быстрые — частые дефекты жгута.
+    assert defects["4.13.1"]["name"] == "Обрыв, КЗ, ошибка таблицы соединений" and defects["4.13.1"]["class"] == "Критический"
+    assert (defects["4.13.1"]["decision"], defects["4.13.1"]["quick"]) == ("rework", True)
+    assert defects["4.1.1"]["decision"] == "reject"
+    assert {code for code, row in defects.items() if row["quick"]} <= {
+        "4.13.1", "4.7.8", "4.9.20", "4.13.2", "4.13.3", "4.13.4", "4.3.15", "4.6.1", "4.9.19"}
+    assert "прозвонка" in window["control_text"]
+
+    # Прозвонка изделия 2 «не годно» — его нельзя принять, только отсеять; подсказка — 4.13.1 с тем, что записано.
+    second = window["items"][1]
+    continuity = next(check for check in _card(client, second["serial_id"])["checks"] if check["kind"] == "continuity")
+    failed = client.post(f"/api/production/qc/items/{second['serial_id']}/checks/{continuity['position']}",
+                         json={"version": 0, "result": "fail", "value": "КЗ Х1:3–Х1:4"})
+    assert failed.status_code == 200, failed.text
+    window = _window(client, task)
+    second = window["items"][1]
+    assert second["values"] == {"continuity": {"text": "КЗ Х1:3–Х1:4", "bad": True}}
+    assert "не годно" in second["blocked"]
+    assert second["suggest"] == {"code": "4.13.1", "location": "КЗ Х1:3–Х1:4"}
+    version = window["task"]["version"]
+
+    refused = _post(client, task, version)
+    assert refused.status_code == 422 and second["number"] in refused.json()["detail"], refused.text
+    assert _post(client, task, version + 1).status_code == 409
+    changed = _post(client, task, version, [_sift(second, "rework", {"code": "4.13.1", "location": "КЗ"})],
+                    items=[item["serial_id"] for item in window["items"][:4]])
+    assert changed.status_code == 409 and "обновите окно" in changed.json()["detail"]
+    serials = client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]
+    idle = {"serial_id": serials[5]["id"]}
+    for sifted, text in (
+        ([_sift(second, "rework", {"code": "4.13.1", "location": "КЗ"}), _sift(idle, "reject", {"code": "4.13.1", "location": "x"})],
+         "не в очереди"),
+        ([_sift(second, "rework", {"code": "9.9.9", "location": "КЗ"})], "нет в СТО"),
+        ([_sift(second, "rework", {"code": "4.13.1", "location": "   "})], "где и что"),
+        ([_sift(second, "rework", {"code": None, "name": "", "location": "КЗ"})], "укажите дефект"),
+        ([_sift(second, "rework")], "от 1 до 10"),
+        ([_sift(second, "accept", {"code": "4.13.1", "location": "КЗ"})], "«На доработку» или «Брак»"),
+        ([_sift(second, "rework", {"code": "4.13.1", "location": "x" * 501})], "500"),
+    ):
+        response = _post(client, task, version, sifted)
+        assert response.status_code == 422 and text in response.json()["detail"], (text, response.text)
+    # Ничего не записано: все пять ждут ОТК.
+    assert all(item["blocked"] is None or item["position"] == 2 for item in _window(client, task)["items"])
+    assert len(_window(client, task)["items"]) == 5
+
+
+def test_accepting_the_batch_sifts_rework_and_reject_with_their_defects_and_prints_one_passport(otk):  # noqa: F811
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "all"}), key="batch-2", quantity=6)
+    _hand(task, 6)
+    # Изделие 1 принято по одному, как раньше: паспорт изделия на принтер, в паспорт партии оно не входит.
+    tools = (_caliper(client), _multimeter(client))
+    window = _window(client, task)
+    first = window["items"][0]
+    version = _pass_checks(client, first["serial_id"], *tools, first["number"])
+    single = _decide(client, first["serial_id"], version, "accept")
+    assert single.status_code == 200 and single.json()["passport"] == "printed", single.text
+    printed = len(_jobs(sessions))
+
+    window = _window(client, task)
+    items = window["items"]
+    assert [item["position"] for item in items] == [2, 3, 4, 5, 6]
+    second, third = items[0], items[1]
+    response = _post(client, task, window["task"]["version"], [
+        _sift(second, "rework", {"code": "4.13.1", "location": "КЗ между Х1:3 и Х1:5"},
+              {"code": "4.13.2", "location": "Х2:2 — 3 Ом"}),
+        _sift(third, "reject", {"code": "4.1.1", "location": "короче на 12 мм"},
+              {"code": None, "name": "Нет комплектности", "location": "нет заглушки"}),
+    ], items=[item["serial_id"] for item in items])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["accepted"], body["rework"], body["rejected"]) == (3, 1, 1)
+    assert len(body["defect_numbers"]) == 1 and body["defect_numbers"][0].startswith("Б-")
+    assert body["passport"] == "printed" and len(_jobs(sessions)) == printed + 1
+
+    [(state, reason, number, _character, _description)] = _reviews(second["serial_id"])
+    assert (state, number) == ("rework", None)
+    assert reason.startswith("4.13.1 Обрыв, КЗ, ошибка таблицы соединений: КЗ между Х1:3 и Х1:5; 4.13.2 ")
+    assert _status(second["serial_id"]) == "На доработке"
+    [(state, _reason, number, character, description)] = _reviews(third["serial_id"])
+    assert (state, number) == ("rejected", body["defect_numbers"][0])
+    assert character.startswith("4.1.1 ") and description == "короче на 12 мм; нет заглушки"
+    assert _status(third["serial_id"]) == "Брак"
+    for item in items[2:]:
+        [(state, reason, *_rest)] = _reviews(item["serial_id"])
+        assert state == "accepted" and reason == f"{BY_BATCH}, отсеяно 2 из 5"
+    with app.state.production_uow_factory() as uow:
+        rows = {}
+        for row in uow.session.scalars(select(ProductionQcReviewDefectRow).order_by(ProductionQcReviewDefectRow.position)):
+            rows.setdefault(row.review_id, []).append((row.position, row.code, row.defect_class, row.location))
+        reviews = {row.serial_id: row.id for row in uow.session.scalars(select(ProductionQcReviewRow))}
+    assert rows[reviews[UUID(second["serial_id"])]] == [(1, "4.13.1", "Критический", "КЗ между Х1:3 и Х1:5"),
+                                                        (2, "4.13.2", "Критический", "Х2:2 — 3 Ом")]
+    assert rows[reviews[UUID(third["serial_id"])]] == [(1, "4.1.1", "Критический", "короче на 12 мм"),
+                                                       (2, None, None, "нет заглушки")]
+    assert len(rows) == 2
+    accepted = _audit("production.qc_item_accepted_by_batch")
+    assert sorted(serial for serial, _details in accepted) == sorted(item["serial_id"] for item in items[2:])
+    sifted = [details for _serial, details in _audit("production.qc_item_decided") if details.get("batch")]
+    assert sorted(details["decision"] for details in sifted) == ["reject", "rework"]
+    # Доработка — монтажнику в «Мои задания» с текстом дефекта.
+    final = next(op for op in client.get(f"/api/production/tasks?task={task['id']}").json()["tasks"][0]["operations"]
+                 if op["final"])
+    _as({"myops": "edit"}, name="Оператор")
+    rework = client.get(f"/api/production/qc/rework?task_id={task['id']}&operation_id={final['id']}").json()["items"]
+    _as(QUALITY)
+    assert [item["serial_id"] for item in rework] == [second["serial_id"]] and "КЗ между Х1:3" in rework[0]["reason"]
+
+    # Паспорт на партию — только принятые партией (3 шт.), строка контроля — «приёмка партией ОТК».
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport")
+    assert passport.status_code == 200, passport.text
+    passport = passport.json()
+    assert passport["quantity"] == 3 and passport["control"]["line"] == BY_BATCH_LINE
+    assert first["number"] not in passport["numbers"]["list"]
+    assert set(passport["numbers"]["list"]) == {item["number"] for item in items[2:]}
+    card = _task_card(client, task)
+    assert card["batch_passport"]["quantity"] == 3
+    # Сданное и не решённое кончилось — принимать нечего.
+    window = _window(client, task)
+    assert window["items"] == [] and window["not_handed"] == 0
+    nothing = _post(client, task, window["task"]["version"])
+    assert nothing.status_code == 422 and "нечего" in nothing.json()["detail"]
+
+
+def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "all"}), key="batch-3", quantity=3)
+    box = _hand(task, 3)
+    window = _window(client, task)
+    response = _post(client, task, window["task"]["version"])
+    assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+    with app.state.production_uow_factory() as uow:
+        inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
+        assert (inspection.accepted, inspection.rejected) == (3, 0)
+    assert {_status(item["serial_id"]) for item in window["items"]} == {"Принято ОТК"}
+
+
+def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_without_inventing_values(otk):  # noqa: F811
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    task = _coax_task(client, "batch-4", quantity=3)
+    _hand(task, 3)
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=2, name="sn2.csv")).status_code == 200
+    window = _window(client, task)
+    assert window["columns"] == [{"key": "vswr", "title": "КСВН"}]
+    first, second, third = window["items"]
+    assert first["values"] == {"vswr": {"text": "1,30", "bad": False}} and first["blocked"] is None
+    assert second["values"] == {"vswr": {"text": "1,42", "bad": True}}
+    assert second["blocked"] == "последний замер КСВН негоден"
+    assert second["suggest"] == {"code": "5.8.1", "location": "1,42 при 1 800 МГц > 1,35"}
+    assert third["values"] == {} and third["blocked"] is None
+    defects = {row["code"]: row for row in window["defects"]}
+    assert defects["5.8.1"]["quick"] and "4.13.1" in defects and window["control_text"].startswith("КСВН ≤ 1,35")
+    refused = _post(client, task, window["task"]["version"])
+    assert refused.status_code == 422 and "КСВН негоден" in refused.json()["detail"]
+
+    response = _post(client, task, window["task"]["version"],
+                     [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})])
+    assert response.status_code == 200, response.text
+    assert (response.json()["accepted"], response.json()["rejected"]) == (2, 1)
+    with app.state.production_uow_factory() as uow:
+        rows = {row.serial_id: row for row in uow.session.scalars(select(ProductionQcReviewRow))}
+        vswr_first = next(check for check in rows[UUID(first["serial_id"])].checks if check.kind == "vswr")
+        vswr_third = next(check for check in rows[UUID(third["serial_id"])].checks if check.kind == "vswr")
+        assert vswr_first.vswr_measurement_id is not None and vswr_first.result == "ok"
+        assert (vswr_third.vswr_measurement_id, vswr_third.result, vswr_third.value) == (None, None, "партией")
+    # ЭТК требует КСВН каждого (владелец 07.12: принять можно), паспорт на партию — с обоими, КСВН — только у замеренного.
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["quantity"] == 2 and third["number"] not in passport["withheld"]
+    assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
+    assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"]]
+    assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
+
+
+def test_any_otk_mode_accepts_the_batch_and_a_batch_accepted_sample_covers_nobody(otk):  # noqa: F811
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    task = _launch(client, _harness({"mode": "sample", "every": 3}), key="batch-5", quantity=3)
+    _hand(task, 3)
+    window = _window(client, task)
+    assert "ОТК выборочно 1 из 3" in window["control_text"]
+    response = _post(client, task, window["task"]["version"])
+    assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+    # Задание решено целиком — паспорт на партию по выборке на принтер один раз.
+    assert response.json()["passport"] == "printed"
+    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["quantity"] == 3
+    sample = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
+                      opened_at=NOW, checks=(), reason=f"{BY_BATCH}, отсеяно 1 из 3")
+    assert accepted_by_batch(sample)
+    from app.modules.production.qc_items import NOT_ESCALATED
+    from app.modules.production.traceability import SerialStatus, SerialUnit
+
+    def unit(serial_id, position):
+        return SerialUnit(id=serial_id, task_id=uuid4(), position=position, serial_number=f"S{position}",
+                          status=SerialStatus.IN_PROGRESS)
+
+    one, two = unit(sample.serial_id, 1), unit(uuid4(), 2)
+    queue = TaskQueue(capacity=2, reviewed=(one,), waiting=(two,), latest={one.id: sample})
+    assert coverable("batch", None, queue, [one, two], NOT_ESCALATED) == []
+
+
+def test_the_defects_table_guards_its_rows_and_the_downgrade_keeps_them(tmp_path, monkeypatch):
+    monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
+    path = tmp_path / "qc-defects.db"
+    config = _config(path)
+    command.upgrade(config, "0245_cutting_line_progress")
+    engine = create_engine(f"sqlite+pysqlite:///{path.as_posix()}")
+    try:
+        seed(engine, rows=2)
+    finally:
+        engine.dispose()
+    command.upgrade(config, "0246_qc_review_defects")
+    insert = ("INSERT INTO production_qc_review_defects (id, review_id, position, code, name, defect_class, location) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?)")
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        serial = db.execute("SELECT id FROM production_serials LIMIT 1").fetchone()[0]
+        review = uuid4().hex
+        db.execute("INSERT INTO production_qc_reviews (id, serial_id, attempt, state, version, opened_at) "
+                   "VALUES (?, ?, 77, 'open', 1, '2026-12-07 10:00:00')", (review, serial))
+        db.execute(insert, (uuid4().hex, review, 1, "4.13.1", "Обрыв", "Критический", "КЗ Х1:3"))
+        for bad in ((review, 1, None, "Другое", None, "x"),          # повтор позиции
+                    (review, 0, None, "Другое", None, "x"),          # позиция с 1
+                    (review, 2, None, "  ", None, "x"),              # без названия
+                    (review, 3, None, "Другое", None, " "),          # без места
+                    (review, 4, " ", "Другое", None, "x"),           # пустой код
+                    (uuid4().hex, 5, None, "Другое", None, "x")):    # чужая попытка
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(insert, (uuid4().hex, *bad))
+        db.commit()
+    with pytest.raises(RuntimeError, match="откат потерял бы"):
+        command.downgrade(config, "0245_cutting_line_progress")
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("DELETE FROM production_qc_reviews WHERE id = ?", (review,))   # ON DELETE CASCADE
+        assert db.execute("SELECT count(*) FROM production_qc_review_defects").fetchone()[0] == 0
+        db.commit()
+    command.downgrade(config, "0245_cutting_line_progress")
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT name FROM sqlite_master WHERE name = 'production_qc_review_defects'").fetchall() == []
+    command.upgrade(config, "0246_qc_review_defects")
