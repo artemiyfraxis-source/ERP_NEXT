@@ -1,4 +1,4 @@
-"""Migration 0247: КБ quantity and pieces on kit requests, line CHECKs, the backfill from the kitset run, the abort on
+"""Migration 0248: КБ quantity and pieces on kit requests, line CHECKs, the backfill from the kitset run, the abort on
 lines that already break a CHECK and the downgrade that refuses to lose portions."""
 
 import json
@@ -10,7 +10,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-AFTER = "0247_fulfillment_portion_issue"
+AFTER = "0248_fulfillment_portion_issue"
 
 
 def _config(database_path: Path) -> Config:

@@ -240,9 +240,9 @@ def _database_assigns(table: Table, column: Column, dialect: str) -> bool:
 _COUPLED_VALUES: dict[tuple[str, str], Any] = {
     ("identity_documents", "scope_value"): "",
     ("fulfillment_lines", "absent_by"): None,
-    # A kit line holds reserve or issue, never both, and a return settles no more than was issued (0247): seeded lines
+    # A kit line holds reserve or issue, never both, and a return settles no more than was issued (0248): seeded lines
     # are reserved (the holder quantity), nothing issued or returned. A seeded request is not portioned: no pieces
-    # without a КБ quantity (0247).
+    # without a КБ quantity (0248).
     **{("fulfillment_lines", name): Decimal(0)
        for name in ("issued", "returned_good", "defective_returned", "defective_missing")},
     ("fulfillment_requests", "pieces_issued"): 0,

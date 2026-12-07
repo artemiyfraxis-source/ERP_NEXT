@@ -33,7 +33,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0247_fulfillment_portion_issue"
+revision: str = "0248_fulfillment_portion_issue"
 down_revision: str | None = "0246_archive_factory_numbers"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
@@ -106,7 +106,7 @@ def _refuse_line_violators(connection) -> None:
     )
     more = f" и ещё {len(rows) - _SHOWN_VIOLATORS}" if len(rows) > _SHOWN_VIOLATORS else ""
     raise RuntimeError(
-        "Миграция 0247 остановлена, база не изменена: строки комплектации нарушают новые проверки "
+        "Миграция 0248 остановлена, база не изменена: строки комплектации нарушают новые проверки "
         f"(строк: {len(rows)}) — {shown}{more}. Исправьте их и повторите обновление."
     )
 
@@ -127,23 +127,23 @@ def _backfill(connection) -> None:
     for request_id, number, project, kb in rows:
         found = kitsets.get(project, [])
         if not found:
-            logger.warning("0247: %s — КБ quantity left empty: no kitset of project %s", number, project)
+            logger.warning("0248: %s — КБ quantity left empty: no kitset of project %s", number, project)
             continue
         if len(found) > 1:
-            logger.warning("0247: %s — КБ quantity left empty: %d kitsets of project %s", number, len(found), project)
+            logger.warning("0248: %s — КБ quantity left empty: %d kitsets of project %s", number, len(found), project)
             continue
         runs = [item.get("run") for item in found[0] if isinstance(item, dict) and _item_index_key(item.get("index")) == kb]
         if len(runs) != 1:
             reason = "no assembly" if not runs else f"{len(runs)} assemblies"
-            logger.warning("0247: %s — КБ quantity left empty: %s %s in the kitset of %s", number, reason, kb, project)
+            logger.warning("0248: %s — КБ quantity left empty: %s %s in the kitset of %s", number, reason, kb, project)
             continue
         quantity = _whole_run(runs[0])
         if quantity is None:
-            logger.warning("0247: %s — КБ quantity left empty: run %r of %s is not a whole number ≥ 1", number, runs[0], kb)
+            logger.warning("0248: %s — КБ quantity left empty: run %r of %s is not a whole number ≥ 1", number, runs[0], kb)
             continue
         connection.execute(update, {"kb": quantity, "id": request_id})
         filled += 1
-    logger.info("0247: КБ quantity set on %d of %d open main kits", filled, len(rows))
+    logger.info("0248: КБ quantity set on %d of %d open main kits", filled, len(rows))
 
 
 def upgrade() -> None:
@@ -174,7 +174,7 @@ def downgrade() -> None:
     ), {"partly": PARTLY}).scalars().all()
     if blocked:
         raise RuntimeError(
-            "Откат 0247 невозможен: заявки выданы частично или с подтверждённым перевыпуском — "
+            "Откат 0248 невозможен: заявки выданы частично или с подтверждённым перевыпуском — "
             f"{', '.join(blocked[:_SHOWN_VIOLATORS])}. Восстановите копию базы до обновления."
         )
     with op.batch_alter_table("fulfillment_lines") as batch:

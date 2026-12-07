@@ -31,7 +31,7 @@ LIVE_KIT_WHERE = (
     "kind = 'main' AND status <> 'Отменена' AND project_key IS NOT NULL AND item_index IS NOT NULL"
 )
 
-# Portions (migration 0247): the КБ quantity is a main kit's whole number ≥ 1 or nothing; issued/waived pieces only with
+# Portions (migration 0248): the КБ quantity is a main kit's whole number ≥ 1 or nothing; issued/waived pieces only with
 # it, issued never above it; «Выдана частично» is some but not all pieces out. A line never holds reserve and issue at
 # once, never more than its need, and a return never settles more than was issued.
 KB_QUANTITY_CHECK = "kb_quantity IS NULL OR kb_quantity >= 1"
@@ -88,7 +88,7 @@ class FulfillmentRequestRow(Base):
     at_issued: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     at_returned: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     at_closed: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Portions (migration 0247): the КБ's piece count, pieces handed out, pieces an over-report confirmation took off.
+    # Portions (migration 0248): the КБ's piece count, pieces handed out, pieces an over-report confirmation took off.
     kb_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pieces_issued: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     pieces_waived: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

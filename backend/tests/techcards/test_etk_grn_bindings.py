@@ -86,7 +86,7 @@ def _hand_out(sessions, purpose: str, issued: list[tuple[str, str, str, Decimal]
         line_id = uuid4()
         lines.append(FulfillmentLine(
             id=line_id, requirement_id=line_id, article=article, name=article, unit="шт", requirement=Decimal("4"),
-            reserved=Decimal("0"), issued=quantity,  # issued lines hold no reserve (0247 one-side check)
+            reserved=Decimal("0"), issued=quantity,  # issued lines hold no reserve (0248 one-side check)
             lot=LotSnapshot(lot_id=uuid4(), warehouse="ЦАР", grn=grn, package=package, storage_location="А-1"),
         ))
     number = f"REQ.26.{uuid4().int % 10_000_000:07d}"
