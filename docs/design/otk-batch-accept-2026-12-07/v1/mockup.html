@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>ОТК — приёмка партии, макет 07.12.2026</title>
+<style>
+:root{--foreground:#001a18;--card:#fff;--primary:#00b09b;--muted-foreground:#5f6b85;--border:#e2e4ea;--tone-ok:#15803d;--tone-warn:#a16207;--tone-danger:#b91c1c;
+--panel-soft:#f4f7f7;--ok-soft:#ecfdf3;--danger-soft:#fdecea;--danger-line:#f5b5ae;--warn-soft:#fff7e6;--table-head:#f3f6f6;--sheet-line:#e7ebee;font-family:"Open Sans","Segoe UI",Roboto,Arial,sans-serif;color:var(--foreground)}
+*{box-sizing:border-box}body{margin:0;background:rgba(0,26,24,.38);font-size:14px;height:100vh;padding:16px 32px;overflow:hidden}
+.tabular{font-variant-numeric:tabular-nums}.muted{color:var(--muted-foreground)}.ok{color:var(--tone-ok)}.danger{color:var(--tone-danger)}
+button{font:inherit;cursor:pointer}.primary,.secondary{border:1px solid transparent;border-radius:8px;padding:6px 14px;font-weight:600;font-size:13px;line-height:20px;white-space:nowrap}
+.primary{color:#fff;background:var(--primary)}.secondary{border-color:var(--border);background:#fff}.small{padding:3px 10px;font-size:12px}
+.win{background:#fff;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.25);max-width:1180px;margin:0 auto;display:flex;flex-direction:column;max-height:calc(100vh - 32px)}
+.head{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--border)}.head h2{margin:0;font-size:19px}.head .sub{color:var(--muted-foreground)}.sp{flex:1}
+.body{padding:14px 20px;display:grid;gap:12px;overflow:auto;flex:1;grid-auto-rows:max-content}
+.sum{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.s{border:1px solid var(--border);border-radius:10px;padding:8px 14px}.s .l{font-size:12px;color:var(--muted-foreground);font-weight:600}.s .v{font-size:22px;font-weight:700}
+.s.okb{background:var(--ok-soft);border-color:#b7e4c7}.s.bad{background:var(--danger-soft);border-color:var(--danger-line)}
+.bar{display:flex;gap:10px;align-items:center}.scan{height:34px;width:360px;border:2px solid var(--primary);border-radius:8px;padding:0 12px;font-size:14px;display:flex;align-items:center;color:var(--muted-foreground)}
+.tbl{border:1px solid var(--border);border-radius:10px;overflow:hidden}table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+th{background:var(--table-head);font-weight:600;text-align:left;padding:0 10px;height:30px;border-bottom:1px solid var(--border);font-size:12px;color:#3d4a5c}
+td{padding:0 10px;height:30px;border-bottom:1px solid var(--sheet-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}tr:nth-child(even) td{background:#fafbfb}
+tr.out td{background:var(--danger-soft)!important}td.sn{font-weight:700}
+.cb{width:16px;height:16px;border:1.5px solid #9aa5a3;border-radius:4px;display:inline-block;vertical-align:middle}.cb.on{background:var(--tone-danger);border-color:var(--tone-danger);position:relative}.cb.on:after{content:"";position:absolute;left:4px;top:0;width:5px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.sel{display:inline-block;border:1px solid var(--border);border-radius:6px;padding:0 8px;height:24px;line-height:22px;font-size:12px;background:#fff;min-width:130px}
+.inp{display:inline-block;border:1px solid var(--border);border-radius:6px;padding:0 8px;height:24px;line-height:22px;font-size:12px;background:#fff;width:100%;color:var(--foreground)}
+.note{font-size:13px;color:var(--muted-foreground)}.warnline{background:var(--warn-soft);border:1px solid #f0b44c;border-radius:8px;padding:6px 12px;font-size:13px}
+.foot{display:flex;gap:10px;align-items:center;padding:12px 20px;border-top:1px solid var(--border)}
+.done{background:var(--ok-soft);border:1px solid #b7e4c7;border-radius:10px;padding:12px 16px;font-size:14px}
+</style></head><body><div class="win" id="w"></div>
+<script>
+const Q = new URLSearchParams(location.search), S = Q.get("s") || "all", K = Q.get("k") || "coax";
+const KIND = {
+  coax: { title: "831К. · КБ4", name: "Кабельная сборка SMA-Male — SMA-Male RG58C/U 500 мм", control: "КСВН 1 из 10 · осмотр партии",
+    cols: [["КСВН", 90, (i) => i % 10 === 1 ? (i === 21 ? "1,82" : "1,4" + (i % 7)) : "—"]], bad21: "КСВН 1,82 > 1,70 — переобжать" },
+  harness: { title: "844Ж. · КБ2", name: "Жгут питания ЖП-12, 6 цепей, 1 200 мм", control: "прозвонка и изоляция — каждое · осмотр партии",
+    cols: [["Прозвонка", 110, (i) => i === 21 ? "обрыв цепи 4" : "6 из 6"], ["Изоляция, МОм", 120, (i) => i === 21 ? "—" : String(480 + (i * 37) % 400)]], bad21: "обрыв цепи 4 — перепаять контакт 4 разъёма Х2" },
+  plain: { title: "851П. · КБ1", name: "Провод МГШВ 0,35 красный с наконечниками НШВИ, 300 мм", control: "без замеров · осмотр партии",
+    cols: [], bad21: "наконечник обжат с перекосом" } }[K];
+const N = 50, OUT = S === "all" ? {} : {7: ["брак", {coax: "оплётка выступает из-под гильзы", harness: "надрыв изоляции у разъёма", plain: "надрыв изоляции у наконечника"}[K]], 21: ["на доработку", KIND.bad21], 41: ["брак", K === "coax" ? "порез диэлектрика" : "маркировка не читается"]};
+const rows = Array.from({ length: N }, (_, k) => k + 1).map((i) => { const o = OUT[i];
+  return `<tr class="${o ? "out" : ""}"><td style="width:70px"><span class="cb ${o ? "on" : ""}"></span></td><td class="sn tabular">FRX.${KIND.title.replace(" · ", "")}.${i}</td><td class="tabular">${i <= 25 ? "05" : "06"}.12 ${String(9 + Math.floor(((i - 1) % 25) / 3)).padStart(2, "0")}:${String((((i - 1) % 3) * 20 + 5)).padStart(2, "0")}</td>${KIND.cols.map((c) => `<td class="tabular">${c[2](i)}</td>`).join("")}
+  <td>${o ? `<span class="sel">${o[0]} ▾</span>` : `<span class="ok">годен</span>`}</td><td>${o ? `<span class="inp">${o[1]}</span>` : ""}</td></tr>`; }).join("");
+const out = Object.keys(OUT).length, acc = N - out;
+const body = S === "done" ? `
+  <div class="done"><b>Партия принята 07.12 15:42</b> · Васильев Артемий<br>Принято 47 шт. · отсеяно 3: FRX.${KIND.title.replace(" · ", "")}.7 — брак, FRX.${KIND.title.replace(" · ", "")}.21 — на доработку, FRX.${KIND.title.replace(" · ", "")}.41 — брак<br>
+  Паспорт на партию (47 шт.) отправлен на принтер ОТК · брак — в акт, доработка — монтажнику в «Мои задания»</div>`
+ : `
+  <div class="sum"><div class="s"><span class="l">Сдано цехом</span><div class="v tabular">${N}</div></div><div class="s okb"><span class="l">Будет принято</span><div class="v ok tabular">${acc}</div></div>
+   <div class="s ${out ? "bad" : ""}"><span class="l">Отсеять</span><div class="v tabular ${out ? "danger" : "muted"}">${out}</div></div><div class="s"><span class="l">Контроль ОТК по ЭТК</span><div class="v" style="font-size:15px;padding-top:6px">${KIND.control}</div></div></div>
+  <div class="bar"><span class="scan">Сканируйте изделие, чтобы отсеять…</span><span class="note">или отметьте галочкой в списке · по умолчанию принимаются все сданные</span></div>
+  <div class="tbl"><table><thead><tr><th style="width:70px">Отсеять</th><th style="width:210px">Заводской №</th><th style="width:110px">Сдано</th>${KIND.cols.map((c) => `<th style="width:${c[1]}px">${c[0]}</th>`).join("")}<th style="width:160px">Решение</th><th>Причина</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+const foot = S === "done" ? `<span class="sp"></span><button class="secondary">Печать паспорта партии</button><button class="secondary">Закрыть</button>`
+ : `<button class="primary">${out ? `Принять ${acc} шт., отсеять ${out}` : `Принять всю партию (${N} шт.)`}</button><span class="note">${out ? "отсеянные: брак — в акт, доработка — монтажнику" : ""}</span><span class="sp"></span><button class="secondary">Отмена</button>`;
+document.getElementById("w").innerHTML = `<div class="head"><h2>Принять партию · ${KIND.title}</h2><span class="sub">${KIND.name} · 50 шт.</span><span class="sp"></span><button class="secondary">Закрыть</button></div>
+<div class="body">${body}</div><div class="foot">${foot}</div>`;
+</script></body></html>

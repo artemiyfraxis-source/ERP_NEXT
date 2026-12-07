@@ -169,7 +169,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
       onDecide={(group, item) => setDeciding({ group, item })} />}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
       close={() => setOpenProject(null)} onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
-      onOpenBatch={(group) => setBatch(group)} />}
+      onOpenBatch={(group) => setBatch(group)} onChanged={() => void reload()} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}

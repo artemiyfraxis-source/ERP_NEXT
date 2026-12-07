@@ -242,3 +242,18 @@ it("never collapses accepted rows and closes with the button", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
   expect(close).toHaveBeenCalled();
 });
+
+it("offers «Принять партию» only for a serial КБ with items waiting for ОТК, and only with the quality right", async () => {
+  const batchAccept = vi.spyOn(qualityApi, "getBatchAccept").mockReturnValue(new Promise(() => {}));
+  const { unmount } = render(<QcProjectWindow project={project([kb()])} board={board()} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} />);
+  const button = await screen.findByRole("button", { name: "Принять партию (2 шт.)" });
+  fireEvent.click(button);
+  expect(batchAccept).toHaveBeenCalledWith("t4");
+  expect(screen.getByRole("dialog", { name: "Принять партию" })).toBeInTheDocument();
+  unmount();
+  for (const [name, props] of [["no waiting", { project: project([kb({ counts: counts({ items: 6, accepted: 6 }) })]) }], ["boxes", { project: project([kb({ batch: true })]) }], ["no right", { canQuality: false }]] as const) {
+    const view = render(<QcProjectWindow project={project([kb()])} board={board()} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} {...props} />);
+    expect(screen.queryByRole("button", { name: /^Принять партию \(/ }), name).not.toBeInTheDocument();
+    view.unmount();
+  }
+});
