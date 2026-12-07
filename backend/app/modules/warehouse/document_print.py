@@ -160,6 +160,34 @@ def pdf_pages(content: bytes) -> int:
         raise WarehouseValidationError("Файл не читается как PDF") from None
 
 
+PICTURE_MARGIN_MM = 5.0
+
+
+def picture_on_a4(content: bytes) -> bytes:
+    """A JPG / PNG to print is one A4 sheet, turned to the picture's long side, the picture fitted 5 mm in from the
+    edges with its proportions kept. Its own dpi no longer sizes the page (07.12.2026: a PNG without dpi became a
+    101×143 mm page — the МФУ took the job and printed nothing). The caller has checked it with `as_pdf(max_pixels=…)`."""
+    from fpdf import FPDF
+    from PIL import Image
+
+    with Image.open(BytesIO(content)) as picture:
+        width, height = picture.size
+        if picture.mode in ("L", "RGB"):
+            page = picture.copy()
+        else:  # transparency goes onto white paper, not black
+            rgba = picture.convert("RGBA")
+            page = Image.new("RGB", rgba.size, "white")
+            page.paste(rgba, mask=rgba.getchannel("A"))
+    pdf = FPDF(orientation="L" if width > height else "P", unit="mm", format="A4")
+    pdf.set_creator("Fraxis ERP Next")
+    pdf.set_auto_page_break(False)
+    pdf.add_page()
+    scale = min((pdf.w - 2 * PICTURE_MARGIN_MM) / width, (pdf.h - 2 * PICTURE_MARGIN_MM) / height)
+    shown_w, shown_h = width * scale, height * scale
+    pdf.image(page, x=(pdf.w - shown_w) / 2, y=(pdf.h - shown_h) / 2, w=shown_w, h=shown_h)
+    return bytes(pdf.output())
+
+
 def test_page(printer: str, pc: str, who: str, now: datetime) -> bytes:
     """«Пробная страница»: A4 with the queue, the PC, who and when — and a frame 10 mm in from the sheet's edges."""
     from fpdf import FPDF

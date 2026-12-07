@@ -232,6 +232,8 @@ async def print_upload(
         if kind not in ("application/pdf", "image/jpeg", "image/png"):
             raise WarehouseValidationError("Печатать можно PDF, JPG или PNG")
         shown, _kind, pdf = as_pdf(title, kind, content, max_pixels=document_print.PIXELS_MAX)
+        if kind != "application/pdf":
+            pdf = document_print.picture_on_a4(content)
         return document_print.enqueue(uow_factory(), machine_id=machine_id, printer=printer, pdf=pdf, title=shown,
                                       source="upload", copies=copies, actor=principal.actor, now=now,
                                       key=idempotency_key, request=request, color=color)
@@ -282,6 +284,8 @@ def print_scan(job_id: UUID, payload: CopyInput, principal: ScanPerson, now: Now
             machine = uow.session.scalar(select(ScanJobRow.target_machine_id).where(ScanJobRow.id == job_id))
         kind = "application/pdf" if content[:5] == b"%PDF-" else sniffed_type(content) or ""
         title, _kind, pdf = as_pdf(name, kind, content, max_pixels=document_print.PIXELS_MAX)
+        if kind != "application/pdf":
+            pdf = document_print.picture_on_a4(content)
         # The copy goes to a document printer of the PC that scanned it (`enqueue` checks the queue is there now).
         return document_print.enqueue(uow_factory(), machine_id=machine or "", printer=payload.printer, pdf=pdf,
                                       title=title, source="scan", copies=payload.copies, actor=principal.actor, now=now,
