@@ -45,10 +45,20 @@ export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): strin
   return problems;
 }
 
+/** Критерий без повторов: в записанных раньше проверках пункты двух концов сборки стоят дважды через «; ». */
+export function criterionText(text: string): string {
+  return [...new Set(text.split(/;\s+/).map((part) => part.trim()).filter(Boolean))].join("; ");
+}
+
+/** Значение результата: дробь с прибора («1.5970») — по-русски, два знака («1,60»); целые и текст — как есть. */
+export function resultValue(value: string): string {
+  return /^-?\d+\.\d+$/.test(value.trim()) ? formatNumber(Number(value), { digits: 2, minDigits: 2 }) : value;
+}
+
 function ResultText({ check }: { check: QcItemCheck }) {
   if (!check.result) return null;
   return <small className={check.result === "ok" ? "tone-ok" : "tone-danger"}>
-    {check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${check.value}` : ""} · {check.checked_by} {formatMoment(check.checked_at)}
+    {check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${resultValue(check.value)}` : ""} · {check.checked_by} {formatMoment(check.checked_at)}
   </small>;
 }
 
@@ -214,7 +224,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
           <tbody>{card.checks.map((check) => <Fragment key={check.position}><tr className={check.required ? undefined : "qc-optional"}>
             <td className="num">{check.position}</td>
             <th scope="row">{check.title}{!check.required && check.kind !== "passport" && <small className="muted"> · не требуется</small>}</th>
-            <td>{check.criterion}</td>
+            <td>{criterionText(check.criterion)}</td>
             <td><small>{check.source || "—"}</small></td>
             <td>{NEEDS_INSTRUMENT.has(check.kind) ? <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
               onChange={(event) => setPicked((current) => ({ ...current, [check.position]: event.target.value }))}>

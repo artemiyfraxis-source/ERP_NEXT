@@ -247,7 +247,7 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
       </tr>) : <tr className="qcb-empty"><td colSpan={10}><b>Брака на решение нет</b></td></tr>}</tbody>
     </table></div>}
 
-    {tab === "accepted" && <div className="qcb-table"><table aria-label="Принято за 7 дней">
+    {tab === "accepted" && <div className="qcb-table qcb-accepted"><table aria-label="Принято за 7 дней">
       <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th className="num">Годны</th><th className="num">Списано</th><th>Принято</th><th /></tr></thead>
       <tbody>{accepted.length ? accepted.map(({ project, kb }) => {
         const open = () => onOpenProject(project);
