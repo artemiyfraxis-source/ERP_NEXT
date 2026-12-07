@@ -15,12 +15,12 @@ import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import {
   CANCELLED_STATUS, CHECK_NAMES, REGISTRY_STATUSES, registryApi,
-  type CheckKind, type KbCard, type KbPlan, type RegistryFilters, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
+  type CheckKind, type KbCard, type KbPlan, type RegistryFilters, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
 } from "./productionRegistryApi";
 import "./productionRegistry.css";
 
 const STATUS_TONE: Record<RegistryStatus, Tone> = {
-  "В работе": "neutral", "Принято ОТК": "success", "Сдано на ГП": "info", "Брак": "danger", "На доработке": "warning",
+  "В работе": "neutral", "Принято ОТК": "success", "Сдано на ГП": "info", "Отгружено": "success", "Брак": "danger", "На доработке": "warning",
   [CANCELLED_STATUS]: "neutral",
 };
 const VERDICT_TONE: Record<string, Tone> = { pass: "success", border: "warning", fail: "danger", held: "warning" };
@@ -63,28 +63,38 @@ function isoDay(date: Date): string {
 
 const count = (value: number, tone?: Tone) => value ? <span className={tone ? `tone-${tone === "success" ? "ok" : tone}` : undefined}>{value}</span> : <span className="muted">0</span>;
 
-export function groupColumns(openCard: (group: RegistryGroup) => void): DataColumn<RegistryGroup>[] {
-  return [
-    { key: "item", title: "КБ", value: (row) => row.item, render: (row) => <b className="reg-fn">{row.item}</b> },
-    { key: "card", title: "", value: () => "", render: (row) => <button type="button" className="link-button" aria-label={`Карточка КБ ${row.project} · ${row.item}`}
-      onClick={(event) => { stop(event); openCard(row); }}>Карточка</button> },
-    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 200,
+/** «Брак» и «Доработка» — колонки только когда на загруженной странице есть что показать (редкие колонки не занимают место). */
+export function sparseColumns(groups: RegistryGroup[]) {
+  return { scrap: groups.some((row) => row.counts["Брак"] > 0), rework: groups.some((row) => row.counts["На доработке"] > 0) };
+}
+
+export function groupColumns(openCard: (group: RegistryGroup) => void, show = { scrap: true, rework: true }): DataColumn<RegistryGroup>[] {
+  const columns: DataColumn<RegistryGroup>[] = [
+    // КБ — сама ссылка на карточку КБ (отдельная колонка «Карточка» отнимала ширину у «Периода» на 16").
+    { key: "item", title: "КБ", value: (row) => row.item, render: (row) => <><button type="button" className="link-button reg-fn"
+      aria-label={`Карточка КБ ${row.project} · ${row.item}`} title="Карточка КБ" onClick={(event) => { stop(event); openCard(row); }}>{row.item}</button>
+      {row.no_serials && <span className="reg-tag" title="Склад принял и отгрузил КБ по штукам, заводских номеров нет">без номеров</span>}
+      {!row.no_serials && row.unnumbered > 0 && <span className="reg-tag" title="Штук склада ГП сверх изделий КБ: в счётчиках, заводских номеров у них нет">+{row.unnumbered} без номеров</span>}</> },
+    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 140,
       render: (row) => <>{row.name || empty}{row.cancelled && <span className="muted"> · задание отменено</span>}</> },
     { key: "tasks", title: "Задания", value: (row) => row.tasks.map((task) => task.number).join(", "),
-      render: (row) => <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> },
+      render: (row) => row.no_serials ? empty : <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> },
     { key: "quantity", title: "Кол-во", hint: "Штук по заданиям КБ (без отменённых)", value: (row) => row.quantity, numeric: true },
     { key: "work", title: "В работе", value: (row) => row.counts["В работе"], numeric: true, render: (row) => count(row.counts["В работе"]) },
     { key: "accepted", title: "Принято ОТК", value: (row) => row.counts["Принято ОТК"], numeric: true, render: (row) => count(row.counts["Принято ОТК"], "success") },
-    { key: "goods", title: "Сдано на ГП", value: (row) => row.counts["Сдано на ГП"], numeric: true, render: (row) => count(row.counts["Сдано на ГП"], "info") },
-    { key: "scrap", title: "Брак", value: (row) => row.counts["Брак"], numeric: true, render: (row) => count(row.counts["Брак"], "danger") },
-    { key: "rework", title: "Доработка", value: (row) => row.counts["На доработке"], numeric: true, render: (row) => count(row.counts["На доработке"], "warning") },
-    { key: "measured", title: "Проверено", hint: "Изделий с замером КСВН или записанной проверкой ОТК — из изделий группы", value: (row) => row.measured, numeric: true,
-      render: (row) => <span>{row.measured} <span className="muted">из {row.items}</span></span> },
-    { key: "passports", title: "Паспорта", value: (row) => row.passports, numeric: true, render: (row) => count(row.passports) },
+    { key: "goods", title: "Сдано на ГП", hint: "Штук принято складом готовой продукции и ещё не отгружено", value: (row) => row.counts["Сдано на ГП"], numeric: true, render: (row) => count(row.counts["Сдано на ГП"], "info") },
+    { key: "shipped", title: "Отгружено", hint: "Штук отгружено со склада готовой продукции", value: (row) => row.counts["Отгружено"], numeric: true,
+      render: (row) => <>{count(row.counts["Отгружено"], "success")}{row.no_qc > 0 && <span className="reg-hint tone-warn" title="Отгружено без решения ОТК в реестре">без ОТК {row.no_qc}</span>}</> },
+    ...(show.scrap ? [{ key: "scrap", title: "Брак", value: (row: RegistryGroup) => row.counts["Брак"], numeric: true, render: (row: RegistryGroup) => count(row.counts["Брак"], "danger") }] : []),
+    ...(show.rework ? [{ key: "rework", title: "Доработка", value: (row: RegistryGroup) => row.counts["На доработке"], numeric: true, render: (row: RegistryGroup) => count(row.counts["На доработке"], "warning") }] : []),
+    { key: "measured", title: "Проверено", hint: "Изделий с замером КСВН или записанной проверкой ОТК — из изделий группы", value: (row) => row.no_serials ? -1 : row.measured, numeric: true,
+      render: (row) => row.no_serials ? empty : <span>{row.measured} <span className="muted">из {row.items}</span></span> },
+    { key: "passports", title: "Паспорта", value: (row) => row.no_serials ? -1 : row.passports, numeric: true, render: (row) => row.no_serials ? empty : count(row.passports) },
     { key: "controls", title: "Контроль", hint: "Чем изделия уже проверяли; план — в карточке КБ", value: (row) => row.controls.map((kind) => CHECK_NAMES[kind]).join(" · "),
       render: (row) => row.controls.length ? row.controls.map((kind) => CHECK_NAMES[kind]).join(" · ") : empty },
-    { key: "period", title: "Период", value: (row) => row.date_to, render: (row) => <span className="tnum">{span(row.date_from, row.date_to)}</span> },
+    { key: "period", title: "Период", value: (row) => row.date_to, render: (row) => row.date_to ? <span className="tnum">{span(row.date_from, row.date_to)}</span> : empty },
   ];
+  return columns;
 }
 
 function resultCell(check: RegistryItem["checks"][CheckKind]): ReactNode {
@@ -101,7 +111,9 @@ export function itemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn
     { key: "task", title: "Задание", value: (row) => row.task_number, render: (row) => <span className="reg-task">{row.task_number}</span> },
     { key: "etk", title: "ЭТК", hint: "Ревизия ЭТК, по которой ОТК судит изделие", value: (row) => row.etk_revision ?? "", numeric: true,
       render: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : empty },
-    { key: "status", title: "Статус", value: (row) => row.status, render: (row) => <StatusChip status={row.status} tone={STATUS_TONE[row.status]} /> },
+    { key: "status", title: "Статус", value: (row) => row.status, render: (row) => row.no_qc
+        ? <span title="Склад ГП отгрузил КБ, решения ОТК по этому изделию в реестре нет"><StatusChip status="Отгружено · без ОТК" tone="warning" /></span>
+        : <span title={row.derived ? `Выведено из склада ГП; записано: ${row.stored_status}` : undefined}><StatusChip status={row.status} tone={STATUS_TONE[row.status]} /></span> },
   ];
   const checks: DataColumn<RegistryItem>[] = kinds.filter((kind) => kind !== "passport").flatMap((kind): DataColumn<RegistryItem>[] => {
     if (kind !== "vswr") return [{ key: `check-${kind}`, title: CHECK_NAMES[kind], value: (row) => row.checks[kind]?.result ?? "", render: (row) => resultCell(row.checks[kind]) }];
@@ -168,6 +180,21 @@ export function planLine(plan: KbPlan | null): string {
   return [`ЭТК ред. ${plan.etk.revision ?? "—"}`, ...checks].join(" · ");
 }
 
+/** Склад ГП по КБ: принято, упаковано, отгружено (штуки КБ), дата отгрузки и ГРН. */
+function GoodsFacts({ goods }: { goods: RegistryGoods | null }) {
+  if (!goods) return <p className="empty">Склад готовой продукции эту КБ не вёл.</p>;
+  return <dl className="reg-card-facts reg-goods">
+    <div><dt>Заказано</dt><dd className="tnum">{goods.ordered} шт</dd></div>
+    <div><dt>Принято складом</dt><dd className="tnum">{goods.accepted} шт</dd></div>
+    <div><dt>Упаковано</dt><dd className="tnum">{goods.packed} шт</dd></div>
+    <div><dt>Отгружено</dt><dd className="tnum">{goods.sent} шт · {goods.shipped_at ? formatDay(goods.shipped_at) : "даты отгрузки нет"}</dd></div>
+    <div><dt>ГРН</dt><dd className="tnum">{goods.grn || "—"}</dd></div>
+    <div><dt>Состояние</dt><dd>{goods.state}</dd></div>
+  </dl>;
+}
+
+const NO_SERIALS_TEXT = "Изделия этой КБ сделаны без заводских номеров";
+
 /** Загрузка карточки КБ: один запрос на КБ и отбор — его делят раскрытая строка и окно «Карточка». */
 export type KbLoader = (group: RegistryGroup) => Promise<KbCard>;
 
@@ -193,6 +220,8 @@ function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; 
   const { card, error } = useKb(group, loadKb);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!card) return <p className="empty">Загрузка…</p>;
+  if (card.no_serials) return <div className="reg-kb"><p className="reg-kb-plan"><span>{NO_SERIALS_TEXT}: склад вёл её штуками.</span>
+    <button type="button" className="secondary small" onClick={openCard}>Карточка КБ</button></p><GoodsFacts goods={card.goods} /></div>;
   return <div className="reg-kb">
     <div className="reg-kb-plan"><span>{planLine(card.plan)} · {shownText(card)}</span>
       <button type="button" className="secondary small" onClick={openCard}>Что и как мерится</button></div>
@@ -214,6 +243,11 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
       {error && <div className="error-banner" role="alert">{error}</div>}
       {!error && !card && <p className="empty">Загрузка…</p>}
       {card && <>
+        {card.no_serials ? <>
+          <p className="empty">{NO_SERIALS_TEXT}: склад принял и отгрузил её по штукам, заданий и ОТК по номерам в ERP нет.</p>
+          <h3>Склад готовой продукции</h3>
+          <GoodsFacts goods={card.goods} />
+        </> : <>
         <dl className="reg-card-facts">
           <div><dt>Задания</dt><dd>{card.tasks.map((task) => `${task.number} · ${task.quantity} шт${task.cancelled ? " (отменено)" : ""}`).join("; ")}</dd></div>
           <div><dt>ЭТК</dt><dd>{plan ? `ред. ${plan.etk.revision ?? "—"}${plan.etk.current_revision && plan.etk.current_revision !== plan.etk.revision ? ` (выдана ред. ${plan.etk.current_revision})` : ""} · задание ${plan.task_number}` : "не найдена"}</dd></div>
@@ -241,6 +275,9 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
         </p>}
         <h3>Изделия <span className="muted">· {shownText(card)}</span></h3>
         <KbItemsTable card={card} openItem={openItem} />
+        <h3>Склад готовой продукции</h3>
+        <GoodsFacts goods={card.goods} />
+        </>}
       </>}
     </section>
   </PageWindow>;
@@ -309,7 +346,7 @@ export function ProductionRegistry() {
   return <section className="page registry-page">
     <header className="page-head">
       <h1>Реестр изделий</h1>
-      {page && <span className="page-count" title="Изделий по отбору">{page.items}</span>}
+      {page && <span className="page-count" title="Изделий и штук склада ГП по отбору">{page.items}</span>}
       <span className="reg-period">Период: <b>{periodText(filters.date_from, filters.date_to)}</b></span>
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -324,11 +361,16 @@ export function ProductionRegistry() {
       <DataTable
         label="Реестр изделий по КБ"
         rows={groups}
-        columns={groupColumns(setCard)}
+        columns={groupColumns(setCard, sparseColumns(groups))}
         rowKey={(row) => row.key}
         groupBy={(row) => row.project}
         groupLabel={(name) => `Заказ ${name}`}
-        groupNote={(_name, rows) => <span className="muted"> КБ · изделий {rows.reduce((sum, row) => sum + row.items, 0)}</span>}
+        groupNote={(_name, rows) => {
+          const shipped = rows.reduce((sum, row) => sum + row.counts["Отгружено"], 0);
+          // КБ без номеров считается штуками склада ГП, а не изделиями (их 0).
+          const pieces = rows.reduce((sum, row) => sum + (row.no_serials ? row.counts["Сдано на ГП"] + row.counts["Отгружено"] : row.items), 0);
+          return <span className="muted"> КБ · {pieces} шт{shipped > 0 && ` · отгружено ${shipped}`}</span>;
+        }}
         collapsibleGroups
         renderDetail={(row) => <KbItems group={row} loadKb={loadKb} openItem={setItem} openCard={() => setCard(row)} />}
         storageKey="production-registry-groups"

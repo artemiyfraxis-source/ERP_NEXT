@@ -159,7 +159,10 @@ _TABLES = frozenset(POLICIES) | {"audit_events", "shipments", "purchasing_intern
 # Registration context is immutable provenance, not the current project display name.
 # The partner link (0242): `project_key` is the PARTNER's number and never changes because of us; `our_project_key`
 # (policy above) follows our rename, so the link keeps pointing at the renamed project and no duplicate is created.
-PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project"), ("techcard_partner_projects", "project_key")}
+# Archive factory numbers (0246) embed the project of their КБ at assignment and never change, like the issued numbers
+# of production_serials: their `project` stays the number's provenance.
+PRESERVED_PROJECT_COLUMNS = {("warehouse_grn_registry", "project"), ("techcard_partner_projects", "project_key"),
+                             ("production_archive_items", "project")}
 
 
 def rename_token(value: str, old: str, new: str, *, designation: bool = False) -> str:
