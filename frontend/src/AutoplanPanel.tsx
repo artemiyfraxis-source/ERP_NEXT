@@ -6,7 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
-import type { ProjectDeadlines } from "./MasterBoard";
+import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
 
