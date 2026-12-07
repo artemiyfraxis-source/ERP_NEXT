@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ОТК — доска, макет 07.12.2026</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --warn-soft: #fff7e6; --warn-border: #f0b44c; --seg-bg: #e9eeee; --seg-fg: #4b5a58; --panel-soft: #f4f7f7;
+  --ok-soft: #ecfdf3; --ok-line: #b7e4c7; --danger-soft: #fdecea; --danger-line: #f5b5ae; --info: #1d4ed8; --info-soft: #eef4ff;
+  --table-head: #f3f6f6; --table-head-fg: #3d4a5c; --table-zebra: #f3f6f7; --sheet-line: #e7ebee; --idle: #cfd6d5;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); font-size: 14px; }
+.tabular { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+.ok { color: var(--tone-ok); } .warn { color: var(--tone-warn); } .danger { color: var(--tone-danger); }
+button { font: inherit; cursor: pointer; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; font-weight: 600; font-size: 13px; line-height: 20px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+.secondary.danger-btn { color: var(--tone-danger); border-color: var(--danger-line); }
+
+/* Каркас приложения */
+.shell { display: flex; min-height: 100vh; }
+.sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); padding: 18px 12px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 18px; }
+.brand-mark { width: 38px; height: 38px; border-radius: 12px; display: inline-grid; place-items: center; background: #dbff57; font-weight: 900; }
+.wordmark { font-size: 19px; letter-spacing: .08em; }
+.nav-group { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.nav-group h4 { margin: 0 0 6px 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
+.nav-item { display: block; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+.nav-item.active { color: var(--primary); background: #e0f5f2; box-shadow: inset 2px 0 var(--primary); font-weight: 500; }
+.workspace { flex: 1; min-width: 0; padding: 26px 32px 40px; }
+
+/* Шапка страницы */
+.page-head { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; }
+.page-head h1 { margin: 0; font-size: 22px; font-weight: 500; }
+.seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); }
+.seg-tabs button { border: 0; border-radius: 9px; padding: 6px 14px; background: transparent; color: var(--seg-fg); font-size: 13px; font-weight: 600; display: inline-flex; gap: 7px; align-items: center; }
+.seg-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,26,24,.12); }
+.cnt { min-width: 22px; padding: 0 6px; border-radius: 999px; background: #dfe5e4; color: var(--seg-fg); font-size: 12px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.on .cnt { background: #d6f1ec; color: #0b7a6c; }
+.cnt.red { background: var(--tone-danger); color: #fff; }
+.cnt.amber { background: #f6d58b; color: #6b4304; }
+.head-right { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+.si-alert { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 8px; background: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--tone-warn); font-size: 13px; font-weight: 600; text-decoration: none; }
+.si-alert b { font-size: 14px; }
+.si-alert u { font-weight: 600; text-underline-offset: 3px; }
+
+/* Рабочее место: скан */
+.station { display: grid; grid-template-columns: minmax(420px, 640px) auto 1fr; gap: 14px; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+.station.flow { border-color: var(--primary); box-shadow: 0 0 0 3px #d6f1ec; }
+.scan { display: flex; gap: 8px; }
+.scan .field { flex: 1; position: relative; }
+.scan input { width: 100%; height: 42px; border: 1px solid var(--border); border-radius: 8px; padding: 0 12px 0 40px; font-size: 15px; font-family: inherit; }
+.scan input.focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+.scan input.err { outline: 2px solid var(--tone-danger); outline-offset: -1px; }
+.scan .ico { position: absolute; left: 12px; top: 11px; width: 20px; height: 20px; }
+.scan .primary { height: 42px; padding: 0 18px; font-size: 14px; }
+.switch { display: inline-flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.switch i { width: 38px; height: 22px; border-radius: 11px; background: var(--idle); position: relative; display: inline-block; }
+.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.switch.on i { background: var(--primary); } .switch.on i::after { left: 19px; }
+.last { justify-self: end; display: flex; gap: 18px; align-items: center; font-size: 13px; white-space: nowrap; }
+.last .res { display: inline-flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 8px; background: var(--ok-soft); border: 1px solid var(--ok-line); }
+.last .res.bad { background: var(--danger-soft); border-color: var(--danger-line); }
+.today b { font-size: 15px; }
+.scan-error { grid-column: 1 / -1; margin: -4px 0 0; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
+
+/* Панель фильтров над таблицей */
+.toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+.toolbar .search { width: 280px; height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 13px; background: var(--card); color: var(--muted-foreground); display: flex; align-items: center; }
+.toolbar label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted-foreground); }
+.sel { height: 32px; min-width: 120px; border: 1px solid var(--border); border-radius: 8px; padding: 0 28px 0 10px; font-size: 13px; color: var(--foreground); background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%235f6b85' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 10px center; display: inline-flex; align-items: center; }
+.toolbar .sp { flex: 1; }
+.toolbar .hint { font-size: 13px; color: var(--muted-foreground); }
+
+/* Таблица (DataTable) */
+.tbl-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+thead th { position: sticky; top: 0; background: var(--table-head); color: var(--table-head-fg); font-weight: 600; text-align: left; padding: 0 8px; height: 34px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th.num, td.num { text-align: right; }
+th.c, td.c { text-align: center; }
+tbody td { padding: 0 8px; height: 36px; border-bottom: 1px solid var(--sheet-line); white-space: nowrap; }
+tbody tr:nth-child(even) td { background: var(--table-zebra); }
+tbody tr:hover td { background: #e8f3f1; cursor: pointer; }
+tbody tr.hot td { background: #fff8f7; }
+tbody tr.hot td:first-child { box-shadow: inset 3px 0 var(--tone-danger); }
+tbody tr.sel td { background: #e3f5f1 !important; }
+tbody tr.sel td:first-child { box-shadow: inset 3px 0 var(--primary); }
+td.key { font-weight: 700; }
+td.name { width: 30%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+td.act { width: 1%; text-align: right; }
+td.act .primary, td.act .secondary { padding: 3px 12px; }
+.zero { color: #b6bec0; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; }
+.tag.vswr { background: var(--info-soft); color: var(--info); }
+.tag.vis { background: var(--panel-soft); color: var(--seg-fg); }
+.tag.part { background: #f3ecff; color: #6d28d9; }
+.tag.esc { background: var(--danger-soft); color: var(--tone-danger); }
+.tag.ok { background: var(--ok-soft); color: var(--tone-ok); }
+.tag.warn { background: var(--warn-soft); color: var(--tone-warn); }
+.tag.cex { background: #fff1e6; color: #b45309; }
+
+/* Полоса хода: сегменты по изделиям */
+.bar { display: inline-flex; gap: 2px; vertical-align: middle; }
+.bar i { width: 9px; height: 16px; border-radius: 2px; background: var(--idle); }
+.bar i.a { background: var(--tone-ok); } .bar i.w { background: #9aa7b8; } .bar i.r { background: #e0a32b; } .bar i.x { background: var(--tone-danger); }
+.pbar { display: inline-flex; width: 150px; height: 16px; border-radius: 3px; overflow: hidden; vertical-align: middle; background: var(--idle); }
+.pbar i { height: 100%; } .pbar .a { background: var(--tone-ok); } .pbar .w { background: #9aa7b8; } .pbar .r { background: #e0a32b; } .pbar .x { background: var(--tone-danger); }
+
+.group-row td { background: var(--panel-soft) !important; height: 30px; font-size: 12px; font-weight: 700; color: var(--table-head-fg); letter-spacing: .02em; cursor: default; }
+.empty-row td { height: 120px; text-align: center; color: var(--muted-foreground); font-size: 14px; cursor: default; background: var(--card) !important; }
+.empty-row b { display: block; color: var(--foreground); font-size: 15px; margin-bottom: 4px; }
+.foot { display: flex; gap: 18px; padding: 8px 12px; font-size: 12px; color: var(--muted-foreground); border-top: 1px solid var(--border); background: var(--card); }
+.foot .lg { display: inline-flex; gap: 6px; align-items: center; }
+.foot .lg i { width: 9px; height: 12px; border-radius: 2px; display: inline-block; }
+
+.note { position: fixed; right: 12px; bottom: 10px; font-size: 11px; color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">F</span><span class="wordmark">FRAXIS</span></div>
+    <div class="nav-group"><h4>Производство</h4>
+      <div class="nav-item">Проекты</div><div class="nav-item">Ресурсное планирование</div><div class="nav-item">Мастер участка</div>
+      <div class="nav-item active">ОТК</div><div class="nav-item">Стенд ВАЦ</div></div>
+    <div class="nav-group"><h4>Склад</h4>
+      <div class="nav-item">Остатки</div><div class="nav-item">Комплектация</div><div class="nav-item">Отгрузка</div></div>
+    <div class="nav-group"><h4>Справочники</h4>
+      <div class="nav-item">Техкарты</div><div class="nav-item">Средства измерений</div></div>
+  </aside>
+  <main class="workspace" id="app"></main>
+</div>
+<script>
+const S = new URLSearchParams(location.search).get("s") || "queue";
+
+/* ---------- данные макета ---------- */
+// состояние изделия: a годен, w ждёт, r доработка, x брак, i не сдано
+const tasks = [
+  { p: "713К.4", kb: "КБ3", name: "Жгут питания блока БП-24, 6 цепей, 1200 мм", ctrl: ["vis", "визуально, прозвонка"], norm: "", handed: "05.12 09:40", items: "aaaaaaaawwwwwwww", vswr: null },
+  { p: "831К.", kb: "КБ3", name: "Кабельная сборка SMA-Male — SMA-Male RG58C/U 1500 мм", ctrl: ["vswr", "КСВН каждое"], norm: "1,80", handed: "05.12 14:10", items: "aawwww", vswr: [2, 6, 0] },
+  { p: "72182", kb: "КБ1", name: "Кабельная сборка N-Male — N-Male RG213 3000 мм", ctrl: ["vswr", "КСВН 1 из 50"], norm: "1,35", handed: "06.12 11:25", items: "w".repeat(50), vswr: [0, 1, 0], long: true },
+  { p: "708К.", kb: "КБ2", name: "Кабельная сборка FAKRA C — FAKRA C RG174 800 мм", ctrl: ["part", "партией"], norm: "", handed: "06.12 15:05", box: "коробка К-118 · 40 шт", items: "", vswr: null },
+  { p: "831К.", kb: "КБ4", name: "Кабельная сборка SMA-Female — SMA-Male RG316 300 мм", ctrl: ["esc", "КСВН сплошной"], norm: "1,50", handed: "07.12 08:30", items: "aaxrwwwwwwww", vswr: [3, 12, 1], esc: true },
+];
+const done = [
+  { p: "831К.", kb: "КБ2", name: "Кабельная сборка SMA-Male — SMA-Male RG58C/U 1000 мм", n: 4, ok: 4, bad: 0, vswr: "4 из 4", vmax: "1,41", date: "06.12 16:42", who: "Соколова Е.", pass: "П-831-002" },
+  { p: "831К.", kb: "КБ1", name: "Кабельная сборка SMA-Male — SMA-Male RG58C/U 500 мм", n: 4, ok: 4, bad: 0, vswr: "4 из 4", vmax: "1,38", date: "06.12 15:20", who: "Соколова Е.", pass: "П-831-001" },
+  { p: "713К.4", kb: "КБ2", name: "Жгут датчиков ДТ-3, 4 цепи, 600 мм", n: 20, ok: 19, bad: 1, vswr: "не проверяется", date: "04.12 12:05", who: "Соколова Е.", pass: "П-713-014" },
+  { p: "708К.", kb: "КБ1", name: "Кабельная сборка FAKRA D — FAKRA D RG174 500 мм", n: 60, ok: 60, bad: 0, vswr: "не проверяется", date: "03.12 10:50", who: "Ильин А.", pass: "П-708-003" },
+];
+const rework = [
+  { num: "FRX.831К.КБ4.4", p: "831К.", kb: "КБ4", name: "Кабельная сборка SMA-Female — SMA-Male RG316 300 мм", why: "КСВН 1,62 > 1,50 на 4,2 ГГц", act: "Переделать разъём X2", who: "Соколова Е.", at: "07.12 10:15", fitter: "Петров И.", status: "у монтажника" },
+  { num: "FRX.713К.4.КБ3.2", p: "713К.4", kb: "КБ3", name: "Жгут питания блока БП-24, 6 цепей, 1200 мм", why: "Маркировка цепи 4 нечитаема", act: "Перемаркировать", who: "Соколова Е.", at: "06.12 17:30", fitter: "Кузнецова М.", status: "вернули в ОТК" },
+];
+const decisions = [
+  { src: ["cex", "цех"], num: "Б-0412", p: "831К.", kb: "КБ4", what: "1 изделие", ch: "Повреждение", desc: "Пережат кабель при обжиме ферула", who: "Петров И.", at: "07.12 09:05" },
+  { src: ["esc", "ОТК"], num: "FRX.831К.КБ4.3", p: "831К.", kb: "КБ4", what: "1 изделие", ch: "Несоответствие КСВН", desc: "КСВН 2,10 > 1,50, повтор после переобжима — без изменений", who: "Соколова Е.", at: "07.12 10:02" },
+  { src: ["esc", "ОТК"], num: "К-109", p: "713К.4", kb: "КБ2", what: "1 шт из коробки", ch: "Обрыв цепи", desc: "Нет прозвонки цепи 3 (контакт не защёлкнут)", who: "Соколова Е.", at: "04.12 11:58" },
+];
+
+/* ---------- куски ---------- */
+const counts = { queue: tasks.length, rework: rework.length, dec: decisions.length, done: done.length };
+const empty = S === "empty";
+function tabs(active) {
+  const c = empty ? { queue: 0, rework: 0, dec: 0, done: 2 } : counts;
+  const t = [["queue", "К проверке", c.queue, ""], ["rework", "На доработке", c.rework, c.rework ? "amber" : ""], ["dec", "Брак — решение", c.dec, c.dec ? "red" : ""], ["done", "Принято за 7 дней", c.done, ""]];
+  return `<div class="seg-tabs" role="tablist">${t.map(([id, l, n, cls]) => `<button class="${id === active ? "on" : ""}">${l} <span class="cnt ${cls}">${n}</span></button>`).join("")}</div>`;
+}
+const scanIco = `<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="#5f6b85" stroke-width="1.6"><path d="M2 6V3h3M15 3h3v3M18 14v3h-3M5 17H2v-3"/><path d="M6 6v8M9 6v8M11.5 6v8M14 6v8"/></svg>`;
+function station() {
+  const flow = S === "flow" || S === "scanerr";
+  const err = S === "scanerr";
+  const last = flow ? `<span class="res"><b>FRX.831К.КБ4.2</b> годен · КСВН 1,32 · 11:48</span>` : "";
+  return `<section class="station ${flow ? "flow" : ""}">
+    <form class="scan" onsubmit="return false"><div class="field">${scanIco}<input class="${err ? "err" : flow ? "focus" : ""}" placeholder="Отсканируйте изделие или введите номер: FRX.831К.КБ4.5" value="${err ? "FRX.831К.КБ9.1" : ""}"></div><button class="primary">Открыть изделие</button></form>
+    <span class="switch ${flow ? "on" : ""}" title="После записи результата поле скана снова ждёт следующее изделие"><i></i>Поток</span>
+    <div class="last">${last}<span class="today muted">Сегодня проверено <b class="tabular" style="color:var(--foreground)">${empty ? 0 : 11}</b> · брак <b class="tabular ${empty ? "" : "danger"}">${empty ? 0 : 1}</b></span></div>
+    ${err ? `<p class="scan-error">«FRX.831К.КБ9.1» — такого изделия нет. Проверьте номер на бирке или введите его вручную.</p>` : ""}
+  </section>`;
+}
+function toolbar(extra = "") {
+  return `<div class="toolbar"><span class="search">Поиск: проект, КБ, изделие, номер</span>
+    <label>Проект <span class="sel">все</span></label><label>Контроль <span class="sel">все</span></label>${extra}<span class="sp"></span>
+    <button class="secondary">Колонки</button><button class="secondary">Excel</button></div>`;
+}
+const bar = (s) => s.length <= 16 ? `<span class="bar">${[...s].map((c) => `<i class="${c}"></i>`).join("")}</span>`
+  : `<span class="pbar">${["a", "x", "r", "w"].map((c) => { const k = [...s].filter((x) => x === c).length; return k ? `<i class="${c}" style="width:${(100 * k / s.length).toFixed(1)}%"></i>` : ""; }).join("")}</span>`;
+const n = (v, cls = "") => v ? `<span class="${cls}">${v}</span>` : `<span class="zero">0</span>`;
+const legend = `<div class="foot"><span class="lg"><i style="background:var(--tone-ok)"></i>годен</span><span class="lg"><i style="background:#9aa7b8"></i>ждёт</span><span class="lg"><i style="background:#e0a32b"></i>на доработке</span><span class="lg"><i style="background:var(--tone-danger)"></i>брак</span></div>`;
+
+function queueTable() {
+  const rows = empty ? `<tr class="empty-row"><td colspan="13"><b>Сейчас проверять нечего</b>Изделия появятся здесь, когда монтажник сдаст коробку с последней операции. Последняя сдача — 06.12 15:05.</td></tr>`
+    : tasks.map((t, i) => {
+      const cnt = (ch) => [...t.items].filter((c) => c === ch).length;
+      const total = t.items.length || 40;
+      const waiting = t.items ? cnt("w") : 40;
+      const v = t.vswr ? `${t.vswr[0]} из ${t.vswr[1]}` : "—";
+      return `<tr class="${t.esc ? "hot" : ""} ${S === "flow" && i === 4 ? "sel" : ""}">
+        <td class="key">${t.p}</td><td class="key">${t.kb}</td><td class="name" title="${t.name}">${t.name}</td>
+        <td><span class="tag ${t.ctrl[0]}">${t.ctrl[1]}</span></td>
+        <td class="num tabular">${t.norm ? "≤ " + t.norm : '<span class="zero">—</span>'}</td>
+        <td class="tabular">${t.handed}</td>
+        <td class="num tabular">${total}</td>
+        <td class="num tabular"><b>${waiting}</b></td>
+        <td class="num tabular">${n(cnt("a"), "ok")}</td>
+        <td class="num tabular">${n(cnt("r"), "warn")}</td>
+        <td class="num tabular">${n(cnt("x"), "danger")}</td>
+        <td class="tabular">${v}</td>
+        <td class="act"><button class="primary">${t.items ? "Проверять" : "Принять партию"}</button></td></tr>`;
+    }).join("");
+  return `<div class="tbl-wrap"><table><thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th>Контроль ОТК</th><th class="num">Норма КСВН</th><th>Сдано</th><th class="num">Шт</th><th class="num">Ждут</th><th class="num">Годны</th><th class="num">Доработка</th><th class="num">Брак</th><th>КСВН померено</th><th></th></tr></thead>
+  <tbody>${rows}</tbody></table></div>`;
+}
+function reworkTable() {
+  return `<div class="tbl-wrap"><table><thead><tr><th>Номер изделия</th><th>Проект</th><th>КБ</th><th>Изделие</th><th>Причина</th><th>Что сделать</th><th>Вернули</th><th>Монтажник</th><th>Где сейчас</th><th></th></tr></thead><tbody>
+  ${rework.map((r) => `<tr><td class="key tabular">${r.num}</td><td>${r.p}</td><td>${r.kb}</td><td class="name" title="${r.name}">${r.name}</td><td class="warn">${r.why}</td><td>${r.act}</td><td class="tabular">${r.at}</td><td>${r.fitter}</td>
+    <td><span class="tag ${r.status === "у монтажника" ? "warn" : "ok"}">${r.status}</span></td><td class="act">${r.status === "у монтажника" ? '<button class="secondary">Открыть</button>' : '<button class="primary">Проверить повторно</button>'}</td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function decTable() {
+  return `<div class="tbl-wrap"><table><thead><tr><th>Откуда</th><th>Номер</th><th>Проект</th><th>КБ</th><th>Сколько</th><th>Характер брака</th><th>Описание</th><th>Кто зафиксировал</th><th>Когда</th><th></th></tr></thead><tbody>
+  ${decisions.map((d) => `<tr class="hot"><td><span class="tag ${d.src[0]}">${d.src[1]}</span></td><td class="key tabular">${d.num}</td><td>${d.p}</td><td>${d.kb}</td><td>${d.what}</td><td class="danger">${d.ch}</td><td class="name" title="${d.desc}">${d.desc}</td><td>${d.who}</td><td class="tabular">${d.at}</td><td class="act"><button class="primary">Решение…</button></td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function doneTable() {
+  const list = empty ? done.slice(0, 2) : done;
+  return `<div class="tbl-wrap"><table><thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th class="num">Шт</th><th class="num">Годны</th><th class="num">Брак</th><th>КСВН померено</th><th class="num">КСВН макс</th><th>Принято</th><th>Контролёр</th><th>Паспорт</th><th></th></tr></thead><tbody>
+  ${list.map((d) => `<tr><td class="key">${d.p}</td><td class="key">${d.kb}</td><td class="name" title="${d.name}">${d.name}</td><td class="num tabular">${d.n}</td><td class="num tabular ok">${d.ok}</td><td class="num tabular">${n(d.bad, "danger")}</td><td class="${d.vswr.startsWith("не") ? "muted" : ""}">${d.vswr}</td><td class="num tabular">${d.vmax || '<span class="zero">—</span>'}</td><td class="tabular">${d.date}</td><td>${d.who}</td><td class="tabular">${d.pass}</td><td class="act"><button class="secondary">Открыть</button></td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+
+const tab = { queue: "queue", flow: "queue", scanerr: "queue", empty: "queue", rework: "rework", dec: "dec", done: "done", emptydone: "done" }[S] || "queue";
+const body = { queue: queueTable, rework: reworkTable, dec: decTable, done: doneTable }[tab]();
+document.getElementById("app").innerHTML = `
+  <header class="page-head"><h1>ОТК</h1>
+    <div class="seg-tabs"><button class="on">Доска</button><button>Методики</button></div>
+    <div class="head-right"><a class="si-alert" href="#">СИ не действуют: <b class="tabular">19</b> — <u>открыть реестр</u></a></div>
+  </header>
+  ${station()}
+  <div style="display:flex;align-items:center;gap:14px;margin-bottom:10px">${tabs(tab)}</div>
+  ${toolbar()}
+  ${body}`;
+</script>
+</body>
+</html>
