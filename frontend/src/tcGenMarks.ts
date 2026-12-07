@@ -45,9 +45,11 @@ export const KD_MARK_TUBE_SIZES_MM: readonly number[] = [3.2, 6];
 
 /** Строка метки печатается на трубке TP80E. */
 export const markIsTp80e = (material: string): boolean => norm(String(material || "")) === norm(MARK_KIND_TP80E);
-/** Ø трубки TP80E под метку: меньший из KD_MARK_TUBE_SIZES_MM не меньше Ø под меткой + 0,5 мм; толще всех — самый большой,
- *  Ø неизвестен — самый малый (правило маркировки проводов, markTubeOfSizes). */
-export const kdMarkTubeMm = (diaUnder: number): number => markTubeOfSizes(diaUnder, KD_MARK_TUBE_SIZES_MM);
+/** Ø трубки TP80E под метку: меньший из KD_MARK_TUBE_SIZES_MM не меньше Ø под меткой + 0,5 мм; толще всех — самый большой.
+ *  Ø неизвестен — самый большой (07.12: малая на кабель или пучок не налезет; генератор об этом предупреждает), не самый малый,
+ *  как у маркировки проводов. */
+export const kdMarkTubeMm = (diaUnder: number): number =>
+  diaUnder > 0 ? markTubeOfSizes(diaUnder, KD_MARK_TUBE_SIZES_MM) : KD_MARK_TUBE_SIZES_MM[KD_MARK_TUBE_SIZES_MM.length - 1];
 /** Наименование расходника без справочника — то же, что у маркировки проводов (markerTubeName). */
 export const kdMarkTubeName = (mm: number): string => markerTubeName(mm);
 /** Длина метки TP80E, мм: заданная в строке; без неё — заводской номер (`{№}`) длиннее, как у коаксиала
