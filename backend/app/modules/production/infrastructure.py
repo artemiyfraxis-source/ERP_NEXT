@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 import json
@@ -2668,6 +2668,18 @@ class SqlAlchemyVswrRepository:
         return (found[0], bytes(found[1])) if found is not None else None
 
 
+@dataclass(frozen=True)
+class BoxInspectionRecord:
+    """Приёмка коробки партией для доски ОТК: задание, код коробки, принято/брак, контролёр и время."""
+    id: UUID
+    task_id: UUID
+    box: str
+    accepted: int
+    rejected: int
+    inspector: str
+    inspected_at: datetime
+
+
 class SqlAlchemyQcRepository:
     def __init__(self, session: Session):
         self.session = session
@@ -2704,6 +2716,22 @@ class SqlAlchemyQcRepository:
             ProductionQcInspectionRow.rejected > 0,
         ).order_by(ProductionQcInspectionRow.inspected_at.desc(), ProductionQcInspectionRow.id.desc()))
         return [self._domain(row) for row in rows]
+
+    def box_inspections(self, *, since: datetime | None = None, task_ids=None) -> list[BoxInspectionRecord]:
+        """Приёмки коробок одним запросом (с именем контролёра и кодом коробки): с `since` и/или по заданиям."""
+        query = (select(ProductionQcInspectionRow, ProductionBoxRow.task_id, ProductionBoxRow.code, ProductionBoxRow.number,
+                        IdentityUserRow.name)
+                 .join(ProductionBoxRow, ProductionBoxRow.id == ProductionQcInspectionRow.box_id)
+                 .join(IdentityUserRow, IdentityUserRow.id == ProductionQcInspectionRow.inspector_id))
+        if since is not None:
+            query = query.where(ProductionQcInspectionRow.inspected_at >= since)
+        if task_ids is not None:
+            query = query.where(ProductionBoxRow.task_id.in_(list(task_ids)))
+        rows = self.session.execute(query.order_by(ProductionQcInspectionRow.inspected_at, ProductionQcInspectionRow.id))
+        return [BoxInspectionRecord(id=row.id, task_id=task_id, box=code or number or "", accepted=row.accepted,
+                                    rejected=row.rejected, inspector=" ".join(str(name or "").split()),
+                                    inspected_at=row.inspected_at)
+                for row, task_id, code, number, name in rows]
 
     def decision_for(self, inspection_id: UUID) -> QcDecision | None:
         row = self.session.scalar(select(ProductionQcDecisionRow).where(

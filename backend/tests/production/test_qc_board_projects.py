@@ -1,0 +1,286 @@
+"""Проекты доски ОТК (владелец 07.12.2026): `projects`, `today`, `batch_history` в `GET /qc/board`."""
+
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import update
+
+from app.main import app
+from app.modules.production.infrastructure import BoxInspectionRecord, ProductionTaskRow
+from app.modules.production.plan import PlanProjectSnapshot
+from app.modules.production.qc_items import QcReview, ReviewState
+from app.modules.techcards.project_cards import ProjectTechcard
+from app.shared.clock import moscow_now
+from app.workflows import qc_board_projects as projects_module
+from app.workflows.qc_board_projects import (
+    counts_for_batch,
+    counts_from_states,
+    history_rows,
+    is_done,
+    kb_label,
+    project_deadline,
+    project_row,
+    serial_state,
+    sort_projects,
+    today_counts,
+)
+from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_qc_items import COAX, QUALITY, _board, _card, _caliper, _decide, _hand, _pass_manual_checks
+from tests.workflows.test_coax_vswr_api import GOOD, NOW, _as, _body, _instrument, _launch
+from tests.workflows.test_qc_plan_api import NORM, OPERATIONS
+
+MSK = ZoneInfo("Europe/Moscow")
+
+
+def _etk(project, index, vswr="all", otk=None, deadline=None):
+    config = {"coax": {**COAX["coax"], "vswrControl": {"mode": vswr}}, **({"otkControl": otk} if otk else {})}
+    card = ProjectTechcard.create(project=project, item_index=index, product_name="Кабель ВЧ", source_calculation="",
+                                  deadline=deadline, now=NOW).rebuild({
+        "operations": OPERATIONS,
+        "build_config": {"ops": [{"type": op["type"], "stage": op["title"] or "Пайка", "opNumber": op["code"], "tOp": 60,
+                                  "tPrep": 0} for op in OPERATIONS], **config},
+        "kit": {"part_quantity": "10"}, "coaxVswrNorm": NORM}, NOW).issue(NOW)
+    with app.state.techcards_uow_factory() as uow:
+        uow.techcards.save(card)
+        uow.commit()
+    return card
+
+
+def _task(client, project, index, quantity=3, **kwargs):
+    _as(QUALITY)
+    return _launch(client, _etk(project, index, **kwargs), key=f"b-{abs(hash((project, index)))}", quantity=quantity)
+
+
+def _set_deadline(task, value):
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(deadline=value))
+        uow.commit()
+
+
+def _snapshot(*items):
+    with app.state.production_uow_factory() as uow:
+        uow.plan_projects.replace(tuple(items))
+        uow.commit()
+
+
+def _project(board, code):
+    return next(item for item in board["projects"] if item["project"] == code)
+
+
+def _kb(project, index):
+    return next(item for item in project["kbs"] if item["kb"] == index)
+
+
+# --- свёртка (чистые функции) ----------------------------------------------------------------------------------------
+
+
+def _review(state, decided_at, rid=None):
+    return QcReview(id=rid or uuid4(), serial_id=uuid4(), attempt=1, state=state, version=1, etk_revision=1,
+                    opened_at=decided_at or NOW, checks=(), decided_at=decided_at)
+
+
+def _inspection(at, accepted, rejected):
+    return BoxInspectionRecord(id=uuid4(), task_id=uuid4(), box="Б-1", accepted=accepted, rejected=rejected,
+                               inspector="Иванов", inspected_at=at)
+
+
+def test_today_counts_cut_at_the_moscow_midnight():
+    now = datetime(2026, 12, 7, 0, 30, tzinfo=MSK)
+    reviews = [
+        _review(ReviewState.ACCEPTED, datetime(2026, 12, 6, 23, 59, tzinfo=MSK)),   # вчера
+        _review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 0, 0, tzinfo=MSK)),     # ровно полночь — сегодня
+        _review(ReviewState.REJECTED, datetime(2026, 12, 7, 0, 10, tzinfo=MSK)),
+        _review(ReviewState.REWORK, datetime(2026, 12, 7, 0, 20, tzinfo=MSK)),
+        _review(ReviewState.OPEN, None),
+    ]
+    boxes = [_inspection(datetime(2026, 12, 6, 23, 0, tzinfo=MSK), 5, 1), _inspection(datetime(2026, 12, 7, 0, 5, tzinfo=MSK), 4, 2)]
+    assert today_counts(now, reviews, boxes) == {"checked": 3 + 6, "rejected": 1 + 2}
+    # Конец дня: 23:59 ещё «сегодня», 00:00 следующих суток — уже нет; UTC-время тех же моментов даёт тот же день цеха.
+    late = datetime(2026, 12, 7, 20, 59, tzinfo=ZoneInfo("UTC"))  # 23:59 по Москве
+    assert today_counts(late, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=MSK))], []) == {"checked": 1, "rejected": 0}
+    next_day = datetime(2026, 12, 8, 0, 0, tzinfo=MSK)
+    assert today_counts(next_day, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=MSK))], []) == {"checked": 0, "rejected": 0}
+
+
+def test_counts_and_done_flag():
+    assert counts_from_states(["waiting", "rework", "rejected", "accepted", "scrapped", "accepted"], 6) == {
+        "items": 6, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 2, "scrapped": 1}
+    # Изделий без номера меньше тиража — недостающие «не сдано»; готово — когда всё принято или списано.
+    counts = counts_from_states(["accepted", "accepted"], 5)
+    assert (counts["items"], counts["idle"]) == (5, 3) and not is_done(counts)
+    assert is_done(counts_from_states(["accepted", "scrapped"], 2))
+    assert not is_done(counts_from_states(["accepted", "waiting"], 2)) and not is_done(counts_from_states([], 0))
+    batch = counts_for_batch(10, waiting=3, accepted=4, scrapped=1, rejected=1)
+    assert batch["idle"] == 1 and batch["items"] == 10 and not is_done(batch)
+    assert is_done(counts_for_batch(5, 0, 4, 1, 0))
+
+
+def test_serial_state_follows_the_board_and_marks_unhanded_serials_idle():
+    def item_state(serial, review):
+        return "waiting" if review is None else review.state.value
+
+    fresh = SimpleNamespace(status=SimpleNamespace(value="В работе"))
+    assert serial_state(fresh, None, False, item_state) == "idle"
+    assert serial_state(fresh, None, True, item_state) == "waiting"
+
+
+def test_deadline_prefers_the_snapshot_then_the_earliest_task_deadline():
+    tasks = [SimpleNamespace(deadline=date(2026, 12, 20)), SimpleNamespace(deadline=None), SimpleNamespace(deadline=date(2026, 12, 15))]
+    assert project_deadline(date(2026, 12, 31), tasks) == date(2026, 12, 31)
+    assert project_deadline(None, tasks) == date(2026, 12, 15)
+    assert project_deadline(None, [SimpleNamespace(deadline=None)]) is None
+
+
+def test_projects_sort_active_first_then_deadline_then_code_and_empty_project_is_kept():
+    def row(code, active, deadline):
+        return {"project": code, "active": active, "deadline": deadline}
+
+    ordered = sort_projects([row("Б2", False, "2026-12-01"), row("Б10", True, None), row("А1", True, "2026-12-09"),
+                             row("Б2", True, "2026-12-09"), row("", True, "2026-12-09"), row("Б9", True, "2026-12-02")])
+    assert [(item["project"], item["deadline"]) for item in ordered] == [
+        ("Б9", "2026-12-02"), ("", "2026-12-09"), ("А1", "2026-12-09"), ("Б2", "2026-12-09"), ("Б10", None), ("Б2", "2026-12-01")]
+    assert kb_label("831К.КБ4") == "КБ4" and kb_label("КБ7") == "КБ7"
+    empty = project_row("", "", None, [])
+    assert empty["project"] == "" and empty["customer"] == "" and empty["deadline"] is None and empty["active"] is False
+
+
+def test_history_rows_are_newest_first_with_the_box_quantity():
+    older, newer = _inspection(NOW, 3, 1), _inspection(NOW + timedelta(hours=1), 2, 0)
+    rows = history_rows([older, newer])
+    assert [(row["quantity"], row["accepted"], row["rejected"], row["inspector"]) for row in rows] == [(2, 2, 0, "Иванов"), (4, 3, 1, "Иванов")]
+
+
+# --- доска по HTTP ---------------------------------------------------------------------------------------------------
+
+
+def test_board_adds_projects_with_snapshot_deadline_customer_and_idle_sibling_kb(production_api):  # noqa: F811
+    client, _ = production_api
+    first = _task(client, "701К.1", "КБ1", quantity=3)
+    _task(client, "701К.1", "КБ2", quantity=4)  # сестра: ещё не сдана в ОТК
+    other = _task(client, "702К.2", "КБ1", quantity=2)
+    _set_deadline(other, date(2026, 12, 20))
+    _snapshot(PlanProjectSnapshot(project="701К.1", customer="ООО Заказчик", deadline=date(2026, 12, 12), imported_at=NOW))
+    _hand(first, 2)
+
+    board = _board(client)
+
+    assert set(board) >= {"groups", "workshop_defects", "expired_instruments", "accepted_days", "projects", "today", "batch_history"}
+    # В доске только проект с работой для ОТК: 702К.2 ничего не сдал.
+    assert [item["project"] for item in board["projects"]] == ["701К.1"]
+    project = _project(board, "701К.1")
+    assert (project["customer"], project["deadline"], project["active"]) == ("ООО Заказчик", "2026-12-12", True)
+    assert project["counts"] == {"items": 7, "idle": 5, "waiting": 2, "rework": 0, "rejected": 0, "accepted": 0, "scrapped": 0}
+    assert [kb["kb"] for kb in project["kbs"]] == ["КБ1", "КБ2"]  # работа первой, сданная сестра — позже
+    one, two = project["kbs"]
+    assert one["handed_at"] is not None and one["counts"]["waiting"] == 2 and one["counts"]["idle"] == 1
+    assert (one["vswr_mode"], one["vswr_norm"], one["batch"], one["escalated"], one["done"]) == ("all", 1.35, False, False, False)
+    assert one["control"] == "КСВН каждое" and one["task_number"] and one["quantity"] == 3
+    assert two["handed_at"] is None and two["counts"] == {"items": 4, "idle": 4, "waiting": 0, "rework": 0, "rejected": 0,
+                                                          "accepted": 0, "scrapped": 0}
+    assert project["last_handed_at"] == one["handed_at"]
+
+
+def test_deadline_falls_back_to_the_earliest_task_and_customer_is_empty_without_a_snapshot(production_api):  # noqa: F811
+    client, _ = production_api
+    early = _task(client, "703К.3", "КБ1", quantity=2)
+    late = _task(client, "703К.3", "КБ2", quantity=2)
+    _set_deadline(early, date(2026, 12, 18))
+    _set_deadline(late, date(2026, 12, 25))
+    _hand(early, 1)
+    project = _project(_board(client), "703К.3")
+    assert project["deadline"] == "2026-12-18" and project["customer"] == ""
+
+
+def test_counts_waiting_rework_rejected_accepted_scrapped_and_done(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "704К.4", "КБ1", quantity=5)
+    _hand(task, 5)
+    caliper, analyser = _caliper(client), _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    # Принято: полный чек-лист и годный замер (изделие 1 — по порядку номеров).
+    serials = {item["position"]: item["serial_id"] for group in _board(client)["groups"] for item in group["items"]}
+    version = _pass_manual_checks(client, serials[1], caliper)
+    assert _decide(client, serials[1], version, "accept").status_code == 200
+    for position in (2, 3):
+        assert _decide(client, serials[position], 0, "reject", defect_character="4.1 Обжим", defect_description="надрыв").status_code == 200
+    assert _decide(client, serials[4], 0, "rework", reason="усадка").status_code == 200
+    _as({"production": "edit"}, name="Мастер")
+    rejected_item = next(item for group in _board(client)["groups"] for item in group["items"] if item["serial_id"] == serials[2])
+    disposed = client.post(f"/api/production/qc/items/{serials[2]}/disposition", json={
+        "version": rejected_item["review_version"], "disposition": "Списание", "act_reference": "Акт 1"})
+    assert disposed.status_code == 200, disposed.text
+    _as(QUALITY)
+
+    project = _project(_board(client), "704К.4")
+    counts = project["counts"]
+    assert counts == {"items": 5, "idle": 0, "waiting": 1, "rework": 1, "rejected": 1, "accepted": 1, "scrapped": 1}
+    kb = project["kbs"][0]
+    assert kb["done"] is False and kb["last_accepted_at"] is not None and project["active"] is True
+
+
+def test_a_failed_sample_escalates_and_vswr_none_has_no_norm(production_api):  # noqa: F811
+    client, _ = production_api
+    sample = _task(client, "705К.5", "КБ1", quantity=3, otk={"mode": "batch"})
+    plain = _task(client, "705К.5", "КБ2", quantity=2, vswr="none")
+    _hand(sample, 3)
+    _hand(plain, 2, minutes=1)
+    first = next(item for group in _board(client)["groups"] if group["task"]["id"] == sample["id"] for item in group["items"])
+    assert _decide(client, first["serial_id"], 0, "reject", defect_character="4.1 Обжим", defect_description="надрыв").status_code == 200
+
+    project = _project(_board(client), "705К.5")
+    escalated, none = _kb(project, "КБ1"), _kb(project, "КБ2")
+    assert escalated["escalated"] is True and "сплошной" in escalated["control"] and escalated["vswr_mode"] == "all"
+    assert none["vswr_mode"] == "none" and none["vswr_norm"] is None and none["escalated"] is False
+
+
+def test_batch_kb_counts_boxes_keeps_history_and_today(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "706К.6", "КБ1", quantity=4, vswr="none")
+    box = _hand(task, 4)
+    before = _kb(_project(_board(client), "706К.6"), "КБ1")
+    assert before["batch"] is True and before["counts"]["waiting"] == 4 and before["counts"]["idle"] == 0
+
+    _as(QUALITY)
+    accepted = client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 3, "rejected": 1, "defect_character": "4.1 Обжим", "defect_description": "надрыв",
+        "instrument_ids": []})
+    assert accepted.status_code == 200, accepted.text
+    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(minutes=5)
+    board = _board(client)
+    kb = _kb(_project(board, "706К.6"), "КБ1")
+    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 1, "accepted": 3, "scrapped": 0}
+    assert kb["last_accepted_at"] is not None and kb["done"] is False
+    [entry] = board["batch_history"]
+    assert (entry["task_id"], entry["quantity"], entry["accepted"], entry["rejected"]) == (task["id"], 4, 3, 1)
+    assert entry["box"] and entry["inspector"] and entry["inspected_at"]
+    assert board["today"] == {"checked": 4, "rejected": 1}
+    # Через двое суток решения уже не «сегодня», а история партий остаётся в окне.
+    app.dependency_overrides[moscow_now] = lambda: NOW + timedelta(days=2)
+    later = _board(client)
+    assert later["today"] == {"checked": 0, "rejected": 0} and len(later["batch_history"]) == 1
+
+
+def test_old_groups_are_unchanged_and_a_user_without_rights_is_refused(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "707К.7", "КБ1", quantity=2)
+    _hand(task, 2)
+    with_projects = _board(client)
+    monkeypatch.setattr("app.workflows.qc_items_api.board_projects", lambda *args, **kwargs: {})
+    legacy = _board(client)
+    assert set(legacy) == {"groups", "workshop_defects", "expired_instruments", "accepted_days"}
+    for key in legacy:
+        assert with_projects[key] == legacy[key]
+    assert with_projects["projects"] and with_projects["groups"]
+    _as({})
+    assert client.get("/api/production/qc/board").status_code == 403
+
+
+def test_a_project_with_nothing_for_otk_and_no_recent_accept_is_hidden(production_api):  # noqa: F811
+    client, _ = production_api
+    _task(client, "708К.8", "КБ1", quantity=2)
+    assert _board(client)["projects"] == []
+    assert projects_module.keep_project({"active": False, "kbs": [{"last_accepted_at": None}]}, NOW) is False

@@ -70,6 +70,7 @@ from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
 from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
+from .qc_board_projects import board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
 
 router = APIRouter(prefix="/api/production", tags=["production"])
@@ -383,8 +384,14 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                      "box": (box.code or box.number) if box else ""}})
     order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
     groups.sort(key=lambda group: (order[group["column"]], group["handed_at"] or "", group["key"]))
+    pending_rejected: dict[UUID, int] = defaultdict(int)
+    for rejection in rejections:
+        if rejection_boxes.get(rejection.box_id):
+            pending_rejected[rejection_boxes[rejection.box_id].task_id] += rejection.rejected
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
-            "accepted_days": ACCEPTED_DAYS}
+            "accepted_days": ACCEPTED_DAYS,
+            **board_projects(factory, techcards, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
+                             board_reviews=board_reviews, pending_rejected=pending_rejected)}
 
 
 @router.get("/qc/tasks/{task_id}")
