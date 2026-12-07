@@ -371,3 +371,16 @@ def test_autoplan_apply_of_a_new_kb_returns_before_for_the_created_task(client):
     assert before and {item["task_id"] for item in before} == {created}
     undone = restore(http, before)
     assert undone.status_code == 200, undone.text
+
+
+def test_unassign_of_a_taken_share_gives_no_undo_step(library):
+    http, sessions = library
+    created = place(http, ANNA, "КБ1", 1, 2)["created"][0]["id"]
+    task = current(http, created)
+    start_share(sessions, ANNA)
+
+    response = unassign(http, current(http, created), task["operations"][0]["id"], ANNA)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["before"] == []
+    assert "Отменить нельзя: монтажник уже брал работу" in response.json()["warnings"]

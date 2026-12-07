@@ -77,6 +77,7 @@ type BarModel = {
   ghost?: GhostSlot;
   /** Доля уже «взята» или закончена: факт не переносится на другого человека. */
   taken?: boolean;
+  crew?: boolean;
 };
 
 function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: ProductionShift, load: LoadClock, now: number): BarModel[] {
@@ -93,6 +94,8 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
         result.push({
           id: `${task.id}|${operation.id}|${person.id}`, task, operation, personId: person.id, start: window.start, finish: window.finish, state,
           label: taskItemLabel(task), pf: `${operationName(operation)}${pieces}`, quantity: share.quantity, key: pfKey(task as BoardTask, operation.position, operation.id), taken: Boolean(share.started_at || share.finished_at),
+          // Бригадную долю (без штук, в бригаде не один) сервер переносить не даёт — её не тащим.
+          crew: share.quantity == null && (operation.shares?.length ?? 0) > 1,
           title: `${taskItemLabel(task)} · ${operationName(operation)} · ${windowText(share.planned_start, share.planned_finish)}${window.overrun ? " · затянулось" : ""}`,
         });
       }
@@ -183,7 +186,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
     const wide = width >= 0.14;
     const mid = width >= 0.045;
     const style = { left: `calc(${pct(start)} + 1px)`, width: `calc(${pct(width)} - 2px)` };
-    const draggable = canEdit && !bar.ghost && bar.state !== "done" && !bar.taken && !busy;
+    const draggable = canEdit && !bar.ghost && bar.state !== "done" && !bar.taken && !bar.crew && !busy;
     const body = bar.ghost
       ? <span className="rb-bar-s">{wide ? "предложено" : ""}</span>
       : <>{(wide || mid) && <b>{bar.label}</b>}{wide && <span className="rb-bar-s">{bar.pf}</span>}</>;
