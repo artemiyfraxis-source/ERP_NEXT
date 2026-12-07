@@ -3,7 +3,7 @@
  * Общий для ResourceBoard / ResourceGantt / ResourceProjects (оболочка) и ResourceScheme / pfGraph / useBoardAutoplan (схема).
  * Времена — миллисекунды эпохи (как loadWindow в masterBoard-хелперах).
  */
-import type { BoardTask, ProductionAbsence, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
+import type { BoardTask, ProductionAbsence, ProductionOperator, ProductionResources, ProductionShift, ProductionSkill, ProductionTask } from "./api";
 import type { BoardWindowBefore } from "./boardMoveApi";
 
 /** Ключ ПФ: id операции задания или `${techcard_id}:${position}` для КБ без задания (`future` доски). */
@@ -68,6 +68,8 @@ export interface AutoplanDraft {
   unplaced: Array<{ key: PfKey | null; reason: string }>;
   warnings: string[];
   fingerprint: string;
+  /** Операции предложения, где нужен выбор станков по выданной ЭТК (ключ — operation_id); «Применить» просит выбрать. */
+  machines: Array<{ operationId: string; label: string; resources: ProductionResources; version: number }>;
 }
 
 /** «Кому быстрее всего»: кандидат на ПФ. */
@@ -91,6 +93,9 @@ export interface UndoStep {
   /** Что отменяется, для тоста: «Перенос 2-ПФ1 на Иванова». */
   label: string;
   before: BoardWindowBefore[];
+  /** Версии заданий ДО действия (task_id → версия). После отмены этого шага в более старых шагах `task_version` равное
+   *  этой версии заменяется новой версией задания: отмена тоже поднимает версию (boardMoveApi.rebaseSteps). */
+  from?: Record<string, number>;
 }
 
 /** Всё, что нужно для расчёта окон на клиенте (те же функции, что у сервера: loadWindow / firstFreeStart / workFinish). */

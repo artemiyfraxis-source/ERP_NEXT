@@ -101,6 +101,8 @@ beforeEach(() => {
     if (path === "/api/production/board/move") return json({ tasks: [], created: [], placed: [], refused: [], warnings: [], before: [
       { task_id: "1", task_version: 4, operation_id: "o1", operator_id: "p1", remove_operator_id: "p2", start: "2026-12-08T09:00:00", finish: "2026-12-08T12:00:00", quantity: null }] });
     if (path === "/api/production/board/restore") return json({ tasks: [], before: [] });
+    if (path === "/api/production/board/unassign") return json({ task: { id: "1", number: "ПЗ-1", version: 4, status: "Запущено" }, warnings: ["Сдвинуто: ПЗ-7"], before: [
+      { task_id: "1", task_version: 4, operation_id: "o1", operator_id: "p1", remove_operator_id: null, start: "2026-12-08T09:00:00", finish: "2026-12-08T12:00:00", quantity: null }] });
     throw new Error(`Unexpected request: ${method} ${path}`);
   });
 });
@@ -257,7 +259,7 @@ describe("доска «Ресурсное планирование»", () => {
 
   it("предпросмотр автораспределения: пунктир, «готово … успевает к ДЛ», «Применить» и «Отмена»", async () => {
     hoisted.draft = {
-      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f",
+      scope: { project: "AAA" }, finish: new Date("2026-12-10T14:00:00").getTime(), meetsDeadline: true, unplaced: [], warnings: [], fingerprint: "f", machines: [],
       ghosts: [{ key: "k", taskId: "1", techcardId: null, position: 2, isNew: false, operatorId: "p2", operatorName: "Петров Пётр", quantity: null,
         start: new Date("2026-12-09T09:00:00").getTime(), finish: new Date("2026-12-09T12:00:00").getTime() }],
     };
@@ -295,5 +297,117 @@ describe("доска «Ресурсное планирование»", () => {
     expect(posts("/api/production/board/assign")).toHaveLength(0);
     expect(posts("/api/production/board/move")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /Автораспределить проект/ })).toBeNull();
+  });
+  async function openRemoveDialog() {
+    fireEvent.click(await screen.findByRole("button", { name: /Опрессовка/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Снять" }));
+    return screen.findByRole("dialog", { name: "Снять Иванов Иван с этапа" });
+  }
+
+  it("«Снять» идёт через /board/unassign, а «Отменить» возвращает окна до снятия", async () => {
+    mount();
+    const confirm = await openRemoveDialog();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Снять Иванов Иван" }));
+    await waitFor(() => expect(posts("/api/production/board/unassign")).toHaveLength(1));
+    expect(posts("/api/production/board/unassign")[0].body).toEqual({ task_id: "1", task_version: 3, operation_id: "o1", operator_id: "p1" });
+    expect(posts("/api/production/tasks/1/operations/o1/share")).toHaveLength(0);
+    expect(await screen.findByText("Сдвинуто: ПЗ-7")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(posts("/api/production/board/restore")).toHaveLength(1));
+    expect(posts("/api/production/board/restore")[0].body).toMatchObject({ expected: [{ task_id: "1", task_version: 4 }] });
+  });
+
+  it("Ctrl+Z не отменяет, пока открыто окно «Снять»", async () => {
+    mount();
+    await openFuture();
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
+    await screen.findByRole("button", { name: "Отменить" });
+    await openRemoveDialog();
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", ctrlKey: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(posts("/api/production/board/restore")).toHaveLength(0);
+  });
+
+  it("шаг отмены остаётся, пока запрос не удался; при сбое сети можно повторить", async () => {
+    mount();
+    await openFuture();
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
+    answers["POST /api/production/board/restore"] = () => json({ detail: "boom" }, 500);
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(posts("/api/production/board/restore")).toHaveLength(1));
+    delete answers["POST /api/production/board/restore"];
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(posts("/api/production/board/restore")).toHaveLength(2));
+    expect(await screen.findByText(/Отменено: Назначено BBB/)).toBeInTheDocument();
+  });
+
+  it("две отмены подряд по одному заданию: вторая уходит с версией после первой отмены", async () => {
+    let moves = 0;
+    answers["POST /api/production/board/move"] = () => {
+      moves += 1;
+      return json({ tasks: [], created: [], placed: [], refused: [], warnings: [], before: [
+        { task_id: "1", task_version: 3 + moves, operation_id: "o1", operator_id: "p1", remove_operator_id: "p2", start: "2026-12-08T09:00:00", finish: "2026-12-08T12:00:00", quantity: null }] });
+    };
+    answers["POST /api/production/board/restore"] = () => json({ tasks: [{ id: "1", number: "ПЗ-1", version: 9, status: "Запущено" }], before: [] });
+    const { rerender, props } = mount();
+    await screen.findByRole("button", { name: /Опрессовка/ });
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    await waitFor(() => expect(moves).toBe(1));
+    await screen.findByText(/Перенос AAA/);
+    rerender(<ResourceBoard {...props} tasks={[{ ...live, version: 4 }, props.tasks[1]]} />);
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    await waitFor(() => expect(moves).toBe(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Отменить" })).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await waitFor(() => expect(posts("/api/production/board/restore")).toHaveLength(1));
+    expect(posts("/api/production/board/restore")[0].body).toMatchObject({ expected: [{ task_id: "1", task_version: 5 }] });
+    fireEvent.keyDown(window, { key: "z", code: "KeyZ", ctrlKey: true });
+    await waitFor(() => expect(posts("/api/production/board/restore")).toHaveLength(2));
+    // Версия первого шага (4) заменена версией после первой отмены (9).
+    expect(posts("/api/production/board/restore")[1].body).toMatchObject({ expected: [{ task_id: "1", task_version: 9 }] });
+  });
+
+  it("взятая в работу доля не перетаскивается и не переносится", async () => {
+    const taken = task("1", "AAA", [{ ...placedOp, shares: [{ ...placedOp.shares[0], started_at: "2026-12-07T09:30:00" }] }, freeOp]);
+    mount({ tasks: [taken] });
+    const bar = await screen.findByRole("button", { name: /Опрессовка/ });
+    expect(bar).toHaveAttribute("draggable", "false");
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    expect(await screen.findByText(/уже взял\(а\) работу — переносить нельзя/)).toBeInTheDocument();
+    expect(posts("/api/production/board/move")).toHaveLength(0);
+  });
+
+  const press = { enabled: true, task_version: 3, requirements: [{ etk_position: 1, family: "Пресс", machines: [{ id: "m1", name: "Пресс", model: "X", site: "ЦАР" }] }] };
+
+  it("перенос на другого человека выбирает станки и шлёт machine_bindings; по времени у того же человека — без них", async () => {
+    answers["POST /api/production/board/resources"] = () => json({ items: [{ index: 0, resources: press }] });
+    mount();
+    await screen.findByRole("button", { name: /Опрессовка/ });
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    const picker = await screen.findByRole("dialog", { name: "Станки для назначения" });
+    expect(posts("/api/production/board/move")).toHaveLength(0);
+    fireEvent.change(within(picker).getByLabelText("Станок · операция ЭТК 1"), { target: { value: "m1" } });
+    fireEvent.click(within(picker).getByRole("button", { name: "Назначить с выбранными станками" }));
+    await waitFor(() => expect(posts("/api/production/board/move")).toHaveLength(1));
+    expect(posts("/api/production/board/move")[0].body).toMatchObject({ to_operator_id: "p2", machine_bindings: [{ etk_position: 1, machine_id: "m1" }] });
+    fireEvent.drop(row("Иванов Иван"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    await waitFor(() => expect(posts("/api/production/board/move")).toHaveLength(2));
+    expect(posts("/api/production/board/move")[1].body).not.toHaveProperty("machine_bindings");
+    expect(posts("/api/production/board/resources")).toHaveLength(1);
+  });
+
+  it("«Применить» автораспределения с нужными станками сначала просит выбрать станки и передаёт их по операциям", async () => {
+    hoisted.draft = {
+      scope: { project: "AAA" }, finish: null, meetsDeadline: null, unplaced: [], warnings: [], fingerprint: "fp-m",
+      ghosts: [], machines: [{ operationId: "o2", version: 3, resources: press, label: "ПЗ-1 · Резка · Петров Пётр" }],
+    };
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Применить" }));
+    expect(hoisted.apply).not.toHaveBeenCalled();
+    const picker = await screen.findByRole("dialog", { name: "Станки для автораспределения" });
+    expect(within(picker).getByRole("button", { name: "Применить с выбранными станками" })).toBeDisabled();
+    fireEvent.change(within(picker).getByLabelText("Станок · операция ЭТК 1"), { target: { value: "m1" } });
+    fireEvent.click(within(picker).getByRole("button", { name: "Применить с выбранными станками" }));
+    expect(hoisted.apply).toHaveBeenCalledWith({ o2: [{ etk_position: 1, machine_id: "m1" }] });
   });
 });

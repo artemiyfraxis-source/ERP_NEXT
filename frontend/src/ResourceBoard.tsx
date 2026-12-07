@@ -4,11 +4,11 @@ import {
   type BoardAssignItem, type BoardData, type BoardTask, type KitsetTile, type ProductionAbsence, type ProductionLaunchable, type ProductionMachineBinding,
   type ProductionOperation, type ProductionOperator, type ProductionResources, type ProductionShift, type ProductionSkill, type ProductionTask,
 } from "./api";
-import { boardMoveApi, type BoardMoveResult, type BoardWindowBefore } from "./boardMoveApi";
+import { boardMoveApi, rebaseSteps, versionsBefore, type BoardMoveResult } from "./boardMoveApi";
 import { formatDayMonth } from "./format";
 import {
   DEFAULT_SHIFT, firstFreeStart, installers, isoDay, mondayOf, periodLabel, rangeDays, removalChanges, requestedAt, SCALE_LABEL, scaleStep,
-  typedRun, withRun, addDays, cancelsTask, sharesOf, type GanttScale, type ProjectDeadlines,
+  typedRun, withRun, addDays, sharesOf, type GanttScale, type ProjectDeadlines,
 } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
 import { operationName } from "./PfTaskBlocks";
@@ -85,10 +85,16 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const [machineRequest, setMachineRequest] = useState<MachineRequest | null>(null);
   const [machineChoices, setMachineChoices] = useState<Record<number, MachineSelection>>({});
   const machineSequence = useRef(0);
+  // Версии живых заданий «сейчас»: шаг отмены помнит, с какой версии начался (UndoStep.from).
+  const versionsRef = useRef<Map<string, number>>(new Map());
+  const applyFrom = useRef<Map<string, number>>(new Map());
+  const [applyMachines, setApplyMachines] = useState(false);
+  const [applyChoices, setApplyChoices] = useState<Record<string, MachineSelection>>({});
   const todayRequest = useRef(0);
   const [loadError, setLoadError] = useState("");
 
   const live = useMemo(() => tasks.filter((task) => task.status !== "Отменено"), [tasks]);
+  versionsRef.current = new Map(live.map((task) => [task.id, task.version]));
   const planVersion = tasks.map((item) => `${item.id}:${item.version}`).join(",");
   const effectiveSite = viewerSite || siteChoice || today?.site || "";
   const people = useMemo(() => installers(operators).filter((person) => !effectiveSite || person.site === effectiveSite), [operators, effectiveSite]);
@@ -116,7 +122,9 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   useEffect(() => { kitsetsApi.list("upd").then(setTiles).catch(() => setTiles({ items: [], statuses: [] })); }, []);
   useEffect(() => {
     if (!canEdit) return;
-    productionApi.launchable().then((result) => setReady(result.items)).catch(() => setReady([]));
+    let alive = true;
+    productionApi.launchable().then((result) => { if (alive) setReady(result.items); }).catch(() => { if (alive) setReady([]); });
+    return () => { alive = false; };
   }, [canEdit, tasks, boardTick]);
 
   // Доски открытых проектов и проекта выбранной КБ: операции с выданной техкартой и будущие задания.
@@ -170,8 +178,19 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const deadlineOf = useCallback((project: string) => projectDeadlines[project.toLowerCase()]?.deadline ?? null, [projectDeadlines]);
   const autoplan = useBoardAutoplan({
     site: effectiveSite, deadlineOf,
-    onApplied: (undo, message) => { pushUndo(undo, message); setBoardTick((value) => value + 1); void mutate("autoplan", async () => ({})); },
+    onApplied: (undo, message) => { pushUndo(undo && { ...undo, from: versionsBefore(undo.before, applyFrom.current) }, message); setBoardTick((value) => value + 1); void mutate("autoplan", async () => ({})); },
   });
+
+  function applyDraft(bindings?: Parameters<typeof autoplan.apply>[0]) {
+    applyFrom.current = new Map(versionsRef.current);
+    setApplyMachines(false);
+    void autoplan.apply(bindings);
+  }
+
+  function openApplyMachines() {
+    setApplyChoices({});
+    setApplyMachines(true);
+  }
 
   function toggleProject(project: string) {
     setOpen((old) => (old.includes(project) ? old.filter((item) => item !== project) : [...old, project]));
@@ -230,11 +249,12 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       items.map((item, index) => ({ ...item, ...(bindings[index] !== undefined ? { machine_bindings: bindings[index] } : {}) })), label, true));
     setNote(null);
     return mutate("board-assign", async () => {
+      const known = new Map(versionsRef.current);
       try {
         const result = await productionApi.boardAssign({ operator_id: operatorId, requested_start: start, items });
         setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
         const before = (result as Partial<BoardMoveResult>).before ?? [];
-        if (result.placed.length) pushUndo({ label, before }, label);
+        if (result.placed.length) pushUndo({ label, before, from: versionsBefore(before, known) }, label);
         return {};
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
@@ -270,16 +290,52 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     const op = task?.operations.find((item) => item.id === bar.operationId);
     const person = people.find((item) => item.id === personId);
     if (!task || !op || !person) return;
+    const own = sharesOf(op, bar.fromOperatorId)[0];
     const label = `Перенос ${taskItemLabel(task)} · ${operationName(op)} на ${person.name}`;
+    if (own?.started_at || own?.finished_at) {
+      setNote({ refused: [`${taskItemLabel(task)} · ${operationName(op)}: уже взял(а) работу — переносить нельзя`], warnings: [] });
+      return;
+    }
+    const start = requestedAt(moment);
+    const run = (bindings?: ProductionMachineBinding[]) => {
+      setNote(null);
+      return mutate(`move:${op.id}`, async () => {
+        const known = new Map(versionsRef.current);
+        try {
+          const result = await boardMoveApi.move({
+            operation_id: op.id, task_id: task.id, task_version: task.version, from_operator_id: bar.fromOperatorId, to_operator_id: personId, requested_start: start,
+            ...(bindings ? { machine_bindings: bindings } : {}),
+          });
+          setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
+          pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label);
+          return {};
+        } catch (reason) {
+          if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
+          throw reason;
+        } finally {
+          setBoardTick((value) => value + 1);
+        }
+      });
+    };
+    // Тот же человек — время сдвигается, станки остаются; другой человек — станки выбирают заново (как при назначении).
+    if (personId === bar.fromOperatorId) { void run(); return; }
+    void chooseMachines(personId, start, [boardItem(task, op)], (bindings) => run(bindings[0]));
+  }
+
+  // «Снять»: окно подтверждения с тем, что изменится; сервер возвращает окна до снятия (снятая доля и сдвинутые у бригады).
+  function unassign(task: ProductionTask, op: ProductionOperation, personId: string) {
+    setRemoving(null);
+    const name = operators.find((item) => item.id === personId)?.name ?? "Монтажник";
+    const label = `Снят ${name}: ${taskItemLabel(task)} · ${operationName(op)}`;
     setNote(null);
-    void mutate(`move:${op.id}`, async () => {
+    void mutate(op.id, async () => {
+      const known = new Map(versionsRef.current);
       try {
-        const result = await boardMoveApi.move({
-          operation_id: op.id, task_id: task.id, task_version: task.version, from_operator_id: bar.fromOperatorId, to_operator_id: personId, requested_start: requestedAt(moment),
-        });
-        setNote({ refused: result.refused.map(refusedText), warnings: result.warnings });
-        pushUndo({ label, before: result.before }, label);
-        return {};
+        const result = await boardMoveApi.unassign({ task_id: task.id, task_version: task.version, operation_id: op.id, operator_id: personId });
+        setNote({ refused: [], warnings: result.warnings });
+        // Снятие последнего исполнителя отменило задание: before пуст — отменять нечем.
+        pushUndo({ label, before: result.before, from: versionsBefore(result.before, known) }, label);
+        return result;
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setNote({ refused: [STALE], warnings: [] }); return {}; }
         throw reason;
@@ -289,32 +345,14 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     });
   }
 
-  // «Снять»: окно подтверждения с тем, что изменится; после — отмена тем же restore (кроме снятия, отменившего задание).
-  function unassign(task: ProductionTask, op: ProductionOperation, personId: string) {
-    setRemoving(null);
-    const own = sharesOf(op, personId)[0];
-    const cancels = cancelsTask(task, op, personId);
-    const name = operators.find((item) => item.id === personId)?.name ?? "Монтажник";
-    const label = `Снят ${name}: ${taskItemLabel(task)} · ${operationName(op)}`;
-    void mutate(op.id, async () => {
-      const result = await productionApi.share(task.id, op.id, task.version, personId, null, null, true);
-      const before: BoardWindowBefore[] = own && !cancels ? [{
-        task_id: task.id, task_version: result.task.version, operation_id: op.id, operator_id: personId, remove_operator_id: null,
-        start: own.planned_start, finish: own.planned_finish, quantity: own.quantity,
-      }] : [];
-      pushUndo({ label, before }, label);
-      setBoardTick((value) => value + 1);
-      return result;
-    });
-  }
-
   async function undo() {
     const step = undoStack[undoStack.length - 1];
     if (!step || busy) return;
-    setUndoStack((old) => old.slice(0, -1));
     await mutate("undo", async () => {
       try {
-        await boardMoveApi.restore(step.before);
+        const result = await boardMoveApi.restore(step.before);
+        // Шаг снимается только после успеха; версии заданий в более старых шагах — на новые (отмена тоже поднимает версию).
+        setUndoStack((old) => rebaseSteps(old.filter((item) => item !== step), step, result.tasks));
         setToast({ text: `Отменено: ${step.label}` });
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setToast({ text: "Доска изменилась, отменить нельзя — обновите", stale: true }); setUndoStack([]); return {}; }
@@ -325,11 +363,16 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       return {};
     });
   }
+  // Окно поверх доски (станки, «Снять», любое диалоговое окно) — Ctrl+Z не трогает доску под ним.
+  const modalOpen = Boolean(machineRequest || removing || applyMachines);
+  const modalRef = useRef(false);
+  modalRef.current = modalOpen;
   const undoRef = useRef(undo);
   undoRef.current = undo;
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
+      if (modalRef.current || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && (event.code === "KeyZ" || event.key.toLowerCase() === "z")) {
         event.preventDefault();
@@ -411,7 +454,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           {draft.warnings.length > 0 && <span className="rb-warn" title={draft.warnings.join("\n")}>предупреждений: {draft.warnings.length}</span>}
           <span className="rb-sp" />
           <button type="button" className="secondary" onClick={autoplan.cancel}>Отмена</button>
-          <button type="button" className="primary" disabled={autoplan.busy || Boolean(busy)} onClick={() => void autoplan.apply()}>Применить</button>
+          <button type="button" className="primary" disabled={autoplan.busy || Boolean(busy)} onClick={() => (draft.machines.length ? openApplyMachines() : applyDraft())}>Применить</button>
         </>
         : <span className="danger-text">{autoplan.error}</span>}
     </div>}
@@ -502,6 +545,19 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
             setMachineRequest(null);
             void request.save(request.items.map((_, index) => machineChoices[index].bindings));
           }}>Назначить с выбранными станками</button>
+      </div>
+    </PageWindow>}
+    {applyMachines && draft && <PageWindow label="Станки для автораспределения" width={900} close={() => setApplyMachines(false)}>
+      <div className="panel"><h2>Станки для автораспределения</h2>
+        <p>Выберите станки по выданной ЭТК для операций, где они нужны: без них автораспределение не применится.</p>
+        {draft.machines.map((item) => <div key={item.operationId}><h3>{item.label}</h3>
+          <ProductionMachinePicker selectionKey={`${draft.fingerprint}:${item.operationId}`} resources={item.resources} version={item.version}
+            onChange={(value) => setApplyChoices((old) => ({ ...old, [item.operationId]: value }))} /></div>)}
+        <button className="primary" disabled={Boolean(busy) || autoplan.busy || !draft.machines.every((item) => applyChoices[item.operationId]?.key === `${draft.fingerprint}:${item.operationId}` && applyChoices[item.operationId].ready)}
+          onClick={() => applyDraft(Object.fromEntries(draft.machines.flatMap((item) => {
+            const picked = applyChoices[item.operationId]?.bindings;
+            return picked ? [[item.operationId, picked]] : [];
+          })))}>Применить с выбранными станками</button>
       </div>
     </PageWindow>}
     {removing && removingTask && removingOp && <PageWindow label={`Снять ${removingName} с этапа`} width={560} dismissable close={() => setRemoving(null)}>

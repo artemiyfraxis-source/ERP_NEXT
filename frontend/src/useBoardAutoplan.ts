@@ -1,7 +1,7 @@
 /** «Автораспределить» на доске: предпросмотр (без записи) → пунктир на Ганте и схеме → «Применить» / «Отмена».
  *  Поверх /api/production/autoplan/preview и /apply (как AutoplanPanel): сервер предлагает, клиент только показывает. */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, failureText, productionApi, type AutoplanPreview, type AutoplanRequest } from "./api";
+import { ApiError, failureText, productionApi, type AutoplanPreview, type AutoplanRequest, type ProductionMachineBinding } from "./api";
 import type { BoardWindowBefore } from "./boardMoveApi";
 import type { AutoplanDraft, AutoplanScope, GhostSlot, PfKey, UndoStep } from "./resourceBoardTypes";
 
@@ -11,8 +11,9 @@ export interface BoardAutoplan {
   error: string;
   /** Предпросмотр для проекта или одной КБ площадки `site`. */
   preview: (scope: AutoplanScope) => Promise<void>;
-  /** Записать предложение; onApplied получит шаг отмены (или null, если отменить нельзя) и текст для тоста. */
-  apply: () => Promise<void>;
+  /** Записать предложение; onApplied получит шаг отмены (или null, если отменить нельзя) и текст для тоста.
+   *  `bindings` — выбранные станки по operation_id; нужны для операций из `draft.machines`. */
+  apply: (bindings?: Record<string, ProductionMachineBinding[]>) => Promise<void>;
   cancel: () => void;
 }
 
@@ -53,13 +54,19 @@ export function draftOf(scope: AutoplanScope, preview: AutoplanPreview, deadline
   return {
     scope, ghosts, finish, meetsDeadline: finish !== null && end !== null ? finish <= end : null,
     unplaced: unplacedOf(preview), warnings: preview.warnings, fingerprint: preview.fingerprint,
+    machines: preview.proposals.filter((item) => item.resources != null && item.resources.enabled !== false).map((item) => ({
+      operationId: item.operation_id, version: item.task_version, resources: item.resources!,
+      label: `${item.task_number} · ${item.stage} · ${item.operator_name}`,
+    })),
   };
 }
 
 interface Pending { request: AutoplanRequest; preview: AutoplanPreview }
 
-/** Шаг отмены по применённому плану: снять каждую назначенную долю (если снять все — созданное задание отменится само). */
+/** Шаг отмены по применённому плану. Сервер вернул `before` (окна до применения) — берём его: он вернёт и сдвинутое.
+ *  Иначе (старый сервер) — снять каждую назначенную долю (если снять все — созданное задание отменится само). */
 async function undoOf(pending: Pending, applied: Awaited<ReturnType<typeof productionApi.autoplanApply>>): Promise<UndoStep | null> {
+  if (applied.before?.length) return { label: `Автораспределение · ${pending.preview.proposals.length} ПФ`, before: applied.before };
   const versions = new Map(applied.tasks.map((item) => [item.id, item.version]));
   const cards = new Map(pending.preview.new_tasks.map((item) => [item.task_id, item.techcard_id]));
   const before: BoardWindowBefore[] = [];
@@ -94,11 +101,13 @@ export function useBoardAutoplan(options: {
   const [error, setError] = useState("");
   const pending = useRef<Pending | null>(null);
   const generation = useRef(0);
+  const applying = useRef(false);
   const live = useRef(options);
   live.current = options;
   useEffect(() => () => { generation.current += 1; }, []);
 
   const preview = useCallback(async (scope: AutoplanScope) => {
+    if (applying.current) return;
     const mine = ++generation.current;
     setBusy(true); setError(""); setDraft(null); pending.current = null;
     try {
@@ -127,12 +136,20 @@ export function useBoardAutoplan(options: {
     }
   }, []);
 
-  const apply = useCallback(async () => {
+  const apply = useCallback(async (bindings: Record<string, ProductionMachineBinding[]> = {}) => {
     const current = pending.current;
-    if (!current || busy) return;
+    if (!current || applying.current) return;
+    const unchosen = current.preview.proposals.some((item) => item.resources != null && item.resources.enabled !== false && !bindings[item.operation_id]);
+    if (unchosen) { setError("Выберите станки для операций, где они нужны"); return; }
+    // Устаревший расчёт, ещё идущий, не должен потом занять место применённого плана.
+    generation.current += 1;
+    applying.current = true;
     setBusy(true); setError("");
     try {
-      const items = current.preview.proposals.map((item) => ({ task_id: item.task_id, operation_id: item.operation_id, operator_id: item.operator_id }));
+      const items = current.preview.proposals.map((item) => ({
+        task_id: item.task_id, operation_id: item.operation_id, operator_id: item.operator_id,
+        ...(bindings[item.operation_id] ? { machine_bindings: bindings[item.operation_id] } : {}),
+      }));
       const applied = await productionApi.autoplanApply({ ...current.request, items, fingerprint: current.preview.fingerprint });
       let undo: UndoStep | null = null;
       try { undo = await undoOf(current, applied); } catch { undo = null; }
@@ -144,9 +161,10 @@ export function useBoardAutoplan(options: {
       if (reason instanceof ApiError && reason.status === 409) { pending.current = null; setDraft(null); setError(STALE_BOARD_TEXT); }
       else setError(failureText(reason, "План не применён"));
     } finally {
+      applying.current = false;
       setBusy(false);
     }
-  }, [busy]);
+  }, []);
 
   const cancel = useCallback(() => {
     generation.current += 1;
