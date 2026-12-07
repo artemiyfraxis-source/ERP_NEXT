@@ -357,7 +357,7 @@ function render() {
   q.oninput = () => { search = q.value; const pos = q.selectionStart; render(); const nq = document.getElementById("q"); nq.focus(); nq.setSelectionRange(pos, pos); };
 }
 function head() {
-  return `<div class="page-head"><h1>Ресурсное планирование</h1><div class="seg-tabs"><button>Сегодня</button><button class="on">Доска</button><button>Загрузка</button><button>Норма и факт</button><button>Очередь резки</button><button>Паспорта</button></div><div class="right"><button class="secondary">Простои</button><button class="secondary">Календарь цеха</button><button class="secondary">Компетенции</button></div></div>`;
+  return `<div class="page-head"><h1>Ресурсное планирование</h1><div class="right"><button class="secondary">Календарь цеха</button><button class="secondary">Компетенции</button></div></div>`;
 }
 const INITIAL = JSON.stringify(state);
 let dragging = null;
