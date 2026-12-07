@@ -69,6 +69,11 @@ def _source(*parts: str) -> str:
     return "; ".join(part for part in parts if part)
 
 
+def _joined(items: Sequence[Mapping[str, Any]]) -> str:
+    """Тексты пунктов через «; » без повторов: одинаковый контроль двух концов сборки (оп. 3 и оп. 7) — одной строкой."""
+    return "; ".join(dict.fromkeys(text for text in (_item_text(item) for item in items) if text))
+
+
 def _item_text(item: Mapping[str, Any]) -> str:
     text, tolerance = str(item.get("text") or "").strip(), str(item.get("tolerance") or "").strip()
     return f"{text} {tolerance}".strip() if tolerance and tolerance not in text else text
@@ -112,7 +117,7 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
     if visual is not None:
         items = list(visual.get("items") or ())
         rows.append(dict(kind="visual", title="Внешний осмотр",
-                         criterion="; ".join(_item_text(item) for item in items) or "без типовых дефектов операций по СТО",
+                         criterion=_joined(items) or "без типовых дефектов операций по СТО",
                          source=_source(_operations(items), str(visual.get("method") or "")),
                          tools=", ".join(visual.get("tools") or ()) or "визуально", required=True))
 
@@ -121,7 +126,7 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
         items = list((dimensions or {}).get("items") or ())
         measured = [item for item in items if str(item.get("tolerance") or "").strip()]
         if measured:
-            criterion = "; ".join(_item_text(item) for item in measured)
+            criterion = _joined(measured)
         elif facts.length_mm:
             criterion = f"длина {number_text(facts.length_mm, 0)} мм, допуск по КД"
         else:
@@ -153,13 +158,13 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
             default = ("центр и экран без обрыва и замыкания" if facts.coax
                        else "все цепи по таблице соединений КД, без обрывов и замыканий")
             rows.append(dict(kind="continuity", title="Прозвонка" if facts.coax else "Прозвонка цепей",
-                             criterion="; ".join(_item_text(item) for item in circuits) or default,
+                             criterion=_joined(circuits) or default,
                              source=_source("КД (Э4)" if not facts.coax else "", _operations(circuits),
                                             str(continuity.get("method") or "")),
                              tools="мультиметр", required=True))
         if insulation:
             rows.append(dict(kind="insulation", title="Сопротивление изоляции",
-                             criterion="; ".join(_item_text(item) for item in insulation),
+                             criterion=_joined(insulation),
                              source=_source("КД", _operations(insulation)), tools="мегаомметр", required=True))
 
     if facts.passport:
