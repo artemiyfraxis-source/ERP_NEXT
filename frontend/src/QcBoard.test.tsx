@@ -1,128 +1,215 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcBoardView, taskCards, vswrProgressText } from "./QcBoard";
+import { QcBoardView } from "./QcBoard";
 import { productionApi, type VswrTaskListItem } from "./api";
-import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem } from "./qualityApi";
+import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcProject, type QcProjectKb } from "./qualityApi";
 
-const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
+const counts = (extra: Partial<QcCounts> = {}): QcCounts => ({ items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0, ...extra });
+const kb = (extra: Partial<QcProjectKb> = {}): QcProjectKb => ({
+  task_id: "t1", task_number: "ПЗ-0412", kb: "КБ4", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 8, handed_at: "2026-12-07T08:30:00+03:00",
+  control: "КСВН каждое", escalated: false, vswr_mode: "all", vswr_norm: 1.5, batch: false, counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }),
+  last_accepted_at: null, done: false, ...extra,
+});
+const hot: QcProject = { project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: "2026-12-07T08:30:00+03:00", active: true,
+  counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }), kbs: [kb()] };
+const calm: QcProject = { project: "713К.4", customer: "", deadline: null, last_handed_at: null, active: true,
+  counts: counts({ items: 6, waiting: 6 }), kbs: [kb({ task_id: "t2", kb: "КБ3", item: "713К.4..КБ3", name: "Жгут питания", vswr_mode: "none", counts: counts({ items: 6, waiting: 6 }) })] };
+const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+const doneRecent: QcProject = { project: "708К.", customer: "Навигатор", deadline: null, last_handed_at: null, active: false, counts: counts({ items: 40, accepted: 39, scrapped: 1 }),
+  kbs: [kb({ task_id: "t3", kb: "КБ1", item: "708К..КБ1", name: "FAKRA D", quantity: 40, done: true, last_accepted_at: daysAgo(2), counts: counts({ items: 40, accepted: 39, scrapped: 1 }) }),
+    kb({ task_id: "t4", kb: "КБ2", item: "708К..КБ2", name: "FAKRA C старая", quantity: 10, done: true, last_accepted_at: daysAgo(20), counts: counts({ items: 10, accepted: 10 }) })] };
+
+const task = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ4", name: "Кабельная сборка SMA RG316", quantity: 8 };
+const harness = { id: "t2", number: "ПЗ-0413", project: "713К.4", item: "713К.4..КБ3", name: "Жгут питания", quantity: 20 };
 const item = (position: number, state: QcBoardItem["state"], extra: Partial<QcBoardItem> = {}): QcBoardItem => ({
-  serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ1.${position}`, short: `.КБ1.${position}`,
+  serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`, factory_number: `FRX.831К.КБ4.${position}`, short: `.КБ4.${position}`,
   state, state_name: state, attempt: 1, version: 0, review_version: 0, reason: "", defect_number: null, defect_character: "", defect_description: "",
-  decided_at: "2026-11-27T15:02:00+03:00", inspector: "Контролёр", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, ...extra,
+  decided_at: "2026-12-07T10:02:00+03:00", inspector: "Соколова Е.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null, ...extra,
 });
-const group = (column: QcBoardGroup["column"], items: QcBoardItem[], extra: Partial<QcBoardGroup> = {}): QcBoardGroup => ({
-  key: `t1:${column}`, column, kind: "items", task, control: "КСВН каждое · паспорт", handed_at: "2026-11-27T14:10:00+03:00", items,
-  vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 }, ...extra,
-});
-const harness = { id: "t2", number: "ПЗ-0413", project: "812К.", item: "812К..КБ3", name: "Жгут питания ЖП-12", quantity: 20 };
-const defect = { id: "d1", number: "Б-000009-1", version: 1, quantity: 2, character: "Царапина", description: "Повреждена изоляция", operator: "Оператор" };
+const itemsGroup = (items: QcBoardItem[]): QcBoardGroup => ({ key: "t1:rejected", column: "rejected", kind: "items", task, control: "КСВН каждое",
+  handed_at: "2026-12-07T08:30:00+03:00", items, vswr: null });
+const defectGroup: QcBoardGroup = { key: "defect:d1", column: "rejected", kind: "defect", task: harness, control: "", handed_at: "2026-12-07T09:05:00+03:00", items: [], vswr: null,
+  defect: { id: "d1", number: "Б-0412", version: 1, quantity: 2, character: "Повреждение", description: "Пережат кабель", operator: "Петров И." } };
+const rejectGroup: QcBoardGroup = { key: "inspection:r1", column: "rejected", kind: "box_reject", task: harness, control: "", handed_at: "2026-12-07T11:00:00+03:00", items: [], vswr: null,
+  rejection: { id: "r1", defect_number: "Б-0413", rejected: 1, character: "Обрыв цепи", description: "Нет прозвонки", box: "К-109" } };
 const board: QcBoard = {
-  groups: [
-    group("waiting", [item(3, "open"), item(4, "waiting")]),
-    { key: "box:b1", column: "waiting", kind: "batch", task: harness, control: "", handed_at: "2026-11-27T11:40:00+03:00", items: [],
-      vswr: { mode: "sample", every: 50, total: 1, measured: 0, failed: 0, norm_vswr_max: null },
-      box: { id: "b1", number: "000011-7", code: null, available: "20" } as unknown as QcBoardGroup["box"] },
-    group("rework", [item(2, "rework", { reason: "усадка ТУТ с пузырём" })]),
-    group("rejected", [item(5, "rejected", { defect_number: "Б-000004-2" })]),
-    group("accepted", [item(1, "accepted")]),
-    { key: "defect:d1", column: "rejected", kind: "defect", task: harness, control: "", handed_at: "2026-11-27T10:00:00+03:00", items: [], vswr: null, defect },
-  ],
-  workshop_defects: 1, expired_instruments: 1, accepted_days: 30,
+  groups: [itemsGroup([item(3, "rejected", { defect_character: "Несоответствие КСВН", defect_description: "КСВН 2,10 при норме ≤ 1,50" }), item(5, "waiting")]), defectGroup, rejectGroup],
+  workshop_defects: 1, expired_instruments: 3, accepted_days: 30, projects: [hot, calm, doneRecent], today: { checked: 11, rejected: 1 }, batch_history: [],
 };
 
 afterEach(() => { vi.restoreAllMocks(); });
 
 function show(props: Partial<Parameters<typeof QcBoardView>[0]> = {}) {
-  const handlers = { onOpenTask: vi.fn(), onDecide: vi.fn() };
+  const handlers = { onOpenTask: vi.fn(), onOpenProject: vi.fn(), onDecide: vi.fn() };
   render(<QcBoardView board={board} canQuality canDecide {...handlers} {...props} />);
   return handlers;
 }
-
-it("shows one card per task titled by project and КБ, without the ПЗ number", () => {
-  show();
-  const tasks = screen.getByRole("region", { name: "Задания ОТК" });
-  expect(within(tasks).getByRole("heading")).toHaveTextContent("Задания · 2");
-  const card = within(tasks).getByRole("article", { name: "831К. · КБ1" });
-  expect(within(card).getByText("Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm")).toBeInTheDocument();
-  expect(within(card).getByText("КСВН ≤ 1,99 · померено 2 из 4 · брак 1")).toHaveClass("tone-danger");
-  expect(within(card).getByText(/брак — решение/)).toHaveTextContent("брак — решение 1");
-  expect(within(card).getAllByRole("button", { name: /FRX\.831К\.КБ1\./ }).map((chip) => chip.textContent)).toEqual(
-    [".КБ1.1 ✓", ".КБ1.2 ↺", ".КБ1.3 •", ".КБ1.4 •", ".КБ1.5 ✗"]);
-  expect(screen.queryByText(/ПЗ-04/)).not.toBeInTheDocument();
-  const batch = within(tasks).getByRole("article", { name: "812К. · КБ3" });
-  expect(within(batch).getByText("партия 20 шт · коробка 000011-7")).toBeInTheDocument();
-  expect(within(batch).getByText("КСВН · 1 из 50 · померено 0 из 1")).toHaveClass("tone-warn");
-  expect(screen.getByText(/СИ не действуют/)).toHaveClass("tone-warn");
-});
-
-it("orders tasks with rejects to decide first and opens a task or an item in it", () => {
-  expect(taskCards(board.groups).map((card) => card.task.id)).toEqual(["t1", "t2"]);
-  const handlers = show();
-  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — проверяется" }));
-  expect(handlers.onOpenTask).toHaveBeenCalledWith("t1", "s3");
-  fireEvent.click(within(screen.getByRole("article", { name: "812К. · КБ3" })).getByRole("button", { name: "Открыть" }));
-  expect(handlers.onOpenTask).toHaveBeenCalledWith("t2");
-});
-
-it("lists shop defects for the master's decision and hides decisions from the inspector", () => {
-  const handlers = show();
-  const decisions = screen.getByRole("region", { name: "Брак цеха и коробок — решение" });
-  fireEvent.click(within(within(decisions).getByRole("article", { name: "Брак цеха Б-000009-1" })).getByRole("button", { name: "Решение…" }));
-  expect(handlers.onDecide).toHaveBeenCalledWith(board.groups[5]);
-  vi.restoreAllMocks();
-});
-
-it("filters by project and type", () => {
-  show();
-  fireEvent.change(screen.getByLabelText("Тип"), { target: { value: "batch" } });
-  expect(screen.queryByRole("article", { name: "831К. · КБ1" })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Тип"), { target: { value: "all" } });
-  fireEvent.change(screen.getByLabelText("Проект"), { target: { value: "831К." } });
-  expect(screen.queryByRole("article", { name: "812К. · КБ3" })).not.toBeInTheDocument();
-  expect(vswrProgressText({ mode: "none", every: null, total: 0, measured: 0, failed: 0, norm_vswr_max: null })).toBe("КСВН не проверять");
-});
-
-it("a scan opens the task of the only item found and says so when there is none", async () => {
-  const scan = vi.spyOn(qualityApi, "scan")
-    .mockResolvedValueOnce({ items: [{ serial_id: "s3", serial_number: "ПЗ-0412-0003", factory_number: "FRX.831К.КБ1.3", task_id: "t1",
-      task_number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", short: ".КБ1.3", status: "В работе" }] })
-    .mockResolvedValueOnce({ items: [] });
-  const handlers = show({ canDecide: false });
-  expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
+const scanFound = (items: Array<Partial<import("./qualityApi").QcScanItem>>) => vi.spyOn(qualityApi, "scan").mockResolvedValueOnce({ items: items.map((entry) => ({
+  serial_id: "s5", serial_number: "ПЗ-0412-0005", factory_number: "FRX.831К.КБ4.5", task_id: "t1", task_number: "ПЗ-0412", project: "831К.", item: "831К..КБ4",
+  short: ".КБ4.5", status: "В работе", ...entry })) });
+const submit = (text: string) => {
   const input = screen.getByLabelText("Скан или номер изделия");
-  fireEvent.change(input, { target: { value: "FRX.831K.KB1.3" } });
+  fireEvent.change(input, { target: { value: text } });
   fireEvent.submit(input.closest("form")!);
-  await waitFor(() => expect(handlers.onOpenTask).toHaveBeenCalledWith("t1", "s3"));
-  expect(scan).toHaveBeenCalledWith("FRX.831K.KB1.3");
-  fireEvent.change(input, { target: { value: "FRX.999" } });
-  fireEvent.submit(input.closest("form")!);
+};
+
+it("lists active projects in a table with counts in the tabs, a red stripe on rejects and muted zeros", () => {
+  show();
+  expect(screen.getByRole("tab", { name: /Проекты в ОТК/ })).toHaveTextContent("Проекты в ОТК 2");
+  expect(screen.getByRole("tab", { name: /Брак — решение/ })).toHaveTextContent("Брак — решение 3");
+  expect(screen.getByRole("tab", { name: /Брак — решение/ }).querySelector(".red")).not.toBeNull();
+  expect(screen.getByRole("tab", { name: /Принято за 7 дней/ })).toHaveTextContent("Принято за 7 дней 1");
+  const table = screen.getByRole("table", { name: "Проекты в ОТК" });
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
+    ["Проект", "Заказчик", "Срок отгрузки", "КБ", "Изделий", "Ждут ОТК", "На доработке", "Брак", "Годны", "Последняя сдача", ""]);
+  const row = within(table).getByRole("row", { name: "831К." });
+  expect(row).toHaveClass("hot");
+  expect(within(row).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
+    ["831К.", "Заказчик Север", "12.12", "1", "8", "4", "1", "1", "2", "07.12 08:30", "Открыть"]);
+  const calmRow = within(table).getByRole("row", { name: "713К.4" });
+  expect(calmRow).not.toHaveClass("hot");
+  expect(within(calmRow).getAllByRole("cell")[1]).toHaveTextContent("—");
+  expect(calmRow.querySelectorAll(".qcb-zero").length).toBe(3);
+  expect(within(table).queryByRole("row", { name: "708К." })).not.toBeInTheDocument();
+  expect(screen.getByText(/Сегодня проверено/)).toHaveTextContent("Сегодня проверено 11 · брак 1");
+});
+
+it("opens a project by clicking anywhere on its row or the button", () => {
+  const handlers = show();
+  fireEvent.click(within(screen.getByRole("row", { name: "831К." })).getAllByRole("cell")[1]);
+  fireEvent.click(within(screen.getByRole("row", { name: "713К.4" })).getByRole("button", { name: "Открыть" }));
+  expect(handlers.onOpenProject.mock.calls.map((call) => call[0].project)).toEqual(["831К.", "713К.4"]);
+});
+
+it("shows the empty state and treats a payload without projects as empty", () => {
+  const { projects: _projects, today: _today, batch_history: _history, ...old } = board;
+  show({ board: old });
+  expect(screen.getByRole("tab", { name: /Проекты в ОТК/ })).toHaveTextContent("Проекты в ОТК 0");
+  expect(screen.getByText("Сейчас проверять нечего")).toBeInTheDocument();
+  expect(screen.getByText("Проект появится здесь, когда монтажник сдаст коробку с последней операции.")).toBeInTheDocument();
+  expect(screen.getAllByRole("columnheader").length).toBe(11);
+  expect(screen.getByText(/Сегодня проверено/)).toHaveTextContent("Сегодня проверено 0 · брак 0");
+});
+
+it("searches by project, КБ and factory number", () => {
+  show();
+  const search = screen.getByLabelText("Поиск по доске");
+  fireEvent.change(search, { target: { value: "FRX.831К.КБ4.5" } });
+  expect(screen.getByRole("row", { name: "831К." })).toBeInTheDocument();
+  expect(screen.queryByRole("row", { name: "713К.4" })).not.toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "жгут" } });
+  expect(screen.queryByRole("row", { name: "831К." })).not.toBeInTheDocument();
+  expect(screen.getByRole("row", { name: "713К.4" })).toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "нет такого" } });
+  expect(screen.getByText("Ничего не найдено")).toBeInTheDocument();
+});
+
+it("lists rejects to decide with the origin and gives the decision button only to the master", () => {
+  const handlers = show();
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  const table = screen.getByRole("table", { name: "Брак — решение" });
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(
+    ["Откуда", "Номер", "Проект", "КБ", "Сколько", "Характер брака", "Описание", "Кто зафиксировал", "Когда", ""]);
+  const shop = within(table).getByRole("row", { name: "Брак Б-0412" });
+  expect(within(shop).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(
+    ["цех", "Б-0412", "713К.4", "КБ3", "2 шт", "Повреждение", "Пережат кабель", "Петров И.", "07.12 09:05", "Решение…"]);
+  fireEvent.click(within(shop).getByRole("button", { name: "Решение…" }));
+  expect(handlers.onDecide).toHaveBeenCalledWith(defectGroup, undefined);
+  const itemRow = within(table).getByRole("row", { name: "Брак FRX.831К.КБ4.3" });
+  expect(itemRow).toHaveTextContent("ОТК");
+  expect(itemRow).toHaveTextContent("КСВН 2,10 при норме ≤ 1,50");
+  fireEvent.click(within(itemRow).getByRole("button", { name: "Решение…" }));
+  expect(handlers.onDecide).toHaveBeenLastCalledWith(board.groups[0], board.groups[0].items[0]);
+  expect(within(table).getByRole("row", { name: "Брак Б-0413" })).toHaveTextContent("1 шт");
+});
+
+it("hides decision buttons without the master's right", () => {
+  show({ canDecide: false });
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
+  expect(screen.getByRole("row", { name: "Брак Б-0412" })).toBeInTheDocument();
+});
+
+it("accepted tab lists only КБ accepted within 7 days and opens their project", () => {
+  const handlers = show();
+  fireEvent.click(screen.getByRole("tab", { name: /Принято за 7 дней/ }));
+  const table = screen.getByRole("table", { name: "Принято за 7 дней" });
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Проект", "КБ", "Изделие", "Шт", "Годны", "Списано", "Принято", ""]);
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  const row = within(table).getByRole("row", { name: "708К. КБ1" });
+  expect(within(row).getAllByRole("cell").slice(0, 6).map((cell) => cell.textContent)).toEqual(["708К.", "КБ1", "FAKRA D", "40", "39", "1"]);
+  fireEvent.click(within(row).getByRole("button", { name: "Открыть" }));
+  expect(handlers.onOpenProject).toHaveBeenCalledWith(doneRecent);
+});
+
+it("a scan opens the project card of the only item found, with the item highlighted", async () => {
+  const scan = scanFound([{}]);
+  const handlers = show();
+  submit("FRX.831K.KB4.5");
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, "s5"));
+  expect(scan).toHaveBeenCalledWith("FRX.831K.KB4.5");
+  expect(handlers.onOpenTask).not.toHaveBeenCalled();
+});
+
+it("a scan with several matches lists them as buttons, none says so", async () => {
+  scanFound([{ serial_id: "s5" }, { serial_id: "s6", factory_number: "FRX.713К.4.КБ3.6", project: "713К.4", task_id: "t2" }]);
+  const handlers = show();
+  submit("КБ");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("несколько изделий");
+  fireEvent.click(within(alert).getByRole("button", { name: /FRX\.713К\.4\.КБ3\.6/ }));
+  expect(handlers.onOpenProject).toHaveBeenCalledWith(calm, "s6");
+  vi.spyOn(qualityApi, "scan").mockResolvedValueOnce({ items: [] });
+  submit("FRX.999");
   expect(await screen.findByRole("alert")).toHaveTextContent("«FRX.999» — изделие не найдено");
 });
 
-it("flow mode keeps the scan field focused between items", () => {
+it("in flow mode a scan opens the item check directly and the scan field regains focus", async () => {
+  scanFound([{}]);
   const onFlow = vi.fn();
-  const { rerender } = render(<QcBoardView board={board} canQuality canDecide={false} flow={false} onFlow={onFlow} onOpenTask={() => {}} onDecide={() => {}} />);
-  const toggle = screen.getByRole("button", { name: "Поток: скан → замер → следующий" });
-  expect(toggle).toHaveAttribute("aria-pressed", "false");
-  fireEvent.click(toggle);
-  expect(onFlow).toHaveBeenCalledWith(true);
-  rerender(<QcBoardView board={board} canQuality canDecide={false} flow onFlow={onFlow} itemOpen={false} onOpenTask={() => {}} onDecide={() => {}} />);
+  const handlers = { onOpenTask: vi.fn(), onOpenProject: vi.fn(), onDecide: vi.fn() };
+  const { rerender } = render(<QcBoardView board={board} canQuality canDecide flow onFlow={onFlow} itemOpen {...handlers} />);
+  expect(screen.getByRole("switch", { name: "Поток" })).toHaveAttribute("aria-checked", "true");
+  submit("FRX.831K.KB4.5");
+  await waitFor(() => expect(handlers.onOpenTask).toHaveBeenCalledWith("t1", "s5"));
+  expect(handlers.onOpenProject).not.toHaveBeenCalled();
+  rerender(<QcBoardView board={board} canQuality canDecide flow onFlow={onFlow} itemOpen={false} {...handlers} />);
   expect(screen.getByLabelText("Скан или номер изделия")).toHaveFocus();
 });
 
-it("«все задания КСВН» adds coax tasks not yet handed to ОТК", async () => {
+it("the flow switch toggles and the station is hidden without the inspector's right", () => {
+  const onFlow = vi.fn();
+  const { unmount } = render(<QcBoardView board={board} canQuality canDecide={false} flow={false} onFlow={onFlow} onOpenTask={() => {}} onOpenProject={() => {}} onDecide={() => {}} />);
+  const toggle = screen.getByRole("switch", { name: "Поток" });
+  expect(toggle).toHaveAttribute("aria-checked", "false");
+  fireEvent.click(toggle);
+  expect(onFlow).toHaveBeenCalledWith(true);
+  expect(screen.getByRole("button", { name: "Открыть изделие" })).toBeDisabled();
+  unmount();
+  show({ canQuality: false });
+  expect(screen.queryByLabelText("Скан или номер изделия")).not.toBeInTheDocument();
+});
+
+it("«Показать задания КСВН, ещё не сданные в ОТК» adds coax tasks that are not on the board", async () => {
   vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [
-    { id: "t1", number: "ПЗ-0412", name: task.name, item: "КБ1", project: "831К.", quantity: 4, status: "Запущено",
-      norm: { status: "ok", vswr_max: 1.99, source: null }, control: { mode: "all", every: null }, required: { total: 4, measured: 2, failed: 1 } },
+    { id: "t1", number: "ПЗ-0412", name: "x", item: "КБ4", project: "831К.", quantity: 8, status: "Запущено",
+      norm: { status: "ok", vswr_max: 1.5, source: null }, control: { mode: "all", every: null }, required: { total: 8, measured: 0, failed: 0 } },
     { id: "t9", number: "ПЗ-0420", name: "Кабельная сборка N-N 2 м", item: "КБ4", project: "840К.", quantity: 100, status: "Запущено",
       norm: { status: "ok", vswr_max: 1.5, source: null }, control: { mode: "sample", every: 50 }, required: { total: 2, measured: 0, failed: 0 } },
   ] as VswrTaskListItem[] });
   const handlers = show();
-  fireEvent.change(screen.getByLabelText("Тип"), { target: { value: "vswr_all" } });
-  const extra = await screen.findByRole("article", { name: "840К. · КБ4" });
-  expect(within(extra).getByText("в ОТК ещё не сдано")).toBeInTheDocument();
-  expect(within(extra).getByText("КСВН ≤ 1,5 · 1 из 50 · померено 0 из 2")).toBeInTheDocument();
-  expect(screen.getAllByRole("article", { name: "831К. · КБ1" })).toHaveLength(1);
+  expect(screen.queryByRole("row", { name: "840К." })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText("Показать задания КСВН, ещё не сданные в ОТК"));
+  const extra = await screen.findByRole("row", { name: "840К." });
+  expect(within(extra).getAllByRole("cell")[4]).toHaveTextContent("100");
+  expect(screen.getAllByRole("row", { name: "831К." })).toHaveLength(1);
   fireEvent.click(within(extra).getByRole("button", { name: "Открыть" }));
-  expect(handlers.onOpenTask).toHaveBeenCalledWith("t9");
+  expect(handlers.onOpenProject.mock.calls[0][0].kbs[0]).toMatchObject({ task_id: "t9", handed_at: null, vswr_mode: "sample" });
+});
+
+it("the old VSWR link switches the checkbox on at once", async () => {
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [] });
+  show({ initialShowVswr: true });
+  expect(screen.getByLabelText("Показать задания КСВН, ещё не сданные в ОТК")).toBeChecked();
+  await waitFor(() => expect(productionApi.vswrTasks).toHaveBeenCalled());
 });

@@ -58,7 +58,29 @@ export interface QcBoardGroup {
   rejection?: { id: string; defect_number: string | null; rejected: number; character: string; description: string; box: string };
 }
 
-export interface QcBoard { groups: QcBoardGroup[]; workshop_defects: number; expired_instruments: number; accepted_days: number }
+/** Счётчики изделий (или штук партии) КБ и проекта на доске ОТК. rejected — брак, ждущий решения; scrapped — списано. */
+export interface QcCounts { items: number; idle: number; waiting: number; rework: number; rejected: number; accepted: number; scrapped: number }
+
+/** КБ проекта на доске: контроль из ЭТК, норма КСВН, счётчики. `vswr_mode: "none"` — в карточке проекта нет колонки КСВН. */
+export interface QcProjectKb {
+  task_id: string; task_number: string; kb: string; item: string; name: string; quantity: number;
+  handed_at: string | null; control: string; escalated: boolean; vswr_mode: "all" | "sample" | "none"; vswr_norm: number | null;
+  batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
+}
+
+/** Проект на доске ОТК: строка таблицы «Проекты в ОТК» и содержимое карточки проекта. */
+export interface QcProject {
+  project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
+}
+
+/** Приёмка коробки партией (последние `accepted_days` дней). */
+export interface QcBatchInspection { task_id: string; box: string; quantity: number; accepted: number; rejected: number; inspector: string; inspected_at: string }
+
+export interface QcBoard {
+  groups: QcBoardGroup[]; workshop_defects: number; expired_instruments: number; accepted_days: number;
+  /** Старый сервер этих ключей не шлёт — экран читает их как пустые. */
+  projects?: QcProject[]; today?: { checked: number; rejected: number }; batch_history?: QcBatchInspection[];
+}
 
 export type QcCheckKind = "visual" | "dimensions" | "marking" | "vswr" | "continuity" | "insulation" | "passport";
 
