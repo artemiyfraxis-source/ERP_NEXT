@@ -386,3 +386,14 @@ def test_a_held_bench_pass_is_not_accepted_by_hand_until_the_controller_confirms
     _confirm_held(task)
     accepted = _decide(client, serial_id, version, "accept")
     assert accepted.status_code == 200 and accepted.json()["state"] == "accepted", accepted.text
+
+
+def test_checklist_criterion_lists_a_repeated_operation_step_once():
+    # Оба конца сборки (оп. 3 и оп. 7) несут одинаковый контроль — в критерии он один раз, основание называет обе операции.
+    step = {"text": "Проверить пайку под лупой", "tolerance": ""}
+    visual = {"kind": "visual", "title": "Внешний осмотр", "method": "", "tools": ["Лупа 4×"],
+              "items": [{"operation": "3. Пайка", **step}, {"operation": "7. Пайка", **step},
+                        {"operation": "7. Пайка", "text": "Флюса нет", "tolerance": ""}]}
+    row = next(item for item in build_checklist(ChecklistFacts(checks=(visual,))) if item.kind == "visual")
+    assert row.criterion == "Проверить пайку под лупой; Флюса нет"
+    assert "3" in row.source and "7" in row.source
