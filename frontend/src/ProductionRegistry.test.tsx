@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ProductionRegistry, normSource, periodText, planLine, vswrModeText } from "./ProductionRegistry";
+import { ProductionRegistry, groupColumns, normSource, periodText, planLine, vswrModeText } from "./ProductionRegistry";
 import type { KbCard, KbPlan, RegistryGroup, RegistryItem, RegistryPage } from "./productionRegistryApi";
 
 function json(body: unknown, status = 200) {
@@ -10,7 +10,7 @@ function json(body: unknown, status = 200) {
 afterEach(() => vi.restoreAllMocks());
 
 const counts = (patch: Partial<RegistryGroup["counts"]> = {}): RegistryGroup["counts"] => ({
-  "В работе": 0, "Принято ОТК": 0, "Сдано на ГП": 0, "Брак": 0, "На доработке": 0, "Задание отменено": 0, ...patch,
+  "В работе": 0, "Принято ОТК": 0, "Сдано на ГП": 0, "Отгружено": 0, "Брак": 0, "На доработке": 0, "Задание отменено": 0, ...patch,
 });
 
 const COAX: RegistryGroup = {
@@ -18,6 +18,7 @@ const COAX: RegistryGroup = {
   tasks: [{ id: "t1", number: "ПЗ-000123", quantity: 3, cancelled: false }], quantity: 3, items: 3,
   counts: counts({ "В работе": 2, "Принято ОТК": 1 }), numbered: 3, measured: 1, passed: 1, passports: 1,
   controls: ["vswr"], date_from: "2026-11-30", date_to: "2026-12-01", last: "2026-12-01T10:00:00+00:00", cancelled: false,
+  no_serials: false, unnumbered: 0, no_qc: 0, goods: null,
 };
 const HARNESS: RegistryGroup = {
   ...COAX, key: "713К.4␟КБ2", project: "713К.4", item: "КБ2", name: "Жгут питания", controls: ["visual", "continuity"],
@@ -27,7 +28,7 @@ const HARNESS: RegistryGroup = {
 
 const ITEM: RegistryItem = {
   serial_id: "s1", factory_number: "FRX.591К.3.КБ1.1", position: 1, project: "591К.3", item: "КБ1", name: COAX.name,
-  task_id: "t1", task_number: "ПЗ-000123", task_cancelled: false, etk_revision: 4, status: "Принято ОТК", date: "2026-12-01",
+  task_id: "t1", task_number: "ПЗ-000123", task_cancelled: false, etk_revision: 4, status: "Принято ОТК", stored_status: "Принято ОТК", derived: false, no_qc: false, date: "2026-12-01",
   checks: { visual: { result: "ok", value: "", checked_by: "Иванова А. А.", checked_at: "2026-12-01T09:00:00+03:00" } },
   vswr: { max_vswr: 1.27, max_vswr_mhz: 2400, norm: 1.3, verdict: "pass", verdict_name: "Годно", loss_db: 0.62, loss_norm_db: 2.4,
     loss_verdict: "pass", loss_verdict_name: "Годно", measured_at: "2026-12-01T09:00:00+03:00" },
@@ -205,4 +206,71 @@ it("shows the КБ without a plan when the ETK plan could not be built", async (
   expect(await screen.findByText(/справочник недоступен/)).toBeInTheDocument();
   expect(screen.getByText(/План ОТК не найден/)).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Изделия КБ КБ1" })).getByRole("columnheader", { name: /^КСВН/ })).toBeInTheDocument();
+});
+
+const SHIPPED: RegistryGroup = {
+  ...COAX, key: "591К.3␟КБ3", item: "КБ3", name: "Кабель отгруженный", counts: counts({ "Принято ОТК": 0, "Сдано на ГП": 1, "Отгружено": 2 }),
+  no_qc: 2, goods: { grn: "ГРН-000042", ordered: 3, accepted: 3, packed: 2, sent: 2, state: "Частично отгружено", shipped_at: "2026-12-05" },
+};
+const BARE: RegistryGroup = {
+  ...COAX, key: "228К.21␟КБ1", project: "228К.21", item: "КБ1", name: "Шлейф без номеров", tasks: [], quantity: 2000, items: 0, numbered: 0,
+  measured: 0, passed: 0, passports: 0, controls: [], counts: counts({ "Сдано на ГП": 500, "Отгружено": 1500 }), no_serials: true,
+  date_from: "2026-10-02", date_to: "2026-10-09",
+  goods: { grn: "ГРН-000007", ordered: 2000, accepted: 2000, packed: 2000, sent: 1500, state: "Частично отгружено", shipped_at: "2026-10-09" },
+};
+
+it("offers the «Отгружено» tab, tags КБ without serials and hides Брак/Доработка while they are zero", async () => {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    calls.push(decodeURIComponent(String(input)));
+    return json({ ...page([SHIPPED, BARE]), counts: counts({ "Сдано на ГП": 501, "Отгружено": 1502 }) });
+  });
+  render(<ProductionRegistry />);
+  const bare = (await screen.findByText("Шлейф без номеров")).closest("tr")!;
+  expect(bare).toHaveTextContent("без номеров");
+  expect(bare).toHaveTextContent("1500");
+  expect(bare).toHaveTextContent("500");
+  expect(screen.getByRole("tab", { name: /Отгружено/ })).toHaveTextContent("1502");
+  expect(screen.getByText("без ОТК 2")).toBeInTheDocument();
+  expect(screen.getByText(/отгружено 1500/)).toBeInTheDocument();
+  expect(screen.getByText(/отгружено 2$/)).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: /Брак/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: /Доработка/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /^Отгружено/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: /Отгружено/ }));
+  await waitFor(() => expect(calls.at(-1)).toContain("status=Отгружено"));
+});
+
+it("shows Брак and Доработка columns once some КБ has such items", () => {
+  const titles = (groups: RegistryGroup[]) => groupColumns(() => undefined, { scrap: groups.some((g) => g.counts["Брак"] > 0), rework: groups.some((g) => g.counts["На доработке"] > 0) }).map((c) => c.title);
+  expect(titles([COAX])).not.toContain("Брак");
+  expect(titles([{ ...COAX, counts: counts({ "Брак": 1 }) }])).toContain("Брак");
+});
+
+it("opens the card of a КБ without serials with the warehouse figures instead of items", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).startsWith("/api/production/registry/kb")) {
+      return json({ ...BARE, shown: 0, plan: null, plan_error: "", columns: [], rows: [] } satisfies KbCard);
+    }
+    return json(page([BARE]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByRole("button", { name: "Карточка КБ 228К.21 · КБ1" }));
+  const card = await screen.findByRole("dialog", { name: "КБ КБ1 · 228К.21" });
+  expect(await within(card).findByText(/Изделия этой КБ сделаны без заводских номеров/)).toBeInTheDocument();
+  expect(within(card).getByText("1500 шт · 09.10.2026")).toBeInTheDocument();
+  expect(within(card).getByText("ГРН-000007")).toBeInTheDocument();
+  expect(within(card).queryByRole("region", { name: "Изделия КБ КБ1" })).not.toBeInTheDocument();
+});
+
+it("marks a shipped item without a QC decision", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).startsWith("/api/production/registry/kb")) {
+      return json({ ...COAX, shown: 1, plan: null, plan_error: "", columns: [], rows: [{ ...ITEM, status: "Отгружено", stored_status: "В работе", derived: true, no_qc: true, qc: null }] } satisfies KbCard);
+    }
+    return json(page([COAX]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  expect(await screen.findByText("Отгружено · без ОТК")).toBeInTheDocument();
 });

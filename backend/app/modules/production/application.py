@@ -65,6 +65,7 @@ from .flow import FlowPlan, FlowStep, plan_flow
 from .plan import kit_stage_key
 from .scheduling import ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
 from .marking_sources import expand_serial, serial_source
+from .archive_numbers import archive_block
 from .traceability import SerialStatus, clean_designation, default_designation, factory_number, factory_number_key
 
 logger = logging.getLogger(__name__)
@@ -169,6 +170,7 @@ class AppendOnlyRepository(Protocol):
 class SerialAllocator(Protocol):
     def ensure_task(self, task_id: UUID, task_number: str, quantity: int) -> bool: ...
     def stored_ranges(self, task_ids: Sequence[UUID]) -> dict[UUID, tuple[int, int, str]]: ...
+    def archive_last_serial(self, project: str, designation: str) -> int: ...
     def assign_factory_numbers(self, task_id: UUID, designation: str, numbers: dict[int, tuple[int, str]]) -> list: ...
     def list_for_task(self, task_id: UUID) -> list: ...
 
@@ -1137,6 +1139,17 @@ def issue_mark_serials(
         return found, provisional
 
 
+def occupied_numbers(uow, project: str, task_ids, designation: str | None) -> dict[UUID, tuple[int, int, str]]:
+    """Занятые заводские номера для `mark_serial_range`: выданные заданиям проекта (``stored_ranges``) и архивные
+    номера (проект, изделие) КБ, отгруженных до номеров (0246): новый k идёт после последнего архивного."""
+    stored = uow.serials.stored_ranges(task_ids)
+    product = clean_designation(designation) if designation else None
+    if product:
+        # The block carries the caller's spelling: mark_serial_range compares designations by casefold.
+        stored.update(archive_block(uow.serials.archive_last_serial(project, product), designation))
+    return stored
+
+
 def issue_mark_serials_in(task, numbered, actor, now, uow, designation=None, pending=None):
     """Caller holds the project/task locks; issuance shares its enqueue transaction. ``designation`` — «изделие»
     заводского номера по ЭТК задания (`serial_designation`): счёт по (проект, изделие) обходит номера других позиций;
@@ -1144,7 +1157,7 @@ def issue_mark_serials_in(task, numbered, actor, now, uow, designation=None, pen
     одного изделия в одной партии не получат одних номеров, а предпросмотр совпадёт с печатью."""
     tasks = uow.production.for_project(task.project)
     ids = [item.id for item in tasks]
-    stored = uow.serials.stored_ranges(ids)
+    stored = occupied_numbers(uow, task.project, ids, designation)
     stored.update((task_id, block) for task_id, block in (pending or {}).items() if task_id not in stored)
     found = mark_serial_range(task, tasks, uow.production.mark_events(ids), stored, designation)
     if found is not None and numbered and task.id not in uow.production.marks_issued([task.id]):
