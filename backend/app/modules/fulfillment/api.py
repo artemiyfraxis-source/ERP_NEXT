@@ -57,6 +57,7 @@ from .application import (
     build_issue_return_sheet,
     cancel_fulfillment,
     close_issued,
+    close_remainder,
     free_for_project,
     project_reserve_by_lot,
     reserve_holders,
@@ -81,12 +82,12 @@ from .application import (
     unbind_lot,
 )
 from .domain import (
-    DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, project_of,
+    PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
+    project_of,
 )
 
 
 router = APIRouter(prefix="/api/issues", tags=["fulfillment"])
-_IN_SHOP_STATUSES = frozenset({FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED})
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
 NonnegativeQuantity = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=6)]
 OptionalQuantity = Annotated[Decimal | None, Field(max_digits=18, decimal_places=6)]
@@ -308,18 +309,18 @@ def requests(
             if request.status is FulfillmentStatus.COMPLETE or request.partly_issuable
         }
     links = links_for_requests(page, getattr(http_request.app.state, "techcards_uow_factory", None))
-    # «Сдано больше, чем выдано»: one batched read of production for the whole page (null — production not wired or the
-    # kit has no КБ quantity).
-    # Only kits in the shop: a 300-row list must not read production for every closed project.
-    in_shop = [request for request in page if request.status in _IN_SHOP_STATUSES]
-    ready = delivered_pieces_for(in_shop, getattr(http_request.app.state, "production_read_uow_factory", None))
+    # «Сдано больше, чем выдано»: one batched read of production for the whole page (null — production not wired, the
+    # kit has no КБ quantity, or its status does not take a confirmation: only PORTION_FROM kits are read, so a 300-row
+    # list never reads production for closed projects).
+    confirmable = [request for request in page if request.status in PORTION_FROM]
+    ready = delivered_pieces_for(confirmable, getattr(http_request.app.state, "production_read_uow_factory", None))
     results = []
     for request in page:
         result = _result(request)
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
         result["ready_pieces"] = ready.get(request.id)
-        result["over_reported"] = over_reported(result["ready_pieces"], request.pieces_issued)
+        result["over_reported"] = over_reported(result["ready_pieces"], request.pieces_issued, request.pieces_waived)
         if request.id in places:
             result["handout_place"] = places[request.id]
         results.append(result)
@@ -938,6 +939,17 @@ def _delivered_pieces(http_request: Request, request_id: UUID, uow_factory: Call
     return int(delivered)
 
 
+def _released(cut) -> list[dict]:
+    """Lot reserves a cut gave back, for the screen's message: line, lot, ГРН, quantity."""
+    return [
+        {
+            "line_id": str(item.line.id), "lot_id": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
+            "name": item.line.name, "unit": item.line.unit, "quantity": _number(item.quantity),
+        }
+        for item in cut.released
+    ]
+
+
 @router.post("/{request_id}/confirm-over-report")
 def confirm_over_report_route(
     http_request: Request,
@@ -961,15 +973,37 @@ def confirm_over_report_route(
 
     body = _run(operation)
     cut = holder["result"].cut
-    body["released"] = [
-        {
-            "line_id": str(item.line.id), "lot_id": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
-            "name": item.line.name, "unit": item.line.unit, "quantity": _number(item.quantity),
-        }
-        for item in cut.released
-    ]
+    body["released"] = _released(cut)
     body["message"] = (
         f"Подтверждено {payload.pieces} шт сверх выданного: КБ теперь {body['request']['kb_quantity']} шт."
+        + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
+    )
+    return body
+
+
+@router.post("/{request_id}/close-remainder")
+def close_remainder_route(
+    request_id: UUID,
+    payload: VersionPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Закрыть остаток» of a «Выдана частично» kit (production stopped): the reserve not handed out goes back to its
+    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «КБ Выдана». Stale version → 409."""
+    holder: dict = {}
+
+    def operation() -> FulfillmentRequest:
+        holder["result"] = close_remainder(
+            VersionedFulfillmentCommand(request_id, payload.version, principal.actor, now), uow_factory(),
+        )
+        return holder["result"].request
+
+    body = _run(operation)
+    cut = holder["result"].cut
+    body["released"] = _released(cut)
+    body["message"] = (
+        f"Остаток закрыт: КБ {body['request']['kb_quantity']} шт — все выданы."
         + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
     )
     return body

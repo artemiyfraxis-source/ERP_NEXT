@@ -166,6 +166,12 @@ def portion_target(total: Decimal, pieces: int, kb_quantity: int, step: Decimal)
     return step * min(units, max(wanted, 0))
 
 
+def over_report_pieces(delivered: int, pieces_issued: int, pieces_waived: int) -> int:
+    """«Сдано больше, чем выдано» still to confirm: pieces the shop handed in beyond those issued AND those already
+    confirmed (`pieces_waived`) — the one definition the list, the API and the confirmation share. Never negative."""
+    return max(int(delivered) - int(pieces_issued) - int(pieces_waived), 0)
+
+
 def _natural(value: str) -> tuple:
     """«FRX.26.0000010» after «FRX.26.0000009» (the order lots are taken in, as `application._natural_key`)."""
     return tuple(
@@ -1179,8 +1185,9 @@ class FulfillmentRequest:
     def issue_portion(self, pieces: int) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
         """«Выдать на N шт»: the takes of `portion_plan` become issued lines (`FulfillmentLine.issue_part`), the rest of
         each line stays reserved under its id; waiting lines are untouched and picking goes on. «Выдана частично», or
-        «КБ Выдана» when the last pieces went (then every line is issued). The handout place is forgotten: what is
-        left goes back to picking. → (request, takes with the issued line ids)."""
+        «КБ Выдана» when the last pieces went (then every line is issued). The handout place stays while pieces are
+        left — the remainder of a kit sent to the handout still lies there — and is forgotten once the КБ is out.
+        → (request, takes with the issued line ids)."""
         takes = self.portion_plan(pieces)
         by_line = {take.line.id: take for take in takes}
         lines: list[FulfillmentLine] = []
@@ -1204,7 +1211,7 @@ class FulfillmentRequest:
             lines=tuple(lines),
             status=FulfillmentStatus.ISSUED if whole else FulfillmentStatus.PARTLY_ISSUED,
             pieces_issued=issued_pieces,
-            handout_location=None,
+            handout_location=None if whole else self.handout_location,
             shortfall_note=None,
             version=self.version + 1,
         ), tuple(done)
@@ -1223,7 +1230,13 @@ class FulfillmentRequest:
             )
         if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
             raise FulfillmentValidationError("Укажи, сколько штук подтвердить — целое число от 1")
-        over = max(int(delivered) - self.pieces_issued, 0)
+        over = self.over_reported(delivered)
+        if over == 0:
+            raise FulfillmentValidationError(
+                f"Сдано {int(delivered)} шт, выдано {self.pieces_issued} шт"
+                + (f", уже подтверждено {self.pieces_waived} шт" if self.pieces_waived else "")
+                + " — подтверждать нечего"
+            )
         if pieces > over:
             raise FulfillmentValidationError(
                 f"Сдано сверх выданного {over} шт — подтвердить {pieces} шт нельзя"
@@ -1282,16 +1295,60 @@ class FulfillmentRequest:
         if not lines:
             raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её")
         whole = reduced == self.pieces_issued
+        kept = tuple(lines)
+        if whole:
+            status = FulfillmentStatus.ISSUED
+        elif all(line.covered for line in kept):
+            # the cut took the last waiting need: a kit still being picked is complete now (as after the last pick)
+            status = self._picked_status(kept, touch=True)
+        else:
+            status = self.status
         return replace(
             self,
-            lines=tuple(lines),
+            lines=kept,
             kb_quantity=reduced,
             pieces_waived=self.pieces_waived + pieces,
-            status=FulfillmentStatus.ISSUED if whole else self.status,
+            status=status,
             handout_location=None if whole else self.handout_location,
             shortfall_note=None,
             version=self.version + 1,
         ), OverReportCut(released=tuple(released), waiting=cut_waiting, off_book=cut_off_book)
+
+    def over_reported(self, delivered: int) -> int:
+        """Pieces handed in by the shop that are neither issued nor confirmed yet (`over_report_pieces`)."""
+        return over_report_pieces(delivered, self.pieces_issued, self.pieces_waived)
+
+    def close_remainder(self) -> tuple[FulfillmentRequest, OverReportCut]:
+        """«Закрыть остаток» (owner 07.12.2026): production of a partly issued КБ stopped — what is not handed out is
+        not needed. Every line not issued goes: a lot line's reserve is released (the caller moves the lots, newest
+        ГРН first like the over-report cut), waiting / «нет на складе» and «есть, но не заведено» need is dropped.
+        The КБ becomes the pieces issued (pieces_waived unchanged) and the kit «КБ Выдана», so the usual return / close
+        follows. Issued lines and their write-offs stay as they are. Only from «Выдана частично»."""
+        if self.status is not FulfillmentStatus.PARTLY_ISSUED:
+            raise FulfillmentValidationError(
+                f"Закрыть остаток можно только у заявки «{FulfillmentStatus.PARTLY_ISSUED.value}», "
+                f"а заявка {self.number} — «{self.status.value}»"
+            )
+        kept = tuple(line for line in self.lines if line.issued > 0)
+        if not kept:  # PARTLY always has issued lines; a miss is a broken row, never a silent empty kit
+            raise FulfillmentValidationError(f"В заявке {self.number} нет выданных позиций — закрывать нечего")
+        dropped = [line for line in self.lines if line.issued == 0]
+        released = tuple(
+            ReleasedReserve(line=line, quantity=line.reserved)
+            for line in sorted((line for line in dropped if line.lot is not None and line.reserved > 0),
+                               key=_lot_order, reverse=True)
+        )
+        cut_waiting = sum((line.requirement for line in dropped if line.waiting), Decimal("0"))
+        cut_off_book = sum((line.requirement for line in dropped if line.off_book), Decimal("0"))
+        return replace(
+            self,
+            lines=kept,
+            kb_quantity=self.pieces_issued,
+            status=FulfillmentStatus.ISSUED,
+            handout_location=None,
+            shortfall_note=None,
+            version=self.version + 1,
+        ), OverReportCut(released=released, waiting=cut_waiting, off_book=cut_off_book)
 
     def _require_editable(self) -> None:
         if self.status in {

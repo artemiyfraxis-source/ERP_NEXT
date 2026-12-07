@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from uuid import UUID
 
 from app.modules.fulfillment.application import kit_key
-from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentRequest
+from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentRequest, over_report_pieces
 from app.modules.production.plan import kit_stage_key
 
 from .finished_goods import read_delivered
@@ -52,5 +52,6 @@ def delivered_pieces_reader(production_factory: Callable[[], object] | None) -> 
     return read
 
 
-def over_reported(delivered: int | None, pieces_issued: int) -> int | None:
-    return None if delivered is None else max(delivered - pieces_issued, 0)
+def over_reported(delivered: int | None, pieces_issued: int, pieces_waived: int) -> int | None:
+    """«Сдано больше, чем выдано» still to confirm (issued and already confirmed pieces subtracted); None — not read."""
+    return None if delivered is None else over_report_pieces(delivered, pieces_issued, pieces_waived)

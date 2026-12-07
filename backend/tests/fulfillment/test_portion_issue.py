@@ -20,16 +20,20 @@ from app.modules.fulfillment.application import (
     CreateFulfillmentCommand,
     DeleteFulfillmentCommand,
     IssuePortionCommand,
+    MarkReturnedCommand,
     OffBookCommand,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
     bind_arrived_lot,
     bind_lot,
     cancel_fulfillment,
+    close_issued,
+    close_remainder,
     confirm_over_report,
     create_fulfillment,
     delete_fulfillment,
     issue_portion,
+    mark_returned,
     portion_preview,
     set_absent,
     set_off_book,
@@ -273,6 +277,93 @@ def test_over_report_down_to_the_issued_pieces_closes_the_handout_and_never_to_z
     assert [(line.requirement, line.issued) for line in request.lines] == [(Decimal("2"), Decimal("2"))]
 
 
+def test_a_second_confirmation_counts_the_pieces_already_confirmed():
+    """Review of #1217: КБ 10, 4 issued, 6 handed in → 2 confirmed; the same 6 again must not shrink the КБ twice."""
+    request = _bind_all(_request(_line("Клемма", "20"), kb=10))
+    request, _ = request.issue_portion(4)
+    assert request.over_reported(6) == 2
+    request, _ = request.confirm_over_report(2, delivered=6)
+    assert (request.kb_quantity, request.pieces_waived, request.pieces_issued) == (8, 2, 4)
+    assert request.over_reported(6) == 0
+    with pytest.raises(FulfillmentValidationError, match="подтверждать нечего"):
+        request.confirm_over_report(1, delivered=6)
+    assert request.over_reported(7) == 1
+
+
+def test_over_report_that_cuts_the_last_waiting_need_completes_a_kit_being_picked():
+    request = _request(_line("Клемма", "10"), kb=5)  # 2 per piece
+    line = request.lines[0]
+    request = request.bind_line(line.id, _lot("FRX.26.0000001"), Decimal("6"))
+    assert request.status is FulfillmentStatus.UNDERFILLED
+    request, cut = request.confirm_over_report(2, delivered=2)  # КБ 5 → 3: need 6, the waiting 4 goes
+    assert cut.waiting == Decimal("4") and not cut.released
+    assert request.status is FulfillmentStatus.COMPLETE and request.fully_reserved
+
+
+def test_over_report_that_leaves_a_waiting_line_keeps_the_picking_status():
+    request = _request(_line("Клемма", "10"), kb=5)
+    request = request.bind_line(request.lines[0].id, _lot("FRX.26.0000001"), Decimal("2"))
+    request, _ = request.confirm_over_report(1, delivered=1)  # КБ 5 → 4: need 8, 6 still wait
+    assert request.status is FulfillmentStatus.UNDERFILLED
+
+
+def test_a_portion_from_the_handout_keeps_the_place_while_pieces_are_left():
+    request = _bind_all(_request(_line("Клемма", "6"))).mark_complete().mark_ready("1B3")
+    request, _ = request.issue_portion(1)
+    assert request.status is FulfillmentStatus.PARTLY_ISSUED and request.handout_location == "1B3"
+    request, _ = request.issue_portion(2)
+    assert request.status is FulfillmentStatus.ISSUED and request.handout_location is None
+
+
+# ── «Закрыть остаток» (domain) ────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_close_remainder_drops_every_line_not_issued_and_makes_the_kb_the_issued_pieces():
+    request = _request(_line("Клемма", "10"), _line("Провод", "5", "м"), kb=5)
+    clamp, wire = request.lines
+    request = request.bind_line(clamp.id, _lot("FRX.26.0000001"), Decimal("4"))
+    rest = next(item for item in request.lines if item.waiting and item.name == "Клемма")
+    request = request.bind_line(rest.id, _lot("FRX.26.0000002"), Decimal("4"))
+    request = request.mark_off_book(wire.id, Decimal("2"))
+    request, _ = request.issue_portion(2)  # Клемма 4 from …01, Провод 2 off-book
+    waiting = next(item for item in request.lines if item.waiting)
+    request = request.mark_absent(waiting.id, "Кладовщик", NOW)
+    issued_before = [line for line in request.lines if line.issued > 0]
+
+    closed, cut = request.close_remainder()
+
+    assert closed.status is FulfillmentStatus.ISSUED and closed.version == request.version + 1
+    assert (closed.kb_quantity, closed.pieces_issued, closed.pieces_waived, closed.pieces_left) == (2, 2, 0, 0)
+    assert closed.lines == tuple(issued_before)
+    assert [(item.line.lot.grn, item.quantity) for item in cut.released] == [("FRX.26.0000002", Decimal("4"))]
+    assert (cut.waiting, cut.off_book) == (Decimal("5"), Decimal("0"))  # Клемма 2 + Провод 3 waiting / absent
+
+
+def test_close_remainder_releases_newest_grn_first_and_keeps_pieces_waived():
+    request = _request(_line("Клемма", "12"), kb=4)
+    line = request.lines[0]
+    request = request.bind_line(line.id, _lot("FRX.26.0000001"), Decimal("6"))
+    rest = next(item for item in request.lines if item.waiting)
+    request = request.bind_line(rest.id, _lot("FRX.26.0000002"), Decimal("6"))
+    request, _ = request.issue_portion(1)  # 3 from …01
+    request, _ = request.confirm_over_report(1, delivered=2)  # КБ 4 → 3, cut 3 from …02
+    closed, cut = request.close_remainder()
+    assert [(item.line.lot.grn, item.quantity) for item in cut.released] == [
+        ("FRX.26.0000002", Decimal("3")), ("FRX.26.0000001", Decimal("3")),
+    ]
+    assert (closed.kb_quantity, closed.pieces_waived) == (1, 1)
+
+
+@pytest.mark.parametrize("status", [
+    FulfillmentStatus.NEW, FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.ISSUED,
+    FulfillmentStatus.DONE,
+])
+def test_close_remainder_is_refused_outside_partly_issued(status):
+    request = replace(_bind_all(_request(_line("Клемма", "6"))), status=status)
+    with pytest.raises(FulfillmentValidationError, match="Закрыть остаток можно только"):
+        request.close_remainder()
+
+
 # ── application over the database: stock, СПИСАНИЕ, replay, arrival ───────────────────────────────────────────────
 
 
@@ -435,3 +526,56 @@ def test_over_report_confirmation_releases_the_newest_grn_reserve(shop):
     finished = _portion(factory, result.request, 1)
     assert finished.status is FulfillmentStatus.ISSUED
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("0"), Decimal("5")), "FRX.26.0000002": (Decimal("0"), Decimal("1"))}
+
+
+def test_a_second_confirmation_with_the_same_delivered_changes_no_reserve(shop):
+    factory, lots = shop
+    request = _portion(factory, _kit(factory, lots), 1)  # reserve left: …01 2, …02 7
+    first = confirm_over_report(ConfirmOverReportCommand(
+        request_id=request.id, expected_version=request.version, pieces=2, delivered=3, actor=ACTOR, now=NOW,
+    ), factory()).request
+    stock = _stock(factory, lots)
+    with pytest.raises(FulfillmentValidationError, match="подтверждать нечего"):
+        confirm_over_report(ConfirmOverReportCommand(
+            request_id=first.id, expected_version=first.version, pieces=1, delivered=3, actor=ACTOR, now=NOW,
+        ), factory())
+    assert _stock(factory, lots) == stock
+    with factory() as uow:
+        stored = uow.fulfillment.get(first.id)
+    assert (stored.kb_quantity, stored.pieces_waived, stored.version) == (2, 2, first.version)
+
+
+def test_close_remainder_releases_every_reserve_and_the_kit_returns_or_closes_as_usual(shop):
+    factory, lots = shop
+    request = _portion(factory, _kit(factory, lots), 1)  # 3 from …01; reserve left: …01 2, …02 7
+    assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("2"), Decimal("3")), "FRX.26.0000002": (Decimal("7"), Decimal("0"))}
+
+    result = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
+
+    assert result.request.status is FulfillmentStatus.ISSUED
+    assert (result.request.kb_quantity, result.request.pieces_issued) == (1, 1)
+    assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("0"), Decimal("3")), "FRX.26.0000002": (Decimal("0"), Decimal("0"))}
+    assert len(_writeoffs(factory)) == 1  # the issued line's write-off stays, nothing new is posted
+    with factory() as uow:
+        stored = uow.fulfillment.get(request.id)
+        lot_reserved = sum((uow.warehouse.get(lot.id).reserved for lot in lots.values()), Decimal("0"))
+    pending = sum((line.reserved for line in stored.lines), Decimal("0"))
+    assert lot_reserved == pending == Decimal("0")
+    assert [(line.requirement, line.issued) for line in stored.lines] == [(Decimal("3"), Decimal("3"))]
+
+    with pytest.raises(ConcurrentFulfillmentUpdate):  # a double submit of the same version
+        close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
+    assert _stock(factory, lots)["FRX.26.0000002"] == (Decimal("0"), Decimal("0"))
+
+    returned = mark_returned(MarkReturnedCommand(
+        request_id=stored.id, expected_version=stored.version, actor=ACTOR, now=NOW, return_location="1A1",
+    ), factory())
+    assert returned.status is FulfillmentStatus.RETURNED
+
+
+def test_a_closed_remainder_can_be_closed_without_a_return(shop):
+    factory, lots = shop
+    request = _portion(factory, _kit(factory, lots), 2)
+    closed = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory()).request
+    done = close_issued(VersionedFulfillmentCommand(closed.id, closed.version, ACTOR, NOW), factory())
+    assert done.status is FulfillmentStatus.DONE and done.pieces_issued == done.kb_quantity == 2

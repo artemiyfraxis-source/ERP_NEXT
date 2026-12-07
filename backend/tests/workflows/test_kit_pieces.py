@@ -72,6 +72,13 @@ def test_delivered_is_read_by_the_kb_key_one_read_per_project(sessions):
 
 
 def test_over_reported_is_never_negative_and_null_without_a_reading():
-    assert over_reported(None, 2) is None
-    assert over_reported(5, 3) == 2
-    assert over_reported(2, 3) == 0
+    assert over_reported(None, 2, 0) is None
+    assert over_reported(5, 3, 0) == 2
+    assert over_reported(2, 3, 0) == 0
+
+
+def test_over_reported_subtracts_the_pieces_already_confirmed():
+    # КБ 10, 4 issued, 6 handed in, 2 confirmed → nothing left to confirm (review of #1217)
+    assert over_reported(6, 4, 2) == 0
+    assert over_reported(7, 4, 2) == 1
+    assert over_reported(5, 4, 2) == 0

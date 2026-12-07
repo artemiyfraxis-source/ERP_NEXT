@@ -12,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.modules.fulfillment import api as fulfillment_api
 from app.modules.fulfillment.application import BindLotCommand, CreateFulfillmentCommand, bind_lot, create_fulfillment
 from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
@@ -147,3 +148,69 @@ def test_over_report_confirmation_reads_delivered_pieces_and_releases_reserve(sh
     assert [(item["grn"], item["quantity"]) for item in body["released"]] == [("FRX.26.0000002", "6")]
     stale = client.post(f"/api/issues/{request.id}/confirm-over-report", json={"version": version, "pieces": 1})
     assert stale.status_code == 409
+
+
+def test_a_second_confirmation_is_refused_and_the_list_shows_nothing_left(shop, monkeypatch):
+    client, request, factory = shop
+    def delivered(requests, _factory):
+        return {item.id: 3 for item in requests}
+
+    monkeypatch.setattr(fulfillment_api, "delivered_pieces_for", delivered)
+    app.state.kit_delivered_reader = lambda kit: 3
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    version = issued.json()["request"]["version"]
+    listed = _listed(client)
+    assert (listed["ready_pieces"], listed["over_reported"]) == (3, 2)
+    confirmed = client.post(f"/api/issues/{request.id}/confirm-over-report", json={"version": version, "pieces": 2})
+    version = confirmed.json()["request"]["version"]
+    lot_ids = {line.lot.lot_id for line in request.lines if line.lot is not None}
+
+    def reserved() -> list[Decimal]:
+        with factory() as uow:
+            return sorted(uow.warehouse.get(lot_id).reserved for lot_id in lot_ids)
+
+    before = reserved()
+
+    again = client.post(f"/api/issues/{request.id}/confirm-over-report", json={"version": version, "pieces": 1})
+    assert again.status_code == 422 and "подтверждать нечего" in again.json()["detail"]
+    listed = _listed(client)
+    assert listed["version"] == version and listed["over_reported"] == 0
+    assert reserved() == before
+
+
+def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(shop, monkeypatch):
+    client, request, factory = shop
+    seen: list[str] = []
+
+    def delivered(requests, _factory):
+        requests = list(requests)
+        seen.extend(item.status.value for item in requests)
+        return {item.id: 1 for item in requests}
+
+    monkeypatch.setattr(fulfillment_api, "delivered_pieces_for", delivered)
+    refused = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": request.version})
+    assert refused.status_code == 422 and "Закрыть остаток можно только" in refused.json()["detail"]
+
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    version = issued.json()["request"]["version"]
+    app.dependency_overrides[authenticated_principal] = lambda: _principal({"fulfillment": "edit"})
+    assert client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version}).status_code == 403
+    app.dependency_overrides[authenticated_principal] = lambda: _principal(HANDOUT)
+
+    closed = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version})
+    assert closed.status_code == 200, closed.text
+    body = closed.json()
+    assert (body["request"]["status"], body["request"]["kb_quantity"], body["request"]["pieces_left"]) == ("КБ Выдана", 1, 0)
+    assert [(item["grn"], item["quantity"]) for item in body["released"]] == [
+        ("FRX.26.0000002", "7"), ("FRX.26.0000001", "2"),
+    ]
+    assert _writeoffs(factory) == 1
+    stale = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version})
+    assert stale.status_code == 409
+
+    seen.clear()
+    listed = _listed(client)
+    assert (listed["ready_pieces"], listed["over_reported"]) == (None, None)  # «КБ Выдана» takes no confirmation
+    assert seen == []  # production is not read for it
+    done = client.post(f"/api/issues/{request.id}/close", json={"version": body["request"]["version"]})
+    assert done.status_code == 200 and done.json()["request"]["status"] == "Готово"

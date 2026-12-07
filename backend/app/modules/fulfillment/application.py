@@ -1672,27 +1672,59 @@ def confirm_over_report(command: ConfirmOverReportCommand, uow: UnitOfWork) -> O
         request = _versioned(command.request_id, command.expected_version, uow)
         updated, cut = request.confirm_over_report(command.pieces, command.delivered)
         updated = updated.stamped(command.now)
-        lots: dict[UUID, StockLot] = {}
-        for item in cut.released:
-            lot_id = item.line.lot.lot_id
-            lot = lots.get(lot_id) or uow.warehouse.get(lot_id)
-            if lot is None:
-                raise KeyError(f"Warehouse lot not found: {lot_id}")
-            lots[lot_id] = lot.release_reserve(item.quantity)
-            uow.warehouse.add(lots[lot_id])
+        _release_cut(cut, uow)
         uow.fulfillment.add(updated)
         _audit(updated, "fulfillment.over_report_confirmed", command.actor, command.now, {
             "excess": command.pieces,
             "delivered": command.delivered,
             "pieces_issued": updated.pieces_issued,
             "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
-            "released": [
-                {"line_id": str(item.line.id), "lot": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
-                 "name": item.line.name, "unit": item.line.unit, "quantity": _display_number(item.quantity)}
-                for item in cut.released
-            ],
-            "cut_waiting": _display_number(cut.waiting),
-            "cut_off_book": _display_number(cut.off_book),
+            **_cut_brief(cut),
+            "status": updated.status.value,
+        }, uow)
+        _audit_auto_complete(request, updated, command.actor, command.now, uow)
+        uow.commit()
+        return OverReportResult(request=updated, cut=cut)
+
+
+def _release_cut(cut: OverReportCut, uow: UnitOfWork) -> None:
+    """Every lot reserve a cut took goes back to its lot (one shared lot map: two lines on one lot release in turn)."""
+    lots: dict[UUID, StockLot] = {}
+    for item in cut.released:
+        lot_id = item.line.lot.lot_id
+        lot = lots.get(lot_id) or uow.warehouse.get(lot_id)
+        if lot is None:
+            raise KeyError(f"Warehouse lot not found: {lot_id}")
+        lots[lot_id] = lot.release_reserve(item.quantity)
+        uow.warehouse.add(lots[lot_id])
+
+
+def _cut_brief(cut: OverReportCut) -> dict:
+    return {
+        "released": [
+            {"line_id": str(item.line.id), "lot": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
+             "name": item.line.name, "unit": item.line.unit, "quantity": _display_number(item.quantity)}
+            for item in cut.released
+        ],
+        "cut_waiting": _display_number(cut.waiting),
+        "cut_off_book": _display_number(cut.off_book),
+    }
+
+
+def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> OverReportResult:
+    """«Закрыть остаток» (owner 07.12.2026): a partly issued КБ whose production stopped becomes the pieces issued —
+    every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «КБ Выдана» and the
+    usual return / close follows. Issued lines and write-offs are untouched. A version that moved on → 409."""
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, cut = request.close_remainder()
+        updated = updated.stamped(command.now)
+        _release_cut(cut, uow)
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.remainder_closed", command.actor, command.now, {
+            "pieces_issued": updated.pieces_issued,
+            "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
+            **_cut_brief(cut),
             "status": updated.status.value,
         }, uow)
         uow.commit()

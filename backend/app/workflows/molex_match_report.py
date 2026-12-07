@@ -143,7 +143,9 @@ def _load(session: Session) -> tuple[list[_Entry], dict[str, dict]]:
                     used_article=kit_article(component.article, component.name)["art"],
                 ))
     requests = {str(row["id"]): row for row in _rows(session, FulfillmentRequestRow)}
-    open_statuses = {s.value for s in (FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE)}
+    open_statuses = {s.value for s in (
+        FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE, FulfillmentStatus.PARTLY_ISSUED,
+    )}
     for row in _rows(session, FulfillmentLineRow):
         request = requests[str(row["request_id"])]
         entries.append(_Entry(
