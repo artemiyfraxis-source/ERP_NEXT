@@ -65,8 +65,9 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   const id = request?.id ?? "";
   const version = request?.version ?? 0;
 
-  // Другая КБ или новая версия после обновления списка — число и предпросмотр заново.
-  useEffect(() => { setText(String(max)); setError(""); }, [id, max]);
+  // Другая КБ — число заново; после перечитывания списка введённое число и ошибка сервера остаются.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setText(String(max)); setError(""); }, [id]);
   useEffect(() => {
     setPreview(null);
     if (!id || !valid) return;
@@ -110,10 +111,10 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
         <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} onChange={(event) => setText(event.target.value)} /></label>
       <span className="muted">шт</span>
       <div className="fb-presets" role="group" aria-label="Быстрый выбор">
-        {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} onClick={() => setText(String(value))}>{value}</button>)}
-        <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} onClick={() => setText(String(max))}>все {max}</button>
+        {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} aria-pressed={pieces === value} onClick={() => setText(String(value))}>{value}</button>)}
+        <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
       </div>
-      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : `Введите число от 1 до ${max}`}</span>
+      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : `Введите число от 1 до ${max}`}</span>
     </div>
     <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
     <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>

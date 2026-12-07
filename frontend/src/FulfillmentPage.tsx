@@ -36,7 +36,7 @@ function ComponentLinks({ links = [] }: { links?: string[] }) {
 const MODES = {
   pick: {
     title: "Запросы на комплектацию",
-    stages: ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче"],
+    stages: ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "Выдана частично"],
     empty: "Заявок на комплектацию нет. Они появятся из состава производственного комплекта.",
   },
   give: {
@@ -88,7 +88,7 @@ function stageChips(mode: keyof typeof MODES | undefined, stages: string[]): Sta
   return mode === "pick" ? [{ label: TO_PICK_LABEL, stages: TO_PICK_STAGES, hint: "Не начата и недоукомплектован" }, ...single] : single;
 }
 
-const ALL_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "КБ Выдана", "КБ Возвращена"];
+const ALL_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "Выдана частично", "КБ Выдана", "КБ Возвращена"];
 
 type Mutate = (requestId: string, operation: () => Promise<unknown>) => Promise<void>;
 
