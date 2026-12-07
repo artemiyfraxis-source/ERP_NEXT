@@ -9,8 +9,10 @@
 которой нет изделия ни в одном неотменённом задании той же КБ (сопоставление КБ и задания — как `kit_stage_key`:
 нормализованный проект и позиция задания = КБ или кончается на «.КБ<n>» / «-КБ<n>»). Заказы 35 и 36 — отдельно
 (владелец 07.12). Изделий — floor(greatest(accepted, sent)); первые floor(sent) по k — «Отгружено», остальные —
-«Сдано на ГП». Первый k — 1 + наибольший k (проект, изделие) по ВСЕМ изделиям заданий (и отменённых) и по уже
-выданным здесь архивным номерам того же (проект, изделие): два изделия с одним номером не появятся. КБ, чей
+«Сдано на ГП». Первый k — 1 + наибольший занятый k префикса «FRX.<проект>.<изделие>»: по ВСЕМ изделиям заданий
+(и отменённых) — по проекту задания и по самому хранимому номеру (переименованный проект хранит старый префикс), по
+позициям изделий без k (этикетки по позиции до 0222 могли напечатать) и по уже выданным здесь архивным номерам. После
+заполнения миграция проверяет, что ни один архивный номер не совпал с номером изделия задания. КБ, чей
 последний номер длиннее 128 знаков, пропускается. Заполнение — одним INSERT … SELECT на КБ по ряду чисел
 (PostgreSQL generate_series, SQLite рекурсивный CTE), без цикла по изделиям; сводка печатается.
 
@@ -138,21 +140,39 @@ def _fill(bind) -> None:
                            sa.column("accepted", sa.Numeric(18, 6)), sa.column("sent", sa.Numeric(18, 6)))
     tasks_table = sa.table("production_tasks", sa.column("id", sa.Uuid()), sa.column("project", sa.String()),
                            sa.column("item", sa.String()), sa.column("status", sa.String()))
-    serials_table = sa.table("production_serials", sa.column("task_id", sa.Uuid()),
-                             sa.column("item_serial", sa.Integer()), sa.column("product_designation", sa.String()))
-    with_serials = set(bind.execute(sa.select(serials_table.c.task_id).distinct()).scalars())
+    serials_table = sa.table("production_serials", sa.column("task_id", sa.Uuid()), sa.column("position", sa.Integer()),
+                             sa.column("item_serial", sa.Integer()), sa.column("product_designation", sa.String()),
+                             sa.column("factory_number", sa.String()))
+    tasks = {row.id: row for row in bind.execute(sa.select(tasks_table))}
     live: dict[str, list[str]] = {}
-    for _id, project, item, status in bind.execute(sa.select(tasks_table)):
-        if status != CANCELLED and _id in with_serials:
-            live.setdefault(_normalize_project(project), []).append(item)
-    last_k: dict[tuple[str, str], int] = {}
-    for project, designation, k in bind.execute(
-            sa.select(tasks_table.c.project, serials_table.c.product_designation, sa.func.max(serials_table.c.item_serial))
-            .select_from(serials_table.join(tasks_table, tasks_table.c.id == serials_table.c.task_id))
-            .where(serials_table.c.item_serial.is_not(None))
-            .group_by(tasks_table.c.project, serials_table.c.product_designation)):
-        key = (factory_project(project), str(designation))
+    live_kb: set[tuple[str, str]] = set()
+    # The last k already taken per number prefix «FRX.<проект>.<изделие>» (upper case), from three sources:
+    # (a) the stored number itself — a renamed project keeps its old prefix (prod 07.12: 830К. holds FRX.831К.…);
+    # (b) the task's current project and the item's designation;
+    # (c) positions of items without k (labels printed by position before 0222, e.g. cancelled 708К. tasks) —
+    #     an archive number never repeats a number that may already be printed on a physical label.
+    last_k: dict[str, int] = {}
+
+    def take(prefix: str, k: int) -> None:
+        key = prefix.upper()
         last_k[key] = max(last_k.get(key, 0), int(k))
+
+    for task_id, position, k, designation, number in bind.execute(sa.select(
+            serials_table.c.task_id, serials_table.c.position, serials_table.c.item_serial,
+            serials_table.c.product_designation, serials_table.c.factory_number)):
+        task = tasks.get(task_id)
+        if task is None:
+            continue
+        if task.status != CANCELLED:
+            live.setdefault(_normalize_project(task.project), []).append(task.item)
+            if (kb := kb_designation(task.item)) is not None:
+                live_kb.add((_normalize_project(task.project), kb))
+        if k is not None:
+            take(f"FRX.{factory_project(task.project)}.{designation}", k)
+            if number and number.endswith(f".{k}"):
+                take(number[:-len(f".{k}")], k)
+        elif (kb := kb_designation(task.item)) is not None:
+            take(f"FRX.{factory_project(task.project)}.{kb}", position)
 
     now = datetime.now(UTC)
     skipped: Counter[str] = Counter()
@@ -176,15 +196,16 @@ def _fill(bind) -> None:
             reason = "позиция не КБ"
         elif not factory_project(good.project):
             reason = "нет проекта"
-        elif any(_same_kb(item, good.item_index) for item in live.get(_normalize_project(good.project), ())):
+        elif (_normalize_project(good.project), designation) in live_kb or any(
+                _same_kb(item, good.item_index) for item in live.get(_normalize_project(good.project), ())):
             skipped["есть изделия неотменённых заданий"] += 1
             continue
         pieces = math.floor(quantity)
         if reason is None:
-            key = (factory_project(good.project), designation)
+            key = f"FRX.{factory_project(good.project)}.{designation}".upper()
             first = last_k.get(key, 0) + 1
             last = first + pieces - 1
-            if len(f"FRX.{key[0]}.{designation}.{last}") > FACTORY_NUMBER_LIMIT:
+            if len(f"FRX.{factory_project(good.project)}.{designation}.{last}") > FACTORY_NUMBER_LIMIT:
                 reason = f"номер длиннее {FACTORY_NUMBER_LIMIT} знаков"
         if reason is not None:
             skipped[reason] += 1
@@ -200,6 +221,11 @@ def _fill(bind) -> None:
     rows = bind.execute(sa.text(f"SELECT count(*) FROM {TABLE}")).scalar_one()
     if rows != by_status[SHIPPED] + by_status[IN_STOCK]:
         raise RuntimeError(f"{TABLE}: записано {rows} изделий, ожидалось {sum(by_status.values())}")
+    # No constraint spans two tables: prove here that no archive number repeats an item number of a task.
+    clashes = bind.execute(sa.text(
+        f"SELECT count(*) FROM {TABLE} a JOIN production_serials s ON s.factory_number = a.factory_number")).scalar_one()
+    if clashes:
+        raise RuntimeError(f"{TABLE}: {clashes} архивных номеров совпали с номерами изделий заданий")
     print(f"0246_archive_factory_numbers: КБ с номерами {numbered}, изделий {rows} "
           f"(«{SHIPPED}» {by_status[SHIPPED]}, «{IN_STOCK}» {by_status[IN_STOCK]}); пропущено КБ: "
           + (", ".join(f"{name} — {count}" for name, count in sorted(skipped.items())) or "нет"))

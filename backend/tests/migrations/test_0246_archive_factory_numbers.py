@@ -131,3 +131,21 @@ def test_upgrade_numbers_every_shipped_piece_once_and_downgrade_drops_the_table(
         assert connection.execute(
             "SELECT name FROM sqlite_master WHERE name = 'production_archive_items'").fetchall() == []
         assert connection.execute("SELECT count(*) FROM finished_goods").fetchone() == (10,)
+
+
+def test_k_starts_after_renamed_prefixes_and_positions_printed_before_0222(database, capsys):
+    with sqlite3.connect(database) as connection:
+        # 830К. renamed: its items keep numbers FRX.831К.КБ1.1–2 (prod 07.12); a 831К. КБ1 shipped without items.
+        task = _task(connection, "830К.", "КБ1", serials=[(1, "КБ1"), (2, "КБ1")])
+        connection.execute("UPDATE production_serials SET factory_number = 'FRX.831К.КБ1.' || item_serial WHERE task_id = ?",
+                           (task,))
+        renamed = _good(connection, "831К.", "КБ1", 2, 2)
+        # A cancelled task printed labels by position (no k): positions 1–15 may be on physical items.
+        _task(connection, "708К.", "КБ3", status="Отменено", serials=[(None, None)] * 15)
+        printed = _good(connection, "708К.", "КБ3", 15, 15)
+
+    command.upgrade(_config(database), AFTER)
+
+    with sqlite3.connect(database) as connection:
+        assert [number for _k, number, *_ in _items(connection, renamed)] == ["FRX.831К.КБ1.3", "FRX.831К.КБ1.4"]
+        assert [k for k, *_ in _items(connection, printed)] == list(range(16, 31))
