@@ -1,0 +1,31 @@
+/* Доска «Запросы на комплектацию» / «Выдача со списанием»: основа — классы «Приёмки с производства» (productionIntake.css),
+   здесь только то, чего там нет. Цвета — токены ERP. */
+.board-columns.fb-columns { grid-template-columns: repeat(var(--fb-cols, 5), minmax(196px, 1fr)); }
+.board-column.is-context { background: color-mix(in srgb, var(--accent) 45%, var(--card)); }
+.board-column.is-context .board-column-head { background: transparent; }
+.fb-hint { padding: 0 12px 6px; font-size: 12px; }
+.board-group-head.is-late { color: var(--tone-danger); }
+.board-group-text .muted { font-weight: 400; font-size: 12px; }
+.fb-due { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fb-due.late { border-color: var(--tone-danger); background: color-mix(in srgb, var(--tone-danger) 10%, var(--card)); color: var(--tone-danger); font-weight: 600; }
+.fb-due.soon { border-color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 12%, var(--card)); color: var(--tone-warn); font-weight: 600; }
+.fb-progress { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-progress b { color: var(--foreground); }
+.fb-bar { display: flex; height: 6px; overflow: hidden; border-radius: 3px; background: var(--border); }
+.fb-bar-done { background: var(--tone-ok); }
+.fb-bar-absent { background: var(--tone-danger); }
+.fb-place { font-size: 12px; color: var(--muted-foreground); }
+.fb-place b { color: var(--foreground); }
+.fb-place .link-button { padding: 0; font-size: 12px; }
+.fb-lack { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fb-lack .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-lack .n { flex: none; }
+.todo.danger { background: color-mix(in srgb, var(--tone-danger) 8%, var(--card)); }
+.todo.danger .todo-who { color: var(--tone-danger); }
+.pill.danger { background: color-mix(in srgb, var(--tone-danger) 14%, var(--card)); color: var(--tone-danger); }
+.fb .kb-list td.n { text-align: left; }
+.fb-window-head { display: flex; justify-content: flex-end; padding: 8px 12px 0; }
+.page-head .seg-tabs { margin: 0; }
+.fb .board-card-act { max-width: 100%; white-space: normal; line-height: 1.25; }
+.fb-window-head { background: var(--card); border-radius: 8px 8px 0 0; padding-bottom: 0; }
+.fb-window-head + .panel { border-top-left-radius: 0; border-top-right-radius: 0; margin-top: 0; }

@@ -36,7 +36,7 @@ function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsVi
     <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;
 }
 
-function CardMenu({ items, label }: { items: MenuItem[]; label: string }) {
+export function CardMenu({ items, label }: { items: MenuItem[]; label: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
