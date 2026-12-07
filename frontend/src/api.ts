@@ -1,5 +1,5 @@
 import type { GrnInput, GrnPassport, MaterialOwner, QualityState } from "./grn";
-import type { CuttingGroup, CuttingSubmission, CuttingWorkResult, MarkingProgress } from "./cuttingGroups";
+import type { CuttingAssignOptions, CuttingGroup, CuttingSubmission, CuttingWorkResult, MarkingProgress } from "./cuttingGroups";
 import type { Sto, TdFinding, TdIssue, TdIssueInput, TdPrintModel } from "./tdTypes";
 
 export type AccessMode = "view" | "edit";
@@ -4612,6 +4612,14 @@ export const productionApi = {
     api<CuttingWorkResult>(`/api/production/cutting-groups/${groupId}/submit${behalfQuery(work.onBehalfOf)}`, {
       method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ version, rows }),
     }),
+  /** Combined group: pieces of one line (КБ × wire / tube / mark). Negative quantity returns them («Вернуть»). */
+  cuttingGroupLine: (groupId: string, body: { version: number; member_id: string; line_key: string; quantity: number }, work: WorkCall) =>
+    api<{ group: CuttingGroup }>(`/api/production/cutting-groups/${groupId}/line${behalfQuery(work.onBehalfOf)}`, {
+      method: "POST", headers: replayHeaders(work.key), body: JSON.stringify(body),
+    }),
+  cuttingGroupAssignOptions: (groupId: string) => api<CuttingAssignOptions>(`/api/production/cutting-groups/${groupId}/assign-options`),
+  assignCuttingGroup: (groupId: string, body: { version: number; operator_ids: string[]; requested_start?: string | null; machine_id?: string | null }) =>
+    api<{ group: CuttingGroup }>(`/api/production/cutting-groups/${groupId}/assign`, { method: "POST", body: JSON.stringify(body) }),
   cuttingDowntime: (groupId: string, version: number, action: "start" | "stop", payload: { reason?: string; comment?: string }, work: WorkCall) =>
     api<CuttingWorkResult>(`/api/production/cutting-groups/${groupId}/downtime/${action}${behalfQuery(work.onBehalfOf)}`, {
       method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ version, ...payload }),

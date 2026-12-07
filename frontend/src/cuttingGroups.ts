@@ -32,6 +32,32 @@ export interface CuttingMember {
   etk_url: string;
   /** Tube cuts of this КБ (group kind «tubes»): material, cut length, pieces. */
   tubes?: CuttingTube[];
+  /** Combined group (recipe_version 3): this КБ's own lines and whether all of them are done. */
+  lines?: CuttingLine[];
+  kb_done?: boolean;
+}
+
+export interface CuttingStrip { length_mm: number | null; mode: string }
+
+/** One piece type of a КБ in a combined group (wire / tube / mark): what to cut or print, how many, how many are done. */
+export interface CuttingLine {
+  member_id: string; task_id: string; task_number: string; item: string; item_name: string;
+  key: string; kind: CuttingKind;
+  setup_key: string; setup_change: boolean; setup_text: string;
+  art: string; name: string;
+  length_mm: number | null;
+  strip_a: CuttingStrip | null; strip_b: CuttingStrip | null;
+  text: string; place: string;
+  plan: number; done: number; left: number;
+  warnings: string[];
+}
+
+export interface CuttingMachine { model: string; label: string; unit_id: string | null; unit_label: string | null }
+export interface CuttingProgress { kb_done: number; kb_total: number; pieces_done: number; pieces_total: number }
+export interface CuttingAssignOptions {
+  operators: { id: string; name: string }[];
+  machines: { id: string; label: string; model: string }[];
+  default_machine_id: string | null;
 }
 
 export interface CuttingTube { material: string; length_mm: string | number; quantity: string | number }
@@ -58,6 +84,10 @@ export interface CuttingGroup {
   planned_finish: string | null;
   norm_seconds: number;
   rows: CuttingMember[];
+  /** Combined group (recipe_version 3) only; old groups lack them. */
+  machine?: CuttingMachine | null;
+  progress?: CuttingProgress;
+  lines?: CuttingLine[];
   session?: ProductionWorkSession | null;
   downtime?: { id: string; reason: string; reason_name: string; comment: string; started_at: string } | null;
 }
@@ -169,7 +199,8 @@ export const cuttingKindTitle: Record<CuttingKind, string> = { cut: "Резка 
 
 /** The card look: a kind group shows only its own table; an old mixed group (no kind, or a cut group that still carries
  *  label layouts from the pre-split «Заготовки» PF) keeps the single wide table with the label block. */
-export function cuttingLook(group: CuttingGroup): CuttingKind | "mixed" {
+export function cuttingLook(group: CuttingGroup): CuttingKind | "mixed" | "batch" {
+  if (group.recipe_version === 3) return "batch";
   if (group.kind === "labels" || group.kind === "tubes") return group.kind;
   if (group.kind === "cut" && cuttingRows(group).every((row) => !row.labels?.length)) return "cut";
   return "mixed";
@@ -177,6 +208,46 @@ export function cuttingLook(group: CuttingGroup): CuttingKind | "mixed" {
 
 export function cuttingRows(group: CuttingGroup): CuttingMember[] {
   return group.rows.filter((row) => row.membership_state === "active").sort((a, b) => a.position - b.position);
+}
+
+/** Lines of a combined group in server order (order_lines) — the group's flat list, else the active members' own. */
+export function batchLines(group: CuttingGroup): CuttingLine[] {
+  const active = new Set(cuttingRows(group).map((row) => row.id));
+  const all = group.lines ?? group.rows.flatMap((row) => row.lines ?? []);
+  return all.filter((line) => active.has(line.member_id));
+}
+
+export type BatchItem =
+  | { type: "setup"; key: string; text: string; pieces: number; positions: number }
+  | { type: "line"; key: string; line: CuttingLine };
+
+/** Table rows of the batch: a separator before each setup block (a line with `setup_change`), then its lines. The
+ *  filter «только невыполненные» and the search (КБ number, wire / tube / label text) keep a block's separator only
+ *  while some of its lines are shown; the separator counts the shown lines. */
+export function batchItems(lines: readonly CuttingLine[], options: { onlyOpen?: boolean; query?: string } = {}): BatchItem[] {
+  const words = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const blocks: CuttingLine[][] = [];
+  for (const line of lines) {
+    if (!blocks.length || line.setup_change) blocks.push([]);
+    blocks[blocks.length - 1].push(line);
+  }
+  const items: BatchItem[] = [];
+  for (const block of blocks) {
+    const shown = block.filter((line) => (!options.onlyOpen || line.left > 0) && words.every((word) =>
+      [line.item, line.art, line.name, line.text, line.item_name].join(" ").toLowerCase().includes(word)));
+    if (!shown.length) continue;
+    const head = block[0];
+    if ((head.setup_change || !items.length) && head.setup_text) items.push({ type: "setup", key: `setup:${head.member_id}:${head.key}`, text: head.setup_text,
+      pieces: shown.reduce((sum, line) => sum + line.plan, 0), positions: shown.length });
+    for (const line of shown) items.push({ type: "line", key: `${line.member_id}:${line.key}`, line });
+  }
+  return items;
+}
+
+/** «ПЗ-0085…ПЗ-0101» by task number order; one number when the group has one КБ. */
+export function taskRange(rows: readonly CuttingMember[]): string {
+  const numbers = rows.map((row) => row.task_number).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
+  return numbers.length < 2 ? numbers[0] ?? "" : `${numbers[0]}…${numbers[numbers.length - 1]}`;
 }
 
 /** Длина реза одной записью: «325», «325,00», 325 → «325». */

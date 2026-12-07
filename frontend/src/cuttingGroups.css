@@ -20,3 +20,31 @@
 .cutting-split { margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .cutting-split ul { margin: 4px 0 0; padding-left: 16px; }
 .cutting-group > .data-table { max-width: 720px; }
+/* Combined group (recipe v3, owner 07.12): facts strip, one dense list with setup separators. */
+.cutting-facts { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.cutting-facts div { display: flex; align-items: baseline; gap: 8px; }
+.cutting-facts dt { color: var(--muted-foreground); font-size: 13px; }
+.cutting-facts dd { margin: 0; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.cutting-bar { width: 140px; height: 6px; accent-color: var(--primary); }
+.cutting-batch { margin-top: 8px; }
+.cutting-batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.cutting-batch-bar input[type="search"] { width: 260px; }
+.cutting-batch-order { margin-left: auto; font-size: 12px; color: var(--muted-foreground); }
+.cutting-chip { border: 1px solid var(--border); border-radius: 999px; background: var(--accent); padding: 3px 12px; font-size: 13px; cursor: pointer; }
+.cutting-chip.on { border-color: var(--primary); background: var(--sheet-selected, var(--accent)); font-weight: 600; }
+table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cutting-batch-table th { text-align: left; padding: 6px 10px; font-weight: 600; font-size: 12px; color: var(--muted-foreground); border-bottom: 1px solid var(--border); background: var(--card); }
+.cutting-batch-table td { padding: 4px 10px; height: 32px; border-bottom: 1px solid var(--border); }
+.cutting-batch-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.cutting-batch-table tr.cutting-setup td { display: table-cell; background: var(--accent); font-weight: 600; height: 30px; }
+.cutting-setup-count { float: right; font-weight: 400; color: var(--muted-foreground); }
+.cutting-batch-table tr.cutting-line-done td { color: var(--muted-foreground); }
+.cutting-line-name { max-width: 420px; }
+.cutting-warn { margin-left: 8px; padding: 0 8px; border: 1px solid var(--warn-border, #f0b44c); border-radius: 999px; background: var(--warn-soft, #fff7e6); font-size: 12px; font-weight: 400; color: var(--tone-warn); white-space: nowrap; }
+.cutting-line-act { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.cutting-line-act input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.cutting-row-done { color: var(--tone-ok); font-weight: 600; }
+.cutting-assign { display: grid; gap: 12px; }
+.cutting-assign-sum { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.cutting-assign-date { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cutting-assign-date > span { width: 70px; color: var(--muted-foreground); }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cuttingProjects, cuttingRows, labelTotals, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type CuttingMember, type MarkingProgress } from "./cuttingGroups";
+import { batchItems, batchLines, cuttingLook, taskRange, type CuttingLine, cuttingProjects, cuttingRows, labelTotals, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type CuttingMember, type MarkingProgress } from "./cuttingGroups";
 
 const member = (index: number, extra: Partial<CuttingMember> = {}): CuttingMember => ({
   id: `m${index}`, task_id: `t${index}`, operation_id: `o${index}`, task_version: 1, task_number: `ПЗ-${index}`, project: "708К.",
@@ -88,5 +88,53 @@ describe("labelTotals", () => {
     const members = [member(0), member(1, { project: "709К." }), member(2)];
     const totals = labelTotals(members, progress([row("t0", 45, 15), row("t1", 45, 15), row("t2", 30, 10)]))!;
     expect(text(sharesText(totals.projects))).toBe("708К.: 50 шт; 709К.: 30 шт");
+  });
+});
+
+const line = (item: string, key: string, extra: Partial<CuttingLine> = {}): CuttingLine => ({
+  member_id: `m-${item}`, task_id: `t-${item}`, task_number: `ПЗ-${item}`, item, item_name: "Жгут", key, kind: "cut",
+  setup_key: "a", setup_change: false, setup_text: "", art: "HB4 0,75", name: "белый", length_mm: 220,
+  strip_a: { length_mm: 6, mode: "full" }, strip_b: { length_mm: 6, mode: "full" }, text: "", place: "",
+  plan: 4, done: 0, left: 4, warnings: [], ...extra,
+});
+
+describe("combined group lines", () => {
+  const lines = [
+    line("КБ4", "1:0", { setup_change: true, setup_text: "Заправьте HB4 0,75 белый", plan: 4, done: 4, left: 0 }),
+    line("КБ9", "1:0", { plan: 4 }),
+    line("КБ12", "2:0", { setup_change: true, setup_text: "Заправьте HB4 0,75 синий", plan: 8 }),
+  ];
+
+  it("looks like a batch for recipe version 3 whatever the kind", () => {
+    expect(cuttingLook({ recipe_version: 3, kind: "labels", rows: [] } as unknown as CuttingGroup)).toBe("batch");
+    expect(cuttingLook({ recipe_version: 2, kind: "labels", rows: [] } as unknown as CuttingGroup)).toBe("labels");
+  });
+
+  it("flattens member lines in member order when the group has no flat list, and drops cancelled КБ", () => {
+    const group = { recipe_version: 3, rows: [member(0, { lines: [lines[0]].map((l) => ({ ...l, member_id: "m0" })) }),
+      member(1, { membership_state: "cancelled", lines: [{ ...lines[1], member_id: "m1" }] })] } as unknown as CuttingGroup;
+    expect(batchLines(group).map((l) => l.item)).toEqual(["КБ4"]);
+    const flat = { ...group, lines: [{ ...lines[1], member_id: "m0" }, { ...lines[0], member_id: "m0" }] } as CuttingGroup;
+    expect(batchLines(flat).map((l) => l.item)).toEqual(["КБ9", "КБ4"]);
+  });
+
+  it("puts a separator before each setup block with its pieces and positions, keeping server order", () => {
+    const items = batchItems(lines);
+    expect(items.map((i) => i.type)).toEqual(["setup", "line", "line", "setup", "line"]);
+    expect(items[0]).toMatchObject({ text: "Заправьте HB4 0,75 белый", pieces: 8, positions: 2 });
+    expect(items[3]).toMatchObject({ text: "Заправьте HB4 0,75 синий", pieces: 8, positions: 1 });
+  });
+
+  it("filters to unfinished and searches by КБ or wire, dropping empty blocks", () => {
+    const open = batchItems(lines, { onlyOpen: true });
+    expect(open.filter((i) => i.type === "line")).toHaveLength(2);
+    expect(open[0]).toMatchObject({ type: "setup", pieces: 4, positions: 1 });
+    expect(batchItems(lines, { query: "кб12" }).map((i) => i.type)).toEqual(["setup", "line"]);
+    expect(batchItems(lines, { query: "нет такого" })).toEqual([]);
+  });
+
+  it("names the task range numerically", () => {
+    expect(taskRange([member(10, { task_number: "ПЗ-0101" }), member(2, { task_number: "ПЗ-0085" })])).toBe("ПЗ-0085…ПЗ-0101");
+    expect(taskRange([member(0)])).toBe("ПЗ-0");
   });
 });
