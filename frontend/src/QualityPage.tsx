@@ -16,19 +16,20 @@ import { BoxName } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
-import { QcBoardView, type QcTypeFilter } from "./QcBoard";
+import { QcBoardView } from "./QcBoard";
+import { QcProjectWindow } from "./QcProjectWindow";
 import { QcItemWindow } from "./QcItemWindow";
 import { QcTaskWindow } from "./QcTaskWindow";
 import { QcDecisionWindow, defectStandards, sectionLabel, vswrDefectCode } from "./QcRejectWindow";
 import { QualityMethods } from "./QualityMethods";
-import { qualityApi, type PassportQueue, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition } from "./qualityApi";
+import { qualityApi, type PassportQueue, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcDisposition, type QcProject } from "./qualityApi";
 import "./quality.css";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<boolean>;
 
-/** Старые вкладки ведут на доску (план ОТК v2 §3): «Замеры КСВН» — с фильтром «С КСВН», очередь и брак — на доску. */
-function urlFilter(): QcTypeFilter {
-  return new URLSearchParams(window.location.search).get("tab") === "vswr" ? "vswr" : "all";
+/** Старые вкладки ведут на доску (план ОТК v2 §3): «Замеры КСВН» — с заданиями КСВН, ещё не сданными в ОТК. */
+function urlShowVswr(): boolean {
+  return new URLSearchParams(window.location.search).get("tab") === "vswr";
 }
 
 type QualityTab = "board" | "methods";
@@ -65,7 +66,13 @@ export function QualityPage({ principal }: { principal: Principal }) {
   });
   const [deciding, setDeciding] = useState<{ group: QcBoardGroup; item?: QcBoardItem } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
-  const [initialFilter] = useState(urlFilter);
+  const [initialShowVswr] = useState(urlShowVswr);
+  // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
+  // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; snapshot?: QcProject } | null>(() => {
+    const code = new URLSearchParams(window.location.search).get("project");
+    return code === null ? null : { code, serial: "" };
+  });
   const [flow, setFlow] = useState(false);
   // «Доска · Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики» — «внутри ОТК»).
   const [tab, setTab] = useState<QualityTab>(urlTab);
@@ -131,22 +138,31 @@ export function QualityPage({ principal }: { principal: Principal }) {
   }
 
   const batchBox = batch?.box;
-  const windowOpen = Boolean(openItem || openTask || batch || deciding);
+  const projectData = openProject ? board?.projects?.find((entry) => entry.project === openProject.code) ?? openProject.snapshot ?? null : null;
+  const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
-    <header className="page-head"><h1>ОТК</h1></header>
-    <div className="seg-tabs" role="tablist" aria-label="Вид ОТК">
-      <button type="button" role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : undefined} onClick={() => pickTab("board")}>Доска</button>
-      <button type="button" role="tab" aria-selected={tab === "methods"} className={tab === "methods" ? "on" : undefined} onClick={() => pickTab("methods")}>Методики</button>
-    </div>
+    <header className="page-head qc-head"><h1>ОТК</h1>
+      <div className="seg-tabs" role="tablist" aria-label="Вид ОТК">
+        <button type="button" role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : undefined} onClick={() => pickTab("board")}>Доска</button>
+        <button type="button" role="tab" aria-selected={tab === "methods"} className={tab === "methods" ? "on" : undefined} onClick={() => pickTab("methods")}>Методики</button>
+      </div>
+      {tab === "board" && board && board.expired_instruments > 0 && <a className="qcb-si-alert" href="/?section=references&tab=ob_measuring">
+        СИ не действуют: <b className="tabular">{board.expired_instruments}</b> — открыть реестр</a>}
+    </header>
     {tab === "methods" && <QualityMethods />}
     {tab === "board" && <>
     {error && !windowOpen && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && !canQuality && !canEdit && <div className="empty">ОТК открыт вам только на просмотр.</div>}
-    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialFilter={initialFilter}
+    {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
-      onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })} onDecide={(group, item) => setDeciding({ group, item })} />}
+      onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
+      onOpenProject={(project, serial) => setOpenProject({ code: project.project, serial: serial ?? "", snapshot: project })}
+      onDecide={(group, item) => setDeciding({ group, item })} />}
+    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
+      close={() => setOpenProject(null)} onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
+      onOpenBatch={(group) => setBatch(group)} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
