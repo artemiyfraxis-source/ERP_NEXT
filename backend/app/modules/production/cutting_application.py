@@ -1233,7 +1233,8 @@ def _batch_view(group, members, rows, uow):
                         "marking": line.get("marking") or "", "text": line.get("text") or "",
                         "place": line.get("place") or "", "plan": _json_number(plan), "done": _json_number(done),
                         "left": _json_number(plan - done), "returnable": _json_number(returnable),
-                        "warnings": list(line.get("warnings") or [])})
+                        # Lines stored before #1218 still carry «режим зачистки» (generator never writes the mode).
+                        "warnings": [item for item in line.get("warnings") or [] if "режим зачистки" not in item]})
         row["kb_done"] = row["state"] == "done" or bool(own) and all(item["left"] == 0 for item in own)
         if member.state == "active":
             flat.extend(own)
