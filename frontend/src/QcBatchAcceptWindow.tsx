@@ -133,7 +133,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
             : { code: null, name: defect.name, location: defect.location.trim() })),
         };
       });
-      const value = await qualityApi.postBatchAccept(card.task.id, card.task.version, body);
+      const value = await qualityApi.postBatchAccept(card.task.id, card.task.version, body, card.items.map((item) => item.serial_id));
       setResult({ value, at: new Date().toISOString() });
       onAccepted?.();
     } catch (reason) {

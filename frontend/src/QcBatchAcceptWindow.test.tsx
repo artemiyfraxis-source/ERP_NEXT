@@ -78,7 +78,7 @@ it("posts the sifted payload with the task version and shows the done state", as
   expect(post).toHaveBeenCalledWith("t4", 7, [
     { serial_id: "s2", decision: "reject", defects: [{ code: "5.2.3", location: "конец Б" }] },
     { serial_id: "s3", decision: "rework", defects: [{ code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" }] },
-  ]);
+  ], ["s1", "s2", "s3"]);
   expect(await screen.findByText(/Партия принята \d\d\.\d\d \d\d:\d\d/)).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Брак: 1 шт. · Б-12");
   expect(screen.getByRole("status")).toHaveTextContent("Паспорт на партию отправлен на принтер ОТК");
@@ -95,7 +95,7 @@ it("accepts the whole batch when nothing is sifted and sends a free-text defect 
   fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "на конце А" } });
   fireEvent.click(screen.getByRole("button", { name: /^Принять 1 шт\./ }));
-  await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s1", decision: "rework", defects: [{ code: null, name: "Нет заглушки", location: "на конце А" }] }]));
+  await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s1", decision: "rework", defects: [{ code: null, name: "Нет заглушки", location: "на конце А" }] }], expect.any(Array)));
 });
 
 it("tells the inspector to reload on a 409", async () => {

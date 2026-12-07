@@ -228,8 +228,9 @@ export const qualityApi = {
   acceptBatch: (taskId: string, version?: number) =>
     api<{ accepted: number; serial_ids: string[]; passport: string }>(`/api/production/qc/tasks/${taskId}/accept-batch`, json({ version })),
   getBatchAccept: (taskId: string) => api<QcBatchAcceptCard>(`/api/production/qc/tasks/${taskId}/batch-accept`),
-  postBatchAccept: (taskId: string, version: number, sifted: QcBatchAcceptSifted[]) =>
-    api<QcBatchAcceptResult>(`/api/production/qc/tasks/${taskId}/batch-accept`, json({ version, sifted })),
+  /** `items` — изделия, которые контролёр видел в окне: другой набор на сервере — 409 «Партия изменилась». */
+  postBatchAccept: (taskId: string, version: number, sifted: QcBatchAcceptSifted[], items: string[]) =>
+    api<QcBatchAcceptResult>(`/api/production/qc/tasks/${taskId}/batch-accept`, json({ version, sifted, items })),
   printBatchPassport: (taskId: string, key: string) =>
     api<{ job: PassportPrintJob }>(`/api/production/qc/tasks/${taskId}/batch-passport/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>
