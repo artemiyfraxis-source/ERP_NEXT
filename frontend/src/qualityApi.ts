@@ -181,6 +181,29 @@ export interface QcVnaSessionInfo { id: string; mine: boolean; task_id: string |
 
 export interface QcReworkItem { serial_id: string; short: string; number: string; reason: string; attempt: number }
 
+/** «Принять партию» (07.12.2026): все сданные в ОТК изделия КБ с зав. номерами, кроме отсеянных (дефект, место, решение). */
+export interface QcBatchAcceptItem {
+  serial_id: string; number: string; position: number; handed_at: string | null;
+  values: Record<string, { text: string; bad: boolean }>;
+  /** Не null — изделие принять нельзя (негодный последний замер): оно отсеяно заранее. */
+  blocked: string | null;
+  suggest: { code: string; location: string } | null;
+}
+export interface QcBatchAcceptDefect { code: string; name: string; class: string; action: string; decision: "rework" | "reject"; quick: boolean }
+export interface QcBatchAcceptCard {
+  task: { id: string; number: string; version: number; project: string; kb: string; name: string };
+  control_text: string;
+  not_handed: number;
+  columns: Array<{ key: string; title: string }>;
+  items: QcBatchAcceptItem[];
+  defects: QcBatchAcceptDefect[];
+}
+export interface QcBatchAcceptSifted {
+  serial_id: string; decision: "rework" | "reject";
+  defects: Array<{ code: string | null; name?: string; location: string }>;
+}
+export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; defect_numbers: string[]; passport: string }
+
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
 export const qualityApi = {
@@ -204,6 +227,9 @@ export const qualityApi = {
   /** «Принять по выборке» / «Принять партию без проверки»: одно действие на задание, версия — с экрана. */
   acceptBatch: (taskId: string, version?: number) =>
     api<{ accepted: number; serial_ids: string[]; passport: string }>(`/api/production/qc/tasks/${taskId}/accept-batch`, json({ version })),
+  getBatchAccept: (taskId: string) => api<QcBatchAcceptCard>(`/api/production/qc/tasks/${taskId}/batch-accept`),
+  postBatchAccept: (taskId: string, version: number, sifted: QcBatchAcceptSifted[]) =>
+    api<QcBatchAcceptResult>(`/api/production/qc/tasks/${taskId}/batch-accept`, json({ version, sifted })),
   printBatchPassport: (taskId: string, key: string) =>
     api<{ job: PassportPrintJob }>(`/api/production/qc/tasks/${taskId}/batch-passport/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>

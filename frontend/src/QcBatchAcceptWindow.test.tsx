@@ -1,0 +1,114 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "./api";
+import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
+import { qualityApi, type QcBatchAcceptCard } from "./qualityApi";
+
+const defects = [
+  { code: "5.8.1", name: "КСВН вне нормы", class: "Критический", action: "Переделать", decision: "rework", quick: true },
+  { code: "5.2.3", name: "Порез диэлектрика", class: "Значительный", action: "Брак, изолятор", decision: "reject", quick: true },
+  { code: "5.9.9", name: "Редкий дефект", class: "Значительный", action: "Переделать", decision: "rework", quick: false },
+] as QcBatchAcceptCard["defects"];
+
+function makeCard(extra: Partial<QcBatchAcceptCard> = {}): QcBatchAcceptCard {
+  return {
+    task: { id: "t4", number: "ПЗ-0412", version: 7, project: "831К.", kb: "КБ4", name: "Кабельная сборка SMA" },
+    control_text: "КСВН ≤ 1,70 — 1 из 10", not_handed: 0, columns: [{ key: "vswr", title: "КСВН" }],
+    items: [
+      { serial_id: "s1", number: "FRX.831К.КБ4.1", position: 1, handed_at: "2026-12-05T12:25:00+03:00", values: { vswr: { text: "1,41", bad: false } }, blocked: null, suggest: null },
+      { serial_id: "s2", number: "FRX.831К.КБ4.2", position: 2, handed_at: "2026-12-05T12:30:00+03:00", values: {}, blocked: null, suggest: null },
+      { serial_id: "s3", number: "FRX.831К.КБ4.3", position: 3, handed_at: "2026-12-05T12:35:00+03:00", values: { vswr: { text: "1,82", bad: true } },
+        blocked: "последний замер КСВН негоден", suggest: { code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" } },
+    ],
+    defects, ...extra,
+  };
+}
+
+const show = (card = makeCard()) => {
+  vi.spyOn(qualityApi, "getBatchAccept").mockResolvedValue(card);
+  const close = vi.fn(); const onAccepted = vi.fn();
+  render(<QcBatchAcceptWindow taskId="t4" close={close} onAccepted={onAccepted} />);
+  return { close, onAccepted };
+};
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+it("pre-sifts a blocked item with the suggested defect and location and keeps it from being un-sifted", async () => {
+  show();
+  const box = await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.3" });
+  expect(box).toBeChecked();
+  expect(box).toBeDisabled();
+  expect(box).toHaveAttribute("title", "последний замер КСВН негоден");
+  const row = screen.getByRole("row", { name: /FRX\.831К\.КБ4\.3/ });
+  expect(row).toHaveTextContent("5.8.1 КСВН вне нормы");
+  expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("1,82 при 5 940 МГц > 1,70");
+  expect(within(row).getByText("1,82").closest("td")).toHaveClass("tone-danger");
+  expect(within(screen.getByRole("row", { name: /КБ4\.2/ })).getByText("—")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять 2 шт. · доработка 1 · брак 0" })).toBeEnabled();
+});
+
+it("sifts by scan, reports an unknown number and requires a location before the submit is enabled", async () => {
+  show();
+  const scan = await screen.findByLabelText("Номер изделия для отсева");
+  expect(scan).toHaveFocus();
+  fireEvent.change(scan, { target: { value: "FRX.831К.КБ4.9" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(await screen.findByText("Нет среди сданных в ОТК: FRX.831К.КБ4.9")).toBeInTheDocument();
+  fireEvent.change(scan, { target: { value: "frx.831к.кб4.2" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" })).toBeChecked();
+  expect(screen.getByText("у FRX.831К.КБ4.2 не выбран дефект")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
+  expect(screen.getByRole("button", { name: "Брак", pressed: true })).toBeInTheDocument();
+  expect(screen.getByText("у FRX.831К.КБ4.2 не указано, где дефект")).toBeInTheDocument();
+  const submit = screen.getByRole("button", { name: /^Принять 1 шт\./ });
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
+  expect(submit).toBeEnabled();
+});
+
+it("posts the sifted payload with the task version and shows the done state", async () => {
+  const { onAccepted } = show();
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 1, defect_numbers: ["Б-12"], passport: "printed" });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" }));
+  fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
+  fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 шт. · доработка 1 · брак 1" }));
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(post).toHaveBeenCalledWith("t4", 7, [
+    { serial_id: "s2", decision: "reject", defects: [{ code: "5.2.3", location: "конец Б" }] },
+    { serial_id: "s3", decision: "rework", defects: [{ code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" }] },
+  ]);
+  expect(await screen.findByText(/Партия принята \d\d\.\d\d \d\d:\d\d/)).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Брак: 1 шт. · Б-12");
+  expect(screen.getByRole("status")).toHaveTextContent("Паспорт на партию отправлен на принтер ОТК");
+  expect(onAccepted).toHaveBeenCalled();
+});
+
+it("accepts the whole batch when nothing is sifted and sends a free-text defect with a null code", async () => {
+  show(makeCard({ items: makeCard().items.slice(0, 2) }));
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, defect_numbers: [], passport: "" });
+  expect(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Другая причина…" }));
+  fireEvent.change(screen.getByLabelText("Своя причина дефекта"), { target: { value: "Нет заглушки" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+  fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "на конце А" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Принять 1 шт\./ }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s1", decision: "rework", defects: [{ code: null, name: "Нет заглушки", location: "на конце А" }] }]));
+});
+
+it("tells the inspector to reload on a 409", async () => {
+  show(makeCard({ items: makeCard().items.slice(0, 2) }));
+  vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValue(new ApiError("Задание изменилось", 409));
+  fireEvent.click(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Задание изменилось — обновите окно");
+  const load = vi.mocked(qualityApi.getBatchAccept);
+  fireEvent.click(screen.getByRole("button", { name: "Обновить окно" }));
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+});
+
+it("notes items the shop has not handed in yet", async () => {
+  show(makeCard({ not_handed: 3 }));
+  expect(await screen.findByText(/ещё не сданы цехом/)).toHaveTextContent("ещё не сданы цехом: 3 шт.");
+});
