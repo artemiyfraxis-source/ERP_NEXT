@@ -2,26 +2,28 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<title>Ресурсное планирование — доска мастера, макет 07.12.2026 (v2)</title>
+<title>Ресурсное планирование — Гант по людям, макет 07.12.2026 (v3)</title>
 <style>
 :root {
   --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --primary-soft: #e3f5f1; --primary-ink: #0b7a6c;
   --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
-  --warn-soft: #fff7e6; --danger-soft: #fdecea; --info: #1d4ed8; --info-soft: #eef4ff; --seg-bg: #e9eeee; --seg-fg: #4b5a58;
-  --table-head: #f3f6f6; --table-head-fg: #3d4a5c; --sheet-line: #e7ebee;
-  --load-ok: #5fb8a9; --load-full: #d39a2c; --load-over: #c94b43;
+  --danger-soft: #fdecea; --info: #1d4ed8; --seg-bg: #e9eeee; --seg-fg: #4b5a58;
+  --table-head: #f3f6f6; --table-head-fg: #3d4a5c; --sheet-line: #e7ebee; --off: #eef1f1;
+  --p1: #d9f1ec; --p1b: #8fd3c6; --p1t: #0b4f46;
+  --p2: #e6edfd; --p2b: #a9c0f5; --p2t: #1e3a8a;
+  --p3: #efe7fb; --p3b: #c5aef0; --p3t: #4c1d95;
+  --p4: #fdf1dc; --p4b: #ebc988; --p4t: #7a4a06;
   font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); font-size: 14px; }
-.num { font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted-foreground); }
 button { font: inherit; cursor: pointer; }
 .primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 6px 14px; font-weight: 600; font-size: 13px; line-height: 20px; white-space: nowrap; }
 .primary { color: #fff; background: var(--primary); }
 .secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
 .small { padding: 3px 10px; font-size: 12px; }
-.link { border: 0; background: none; color: var(--primary-ink); font-weight: 600; padding: 0; font-size: 13px; }
+.link { border: 0; background: none; color: var(--primary-ink); font-weight: 600; padding: 0; font-size: 12px; }
 
 .shell { display: flex; min-height: 100vh; }
 .sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); padding: 18px 12px; }
@@ -40,98 +42,92 @@ button { font: inherit; cursor: pointer; }
 .seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); }
 .seg-tabs button { border: 0; border-radius: 9px; padding: 5px 12px; background: transparent; color: var(--seg-fg); font-size: 13px; font-weight: 600; }
 .seg-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,26,24,.12); }
+.seg-tabs.mini { padding: 3px; border-radius: 9px; } .seg-tabs.mini button { padding: 3px 10px; font-size: 12px; border-radius: 7px; }
 
-.panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
-.p-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+.layout { display: grid; grid-template-columns: 1fr 340px; gap: 12px; align-items: start; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.p-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; flex-wrap: wrap; }
 .p-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .p-head .sp { flex: 1; }
 .count { color: var(--muted-foreground); font-size: 13px; }
+.period { font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; }
 
-/* Полоса монтажников */
-.people { margin-bottom: 12px; }
-.people .p-head { padding-bottom: 8px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 0 16px 12px; }
-.tile { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
-.tile b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile .bar { height: 5px; border-radius: 3px; background: #eceff0; overflow: hidden; margin: 4px 0 2px; }
-.tile .bar i { display: block; height: 100%; background: var(--load-ok); }
-.tile .bar i.full { background: var(--load-full); }
-.tile .v { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.tile.off { background: #f6f7f8; color: var(--muted-foreground); }
-.tile.off b { color: var(--muted-foreground); }
+/* Гант по людям */
+.g { position: relative; border-top: 1px solid var(--border); }
+.g-row { display: grid; grid-template-columns: 172px 1fr; border-bottom: 1px solid var(--sheet-line); }
+.g-row:last-child { border-bottom: 0; }
+.g-name { padding: 6px 8px 6px 16px; border-right: 1px solid var(--border); min-width: 0; }
+.g-name b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-name small { color: var(--muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums; }
+.g-name small.lo { color: var(--tone-warn); font-weight: 600; }
+.g-lane { position: relative; height: 46px; background-image: linear-gradient(to right, var(--sheet-line) 1px, transparent 1px); background-size: 20% 100%; }
+.g-row.head .g-name { font-size: 12px; color: var(--table-head-fg); background: var(--table-head); display: flex; align-items: center; }
+.g-row.head .g-lane { height: 38px; background-color: var(--table-head); display: grid; grid-template-columns: repeat(5, 1fr); background-image: none; }
+.g-day { text-align: center; font-size: 12px; color: var(--table-head-fg); line-height: 15px; padding-top: 4px; border-left: 1px solid var(--sheet-line); }
+.g-day b { display: block; font-size: 13px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.g-day.today { box-shadow: inset 0 -3px var(--primary); color: var(--primary-ink); }
+.g-day.today b { color: var(--primary-ink); }
+.past { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(240, 242, 243, .55); pointer-events: none; }
+.now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--tone-danger); z-index: 2; }
+.now-tag { position: absolute; top: 2px; transform: translateX(-50%); background: var(--tone-danger); color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 4px; z-index: 3; font-variant-numeric: tabular-nums; }
+.bar { position: absolute; top: 6px; bottom: 6px; border-radius: 6px; border: 1px solid; padding: 2px 7px; font-size: 11px; line-height: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.bar b { font-weight: 700; }
+.bar .s { display: block; overflow: hidden; text-overflow: ellipsis; }
+.bar.p1 { background: var(--p1); border-color: var(--p1b); color: var(--p1t); }
+.bar.p2 { background: var(--p2); border-color: var(--p2b); color: var(--p2t); }
+.bar.p3 { background: var(--p3); border-color: var(--p3b); color: var(--p3t); }
+.bar.p4 { background: var(--p4); border-color: var(--p4b); color: var(--p4t); }
+.bar.done { opacity: .55; }
+.bar.run { box-shadow: inset 3px 0 currentColor; }
+.bar.late { background: var(--danger-soft); border-color: #f0a39b; color: var(--tone-danger); }
+.bar.sel { outline: 2px solid var(--foreground); outline-offset: 1px; }
+.bar.ghost { background: repeating-linear-gradient(135deg, #d6f3ee 0 6px, #fff 6px 12px); border: 2px dashed var(--primary); color: var(--primary-ink); }
+.absent { position: absolute; inset: 6px 4px; border-radius: 6px; background: repeating-linear-gradient(135deg, var(--off) 0 4px, #fff 4px 8px); color: var(--muted-foreground); font-style: italic; font-size: 12px; display: flex; align-items: center; padding-left: 10px; }
+.g-row.target .g-lane { background-color: #f4fbfa; }
+.g-row.target .g-name { box-shadow: inset 3px 0 var(--primary); }
+.g-row.noskill .g-name b, .g-row.noskill .g-name small { color: #a2abad; }
+.g-row.noskill .g-lane { opacity: .45; }
+.legend { display: flex; gap: 16px; padding: 10px 16px; font-size: 12px; color: var(--muted-foreground); flex-wrap: wrap; border-top: 1px solid var(--border); align-items: center; }
+.legend i { display: inline-block; width: 16px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; border: 1px solid; }
 
-/* Таблица КБ */
-.toolbar { display: flex; gap: 8px; align-items: center; padding: 0 16px 12px; }
-.search { width: 300px; height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 13px; color: var(--muted-foreground); display: flex; align-items: center; }
-.fchip { border: 1px solid var(--border); background: var(--card); border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; color: var(--seg-fg); }
-.fchip.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-ink); }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-thead th { background: var(--table-head); color: var(--table-head-fg); font-weight: 500; font-size: 12px; text-align: left; padding: 0 10px; height: 30px; border-bottom: 1px solid var(--border); border-top: 1px solid var(--border); white-space: nowrap; }
-tbody td { padding: 0 10px; height: 36px; border-bottom: 1px solid var(--sheet-line); white-space: nowrap; }
-th.n, td.n { text-align: right; font-variant-numeric: tabular-nums; }
-.kbt tbody tr:hover td { background: #eef6f4; cursor: pointer; }
-.kbt td.kb { font-weight: 700; }
-.kbt td.name { max-width: 0; overflow: hidden; text-overflow: ellipsis; width: 34%; }
-.prog { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.prog .bar { width: 80px; height: 6px; border-radius: 3px; background: #eceff0; overflow: hidden; }
-.prog .bar i { display: block; height: 100%; background: var(--primary); }
-.who { color: var(--foreground); }
-.dl { font-weight: 600; font-variant-numeric: tabular-nums; }
-.dl.late { color: var(--tone-danger); } .dl.soon { color: var(--tone-warn); }
-.note-warn { color: var(--tone-warn); font-weight: 600; font-size: 12px; }
-.note-new { color: var(--info); font-size: 12px; }
-tr.na td { color: #8a9396; }
-.foot { padding: 10px 16px; font-size: 13px; color: var(--muted-foreground); display: flex; gap: 16px; border-top: 1px solid var(--border); }
-.foot b { color: var(--foreground); }
-.tag { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; }
-.t-danger { background: var(--danger-soft); color: var(--tone-danger); }
-.t-warn { background: var(--warn-soft); color: var(--tone-warn); }
+/* Поповер */
+.pop { position: absolute; z-index: 4; width: 380px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0,26,24,.18); padding: 12px 14px; font-size: 13px; }
+.pop h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.pop .l { color: var(--muted-foreground); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.pop .l b { color: var(--foreground); font-weight: 600; }
+.pop .acts { display: flex; gap: 8px; margin-top: 10px; }
+.pop .warn { color: var(--tone-danger); font-weight: 600; font-size: 12px; margin-top: 4px; }
+.pop .ok { color: var(--tone-ok); font-weight: 600; font-size: 12px; margin-top: 4px; }
 
-/* Окно КБ */
-.overlay { position: fixed; inset: 0; background: rgba(0, 26, 24, .32); display: flex; justify-content: center; align-items: flex-start; padding: 32px 24px; z-index: 5; }
-.win { width: min(1180px, 100%); max-height: calc(100vh - 64px); display: flex; flex-direction: column; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,26,24,.25); }
-.win-head { display: flex; align-items: flex-start; gap: 16px; padding: 16px 20px 12px; border-bottom: 1px solid var(--border); }
-.win-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
-.win-head .sub { color: var(--muted-foreground); font-size: 13px; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.win-head .x { margin-left: auto; border: 0; background: none; font-size: 22px; line-height: 22px; color: var(--muted-foreground); }
-.win-body { padding: 16px 20px 20px; overflow: auto; flex: 1; }
-.whole { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 16px; flex-wrap: wrap; }
-.whole h3 { margin: 0; font-size: 14px; font-weight: 600; }
-.whole.on { border-color: var(--primary); background: #f4fbfa; }
-.field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12px; position: relative; }
-.in { border: 1px solid var(--border); border-radius: 8px; height: 32px; padding: 0 10px; display: inline-flex; align-items: center; color: var(--foreground); font-size: 13px; font-variant-numeric: tabular-nums; background: #fff; min-width: 70px; }
-.in.sel::after { content: "▾"; margin-left: auto; padding-left: 10px; color: var(--muted-foreground); font-size: 10px; }
-.in.empty { color: #9aa3a6; }
-.in.focus { border-color: var(--primary); box-shadow: 0 0 0 2px #bfe9e2; }
-.until { font-size: 13px; font-variant-numeric: tabular-nums; }
-.until b { font-weight: 600; }
-.or { text-align: center; color: var(--muted-foreground); font-size: 12px; margin: -4px 0 8px; }
-.sec-title { display: flex; align-items: baseline; gap: 12px; margin: 0 0 8px; }
-.sec-title h3 { margin: 0; font-size: 14px; font-weight: 600; }
-.wt { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.wt thead th { border-top: 0; }
-.wt tbody td { height: 44px; }
-.wt td.kind { font-weight: 600; }
-.wt td.kind .tw { display: inline-block; width: 16px; color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
-.wt tr.open td { background: #fafbfb; }
-.wt tr.sub td { height: 28px; font-size: 12px; color: #3d4a5c; background: #fcfdfd; }
-.wt tr.sub td:first-child { padding-left: 36px; }
-.wt tr.done td { color: #8a9396; }
-.wt td .in { height: 30px; }
-.win-foot { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--border); background: #fafbfb; border-radius: 0 0 12px 12px; }
-.win-foot .sp { flex: 1; }
-.win-foot .sum { font-size: 13px; }
-.okline { color: var(--tone-ok); font-size: 12px; font-weight: 600; }
-
-/* Выпадающий список людей */
-.dd { position: absolute; top: 36px; left: 0; z-index: 3; width: 360px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,26,24,.16); padding: 4px; color: var(--foreground); }
-.dd .o { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
-.dd .o small { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums; }
-.dd .o .h { font-variant-numeric: tabular-nums; font-weight: 600; }
-.dd .o.hi { background: var(--primary-soft); }
-.dd .o.no { color: #9aa3a6; } .dd .o.no small { color: var(--tone-danger); }
-.dd .cap { padding: 6px 10px 2px; color: var(--muted-foreground); font-size: 11px; }
-@media (max-width: 1450px) { .kbt td.name { width: 26%; } .search { width: 220px; } }
+/* Лоток «Не назначено» */
+.tray .p-head { padding-bottom: 8px; }
+.search { margin: 0 12px 8px; height: 30px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 13px; color: var(--muted-foreground); display: flex; align-items: center; }
+.kbl { border-top: 1px solid var(--border); max-height: 610px; overflow: auto; }
+.kb { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 8px; padding: 7px 12px; border-bottom: 1px solid var(--sheet-line); font-size: 13px; cursor: pointer; align-items: baseline; }
+.kb:hover { background: #f4f8f8; }
+.kb .tw { color: var(--muted-foreground); font-size: 10px; }
+.kb .n { font-weight: 700; }
+.kb .dl { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kb .dl.late { color: var(--tone-danger); } .kb .dl.soon { color: var(--tone-warn); } .kb .dl.ok { color: var(--muted-foreground); }
+.kb small { grid-column: 2 / -1; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.kb small .w { color: var(--tone-warn); font-weight: 600; }
+.kb.open { background: #f4fbfa; box-shadow: inset 3px 0 var(--primary); }
+.kb.na { cursor: default; } .kb.na .n { color: #8a9396; }
+.kind { display: grid; grid-template-columns: 18px 1fr auto; gap: 0 6px; align-items: center; padding: 5px 12px 5px 24px; font-size: 12px; border-bottom: 1px solid var(--sheet-line); background: #fbfcfc; }
+.kind b { font-weight: 600; font-size: 12px; }
+.kind span.h { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.kind.on { background: var(--primary-soft); }
+.st { display: grid; grid-template-columns: 18px 26px 1fr auto; gap: 0 4px; align-items: center; padding: 3px 12px 3px 24px; font-size: 12px; border-bottom: 1px solid var(--sheet-line); }
+.st .no { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.st .h { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.st.on { background: #effaf7; }
+.ck { width: 14px; height: 14px; border: 1.5px solid #9aa6a8; border-radius: 4px; display: inline-block; background: #fff; position: relative; }
+.ck.on { background: var(--primary); border-color: var(--primary); }
+.ck.on::after { content: ""; position: absolute; left: 3.5px; top: 0.5px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.drag { margin: 8px 12px; padding: 8px 10px; border-radius: 8px; background: var(--primary-soft); color: var(--primary-ink); font-size: 12px; font-weight: 600; }
+.tray-foot { padding: 10px 12px; font-size: 12px; color: var(--muted-foreground); border-top: 1px solid var(--border); line-height: 18px; }
+.tray-foot b { color: var(--foreground); }
+@media (max-width: 1450px) { .layout { grid-template-columns: 1fr 300px; } .g-row { grid-template-columns: 150px 1fr; } }
 </style>
 </head>
 <body>
@@ -149,13 +145,26 @@ tr.na td { color: #8a9396; }
   <main class="workspace" id="app"></main>
 </div>
 <script>
-const S = new URLSearchParams(location.search).get("s") || "list";
+const S = new URLSearchParams(location.search).get("s") || "main";
 const fmt = (n) => String(Math.round(n * 10) / 10).replace(".", ",");
+const WEEK = 40;           // рабочих часов в неделе, ось Ганта — рабочее время пн 08:00 … пт 17:00
+const NOW = 5.33;          // пн 07.12 14:20
+const pct = (h) => `${h / WEEK * 100}%`;
+const PC = { "663К.2": "p1", "663К.3": "p2", "713К.4": "p3", "719К.3": "p4" };
 
-/* Свободные часы на неделе 07.12–11.12 (из 40). */
+/* [начало, длительность в рабочих часах, проект, КБ, что делает, особое] */
 const PEOPLE = [
-  ["Петров Алексей", 15.5], ["Смирнова Елена", 30], ["Кузнецов Илья", 7.5], ["Соколова Мария", 18.5], ["Попов Дмитрий", null],
-  ["Лебедева Ольга", 36], ["Морозов Сергей", 3], ["Волкова Наталья", 32], ["Новиков Павел", 29.5], ["Фёдорова Татьяна", 40], ["Орлов Виктор", 18],
+  { n: "Петров Алексей", w: [[0, 8, "663К.2", "КБ5", "опрессовка"], [8, 8, "713К.4", "КБ2", "этапы 1–9 · резка"], [16, 8.5, "713К.4", "КБ2", "этапы 10–17 · опрессовка"]] },
+  { n: "Смирнова Елена", w: [[0, 8, "663К.2", "КБ6", "пайка"], [24, 2, "663К.3", "КБ1", "резка"]] },
+  { n: "Кузнецов Илья", w: [[0, 6, "663К.2", "КБ4", "пайка"], [6, 8.5, "663К.2", "КБ4", "маркировка, сборка"], [14.5, 18, "713К.4", "КБ2", "этапы 18–31 · сборка"]] },
+  { n: "Соколова Мария", skill: false, w: [[0, 9.5, "663К.2", "КБ3", "опрессовка · затянулось +1,5 ч", "late"], [9.5, 12, "663К.2", "КБ3", "сборка в корпус"]] },
+  { n: "Попов Дмитрий", absent: "отпуск до 18.12" },
+  { n: "Лебедева Ольга", w: [[0, 4, "719К.3", "КБ1", "резка коаксиального"]] },
+  { n: "Морозов Сергей", w: [[0, 13, "663К.2", "КБ8", "этапы 1–3"], [13, 24, "663К.2", "КБ6", "опрессовка"]] },
+  { n: "Волкова Наталья", skill: false, w: [[0, 8, "663К.3", "КБ1", "термоусадка"]] },
+  { n: "Новиков Павел", w: [[0, 10.5, "663К.2", "КБ2", "резка с разделкой"]] },
+  { n: "Фёдорова Татьяна", skill: false, w: [] },
+  { n: "Орлов Виктор", w: [[0, 13, "663К.2", "КБ9", "пайка"], [13, 9, "663К.2", "КБ9", "сборка"]] },
 ];
 
 function head() {
@@ -164,107 +173,87 @@ function head() {
     <div class="right"><button class="secondary">Простои</button><button class="secondary">Календарь цеха</button><button class="secondary">Компетенции</button></div></div>`;
 }
 
-function peopleStrip() {
-  const tiles = PEOPLE.map(([n, free]) => {
-    if (free === null) return `<div class="tile off"><b>${n}</b><div class="bar"></div><span class="v">отпуск до 18.12</span></div>`;
-    const busy = 40 - free;
-    return `<div class="tile"><b>${n}</b><div class="bar"><i class="${busy >= 34 ? "full" : ""}" style="width:${busy / 40 * 100}%"></i></div><span class="v">свободно ${fmt(free)} ч</span></div>`;
-  }).join("");
-  return `<section class="panel people"><div class="p-head"><h2>Монтажники ЦАР</h2><span class="count">свободное время на неделе 07.12–11.12 · смена 8 ч</span><span class="sp"></span><button class="link">По дням и часам — вкладка «Загрузка»</button></div>
-    <div class="tiles">${tiles}</div></section>`;
-}
-
-/* КБ к назначению: одна строка — одна КБ. */
-const KB = [
-  ["663К.3.КБ1", "Кабель питания КП-2, 1,5 м", 20, 3, 8.5, [0, 3], "", "07.12", "late", "new"],
-  ["713К.4.КБ1", "Жгут блока управления Б2", 10, 41, 62, [0, 41], "", "18.12", ""],
-  ["713К.4.КБ2", "Жгут блока питания Б3", 10, 38, 55, [12, 38], "Петров А., Кузнецов И.", "18.12", ""],
-  ["719К.3.КБ1", "Кабель коаксиальный SMA–SMA, 0,5 м", 12, 4, 6, [0, 4], "", "10.12", "soon", "new"],
-  ["663К.2.КБ7", "Жгут датчиков ДТ-4", 40, 3, 12.5, [0, 3], "", "14.12", ""],
-  ["663К.2.КБ8", "Жгут датчиков ДТ-5", 40, 5, 9, [3, 5], "Морозов С.", "14.12", ""],
-  ["663К.2.КБ9", "Кабель интерфейсный RS-485", 40, 4, 7, [2, 4], "Орлов В.", "14.12", ""],
-  ["663К.2.КБ10", "Кабель интерфейсный CAN", 40, 4, 7, [0, 4], "", "14.12", ""],
-  ["663К.3.КБ2", "Кабель питания КП-3, 2 м", 20, 2, 6.5, [0, 2], "", "07.12", "late", "etk"],
-];
-
-function kbTable() {
-  const rows = KB.map((k) => {
-    const [a, t] = k[5];
-    const note = k[9] === "etk" ? `<span class="note-warn">нет ЭТК</span>` : k[9] === "new" ? `<span class="note-new">задание создастся при назначении</span>` : "";
-    return `<tr class="${k[9] === "etk" ? "na" : ""}"><td class="kb">${k[0]}</td><td class="name">${k[1]}</td><td class="n">${k[2]}</td><td class="n">${k[3]}</td><td class="n">${fmt(k[4])}</td>
-      <td><span class="prog"><span class="bar"><i style="width:${a / t * 100}%"></i></span>${a} из ${t}</span></td>
-      <td class="who">${k[6] || `<span class="muted">—</span>`}</td><td class="n"><span class="dl ${k[8]}">${k[7]}</span></td><td>${note}</td></tr>`;
-  }).join("");
-  return `<section class="panel">
-    <div class="p-head"><h2>КБ к назначению</h2><span class="count">24 КБ · 186 ч работы</span></div>
-    <div class="toolbar"><div class="search">№ проекта или КБ</div><button class="fchip on">Не распределены</button><button class="fchip">Все в работе</button><span style="flex:1"></span><span class="count">Нажмите КБ, чтобы назначить</span></div>
-    <table class="kbt"><thead><tr><th>КБ</th><th>Изделие</th><th class="n">Шт</th><th class="n">Этапов</th><th class="n">Часов</th><th>Назначено этапов</th><th>Кто</th><th class="n">ДЛ</th><th></th></tr></thead>
-    <tbody>${rows}</tbody></table>
-    <div class="foot"><span>Ещё 15 КБ ▾</span><span>На стопе: <b>345К.3, 345К.4, 359К.2, 708К.</b></span><span>Ждут комплект: <b>97К.13</b></span></div></section>`;
-}
-
-/* 713К.4.КБ1 — 41 этап, сведены по виду работ. */
-const KINDS = [
-  ["Резка и зачистка проводов", 9, 6.5, "Новиков Павел", "вт 08.12", "08.12 14:30"],
-  ["Опрессовка контактов", 14, 18, "", "", ""],
-  ["Пайка", 6, 11, "", "", ""],
-  ["Сборка разъёмов", 7, 14, "", "", ""],
-  ["Термоусадка и маркировка", 3, 5.5, "", "", ""],
-  ["Вязка жгута", 1, 4, "", "", ""],
-  ["Проверка прозвонкой", 1, 3, "", "", ""],
-];
-const CRIMP = ["Опрессовка X1 — 24 контакта", "Опрессовка X2 — 24 контакта", "Опрессовка X3 — 12 контактов", "Опрессовка X4 — 12 контактов", "Опрессовка X5 — 8 контактов", "Опрессовка X6 — 8 контактов", "Опрессовка X7 — 6 контактов", "Опрессовка X8 — 6 контактов", "Опрессовка X9 — 4 контакта", "Опрессовка X10 — 4 контакта", "Опрессовка наконечников НШВ — 16 шт", "Опрессовка наконечников НКИ — 8 шт", "Опрессовка гильз — 6 шт", "Опрессовка экранов — 4 шт"];
-
-function dropdown() {
-  const opts = [
-    ["Лебедева Ольга", "36 ч", "допуск есть · свободна с вт 08.12 08:00 · кончит чт 10.12 12:00", "hi"],
-    ["Смирнова Елена", "30 ч", "допуск есть · скорость ×1,2 · с вт 08.12 08:00 · кончит ср 09.12 17:00"],
-    ["Новиков Павел", "29,5 ч", "допуск есть · с вт 08.12 14:30 (после резки этой КБ)"],
-    ["Петров Алексей", "15,5 ч", "допуск есть · с ср 09.12 13:00 · кончит пн 14.12"],
-    ["Орлов Виктор", "18 ч", "допуск есть · с чт 10.12 09:00 · кончит пн 14.12"],
-    ["Соколова Мария", "18,5 ч", "нет допуска на опрессовку", "no"],
-    ["Фёдорова Татьяна", "40 ч", "нет допуска на опрессовку", "no"],
-  ];
-  return `<div class="dd"><div class="cap">По свободному времени · 18 ч работы</div>${opts.map((o) => `<div class="o ${o[3] || ""}"><span>${o[0]}</span><span class="h">${o[1]}</span><small>${o[2]}</small></div>`).join("")}</div>`;
-}
-
-function kbWindow(mode) {
-  const whole = mode === "whole";
-  let rows = "";
-  KINDS.forEach((k, i) => {
-    const open = mode === "group" && i === 1;
-    const picked = mode === "group" && i === 1;
-    const dd = mode === "kb" && i === 1;
-    const done = whole;
-    const who = whole ? "Смирнова Елена" : picked ? "Лебедева Ольга" : k[3];
-    const from = whole ? "" : picked ? "вт 08.12" : k[4];
-    const until = whole ? "" : picked ? "чт 10.12 12:00" : k[5];
-    rows += `<tr class="${open ? "open" : ""}${done ? " done" : ""}"><td class="kind"><span class="tw">${k[1] > 1 ? (open ? "▾" : "▸") : ""}</span>${k[0]}</td><td class="n">${k[1]}</td><td class="n">${fmt(k[2])}</td>
-      <td>${whole ? `<span class="muted">весь КБ — Смирнова Е.</span>` : `<span class="field"><span class="in sel ${who ? "" : "empty"} ${dd ? "focus" : ""}" style="width:210px">${who || "Кому"}</span>${dd ? dropdown() : ""}</span>`}</td>
-      <td>${whole ? "" : `<span class="in sel ${from ? "" : "empty"}" style="width:120px">${from || "С дня"}</span>`}</td>
-      <td class="until">${until ? `до <b>${until}</b>` : ""}</td></tr>`;
-    if (open) CRIMP.forEach((c, j) => { rows += `<tr class="sub"><td colspan="3">${j + 10}. ${c}</td><td colspan="3"></td></tr>`; });
+function gantt() {
+  const pick = S === "drop";
+  const days = [["07.12", "пн · сегодня", 1], ["08.12", "вт"], ["09.12", "ср"], ["10.12", "чт"], ["11.12", "пт"]];
+  let rows = `<div class="g-row head"><div class="g-name">${pick ? "Перетащите на человека" : "Монтажник"}</div><div class="g-lane">${days.map((d) => `<div class="g-day${d[2] ? " today" : ""}"><b>${d[0]}</b>${d[1]}</div>`).join("")}</div></div>`;
+  PEOPLE.forEach((p, i) => {
+    let lane = `<div class="past" style="width:${pct(NOW)}"></div><div class="now" style="left:${pct(NOW)}"></div>`;
+    if (i === 0) lane += `<div class="now-tag" style="left:${pct(NOW)}">14:20</div>`;
+    let busy = 0;
+    if (p.absent) lane += `<div class="absent">${p.absent}</div>`;
+    else p.w.forEach(([s, l, pr, kb, what, flag]) => {
+      busy += l;
+      const state = flag === "late" ? "late" : s + l <= NOW ? "done" : s < NOW ? "run" : "";
+      const sel = S === "bar" && i === 3 && s === 0 ? " sel" : "";
+      lane += `<div class="bar ${PC[pr]} ${state}${sel}" style="left:calc(${pct(s)} + 2px);width:calc(${pct(l)} - 4px)" title="${pr}.${kb} · ${what}">${l < 3 ? "" : l < 5 ? `<b>${kb}</b>` : `<b>${pr}.${kb}</b><span class="s">${what}</span>`}</div>`;
+    });
+    const target = pick && i === 5;
+    if (target) lane += `<div class="bar ghost" style="left:calc(${pct(8)} + 2px);width:calc(${pct(18)} - 4px)"><b>713К.4.КБ1</b><span class="s">этапы 10–23 · опрессовка · 18 ч</span></div>`;
+    const free = WEEK - busy;
+    const note = p.absent ? "отпуск" : pick && p.skill === false ? "нет допуска: опрессовка" : `свободно ${fmt(free)} ч`;
+    const cls = `${target ? "target" : ""}${pick && p.skill === false ? " noskill" : ""}`;
+    rows += `<div class="g-row ${cls}"><div class="g-name"><b>${p.n}</b><small class="${!p.absent && free < 8 && !(pick && p.skill === false) ? "lo" : ""}">${note}</small></div><div class="g-lane">${lane}</div></div>`;
   });
-  const wholeBlock = `<div class="whole ${whole ? "on" : ""}"><h3>Весь КБ одному</h3>
-      <span class="field"><span class="in sel ${whole ? "" : "empty"}" style="width:210px">${whole ? "Смирнова Елена" : "Кому"}</span></span>
-      <span class="field">с<span class="in sel" style="width:120px">вт 08.12</span></span>
-      ${whole ? `<span class="until">до <b>чт 17.12 15:00</b> · 62 ч, свободно у неё 30 ч на этой неделе — хвост уйдёт на следующую</span>` : `<span class="muted" style="font-size:12px">или распределите по видам работ ниже</span>`}</div>`;
-  const foot = whole
-    ? `<span class="sum"><b>41 этап → Смирнова Е.</b>, 08.12 08:00 – 17.12 15:00</span><span class="okline">успевает к ДЛ 18.12</span><span class="sp"></span><button class="secondary">Отмена</button><button class="primary">Назначить весь КБ Смирновой Е.</button>`
-    : mode === "group"
-    ? `<span class="sum"><b>Назначено 23 этапа из 41</b> · резка — Новиков П., опрессовка — Лебедева О.</span><span class="muted" style="font-size:13px">не назначено: 18 этапов, 37,5 ч</span><span class="sp"></span><button class="secondary">Отмена</button><button class="primary">Назначить 2 вида работ</button>`
-    : `<span class="sum"><b>Выбрано: 9 этапов</b> · резка — Новиков П.</span><span class="sp"></span><button class="secondary">Отмена</button><button class="primary">Назначить 1 вид работ</button>`;
-  return `<div class="overlay"><div class="win">
-    <div class="win-head"><div><h2>713К.4.КБ1 · Жгут блока управления Б2</h2><div class="sub">10 шт · 41 этап · 62 ч по норме · ДЛ проекта 18.12 · ЭТК выдана, комплект набран</div></div><button class="x">×</button></div>
-    <div class="win-body">${wholeBlock}
-      <div class="sec-title"><h3>По видам работ</h3><span class="count">этапы одного вида идут одному человеку подряд; раскройте вид, чтобы увидеть этапы</span></div>
-      <div class="wt"><table><thead><tr><th>Вид работ</th><th class="n">Этапов</th><th class="n">Часов</th><th>Кому</th><th>С дня</th><th>Готово</th></tr></thead><tbody>${rows}</tbody></table></div>
-    </div>
-    <div class="win-foot">${foot}</div></div></div>`;
+  let pop = "";
+  if (pick) pop = `<div class="pop" data-row="6" style="left:calc(172px + (100% - 172px) * 0.2)">
+      <h3>Лебедевой О.: 713К.4.КБ1, этапы 10–23</h3>
+      <div class="l">Опрессовка контактов · 14 этапов · 10 шт · <b>18 ч</b></div>
+      <div class="l">Начало <b>вт 08.12 08:00</b> → готово <b>чт 10.12 10:00</b></div>
+      <div class="ok">Допуск есть · пресс ОБ.099 свободен · успевает к ДЛ 18.12</div>
+      <div class="acts"><button class="primary small">Назначить Лебедевой О.</button><button class="secondary small">С другого часа…</button><button class="secondary small">Отмена</button></div></div>`;
+  if (S === "bar") pop = `<div class="pop" data-row="4" style="left:calc(172px + (100% - 172px) * 0.16)">
+      <h3>663К.2.КБ3 · Опрессовка контактов</h3>
+      <div class="l">Соколова Мария · 40 шт · норма 8 ч</div>
+      <div class="l">План <b>пн 07.12 08:00–17:00</b> · сдано <b>31 из 40</b></div>
+      <div class="warn">Затянулось на 1,5 ч — сборка КБ3 сдвинулась на вт 08.12 09:30</div>
+      <div class="acts"><button class="secondary small">Передать остаток 9 шт…</button><button class="secondary small">Перенести</button><button class="secondary small">Снять</button></div></div>`;
+  const legend = `<div class="legend"><span><i style="background:var(--p1);border-color:var(--p1b)"></i>663К.2</span><span><i style="background:var(--p2);border-color:var(--p2b)"></i>663К.3</span><span><i style="background:var(--p3);border-color:var(--p3b)"></i>713К.4</span><span><i style="background:var(--p4);border-color:var(--p4b)"></i>719К.3</span><span><i style="background:var(--danger-soft);border-color:#f0a39b"></i>затянулось</span><span>▌ в работе сейчас · бледное — сделано</span></div>`;
+  return `<section class="panel">
+    <div class="p-head"><h2>Монтажники</h2><span class="count">ЦАР · 11</span>
+      <div class="seg-tabs mini"><button class="on">ЦАР</button><button>ЖУК</button></div>
+      <span class="sp"></span><span class="period">7–11 декабря 2026</span>
+      <div class="seg-tabs mini"><button>День</button><button class="on">Неделя</button><button>2 недели</button></div>
+      <button class="secondary small">←</button><button class="secondary small">Сегодня</button><button class="secondary small">→</button></div>
+    <div class="g">${rows}${pop}</div>${legend}</section>`;
 }
 
-const app = document.getElementById("app");
-app.innerHTML = head() + peopleStrip() + kbTable() + (S === "kb" ? kbWindow("kb") : S === "group" ? kbWindow("group") : S === "whole" ? kbWindow("whole") : "");
+const KBS = [
+  ["663К.3.КБ1", "3 этапа · 8,5 ч", "07.12", "late"],
+  ["663К.3.КБ2", "<span class='w'>нет ЭТК</span> · 2 этапа", "07.12", "late", "na"],
+  ["719К.3.КБ1", "3 этапа · 5,2 ч", "10.12", "soon"],
+  ["713К.4.КБ1", "41 этап · 62 ч", "18.12", "ok", "big"],
+  ["713К.4.КБ2", "7 этапов · 12 ч", "18.12", "ok"],
+  ["663К.2.КБ7", "3 этапа · 12,5 ч", "14.12", "ok"],
+  ["663К.2.КБ10", "4 этапа · 7 ч", "14.12", "ok"],
+];
+const KINDS = [["Резка и зачистка", "1–9", 9, 6.5], ["Опрессовка контактов", "10–23", 14, 18], ["Пайка", "24–29", 6, 11], ["Сборка разъёмов", "30–36", 7, 14], ["Термоусадка и маркировка", "37–39", 3, 5.5], ["Вязка жгута", "40", 1, 4], ["Проверка прозвонкой", "41", 1, 3]];
+const CRIMP = ["X1 — 24 контакта", "X2 — 24 контакта", "X3 — 12 контактов", "X4 — 12 контактов", "X5 — 8 контактов", "X6 — 8 контактов", "X7 — 6 контактов", "X8 — 6 контактов", "X9 — 4 контакта", "X10 — 4 контакта", "наконечники НШВ — 16 шт", "наконечники НКИ — 8 шт", "гильзы — 6 шт", "экраны — 4 шт"];
+const CRIMP_H = [2.2, 2.2, 1.2, 1.2, 0.9, 0.9, 0.7, 0.7, 0.5, 0.5, 2.6, 1.6, 1.4, 1.4];
+
+function tray() {
+  const open = S === "kb" || S === "drop";
+  let list = "";
+  KBS.forEach((k) => {
+    const isOpen = open && k[4] === "big";
+    list += `<div class="kb${isOpen ? " open" : ""}${k[4] === "na" ? " na" : ""}"><span class="tw">${k[4] === "na" ? "" : isOpen ? "▾" : "▸"}</span><span class="n">${k[0]}</span><span class="dl ${k[3]}">ДЛ ${k[2]}</span><small>${k[1]}</small></div>`;
+    if (!isOpen) return;
+    KINDS.forEach((kd, i) => {
+      const on = i === 1;
+      list += `<div class="kind${on ? " on" : ""}"><span class="ck${on ? " on" : ""}"></span><b>${on ? "▾" : "▸"} ${kd[0]} · этапы ${kd[1]}</b><span class="h">${fmt(kd[3])} ч</span></div>`;
+      if (on) CRIMP.forEach((c, j) => { list += `<div class="st on"><span class="ck on"></span><span class="no">${10 + j}.</span><span>Опрессовка ${c}</span><span class="h">${fmt(CRIMP_H[j])}</span></div>`; });
+    });
+  });
+  const drag = open ? `<div class="drag">Выбрано 14 этапов · 18 ч — перетащите на человека слева</div>` : "";
+  return `<aside class="panel tray"><div class="p-head"><h2>Не назначено</h2><span class="count">103 этапа · 186 ч</span></div>
+    <div class="search">№ проекта или КБ</div>${drag}
+    <div class="kbl">${list}<div class="kb"><span class="tw"></span><span class="n muted" style="font-weight:600">ещё 11 КБ ▾</span><span></span></div></div>
+    <div class="tray-foot">На стопе: <b>345К.3, 345К.4, 359К.2, 708К.</b><br>Ждут комплект: <b>97К.13</b></div></aside>`;
+}
+
+document.getElementById("app").innerHTML = head() + `<div class="layout">${gantt()}${tray()}</div>`;
+const pop = document.querySelector(".pop");
+if (pop) { const row = document.querySelectorAll(".g-row")[Number(pop.dataset.row)]; pop.style.top = `${row.offsetTop + row.offsetHeight + 4}px`; }
 </script>
 </body>
 </html>
