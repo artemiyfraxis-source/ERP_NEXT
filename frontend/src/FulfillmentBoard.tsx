@@ -78,7 +78,7 @@ function CompactLine({ card, ctx, tail }: { card: BoardCard; ctx: Ctx; tail: str
   const names = [...new Set(card.requests.map(kbName))];
   return <article className="board-card is-closed" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
     <div className="board-card-head">
-      <span className="board-card-closed tone-ok" role="img" title="Выдан" aria-label="Выдан">✓</span>
+      {card.column === "closed" ? <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span> : <span className="board-card-closed tone-ok" role="img" title="На выдаче" aria-label="На выдаче">✓</span>}
       <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={`${card.title} · ${kbList(names, 99)}${tail ? ` · ${tail}` : ""}`}
         onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
         <strong>{card.title}</strong><span className="board-card-customer"> · {kbList(names)}{tail ? ` · ${tail}` : ""}</span></button>
@@ -213,7 +213,8 @@ function Column({ info, cards, ctx, filtered, folded, toggle }: {
   info: ColumnInfo; cards: BoardCard[]; ctx: Ctx; filtered: boolean; folded: Record<string, boolean>; toggle: (id: string) => void;
 }) {
   const kbs = cards.reduce((sum, card) => sum + card.requests.length, 0);
-  const fold = (id: string) => folded[`${info.id}:${id}`] ?? id === "idle";
+  // Поиск или фильтр раскрывают свёрнутую по умолчанию «Не начата»: иначе найденное прячется за счётчиком.
+  const fold = (id: string) => folded[`${info.id}:${id}`] ?? (id === "idle" && !filtered);
   const grouped = (): ReactNode => {
     if (ctx.mode === "pick" && info.id === "notStarted") {
       return DEADLINE_GROUPS.map((group) => ({ group, list: cards.filter((card) => deadlineGroup(card.deadline, ctx.now) === group.id) })).filter((item) => item.list.length)
@@ -256,7 +257,8 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
   // «Сейчас» меняется со списком заявок: срок «сегодня» не залипает на открытой с вечера вкладке после обновления.
   const now = useMemo(() => new Date(), [requests]);
   const matched = useMemo(() => requests.filter((request) => requestMatches(request, query)), [requests, query]);
-  const overdue = useMemo(() => new Set(matched.filter((request) => columnOf(mode, request, now) && isOverdue(request, now)).map((request) => request.project || request.purpose.split(" · ")[0] || request.id)).size,
+  // Столько карточек, сколько покажет доска после клика по чипу.
+  const overdue = useMemo(() => Object.values(buildBoard(mode, matched.filter((request) => isOverdue(request, now)), now)).reduce((sum, cards) => sum + cards.length, 0),
     [matched, mode, now]);
   const board = useMemo(() => buildBoard(mode, late ? matched.filter((request) => isOverdue(request, now)) : matched, now), [mode, matched, late, now]);
   const filtered = Boolean(query.trim() || late);

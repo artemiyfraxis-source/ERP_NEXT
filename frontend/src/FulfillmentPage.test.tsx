@@ -436,6 +436,23 @@ it("the board shows a manual request as its own card, opens its request card and
   expect(window.localStorage.getItem("erp.fulfillment.view")).toBe("table");
 });
 
+it("opens a project whose every request is closed from the «Закрыто» column", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/issues") return json({ requests: [
+      { ...request, id: "c1", number: "REQ.26.0000011", purpose: "115К.4 · КБ1 · Жгут", status: "Готово", at_closed: new Date().toISOString() },
+    ], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  window.localStorage.removeItem("erp.fulfillment.view");
+
+  render(<FulfillmentPage principal={principal} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть 115К.4" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(within(screen.getByRole("dialog")).getByText(/Проект 115К\.4/)).toBeInTheDocument();
+});
+
 // A request every line of which got its lot before the automatic «Укомплектован» (or at creation) still has the button.
 it("marks the kit complete once every line is closed and sends it to handout with another rack address", async () => {
   const calls: Array<{ path: string; body: unknown }> = [];

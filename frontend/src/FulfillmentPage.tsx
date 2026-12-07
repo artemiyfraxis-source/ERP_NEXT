@@ -342,7 +342,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   };
 
   const winRequest = win ? requests.find((request) => request.id === win.requestId) : undefined;
-  const winProject = win?.project ? activeOf(win.project) : [];
+  // Карточка «Закрыто» — проект, у которого всё закрыто: окно показывает его закрытые заявки (довыдача, печать).
+  const winActive = win?.project ? activeOf(win.project) : [];
+  const winProject = win?.project && !winActive.length ? requests.filter((request) => projectOf(request) === win.project && request.status === "Готово") : winActive;
   const issuing = issuingId ? requests.find((request) => request.id === issuingId) : undefined;
 
   return (
