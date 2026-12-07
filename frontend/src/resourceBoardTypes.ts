@@ -3,7 +3,7 @@
  * Общий для ResourceBoard / ResourceGantt / ResourceProjects (оболочка) и ResourceScheme / pfGraph / useBoardAutoplan (схема).
  * Времена — миллисекунды эпохи (как loadWindow в masterBoard-хелперах).
  */
-import type { BoardTask } from "./api";
+import type { BoardTask, ProductionAbsence, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
 import type { BoardWindowBefore } from "./boardMoveApi";
 
 /** Ключ ПФ: id операции задания или `${techcard_id}:${position}` для КБ без задания (`future` доски). */
@@ -92,3 +92,19 @@ export interface UndoStep {
   label: string;
   before: BoardWindowBefore[];
 }
+
+/** Всё, что нужно для расчёта окон на клиенте (те же функции, что у сервера: loadWindow / firstFreeStart / workFinish). */
+export interface PlanContext {
+  operators: ProductionOperator[];
+  /** Все живые задания цеха (для занятости людей), не только выбранного проекта. */
+  tasks: ProductionTask[];
+  shift: ProductionShift;
+  holidays: string[];
+  absences: ProductionAbsence[];
+  skills: ProductionSkill[];
+  now: number;
+}
+
+/** MIME перетаскивания: ПФ со схемы (PfKey) или полоса Ганта (`${taskId}|${operationId}|${operatorId}`). */
+export const DRAG_PF = "application/x-erp-pf";
+export const DRAG_BAR = "application/x-erp-bar";
