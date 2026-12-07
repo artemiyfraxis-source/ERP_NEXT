@@ -471,6 +471,17 @@ def test_a_huge_picture_is_refused_before_it_is_decoded(stand, monkeypatch):
         assert len(session.scalars(select(DocumentPrintJobRow)).all()) == 1
 
 
+def test_a_picture_without_dpi_prints_on_an_a4_sheet_turned_to_its_long_side(stand):
+    admin, agent, _clock, _sessions, _read = stand
+    # 07.12.2026: an A4 page saved as a 1191×1684 PNG without dpi became a 101×143 mm page the МФУ never printed.
+    for name, size, sheet in (("ПС.png", (1191, 1684), (595.28, 841.89)), ("план.png", (1684, 1191), (841.89, 595.28))):
+        queued = admin.post(f"{CARD}/print", headers=_csrf(admin), params={"printer": MFP},
+                            files={"file": (name, _png(*size), "image/png")})
+        assert queued.status_code == 200, queued.text
+        box = PdfReader(io.BytesIO(base64.b64decode(_claim_doc(agent)["pdf_b64"]))).pages[0].mediabox
+        assert (round(float(box.width), 2), round(float(box.height), 2)) == sheet
+
+
 def test_a_receipt_picture_is_still_kept_without_the_print_limits():
     from app.modules.warehouse.receipts_application import as_pdf
 
