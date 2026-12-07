@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Комплектация и выдача — доски по образцу приёмки, макет 07.12.2026</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --seg-bg: #e9eeee; --seg-fg: #4b5a58;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); font-size: 14px; }
+button, select, input { font: inherit; }
+button { cursor: pointer; }
+.muted { color: var(--muted-foreground); }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; font-weight: 600; font-size: 13px; line-height: 20px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+
+.shell { display: flex; min-height: 100vh; }
+.sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); padding: 18px 12px; }
+.brand { display: flex; align-items: baseline; gap: 8px; padding: 2px 8px 14px; }
+.brand b { font-size: 21px; letter-spacing: .08em; } .brand small { color: var(--muted-foreground); font-size: 12px; }
+.nav-group { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.nav-group h4 { margin: 0 0 6px 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+.nav-item { display: block; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+.nav-item.active { color: var(--primary); background: #e0f5f2; box-shadow: inset 0 0 0 2px var(--primary); font-weight: 600; }
+.workspace { flex: 1; min-width: 0; padding: 22px 28px 30px; }
+
+.page-head { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
+.page-head h1 { margin: 0; font-size: 22px; font-weight: 500; }
+.page-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); margin-bottom: 12px; }
+.seg-tabs button { border: 0; border-radius: 9px; padding: 6px 16px; background: transparent; color: var(--seg-fg); font-size: 14px; font-weight: 600; }
+.seg-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,26,24,.12); }
+
+/* === board — the same classes as productionIntake.css === */
+.board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.board-search { flex: 1 1 320px; max-width: 520px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 14px; }
+.board-chip { min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--foreground); font-size: 13px; }
+.board-chip.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.board-customer { min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; max-width: 240px; }
+.board-columns { display: grid; grid-template-columns: repeat(var(--cols), minmax(196px, 1fr)); gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px; }
+.board-column { display: flex; flex-direction: column; min-width: 0; max-height: calc(100vh - 200px); border-radius: 8px; background: var(--accent); }
+.board-column.context { background: color-mix(in srgb, var(--accent) 60%, var(--background)); }
+.board-column-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 10px 12px 8px; }
+.board-column-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.board-count { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.board-count .muted { font-weight: 400; font-size: 12px; }
+.board-column-tools { padding: 0 12px 8px; }
+.board-column-tools .secondary { width: 100%; }
+.board-column-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; overflow-y: auto; }
+.board-group { display: flex; flex-direction: column; gap: 8px; }
+.board-group-head { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; font-size: 13px; font-weight: 600; text-align: left; }
+.board-empty { padding: 12px 8px; font-size: 13px; text-align: center; }
+.board-more { align-self: center; min-height: 32px; padding: 4px 12px; border: 0; background: transparent; color: var(--muted-foreground); font-size: 13px; }
+.board-card { display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
+.board-card:hover { border-color: var(--primary); }
+.board-card.is-closed { padding-block: 4px; }
+.board-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.board-card-title { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+.board-card-title strong { font-variant-numeric: tabular-nums; }
+.board-card-customer { color: var(--muted-foreground); }
+.board-card-closed { flex: none; font-weight: 600; color: var(--tone-ok); }
+.due { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.due.late { border-color: color-mix(in srgb, var(--tone-danger) 45%, var(--border)); color: var(--tone-danger); font-weight: 600; }
+.board-menu-btn { flex: none; min-width: 28px; min-height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--muted-foreground); }
+.kb-list { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
+.kb-list td { padding: 0; white-space: nowrap; }
+.kb-list td.kb { min-width: 36px; font-weight: 600; }
+.kb-list td.nm { flex: 1 1 110px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kb-list td.nm::before { content: "· "; color: var(--muted-foreground); }
+.kb-list td.n { text-align: right; color: var(--muted-foreground); }
+.kb-list td.n b { color: var(--foreground); font-weight: 600; }
+.kb-list td.st { margin-left: auto; text-align: right; }
+.kb-more { font-size: 12px; color: var(--muted-foreground); }
+.pill { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+.pill.ok { background: color-mix(in srgb, var(--tone-ok) 14%, var(--card)); color: var(--tone-ok); }
+.pill.warn { background: color-mix(in srgb, var(--tone-warn) 16%, var(--card)); color: var(--tone-warn); }
+.pill.danger { background: color-mix(in srgb, var(--tone-danger) 12%, var(--card)); color: var(--tone-danger); }
+.pill.wait { background: var(--accent); color: var(--muted-foreground); }
+.pill.info { background: color-mix(in srgb, var(--primary) 12%, var(--card)); color: color-mix(in srgb, var(--primary) 75%, var(--foreground)); }
+.todo { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--tone-warn) 8%, var(--card)); }
+.todo-who { font-size: 12px; font-weight: 700; color: var(--tone-warn); }
+.todo.danger { background: color-mix(in srgb, var(--tone-danger) 6%, var(--card)); } .todo.danger .todo-who { color: var(--tone-danger); }
+.todo.plain { background: var(--accent); } .todo.plain .todo-who { color: var(--muted-foreground); }
+.todo-items { display: flex; flex-wrap: wrap; gap: 4px; }
+.miss { padding: 0 6px; border: 1px solid color-mix(in srgb, var(--tone-warn) 40%, var(--border)); border-radius: 4px; background: var(--card); font-size: 12px; line-height: 20px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo.danger .miss { border-color: color-mix(in srgb, var(--tone-danger) 35%, var(--border)); }
+.place { font-size: 12px; } .place b { font-weight: 600; } .place a { color: var(--primary); text-decoration: underline dotted; text-underline-offset: 3px; margin-left: 4px; }
+.card-act { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.board-card-act { min-height: 30px; padding: 4px 12px; font-size: 13px; }
+.note { position: fixed; right: 12px; bottom: 10px; max-width: 520px; padding: 8px 12px; border-radius: 8px; background: #001a18e6; color: #fff; font-size: 12px; line-height: 1.45; }
+/* === window (card opened from the board) === */
+.overlay { position: fixed; inset: 0; background: rgba(0,26,24,.35); }
+.win { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); width: min(1240px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow: auto; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 16px 20px 18px; }
+.win-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.win-head h2 { margin: 0; font-size: 18px; } .win-head .cust { color: var(--muted-foreground); }
+.win-head .sp { flex: 1; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: var(--muted-foreground); margin-bottom: 10px; }
+.facts b { color: var(--foreground); font-variant-numeric: tabular-nums; } .facts .warn b { color: var(--tone-warn); } .facts .danger b { color: var(--tone-danger); }
+.kb-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.kb-tab { min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); font-size: 13px; white-space: nowrap; }
+.kb-tab.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.kb-tab .w { color: var(--tone-warn); } .kb-tab .d { color: var(--tone-danger); } .kb-tab .o { color: var(--tone-ok); }
+.kb-tabs .sp { flex: 1; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted-foreground); margin: 0 0 6px; align-items: center; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.t-ok { background: color-mix(in srgb, var(--tone-ok) 35%, var(--card)); } .t-maybe { background: color-mix(in srgb, var(--tone-warn) 40%, var(--card)); } .t-none { background: color-mix(in srgb, var(--tone-danger) 35%, var(--card)); } .t-done { background: var(--border); }
+table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.grid th { position: sticky; top: 0; background: #f3f6f6; color: #3d4a5c; font-size: 12px; font-weight: 600; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.grid td { padding: 5px 8px; border-bottom: 1px solid #e7ebee; vertical-align: top; }
+.grid .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.grid td small { display: block; color: var(--muted-foreground); font-size: 12px; }
+.grid tr.r-ok td:first-child { box-shadow: inset 3px 0 color-mix(in srgb, var(--tone-ok) 70%, var(--card)); }
+.grid tr.r-maybe td:first-child { box-shadow: inset 3px 0 color-mix(in srgb, var(--tone-warn) 75%, var(--card)); }
+.grid tr.r-none td:first-child { box-shadow: inset 3px 0 color-mix(in srgb, var(--tone-danger) 70%, var(--card)); }
+.grid tr.r-done { color: var(--muted-foreground); }
+.grid tr.open td { background: #eef8f6; }
+.kbq { display: inline-block; margin: 0 4px 3px 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; line-height: 20px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kbq.full { color: var(--tone-ok); border-color: color-mix(in srgb, var(--tone-ok) 35%, var(--border)); }
+.kbq.abs { color: var(--tone-danger); border-color: color-mix(in srgb, var(--tone-danger) 35%, var(--border)); }
+.lnk { color: var(--primary); text-decoration: underline dotted; text-underline-offset: 3px; }
+.acts { white-space: nowrap; } .acts button { margin: 0 4px 3px 0; }
+.small { padding: 2px 9px; font-size: 12px; font-weight: 600; border-radius: 6px; }
+.detail td { background: #fbfcfc; padding: 10px 14px 12px; }
+.bulk { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+.bulk h4 { margin: 0 0 6px; font-size: 13px; }
+.bulk .search { width: 100%; min-height: 30px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; }
+.tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--tone-ok) 12%, var(--card)); color: var(--tone-ok); margin-left: 4px; }
+.tag.maybe { background: color-mix(in srgb, var(--tone-warn) 14%, var(--card)); color: var(--tone-warn); }
+.held td { color: var(--muted-foreground); }
+.bulk-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.cap { font-size: 12px; color: var(--muted-foreground); margin: 0 0 4px; }
+.short { color: var(--tone-danger); font-weight: 600; }
+.win-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.win-foot .sp { flex: 1; }
+.danger-btn { color: var(--tone-danger); }
+.st-chip { display: inline-block; padding: 0 8px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 22px; background: color-mix(in srgb, var(--tone-warn) 16%, var(--card)); color: var(--tone-warn); }
+.ann { position: absolute; z-index: 3; max-width: 260px; padding: 6px 9px; border-radius: 6px; background: #1d4ed8; color: #fff; font-size: 12px; line-height: 1.35; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+@media (max-width: 1450px) { .sidebar { display: none; } .workspace { padding: 18px 16px; } }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><b>FRAXIS</b><small>ERP</small></div>
+    <div class="nav-group"><h4>Склад</h4>
+      <span class="nav-item">Приёмка</span><span class="nav-item">Склад</span>
+      <span class="nav-item" id="nav-pick">Запросы на комплектацию</span>
+      <span class="nav-item" id="nav-give">Выдача со списанием</span>
+      <span class="nav-item">Приёмка с производства</span></div>
+    <div class="nav-group"><h4>Менеджмент</h4><span class="nav-item">Производственный план</span></div>
+  </aside>
+  <main class="workspace" id="app"></main>
+</div>
+<div id="modal"></div>
+<script>
+const S = new URLSearchParams(location.search).get("s") || "pick";
+const give = S.startsWith("give");
+
+/* row: [kb, name, n, pill?] ; pill: [tone, text] */
+const due = (d, late) => `<span class="due${late ? " late" : ""}" title="Дедлайн заявки">${late ? "просрочено " : "до "}${d}</span>`;
+const menu = `<button class="board-menu-btn" aria-label="Ещё действия">⋯</button>`;
+function rows(list, more) {
+  return `<table class="kb-list"><tbody>${list.map(([kb, nm, n, p]) => `<tr><td class="kb">${kb}</td><td class="nm">${nm}</td><td class="n">${n}</td>${p ? `<td class="st"><span class="pill ${p[0]}">${p[1]}</span></td>` : ""}</tr>`).join("")}</tbody></table>${more ? `<div class="kb-more">${more}</div>` : ""}`;
+}
+function card({ p, c, d, late, rows: r, more, todo = [], act = [], place }) {
+  return `<article class="board-card"><div class="board-card-head"><span class="board-card-title"><strong>${p}</strong>${c ? `<span class="board-card-customer"> · ${c}</span>` : ""}</span>${d ? due(d, late) : ""}${menu}</div>
+    ${r ? rows(r, more) : ""}
+    ${todo.map(([cls, who, items]) => `<div class="todo ${cls}"><span class="todo-who">${who}</span>${items.length ? `<div class="todo-items">${items.map((i) => `<span class="miss" title="${i}">${i}</span>`).join("")}</div>` : ""}</div>`).join("")}
+    ${place ? `<div class="place muted">Место выдачи: <b>${place}</b><a href="#">другое</a></div>` : ""}
+    ${act.length ? `<div class="card-act">${act.map(([cls, t]) => `<button class="board-card-act ${cls}">${t}</button>`).join("")}</div>` : ""}</article>`;
+}
+const closed = (p, c, text) => `<article class="board-card is-closed"><div class="board-card-head"><span class="board-card-closed">✓</span><span class="board-card-title"><strong>${p}</strong><span class="board-card-customer"> · ${c}</span> <span class="muted">· ${text}</span></span>${menu}</div></article>`;
+const group = (title, tone, meta, open, body) => `<div class="board-group"><button class="board-group-head"><span>${open ? "▾" : "▸"}</span><span class="pill ${tone}">${title}</span><span>· ${meta}</span></button>${open ? body : ""}</div>`;
+
+/* ---------- data ---------- */
+const notStarted = [
+  card({ p: "846К.1", c: "ООО \"БАС Глори Эйр\"", d: "09.12", rows: [["КБ1", "Кабельная сборка RP-SMA-F…", "0 из 9 поз."], ["КБ2", "Кабельная сборка SMA-M…", "0 из 7 поз."]], act: [["primary", "Набрать КБ1…"]] }),
+  card({ p: "34К.ЗЭП.5", c: "ООО \"ЭЛЕСТИМ-…\"", d: "05.12", late: 1, rows: [["КБ1", "Кабельная сборка Х1-Х4", "0 из 14 поз."]], act: [["primary", "Набрать КБ1…"]] }),
+  card({ p: "115К.5", c: "ИП Профатилов А.Л.", d: "11.12", rows: [["КБ1", "Жгут питания НВ2", "0 из 21 поз."], ["КБ2", "Жгут питания НВ3", "0 из 18 поз."], ["КБ3", "Кабель USB-C…", "0 из 6 поз."]], more: "ещё 2 КБ", act: [["primary", "Набрать КБ1…"]] }),
+];
+const picking = [
+  card({ p: "663К.1", c: "ООО \"НПК РТС\"", d: "08.12", rows: [["КБ2", "Кабельная сборка БЦТС.0…", "<b>14</b> из 14", ["ok", "набран"]], ["КБ3", "Кабельная сборка БЦТС.0…", "<b>12</b> из 14", ["warn", "ждут ГРН 2"]], ["КБ5", "Кабельная сборка БЦТС.…", "<b>13</b> из 14", ["danger", "нет на складе 1"]], ["КБ8", "Кабельная сборка БЦТС.0…", "<b>14</b> из 14", ["ok", "набран"]]],
+    todo: [["danger", "Снабжение · нет на складе", ["Розетка SMA-KFD 50 Ом", "Провод МГТФ 0,12 белый"]]], act: [["primary", "Укомплектован КБ2, КБ8"]] }),
+  card({ p: "708К.1", c: "ООО \"ЯНДЕКС.ИСП…\"", d: "10.12", rows: [["КБ1", "Кабельная сборка FAKRA…", "<b>5</b> из 8", ["warn", "ждут ГРН 3"]], ["КБ2", "Кабельная сборка FAKRA…", "<b>8</b> из 8", ["ok", "набран"]], ["КБ3", "Кабельная сборка FAKRA…", "<b>2</b> из 8", ["warn", "ждут ГРН 6"]]], more: "ещё 38 КБ · набрано 9, ждут ГРН 32",
+    act: [["secondary", "Набрать КБ1…"], ["primary", "Укомплектован КБ2"]] }),
+  card({ p: "713К.10", c: "ООО \"ТСР\"", d: "12.12", rows: [["КБ1", "Кабельная сборка Жгут НВ4", "<b>18</b> из 22", ["warn", "ждут ГРН 4"]]], act: [["primary", "Набрать КБ1…"]] }),
+];
+const picked = [
+  card({ p: "789К.", c: "ИП Закер…", d: "08.12", rows: [["КБ1", "Кабель питания 2×0,75", "20 шт", ["info", "отправить на выдачу"]], ["КБ2", "Кабель питания 2×1,5", "10 шт", ["info", "отправить на выдачу"]]],
+    place: "Зона выдачи", act: [["primary", "Отправить на выдачу КБ1, КБ2"]] }),
+  card({ p: "503К.7", c: "АО \"…\"", d: "09.12", rows: [["КБ1", "Кабельная сборка N-M…", "40 шт", ["ok", "2 · Б · 3"]], ["КБ2", "Кабельная сборка N-M…", "40 шт", ["ok", "2 · Б · 4"]]] }),
+];
+const issuedCtx = [closed("846К.1", "ООО \"БАС Глори Эйр\"", "КБ3 · выдана 05.12"), closed("35К.М.35", "ООО …", "КБ1–КБ4 · выданы 04.12"), closed("663К.2", "ООО \"НПК РТС\"", "КБ17 · выдана 03.12")];
+
+const giveUpstream = group("Набран частично", "warn", "2 проекта · 3 КБ", true,
+    card({ p: "663К.1", c: "ООО \"НПК РТС\"", rows: [["КБ3", "Кабельная сборка БЦТС.0…", "<b>12</b> из 14", ["warn", "ждут ГРН 2"]], ["КБ5", "Кабельная сборка БЦТС.…", "<b>13</b> из 14", ["danger", "нет на складе 1"]]], act: [["secondary", "Выдать набранное КБ3…"]] })
+  + card({ p: "713К.10", c: "ООО \"ТСР\"", rows: [["КБ1", "Кабельная сборка Жгут НВ4", "<b>18</b> из 22", ["warn", "ждут ГРН 4"]]], act: [["secondary", "Выдать набранное…"]] }))
+  + group("Не начата", "wait", "3 проекта · 6 КБ", false, "");
+const toIssue = [
+  card({ p: "503К.7", c: "АО \"…\"", d: "09.12", rows: [["КБ1", "Кабельная сборка N-M…", "40 шт", ["ok", "2 · Б · 3"]], ["КБ2", "Кабельная сборка N-M…", "40 шт", ["ok", "2 · Б · 4"]]], act: [["primary", "Выдать КБ1, КБ2"]] }),
+  card({ p: "789К.", c: "ИП Закер…", d: "08.12", rows: [["КБ1", "Кабель питания 2×0,75", "20 шт", ["info", "Зона выдачи"]], ["КБ2", "Кабель питания 2×1,5", "10 шт", ["info", "Зона выдачи"]]], act: [["primary", "Выдать КБ1, КБ2"]] }),
+  card({ p: "663К.1", c: "ООО \"НПК РТС\"", d: "08.12", rows: [["КБ2", "Кабельная сборка БЦТС.0…", "40 шт", ["info", "Зона выдачи"]], ["КБ8", "Кабельная сборка БЦТС.0…", "20 шт", ["info", "Зона выдачи"]]], act: [["primary", "Выдать КБ2, КБ8"]] }),
+];
+const inShop = [
+  card({ p: "846К.1", c: "ООО \"БАС Глори Эйр\"", rows: [["КБ3", "Кабельная сборка RP-SMA…", "выдана 05.12"], ["КБ3", "довыдача ЗК-0412", "выдана 06.12", ["info", "довыдача"]]], act: [["secondary", "Комплект вернулся…"]] }),
+  card({ p: "35К.М.35", c: "ООО …", rows: [["КБ1", "Кабельная сборка М35-1", "выдана 04.12"], ["КБ2", "Кабельная сборка М35-2", "выдана 04.12"], ["КБ3", "Кабельная сборка М35-3", "выдана 04.12"]], more: "ещё 1 КБ", act: [["secondary", "Комплект вернулся…"]] }),
+  card({ p: "713К.4", c: "ООО \"ТСР\"", rows: [["КБ2", "Жгут НВ2", "выдана 02.12"]], todo: [["", "Довыдача ждёт набора", ["КБ2 · ЗК-0398 · 2 поз."]]], act: [["secondary", "Комплект вернулся…"]] }),
+];
+const returned = [
+  card({ p: "663К.2", c: "ООО \"НПК РТС\"", rows: [["КБ17", "Кабельная сборка БЦТС.002…", "вернулась 06.12", ["wait", "стеллаж возврата"]]], todo: [["", "Склад · разнести возврат", ["годное", "брак"]]], act: [["primary", "Разнести возврат…"]] }),
+];
+const doneCtx = [closed("115К.4", "ИП Профатилов А.Л.", "КБ1–КБ3 · закрыта 04.12"), closed("503К.6", "АО \"…\"", "КБ1 · закрыта 02.12"), closed("708К.", "ООО \"ЯНДЕКС.ИСП…\"", "40 КБ · закрыта 01.12")];
+
+function column(title, count, kb, body, { ctx, tools, empty } = {}) {
+  return `<section class="board-column${ctx ? " context" : ""}"><header class="board-column-head"><h2>${title}</h2><span class="board-count">${count}${kb ? `<span class="muted"> · ${kb} КБ</span>` : ""}</span></header>
+    ${tools ? `<div class="board-column-tools">${tools}</div>` : ""}<div class="board-column-body">${body || `<div class="board-empty muted">${empty}</div>`}</div></section>`;
+}
+
+function pickBoard() {
+  return `<div class="board-columns" style="--cols:4">
+    ${column("Не начата", 3, 8, notStarted.join(""))}
+    ${column("Набирается", 3, 47, picking.join(""))}
+    ${column("Укомплектован", 2, 4, picked.join(""))}
+    ${column("Выдано", 3, 9, issuedCtx.join("") + `<button class="board-more">Старше 30 дней — в архиве</button>`, { ctx: 1 })}
+  </div>`;
+}
+function giveBoard() {
+  const emptyReturned = S === "give-empty";
+  return `<div class="board-columns" style="--cols:5">
+    ${column("Набирается", 5, 9, giveUpstream, { ctx: 1 })}
+    ${column("К выдаче", 3, 6, toIssue.join(""), { tools: `<button class="secondary">Выдать все готовые · 6 КБ</button>` })}
+    ${column("Выдано в цех", 3, 6, inShop.join(""))}
+    ${column("Возвращено", emptyReturned ? 0 : 1, emptyReturned ? 0 : 1, emptyReturned ? "" : returned.join(""), { empty: "Вернувшихся из цеха комплектов нет." })}
+    ${column("Закрыто", 3, 44, doneCtx.join("") + `<button class="board-more">Старше 30 дней — в архиве</button>`, { ctx: 1 })}
+  </div>`;
+}
+
+const title = give ? "Выдача со списанием" : "Запросы на комплектацию";
+const actions = give ? `<button class="secondary">Архив</button>`
+  : `<button class="secondary">Архив</button><button class="secondary">Заявка по расчёту</button><button class="primary">+ Заявка</button>`;
+const chips = give
+  ? `<button class="board-chip">Только просроченные</button><button class="board-chip">С довыдачей</button>`
+  : `<button class="board-chip">Только просроченные</button><button class="board-chip">Только с недобором</button>`;
+document.getElementById(give ? "nav-give" : "nav-pick").classList.add("active");
+document.getElementById("app").innerHTML = `
+  <header class="page-head"><h1>${title}</h1><div class="page-actions">${actions}</div></header>
+  <div class="seg-tabs"><button class="on">Доска</button><button>Таблица</button></div>
+  <div class="board">
+    <div class="board-tools"><input class="board-search" type="search" placeholder="Проект, КБ, № заявки, артикул, ГРН, заявитель">${chips}
+      <select class="board-customer"><option>Заказчик: все</option></select></div>
+    ${give ? giveBoard() : pickBoard()}
+  </div>`;
+
+/* ---------- window: 663К.1 opened from the board ---------- */
+const kbq = (kb, got, need, cls = "") => `<span class="kbq ${cls}">${kb} ${got} / ${need}</span>`;
+const posRows = [
+  ["r-maybe", "SMA-KFD-50", "Розетка SMA-KFD 50 Ом на кабель RG316", [["КБ2", 40, 40, "full"], ["КБ3", 60, 60, "full"], ["КБ5", 120, 150], ["КБ8", 20, 20, "full"]], "270 шт", "240", "ГРН FRX.26.000037 · 18 шт · ЦАР", "тот же артикул · не хватает · ещё 1", true],
+  ["r-ok", "RG316", "Кабель RG316 50 Ом", [["КБ2", 12, 12, "full"], ["КБ3", 14, 18], ["КБ5", 0, 45], ["КБ8", 6, 6, "full"]], "81 м", "32", "ГРН FRX.26.000029 · 120 м · ЦАР", "тот же артикул", false],
+  ["r-none", "", "Провод МГТФ 0,12 белый", [["КБ3", 0, 6, "abs"], ["КБ5", 0, 15, "abs"]], "21 м", "0<small>21 нет на складе</small>", "<span class='danger'>не найдено</span>", "", false],
+  ["r-done", "SMA-M-RA", "Вилка SMA-M угловая на RG316", [["КБ2", 40, 40, "full"], ["КБ3", 60, 60, "full"], ["КБ5", 150, 150, "full"], ["КБ8", 20, 20, "full"]], "270 шт", "270", "—", "", false],
+  ["r-done", "ТУТ 3/1,5", "Трубка термоусаживаемая 3/1,5 чёрная", [["КБ2", 1.2, 1.2, "full"], ["КБ3", 1.8, 1.8, "full"], ["КБ5", 4.5, 4.5, "full"], ["КБ8", 0.6, 0.6, "full"]], "8,1 м", "8,1<small>из них 8,1 есть, не заведено</small>", "—", "", false],
+];
+function winAll() {
+  const rowsHtml = posRows.map(([tone, art, name, kbs, need, got, cand, candSub, open]) => {
+    const done = tone === "r-done";
+    const actions = done ? "" : `<button class="secondary small">ГРН на все КБ</button><button class="secondary small">Есть, не заведено</button>${tone === "r-none" ? "" : `<button class="secondary small">Нет на складе</button>`}`;
+    const main = `<tr class="${tone}${open ? " open" : ""}"><td><b>${name}</b><small>${art || "—"}</small></td><td>${kbs.map(([k, g, n, c]) => kbq(k, g, n, c)).join("")}</td>
+      <td class="num">${need}</td><td class="num">${got}</td><td>${done ? '<span class="muted">—</span>' : `<span class="lnk">${cand}</span>${candSub ? `<small>${candSub}</small>` : ""}`}</td><td class="acts">${actions}</td></tr>`;
+    if (!open) return main;
+    return main + `<tr class="detail"><td colspan="6"><div class="bulk">
+      <div><h4>Партии на складе · нужно ещё 30 шт: КБ5 30</h4>
+        <input class="search" value="розетка sma-kfd">
+        <table class="grid"><thead><tr><th></th><th>Наименование · место</th><th>ГРН</th><th class="num">Доступно</th></tr></thead><tbody>
+          <tr><td><input type="checkbox" checked></td><td><b>SMA-KFD-50</b> Розетка SMA-KFD 50 Ом<span class="tag">возможно есть · тот же артикул</span><small>1 · А · 2</small></td><td>FRX.26.000037<small>ЦАР · пакет 3</small></td><td class="num">18 шт</td></tr>
+          <tr><td><input type="checkbox" checked></td><td><b>SMA-KFD-50</b> Розетка SMA-KFD 50 Ом<span class="tag">тот же артикул</span><small>1 · А · 3</small></td><td>FRX.26.000044<small>ЦАР</small></td><td class="num">10 шт</td></tr>
+          <tr><td><input type="checkbox"></td><td><b>SMA-KFD-50G</b> Розетка SMA-KFD 50 Ом позол.<span class="tag maybe">похожий артикул</span><small>ЖУК · 4 · В · 1</small></td><td>FRX.25.000912<small>ЖУК</small></td><td class="num">6 шт</td></tr>
+          <tr class="held"><td><input type="checkbox" disabled></td><td><b>SMA-KFD-50</b> Розетка SMA-KFD 50 Ом<small>в резерве: 708К.1 · КБ4</small></td><td>FRX.26.000051</td><td class="num">0 шт<small>резерв 40</small></td></tr>
+        </tbody></table></div>
+      <div><h4>Как разложится по КБ</h4><p class="cap">Отмеченные ГРН — по КБ в порядке номеров, старый ГРН первым. Уйдут в резерв проекта.</p>
+        <table class="grid"><thead><tr><th>КБ</th><th class="num">Нужно</th><th>ГРН</th><th class="num">Не хватает</th></tr></thead><tbody>
+          <tr><td><b>КБ5</b></td><td class="num">30 шт</td><td>FRX.26.000037 18 шт; FRX.26.000044 10 шт</td><td class="num short">2 шт</td></tr>
+        </tbody></table>
+        <div class="bulk-foot"><button class="secondary">Закрыть</button><button class="primary">Назначить ГРН на все КБ</button></div></div>
+    </div></td></tr>`;
+  }).join("");
+  return `<div class="legend"><span>Возможно есть на складе:</span><span><i class="t-ok"></i>есть, хватает</span><span><i class="t-maybe"></i>похожий артикул или не хватает</span><span><i class="t-none"></i>не найдено</span><span><i class="t-done"></i>уже набрано</span></div>
+    <table class="grid"><thead><tr><th>Позиция</th><th>По КБ (набрано / нужно)</th><th class="num">Нужно</th><th class="num">Набрано</th><th>Возможно есть</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+}
+const kbLines = [
+  ["Розетка SMA-KFD 50 Ом на кабель RG316", "SMA-KFD-50", "60 шт", "60 шт", "0", "FRX.26.000037", "1 · А · 2", "unbind"],
+  ["Кабель RG316 50 Ом", "RG316", "18 м", "14 м", "0", "FRX.26.000029", "2 · Б · 1", "part"],
+  ["Провод МГТФ 0,12 белый", "—", "6 м", "0", "0", "absent", "—", "absent"],
+  ["Вилка SMA-M угловая на RG316", "SMA-M-RA", "60 шт", "60 шт", "0", "FRX.26.000040", "1 · А · 4", "unbind"],
+  ["Трубка термоусаживаемая 3/1,5 чёрная", "ТУТ 3/1,5", "1,8 м", "0", "0", "offbook", "—", "offbook"],
+];
+function winKb() {
+  const rowsHtml = kbLines.map(([name, art, need, res, iss, lot, place, kind]) => {
+    const lotCell = lot === "absent" ? `<span class="pill danger">нет на складе</span><small>Петров · 06.12 14:20</small>` : lot === "offbook" ? `<span class="pill wait">есть, не заведено</span>` : `<span class="lnk">${lot}</span>${kind === "part" ? `<small class="warn">ждёт ещё 4 м</small>` : ""}`;
+    const act = kind === "unbind" ? `<span class="lnk">Снять резерв</span>` : kind === "absent" || kind === "offbook" ? `<span class="lnk">Снять отметку</span>`
+      : `<span class="lnk">Снять резерв</span>`;
+    return `<tr class="${kind === "absent" ? "r-none" : kind === "part" ? "r-maybe" : ""}"><td><b>${name}</b><small>${art}</small></td><td class="num">${need}</td><td class="num">${res}</td><td class="num">${iss}</td><td>${lotCell}</td><td>${place}</td><td class="acts">${act}</td></tr>`;
+  }).join("");
+  return `<div class="facts"><span>Заявка <b>ЗК-0391</b></span><span>Статус <span class="st-chip">Недоукомплектован</span></span><span>Создана <b>01.12 09:40</b></span><span>Взята в работу <b>02.12 08:15</b></span><span>Набрано <b>3 из 5</b> поз.</span><span class="warn">ждут ГРН <b>1</b></span><span class="danger">нет на складе <b>1</b></span></div>
+    <table class="grid"><thead><tr><th>Позиция</th><th class="num">Потребность</th><th class="num">Резерв</th><th class="num">Выдано</th><th>Партия</th><th>Место</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table>
+    <div class="win-foot"><button class="secondary">Печать заявки</button><span class="sp"></span><button class="secondary danger-btn">Отменить заявку</button><button class="primary" disabled style="opacity:.45">Укомплектован</button></div>`;
+}
+if (S.startsWith("win")) {
+  const kbTab = S === "win-kb";
+  const tabs = `<div class="kb-tabs"><button class="kb-tab${kbTab ? "" : " on"}">Весь заказ</button>
+    <button class="kb-tab">КБ2 <span class="o">✓</span></button><button class="kb-tab${kbTab ? " on" : ""}">КБ3 · <span class="w">ждут 1</span> · <span class="d">нет 1</span></button>
+    <button class="kb-tab">КБ5 · <span class="w">ждут 2</span> · <span class="d">нет 1</span></button><button class="kb-tab">КБ8 <span class="o">✓</span></button><span class="sp"></span>
+    <button class="primary">Укомплектован КБ2, КБ8</button></div>`;
+  document.getElementById("modal").innerHTML = `<div class="overlay"></div><div class="win" role="dialog">
+    <div class="win-head"><h2>663К.1</h2><span class="cust">ООО "НПК РТС"</span><span class="due">до 08.12</span><span class="sp"></span><button class="secondary">Закрыть</button></div>
+    ${kbTab ? "" : `<div class="facts"><span>КБ <b>4</b></span><span>Позиций по заказу <b>5</b></span><span>Набрано <b>2 из 5</b></span><span class="warn">Ждут ГРН <b>2</b></span><span class="danger">Нет на складе <b>1</b></span><span>Заявитель <b>Иванова</b></span></div>`}
+    ${tabs}${kbTab ? winKb() : winAll()}</div>`;
+}
+</script>
+</body>
+</html>
