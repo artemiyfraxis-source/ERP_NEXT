@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShare, ProductionShift, ProductionTask } from "./api";
 import { kbLabel } from "./format";
 import { deadlineEnd } from "./Gantt";
-import { DEFAULT_SHIFT, loadWindow, sharesOf, windowDayHours, workingDay, type LoadClock } from "./MasterBoard";
+import { DEFAULT_SHIFT, loadWindow, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
 import { periodWords } from "./PlanLoadSheet";
 import { feedsText } from "./productionGraph";
 
