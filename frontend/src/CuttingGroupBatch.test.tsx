@@ -83,9 +83,49 @@ it("assign window sends the operator, the date and machine_id", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Назначить…" }));
   const dialog = await screen.findByRole("dialog", { name: "Назначить группу" });
   await waitFor(() => expect(within(dialog).getByLabelText("Станок")).toHaveValue("mach1"));
+  expect(within(dialog).getByLabelText("Оператор")).toHaveValue("");
   fireEvent.change(within(dialog).getByLabelText("Дата"), { target: { value: "2026-12-08" } });
+  expect(within(dialog).getByRole("button", { name: "Назначить на 08.12" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Оператор"), { target: { value: "op1" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Назначить на 08.12" }));
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/assign"))).toBe(true));
   const call = fetch.mock.calls.find(([url]) => String(url).endsWith("/assign"))!;
   expect(JSON.parse(String(call[1]?.body))).toMatchObject({ version: 5, operator_ids: ["op1"], machine_id: "mach1" });
+});
+
+it("«Вернуть» gives back only what is above the handed-in sets and says why it is gone", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group }));
+  const handed = [{ ...lines[0], returnable: 0 }, { ...lines[1], done: 4, left: 0, returnable: 2 }, lines[2]];
+  render(<CuttingGroupCard group={{ ...group, lines: handed }} readOnly={false} renderInstruction={() => null} performerId="operator" />);
+  expect(screen.queryByRole("button", { name: "Вернуть КБ4 HB4 0,75 · белый" })).toBeNull();
+  expect(screen.getByText("сдано в КБ")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть КБ9 HB4 0,75 · белый" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ member_id: "m2", line_key: "1:0", quantity: -2 });
+});
+
+it("assign window without a machine model: no machine select, the current operator preselected, no machine_id", async () => {
+  const fresh = { ...group, session: null, machine: null };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("assign-options")
+    ? json({ operators: [{ id: "a", name: "Агеев" }, { id: "operator", name: "Макарова Полина" }], machines: [], default_machine_id: null })
+    : json({ group: fresh }));
+  render(<CuttingGroupCard group={fresh} readOnly={false} master renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Назначить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Назначить группу" });
+  await waitFor(() => expect(within(dialog).getByLabelText("Оператор")).toHaveValue("operator"));
+  expect(within(dialog).queryByLabelText("Станок")).toBeNull();
+  expect(within(dialog).getByText("Станок: не нужен")).toBeTruthy();
+  fireEvent.change(within(dialog).getByLabelText("Дата"), { target: { value: "2026-12-08" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Назначить на 08.12" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/assign"))).toBe(true));
+  const body = JSON.parse(String(fetch.mock.calls.find(([url]) => String(url).endsWith("/assign"))![1]?.body));
+  expect(body).toMatchObject({ operator_ids: ["operator"] });
+  expect(body).not.toHaveProperty("machine_id");
+});
+
+it("«Назначить…» stays off an old (version 1/2) group", () => {
+  const old: CuttingGroup = { ...group, session: null, recipe_version: 1, machine: undefined, progress: undefined, lines: undefined,
+    rows: group.rows.map((row) => ({ ...row, lines: undefined, kb_done: undefined })) };
+  render(<CuttingGroupCard group={old} readOnly={false} master renderInstruction={() => null} />);
+  expect(screen.queryByRole("button", { name: "Назначить…" })).toBeNull();
 });

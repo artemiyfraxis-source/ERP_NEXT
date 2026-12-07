@@ -1947,14 +1947,20 @@ def launch(
     ), uow_factory()))
     # Схема полуфабрикатов не подошла — задание идёт цепочкой; экран заданий показывает warnings мастеру.
     response["warnings"] = list(planned.warnings)
-    from .cutting import cutting_recipe
+    from .cutting import cutting_recipes
+    from .cutting_batch import machine_rows
     with uow_factory() as uow:
         task = uow.production.get(UUID(response["task"]["id"]))
     response["warnings"].extend(factory_number_warnings(uow_factory, [task]))
     with uow_factory() as uow:
         operator = uow.operators.get(principal.actor.id)
-        recipe, reason = cutting_recipe(task.project, operator.site if operator else "", card.document, task.operations)
-        member = uow.cutting.for_operation(recipe.operation_id) if recipe else None
+        # The recipes the launch grouped by (combined or strict, `cutting_recipes`); the first one in route order that
+        # sits in a group is reported, else the first one.
+        recipes, refused = cutting_recipes(task.project, operator.site if operator else "", card.document,
+                                           task.operations, machine_row=machine_rows(uow))
+        placed = [(recipe, uow.cutting.for_operation(recipe.operation_id)) for recipe in recipes]
+        recipe, member = next(((item, found) for item, found in placed if found), placed[0] if placed else (None, None))
+        reason = "" if recipe is not None else (refused[0][1] if refused else "Нет выданного снимка ЭТК")
         response["cutting"] = {"eligible": recipe is not None, "reason": reason,
                                "group_id": str(member.group_id) if member else None,
                                "recipe_key": recipe.key if recipe else None}

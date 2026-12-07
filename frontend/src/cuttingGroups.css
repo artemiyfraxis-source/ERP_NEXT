@@ -44,6 +44,7 @@ table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 1
 .cutting-line-act { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .cutting-line-act input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
 .cutting-row-done { color: var(--tone-ok); font-weight: 600; }
+.cutting-line-handed { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 .cutting-assign { display: grid; gap: 12px; }
 .cutting-assign-sum { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .cutting-assign-date { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

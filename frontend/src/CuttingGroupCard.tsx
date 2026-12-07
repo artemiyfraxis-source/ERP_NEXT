@@ -203,7 +203,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
             : <button type="button" className="secondary" disabled={disabled || !ownsSession || group.partial_view} aria-haspopup="dialog"
               onClick={() => { setError(""); setView("downtime"); }}>Простой</button>}
         </>}
-        {master && !readOnly && !done && !session && group.state === "open" && <button type="button" className="secondary" disabled={disabled}
+        {batch && master && !readOnly && !done && !session && group.state === "open" && <button type="button" className="secondary" disabled={disabled}
           aria-haspopup="dialog" onClick={() => setView("assign")}>Назначить…</button>}
         {canRefreshEtk && !readOnly && group.state === "open" && group.etk_stale && <button type="button" className="secondary" disabled={disabled}
           onClick={() => void act(async () => ({ ...(await productionApi.refreshCuttingGroupEtk(group.id, group.version)), outputs: [] }))}>Обновить из ЭТК</button>}

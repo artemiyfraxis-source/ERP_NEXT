@@ -49,6 +49,8 @@ export interface CuttingLine {
   strip_a: CuttingStrip | null; strip_b: CuttingStrip | null;
   text: string; place: string;
   plan: number; done: number; left: number;
+  /** Pieces «Вернуть» may take back: done above what the КБ already handed in (good + defects); 0 — nothing. */
+  returnable?: number;
   warnings: string[];
 }
 

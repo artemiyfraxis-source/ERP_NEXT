@@ -345,7 +345,8 @@ def test_refresh_moves_an_unstarted_strict_group_into_the_combined_one(productio
     one = [{"art": "НВ4 0,75 белый", "name": "Провод НВ4 0,75 белый", "length": 220, "qty": 1}]
     strip = {"a": True, "b": True, "lenA": "6", "lenB": "6", "modeA": "full", "modeB": "full"}
     # Launched before the combined path existed: a single-wire cut PF grouped by the strict recipe (version 1).
-    monkeypatch.setattr(cutting, "_preferred_recipe", cutting._pf_recipe)
+    strict = cutting._pf_recipe
+    monkeypatch.setattr(cutting, "_preferred_recipe", lambda *args, machine_row=None: strict(*args))
     launch(client, [issue("КБ1", harness(one, strip=strip, marks=False, tubes=False)),
                     issue("КБ2", harness(one, strip=strip, marks=False, tubes=False))])
     monkeypatch.undo()
@@ -358,3 +359,167 @@ def test_refresh_moves_an_unstarted_strict_group_into_the_combined_one(productio
     assert [(g["id"], g["number"], g["recipe_version"], len(g["rows"])) for g in current] == [
         (old[0]["id"], old[0]["number"], BATCH_RECIPE_VERSION, 2)]
     assert len(current[0]["lines"]) == 2 and current[0]["lines"][0]["strip_a"] == {"length_mm": 6, "mode": "full"}
+
+
+def submit_defect(client, operator, group, item, defects):
+    row = next(r for r in group["rows"] if r["item"] == item)
+    return action(client, operator, group, "submit", rows=[{
+        "member_id": row["id"], "good_quantity": "0", "defect_quantity": str(defects),
+        "defect_character": "Размер", "defect_description": "Короткий рез"}])
+
+
+def test_a_defect_set_counts_as_made_pieces_on_every_line_and_the_rest_still_posts(started):
+    client, operator, group = started
+    response = submit_defect(client, operator, group, "КБ1", 1)
+    assert response.status_code == 200, response.text
+    group = response.json()["group"]
+    assert [line_of(group, "КБ1", key)["done"] for key in ("1:1", "1:2")] == [2, 1]
+    assert [line_of(group, "КБ1", key)["returnable"] for key in ("1:1", "1:2")] == [0, 0]
+    back = post_line(client, operator, group, "КБ1", "1:1", -2)
+    assert back.status_code == 422 and "уже сданы" in back.json()["detail"]
+    first = post_line(client, operator, group, "КБ1", "1:1", 6)
+    assert first.status_code == 200, first.text
+    group = first.json()["group"]
+    assert line_of(group, "КБ1", "1:1")["returnable"] == 6
+    version = group["version"]
+    rest = post_line(client, operator, group, "КБ1", "1:2", 3, idempotency="kb1-rest")
+    assert rest.status_code == 200, rest.text
+    group = rest.json()["group"]
+    row = next(r for r in group["rows"] if r["item"] == "КБ1")
+    assert (Decimal(row["good"]), Decimal(row["defects"]), row["kb_done"]) == (3, 1, True)
+    assert [(line_of(group, "КБ1", key)["done"], line_of(group, "КБ1", key)["plan"]) for key in ("1:1", "1:2")] == [
+        (8, 8), (4, 4)]
+    assert outputs() == 2
+    replay = action(client, operator, {**group, "version": version}, "line", key="kb1-rest",
+                    member_id=row["id"], line_key="1:2", quantity=3)
+    assert replay.status_code == 200, replay.text
+    assert outputs() == 2
+
+
+def test_a_return_stops_at_what_the_kb_handed_in(started):
+    client, operator, group = started
+    some = post_line(client, operator, group, "КБ2", "1:1", 5)
+    assert some.status_code == 200, some.text
+    group = some.json()["group"]
+    assert line_of(group, "КБ2", "1:1")["returnable"] == 5
+    defect = submit_defect(client, operator, group, "КБ2", 1)
+    assert defect.status_code == 200, defect.text
+    group = defect.json()["group"]
+    # 5 + 2 (one defect set × 2 per set); the line may give back only what is above the handed-in set.
+    assert line_of(group, "КБ2", "1:1")["done"] == 7 and line_of(group, "КБ2", "1:1")["returnable"] == 5
+    back = post_line(client, operator, group, "КБ2", "1:1", -7)
+    assert back.status_code == 200, back.text
+    assert line_of(back.json()["group"], "КБ2", "1:1")["done"] == 2
+
+
+def test_assign_without_a_machine_when_no_kb_needs_one(production_api):
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Resolver(group["site"], models={"КБ1": None, "КБ2": None})
+    with_resources(resolver)
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options")
+    assert options.status_code == 200, options.text
+    assert options.json()["machines"] == [] and options.json()["default_machine_id"] is None
+    needless = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(resolver.units[0].id)})
+    assert needless.status_code == 422 and "не нужен" in needless.json()["detail"]
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)]})
+    assert response.status_code == 200, response.text
+    started = action(client, operator, response.json()["group"], "start")
+    assert started.status_code == 200, started.text
+
+
+def test_assign_machine_binds_the_kb_that_need_it_and_skips_the_kb_that_need_none(production_api):
+    from app.modules.production.resource_assignment_infrastructure import (ResourceAllocationMachineRow,
+                                                                           ResourceAllocationMemberRow)
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Resolver(group["site"], models={"КБ2": None})
+    sessions = with_resources(resolver)
+    unit = resolver.units[0]
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(unit.id)})
+    assert response.status_code == 200, response.text
+    assigned = response.json()["group"]
+    with sessions() as db:
+        bound = db.execute(select(ResourceAllocationMemberRow.operation_id, ResourceAllocationMachineRow.machine_id)
+                           .join(ResourceAllocationMachineRow, ResourceAllocationMachineRow.allocation_id
+                                 == ResourceAllocationMemberRow.allocation_id)
+                           .where(ResourceAllocationMemberRow.current.is_(True))).all()
+    items = {row["operation_id"]: row["item"] for row in assigned["rows"]}
+    assert {(items[str(operation_id)], str(machine)) for operation_id, machine in bound} == {("КБ1", str(unit.id))}
+    started = action(client, operator, assigned, "start")
+    assert started.status_code == 200, started.text
+
+
+def test_supporting_equipment_never_names_the_group_machine():
+    from app.modules.production.cutting_batch import pf_lines
+    from tests.production.test_cutting_batch_lines import _tool, operations
+
+    doc = harness(marks=False, tubes=False)
+    doc["operations"][0]["card"]["tooling"].insert(0, _tool("ОБ.200", "Компрессор"))
+    ops = operations(doc)
+    cut = min(ops, key=lambda op: op.position)
+    assert pf_lines(doc, ops, cut)[1]["key"] == "ОБ.200"  # without the resolver the first row counts
+    machine_row = lambda tool: tool.get("inventory_number") != "ОБ.200"  # noqa: E731 — the resolver's reading
+    assert pf_lines(doc, ops, cut, machine_row=machine_row)[1] == {"key": "ОБ.019", "label": "Резка и зачистка ОБ.019"}
+
+
+def test_single_launch_reports_the_combined_group_of_a_multi_wire_pf(production_api):
+    client, _ = production_api
+    card = issue("КБ1", harness(marks=False, tubes=False))
+    response = client.post("/api/production/tasks", headers={"Idempotency-Key": "single-multi-wire"},
+                           json={"techcard_id": str(card.id), "quantity": 4})
+    assert response.status_code == 200, response.text
+    cutting = response.json()["cutting"]
+    group = groups(client)[0]
+    assert group["recipe_version"] == BATCH_RECIPE_VERSION
+    assert cutting == {"eligible": True, "reason": "", "group_id": group["id"], "recipe_key": cutting["recipe_key"]}
+    assert cutting["recipe_key"]
+
+
+def test_renamed_combined_group_can_be_revalidated(production_api):
+    from app.modules.production.cutting_infrastructure import CuttingMemberRow
+    from app.modules.techcards.kitsets import Kitset
+    from app.workflows.rename_project import rename_project
+    from tests.production.test_cutting_batch_lines import MARKS
+
+    client, _ = production_api
+    marks = [{**MARKS[0], "text": f"{PROJECT} · КБ1"}, MARKS[1]]
+    launch(client, [issue("КБ1", harness(marks=marks, tubes=False)), issue("КБ2", harness(marks=marks, tubes=False))])
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(Kitset(project=PROJECT, customer="", calc_source="", assemblies=(),
+                                updated_at=NOW, updated_by="Технолог", created_at=NOW))
+        uow.commit()
+    with app.state.production_uow_factory() as uow:
+        engine = uow.session.get_bind()
+    rename_project(engine, PROJECT, "664К.2", apply=True)
+    with app.state.production_uow_factory() as uow:
+        for row in uow.session.scalars(select(CuttingMemberRow)):
+            assert row.row_snapshot["line_recipe_key"] == digest(row.row_snapshot["lines"])
+    labels = next(g for g in groups(client) if g["kind"] == "labels")
+    assert [line["text"] for line in labels["lines"] if line["item"] == "КБ1"][0] == "664К.2 · КБ1"
+    for group in groups(client):
+        response = client.post(f"/api/production/cutting-groups/{group['id']}/revalidate",
+                               json={"version": group["version"]})
+        assert response.status_code == 200, (group["kind"], response.text)
+
+
+def test_refresh_keeps_a_coax_etk_group_on_its_strict_recipe(production_api):
+    from tests.production import test_cutting_groups as coax
+    from tests.production.test_cutting_batch_lines import coax_with_plain_tube
+
+    client, _ = production_api
+    coax.batch(client, [coax.issue("КБ1", coax_with_plain_tube(split=True)),
+                        coax.issue("КБ2", coax_with_plain_tube(split=True))])
+    before = {g["kind"]: g for g in groups(client)}
+    assert {kind: g["recipe_version"] for kind, g in before.items()} == {"cut": 1, "labels": 2, "tubes": 2}
+    for group in before.values():
+        refreshed = client.post(f"/api/production/cutting-groups/{group['id']}/refresh-etk",
+                                json={"version": group["version"]})
+        assert refreshed.status_code == 200, refreshed.text
+    after = {g["kind"]: (g["id"], g["recipe_version"], len(g["rows"])) for g in groups(client)}
+    assert after == {kind: (g["id"], g["recipe_version"], 2) for kind, g in before.items()}

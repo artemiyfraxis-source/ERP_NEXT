@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 from uuid import UUID
 
 from .domain import ProductionOperation, unit_factors
@@ -178,16 +178,19 @@ def cutting_recipe(project: str, site: str, document: Mapping | None,
     return _pf_recipe(project, site, document, operations, min(operations, key=lambda op: op.position))
 
 
-def cutting_recipes(project: str, site: str, document: Mapping | None, operations: Sequence[ProductionOperation],
+def cutting_recipes(project: str, site: str, document: Mapping | None, operations: Sequence[ProductionOperation], *,
+                    machine_row: Callable[[Mapping], bool] | None = None,
                     ) -> tuple[list[CuttingRecipe], list[tuple[UUID, str]]]:
     """One recipe per input-less preparation PF (owner 20.11: cable cut, labels and tubes are separate grouped tasks):
     the combined recipe (version 3, `cutting_batch`, owner 07.12) where it applies, else the strict one.
-    Returns the eligible recipes in route order and (PF id, reason) for preparation PFs that cannot be grouped."""
+    Returns the eligible recipes in route order and (PF id, reason) for preparation PFs that cannot be grouped.
+    `machine_row` — the resolver's machine-row test (`cutting_batch.machine_rows`): supporting equipment never names the
+    combined group's machine."""
     if not document or not operations:
         return [], []
     recipes, refused = [], []
     for pf in _preparation_pfs(document, operations):
-        recipe, reason = _preferred_recipe(project, site, document, operations, pf)
+        recipe, reason = _preferred_recipe(project, site, document, operations, pf, machine_row=machine_row)
         if recipe is None:
             refused.append((pf.id, reason))
         else:
@@ -197,7 +200,8 @@ def cutting_recipes(project: str, site: str, document: Mapping | None, operation
 
 def recipe_for_operation(project: str, site: str, document: Mapping | None,
                          operations: Sequence[ProductionOperation], operation_id: UUID, *,
-                         version: int | None = None) -> tuple[CuttingRecipe | None, str]:
+                         version: int | None = None, machine_row: Callable[[Mapping], bool] | None = None,
+                         ) -> tuple[CuttingRecipe | None, str]:
     """The recipe of one given PF (a group member), whatever its position in the route. `version` — the group's recipe
     version: 3 only the combined recipe, 1/2 only the strict one (a group keeps the path it was made on); None — the
     path a new launch takes (`cutting_recipes`)."""
@@ -205,32 +209,45 @@ def recipe_for_operation(project: str, site: str, document: Mapping | None,
     if not document or pf is None:
         return None, "Нет выданного снимка ЭТК" if pf is not None else "ПФ нет в задании"
     if version is None:
-        return _preferred_recipe(project, site, document, operations, pf)
+        return _preferred_recipe(project, site, document, operations, pf, machine_row=machine_row)
     if version == BATCH_RECIPE_VERSION:
         from .cutting_batch import combined_recipe
 
-        return combined_recipe(project, site, document, operations, pf)
+        return combined_recipe(project, site, document, operations, pf, machine_row=machine_row)
     return _pf_recipe(project, site, document, operations, pf)
 
 
-def _coax_only(document: Mapping, pf: ProductionOperation) -> bool:
+def _own_coax(document: Mapping, pf: ProductionOperation) -> bool:
+    """The PF itself holds a coax operation (its cable cut is coax, or a coax tube/label cut), whatever else it holds."""
     try:
         own = _own_ops(document, pf)
     except (ValueError, IndexError):
         return False
-    return bool(own) and all(op.get("type") in COAX_TYPES for op, _raw in own)
+    return any(op.get("type") in COAX_TYPES for op, _raw in own)
+
+
+def _coax_assembly(document: Mapping) -> bool:
+    """The ETK cuts a coax cable (708К / 831К): its labels and tubes PFs take their multiplicity from that cut."""
+    return any(op.get("type") == "coaxCut" for op in document.get("operations") or [] if isinstance(op, Mapping))
 
 
 def _preferred_recipe(project: str, site: str, document: Mapping, operations: Sequence[ProductionOperation],
-                      pf: ProductionOperation) -> tuple[CuttingRecipe | None, str]:
-    """Coax PFs (708К / 831К: cut, labels, tubes of a coax assembly) keep the strict recipe — their machine flow
-    (queue, ОБ.019 transfer) reads it. Any other PF goes into the combined group of its kind and machine; a PF the
-    combined path refuses (a mixed «Заготовки» PF) still groups by the strict recipe when that accepts it."""
-    if _coax_only(document, pf):
+                      pf: ProductionOperation, *, machine_row: Callable[[Mapping], bool] | None = None,
+                      ) -> tuple[CuttingRecipe | None, str]:
+    """Coax keeps the strict recipe (versions 1/2) — its machine flow (queue, ОБ.019 transfer, row tubes, the labels
+    window) reads it: a PF holding a coax operation never goes combined, whatever else it holds; any other PF of a coax
+    ETK goes combined only when the strict recipe refuses it. Every other PF goes into the combined group of its kind
+    and machine; a PF the combined path refuses (a mixed «Заготовки» PF) still groups by the strict recipe when that
+    accepts it."""
+    if _own_coax(document, pf):
         return _pf_recipe(project, site, document, operations, pf)
     from .cutting_batch import combined_recipe
 
-    recipe, reason = combined_recipe(project, site, document, operations, pf)
+    if _coax_assembly(document):
+        legacy, _legacy_reason = _pf_recipe(project, site, document, operations, pf)
+        if legacy is not None:
+            return legacy, ""
+    recipe, reason = combined_recipe(project, site, document, operations, pf, machine_row=machine_row)
     if recipe is not None:
         return recipe, ""
     legacy, _legacy_reason = _pf_recipe(project, site, document, operations, pf)

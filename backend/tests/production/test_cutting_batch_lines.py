@@ -211,3 +211,24 @@ def test_units_ready_is_the_minimum_over_lines():
     assert units_ready(lines, {"1:1": Decimal(5), "1:2": Decimal(4)}) == 2
     assert units_ready(lines, {"1:1": Decimal(8)}) == 0
     assert units_ready([], {}) == 0
+
+
+def coax_with_plain_tube(split=False):
+    """708К-like ETK whose tube cut is a plain `cutTut` next to the coax cut (one «Заготовки» PF, or split by PF)."""
+    from tests.production.test_cutting_groups import split_document
+
+    doc = split_document() if split else coax_document()
+    for op in (doc["operations"][2], doc["build_config"]["ops"][2]):
+        op["type"] = "cutTut"
+    doc["build_config"]["ops"][2].update(tutArt="ТУТ 4/2", tutSegs=[{"len": "60", "count": 3}])
+    return doc
+
+
+def test_a_pf_with_a_coax_cut_stays_on_the_strict_path_whatever_else_it_holds():
+    found = coax_recipes(coax_with_plain_tube())
+    assert [(item.kind, item.snapshot["version"]) for item in found] == [(CUT, 1)]
+
+
+def test_every_pf_of_a_coax_etk_the_strict_recipe_accepts_stays_strict():
+    found = coax_recipes(coax_with_plain_tube(split=True))
+    assert sorted((item.kind, item.snapshot["version"]) for item in found) == [(CUT, 1), (LABELS, 2), (TUBES, 2)]

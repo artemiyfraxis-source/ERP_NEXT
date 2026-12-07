@@ -10,7 +10,7 @@ The ETK is not fully debugged yet: a missing strip mode, length or material neve
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 import re
 
@@ -65,12 +65,23 @@ def item_order(item: str) -> tuple:
     return tuple(int(part) if index % 2 else part.casefold() for index, part in enumerate(re.split(r"(\d+)", item or "")))
 
 
-def _machine(op: Mapping) -> tuple[str, str] | None:
-    """(identity, label) of the first «Оборудование» row of the operation's card: the model id, else the inventory number
-    (display names never split a group); None — the card names no machine."""
+def machine_rows(uow) -> Callable[[Mapping], bool] | None:
+    """The resource resolver's reading of an «Оборудование» row (False — «обеспечивающее» equipment: compressor,
+    chiller…), or None when the unit of work has no resolver (every row then counts as a machine)."""
+    resources = getattr(uow, "resources", None)
+    resolver = getattr(resources, "resolver", None) if resources is not None else None
+    return getattr(resolver, "is_machine_row", None)
+
+
+def _machine(op: Mapping, machine_row: Callable[[Mapping], bool] | None = None) -> tuple[str, str] | None:
+    """(identity, label) of the first «Оборудование» row of the operation's card that is a machine — supporting rows are
+    skipped as the resource resolver skips them (`machine_rows`): the model id, else the inventory number (display names
+    never split a group); None — the card names no machine."""
     for tool in _mapping(op.get("card")).get("tooling") or []:
         tool = _mapping(tool)
         if tool.get("section") != "Оборудование":
+            continue
+        if machine_row is not None and not machine_row(tool):
             continue
         model = _text(tool.get("equipment_model_id"))
         inventory = "".join(_text(tool.get("inventory_number")).split()).upper()
@@ -216,8 +227,8 @@ def _label_items(op: Mapping, raw: Mapping) -> list[dict]:
     return items
 
 
-def pf_lines(document: Mapping | None, operations: Sequence[ProductionOperation], pf: ProductionOperation,
-             ) -> tuple[str | None, dict | None, list[dict], str]:
+def pf_lines(document: Mapping | None, operations: Sequence[ProductionOperation], pf: ProductionOperation, *,
+             machine_row: Callable[[Mapping], bool] | None = None) -> tuple[str | None, dict | None, list[dict], str]:
     """(kind, machine {key, label} | None, lines, refusal) of one input-less preparation PF from its own ETK operations.
     A refusal ("" when none) means the PF cannot be a member of a combined group."""
     try:
@@ -239,7 +250,7 @@ def pf_lines(document: Mapping | None, operations: Sequence[ProductionOperation]
         machines: dict[str, str] = {}
         lines = []
         for (op, raw), position in zip(own, pf.etk_positions):
-            machine = _machine(op)
+            machine = _machine(op, machine_row)
             if machine is not None:
                 machines.setdefault(*machine)
             if kind == CUT:
@@ -348,10 +359,11 @@ def units_ready(lines: Sequence[Mapping], done: Mapping[str, Decimal]) -> Decima
 
 
 def combined_recipe(project: str, site: str, document: Mapping | None, operations: Sequence[ProductionOperation],
-                    pf: ProductionOperation) -> tuple[CuttingRecipe | None, str]:
+                    pf: ProductionOperation, *, machine_row: Callable[[Mapping], bool] | None = None,
+                    ) -> tuple[CuttingRecipe | None, str]:
     """The version-3 recipe of one PF: key = digest of `{version, kind, project, site, machine}` (the stored group recipe
     is exactly that identity — renaming the project recomputes the key from it); the member row carries the lines."""
-    kind, machine, lines, refusal = pf_lines(document, operations, pf)
+    kind, machine, lines, refusal = pf_lines(document, operations, pf, machine_row=machine_row)
     if refusal:
         return None, refusal
     identity = {"version": BATCH_RECIPE_VERSION, "kind": kind, "project": normalize_project_number(project),

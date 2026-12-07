@@ -257,20 +257,31 @@ Reads: for `recipe_version === 3` the group adds `machine {model, label, unit_id
 cut — wire → strip A → strip B → marking → length DESC → project → КБ → task; tubes — material → length DESC → КБ;
 labels — material → КБ → place; КБ numbers sort numerically) and per row `lines` + `kb_done`. A line:
 `member_id, task_id, task_number, item, item_name, project, key, kind, setup_key, setup_change, setup_text, art, name,
-length_mm, strip_a/strip_b {length_mm, mode} | null, marking, text, place, plan, done, left, warnings`.
+length_mm, strip_a/strip_b {length_mm, mode} | null, marking, text, place, plan, done, left, returnable, warnings`
+(`returnable` — pieces «Вернуть» may take back: done above (good + defects of the КБ) × per_unit).
 
 Actions:
 - `POST /api/production/cutting-groups/{id}/line` `{version, member_id, line_key, quantity}`, `Idempotency-Key`
   required → `{group, outputs}`. Only in the group's active session (not paused). Adds `quantity` (negative —
   «Вернуть») to `production_cutting_line_progress` capped at the line plan, never below 0 nor below what the КБ already
-  handed in; a no-op refuses («Строка уже выполнена» / «Нечего вернуть»). The КБ's whole units covered by all its
+  handed in (good + defects) × per_unit — a return stops there; a no-op refuses («Строка уже выполнена» / «Нечего
+  вернуть» / «Эти отрезки уже сданы в КБ»). Sets handed in through the КБ window (`submit`: «Брак…» defects and good
+  typed there) count as made pieces: every line of that КБ gains per_unit × sets, capped at plan, in the same
+  transaction. The КБ's whole units covered by all its
   lines (min ⌊done ÷ per_unit⌋) not yet posted go through the group submission as good output (no material inputs).
   A replayed key returns the recorded result.
 - `GET /api/production/cutting-groups/{id}/assign-options` → `{operators [{id, name}], machines [{id, label, model}],
   default_machine_id}` — machines of the model the КБ need on the group's site.
 - `POST /{id}/assign` gains optional `machine_id`: each member binds every ETK position whose required model is that
-  unit's model (positions differ between КБ); a КБ needing another model is refused by name. Explicit
-  `machine_bindings` of a row win. Group start compares the SET of bound machines only.
+  unit's model (positions differ between КБ); a КБ whose ETK needs no machine is skipped (assigned without one); a КБ
+  needing another model is refused by name; a machine no КБ needs is refused. Without `machine_id` the group is
+  assigned without machines. Explicit `machine_bindings` of a row win. Group start compares the SET of bound machines
+  of the bound КБ only. The screen asks for a machine only when the group names a machine model and options exist.
+
+Coax stays strict: a PF holding `coaxCut`/`coaxCutTut` always takes the strict recipe (v1/v2), whatever else it holds;
+another PF of an ETK with a coax cut goes combined only when the strict recipe refuses it — so refresh/restructure
+(`version=None`) never moves a 708К / 831К group into v3. The group machine is the first «Оборудование» row the
+resource resolver reads as a machine (`is_machine_row`; supporting equipment skipped).
 
 Until the machine side reads lines (W5): v3 groups are not rows of «Очередь резки» and its «Готово» refuses their PFs
 («Сводное задание … сдают на его карточке»); ОБ.019 transfer/setup finds no wire nominal in a v3 recipe and refuses

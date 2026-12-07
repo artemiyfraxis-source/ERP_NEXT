@@ -10,6 +10,7 @@ from .application import AssignProductionCommand, ConcurrentProductionUpdate, _a
 from .domain import ProductionStatus, ProductionValidationError, restructured_operations
 from .cutting import (BATCH_RECIPE_VERSION, KIND_NAMES, TUBES, cutting_project_label, cutting_recipes, number,
                       recipe_for_operation, recipe_kind)
+from .cutting_batch import machine_rows
 from .plan import normalize_project_number
 
 
@@ -58,7 +59,7 @@ def _existing_candidates(task, load_card, actor, uow):
             not op.inputs and op is not first and not uow.cutting.for_operation(op.id) for op in task.operations):
         return [], [], 1
     document, version = load_card(task)
-    recipes, refused = cutting_recipes(task.project, site, document, task.operations)
+    recipes, refused = cutting_recipes(task.project, site, document, task.operations, machine_row=machine_rows(uow))
     if not recipes and not refused:
         raise ProductionValidationError("Нет начального ПФ резки без входов")
     reasons = [reason for _operation, reason in refused]
@@ -224,7 +225,8 @@ def planning_groups(uow, new_tasks, free, site, team, actor):
             if group.joinable and all(not uow.production.get(m.task_id).operation(m.operation_id).operator_ids for m in members):
                 joinable.setdefault(group.recipe_key, str(group.id))
     for new in sorted(new_tasks.values(), key=lambda n: (n.card.project, n.card.index)):
-        recipes, _ = cutting_recipes(new.card.project, site, new.card.document, new.task.operations)
+        recipes, _ = cutting_recipes(new.card.project, site, new.card.document, new.task.operations,
+                                     machine_row=machine_rows(uow))
         for recipe in recipes:
             if recipe.operation_id not in free:
                 continue
@@ -297,7 +299,8 @@ def _resolver(uow):
 def machine_bindings(group, members, machine_id, explicit, uow):
     """Bindings of one physical machine for every member (owner 07.12: «один станок на всё сводное задание»): each
     member binds every ETK position whose required model is the machine's model (positions differ between КБ). A КБ
-    whose ETK needs another model, or no model this machine is, is refused by its КБ. Explicit bindings of a row win."""
+    whose ETK needs no machine is skipped (assigned without one); a КБ whose ETK needs another model is refused by its
+    КБ. Explicit bindings of a row win."""
     from .resource_assignments import MachineBinding
     from .resource_claims import ResourceConflict
 
@@ -309,7 +312,7 @@ def machine_bindings(group, members, machine_id, explicit, uow):
         raise ProductionValidationError("Станка нет в БД.ОБ")
     if group.site and machine.site and machine.site != group.site:
         raise ProductionValidationError(f"Станок {machine.inventory_number} стоит на другой площадке, чем задание")
-    result, refused = dict(explicit), []
+    result, refused, bound = dict(explicit), [], 0
     for member in members:
         if member.operation_id in result:
             continue
@@ -320,14 +323,19 @@ def machine_bindings(group, members, machine_id, explicit, uow):
             refused.append(f"{task.item}: {error}")
             continue
         models = {position: model for position, model in required.items() if model}
+        if not models:
+            continue  # this КБ's ETK needs no machine: it is assigned without one
         other = sorted(position for position, model in models.items() if model != machine.model_id)
-        if other or not models:
+        if other:
             refused.append(f"{task.item}: станок {machine.inventory_number} не подходит к ЭТК"
-                           + (f" (операция №{other[0]} требует другую модель)" if other else ""))
+                           f" (операция №{other[0]} требует другую модель)")
             continue
         result[member.operation_id] = tuple(MachineBinding(position, str(machine.id)) for position in sorted(models))
+        bound += 1
     if refused:
         raise ProductionValidationError("Станок не назначен: " + "; ".join(refused))
+    if not bound and not explicit:
+        raise ProductionValidationError(f"Станок {machine.inventory_number} не нужен ни одной КБ группы — назначьте без станка")
     return result
 
 
@@ -433,13 +441,14 @@ def split_group(group_id, version, member_ids, actor, now, uow, *, cancel=False)
         return result
 
 
-def _baseline_key(group, member, task, *, current_path=False):
+def _baseline_key(group, member, task, uow, *, current_path=False):
     """The member's pinned recipe key computed with the CURRENT code (the stored group key may come from older code), on
     the group's own path (strict or combined, by its recipe version); `current_path` — on the path a new launch takes."""
     pinned = member.row_snapshot.get("document")
     if pinned:
         recipe, _ = recipe_for_operation(task.project, group.site, pinned, task.operations, member.operation_id,
-                                         version=None if current_path else group.recipe_version)
+                                         version=None if current_path else group.recipe_version,
+                                         machine_row=machine_rows(uow))
         if recipe is not None:
             return recipe.key
     return group.recipe_key
@@ -454,7 +463,7 @@ def _keeps_key(group, key, moving, uow):
     has that key — rows of tasks whose rebuild was refused, outside the selection or not running keep their recipe."""
     if group.recipe_key == key:
         return True
-    return all(_baseline_key(group, member, uow.production.get(member.task_id)) == key
+    return all(_baseline_key(group, member, uow.production.get(member.task_id), uow) == key
                for member in uow.cutting.members(group.id) if member.operation_id not in moving)
 
 
@@ -488,7 +497,7 @@ def _master_splits(operation_id, uow):
 def _separated(task, operation_id, key, uow):
     """The master took this ungrouped PF out of a group and its recipe is still that row's recipe: regrouping honours
     the separation."""
-    return any(_baseline_key(uow.cutting.get(row.group_id), row, task, current_path=True) == key
+    return any(_baseline_key(uow.cutting.get(row.group_id), row, task, uow, current_path=True) == key
                for row in _master_splits(operation_id, uow))
 
 
@@ -508,8 +517,8 @@ def revalidate_group(group_id, version, current, actor, now, uow):
                     "нажмите «Обновить из ЭТК»")
             document, card_version = current.get(task.id, (None, None))
             recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id,
-                                                  version=group.recipe_version)
-            if recipe is None or recipe.key != _baseline_key(group, member, task) or any(
+                                                  version=group.recipe_version, machine_row=machine_rows(uow))
+            if recipe is None or recipe.key != _baseline_key(group, member, task, uow) or any(
                 member.row_snapshot.get(key) != value for key, value in recipe.row.items()
             ):
                 raise ProductionValidationError(f"{task.item}: параметры изменились; выдайте новую работу отдельно. {reason}")
@@ -545,7 +554,8 @@ def plan_etk_refresh(group, members, cards, uow):
             steps.append((member, task, entry, None))
             continue
         document = entry[2]
-        recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id)
+        recipe, reason = recipe_for_operation(task.project, group.site, document, task.operations, member.operation_id,
+                                              machine_row=machine_rows(uow))
         if recipe is None:
             problems.append(f"{task.item}: {reason}")
         else:
@@ -1016,7 +1026,7 @@ def task_regroup_entries(task, document, card_version, uow, actor, homes=(), ori
         site = _site(task, min(task.operations, key=lambda op: op.position), uow, actor)
     except (ProductionValidationError, PermissionError) as error:
         return [], [str(error)]
-    recipes, refused = cutting_recipes(task.project, site, document, task.operations)
+    recipes, refused = cutting_recipes(task.project, site, document, task.operations, machine_row=machine_rows(uow))
     entries, standalone = [], set()
     origins = {**_lineage(task, uow), **(origins or {})}  # stored by earlier rebuilds: a rerun keeps the separation
     for recipe in recipes:
@@ -1207,10 +1217,13 @@ def _batch_view(group, members, rows, uow):
     flat = []
     for member, row in zip(members, rows):
         units = Decimal(row["operation_quantity"])
+        posted = Decimal(row["good"]) + Decimal(row["defects"])
         own = []
         for line in member.row_snapshot.get("lines") or []:
             plan = Decimal(line["per_unit"]) * units
             done = min(progress.get((member.id, line["key"]), Decimal(0)), plan)
+            # «Вернуть» stops at what the КБ handed in (good + defects) × per_unit (`cutting_execution.line_floor`).
+            returnable = max(Decimal(0), done - min(plan, posted * Decimal(line["per_unit"])))
             own.append({"member_id": row["id"], "task_id": row["task_id"], "task_number": row["task_number"],
                         "item": row["item"], "item_name": row["name"], "project": row["project"],
                         "key": line["key"], "kind": line["kind"], "setup_key": line["setup_key"], "setup_change": False,
@@ -1219,7 +1232,8 @@ def _batch_view(group, members, rows, uow):
                         "strip_a": _strip_view(line.get("strip_a")), "strip_b": _strip_view(line.get("strip_b")),
                         "marking": line.get("marking") or "", "text": line.get("text") or "",
                         "place": line.get("place") or "", "plan": _json_number(plan), "done": _json_number(done),
-                        "left": _json_number(plan - done), "warnings": list(line.get("warnings") or [])})
+                        "left": _json_number(plan - done), "returnable": _json_number(returnable),
+                        "warnings": list(line.get("warnings") or [])})
         row["kb_done"] = row["state"] == "done" or bool(own) and all(item["left"] == 0 for item in own)
         if member.state == "active":
             flat.extend(own)

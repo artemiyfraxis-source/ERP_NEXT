@@ -53,6 +53,8 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
           const line = item.line;
           const done = line.left <= 0;
           const name = lineName(line);
+          const back = line.returnable ?? line.done;
+          const handedIn = line.done > 0 && back <= 0;
           return <tr key={item.key} className={done ? "cutting-line-done" : undefined}>
             <td><b>{line.item}</b></td>
             <td className="cutting-line-name">{name || "—"}{line.warnings.map((warning) => <span key={warning} className="cutting-warn" title={warning}>{warning}</span>)}</td>
@@ -64,8 +66,9 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
             <td className="num">{done ? "—" : formatNumber(line.left)}</td>
             <td><div className="cutting-line-act">{!canAct ? (done ? <span className="cutting-row-done">Готово</span> : null)
               : done ? <><span className="cutting-row-done">Готово</span>
-                <button type="button" className="secondary small" disabled={!enabled || line.done <= 0} title={waitHint}
-                  aria-label={`Вернуть ${line.item} ${name}`} onClick={() => onLine(line, -line.done)}>Вернуть</button></>
+                {handedIn ? <span className="cutting-line-handed">сдано в КБ</span>
+                  : <button type="button" className="secondary small" disabled={!enabled || back <= 0} title={waitHint}
+                    aria-label={`Вернуть ${line.item} ${name}`} onClick={() => onLine(line, -back)}>Вернуть</button>}</>
                 : <>
                   <input type="number" name={`done-${line.member_id}-${line.key}`} autoComplete="off" min="1" max={line.left} step="1" inputMode="numeric"
                     aria-label={`Сделано ${line.item} ${name}`} disabled={!enabled} value={qtyOf(line)}
@@ -90,6 +93,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
 }) {
   const [options, setOptions] = useState<CuttingAssignOptions | null>(null);
   const [operator, setOperator] = useState("");
+  // The group's current operator when it is assigned to one, else nobody: the master picks (never the first by name).
+  const current = [...new Set(group.rows.filter((row) => row.membership_state === "active").flatMap((row) => row.operator_ids))];
   const [machine, setMachine] = useState("");
   const today = useRef(new Date());
   const tomorrow = new Date(today.current.getTime() + 86_400_000);
@@ -101,19 +106,21 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
     productionApi.cuttingGroupAssignOptions(group.id).then((answer) => {
       if (!live) return;
       setOptions(answer);
-      setOperator(answer.operators[0]?.id ?? "");
+      setOperator(current.length === 1 && answer.operators.some((item) => item.id === current[0]) ? current[0] : "");
       setMachine(answer.default_machine_id ?? (answer.machines.length === 1 ? answer.machines[0].id : ""));
     }).catch((reason) => { if (live) setError(failureText(reason, "Список операторов и станков не загружен")); });
     return () => { live = false; };
-  }, [group.id]);
-  const needMachine = group.recipe_version === 3;
+  }, [group.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A machine is chosen only when the group's КБ need one (the group names a machine model and БД.ОБ has its units);
+  // otherwise the group is assigned without a machine.
+  const needMachine = Boolean(group.machine) && Boolean(options?.machines.length);
   const valid = Boolean(operator && date && (!needMachine || machine));
   async function save() {
     if (!valid || busy) return;
     setBusy(true); setError("");
     try {
       const answer = await productionApi.assignCuttingGroup(group.id, { version: group.version, operator_ids: [operator],
-        requested_start: `${date}T08:00:00+03:00`, ...(machine ? { machine_id: machine } : {}) });
+        requested_start: `${date}T08:00:00+03:00`, ...(needMachine && machine ? { machine_id: machine } : {}) });
       onAssigned(answer.group); close();
     } catch (reason) { setError(failureText(reason, "Группа не назначена")); setBusy(false); }
   }
@@ -125,16 +132,17 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
       <p className="cutting-assign-sum">{summary}</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <label>Оператор<select name="operator" autoComplete="off" disabled={busy || !options} value={operator} onChange={(event) => setOperator(event.target.value)}>
-        {!options?.operators.length && <option value="">—</option>}
+        <option value="">{options?.operators.length ? "Выберите оператора" : "—"}</option>
         {options?.operators.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <div className="cutting-assign-date"><span>Дата</span>
         {chip(today.current, "Сегодня")}{chip(tomorrow, "Завтра")}
         <input type="date" name="date" autoComplete="off" aria-label="Дата" disabled={busy} value={date} onChange={(event) => setDate(event.target.value)} /></div>
-      <label>Станок<select name="machine" autoComplete="off" disabled={busy || !options} value={machine} onChange={(event) => setMachine(event.target.value)}>
-        <option value="">{needMachine ? "Выберите станок" : "По карточке"}</option>
+      {needMachine ? <label>Станок<select name="machine" autoComplete="off" disabled={busy} value={machine} onChange={(event) => setMachine(event.target.value)}>
+        <option value="">Выберите станок</option>
         {options?.machines.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select></label>
+        : options && <p className="cutting-assign-sum">Станок: {group.machine ? "в БД.ОБ нет единиц этой модели на площадке — без станка" : "не нужен"}</p>}
       <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={!valid || busy} onClick={() => void save()}>Назначить{date ? ` на ${short(date)}` : ""}</button></div>
     </div>

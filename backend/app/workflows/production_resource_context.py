@@ -126,6 +126,14 @@ class SqlAlchemyProductionResourceContext:
         model, role = next(iter(models.items()))
         return None if role == SUPPORTING else model
 
+    def is_machine_row(self, tool):
+        """An «Оборудование» row of the ETK names the machine of its operation, not «обеспечивающее» equipment (the same
+        reading as `requirements`); a row the catalog cannot place counts as a machine."""
+        try:
+            return self._tool_model(tool, self.catalog()) is not None
+        except ResourceConflict:
+            return True
+
     def _document(self, task):
         if task.techcard_id is None or task.techcard_revision is None:
             raise ResourceConflict("Не определена выданная ревизия ЭТК задания")
