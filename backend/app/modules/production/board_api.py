@@ -23,14 +23,19 @@ from .autoplan_api import _handle, _techcards, references_uow_factory
 from .board import (
     BoardAssignCommand,
     BoardItem,
+    BoardMoveCommand,
     BoardOutputCommand,
+    BoardRestoreCommand,
     Equipment,
+    RestoreItem,
     assign_board,
     board_resources,
     card_key,
     equipment_of,
     future_tasks,
+    move_board,
     record_board_output,
+    restore_board,
     unlaunched_cards,
 )
 from .domain import ProductionStatus, ProductionTask
@@ -228,8 +233,23 @@ def assign(
     cards, ready = _techcards(techcards_factory)
     command = _command(payload, principal, now)
     done = _handle(lambda: assign_board(command, uow_factory(), cards, ready))
+    return _assigned_body(done, payload.operator_id, now, uow_factory, techcards_factory, references_factory)
+
+
+def _before_body(items) -> list[dict]:
+    return [{
+        "task_id": str(item.task_id), "task_version": item.task_version, "operation_id": str(item.operation_id),
+        "operator_id": str(item.operator_id) if item.operator_id else None,
+        "remove_operator_id": str(item.remove_operator_id) if item.remove_operator_id else None,
+        "start": item.start.isoformat() if item.start else None,
+        "finish": item.finish.isoformat() if item.finish else None,
+        "quantity": item.quantity,
+    } for item in items]
+
+
+def _assigned_body(done, operator_id: UUID, now: datetime, uow_factory, techcards_factory, references_factory) -> dict:
     numbers = {task.id: task.number for task in done.tasks}
-    warnings = [*done.warnings, *_machine_warnings(done, payload.operator_id, now, uow_factory, techcards_factory, references_factory),
+    warnings = [*done.warnings, *_machine_warnings(done, operator_id, now, uow_factory, techcards_factory, references_factory),
                 *factory_number_warnings(uow_factory, done.created)]
     return {
         "tasks": [_result(task) for task in done.tasks],
@@ -249,6 +269,95 @@ def assign(
             "position": item.item.position, "reason": item.reason,
         } for item in done.refused],
         "warnings": list(dict.fromkeys(warnings)),
+        # Окна долей, изменённые действием (перенесённая и сдвинутые), как они были ДО — это тело для /restore.
+        "before": _before_body(done.before),
+    }
+
+
+class MovePayload(BaseModel):
+    operation_id: UUID
+    task_id: UUID
+    task_version: int = Field(ge=1)
+    from_operator_id: UUID
+    to_operator_id: UUID
+    requested_start: datetime | None = None
+    machine_bindings: list[MachineBindingPayload] | None = Field(default=None, max_length=100)
+
+
+@router.post("/move")
+def move(
+    payload: MovePayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    references_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+) -> dict:
+    """Долю операции — другому монтажнику и/или на другое время одной транзакцией (снять + поставить тем же расчётом, что
+    назначение): не встало — прежняя доля на месте. Ответ как у /assign плюс before — окна, что изменились, как были до
+    (тело для /restore). Устаревшая версия задания — 409."""
+    command = BoardMoveCommand(
+        task_id=payload.task_id, task_version=payload.task_version, operation_id=payload.operation_id,
+        from_operator_id=payload.from_operator_id, to_operator_id=payload.to_operator_id,
+        requested_start=payload.requested_start, actor=principal.actor, now=now,
+        machine_bindings=tuple(MachineBinding(item.etk_position, item.machine_id) for item in payload.machine_bindings)
+        if payload.machine_bindings is not None else None,
+    )
+    done = _handle(lambda: move_board(command, uow_factory()))
+    return _assigned_body(done, payload.to_operator_id, now, uow_factory, techcards_factory, references_factory)
+
+
+class RestoreItemPayload(BaseModel):
+    task_id: UUID
+    operation_id: UUID
+    # null — доли быть не должно: снимается доля remove_operator_id (нет — все доли операции, которых нет в запросе).
+    operator_id: UUID | None = None
+    remove_operator_id: UUID | None = None
+    start: datetime | None = None
+    finish: datetime | None = None
+    quantity: int | None = Field(default=None, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def _window(self) -> "RestoreItemPayload":
+        if self.operator_id is not None and (self.start is None or self.finish is None or self.finish < self.start):
+            raise ValueError("У возвращаемой доли нужны начало и конец (конец не раньше начала)")
+        return self
+
+
+class RestoreExpectedPayload(BaseModel):
+    task_id: UUID
+    task_version: int = Field(ge=1)
+
+
+class RestorePayload(BaseModel):
+    items: list[RestoreItemPayload] = Field(min_length=1, max_length=1000)
+    expected: list[RestoreExpectedPayload] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/restore")
+def restore(
+    payload: RestorePayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Отменить»: окна долей возвращаются ровно такими, как в items (before из /move, /assign), одной транзакцией.
+    Какое-то задание изменилось с тех пор (версия не та, что в expected) — 409 «Доска изменилась…». Ответ: новые версии
+    заданий и before — окна до отмены (чтобы повторить)."""
+    command = BoardRestoreCommand(
+        items=tuple(RestoreItem(
+            task_id=item.task_id, operation_id=item.operation_id, operator_id=item.operator_id, start=item.start,
+            finish=item.finish, quantity=item.quantity, set_quantity="quantity" in item.model_fields_set,
+            remove_operator_id=item.remove_operator_id,
+        ) for item in payload.items),
+        expected=tuple((item.task_id, item.task_version) for item in payload.expected),
+        actor=principal.actor, now=now,
+    )
+    done = _handle(lambda: restore_board(command, uow_factory()))
+    return {
+        "tasks": [{"id": str(task.id), "number": task.number, "version": task.version, "status": task.status.value}
+                  for task in done.tasks],
+        "before": _before_body(done.before),
     }
 
 
