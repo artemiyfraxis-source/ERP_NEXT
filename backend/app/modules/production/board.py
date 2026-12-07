@@ -806,6 +806,19 @@ def unassign_board(command: BoardUnassignCommand, uow: UnitOfWork) -> BoardAssig
         current = operation.share_of(command.operator_id)
         if current is None:
             raise StaleBoard(f"{task.number} · этап {operation.position}: монтажник уже не назначен — обновите доску")
+        if loaded.status is ProductionStatus.DONE:
+            raise ProductionValidationError(f"Задание {task.number} выполнено — снимать нельзя")
+        # Отмена «Снять» пересоздаёт долю без факта «взял» и без станков: для такой доли шага отмены нет.
+        no_undo = ""
+        if current.started_at is not None:
+            no_undo = "монтажник уже брал работу"
+        else:
+            resources = getattr(uow, "resources", None)
+            if resources is not None:
+                described = resources.describe(task, operation.id, (command.operator_id,))
+                if any(str(command.operator_id) in item["operator_ids"] and item["machine_bindings"]
+                       for item in described.get("allocations", [])):
+                    no_undo = "у доли были станки"
         windows = _windows(tasks)
         result, _, lines = _remove_share(uow, tasks, task, operation, current, AssignShareCommand(
             task_id=task.id, expected_version=task.version, operation_id=operation.id,
@@ -814,8 +827,9 @@ def unassign_board(command: BoardUnassignCommand, uow: UnitOfWork) -> BoardAssig
         ), commit=False)
         uow.commit()
         return BoardAssigned(
-            tasks=(result,), created=(), placed=(), refused=(), warnings=tuple(dict.fromkeys(lines)),
-            before=() if result.status is ProductionStatus.CANCELLED else _changed(windows, tasks),
+            tasks=(result,), created=(), placed=(), refused=(),
+            warnings=tuple(dict.fromkeys((*lines, *((f"Отменить нельзя: {no_undo}",) if no_undo else ())))),
+            before=() if no_undo or result.status is ProductionStatus.CANCELLED else _changed(windows, tasks),
         )
 
 
