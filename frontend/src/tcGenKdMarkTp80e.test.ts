@@ -32,7 +32,8 @@ function harness() {
 
 it("Ø трубки — меньший со склада не меньше Ø под меткой + 0,5 мм; пучок двух проводов — их сумма; размеры — одна константа", () => {
   expect(KD_MARK_TUBE_SIZES_MM).toEqual([3.2, 6]);
-  expect([0, 1.1, 2.7, 2.8, 5.5, 9].map(kdMarkTubeMm)).toEqual([3.2, 3.2, 3.2, 6, 6, 6]);
+  // Ø неизвестен (0) — самая большая трубка (07.12), не самая малая.
+  expect([0, 1.1, 2.7, 2.8, 5.5, 9].map(kdMarkTubeMm)).toEqual([6, 3.2, 3.2, 6, 6, 6]);
   expect(bundleDiaMm([1.4, 1.4])).toBe(2.8);
   expect(bundleDiaMm([1.1])).toBe(1.1);
   expect(bundleDiaMm([1, 1, 1, 1, 1, 1, 1])).toBeCloseTo(3.31, 2);

@@ -531,14 +531,14 @@ it("opens the ОТК section at the quality route for an edit grant on «ОТК�
     if (path === "/api/production/tasks") return json({ tasks: [], next_cursor: null });
     if (path === "/api/production/boxes") return json({ boxes: [] });
     if (path === "/api/production/instruments") return json({ instruments: [] });
-    if (path === "/api/production/qc/board") return json({ groups: [], workshop_defects: 0, expired_instruments: 0, accepted_days: 30 });
+    if (path === "/api/production/qc/board") return json({ groups: [], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [], today: { checked: 0, rejected: 0 }, batch_history: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
   render(<App />);
 
   expect(await screen.findByRole("heading", { name: "ОТК", level: 1 })).toBeInTheDocument();
-  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "Средства измерения" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "ОТК" })).toBeInTheDocument();
 });

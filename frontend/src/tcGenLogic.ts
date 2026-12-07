@@ -10,7 +10,7 @@
 import { matchCableRec } from "./cableMatch";
 import { coaxCardChoice } from "./coaxCableCard";
 import type { CoaxCardChoice } from "./api";
-import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_PRINT_KEY, kdMarkTubeMm, markIsTube, markLabel, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS } from "./tcGenMarks";
+import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_MARK_TUBE_SIZES_MM, KD_PRINT_KEY, kdMarkTubeMm, markIsTp80e, markIsTube, markLabel, markRowActive, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS } from "./tcGenMarks";
 import { bundleDiaMm, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
@@ -1040,7 +1040,8 @@ export function parsePinList_(value: unknown): number[] {
 }
 
 /** Запись провода из БД.ПРОВ, нужная генератору: марка, число жил, цвета жил по порядку и экран. */
-export type CableRec = { mark: string; cores: number; colors: string[]; screen: string; kind?: CableKind_; /** «Цвет» строки (монтажные — строка на цвет). */ color?: string; /** «Артикул поставщика» — запасное имя для поиска. */ supplierCodes?: string[] };
+export type CableRec = { mark: string; cores: number; colors: string[]; screen: string; kind?: CableKind_; /** «Цвет» строки (монтажные — строка на цвет). */ color?: string; /** «Артикул поставщика» — запасное имя для поиска. */ supplierCodes?: string[];
+  /** «Наружный диаметр, мм» записи (первое число поля); нет — не задан. */ od?: number };
 /** Список БД.ПРОВ, в котором лежит запись (`cable_kind` API): монтажный, многожильный, LAN, коаксиал. */
 export type CableKind_ = "wire" | "multi" | "lan" | "coax";
 const CABLE_KINDS_ = ["wire", "multi", "lan", "coax"];
@@ -1052,7 +1053,9 @@ export function cableRecFromFields(f: Record<string, string>, kind?: string | nu
   const cores = parseInt(field("Число жил"), 10);
   const colors = field("Цвета").split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
   const codes = field("Артикул поставщика").split(/[;,]+/).map((x) => x.replace(/^[^:]*:\s*/, "").trim()).filter(Boolean);
-  return { mark, cores: cores > 0 ? cores : 0, colors, screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}) };
+  const odText = /\d+(?:[.,]\d+)?/.exec(field("Наружный диаметр, мм"));
+  const od = odText ? parseDecimal_(odText[0]) : 0;
+  return { mark, cores: cores > 0 ? cores : 0, colors, screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}), ...(od > 0 ? { od } : {}) };
 }
 /** Экранирован ли кабель по записи БД.ПРОВ: «Экран» заполнен и не «нет»/«—». */
 export const cableScreened_ = (rec: CableRec | null) => !!rec && !!rec.screen && !/^(?:нет|без|-|—|–|0)$/i.test(rec.screen.trim());
@@ -3645,11 +3648,20 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Что под меткой по КД, мм (владелец 07.12): у разъёма или наконечника — его провода (один — Ø изоляции по справочнику, два и
    *  больше — пучок, кабель — один раз, своим Ø); «Провод …» — этот провод; жгут, изделие и прочее — все провода жгута. 0 — Ø
-   *  неизвестен. */
+   *  неизвестен: хотя бы у одного провода под меткой Ø не найден (выводы покупного изделия, провод не из справочника) — пучок без
+   *  него был бы тоньше настоящего (07.12). */
   function kdMarkDia_(target: string): number {
     const active = activeWires_();
-    const dia = (w: WireEntry) => { const c = getCompById(w.compId); return c ? (Number(lookupWireDia_(c.art)) || Number(lookupWireDia_(c.name)) || 0) : 0; };
     const cable = (w: WireEntry) => wireCores_(w) > 1;
+    // Кабель — «Наружный диаметр, мм» записи БД.ПРОВ (Ø жилы из таблицы проводов ему не Ø); провод — таблица Ø проводов, нет
+    // строки — наружный Ø его записи БД.ПРОВ.
+    const dia = (w: WireEntry) => {
+      const c = getCompById(w.compId);
+      if (!c) return 0;
+      const od = cableRecOf_(c)?.od || 0;
+      return cable(w) ? od : (Number(lookupWireDia_(c.art)) || Number(lookupWireDia_(c.name)) || od);
+    };
+    const bundle = (dias: number[]) => (dias.length && dias.every((d) => d > 0) ? bundleDiaMm(dias) : 0);
     const t = target.trim();
     const ep = kdMarkEp_(t);
     if (ep) {
@@ -3660,16 +3672,23 @@ export function makeGen(D: GenData, S: GenState) {
         for (let k = 0; k < n; k++) if ((["A", "B"] as Side[]).some((side) => unitEndpoint_(w, k, side) === ep)) hit.add(cable(w) ? Math.floor(k / cores) : k);
         hit.forEach(() => under.push(dia(w)));
       });
-      if (under.length) return bundleDiaMm(under);
+      if (under.length) return bundle(under);
     }
     const wire = /^Провод\s+(.+)$/i.exec(t);
     if (wire) {
       const key = wire[1].trim().toLowerCase(), byNum = /^W(\d+)$/i.exec(key);
       const hits = byNum ? [active[Number(byNum[1]) - 1]].filter((w): w is WireEntry => !!w)
         : active.filter((w) => { const c = getCompById(w.compId); return !!c && [c.art, c.name].some((x) => (x || "").trim().toLowerCase() === key); });
-      if (hits.length) return Math.max(...hits.map(dia));
+      if (hits.length) return Math.min(...hits.map(dia)) > 0 ? Math.max(...hits.map(dia)) : 0;
     }
-    return bundleDiaMm(active.flatMap((w) => Array.from({ length: cable(w) ? Math.max(1, Math.round(Number(w.qty) || 1)) : unitCount_(w) }, () => dia(w))));
+    return bundle(active.flatMap((w) => Array.from({ length: cable(w) ? Math.max(1, Math.round(Number(w.qty) || 1)) : unitCount_(w) }, () => dia(w))));
+  }
+  /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
+  function kdMarkDiaWarnings_(): string[] {
+    if (!S.mark) return [];
+    const big = KD_MARK_TUBE_SIZES_MM[KD_MARK_TUBE_SIZES_MM.length - 1];
+    return (S.markRows || []).filter((row) => markRowActive(row) && markIsTp80e(row.material) && !(kdMarkDia_(row.target) > 0))
+      .map((row) => `Ø под меткой «${row.text.trim() || row.target.trim()}» неизвестен — взята трубка Ø ${mmRu(big)}`);
   }
   /** Разъём (или наконечник с обозначением) метки по «Что маркируем»: «Разъём X1 (DB-9F)». */
   function kdMarkEp_(target: string): Endpoint | null {
@@ -4944,7 +4963,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (S.advancedLength && (cfg.wires as Array<{ length: number }>).some((w) => !w.length)) return { cfg, error: "Укажите длину для каждого кабеля.", warnings: [] };
     }
     return { cfg: { ...cfg, ops }, error: "", warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_()) };
   }
 
   return {
@@ -4959,7 +4978,7 @@ export function makeGen(D: GenData, S: GenState) {
     wireMarkList_, wireMarkTubeOptions_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
-    kdMarkTubeMm_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
+    kdMarkTubeMm_, kdMarkDiaWarnings_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
       return { name: (e.label || "").trim() || endKey_(e), art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,

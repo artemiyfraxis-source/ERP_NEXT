@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QualityPage } from "./QualityPage";
 import { type Principal, type ProductionInstrument, type ProductionOperation, type ProductionTask, type QcPlan } from "./api";
 import type { QcBoardGroup } from "./qualityApi";
+import { normalizeProjectNumber } from "./projectNumber";
 
 const user = { id: "10000000-0000-0000-0000-000000000001", email: "u@example.test", name: "Сотрудник", department: "Производство" };
 // Access levels: the section «ОТК» (`quality`) holds the inspection and the instrument registry, «Ресурсное планирование»
@@ -132,7 +133,13 @@ function board(data: Data) {
       task: taskRef, control: "", vswr: null, handed_at: item.inspected_at, items: [],
       rejection: { id: item.id, defect_number: item.defect_number, rejected: item.rejected, character: item.defect_character, description: item.defect_description, box: item.box_number } })),
   ];
-  return { groups, workshop_defects: (data.defects ?? []).length, expired_instruments: 0, accepted_days: 30 };
+  // Проект 591K.3 на доске: КБ1 партией — по коробкам, ждущим ОТК (как строит сервер: projects + today).
+  const waiting = groups.filter((group) => group.kind === "batch");
+  const counts = { items: 10, idle: 0, waiting: waiting.length ? 10 : 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0 };
+  const projects = waiting.length ? [{ key: normalizeProjectNumber(branched.project), project: branched.project, customer: "Заказчик", deadline: "2026-10-01", last_handed_at: waiting[0].handed_at, active: true, counts,
+    kbs: [{ task_id: branched.id, task_number: branched.number, kb: "КБ1", item: branched.item, name: branched.name, quantity: 10, handed_at: waiting[0].handed_at,
+      control: "1 шт. на партию", escalated: false, vswr_mode: "none" as const, vswr_norm: null, batch: true, counts, last_accepted_at: null, done: false }] }] : [];
+  return { groups, workshop_defects: (data.defects ?? []).length, expired_instruments: 0, accepted_days: 30, projects, today: { checked: 0, rejected: 0 }, batch_history: [] };
 }
 
 function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Response | null = () => null) {
@@ -167,12 +174,12 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
 beforeEach(() => { window.history.replaceState({}, "", "/?section=quality"); localStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** Окно ОТК коробки партией: карточка задания на доске → «Принять коробку …» в карточке задания. */
+/** Окно ОТК коробки партией: строка проекта на доске → карточка проекта → «Принять партию» у коробки. */
 async function openBox(number: string) {
-  const card = (await screen.findByText(new RegExp(`коробка ${number}`))).closest("article") as HTMLElement;
-  fireEvent.click(within(card).getByRole("button", { name: "Открыть" }));
-  const task = await screen.findByRole("dialog", { name: /^ОТК · 591K\.3 · КБ1/ });
-  fireEvent.click(await within(task).findByRole("button", { name: new RegExp(`Принять коробку ${number}`) }));
+  fireEvent.click(await screen.findByRole("row", { name: "591K.3" }));
+  const project = await screen.findByRole("dialog", { name: "ОТК · проект 591K.3" });
+  const row = (await within(project).findByText(number)).closest("tr") as HTMLElement;
+  fireEvent.click(within(row).getByRole("button", { name: "Принять партию" }));
   return screen.findByRole("dialog", { name: `ОТК · ${number}` });
 }
 function decide(dialog: HTMLElement, accepted: string, rejected: string) {
@@ -203,21 +210,21 @@ it("gives the QC actions by edit on «ОТК» whatever the level is called", as
 it("opens the methodologies tab next to the board and keeps it in the address", async () => {
   qualityFetch();
   render(<QualityPage principal={qc} />);
-  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "Методики" }));
   expect(await screen.findByRole("tab", { name: /СТО ФРАК-002-2026/ })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("tab", { name: /СТО ФРАК-001-2026/ })).toBeInTheDocument();
-  expect(screen.queryByText(/Изделий на проверку нет/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Сейчас проверять нечего/)).not.toBeInTheDocument();
   expect(window.location.search).toContain("tab=methods");
   fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
-  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
   expect(window.location.search).not.toContain("tab=");
 });
 
 it("tells the QC inspector when no box waits for inspection", async () => {
   qualityFetch();
   render(<QualityPage principal={qc} />);
-  expect(await screen.findByText(/Изделий на проверку нет/)).toBeInTheDocument();
+  expect(await screen.findByText(/Сейчас проверять нечего/)).toBeInTheDocument();
 });
 
 // Подтверждает только ОТК (13.10.2026): сданная монтажником коробка последней операции — сразу на доске.
@@ -243,7 +250,7 @@ it("returns a handed box to its fitter from the OTK window with a reason", async
   await waitFor(() => expect(returned).toEqual({
     path: "/api/production/boxes/74000000-0000-0000-0000-000000000103/return", body: { version: 1, reason: "Пересчитать" },
   }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
 });
 
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
@@ -289,7 +296,7 @@ it("accepts a box at QC against the registered instruments that are still valid"
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" }));
 
   await waitFor(() => expect(payload).toMatchObject({ version: 1, accepted: 5, rejected: 0, defect_character: "", instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
 });
 
 it("removes a selected chip and restores the empty selection with focus on the add button", async () => {
@@ -303,7 +310,7 @@ it("removes a selected chip and restores the empty selection with focus on the a
   const add = screen.getByRole("button", { name: "+ СИ" });
   expect(add).toHaveFocus();
   fireEvent.click(add);
-  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(within(screen.getByRole("dialog", { name: /Выбрать СИ/ })).getByRole("checkbox")).not.toBeChecked();
   expect(screen.queryByRole("searchbox", { name: "Найти СИ" })).not.toBeInTheDocument();
 });
 
@@ -317,13 +324,13 @@ it("searches more than eight active instruments, preserves selection across sear
   const search = screen.getByRole("searchbox", { name: "Найти СИ" });
   expect(search).toHaveFocus();
   expect(add).toHaveAttribute("aria-expanded", "true");
-  expect(screen.getAllByRole("checkbox")).toHaveLength(9);
+  expect(within(screen.getByRole("dialog", { name: /Выбрать СИ/ })).getAllByRole("checkbox")).toHaveLength(9);
   fireEvent.change(search, { target: { value: "микрометр 9" } });
-  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("checkbox"));
+  expect(within(screen.getByRole("dialog", { name: /Выбрать СИ/ })).getAllByRole("checkbox")).toHaveLength(1);
+  fireEvent.click(within(screen.getByRole("dialog", { name: /Выбрать СИ/ })).getByRole("checkbox"));
   expect(screen.getByRole("button", { name: "Убрать СИ.9 Микрометр 9 · полное наименование" })).toHaveTextContent("СИ.9 Микрометр 9×");
   fireEvent.change(search, { target: { value: "СИ.1" } });
-  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(within(screen.getByRole("dialog", { name: /Выбрать СИ/ })).getByRole("checkbox"));
   fireEvent.change(search, { target: { value: "нет такого прибора" } });
   expect(screen.getByText("СИ не найдены")).toBeInTheDocument();
   fireEvent.keyDown(search, { key: "Escape" });
@@ -381,7 +388,7 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 4, брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
 });
 
 it("takes another reject reason by hand when the STO list has none", async () => {
@@ -424,7 +431,7 @@ it("accepts a box when browser storage is unavailable", async () => {
   decide(dialog, "5", "0");
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 5, rejected: 0, instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -459,9 +466,10 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   });
   render(<QualityPage principal={master} />);
 
-  const column = await screen.findByRole("region", { name: "Брак цеха и коробок — решение" });
+  fireEvent.click(await screen.findByRole("tab", { name: /Брак — решение/ }));
+  const column = screen.getByRole("table", { name: "Брак — решение" });
   expect(requested).not.toContain("/api/production/instruments");
-  fireEvent.click(within(within(column).getByRole("article", { name: "Брак ОТК Б-000001-7" })).getByRole("button", { name: "Решение…" }));
+  fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000001-7" })).getByRole("button", { name: "Решение…" }));
   let dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000001-7" });
   fireEvent.click(within(dialog).getByRole("radio", { name: /Доработка/ }));
   fireEvent.change(within(dialog).getByLabelText("Акт для Б-000001-7"), { target: { value: "Акт НС-12" } });
@@ -472,7 +480,7 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
   }));
 
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  fireEvent.click(within(within(column).getByRole("article", { name: "Брак цеха Б-000009-1" })).getByRole("button", { name: "Решение…" }));
+  fireEvent.click(within(within(column).getByRole("row", { name: "Брак Б-000009-1" })).getByRole("button", { name: "Решение…" }));
   dialog = await screen.findByRole("dialog", { name: "Решение по браку Б-000009-1" });
   expect(within(dialog).getByRole("button", { name: "Принять решение" })).toBeDisabled();
   fireEvent.click(within(dialog).getByRole("radio", { name: /Списание/ }));
@@ -487,15 +495,23 @@ it("lets the master decide a QC box reject and a shop defect from the «Брак
 it("gives the inspector no reject decisions and the master no item actions", async () => {
   qualityFetch({ rejections: [rejection], boxes: [box("000003-4", 3, assembly)] });
   render(<QualityPage principal={qc} />);
-  expect(await screen.findByText(/коробка 000003-4/)).toBeInTheDocument();
+  expect(await screen.findByRole("row", { name: "591K.3" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: /Брак — решение/ }));
+  expect(screen.getByRole("row", { name: "Брак Б-000001-7" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Скан или номер изделия")).toBeInTheDocument();
 });
 
-it("opens the board for the old VSWR tab link filtered to coax items", async () => {
+it("opens the board for the old VSWR tab link with the not-yet-handed КСВН tasks switched on", async () => {
   window.history.replaceState({}, "", "/?section=quality&tab=vswr");
   qualityFetch({ boxes: [box("000003-4", 3, assembly)] });
   render(<QualityPage principal={qc} />);
-  expect(await screen.findByLabelText("Тип")).toHaveValue("vswr");
-  expect(screen.queryByText(/коробка 000003-4/)).not.toBeInTheDocument();
+  expect(await screen.findByLabelText("Показать задания КСВН, ещё не сданные в ОТК")).toBeChecked();
+});
+
+it("opens the project card from the ?project= link", async () => {
+  window.history.replaceState({}, "", "/?section=quality&project=591K.3");
+  qualityFetch({ boxes: [box("000003-4", 3, assembly)] });
+  render(<QualityPage principal={qc} />);
+  expect(await screen.findByRole("dialog", { name: "ОТК · проект 591K.3" })).toBeInTheDocument();
 });

@@ -70,6 +70,7 @@ from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
 from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
+from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
 
 router = APIRouter(prefix="/api/production", tags=["production"])
@@ -327,12 +328,20 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     expired = sum(1 for item in registry if item.kind.value == "Средство измерений" and item.status.value != "Не используется"
                   and item not in _usable([item], now))
 
+    etk_seen: dict[UUID, tuple[Any, OtkState]] = {}
+
+    def etk_of(task) -> tuple[Any, OtkState]:
+        """Документ ЭТК и состояние ОТК задания — один раз на запрос (группы и проекты доски берут одно и то же)."""
+        if task.id not in etk_seen:
+            document = _task_etk(techcards, task)[0] if techcards is not None else {}
+            etk_seen[task.id] = (document, otk_state(factory, task, document))
+        return etk_seen[task.id]
+
     groups: list[dict[str, Any]] = []
     for task_id, (task_boxes, serials, reviews, verdicts) in per_task.items():
         task = tasks[task_id]
         reviewed = bool(reviews)
-        document = _task_etk(techcards, task)[0] if techcards is not None else {}
-        otk = otk_state(factory, task, document)
+        document, otk = etk_of(task)
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
         control = " · ".join(part for part in (_control_text(document), otk.board_text) if part)
         base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
@@ -383,8 +392,15 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                      "box": (box.code or box.number) if box else ""}})
     order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
     groups.sort(key=lambda group: (order[group["column"]], group["handed_at"] or "", group["key"]))
+    pending_rejected: dict[UUID, int] = defaultdict(int)
+    for rejection in rejections:
+        if rejection_boxes.get(rejection.box_id):
+            pending_rejected[rejection_boxes[rejection.box_id].task_id] += rejection.rejected
     return {"groups": groups, "workshop_defects": len(defects), "expired_instruments": expired,
-            "accepted_days": ACCEPTED_DAYS}
+            "accepted_days": ACCEPTED_DAYS,
+            **board_projects(factory, now, since, tasks=tasks, per_task=per_task, boxes=boxes, shipped=shipped,
+                             board_reviews=board_reviews, pending_rejected=pending_rejected,
+                             rules=BoardRules(etk_of, item_state, items_mode, vswr_progress, _control_text))}
 
 
 @router.get("/qc/tasks/{task_id}")
