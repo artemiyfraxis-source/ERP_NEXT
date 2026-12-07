@@ -79,7 +79,7 @@ def sample_content(kind: str, category: str = "") -> LabelContent:
         # The designer's sample: a measured adapter with every field of the identification card filled.
         from .labels.template import instrument_content
         return instrument_content(
-            "ВО.000", "Переход коаксиальный SMA female–SMA female S-322", "S-322.1", date(2027, 11, 17), model="S-322",
+            "ВО.000", "Переход коаксиальный S-322 (SMA розетка – SMA розетка)", "S-322.1", date(2027, 11, 17), model="S-322",
             manufacturer="Gsm-repiteri", type_line="Переход коаксиальный", model_line="S-322",
             bands=(("1", "1,05", "0,05"), ("3", "1,10", "0,10"), ("6", "1,15", "0,10"), ("12", "1,25", "0,50")),
             mating_resource=500, temp_min_c=-55, temp_max_c=125,
