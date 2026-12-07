@@ -20,14 +20,18 @@ from app.shared.persistence import AuditEventRow
 from app.workflows.batch_passport import BY_BATCH_LINE
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import production_api  # noqa: F401
-from tests.production.test_qc_items import QUALITY, _caliper, _card, _coax_task, _decide, _hand
+from tests.production.test_qc_items import QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
 from tests.production.test_qc_items_migration import _config
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET
-from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _instrument, _launch
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _hold, _instrument, _launch
 from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_otk_sample import _harness, _task_card
+from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+from app.modules.production.qc_items import vswr_cleared
+from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api
+from app.workflows import qc_batch_accept
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +209,11 @@ def test_accepting_the_batch_sifts_rework_and_reject_with_their_defects_and_prin
     assert window["items"] == [] and window["not_handed"] == 0
     nothing = _post(client, task, window["task"]["version"])
     assert nothing.status_code == 422 and "нечего" in nothing.json()["detail"]
+    # Уже принятое или ушедшее на доработку отсеять нельзя — его нет в очереди ОТК.
+    for item in (items[2], second):
+        again = _post(client, task, window["task"]["version"],
+                      [_sift(item, "reject", {"code": "4.13.1", "location": "КЗ"})])
+        assert again.status_code == 422 and "не в очереди" in again.json()["detail"], again.text
 
 
 def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
@@ -258,6 +267,15 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
     assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"]]
     assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
+    # Паспорт изделия, принятого партией без замера, — паспорт на партию (и PDF, и электронный паспорт по QR).
+    own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport")
+    assert own.status_code == 200 and own.json()["kind"] == "batch" and own.json()["item"]["in_batch"] is True
+    pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport.pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF"), pdf.text[:200]
+    page = client.get(item_passport_path(third["number"], public_settings()))
+    assert page.status_code == 200 and passport["number"] in page.text
+    public_pdf = client.get(item_passport_path(third["number"], public_settings(), pdf=True))
+    assert public_pdf.status_code == 200 and public_pdf.content.startswith(b"%PDF")
 
 
 def test_any_otk_mode_accepts_the_batch_and_a_batch_accepted_sample_covers_nobody(otk):  # noqa: F811
@@ -328,3 +346,69 @@ def test_the_defects_table_guards_its_rows_and_the_downgrade_keeps_them(tmp_path
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'production_qc_review_defects'").fetchall() == []
     command.upgrade(config, "0246_qc_review_defects")
+
+
+def _border(task, position):
+    with app.state.production_uow_factory() as uow:
+        serial = uow.serials.by_position(UUID(task["id"]), position)
+        row = uow.session.scalar(select(ProductionVswrMeasurementRow).where(
+            ProductionVswrMeasurementRow.serial_id == serial.id))
+        row.verdict, row.verdict_manual, row.verdict_reason = "border", True, "старый замер «на границе» (до 04.12.2026)"
+        uow.session.commit()
+
+
+def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _coax_task(client, "batch-6", quantity=3)
+    _hand(task, 3)
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    _hold(task, 1)   # «годно» через переход без подтверждённых данных — ждёт контролёра (#1151)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=2, name="sn2.csv")).status_code == 200
+    _border(task, 2)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=3, name="sn3.csv")).status_code == 200
+    # Кода подсказки нет в списке дефектов окна — подсказка без кода, место остаётся.
+    real = qc_batch_accept.defect_catalogue
+    monkeypatch.setattr(qc_batch_accept, "defect_catalogue",
+                        lambda plan: [row for row in real(plan) if row["code"] != "5.8.1"])
+    window = _window(client, task)
+    held, border, failed = window["items"]
+    assert (held["blocked"], held["suggest"]) == ("замер КСВН ждёт подтверждения ОТК", None)
+    assert (border["blocked"], border["suggest"]) == ("КСВН на границе — нужен повторный замер", None)
+    assert failed["suggest"] == {"code": None, "location": "1,42 при 1 800 МГц > 1,35"}
+    refused = _post(client, task, window["task"]["version"],
+                    [_sift(failed, "reject", {"code": None, "name": "КСВН", "location": "1,42"})])
+    assert refused.status_code == 422, refused.text
+    assert "ждёт подтверждения" in refused.json()["detail"] and "на границе" in refused.json()["detail"]
+    # Принятое партией: замер своей попытки не годен / на границе / ждёт — паспорт не выдаётся; замера нет — выдаётся.
+    review = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
+                      opened_at=NOW, checks=(), reason=BY_BATCH)
+    with app.state.production_uow_factory() as uow:
+        measurements = list(uow.vswr.list_for_task(UUID(task["id"])))
+    for measurement in measurements:
+        assert not vswr_cleared(True, measurement, review)
+    assert vswr_cleared(True, None, review)
+
+
+def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_measurement(otk):  # noqa: F811
+    client, sessions, warehouse = otk
+    task = _coax_task(client, "batch-7", quantity=1)
+    _hand(task, 1)
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
+    [item] = _window(client, task)["items"]
+    assert item["blocked"] == "последний замер КСВН негоден"
+    reworked = _decide(client, item["serial_id"], 0, "rework", reason="перепаять разъём")
+    assert reworked.status_code == 200, reworked.text
+    _at(1)
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    assert client.post(f"/api/production/my/serials/{item['serial_id']}/rework-done").status_code == 200
+    _as(QUALITY)
+    # Попытка 2 без нового замера: старый негодный замер не в счёт — изделие без замера, принимается партией.
+    window = _window(client, task)
+    [item] = window["items"]
+    assert (item["values"], item["blocked"], item["suggest"]) == ({}, None, None)
+    response = _post(client, task, window["task"]["version"], items=[item["serial_id"]])
+    assert response.status_code == 200 and response.json()["accepted"] == 1, response.text
+    assert _reviews(item["serial_id"])[-1][0] == "accepted"
+    assert _card(client, item["serial_id"])["item"]["vswr_missing"] is False

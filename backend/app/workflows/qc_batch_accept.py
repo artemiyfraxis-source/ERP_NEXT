@@ -35,12 +35,12 @@ from app.modules.production.qc_items import (
     SiftedItem,
     vswr_text,
     accept_batch,
+    attempt_measurement,
     batch_block,
     batch_candidates,
     final_boxes,
     latest_measurements,
     not_handed,
-    shown_measurement,
     task_queue,
 )
 from app.modules.production.traceability import SerialUnit
@@ -160,6 +160,8 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     candidates = batch_candidates(queue)
     handed = _handed(boxes, (*queue.reviewed, *queue.waiting))
     last = latest_measurements(measurements)
+    catalogue = defect_catalogue(plan)
+    codes = {row["code"] for row in catalogue}
     kinds: set[str] = set()
     items = []
     for serial in candidates:
@@ -168,28 +170,28 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         checks = review.checks if review is not None else tuple(checklist_of(serial))
         kinds |= {check.kind for check in checks}
         values: dict[str, Any] = {}
-        measurement = shown_measurement(serial, latest, reviews, last.get(serial.id))
+        measurement = attempt_measurement(serial, latest, reviews, last.get(serial.id))
         if measurement is not None:
             values["vswr"] = {"text": vswr_text(measurement.max_vswr), "bad": measurement.outcome is VswrVerdict.FAIL}
             kinds.add("vswr")
         for check in checks if review is not None else ():
             if check.kind in ("continuity", "insulation") and check.result is not None:
                 values[check.kind] = _check_value(check)
-        block = batch_block(latest, last.get(serial.id))
+        block = batch_block(latest, measurement)
         moment = handed.get(serial.id)
         items.append({
             "serial_id": str(serial.id), "number": serial.factory_number or serial.serial_number,
             "position": serial.position, "handed_at": moment.isoformat() if moment is not None else None,
             "values": values, "blocked": block.reason if block is not None else None,
-            "suggest": ({"code": block.code, "location": block.location}
+            # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
+            "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
         })
     if not candidates and serials:
         kinds |= {check.kind for check in checklist_of(min(serials, key=lambda serial: serial.position))}
     columns = [{"key": key, "title": title} for key, title in COLUMNS if key in kinds]
-    catalogue = defect_catalogue(plan)
     continuity = "continuity" in kinds or any(check["kind"] == "continuity" for check in plan["checks"])
-    quick = set(_quick(bool(context["coax"]), continuity, {row["code"] for row in catalogue}))
+    quick = set(_quick(bool(context["coax"]), continuity, codes))
     otk: OtkState = context["otk"]
     return {
         "task": {"id": str(task.id), "number": task.number, "version": task.version, "project": task.project,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
 import { formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
+import { scanKey } from "./VswrSection";
 import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptDefect, type QcBatchAcceptResult } from "./qualityApi";
 
 const MAX_DEFECTS = 10;
@@ -9,6 +10,8 @@ type Decision = "rework" | "reject";
 interface DefectRow { code: string | null; name: string; cls: string; location: string }
 interface Sifted { decision: Decision; defects: DefectRow[] }
 
+/** Ключ сравнения номеров: двойники латиницы/кириллицы (scanKey) и «KB» латиницей = «КБ» (В и Б сведены к одной букве с обеих сторон). */
+const numberKey = (text: string) => scanKey(text).replace(/В/g, "Б");
 const defectLabel = (defect: Pick<DefectRow, "code" | "name">) => (defect.code ? `${defect.code} ${defect.name}` : defect.name);
 const fromCatalogue = (defect: QcBatchAcceptDefect): DefectRow => ({ code: defect.code, name: defect.name, cls: defect.class, location: "" });
 const clsTone = (cls: string) => (/критич/i.test(cls) ? "tone-danger" : "tone-warn");
@@ -43,7 +46,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
         const known = item.suggest ? value.defects.find((defect) => defect.code === item.suggest!.code) : undefined;
         pre[item.serial_id] = {
           decision: known?.decision ?? "rework",
-          defects: item.suggest ? [{ code: known?.code ?? item.suggest.code, name: known?.name ?? "", cls: known?.class ?? "", location: item.suggest.location }] : [],
+          // Код вне каталога задания не показываем голым: дефект не выбран, место остаётся.
+          defects: item.suggest ? [known ? { code: known.code, name: known.name, cls: known.class, location: item.suggest.location } : { code: null, name: "", cls: "", location: item.suggest.location }] : [],
         };
       }
       setSifted(pre); setActive(""); setCard(value);
@@ -54,7 +58,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   useEffect(() => { if (card && !result) scanRef.current?.focus(); }, [card, result]);
 
   const items = card?.items ?? [];
-  const byNumber = useMemo(() => new Map(items.map((item) => [item.number.toLowerCase(), item])), [items]);
+  const byNumber = useMemo(() => new Map(items.map((item) => [numberKey(item.number), item])), [items]);
   const catalogue = card?.defects ?? [];
   const quick = catalogue.filter((defect) => defect.quick);
 
@@ -75,7 +79,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   function submitScan() {
     const text = scan.trim();
     if (!text) return;
-    const item = byNumber.get(text.toLowerCase());
+    const item = byNumber.get(numberKey(text));
     if (!item) { setScanError(`Нет среди сданных в ОТК: ${text}`); }
     else { setScanError(""); sift(item.serial_id); }
     setScan("");
@@ -115,7 +119,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   let hint = "";
   for (const item of siftedItems) {
     const row = sifted[item.serial_id];
-    if (!row.defects.length) { hint = `у ${item.number} не выбран дефект`; break; }
+    if (!row.defects.length || !row.defects[0].name) { hint = `у ${item.number} не выбран дефект`; break; }
     if (row.defects.some((defect) => !defect.location.trim())) { hint = `у ${item.number} не указано, где дефект`; break; }
   }
   const canSubmit = !!card && !busy && !stale && items.length > 0 && !hint;
@@ -137,7 +141,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
       setResult({ value, at: new Date().toISOString() });
       onAccepted?.();
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) { setStale(true); setError("Задание изменилось — обновите окно"); }
+      if (reason instanceof ApiError && reason.status === 409) { setStale(true); setError(failureText(reason, "Задание изменилось — обновите окно")); }
       else setError(failureText(reason, "Партия не принята"));
     } finally {
       setBusy(false);
@@ -223,7 +227,9 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
                 const first = row?.defects[0];
                 const rest = row ? row.defects.length - 1 : 0;
                 return <tr key={item.serial_id} className={[row ? (row.decision === "reject" ? "bad" : "rw") : "", active === item.serial_id && row ? "act" : ""].filter(Boolean).join(" ") || undefined}
-                  onClick={() => { if (row) { setActive(item.serial_id); setAdding(false); setCustom(null); } }}>
+                  tabIndex={row ? 0 : undefined} aria-label={row ? `Изделие ${item.number}` : undefined}
+                  onClick={() => { if (row) { setActive(item.serial_id); setAdding(false); setCustom(null); } }}
+                  onKeyDown={(event) => { if (row && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setActive(item.serial_id); setAdding(false); setCustom(null); } }}>
                   <td><input type="checkbox" checked={!!row} disabled={item.blocked != null} title={item.blocked ?? undefined}
                     aria-label={`Отсеять ${item.number}`} onClick={(event) => event.stopPropagation()}
                     onChange={() => (row ? unsift(item.serial_id) : sift(item.serial_id))} /></td>

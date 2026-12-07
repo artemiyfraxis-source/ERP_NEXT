@@ -100,9 +100,9 @@ it("accepts the whole batch when nothing is sifted and sends a free-text defect 
 
 it("tells the inspector to reload on a 409", async () => {
   show(makeCard({ items: makeCard().items.slice(0, 2) }));
-  vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValue(new ApiError("Задание изменилось", 409));
+  vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValue(new ApiError("Задание изменилось — обновите окно (v8)", 409));
   fireEvent.click(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Задание изменилось — обновите окно");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Задание изменилось — обновите окно (v8)");
   const load = vi.mocked(qualityApi.getBatchAccept);
   fireEvent.click(screen.getByRole("button", { name: "Обновить окно" }));
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
@@ -111,4 +111,29 @@ it("tells the inspector to reload on a 409", async () => {
 it("notes items the shop has not handed in yet", async () => {
   show(makeCard({ not_handed: 3 }));
   expect(await screen.findByText(/ещё не сданы цехом/)).toHaveTextContent("ещё не сданы цехом: 3 шт.");
+});
+
+it("finds an item scanned in the English layout (Latin lookalikes of Cyrillic letters)", async () => {
+  show();
+  const scan = await screen.findByLabelText("Номер изделия для отсева");
+  fireEvent.change(scan, { target: { value: "FRX.831K.KB4.2" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" })).toBeChecked();
+  expect(screen.queryByText(/Нет среди сданных/)).not.toBeInTheDocument();
+});
+
+it("makes a blocked row without a suggestion active from the keyboard and drops a suggest code missing from the catalogue", async () => {
+  const card = makeCard();
+  card.items[2] = { ...card.items[2], suggest: { code: "9.9.9", location: "место из замера" } };
+  show(card);
+  const row = await screen.findByRole("row", { name: "Изделие FRX.831К.КБ4.3" });
+  expect(row).toHaveAttribute("tabindex", "0");
+  expect(row).not.toHaveTextContent("9.9.9");
+  expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("место из замера");
+  expect(screen.getByText("у FRX.831К.КБ4.3 не выбран дефект")).toBeInTheDocument();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(screen.getByLabelText("Дефекты FRX.831К.КБ4.3", { selector: "div" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
+  expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("место из замера");
+  expect(screen.queryByText(/не выбран дефект/)).not.toBeInTheDocument();
 });

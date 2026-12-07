@@ -600,9 +600,13 @@ def conceded(review: QcReview | None) -> bool:
 
 
 def vswr_cleared(required: bool, measurement: VswrMeasurement | None, review: QcReview | None) -> bool:
-    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»."""
+    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»;
+    принятое «партией ОТК» без замера своей попытки (замера нет или он до «Сдать после доработки») — тоже: в паспорте
+    только выполненные замеры (владелец 07.12.2026). Негодный, «на границе» или ждущий подтверждения замер своей
+    попытки — никогда."""
     return (not required or (measurement is not None and measurement.outcome is VswrVerdict.PASS)
-            or conceded(review) or accepted_by_batch(review))
+            or conceded(review) or (accepted_by_batch(review) and current_vswr(
+                measurement, review.opened_at if review.attempt > 1 else None) is None))
 
 
 def vswr_withheld(serials: Sequence[SerialUnit], latest: Mapping[UUID, QcReview],
@@ -921,8 +925,13 @@ def _mhz_text(value) -> str:
 
 
 def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) -> BatchBlock | None:
-    """Последний замер изделия негоден (КСВН или затухание) или проверка его открытой попытки «не годно» — принять
-    партией нельзя. `measurement` — последний замер изделия."""
+    """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), «на границе» (нужен повтор) или ждёт
+    подтверждения ОТК (#1151), или проверка открытой попытки «не годно». `measurement` — замер текущей попытки
+    (`attempt_measurement`): замер до «Сдать после доработки» не в счёт — изделие без замера."""
+    if measurement is not None and measurement.outcome is VswrVerdict.BORDER:
+        return BatchBlock("КСВН на границе — нужен повторный замер")
+    if measurement is not None and measurement.outcome is VswrVerdict.HELD:
+        return BatchBlock("замер КСВН ждёт подтверждения ОТК")
     if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
         if measurement.verdict is VswrVerdict.FAIL:
             norm = f" > {vswr_text(measurement.norm_vswr_max)}" if measurement.norm_vswr_max is not None else ""
@@ -960,14 +969,12 @@ def not_handed(serials: Sequence[SerialUnit], queue: TaskQueue) -> int:
                and serial.status is SerialStatus.IN_PROGRESS and serial.current_box_id is None)
 
 
-def shown_measurement(serial: SerialUnit, review: QcReview | None, reviews: Sequence[QcReview],
-                      last: VswrMeasurement | None) -> VswrMeasurement | None:
-    """Замер изделия для окна приёмки: замер текущей попытки (после доработки — только новый); последний замер
-    негоден — он (изделие отсеивается по нему)."""
+def attempt_measurement(serial: SerialUnit, review: QcReview | None, reviews: Sequence[QcReview],
+                        last: VswrMeasurement | None) -> VswrMeasurement | None:
+    """Замер текущей попытки ОТК изделия (`review` — его последняя попытка): первая — любой последний замер, после
+    доработки — только сделанный после «Сдать после доработки»; иначе None (изделие без замера)."""
     if last is None:
         return None
-    if last.outcome is VswrVerdict.FAIL:
-        return last
     attempt = review.attempt if review is not None and review.state is ReviewState.OPEN else (
         (review.attempt + 1) if review is not None else 1)
     return current_vswr(last, vswr_since([item for item in reviews if item.serial_id == serial.id], attempt))
@@ -1075,7 +1082,8 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise ProductionValidationError("Принимать нечего: сданных в ОТК и не решённых изделий задания нет")
         last = latest_measurements(list(uow.vswr.list_for_task(task.id)))
         blocked = [(serial, block) for serial in candidates if serial.id not in sifted
-                   and (block := batch_block(queue.latest.get(serial.id), last.get(serial.id))) is not None]
+                   and (block := batch_block(queue.latest.get(serial.id), attempt_measurement(
+                       serial, queue.latest.get(serial.id), reviews, last.get(serial.id)))) is not None]
         if blocked:
             raise ProductionValidationError(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
@@ -1116,7 +1124,7 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
                 if updated.defect_number:
                     numbers.append(updated.defect_number)
                 continue
-            measurement = shown_measurement(serial, review, reviews, last.get(serial.id))
+            measurement = attempt_measurement(serial, review, reviews, last.get(serial.id))
             if measurement is not None and measurement.outcome is not VswrVerdict.PASS:
                 measurement = None   # «ждёт подтверждения» / «на границе» — не годный замер: в паспорт не идёт
             updated = replace(review, state=ReviewState.ACCEPTED, reason=reason,

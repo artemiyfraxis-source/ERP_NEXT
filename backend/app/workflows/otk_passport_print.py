@@ -190,6 +190,8 @@ def print_task_passports(task_id: UUID, payload: PrintInput, principal: Printer,
             if error.status_code != 409:
                 raise
             continue  # без замера паспорта нет — такое изделие пропускается
+        if pdf in pdfs:
+            continue  # принятые «партией ОТК» — один паспорт на партию на всех, печатается один раз
         pdfs.append(pdf)
         items.append(serial.factory_number or serial.serial_number)
     if not pdfs:
