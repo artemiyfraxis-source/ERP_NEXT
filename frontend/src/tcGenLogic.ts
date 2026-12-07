@@ -10,8 +10,8 @@
 import { matchCableRec } from "./cableMatch";
 import { coaxCardChoice } from "./coaxCableCard";
 import type { CoaxCardChoice } from "./api";
-import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, markIsTube, markLabel, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube } from "./tcGenMarks";
-import { laserMarkOf, laserPrintedKey, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
+import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_PRINT_KEY, kdMarkTubeMm, markIsTube, markLabel, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS } from "./tcGenMarks";
+import { bundleDiaMm, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
@@ -650,6 +650,8 @@ export type OpSpec = {
   markTube?: boolean;
   /** Маркировка проводов «откуда → куда» (tcGenWireMarks): печать, надевание и усадка; `markTexts` — надписи по порядку печати. */
   wireMarks?: boolean; markTexts?: string[]; markDist?: string;
+  /** Печать меток по КД на трубке TP80E (KD_PRINT_KEY, владелец 07.12): `marks` — метки с Ø-расходником и длиной. */
+  kdPrint?: boolean;
   /** Чем печатать маркировку проводов (трубка Ø / лента шириной, владелец 20.11); нет — как до 20.11. */
   markMedia?: MarkMedia;
   /** Прозрачная трубка поверх маркировки проводов (cutWireMarkCover / onWireMarkCover / heatWireMarkCover): её Ø до усадки, мм. */
@@ -3518,7 +3520,8 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const allKdMarks = S.mark ? markSpecs(S.markRows || [], comps()) : [];
     // «Сложная сборка»: метки-трубки из состава — свои резка, надевание и усадка (markTubeOps_), в «Маркировку» не идут.
-    const tubeMarks = S.mark && isComplex_() ? markTubeSplit(S.markRows || [], comps()) : null;
+    // Метки на трубке TP80E (владелец 07.12) — так же при любой сборке.
+    const tubeMarks = S.mark ? markTubeSplit(S.markRows || [], comps(), { tubeMm: kdMarkTubeMm_, tubeName: kdMarkTubeName_, kitTubes: isComplex_() }) : null;
     const kdMarks = tubeMarks ? tubeMarks.rest : allKdMarks;
     const markOps = markTubeOps_(tubeMarks ? tubeMarks.tubes : []);
     if (markOps.heat) dress.push(markOps.heat);
@@ -3573,7 +3576,7 @@ export function makeGen(D: GenData, S: GenState) {
     // трубок, «Надеть трубки (стороны А и В)», оплётка. ТУТ «на пайку» режется после них — её надевает своя операция
     // перед пайкой (иначе её отрезки ушли бы в «Надеть трубки»).
     const on = sleeveOn_(sleeves);
-    const cuts = [...sleeveCuts_(sleeves), ...(markOps.cut ? [markOps.cut] : [])];
+    const cuts = [...sleeveCuts_(sleeves), ...(markOps.cut ? [markOps.cut] : []), ...(markOps.print ? [markOps.print] : [])];
     const ons = [...(on ? [on] : []), ...(markOps.on ? [markOps.on] : [])];
     if (ons.length || cuts.length || slid.length) {
       const prepOp = (o: OpSpec) => /^cutWire/.test(o.type) || o.type === "cutTut" || o.type === "foldCore" || (o.type === "endCap" && !o.side);
@@ -3588,28 +3591,18 @@ export function makeGen(D: GenData, S: GenState) {
     return isComplex_() ? complexGraph_(ops) : ops;
   }
   /** Метки-трубки из состава «Сложной сборки» (владелец 16.10, 713К.4 КБ1 «Маркировка "5" 4/2мм», длина 10–15 мм по КД —
-   *  верхняя): резка отрезков (по позициям состава), «Надеть маркировку» до монтажа разъёмов и усадка термоусадочной. */
-  function markTubeOps_(tubes: MarkTube[]): { cut: OpSpec | null; on: OpSpec | null; heat: OpSpec | null } {
-    if (!tubes.length) return { cut: null, on: null, heat: null };
+   *  верхняя): резка отрезков (по позициям состава), «Надеть маркировку» до монтажа разъёмов и усадка термоусадочной. Метки
+   *  на трубке TP80E (владелец 07.12) печатаются своей операцией (kdPrintOp_), надеваются и усаживаются с прочими. */
+  function markTubeOps_(tubes: MarkTube[]): { cut: OpSpec | null; print: OpSpec | null; on: OpSpec | null; heat: OpSpec | null } {
+    if (!tubes.length) return { cut: null, print: null, on: null, heat: null };
+    const kit = tubes.filter((t) => !t.printedMm), printed = tubes.filter((t) => !!t.printedMm);
     const count = tubes.reduce((n, t) => n + t.spec.qty, 0);
     const title = (t: MarkTube) => `«${t.spec.text || t.spec.target}»`;
-    const parts: Array<{ art: string; name: string; count: number; len: string }> = [];
-    tubes.forEach((t) => {
-      const same = parts.find((p) => p.art === t.art && p.len === t.len);
-      if (same) same.count += t.spec.qty; else parts.push({ art: t.art, name: t.name, count: t.spec.qty, len: t.len });
-    });
-    const segs: Array<{ len: string; count: number }> = [];
-    parts.forEach((p) => { const same = segs.find((s) => s.len === p.len); if (same) same.count += p.count; else segs.push({ len: p.len, count: p.count }); });
-    const sizes = tubes.map((t) => `${title(t)} ${t.spec.qty > 1 ? `${t.spec.qty}×` : ""}${t.len ? t.len.replace(".", ",") : "?"} мм`).join(", ");
-    const one = parts.every((p) => p.art === parts[0].art) ? parts[0] : null;
     const atConn = tubes.every((t) => t.spec.placeKind === "conn");
     const heat = tubes.filter((t) => t.shrink).reduce((n, t) => n + t.spec.qty, 0);
-    // Печать и резка на маркираторе ZCUT-RT660 (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше.
-    const markCode = [MARK_CUT_CODE_, MARK_CUT_CODE_OLD_].find(hasTemplateCode_), printed = !!markCode;
     return {
-      cut: { type: "cutTut", opKey: "cutMark", tmplHint: markCode || "CUT_TUT_short", tmplWant: markCode || MARK_CUT_CODE_, cat: "Резка", markTube: true,
-        label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`,
-        tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts },
+      cut: kit.length ? kitMarkCutOp_(kit) : null,
+      print: printed.length ? kdPrintOp_(printed) : null,
       on: { type: "insTut", opKey: "onMark", tmplHint: "INS_TUT", cat: "Монтаж", markTube: true, tutCount: count,
         shrinkMaterials: tubeMaterials_(tubes),
         label: `Надеть маркировку${atConn ? " у разъёмов" : ""} — ${tubes.map(title).join(", ")}` },
@@ -3618,6 +3611,77 @@ export function makeGen(D: GenData, S: GenState) {
         label: `Усадка маркировки — ${heat} шт` } : null,
     };
   }
+  /** Отрезки метки по позициям (art + длина) и по длинам — для резки и печати. */
+  function markTubeParts_(tubes: MarkTube[]) {
+    const parts: Array<{ art: string; name: string; count: number; len: string }> = [];
+    tubes.forEach((t) => {
+      const same = parts.find((p) => p.art === t.art && p.len === t.len);
+      if (same) same.count += t.spec.qty; else parts.push({ art: t.art, name: t.name, count: t.spec.qty, len: t.len });
+    });
+    const segs: Array<{ len: string; count: number }> = [];
+    parts.forEach((p) => { const same = segs.find((s) => s.len === p.len); if (same) same.count += p.count; else segs.push({ len: p.len, count: p.count }); });
+    const one = parts.every((p) => p.art === parts[0].art) ? parts[0] : null;
+    return { parts, segs, one, count: tubes.reduce((n, t) => n + t.spec.qty, 0) };
+  }
+  /** Резка (и печать на ZCUT-RT660) трубок-меток состава. */
+  function kitMarkCutOp_(tubes: MarkTube[]): OpSpec {
+    const { parts, segs, one, count } = markTubeParts_(tubes);
+    const sizes = tubes.map((t) => `«${t.spec.text || t.spec.target}» ${t.spec.qty > 1 ? `${t.spec.qty}×` : ""}${t.len ? t.len.replace(".", ",") : "?"} мм`).join(", ");
+    // Печать и резка на маркираторе ZCUT-RT660 (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше.
+    const markCode = [MARK_CUT_CODE_, MARK_CUT_CODE_OLD_].find(hasTemplateCode_), printed = !!markCode;
+    return { type: "cutTut", opKey: "cutMark", tmplHint: markCode || "CUT_TUT_short", tmplWant: markCode || MARK_CUT_CODE_, cat: "Резка", markTube: true,
+      label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`,
+      tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
+  }
+  /** Печать меток по КД на трубке TP80E (владелец 07.12): Supvan TP80E ОБ.057, карта PRINT_MARK — всегда она (нет карты в
+   *  библиотеке — генератор скажет «нет карточки»); трубка — расходник принтера «Термотрубка маркировочная Ø …», не состав;
+   *  `marks` — метки (надпись, место, Ø-расходник, длина) для таблицы меток ЭТК и листа номеров задания. */
+  function kdPrintOp_(tubes: MarkTube[]): OpSpec {
+    const { parts, segs, one, count } = markTubeParts_(tubes);
+    const sizes = tubes.map((t) => `«${t.spec.text || t.spec.target}» ${t.spec.qty > 1 ? `${t.spec.qty}×` : ""}Ø ${mmRu(t.printedMm || 0)} × ${t.len.replace(".", ",")} мм`).join(", ");
+    return { type: "cutTut", opKey: KD_PRINT_KEY, tmplHint: PRINT_MARK_CODE_, tmplWant: PRINT_MARK_CODE_, cat: "Резка", markTube: true, kdPrint: true,
+      label: `Печать маркировки на трубке TP80E — ${sizes}`, marks: tubes.map((t) => t.spec), markTexts: tubes.map((t) => t.spec.text),
+      shrinkMaterials: tubeMaterials_(parts), tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
+  }
+  /** Что под меткой по КД, мм (владелец 07.12): у разъёма или наконечника — его провода (один — Ø изоляции по справочнику, два и
+   *  больше — пучок, кабель — один раз, своим Ø); «Провод …» — этот провод; жгут, изделие и прочее — все провода жгута. 0 — Ø
+   *  неизвестен. */
+  function kdMarkDia_(target: string): number {
+    const active = activeWires_();
+    const dia = (w: WireEntry) => { const c = getCompById(w.compId); return c ? (Number(lookupWireDia_(c.art)) || Number(lookupWireDia_(c.name)) || 0) : 0; };
+    const cable = (w: WireEntry) => wireCores_(w) > 1;
+    const t = target.trim();
+    const ep = kdMarkEp_(t);
+    if (ep) {
+      const under: number[] = [];
+      active.forEach((w) => {
+        const n = unitCount_(w), cores = Math.max(1, wireCores_(w));
+        const hit = new Set<number>();
+        for (let k = 0; k < n; k++) if ((["A", "B"] as Side[]).some((side) => unitEndpoint_(w, k, side) === ep)) hit.add(cable(w) ? Math.floor(k / cores) : k);
+        hit.forEach(() => under.push(dia(w)));
+      });
+      if (under.length) return bundleDiaMm(under);
+    }
+    const wire = /^Провод\s+(.+)$/i.exec(t);
+    if (wire) {
+      const key = wire[1].trim().toLowerCase(), byNum = /^W(\d+)$/i.exec(key);
+      const hits = byNum ? [active[Number(byNum[1]) - 1]].filter((w): w is WireEntry => !!w)
+        : active.filter((w) => { const c = getCompById(w.compId); return !!c && [c.art, c.name].some((x) => (x || "").trim().toLowerCase() === key); });
+      if (hits.length) return Math.max(...hits.map(dia));
+    }
+    return bundleDiaMm(active.flatMap((w) => Array.from({ length: cable(w) ? Math.max(1, Math.round(Number(w.qty) || 1)) : unitCount_(w) }, () => dia(w))));
+  }
+  /** Разъём (или наконечник с обозначением) метки по «Что маркируем»: «Разъём X1 (DB-9F)». */
+  function kdMarkEp_(target: string): Endpoint | null {
+    if (!target || target === WHOLE_HARNESS) return null;
+    return S.endpoints.find((ep) => { const name = (ep.label || "").trim() || endKey_(ep); return target === `Разъём ${name}` || target.startsWith(`Разъём ${name} (`); }) || null;
+  }
+  /** Ø трубки TP80E под метку по КД (KD_MARK_TUBE_SIZES_MM по Ø под меткой). */
+  const kdMarkTubeMm_ = (row: MarkRow): number => kdMarkTubeMm(kdMarkDia_(row.target));
+  /** Трубка TP80E этого Ø — как у маркировки проводов: трубка справочника БД.МАТ этого Ø (светлая первой; позиции состава не
+   *  берём — трубка расходник, не состав), нет такой — «Трубка термоусаживаемая маркировочная Ø …». */
+  const kdMarkTubeName_ = (mm: number): string =>
+    wireMarkTubeBySize((D.markMats || []).filter((m) => markIsTube(m.name)).map((m) => m.name), mm) || markerTubeName(mm);
   // ── Маркировка проводов «откуда → куда» (владелец 26.10, 708К.5 п.8) ──
   const wireMarksOn_ = () => isComplex_() && !!S.wireMarks?.enabled;
   /** Лазер ОБ.019 (владелец 20.11): надписи — в операциях резки, печатной маркировки нет. */
@@ -3682,7 +3746,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (chosen) return { tube: chosen, media: explicit ? media : own(chosen) };
     const sized = wireMarkTubeBySize(wireMarkTubeOptions_(), media.sizeMm);
     if (sized) return { tube: sized, media };
-    if (explicit) return { tube: `Трубка термоусаживаемая маркировочная Ø ${mmRu(media.sizeMm)} мм`, media };
+    if (explicit) return { tube: markerTubeName(media.sizeMm), media };
     const picked = pickWireMarkTube(wireMarkTubeOptions_(), wireMarkDia_(rows));
     return { tube: picked, media: picked ? own(picked) : media };
   }
@@ -3904,7 +3968,7 @@ export function makeGen(D: GenData, S: GenState) {
     });
 
     // ── Маркировка-трубки: к разъёму по «Что маркируем» («Разъём 5 (SMR-02V-B)») ──
-    const markTubes = S.mark ? markTubeSplit(S.markRows || [], comps()).tubes : [];
+    const markTubes = S.mark ? markTubeSplit(S.markRows || [], comps(), { tubeMm: kdMarkTubeMm_, tubeName: kdMarkTubeName_ }).tubes : [];
     const epOfTarget = (raw: string) => {
       const target = raw.trim();
       return S.endpoints.find((ep) => { const name = (ep.label || "").trim() || endKey_(ep); return target === `Разъём ${name}` || target.startsWith(`Разъём ${name} (`); }) || null;
@@ -4104,7 +4168,7 @@ export function makeGen(D: GenData, S: GenState) {
     const markCut = generic.find((o) => o.opKey === "cutMark");
     if (markCut) {
       sources.push({ ...markCut, pf: MARK });
-      markTubes.forEach((t) => link(MARK, markBlock(t), `Маркировка ${markTitle(t)}`, t.spec.qty));
+      markTubes.filter((t) => !t.printedMm).forEach((t) => link(MARK, markBlock(t), `Маркировка ${markTitle(t)}`, t.spec.qty));
     }
 
     if (restMarks.length) {
@@ -4118,6 +4182,13 @@ export function makeGen(D: GenData, S: GenState) {
     if (wmCut) {
       sources.push({ ...wmCut, pf: WMP });
       link(WMP, WM, "Маркировка проводов", wmCut.tutCount || 0);
+    }
+    // Метки по КД на трубке TP80E (владелец 07.12) печатает тот же принтер — в том же ПФ, что маркировку проводов; отрезки идут
+    // туда, где их надевают.
+    const kdPrint = generic.find((o) => o.opKey === KD_PRINT_KEY);
+    if (kdPrint) {
+      sources.push({ ...kdPrint, pf: WMP });
+      markTubes.filter((t) => !!t.printedMm).forEach((t) => link(WMP, markBlock(t), `Маркировка ${markTitle(t)}`, t.spec.qty));
     }
 
     // ── 2. Ветви ──
@@ -4244,7 +4315,7 @@ export function makeGen(D: GenData, S: GenState) {
     // Короткие разные имена ПФ (владелец 16.10): «Резка + обжим SYM, зачистка — X1, X2», «Резка хвостов + лужение»,
     // «Резка трубок», «Резка оплётки», «Маркировка», ветви, группы сростков; изделие — наименование сборки.
     names.set(TUBES, "Резка трубок"); names.set(BRAID, "Резка оплётки"); names.set(MARK, "Маркировка");
-    names.set(WMP, "Маркировка проводов"); names.set(WM, "Провода с маркировкой");
+    names.set(WMP, kdPrint ? "Напечатанная маркировка" : "Маркировка проводов"); names.set(WM, "Провода с маркировкой");
     names.set(FINAL, findKey(/наименование/i).trim() || "Изделие");
     const taken = new Map<string, number>();
     cutOps.forEach((o) => {
@@ -4653,6 +4724,7 @@ export function makeGen(D: GenData, S: GenState) {
         if (spec.tutSegs) op.tutSegs = spec.tutSegs;
         if (spec.markTube) op.markTube = true;
         if (spec.wireMarks) { op.wireMarks = true; if (spec.markTexts) op.markTexts = spec.markTexts; if (spec.markDist) op.markDist = spec.markDist; if (spec.markMedia) op.markMedia = spec.markMedia; }
+        if (spec.kdPrint) { op.kdPrint = true; op.marks = spec.marks; if (spec.markTexts) op.markTexts = spec.markTexts; }
         // Резка оплётки ветвей (CUT_NEYLON): отрезки — по `tutParts`, материал в метрах — у этой операции.
         if (spec.type === "cutTut" && spec.wrapKind) op.wrapKind = spec.wrapKind;
         if (spec.tutParts) op.tutParts = spec.tutParts;
@@ -4887,7 +4959,7 @@ export function makeGen(D: GenData, S: GenState) {
     wireMarkList_, wireMarkTubeOptions_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
-    markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
+    kdMarkTubeMm_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
       return { name: (e.label || "").trim() || endKey_(e), art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,

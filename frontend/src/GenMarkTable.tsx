@@ -2,8 +2,10 @@ import { useId, useRef } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { Toggle } from "./GenControls";
 import {
-  MARK_KIND_DEFAULT, MARK_KINDS, MARK_PLACES, markIsTube, markMaterialSource, markRowActive, newMarkRow, productMarkRow, type MarkMat, type MarkPlace, type MarkRow,
+  kdMarkLen, MARK_KIND_DEFAULT, MARK_KIND_TP80E, MARK_KINDS, MARK_PLACES, markIsTp80e, markIsTube, markMaterialSource, markRowActive, newMarkRow, productMarkRow,
+  type MarkMat, type MarkPlace, type MarkRow,
 } from "./tcGenMarks";
+import { mmRu } from "./tcGenWireMarks";
 import { expandMarkSerial, hasMarkSerial, insertMarkSerial, MARK_SERIAL_WIDTHS, markSerialWidth, withMarkSerialWidth } from "./markSerial";
 
 type CompLike = { art?: string; name?: string };
@@ -15,7 +17,7 @@ export function markTotal(rows: MarkRow[]): string {
 
 /** «Маркировка жгута» генератора: таблица меток (что, надпись, материал, где, сколько на изделие) и быстрое
  *  заполнение — по разъёмам формы и из чертежа жгута позиции. Материал — из состава или БД.МАТ; чужой помечен. */
-export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, kitMarks, comps, mats, productDesignation, onByConnectors, onFromDrawing, drawingBusy, note }: {
+export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, kitMarks, comps, mats, productDesignation, onByConnectors, onFromDrawing, drawingBusy, note, tp80eMm }: {
   enabled: boolean;
   onEnabled: (on: boolean) => void;
   /** Серая подсказка под переключателем: счёт меток или бирки из состава. */
@@ -33,6 +35,9 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   onFromDrawing?: () => void;
   drawingBusy?: boolean;
   note?: string;
+  /** Печать на трубке TP80E (владелец 07.12): есть — в выборе материала «Термотрубка TP80E (авто Ø)», у такой строки виден Ø
+   *  трубки, подобранный по тому, что под меткой. */
+  tp80eMm?: (row: MarkRow) => number;
 }) {
   const id = useId();
   // Поле «Надпись» строки и где в нём стоял курсор: «№ изделия» встаёт туда, иначе в конец.
@@ -40,7 +45,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   const carets = useRef(new Map<number, number>());
   const set = (index: number, patch: Partial<MarkRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   const kitNames = kitMarks.map((comp) => comp.art || comp.name || "").filter((name) => name && !(MARK_KINDS as readonly string[]).includes(name));
-  const options = [...MARK_KINDS as readonly string[], ...kitNames];
+  const options = [...MARK_KINDS as readonly string[], ...(tp80eMm ? [MARK_KIND_TP80E] : []), ...kitNames];
   const hasProductRow = rows.some((row) => row.place === "item");
   function insertSerial(index: number) {
     const inserted = insertMarkSerial(rows[index].text, carets.current.get(index));
@@ -93,7 +98,8 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
             {options.map((name) => <option key={name} value={name}>{name}</option>)}
             {!options.includes(row.material) && <option value={row.material}>{row.material || "— не задан —"}</option>}
           </select>
-            {row.material.length > 24 && <small className="gen-marks-matname">{row.material}</small>}
+            {tp80eMm && markIsTp80e(row.material) ? <small className="gen-marks-matname" title="Ø трубки по тому, что под меткой">Ø {mmRu(tp80eMm(row))} мм</small>
+              : row.material.length > 24 && <small className="gen-marks-matname">{row.material}</small>}
             {missing && <small className="tone-warn">нет в справочнике</small>}</td>
           <td><span className="gen-marks-place">
             <select aria-label={`Где ${n}`} value={row.place} onChange={(event) => set(index, { place: event.target.value as MarkPlace })}>
@@ -103,7 +109,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
             {row.place === "free" && <AutoTextarea aria-label={`Место ${n}`} value={row.where} placeholder="где по КД" onChange={(where) => set(index, { where })} />}
           </span></td>
           <td><input aria-label={`На изделие ${n}`} title="Штук на изделие" className="num" inputMode="decimal" value={row.qty} onChange={(event) => set(index, { qty: event.target.value })} /></td>
-          <td>{markIsTube(row.material) && <input aria-label={`Длина трубки ${n}`} title="Длина отрезка трубки, мм" className="num" inputMode="decimal" value={row.len ?? ""} placeholder="—"
+          <td>{markIsTube(row.material) && <input aria-label={`Длина трубки ${n}`} title="Длина отрезка трубки, мм" className="num" inputMode="decimal" value={row.len ?? ""} placeholder={markIsTp80e(row.material) ? String(kdMarkLen({ text: row.text })) : "—"}
             onChange={(event) => set(index, { len: event.target.value })} />}</td>
           <td><button type="button" className="btn-x" aria-label={`Удалить метку ${n}`} onClick={() => onChange(rows.filter((_, i) => i !== index))}>×</button></td>
         </tr>;

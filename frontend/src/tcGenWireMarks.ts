@@ -70,8 +70,23 @@ export const WIRE_MARK_TUBE_MARGIN_MM = 0.5;
 /** «По Ø провода» (владелец 20.11): меньший Ø трубки TP80E не меньше Ø провода + 0,5 мм (как pickWireMarkTube); толще всех —
  *  самый большой, Ø неизвестен — самый малый. */
 export function markTubeForWire(dia: number): number {
-  if (!(dia > 0)) return WIRE_MARK_TUBE_SIZES_MM[0];
-  return WIRE_MARK_TUBE_SIZES_MM.find((mm) => mm >= dia + WIRE_MARK_TUBE_MARGIN_MM - 1e-9) ?? WIRE_MARK_TUBE_SIZES_MM[WIRE_MARK_TUBE_SIZES_MM.length - 1];
+  return markTubeOfSizes(dia, WIRE_MARK_TUBE_SIZES_MM);
+}
+
+/** То же правило по своему списку Ø (по возрастанию): меньший не меньше `dia` + 0,5 мм, толще всех — самый большой, Ø
+ *  неизвестен — самый малый. */
+export function markTubeOfSizes(dia: number, sizes: readonly number[]): number {
+  if (!(dia > 0)) return sizes[0];
+  return sizes.find((mm) => mm >= dia + WIRE_MARK_TUBE_MARGIN_MM - 1e-9) ?? sizes[sizes.length - 1];
+}
+
+/** Ø пучка под меткой, мм: один провод — его Ø; два и больше — не меньше двух самых толстых рядом и не меньше плотной
+ *  укладки 1,25·√Σd² (2 одинаковых — 2d, 3 — ≈2,16d, 7 — ≈3,3d). Неизвестные Ø (0) не считаются; пусто — 0. */
+export function bundleDiaMm(dias: readonly number[]): number {
+  const known = dias.filter((d) => d > 0).sort((a, b) => b - a);
+  if (known.length < 2) return known[0] || 0;
+  const packed = 1.25 * Math.sqrt(known.reduce((sum, d) => sum + d * d, 0));
+  return Math.round(Math.max(known[0] + known[1], packed) * 100) / 100;
 }
 
 /** Ø трубки маркиратора: выбранный, иначе запомненный для этого Ø провода, иначе по Ø провода. */
@@ -226,6 +241,10 @@ export function wireMarkTubeBySize(names: string[], sizeMm: number): string {
   const fits = names.filter((name) => { const d = tubeBeforeShrink(name); return d !== null && Math.abs(d - sizeMm) < 0.05; });
   return (fits.find((name) => LIGHT_TUBE.test(name)) || fits[0] || "");
 }
+
+/** Трубка маркиратора без артикула в справочнике — наименованием с Ø: «Трубка термоусаживаемая маркировочная Ø 3,2 мм». Одно имя
+ *  для маркировки проводов и меток по КД на TP80E. */
+export const markerTubeName = (mm: number): string => `Трубка термоусаживаемая маркировочная Ø ${mmRu(mm)} мм`;
 
 export const WIRE_MARK_LEN_MM = "15";
 export const WIRE_MARK_DIST_MM = "20";

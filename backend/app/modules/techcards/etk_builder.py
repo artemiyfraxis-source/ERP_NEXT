@@ -226,6 +226,26 @@ def _wire_marks(op: Mapping[str, Any]) -> bool:
     return bool(op.get("wireMarks")) and _mark_tube(op)
 
 
+# Метки по КД на нашей маркировочной трубке (generator, owner 07.12): printed on the Supvan TP80E ОБ.057 (card PRINT_MARK)
+# by the cut `cutKdMark` (flag `kdPrint`); `marks` — the КД marks (text, target, place, `lengthMm`, the tube
+# «Термотрубка маркировочная Ø …» — the printer's consumable sized by what lies under the mark, never a kit row); they are
+# put on and shrunk by the marking operations (onMark…/heatMark…) like the kit marking tubes.
+KD_PRINT_KEY = "cutKdMark"
+KD_PRINT_SUFFIX = "маркировка по КД"
+
+
+def _kd_print(op: Mapping[str, Any]) -> bool:
+    return bool(op.get("kdPrint")) and op.get("type") == "cutTut" and _mark_tube(op)
+
+
+def _kd_print_text(item: Mapping[str, Any]) -> str:
+    """«SA2.OUT» — Термотрубка маркировочная Ø 3,2 мм, 15 мм."""
+    text = str(item.get("text") or item.get("target") or "").strip()
+    material = str(item.get("name") or item.get("art") or "").strip()
+    length = mark_length(item)
+    return f"«{text}»" + (f" — {material}" if material else "") + (f", {_format(length)} мм" if length else "")
+
+
 LASER_CUT_TYPES = {"cutWire", "cutWireStrip"}
 
 
@@ -376,6 +396,8 @@ def _suffix(op: Mapping[str, Any]) -> str:
         return f"{crimp} {_cut_terminal(op)}".strip() if op.get("crimpBatch") else crimp
     if _mark_cover(op):
         return MARK_COVER_SUFFIX
+    if _kd_print(op):
+        return KD_PRINT_SUFFIX
     if _wire_marks(op):
         return WIRE_MARK_SUFFIX
     if _mark_tube(op):
@@ -534,6 +556,9 @@ def _harness_step(
             new += [("strip", "концы зачищены"), ("tail_tin", f"{TAIL_SUFFIX} облужены")]
         return cut or None, new
     if _mark_tube(op):
+        if _kd_print(op):
+            listed = "; ".join(_kd_print_text(item) for item in _mark_items(op))
+            return (f"Маркировка напечатана: {listed}" if listed else "Маркировка напечатана"), []
         if operation_type == "cutTut":
             parts = _tut_parts(op)
             listed = "; ".join(
@@ -1215,6 +1240,8 @@ def _harness_title(op: Mapping[str, Any], config: Mapping[str, Any], has_previou
     if operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"}:
         return "Отрезки проводов", []
     if _mark_tube(op) and operation_type == "cutTut":
+        if _kd_print(op):
+            return "Напечатанные маркировочные трубки", []
         if _is_tape_mark(op):
             return "Напечатанная маркировка", [_attr("Материал", f"Лента {_format((_mark_media(op) or {}).get('sizeMm'))} мм")]
         return ("Напечатанные маркировочные трубки" if _wire_marks(op) else "Отрезки маркировочной трубки"), []
@@ -1375,8 +1402,16 @@ def _components(
     if operation_type == "cutTut" and (_mark_media(op) or {}).get("kind") == "tape":
         # Лента маркировки проводов (владелец 20.11) — расходник маркиратора, не позиция состава.
         return []
-    if operation_type == "cutTut" and (_wire_marks(op) or _mark_cover(op)) and (parts := _tut_parts(op)) and all(_decimal(part["len"]) > 0 for part in parts):
-        # Маркировка проводов и прозрачная трубка поверх неё: трубка в комплектации в метрах — отрезков × длина на партию.
+    if operation_type == "cutTut" and (_wire_marks(op) or _mark_cover(op) or _kd_print(op)) and (parts := _tut_parts(op)) and all(_decimal(part["len"]) > 0 for part in parts):
+        # Маркировка проводов, метки по КД на трубке TP80E и прозрачная трубка поверх: трубка в комплектации в метрах — отрезков
+        # × длина на партию (расходник принтера, не позиция состава).
+        if _kd_print(op):
+            # Метки по КД: отрезки разной длины одной трубки — одной строкой.
+            metres: dict[str, dict[str, Any]] = {}
+            for part in parts:
+                row = metres.setdefault(part["art"], {"name": part["name"], "m": Decimal(0)})
+                row["m"] += part["count"] * _decimal(part["len"]) / 1000
+            return [{"art": art, "name": row["name"], "norm": _format(row["m"] * quantity), "unit": "М."} for art, row in metres.items()]
         return [{"art": part["art"], "name": part["name"], "norm": _format(part["count"] * _decimal(part["len"]) / 1000 * quantity),
                  "unit": "М."} for part in parts]
     if operation_type == "cutTut" and _tut_parts(op):
@@ -2463,7 +2498,7 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
         fields["machine"] = machine
     if operation_type.startswith("coax") and op.get("noTooling"):
         fields["noTooling"] = True
-    if operation_type == "insMark" and _kd_marks(_mark_items(op)):
+    if (operation_type == "insMark" or _kd_print(op)) and _kd_marks(_mark_items(op)):
         fields["marks"] = _mark_rows(op, config)
     wires = _wires(op, config)
     if _kind(op) or operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"}:
@@ -3613,6 +3648,9 @@ def _typed_operation(
                 step["number"] = str(i)
     if operation["card"] is not None and (laser := _laser_mark(op)) is not None:
         operation["card"]["steps"] = _with_mark_step(operation["card"]["steps"], _laser_step_text(laser))
+    if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
+        operation["card"]["steps"] = _with_mark_step(
+            operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
     if operation["card"] is not None and op.get("type") == "cutTut" and (media := _mark_media(op)) is not None:
         operation["card"]["steps"] = _with_mark_step(operation["card"]["steps"], _media_step_text(media, op))
         if (cover := _cover_cut(config)) is not None:
@@ -4487,7 +4525,7 @@ TUT_CUT_TYPES = frozenset({"cutTut", "coaxCutTut"})
 # tubes first (owner 16.10) — without this the splice would take the connector sleeves and the marking too. An
 # operation not listed (older configs, coax) takes every tube cut so far, as before.
 TUT_TAKES: dict[str, tuple[str, ...]] = {
-    "insSpl": ("cutSpl",), "insSleeves": ("cutShr", "cutJs", "cutHs"), "onMark": ("cutMark",), "endCap": ("cutCap",),
+    "insSpl": ("cutSpl",), "insSleeves": ("cutShr", "cutJs", "cutHs"), "onMark": ("cutMark", KD_PRINT_KEY), "endCap": ("cutCap",),
     "insTut": ("cutTut",), "coaxProtectIns": ("coaxProtectCut",), "coaxInsLabel": ("coaxPrintLabel",),
 }
 
@@ -4496,7 +4534,7 @@ def _takes_tut(consumer: str, cut: str) -> bool:
     family = TUT_TAKES.get(consumer)
     if family is None:
         return True
-    return any(cut == prefix if prefix in {"cutTut", "cutSpl", "cutMark", "cutCap"} else cut.startswith(prefix) for prefix in family)
+    return any(cut == prefix if prefix in {"cutTut", "cutSpl", "cutMark", "cutCap", KD_PRINT_KEY} else cut.startswith(prefix) for prefix in family)
 
 
 def _tut_pieces(op: Mapping[str, Any], config: Mapping[str, Any]) -> Decimal:
@@ -4589,6 +4627,9 @@ def _kit_rows(op: Mapping[str, Any], config: Mapping[str, Any], result: str) -> 
     """A kit's result, one row per piece: wires of a cut batch as before, tube / braid / marking pieces by article and
     length («ТТК 8/2мм, черная — 15 мм», 3 × batch) instead of one long sentence."""
     quantity = _part_quantity(config)
+    if _kd_print(op) and (marks := _mark_items(op)):
+        # Метки по КД на трубке TP80E: строка на метку — надпись, трубка своего Ø и длина, на партию.
+        return [_row(_kd_print_text(item), _format(_number(item.get("qty"), Decimal(1)) * quantity)) for item in marks]
     parts = _tut_parts(op)
     texts = [str(text).strip() for text in _list(op.get("markTexts")) if str(text).strip()] if _wire_marks(op) else []
     if texts and parts:
