@@ -8,7 +8,14 @@ v2 после просмотра на сервере: группы по зака
 у коаксиальной сборки — КСВН и затухание с нормами, у жгута — прозвонка, изоляция, размеры; КСВН там, где плана КСВН нет,
 не показывается.
 
-Изделия отменённых заданий в реестр не идут (`cancelled=true` — показать); статус такого изделия — «Задание отменено»,
+Склад ГП ведёт КБ штуками и серийных номеров не трогает, поэтому статусы «Сдано на ГП» и «Отгружено» (владелец 07.12.2026:
+отгруженные КБ в реестре не видны) не хранятся, а выводятся при чтении по строке `finished_goods` той же КБ (ключ
+`kit_stage_key`): из подходящих изделий (не «Брак», не «На доработке», не отменённое задание; сначала «Сдано на ГП», затем
+«Принято ОТК», затем «В работе»; внутри — по заданию и позиции) первые `отгружено` получают «Отгружено», следующие
+`принято − отгружено` — «Сдано на ГП». Такое изделие помечено `derived`, записанный статус — в `stored_status`; отгруженное
+без решения ОТК — `no_qc` («без ОТК»). КБ, принятые или отгруженные без заводских номеров (до 14.10.2026), идут группами
+`no_serials` со штуками склада; счётчики и вкладки статусов — в штуках. У каждой группы `goods` — строка склада ГП и дата
+последней отгрузки. Изделия отменённых заданий в реестр не идут (`cancelled=true` — показать); статус такого изделия — «Задание отменено»,
 а не «В работе». Только чтение по таблицам доски ОТК, «Паспортов» и «Приёмки с производства»; миграции нет. Видят
 просмотр «Производства» или «ОТК» (вход тот же, что у «Паспортов»). Дата изделия — решение ОТК, без него — последний
 замер КСВН, без него — запуск задания (по Москве). Изделий в цехе тысячи: строки читаются колонками (без файлов замеров
@@ -20,13 +27,13 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.production.autoplan_api import references_uow_factory
@@ -42,7 +49,8 @@ from app.modules.production.infrastructure import (
 from app.modules.production.passport_documents import SqlAlchemyPassportDocumentRepository
 from app.modules.production.qc_items import STATE_NAMES, ReviewState
 from app.modules.production.vswr import HELD, HELD_NAME, VERDICT_NAMES, VswrVerdict, readiness
-from app.modules.shipping.infrastructure import FinishedGoodRow
+from app.modules.production.plan import kit_stage_key
+from app.modules.shipping.infrastructure import FinishedGoodMoveRow, FinishedGoodRow
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.http_auth import Principal
 from app.shared.public_url import item_passport_url
@@ -52,9 +60,11 @@ router = APIRouter(prefix="/api/production/registry", tags=["production"])
 logger = logging.getLogger(__name__)
 registry_principal = passport_print_principal   # просмотр «Производства» или «ОТК» — как у «Паспортов»
 
-STATUSES = ("В работе", "Принято ОТК", "Сдано на ГП", "Брак", "На доработке")
+STATUSES = ("В работе", "Принято ОТК", "Сдано на ГП", "Отгружено", "Брак", "На доработке")
 CANCELLED_STATUS = "Задание отменено"
 ACCEPTED = frozenset({"Принято ОТК", "Сдано на ГП"})
+NOT_SHIPPABLE = frozenset({"Брак", "На доработке", CANCELLED_STATUS})   # такие изделия склад ГП «не отгружал»
+SHIP_ORDER = {"Сдано на ГП": 0, "Принято ОТК": 1, "В работе": 2}
 LOSS_NAMES = {"pass": "Годно", "fail": "Не годно"}
 CHECK_NAMES = {"visual": "Осмотр", "dimensions": "Размеры", "marking": "Маркировка", "vswr": "КСВН",
                "continuity": "Прозвонка", "insulation": "Изоляция", "passport": "Паспорт"}
@@ -62,7 +72,8 @@ CHECK_ORDER = tuple(CHECK_NAMES)
 MAX_LIMIT = 500
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
-StatusFilter = Annotated[Literal["", "В работе", "Принято ОТК", "Сдано на ГП", "Брак", "На доработке", "Задание отменено"],
+StatusFilter = Annotated[Literal["", "В работе", "Принято ОТК", "Сдано на ГП", "Отгружено", "Брак", "На доработке",
+                                 "Задание отменено"],
                          Query()]
 
 
@@ -78,7 +89,7 @@ def _fold(text: str) -> str:
     return text.casefold().replace("ё", "е")
 
 
-def _goods_state(good: FinishedGoodRow) -> str:
+def _goods_state(good) -> str:
     """Состояние КБ на складе ГП (штуки КБ, не изделия: склад считает КБ числом)."""
     accepted, packed, sent = good.accepted or 0, good.shipped or 0, good.sent or 0
     if accepted > 0 and sent >= accepted:
@@ -165,6 +176,8 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
         revision = decided.etk_revision if decided is not None and decided.etk_revision is not None else (
             row.qc_norm_revision if row.qc_norm_revision is not None else row.techcard_revision)
         task_cancelled = row.task_status == ProductionStatus.CANCELLED.value
+        qc_ok = row.status in ACCEPTED or (
+            row.status not in ("Брак", "На доработке") and decided is not None and decided.state == ReviewState.ACCEPTED.value)
         # Отменили задание — его незаконченные изделия не «в работе» (владелец 02.12, 708К. КБ11–13).
         status = CANCELLED_STATUS if task_cancelled and row.status in ("В работе", "На доработке") else row.status
         result.append({
@@ -173,7 +186,8 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
             "task_id": str(row.task_id), "task_number": row.task_number, "task_cancelled": task_cancelled,
             "task_quantity": row.quantity, "task_created_at": row.created_at,
             "task_revision": row.qc_norm_revision if row.qc_norm_revision is not None else row.techcard_revision,
-            "etk_revision": revision, "status": status, "activity": as_utc(activity), "date": _day(activity).isoformat(),
+            "etk_revision": revision, "status": status, "stored_status": status, "derived": False, "no_qc": False,
+            "qc_ok": qc_ok, "activity": as_utc(activity), "date": _day(activity).isoformat(),
             "checks": checks.get(decided.id, {}) if decided is not None else {},
             "vswr": None if measured is None else {
                 "max_vswr": _number(measured.max_vswr), "max_vswr_mhz": _number(measured.max_vswr_mhz),
@@ -205,9 +219,106 @@ def _items(session, *, cancelled: bool, project: str | None = None, item: str | 
     return result
 
 
+def _goods_by_kb(session) -> dict[str, dict[str, Any]]:
+    """Склад ГП по КБ (`kit_stage_key`): строка, первый и последний ход журнала и последний ход «в отгружено». Строк ~300,
+    ходы — двумя агрегатами, не построчно."""
+    moves = FinishedGoodMoveRow
+    span = {row.finished_good_id: (row.first, row.last) for row in session.execute(select(
+        moves.finished_good_id, func.min(moves.occurred_at).label("first"), func.max(moves.occurred_at).label("last"),
+    ).group_by(moves.finished_good_id)).all()}
+    shipped = {row.finished_good_id: row.last for row in session.execute(select(
+        moves.finished_good_id, func.max(moves.occurred_at).label("last"),
+    ).where(moves.to_state == "shipped").group_by(moves.finished_good_id)).all()}
+    result = {}
+    columns = (FinishedGoodRow.id, FinishedGoodRow.project, FinishedGoodRow.item_index, FinishedGoodRow.name, FinishedGoodRow.grn,
+               FinishedGoodRow.ordered, FinishedGoodRow.accepted, FinishedGoodRow.shipped, FinishedGoodRow.sent,
+               FinishedGoodRow.received_at)
+    for good in session.execute(select(*columns)).all():   # колонками: строки живут после закрытия сессии
+        first, last = span.get(good.id, (None, None))
+        result[kit_stage_key(good.project, good.item_index)] = {
+            "row": good, "first": first, "last": last, "shipped": shipped.get(good.id)}
+    return result
+
+
+def _goods_info(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Строка склада ГП для группы: штуки КБ (не изделия) и дата последней отгрузки."""
+    if entry is None:
+        return None
+    good = entry["row"]
+    return {"grn": good.grn or "", "ordered": _number(good.ordered), "accepted": _number(good.accepted),
+            "packed": _number(good.shipped), "sent": _number(good.sent), "state": _goods_state(good),
+            "shipped_at": _day(entry["shipped"]).isoformat() if entry["shipped"] is not None else None}
+
+
+def _derive_statuses(items: list[dict[str, Any]], goods: dict[str, dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """«Сдано на ГП» и «Отгружено» изделий КБ — из штук склада ГП (не хранятся; см. docstring модуля). Меняет `items`.
+    Возвращает штуки склада, которым изделий КБ не хватило (приняли сверх тиража заданий, часть сделана до номеров), по
+    ключу КБ: они не теряются, а идут в счётчики группы и вкладок как «без номеров»."""
+    extra: dict[str, dict[str, int]] = {}
+    by_kb: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in items:
+        by_kb[kit_stage_key(item["project"], item["item"])].append(item)
+    for key, group in by_kb.items():
+        entry = goods.get(key)
+        if entry is None:
+            continue
+        sent, accepted = int(entry["row"].sent or 0), int(entry["row"].accepted or 0)
+        fit = sorted((item for item in group if item["status"] not in NOT_SHIPPABLE and not item["task_cancelled"]),
+                     key=lambda item: (SHIP_ORDER.get(item["status"], 3), item["task_number"], item["position"]))
+        shipped = min(sent, len(fit))
+        handed = min(max(accepted - sent, 0), len(fit) - shipped)
+        for index, item in enumerate(fit[:shipped + handed]):
+            item["status"] = "Отгружено" if index < shipped else "Сдано на ГП"
+            item["derived"] = True
+            item["no_qc"] = index < shipped and not item["qc_ok"]
+        rest = {"Отгружено": sent - shipped, "Сдано на ГП": max(accepted - sent, 0) - handed}
+        if any(rest.values()):
+            extra[key] = rest
+    return extra
+
+
+def _no_serial_group(entry: dict[str, Any]) -> dict[str, Any]:
+    """КБ, принятая или отгруженная складом без заводских номеров: штуки склада вместо изделий."""
+    good = entry["row"]
+    sent, accepted = int(good.sent or 0), int(good.accepted or 0)
+    received = datetime.combine(good.received_at, time.min, tzinfo=UTC) if good.received_at else None
+    first = as_utc(received) if received else (as_utc(entry["first"]) if entry["first"] is not None else None)
+    last = as_utc(entry["last"]) if entry["last"] is not None else first   # даты группы: приёмка … последний ход журнала
+    counts = {name: 0 for name in (*STATUSES, CANCELLED_STATUS)}
+    counts["Отгружено"], counts["Сдано на ГП"] = sent, max(accepted - sent, 0)
+    return {
+        "key": f"{good.project}␟{good.item_index}", "project": good.project, "item": good.item_index, "name": good.name or "",
+        "tasks": [], "quantity": int(good.ordered or 0), "items": 0, "counts": counts, "numbered": 0, "measured": 0,
+        "passed": 0, "no_qc": 0, "passports": 0, "controls": [], "date_from": _day(first).isoformat() if first else "",
+        "date_to": _day(last).isoformat() if last else "", "last": last.isoformat() if last else "",
+        "cancelled": False, "no_serials": True, "unnumbered": 0, "goods": _goods_info(entry),
+    }
+
+
+def _no_serial_groups(items: list[dict[str, Any]], goods: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Группы КБ склада ГП с принятым или отгруженным, у которых изделий в реестре нет."""
+    have = {kit_stage_key(item["project"], item["item"]) for item in items}
+    return [_no_serial_group(entry) for key, entry in goods.items()
+            if key not in have and ((entry["row"].accepted or 0) > 0 or (entry["row"].sent or 0) > 0)]
+
+
+def _keep_group(group: dict[str, Any], *, q: str, project: str, date_from: date | None, date_to: date | None) -> bool:
+    """Отбор группы без изделий: проект, слова по проекту, КБ и наименованию, период пересекается с датами группы."""
+    if _fold(project.strip()) and _fold(group["project"]) != _fold(project.strip()):
+        return False
+    if (date_from or date_to) and not group["date_to"]:
+        return False
+    if date_from and group["date_to"] < date_from.isoformat():
+        return False
+    if date_to and group["date_from"] > date_to.isoformat():
+        return False
+    text = _fold(f"{group['project']} {group['item']} {group['name']}")
+    return all(word in text for word in _fold(q).split())
+
+
 def _public(item: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items()
-            if key not in ("activity", "task_created_at", "task_quantity", "task_revision")}
+            if key not in ("activity", "task_created_at", "task_quantity", "task_revision", "qc_ok")}
 
 
 def _matches(item: dict[str, Any], words: list[str]) -> bool:
@@ -222,7 +333,9 @@ def _controls(items: list[dict[str, Any]]) -> list[str]:
     return [kind for kind in CHECK_ORDER if kind in seen]
 
 
-def _group(project: str, kb: str, items: list[dict[str, Any]]) -> dict[str, Any]:
+def _group(project: str, kb: str, items: list[dict[str, Any]], goods: dict[str, Any] | None = None,
+           extra: dict[str, int] | None = None, status: str = "") -> dict[str, Any]:
+    """Группа КБ; `extra` — штуки склада без изделий (см. `_derive_statuses`), в счётчики — по выбранному статусу."""
     tasks: dict[str, dict[str, Any]] = {}
     for item in items:
         tasks.setdefault(item["task_id"], {"id": item["task_id"], "number": item["task_number"],
@@ -230,21 +343,32 @@ def _group(project: str, kb: str, items: list[dict[str, Any]]) -> dict[str, Any]
     counts = {name: 0 for name in (*STATUSES, CANCELLED_STATUS)}
     for item in items:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
-    dates = sorted(item["date"] for item in items)
+    unnumbered = 0
+    for name, pieces in (extra or {}).items():
+        if not status or name == status:
+            counts[name] += pieces
+            unnumbered += pieces
+    shipped = as_utc(goods["shipped"]) if goods is not None and goods["shipped"] is not None else None
+    moments = [item["activity"] for item in items] + ([shipped] if shipped else [])
+    if not items and goods is not None:   # под вкладкой статуса — только штуки склада без изделий: даты из журнала склада
+        moments += [as_utc(goods[key]) for key in ("first", "last") if goods[key] is not None]
+    dates = sorted([item["date"] for item in items] or [_day(moment).isoformat() for moment in moments]) or [""]
     return {
         "key": f"{project}␟{kb}", "project": project, "item": kb,
-        "name": next((item["name"] for item in items if item["name"]), ""),
+        "name": next((item["name"] for item in items if item["name"]), (goods["row"].name or "") if goods is not None else ""),
         "tasks": sorted(tasks.values(), key=lambda task: task["number"]),
         "quantity": sum(task["quantity"] for task in tasks.values() if not task["cancelled"]),
         "items": len(items), "counts": counts,
         "numbered": sum(bool(item["factory_number"]) for item in items),
         "measured": sum(bool(item["vswr"] or item["checks"]) for item in items),
-        "passed": sum(item["status"] in ACCEPTED for item in items),
+        "passed": sum(item["qc_ok"] for item in items),
+        "no_qc": sum(item["no_qc"] for item in items),   # отгружено без решения ОТК
         "passports": sum(item["passport"] is not None for item in items),
         "controls": _controls(items),
         "date_from": dates[0], "date_to": dates[-1],
-        "last": max(item["activity"] for item in items).isoformat(),
-        "cancelled": all(task["cancelled"] for task in tasks.values()),
+        "last": max(moments).isoformat() if moments else "",
+        "cancelled": bool(tasks) and all(task["cancelled"] for task in tasks.values()),
+        "no_serials": False, "unnumbered": unnumbered, "goods": _goods_info(goods),
     }
 
 
@@ -283,19 +407,44 @@ def production_registry(
     `projects` — проекты реестра для фильтра."""
     with uow_factory() as uow:
         items = _items(uow.session, cancelled=cancelled)
-    projects = sorted({item["project"] for item in items}, key=_fold)
+        goods = _goods_by_kb(uow.session)
+    extra = _derive_statuses(items, goods)
+    empty_groups = _no_serial_groups(items, goods)
+    projects = sorted({item["project"] for item in items} | {group["project"] for group in empty_groups}, key=_fold)
     before_status = _filter(items, q=q, project=project, date_from=date_from, date_to=date_to)
+    bare = [group for group in empty_groups if _keep_group(group, q=q, project=project, date_from=date_from, date_to=date_to)]
     counts = {name: 0 for name in (*STATUSES, CANCELLED_STATUS)}
     for item in before_status:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
+    # Штуки склада без изделий КБ — к одной (первой) группе КБ под отбором, чтобы два написания проекта не удвоили их.
+    owner: dict[str, tuple[str, str]] = {}
+    for item in before_status:
+        owner.setdefault(kit_stage_key(item["project"], item["item"]), (item["project"], item["item"]))
+    for key in owner:
+        for name, pieces in extra.get(key, {}).items():
+            counts[name] += pieces
+    for group in bare:   # штуки склада без изделий
+        for name in ("Сдано на ГП", "Отгружено"):
+            counts[name] += group["counts"][name]
     found = [item for item in before_status if not status or item["status"] == status]
+    # Под вкладкой статуса у группы без номеров — только штуки этого статуса, как у групп с изделиями.
+    bare = [{**group, "counts": {name: (value if name == status else 0) for name, value in group["counts"].items()}}
+            if status else group for group in bare if not status or group["counts"].get(status)]
     by_group: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for item in found:
         by_group[(item["project"], item["item"])].append(item)
-    groups = [_group(project_name, kb, group) for (project_name, kb), group in by_group.items()]
+    extra_of = {raw: extra.get(key, {}) for key, raw in owner.items()}
+    for raw, rest in extra_of.items():   # КБ, у которой под вкладкой статуса есть только штуки склада без изделий
+        if status and rest.get(status) and raw not in by_group:
+            by_group[raw] = []
+    groups = [_group(project_name, kb, group, goods.get(kit_stage_key(project_name, kb)), extra_of.get((project_name, kb)), status)
+              for (project_name, kb), group in by_group.items()]
+    groups.extend(bare)
     groups.sort(key=lambda group: (group["project"], group["item"]))
     groups.sort(key=lambda group: group["last"], reverse=True)   # свежие первыми
-    return {"groups": groups[offset:offset + limit], "total": len(groups), "items": len(found), "offset": offset,
+    pieces = sum(group["counts"][name] for group in bare for name in (("Сдано на ГП", "Отгружено") if not status else (status,)))
+    pieces += sum(group["unnumbered"] for group in groups if not group["no_serials"])
+    return {"groups": groups[offset:offset + limit], "total": len(groups), "items": len(found) + pieces, "offset": offset,
             "limit": limit, "counts": counts, "projects": projects}
 
 
@@ -377,7 +526,12 @@ def production_registry_kb(
     (поиск, статус, период), с результатами этих проверок."""
     with uow_factory() as uow:
         items = _items(uow.session, cancelled=cancelled, project=project, item=item)
+        goods = _goods_by_kb(uow.session)
+    extra = _derive_statuses(items, goods)
     if not items:
+        entry = goods.get(kit_stage_key(project, item))
+        if entry is not None and ((entry["row"].accepted or 0) > 0 or (entry["row"].sent or 0) > 0):
+            return {**_no_serial_group(entry), "shown": 0, "plan": None, "plan_error": "", "columns": [], "rows": []}
         raise HTTPException(status_code=404, detail=f"У КБ {item} проекта {project} нет изделий")
     plan, planned, plan_error = _plans(items, uow_factory, techcards, refs, now)
     shown = [entry for entry in _filter(items, q=q, project="", date_from=date_from, date_to=date_to)
@@ -388,5 +542,5 @@ def production_registry_kb(
         columns = [kind for kind in CHECK_ORDER if kind in {*columns, "vswr"}]
     shown.sort(key=lambda entry: (entry["task_number"], entry["position"]))
     # Шапка — вся КБ; строки — изделия по отбору списка (`shown` из `items`).
-    return {**_group(project, item, items), "shown": len(shown), "plan": plan, "plan_error": plan_error,
+    return {**_group(project, item, items, goods.get(kit_stage_key(project, item)), extra.get(kit_stage_key(project, item))), "shown": len(shown), "plan": plan, "plan_error": plan_error,
             "columns": columns, "rows": [_public(entry) for entry in shown]}
