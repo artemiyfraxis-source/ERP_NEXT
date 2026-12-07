@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
-import { buildBoard, columnOf, deadlineGroup, dueTone, isOverdue, kbRow, progressOf, requestMatches, waitingForSupply } from "./fulfillmentBoardModel";
+import {
+  buildBoard, columnOf, deadlineGroup, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply,
+} from "./fulfillmentBoardModel";
 
 /* Колонки досок «Запросы на комплектацию» / «Выдача со списанием»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
 
@@ -124,4 +126,36 @@ it("search finds a request by number, КБ, requester, line article or name and 
   expect(requestMatches(r, "FRX.26.0000001")).toBe(true);
   expect(requestMatches(r, r.number)).toBe(true);
   expect(requestMatches(r, "нетакого")).toBe(false);
+});
+
+const portioned = (status: string, extra: Partial<FulfillmentRequest> = {}) =>
+  request(status, [bound("1")], { kb_quantity: 60, pieces_issued: 20, pieces_waived: 0, pieces_covered: 40, pieces_left: 40, ready_pieces: 12, over_reported: 0, ...extra });
+
+it("«Выдана частично»: in the give board it sits in «В цехе», in the pick board it is still being picked", () => {
+  const partly = portioned("Выдана частично");
+  expect(column("give", partly)).toBe("inShop");
+  expect(column("pick", partly)).toBe("picking");
+  const board = buildBoard("give", [partly, portioned("Укомплектован")], NOW);
+  expect(board.inShop).toHaveLength(1);
+  expect(board.toIssue).toHaveLength(1);
+});
+
+it("portion: pieces to issue now = covered minus issued, only for a КБ with a quantity and a status the server takes", () => {
+  expect(portionMax(portioned("Укомплектован"))).toBe(20);
+  expect(portionMax(portioned("Выдана частично", { pieces_covered: 20 }))).toBe(0);
+  expect(portionMax(portioned("КБ Выдана"))).toBe(0);
+  expect(portionMax(request("Укомплектован", [bound("1")]))).toBe(0); // no kb_quantity: only whole
+  expect(portionable(portioned("Недоукомплектован"))).toBe(true);
+  expect(portionPrimary(portioned("Недоукомплектован"))).toBe(false);
+  expect(portionPrimary(portioned("Готов к выдаче"))).toBe(true);
+  expect(portionPrimary(portioned("Выдана частично"))).toBe(true);
+});
+
+it("piece row and over-report: shown only with a КБ quantity; over-report never negative", () => {
+  expect(pieceRow(request("КБ Выдана", [bound("1")]))).toBeNull();
+  expect(pieceRow(portioned("Выдана частично"))).toMatchObject({ total: 60, issued: 20, covered: 40, delivered: 12 });
+  expect(pieceRow(portioned("Выдана частично", { ready_pieces: null }))?.delivered).toBeNull();
+  expect(overReportOf(portioned("Выдана частично", { over_reported: 3 }))).toBe(3);
+  expect(overReportOf(portioned("Выдана частично", { over_reported: null }))).toBe(0);
+  expect(overReportOf(portioned("Выдана частично", { over_reported: -2 }))).toBe(0);
 });

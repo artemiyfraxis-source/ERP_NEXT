@@ -1,0 +1,234 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { failureText, fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
+import { kbName, overReportOf, portionMax } from "./fulfillmentBoardModel";
+import { PageWindow } from "./PageWindow";
+import "./fulfillmentBoard.css";
+
+/* Окна доски «Выдача со списанием» для комплектов с количеством КБ (владелец 07.12.2026, макеты в
+   docs/design/kitting-board-2026-12-07): «Выдать на N шт», «Закрыть остаток», подтверждение «сдано больше, чем выдано».
+   Окно открывается на одной КБ; если на карточке их несколько, КБ переключаются вкладками. Количества считает и округляет
+   сервер, экран только показывает. После успеха окно отдаёт сообщение странице (`done`), она обновляет список. */
+
+export interface PortionWindowProps {
+  /** КБ карточки, к которым относится действие; свежие версии берёт страница из списка. */
+  requests: FulfillmentRequest[];
+  close: () => void;
+  /** Операция прошла: страница покажет сообщение и перечитает список. */
+  done: (message: string) => void;
+  /** Заявка изменилась (409): страница перечитывает список, окно остаётся с ошибкой. */
+  stale: () => void;
+}
+
+const number = (value: string | number, digits = 3) => Number(value).toLocaleString("ru-RU", { maximumFractionDigits: digits });
+const qty = (value: string | number, unit: string) => `${number(value)} ${unit}`;
+const lotText = (grn: string | null, pkg: string | null, offBook: boolean) => offBook && !grn ? "есть, не заведено" : `${grn ?? "—"}${pkg ? ` · ${pkg}` : ""}`;
+
+function Shell({ label, title, sub, close, width, children }: { label: string; title: ReactNode; sub?: ReactNode; close: () => void; width: number; children: ReactNode }) {
+  return <PageWindow label={label} close={close} width={width}>
+    <div className="panel fb-portion">
+      <header className="page-head"><h2>{title}</h2>{sub && <span className="fb-portion-sub">{sub}</span>}
+        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      {children}
+    </div>
+  </PageWindow>;
+}
+
+/** Вкладки КБ в окне, если на карточке их несколько. */
+function KbTabs({ requests, active, pick }: { requests: FulfillmentRequest[]; active: string; pick: (id: string) => void }) {
+  if (requests.length < 2) return null;
+  return <div className="seg-tabs fb-kb-tabs" role="tablist" aria-label="КБ">
+    {requests.map((request) => <button key={request.id} type="button" role="tab" aria-selected={request.id === active} className={request.id === active ? "on" : undefined}
+      onClick={() => pick(request.id)}>{kbName(request)}</button>)}
+  </div>;
+}
+
+/** Выбранная КБ окна: по id, а если её не стало в списке — первая оставшаяся. */
+function useActive(requests: FulfillmentRequest[]) {
+  const [id, setId] = useState(requests[0]?.id ?? "");
+  const request = requests.find((item) => item.id === id) ?? requests[0];
+  return { request, pick: setId };
+}
+
+const projectOfRequest = (request: FulfillmentRequest) => request.project || String(request.purpose ?? "").split(" · ")[0];
+
+// ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
+
+export function PortionIssueWindow({ requests, close, done, stale }: PortionWindowProps) {
+  const { request, pick } = useActive(requests);
+  const max = request ? portionMax(request) : 0;
+  const [text, setText] = useState(String(max));
+  const [preview, setPreview] = useState<FulfillmentPortionPreview | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pieces = /^\d+$/.test(text.trim()) ? Number(text) : 0;
+  const valid = pieces >= 1 && pieces <= max;
+  const id = request?.id ?? "";
+  const version = request?.version ?? 0;
+
+  // Другая КБ или новая версия после обновления списка — число и предпросмотр заново.
+  useEffect(() => { setText(String(max)); setError(""); }, [id, max]);
+  useEffect(() => {
+    setPreview(null);
+    if (!id || !valid) return;
+    let alive = true;
+    fulfillmentApi.portionPreview(id, pieces)
+      .then((result) => { if (alive) { setPreview(result); setError(""); } })
+      .catch((reason) => { if (alive) setError(failureText(reason, "Не удалось посчитать, что спишется")); });
+    return () => { alive = false; };
+  }, [id, version, pieces, valid]);
+
+  if (!request) return null;
+  const lines = new Map<string, FulfillmentLine>(request.lines.map((line) => [line.id, line]));
+  const total = request.kb_quantity ?? 0;
+  const issued = request.pieces_issued ?? 0;
+  const presets = [10, 20].filter((value) => value < max);
+
+  async function issue() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await fulfillmentApi.issuePortion(id, version, pieces);
+      done(result.message);
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось выдать"));
+      stale();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Shell label={`Выдать на N шт · ${kbName(request)}`} width={960} close={close}
+    title={<>Выдать в цех · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}>
+    <KbTabs requests={requests} active={request.id} pick={pick} />
+    <div className="fb-portion-facts">
+      <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
+      <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
+    </div>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    <div className="fb-portion-pick">
+      <label>Выдать сейчас
+        <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} onChange={(event) => setText(event.target.value)} /></label>
+      <span className="muted">шт</span>
+      <div className="fb-presets" role="group" aria-label="Быстрый выбор">
+        {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} onClick={() => setText(String(value))}>{value}</button>)}
+        <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} onClick={() => setText(String(max))}>все {max}</button>
+      </div>
+      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : `Введите число от 1 до ${max}`}</span>
+    </div>
+    <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
+    <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>
+      <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+    <tbody>
+      {!valid && <tr><td colSpan={5} className="muted">Введите, на сколько штук выдать.</td></tr>}
+      {valid && !preview && !error && <tr><td colSpan={5} className="muted">Считаю…</td></tr>}
+      {preview?.lines.map((item) => {
+        const source = lines.get(item.line_id);
+        const norm = source && total ? Number(source.requirement) / total : null;
+        return <tr key={item.line_id}>
+          <td>{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
+          <td className="num">{norm === null ? "—" : number(norm)}</td>
+          <td className="num"><b>{number(item.quantity)}</b></td><td>{item.unit}</td>
+          <td>{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
+        </tr>;
+      })}
+    </tbody></table></div>
+    <div className="fulfillment-actions">
+      <button type="button" className="secondary" onClick={close}>Отмена</button>
+      <button type="button" className="primary" disabled={busy || !valid || !preview} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
+    </div>
+  </Shell>;
+}
+
+// ---- «Закрыть остаток» --------------------------------------------------------------------------------------------------
+
+export function CloseRemainderWindow({ requests, close, done, stale }: PortionWindowProps) {
+  const { request, pick } = useActive(requests);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!request) return null;
+  const issued = request.pieces_issued ?? 0;
+  const total = request.kb_quantity ?? 0;
+  const back = request.lines.filter((line) => line.lot && Number(line.reserved) > 0);
+  const waiting = request.lines.filter((line) => !line.lot && Number(line.issued) < Number(line.requirement) && Number(line.reserved) === 0).length;
+
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await fulfillmentApi.closeRemainder(request!.id, request!.version);
+      done(result.message);
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось закрыть остаток"));
+      stale();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Shell label={`Закрыть остаток · ${kbName(request)}`} width={820} close={close}
+    title={<>Закрыть остаток · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}
+    sub={<>Выдано <b>{issued}</b> из {total} шт</>}>
+    <p className="muted">КБ станет {issued} шт — все выданы. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
+    <KbTabs requests={requests} active={request.id} pick={pick} />
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    <h3>Вернётся в свободный остаток: {back.length} поз.</h3>
+    <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
+      <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+    <tbody>
+      {back.length === 0 && <tr><td colSpan={4} className="muted">Резерва к возврату нет.</td></tr>}
+      {back.map((line) => <tr key={line.id}>
+        <td>{line.name || line.article}</td><td className="num"><b>{number(line.reserved)}</b></td><td>{line.unit}</td>
+        <td>{lotText(line.lot!.grn, line.lot!.package, false)}</td>
+      </tr>)}
+    </tbody></table></div>
+    {waiting > 0 && <p className="muted">Снимается потребность без партии: {waiting} поз.</p>}
+    <div className="fulfillment-actions">
+      <button type="button" className="secondary" onClick={close}>Отмена</button>
+      <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Закрыть остаток</button>
+    </div>
+  </Shell>;
+}
+
+// ---- «Сдано больше, чем выдано» -----------------------------------------------------------------------------------------
+
+export function OverReportWindow({ requests, close, done, stale }: PortionWindowProps) {
+  const { request, pick } = useActive(requests);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!request) return null;
+  const pieces = overReportOf(request);
+  const delivered = request.ready_pieces ?? 0;
+  const issued = request.pieces_issued ?? 0;
+  const waived = request.pieces_waived ?? 0;
+
+  async function run() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await fulfillmentApi.confirmOverReport(request!.id, request!.version, pieces);
+      done(result.message);
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось подтвердить"));
+      stale();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Shell label={`Подтвердить сверх выданного · ${kbName(request)}`} width={560} close={close}
+    title={<>Сдано больше, чем выдано · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}>
+    <KbTabs requests={requests} active={request.id} pick={pick} />
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    <table className="grid fb-over-table" aria-label="Сдано и выдано"><tbody>
+      <tr><th scope="row">Сдано цехом</th><td className="num">{delivered} шт</td></tr>
+      <tr><th scope="row">Выдано со склада</th><td className="num">{issued} шт</td></tr>
+      <tr><th scope="row">Уже подтверждено</th><td className="num">{waived} шт</td></tr>
+      <tr className="fb-over-sum"><th scope="row">К подтверждению</th><td className="num"><b>{pieces} шт</b></td></tr>
+    </tbody></table>
+    <p className="muted">КБ уменьшится на {pieces} шт — станет {(request.kb_quantity ?? 0) - pieces}. Резерв, который больше не нужен, вернётся на склад; выданное и списанное остаётся.</p>
+    <div className="fulfillment-actions">
+      <button type="button" className="secondary" onClick={close}>Отмена</button>
+      <button type="button" className="primary" disabled={busy || pieces < 1} onClick={() => void run()}>Подтвердить {pieces} шт</button>
+    </div>
+  </Shell>;
+}

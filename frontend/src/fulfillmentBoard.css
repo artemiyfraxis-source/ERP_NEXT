@@ -29,3 +29,38 @@
 .fb .board-card-act { max-width: 100%; white-space: normal; line-height: 1.25; }
 .fb-window-head { background: var(--card); border-radius: 8px 8px 0 0; padding-bottom: 0; }
 .fb-window-head + .panel { border-top-left-radius: 0; border-top-right-radius: 0; margin-top: 0; }
+/* «Выдать на N шт»: шкала штук КБ, янтарная строка «сдано больше», окна порций */
+.fb-bar-ready { background: color-mix(in srgb, var(--tone-ok) 35%, var(--card)); }
+.fb-pieces { display: grid; gap: 6px; }
+.fb-piece { display: grid; grid-template-columns: auto auto minmax(40px, 1fr); align-items: center; gap: 2px 8px; font-size: 13px; }
+.fb-piece .kb { font-weight: 600; }
+.fb-piece-q, .fb-piece-t { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-piece-t { grid-column: 1 / -1; }
+.fb-piece-t b { color: var(--foreground); }
+.fb-over { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 6px 8px; border: 1px solid var(--tone-warn); border-radius: 6px; background: color-mix(in srgb, var(--tone-warn) 12%, var(--card)); font-size: 12px; color: var(--tone-warn); }
+.fb-over > span { flex: 1 1 100%; }
+.fb-over-line { display: block; }
+.fb-portion h2 { margin: 0; }
+.fb-portion h3 { margin: 14px 0 6px; font-size: 14px; }
+.fb-portion .page-head { gap: 10px; }
+.fb-portion .page-head .secondary { margin-left: auto; }
+.fb-portion-sub { font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-kb-tabs { margin: 0 0 10px; }
+.fb-portion-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-portion-facts b { color: var(--foreground); }
+.fb-portion-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); }
+.fb-portion-pick label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.fb-portion-pick input { width: 92px; min-height: 36px; font-size: 18px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.fb-presets { display: flex; gap: 6px; }
+.fb-preset { min-height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--foreground); cursor: pointer; font-variant-numeric: tabular-nums; }
+.fb-preset.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.fb-portion-left { margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-portion-left b { color: var(--foreground); }
+.fb-over-table { width: 100%; margin-bottom: 8px; }
+.fb-over-table th { text-align: left; font-weight: 400; }
+.fb-over-table .fb-over-sum th, .fb-over-table .fb-over-sum td { border-top: 1px solid var(--border); font-weight: 600; }
+@media (pointer: coarse) {
+  .fb-preset, .fb-portion-pick input { min-height: 40px; }
+  .fb-over .small { min-height: 40px; }
+}
+

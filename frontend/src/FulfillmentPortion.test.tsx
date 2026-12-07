@@ -1,0 +1,158 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FulfillmentPage } from "./FulfillmentPage";
+import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
+
+/* «Выдать на N шт», «Закрыть остаток», «Сдано больше, чем выдано»: доска «Выдача со списанием» и три окна. «Сегодня» — 7.12.2026. */
+
+const principal = (handout: "edit" | "view"): Principal => ({
+  user: { id: "10000000-0000-0000-0000-000000000001", email: "receiver@example.test", name: "Кладовщик", department: "Склад" },
+  roles: ["foreman"], access_level: "foreman", permissions: { fulfillment: "edit", handout },
+});
+const lot = { id: "lot-1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", storage_location: "1F4" };
+const line = (id: string, extra: Partial<FulfillmentLine> = {}): FulfillmentLine => ({
+  id, requirement_id: id, article: `A-${id}`, name: `Деталь ${id}`, unit: "шт", requirement: "120", reserved: "120", issued: "0",
+  returned_good: "0", defective_returned: "0", defective_missing: "0", consumed: "0", lot, ...extra,
+});
+const kit = (kb: string, status: string, extra: Partial<FulfillmentRequest> = {}): FulfillmentRequest => ({
+  id: `r-${kb}`, number: `REQ.26.${kb}`, version: 3, created_at: "2026-12-01T10:00:00+03:00", requester: "Мастер",
+  purpose: `663К.1 · ${kb} · Жгут`, project: "663К.1", deadline: "2026-12-12", status, kind: "main", handout_location: null, return_location: null,
+  fully_reserved: true, lines: [line("1"), line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "36" })],
+  kb_quantity: 60, pieces_issued: 0, pieces_waived: 0, pieces_covered: 60, pieces_left: 60, ready_pieces: null, over_reported: null, ...extra,
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+let failWith: Response | null = null;
+function serve(requests: FulfillmentRequest[]) {
+  calls.length = 0;
+  failWith = null;
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.includes("/portion-preview")) {
+      const pieces = Number(new URL(path, "http://x").searchParams.get("pieces"));
+      return json({ id: requests[0].id, version: 3, pieces, kb_quantity: 60, pieces_issued: 0, pieces_covered: 60, pieces_after: pieces, lines: [
+        { line_id: "1", article: "A-1", name: "Деталь 1", unit: "шт", quantity: String(pieces * 2), off_book: false, grn: "FRX.26.0000001", package: null, storage_location: "1F4" },
+        { line_id: "2", article: "A-2", name: "Кабель", unit: "м", quantity: String(pieces * 0.6), off_book: false, grn: "FRX.26.0000002", package: null, storage_location: null },
+      ] });
+    }
+    if (method === "POST") return failWith ?? json({ request: requests[0], released: [], message: "Готово: сделано" });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+const posts = () => calls.filter((call) => call.method === "POST");
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 7, 12, 0));
+  window.localStorage.setItem("erp.fulfillment.view", "tiles");
+});
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.localStorage.removeItem("erp.fulfillment.view"); });
+
+it("«К выдаче»: a КБ with a quantity shows «выдано X из Q», «Выдать на N шт…» is primary", async () => {
+  serve([kit("КБ1", "Укомплектован", { pieces_issued: 0, pieces_covered: 60 })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  const button = await screen.findByRole("button", { name: "Выдать на N шт…" });
+  expect(button).toHaveClass("primary");
+  const column = screen.getByRole("region", { name: "К выдаче" });
+  expect(within(column).getByText("60 шт")).toBeInTheDocument();
+  expect(within(column).getByRole("img", { name: /набрано на 60/ })).toBeInTheDocument();
+});
+
+it("without the handout right the portion buttons are not offered", async () => {
+  serve([kit("КБ1", "Укомплектован"), kit("КБ2", "Выдана частично", { pieces_issued: 20, pieces_covered: 40, over_reported: 5 })]);
+  render(<FulfillmentPage principal={principal("view")} mode="give" />);
+  await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+  expect(screen.queryByRole("button", { name: "Выдать на N шт…" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Сдано больше, чем выдано/)).not.toBeInTheDocument();
+});
+
+it("portion window: presets and max, preview per line, the button posts the pieces and the page shows the message", async () => {
+  serve([kit("КБ1", "Укомплектован")]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
+  expect(input.value).toBe("60");
+  fireEvent.click(within(dialog).getByRole("button", { name: "20" }));
+  expect(input.value).toBe("20");
+  const table = await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  await waitFor(() => expect(within(table).getByText("40")).toBeInTheDocument()); // 20 pcs × 2 per piece
+  expect(within(table).getByText("FRX.26.0000002")).toBeInTheDocument();
+  expect(within(table).getByText("2")).toBeInTheDocument(); // norm on 1 pc: 120 / 60
+  expect(calls.some((call) => call.path.includes("portion-preview?pieces=20"))).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 20 шт" }));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20 } });
+  expect(await screen.findByText("Готово: сделано")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
+});
+
+it("portion window: a number above the maximum blocks the button and asks no preview", async () => {
+  serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 50 })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
+  expect(input.value).toBe("30"); // 50 covered - 20 issued
+  fireEvent.change(input, { target: { value: "31" } });
+  expect(within(dialog).getByText("Введите число от 1 до 30")).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: /^Выдать на/ })).toBeDisabled();
+  expect(calls.filter((call) => call.path.includes("pieces=31"))).toHaveLength(0);
+});
+
+it("portion window: a stale version (409) stays in the window as an error and the list is read again", async () => {
+  serve([kit("КБ1", "Укомплектован")]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
+  failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась");
+  await waitFor(() => expect(calls.filter((call) => call.path === "/api/issues").length).toBeGreaterThan(1));
+});
+
+it("«Закрыть остаток…» is in the menu of a partly issued kit: the window lists what returns and posts the version", async () => {
+  serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 20, lines: [line("1", { issued: "40", reserved: "80" }), line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "0", lot: null })] })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Закрыть остаток…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Закрыть остаток/ });
+  const table = within(dialog).getByRole("table", { name: "Вернётся на склад" });
+  expect(within(table).getByText("Деталь 1")).toBeInTheDocument();
+  expect(within(table).getByText("80")).toBeInTheDocument();
+  expect(within(table).queryByText("Кабель")).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть остаток" }));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/close-remainder", body: { version: 3 } });
+});
+
+it("over-report: the amber line names the pieces, the window shows сдано / выдано / подтверждено and confirms them", async () => {
+  serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_waived: 2, pieces_covered: 40, ready_pieces: 27, over_reported: 5 })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  expect(await screen.findByText(/Сдано больше, чем выдано, на/)).toHaveTextContent("на 5 шт");
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Подтвердить сверх выданного/ });
+  const table = within(dialog).getByRole("table", { name: "Сдано и выдано" });
+  expect(within(table).getByText("27 шт")).toBeInTheDocument();
+  expect(within(table).getByText("20 шт")).toBeInTheDocument();
+  expect(within(table).getByText("2 шт")).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Подтвердить 5 шт" }));
+  await waitFor(() => expect(posts()).toHaveLength(1));
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/confirm-over-report", body: { version: 3, pieces: 5 } });
+});
+
+it("a card with several КБ: the window switches between them and the post goes to the chosen one", async () => {
+  serve([kit("КБ1", "Укомплектован", { id: "a" }), kit("КБ2", "Укомплектован", { id: "b", pieces_covered: 40 })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  fireEvent.click(within(dialog).getByRole("tab", { name: "КБ2" }));
+  expect((within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement).value).toBe("40");
+});
