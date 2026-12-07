@@ -43,6 +43,8 @@ from .genealogy import (
     SerialSnapshot,
     build_genealogy,
 )
+from .archive_numbers import ArchiveItem, stored_number_candidates
+from .traceability import factory_project
 from .traceability import (
     BoxStatus,
     ConsumptionEdge,
@@ -655,6 +657,39 @@ class ProductionSerialRow(Base):
     product_designation: Mapped[str | None] = mapped_column(String(64), nullable=True)
     factory_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+
+# 0246: архивные заводские номера КБ, отгруженных до номеров (владелец 07.12.2026) — строка на изделие, не изделие
+# задания: заданий, паспортов и `production_serials` у них нет. Форма номера — как у FACTORY_NUMBER_CHECK.
+ARCHIVE_ITEM_NUMBER_CHECK = (
+    "item_serial >= 1 AND product_designation <> '' AND product_designation NOT LIKE '% %' "
+    "AND product_designation NOT LIKE '.%' AND product_designation NOT LIKE '%.' AND factory_number LIKE 'FRX._%' "
+    f"AND length(factory_number) > length(product_designation) + length({_K}) + 6 "
+    f"AND substr(factory_number, length(factory_number) - length(product_designation) - length({_K}) - 1) "
+    f"= '.' || product_designation || '.' || {_K}"
+)
+
+
+class ProductionArchiveItemRow(Base):
+    __tablename__ = "production_archive_items"
+    __table_args__ = (
+        UniqueConstraint("factory_number", name="ux_archive_item_factory_number"),
+        UniqueConstraint("project", "product_designation", "item_serial", name="ux_archive_item_serial"),
+        Index("ix_archive_item_good_serial", "finished_good_id", "item_serial"),
+        CheckConstraint(ARCHIVE_ITEM_NUMBER_CHECK, name="ck_archive_item_factory_number"),
+        CheckConstraint("status IN ('Сдано на ГП', 'Отгружено')", name="ck_archive_item_status"),
+        CheckConstraint("reason = 'Отгружено до заводских номеров'", name="ck_archive_item_reason"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    finished_good_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", ondelete="RESTRICT"), nullable=False)
+    project: Mapped[str] = mapped_column(String(255), nullable=False)
+    item_index: Mapped[str] = mapped_column(String(255), nullable=False)
+    product_designation: Mapped[str] = mapped_column(String(64), nullable=False)
+    item_serial: Mapped[int] = mapped_column(Integer(), nullable=False)
+    factory_number: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 # 0240: категория СИ / ИО / ВО; СИ и ИО — средство измерений по виду, ВО — принадлежность или средство контроля.
 INSTRUMENT_CATEGORY_CHECK = "category IN ('СИ', 'ИО', 'ВО')"
@@ -2459,6 +2494,12 @@ class SqlAlchemySerialRepository:
             raise ProductionValidationError(
                 f"Заводской номер {taken[0]} уже выдан изделию {taken[1]} задания {taken[2]} — печать остановлена: "
                 "номер не переиспользуется, два изделия с одним номером недопустимы")
+        archived = self.session.scalar(select(ProductionArchiveItemRow.factory_number).where(
+            ProductionArchiveItemRow.factory_number.in_(wanted)).limit(1))
+        if archived is not None:  # 0246: the allocator counts past the archive; this is the last guard
+            raise ProductionValidationError(
+                f"Заводской номер {archived} уже присвоен архивному изделию (отгружено до заводских номеров) — "
+                "печать остановлена: два изделия с одним номером недопустимы")
         # No savepoint: pysqlite releases a savepoint opened before any write as a commit, and a refused print must
         # leave nothing. A number taken between the check and this write (the project lock prevents it) fails the
         # whole transaction on UNIQUE — the print is refused, never stored twice. One UPDATE per item in k order (the
@@ -2495,6 +2536,73 @@ class SqlAlchemySerialRepository:
             return None
         row = self.session.scalar(select(ProductionSerialRow).where(ProductionSerialRow.factory_number == factory_number))
         return self._domain(row) if row is not None else None
+
+    @staticmethod
+    def _archive(row: ProductionArchiveItemRow) -> ArchiveItem:
+        return ArchiveItem(
+            id=row.id, finished_good_id=row.finished_good_id, project=row.project, item_index=row.item_index,
+            product_designation=row.product_designation, item_serial=row.item_serial,
+            factory_number=row.factory_number, status=row.status, reason=row.reason, created_at=row.created_at,
+        )
+
+    def _archive_projects(self, project: str) -> list[str]:
+        """Написания проекта у архивных изделий с тем же проектом номера (`factory_project`: «831К.» ≡ «831K»):
+        различные проекты читаются «прыжками» по UNIQUE (project, изделие, k) — по одному поиску на проект, не по
+        строкам."""
+        own = factory_project(project)
+        if not own:
+            return []
+        table = ProductionArchiveItemRow.__table__
+        found, current = [], self.session.scalar(select(func.min(table.c.project)))
+        while current is not None:
+            if factory_project(current) == own:
+                found.append(current)
+            current = self.session.scalar(select(func.min(table.c.project)).where(table.c.project > current))
+        return found
+
+    def archive_last_serial(self, project: str, designation: str) -> int:
+        """Последний архивный k (проект, изделие) — распределитель номеров заданий идёт после него (0246); нет — 0.
+        Каждый max — по UNIQUE (project, изделие, k), без чтения строк."""
+        table = ProductionArchiveItemRow.__table__
+        last = 0
+        for spelling in self._archive_projects(project):
+            found = self.session.scalar(select(func.max(table.c.item_serial)).where(
+                table.c.project == spelling, table.c.product_designation == designation))
+            last = max(last, int(found or 0))
+        return last
+
+    def archive_by_factory_number(self, text_query: str) -> ArchiveItem | None:
+        """Архивное изделие по скану или вводу заводского номера (ключ скана 0222) — точным совпадением по UNIQUE
+        (factory_number); не архивный номер — None."""
+        candidates = stored_number_candidates(text_query)
+        if not candidates:
+            return None
+        row = self.session.scalar(select(ProductionArchiveItemRow).where(
+            ProductionArchiveItemRow.factory_number.in_(candidates)).limit(1))
+        return self._archive(row) if row is not None else None
+
+    def archive_counts(self, finished_good_ids: Sequence[UUID]) -> dict[UUID, dict[str, int]]:
+        """Архивные изделия КБ по статусам: строка finished_goods → {статус: шт} (GROUP BY, строки не читаются)."""
+        ids = list(finished_good_ids)
+        if not ids:
+            return {}
+        rows = self.session.execute(
+            select(ProductionArchiveItemRow.finished_good_id, ProductionArchiveItemRow.status, func.count())
+            .where(ProductionArchiveItemRow.finished_good_id.in_(ids))
+            .group_by(ProductionArchiveItemRow.finished_good_id, ProductionArchiveItemRow.status))
+        counts: dict[UUID, dict[str, int]] = {}
+        for good_id, status, count in rows:
+            counts.setdefault(good_id, {})[status] = int(count)
+        return counts
+
+    def archive_page(self, finished_good_id: UUID, offset: int, limit: int) -> list[ArchiveItem]:
+        """Страница архивных изделий КБ по порядку k (индекс (finished_good_id, k))."""
+        if limit <= 0:
+            return []
+        rows = self.session.scalars(
+            select(ProductionArchiveItemRow).where(ProductionArchiveItemRow.finished_good_id == finished_good_id)
+            .order_by(ProductionArchiveItemRow.item_serial).offset(max(offset, 0)).limit(limit))
+        return [self._archive(row) for row in rows]
 
     def by_position(self, task_id: UUID, position: int) -> SerialUnit | None:
         row = self.session.scalar(select(ProductionSerialRow).where(

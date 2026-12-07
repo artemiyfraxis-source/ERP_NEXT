@@ -8,6 +8,9 @@
 .reg-date input { width: auto; font-variant-numeric: tabular-nums; }
 .reg-fn { font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
 .reg-task { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
+.reg-tag { margin-left: 6px; padding: 0 5px; border-radius: 3px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.reg-hint { margin-left: 4px; color: var(--tone-warn); font-size: 11px; white-space: nowrap; }
+.reg-goods { margin-top: 0; }
 .reg-passport { display: inline-flex; gap: 8px; align-items: baseline; white-space: nowrap; }
 .reg-passport .link-button { padding: 0; }
 

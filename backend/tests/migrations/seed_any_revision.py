@@ -405,6 +405,13 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     ("production_passport_documents", "pdf"): lambda i: b"%PDF-1.3 seed",
     ("production_passport_documents", "sha256"): lambda i: hashlib.sha256(b"%PDF-1.3 seed").hexdigest(),
     ("production_passport_documents", "issued_by"): lambda i: "seed",
+    # 0246 archive items: «FRX.<проект>.КБ1.<k>» ending with «.<изделие>.<k>», k from 1, one of two statuses, the reason.
+    ("production_archive_items", "project"): lambda i: "1",
+    ("production_archive_items", "product_designation"): lambda i: "КБ1",
+    ("production_archive_items", "item_serial"): lambda i: i + 1,
+    ("production_archive_items", "factory_number"): lambda i: f"FRX.1.КБ1.{i + 1}",
+    ("production_archive_items", "status"): lambda i: "Отгружено",
+    ("production_archive_items", "reason"): lambda i: "Отгружено до заводских номеров",
     # 0236 batch passport archive: «ПС.…» number (unique at version 1), a «batch:» basis, «FRX.…» first/last numbers.
     ("production_batch_passport_documents", "number"): lambda i: f"ПС.1.КБ1.П{i + 1}",
     ("production_batch_passport_documents", "basis_key"): lambda i: f"batch:seed{i}",

@@ -56,7 +56,10 @@ def engine():
         with admin.begin() as connection:
             connection.execute(CreateSchema(schema))
         created = True
-        Base.metadata.create_all(result, tables=_closure(ProductionSerialRow.__table__))
+        # 0246: the allocator also reads the archive numbers of КБ shipped before numbers.
+        tables = {table.name: table for table in _closure(ProductionSerialRow.__table__)
+                  + _closure(Base.metadata.tables["production_archive_items"])}
+        Base.metadata.create_all(result, tables=list(tables.values()))
         yield result
     finally:
         result.dispose()
