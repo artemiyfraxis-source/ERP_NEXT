@@ -155,3 +155,95 @@ def test_kb_card_rows_follow_the_list_filters_and_columns_join_etk_revisions(pro
         uow.commit()
     union = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"}).json()
     assert union["columns"] == ["vswr", "continuity"] and len(plans) == 2
+
+
+def _goods(project, item, *, ordered=5, accepted=0, packed=0, sent=0, name="Склад ГП", received="2026-10-02", moves=()):
+    """Строка склада ГП (штуки КБ) и ходы журнала [(вид, из, в, штук, когда)] — как записывает склад."""
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+    from uuid import uuid4
+
+    from app.modules.shipping.infrastructure import FinishedGoodMoveRow, FinishedGoodRow
+    from app.modules.production.plan import normalize_project_number
+
+    good_id = uuid4()
+    with app.state.production_uow_factory() as uow:
+        uow.session.add(FinishedGoodRow(
+            id=good_id, version=1, project=project, item_index=item, customer="", article="", name=name, unit="шт",
+            ordered=Decimal(ordered), accepted=Decimal(accepted), shipped=Decimal(packed), sent=Decimal(sent),
+            before_erp=Decimal(0), note="", location="", transferred=Decimal(0), received_at=date.fromisoformat(received),
+            project_key=normalize_project_number(project)))
+        uow.session.flush()
+        for kind, source, target, quantity, when in moves:
+            uow.session.add(FinishedGoodMoveRow(
+                id=uuid4(), finished_good_id=good_id, project_key=normalize_project_number(project), item_index=item, kind=kind,
+                quantity=Decimal(quantity), from_state=source, to_state=target, actor="Склад",
+                occurred_at=datetime.fromisoformat(when).replace(tzinfo=timezone.utc), reason=""))
+        uow.commit()
+
+
+def test_shipped_status_is_derived_from_warehouse_goods_accepted_serials_first(production_api):  # noqa: F811
+    client, _ = production_api
+    task, _passport, _pdf, _instrument = _measured(client)
+    _as({"production": "edit", "quality": "edit"})
+    assert client.post("/api/production/tasks", headers={"Idempotency-Key": "registry-shipped-more"},
+                       json={"techcard_id": task["techcard_id"], "quantity": 2}).status_code == 200
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    _goods(project, "КБ1", accepted=5, packed=3, sent=3, moves=[
+        ("accept", "production", "accepted", 5, "2026-12-01T09:00:00"), ("ship", "packed", "shipped", 3, "2026-12-05T08:00:00")])
+
+    body = client.get("/api/production/registry").json()
+    group = next(entry for entry in body["groups"] if entry["item"] == "КБ1")
+    assert group["items"] == 5 and group["no_serials"] is False
+    assert group["counts"]["Отгружено"] == 3 and group["counts"]["Сдано на ГП"] == 2
+    assert group["counts"]["Принято ОТК"] == 0 and group["counts"]["В работе"] == 0
+    assert group["passed"] == 1   # ОТК принял одно изделие; «отгружено без ОТК» — не проверенное
+    assert group["goods"]["sent"] == 3 and group["goods"]["accepted"] == 5 and group["goods"]["packed"] == 3
+    assert group["goods"]["state"] == "Частично отгружено" and group["goods"]["shipped_at"] == "2026-12-05"
+    assert group["last"] >= "2026-12-05T08:00:00"
+    assert body["counts"]["Отгружено"] == 3 and body["counts"]["Сдано на ГП"] == 2
+    tab = client.get("/api/production/registry", params={"status": "Отгружено"}).json()
+    assert tab["items"] == 3 and tab["groups"][0]["counts"]["Отгружено"] == 3
+
+    rows = client.get("/api/production/registry/kb", params={"project": project, "item": "КБ1"}).json()["rows"]
+    shipped = [row for row in rows if row["status"] == "Отгружено"]
+    assert len(shipped) == 3 and all(row["derived"] for row in shipped)
+    assert sorted(row["no_qc"] for row in shipped) == [False, True, True]
+    accepted_first = next(row for row in shipped if not row["no_qc"])
+    assert accepted_first["stored_status"] == "Принято ОТК" and "qc_ok" not in accepted_first
+    handed = [row for row in rows if row["status"] == "Сдано на ГП"]
+    assert len(handed) == 2 and all(row["stored_status"] == "В работе" and not row["no_qc"] for row in handed)
+
+
+def test_goods_without_serials_form_a_group_in_pieces_with_filters_and_a_card(production_api):  # noqa: F811
+    client, _ = production_api
+    _measured(client)
+    _as({"production": "view"})
+    _goods("700К.1", "КБ7", ordered=2000, accepted=2000, packed=2000, sent=1500, name="Шлейф без номеров", moves=[
+        ("accept", "production", "accepted", 2000, "2026-10-02T09:00:00"), ("ship", "packed", "shipped", 1500, "2026-10-09T08:00:00")])
+    _goods("700К.1", "КБ8", ordered=4, name="Ещё не принято")   # на складе ничего — в реестр не идёт
+
+    body = client.get("/api/production/registry").json()
+    bare = next(group for group in body["groups"] if group["item"] == "КБ7")
+    assert bare["no_serials"] is True and bare["items"] == 0 and bare["tasks"] == [] and bare["quantity"] == 2000
+    assert bare["counts"]["Отгружено"] == 1500 and bare["counts"]["Сдано на ГП"] == 500 and bare["counts"]["В работе"] == 0
+    assert bare["date_from"] == "2026-10-02" and bare["date_to"] == "2026-10-09" and bare["goods"]["shipped_at"] == "2026-10-09"
+    assert not any(group["item"] == "КБ8" for group in body["groups"])
+    assert body["counts"]["Отгружено"] == 1500 and "700К.1" in body["projects"]
+
+    assert [group["item"] for group in client.get("/api/production/registry", params={"project": "700К.1"}).json()["groups"]] == ["КБ7"]
+    assert [group["item"] for group in client.get("/api/production/registry", params={"q": "шлейф"}).json()["groups"]] == ["КБ7"]
+    assert client.get("/api/production/registry", params={"q": "нет-такого"}).json()["total"] == 0
+    shipped = client.get("/api/production/registry", params={"status": "Отгружено"}).json()
+    assert [group["item"] for group in shipped["groups"]] == ["КБ7"] and shipped["items"] == 1500
+    assert client.get("/api/production/registry", params={"status": "Брак"}).json()["groups"] == []
+    assert client.get("/api/production/registry", params={"date_from": "2026-10-05", "date_to": "2026-10-06"}).json()["groups"][0]["item"] == "КБ7"
+    assert all(group["item"] != "КБ7" for group in client.get("/api/production/registry", params={"date_from": "2026-11-01"}).json()["groups"])
+
+    card = client.get("/api/production/registry/kb", params={"project": "700К.1", "item": "КБ7"})
+    assert card.status_code == 200, card.text
+    detail = card.json()
+    assert detail["no_serials"] is True and detail["rows"] == [] and detail["plan"] is None
+    assert detail["goods"]["sent"] == 1500 and detail["goods"]["accepted"] == 2000
+    assert client.get("/api/production/registry/kb", params={"project": "700К.1", "item": "КБ8"}).status_code == 404

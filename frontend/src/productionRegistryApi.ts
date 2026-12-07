@@ -3,7 +3,8 @@ import { api } from "./api";
 /* «Производство» → «Реестр изделий» (`workflows/production_registry_api.py`, владелец 02.12.2026; v2 — группы «заказ →
    КБ», колонки по типу сборки, карточка КБ, без отменённых заданий). Только чтение. */
 
-export const REGISTRY_STATUSES = ["В работе", "Принято ОТК", "Сдано на ГП", "Брак", "На доработке"] as const;
+// «Сдано на ГП» и «Отгружено» не хранятся: сервер выводит их из штук склада ГП (`derived`).
+export const REGISTRY_STATUSES = ["В работе", "Принято ОТК", "Сдано на ГП", "Отгружено", "Брак", "На доработке"] as const;
 export const CANCELLED_STATUS = "Задание отменено";
 export type RegistryStatus = typeof REGISTRY_STATUSES[number] | typeof CANCELLED_STATUS;
 
@@ -28,6 +29,11 @@ export interface RegistryItem {
   task_cancelled: boolean;
   etk_revision: number | null;
   status: RegistryStatus;
+  /** Статус из базы; `status` — выведенный из склада ГП (`derived`). */
+  stored_status: RegistryStatus;
+  derived: boolean;
+  /** Отгружено без решения ОТК. */
+  no_qc: boolean;
   /** Дата изделия: решение ОТК, без него — последний замер, без него — запуск задания (ISO-день). */
   date: string;
   /** Результаты строк последней попытки ОТК по видам проверок. */
@@ -44,6 +50,17 @@ export interface RegistryItem {
   goods: { grn: string; state: string; accepted: number | null; sent: number | null; location: string } | null;
 }
 
+export interface RegistryGoods {
+  grn: string;
+  ordered: number;
+  accepted: number;
+  packed: number;
+  sent: number;
+  state: string;
+  /** День последней отгрузки (ISO) или null. */
+  shipped_at: string | null;
+}
+
 export interface RegistryGroup {
   key: string;
   project: string;
@@ -52,7 +69,7 @@ export interface RegistryGroup {
   tasks: { id: string; number: string; quantity: number; cancelled: boolean }[];
   /** Штук по заданиям КБ (без отменённых). */
   quantity: number;
-  /** Изделий в группе по отбору. */
+  /** Изделий (заводских номеров) в группе по отбору; у КБ без номеров 0 — штуки в `counts`. */
   items: number;
   counts: Record<RegistryStatus, number>;
   numbered: number;
@@ -67,6 +84,12 @@ export interface RegistryGroup {
   date_to: string;
   last: string;
   cancelled: boolean;
+  /** КБ принята/отгружена складом без заводских номеров: штуки склада вместо изделий. */
+  no_serials: boolean;
+  /** Отгружено без решения ОТК (штук). */
+  no_qc: number;
+  /** Строка склада ГП этой КБ (штуки КБ); null — склад её не вёл. */
+  goods: RegistryGoods | null;
 }
 
 export interface KbPlanCheck { kind: CheckKind; title: string; criterion: string; source: string; tools: string; required: boolean }
