@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 import re
 from typing import Sequence
@@ -25,6 +25,8 @@ class FulfillmentStatus(str, Enum):
     UNDERFILLED = "Недоукомплектован"
     COMPLETE = "Укомплектован"
     READY = "Готов к выдаче"
+    # «Выдать на N шт» (owner 07.12.2026): part of the КБ's pieces went to the shop, the rest stays reserved/picked.
+    PARTLY_ISSUED = "Выдана частично"
     ISSUED = "КБ Выдана"
     RETURNED = "КБ Возвращена"
     DONE = "Готово"
@@ -39,8 +41,25 @@ class FulfillmentKind(str, Enum):
     EXTRA = "extra"
 
 
-# Statuses of a main kit after which «Довыдать» is offered: the kit went to the shop.
-EXTRA_AFTER = frozenset({FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE})
+# Statuses of a main kit after which «Довыдать» is offered: the kit (or a portion of it) went to the shop.
+EXTRA_AFTER = frozenset({
+    FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
+})
+
+
+class _KeepKb:
+    def __repr__(self) -> str:
+        return "KEEP_KB"
+
+
+# `resized(kb_quantity=KEEP_KB)`: the КБ quantity stays as it is (a caller that does not know the run).
+KEEP_KB = _KeepKb()
+
+# Statuses a portion «выдать на N шт» is issued from (owner 07.12.2026): picked or still being picked, or partly out.
+PORTION_FROM = frozenset({
+    FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE, FulfillmentStatus.READY,
+    FulfillmentStatus.PARTLY_ISSUED,
+})
 
 # Statuses of a main kit «Выдать набранное» takes (owner 17.11.2026): still being picked, part of it waits for stock.
 PARTIAL_ISSUE_FROM = frozenset({FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED})
@@ -100,6 +119,63 @@ def item_index_key(value: str | None) -> str:
     """«кб 1», «КБ-1», «КБ1» → «КБ1»: how two item indexes compare."""
     number = kb_number(str(value or ""))
     return f"КБ{number}" if number is not None else re.sub(r"[\s\-]+", "", str(value or "")).upper()
+
+
+def kb_quantity_of(run: object) -> int | None:
+    """The КБ quantity a kit is portioned by: the kitset run when it is a whole number ≥ 1, else None (no portions)."""
+    try:
+        value = Decimal(str(run if run is not None else ""))
+    except InvalidOperation:
+        return None
+    if not value.is_finite() or value < 1 or value != value.to_integral_value():
+        return None
+    return int(value)
+
+
+# Counting units of a portion (mirrors techcards PIECE_UNITS — no cross-module import): no half pieces.
+_PIECE_UNITS = frozenset({"шт"})
+_UNIT_SYNONYMS = {"m": "м", "метр": "м", "метры": "м", "штука": "шт", "pcs": "шт"}
+
+
+def _unit_key(unit: str | None) -> str:
+    """«шт» ≡ «Шт.», «м» ≡ «m» (the spellings `application.same_unit` folds): a lot spelled otherwise is one position."""
+    folded = str(unit or "").strip().rstrip(".").casefold()
+    return _UNIT_SYNONYMS.get(folded, folded)
+
+
+def portion_group_key(line: FulfillmentLine) -> tuple[str, str, str]:
+    """A position of a portion: article + name + unit, folded. The lot splits of one position are one group, so the
+    per-piece norm is the position's, never a lot line's (per-line rounding would over-issue)."""
+    return (*item_line_key(line.article, line.name), _unit_key(line.unit))
+
+
+def _portion_step(unit_key: str, total: Decimal) -> Decimal:
+    """шт → 1, anything else 0.01; the finer precision of the position's total when it has more decimals."""
+    base = Decimal("1") if unit_key in _PIECE_UNITS else Decimal("0.01")
+    exponent = total.normalize().as_tuple().exponent
+    if isinstance(exponent, int) and exponent < base.as_tuple().exponent:
+        return Decimal("1").scaleb(exponent)
+    return base
+
+
+def portion_target(total: Decimal, pieces: int, kb_quantity: int, step: Decimal) -> Decimal:
+    """How much of a position `pieces` of `kb_quantity` take: total × pieces ÷ КБ, rounded UP to `step` and never above
+    the total (cumulative, so the last portion takes exactly the remainder). Integer arithmetic — no float drift."""
+    units = int((total / step).to_integral_value())
+    wanted = -((-units * pieces) // kb_quantity)
+    return step * min(units, max(wanted, 0))
+
+
+def _natural(value: str) -> tuple:
+    """«FRX.26.0000010» after «FRX.26.0000009» (the order lots are taken in, as `application._natural_key`)."""
+    return tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part.casefold())
+        for part in re.split(r"(\d+)", str(value or "")) if part
+    )
+
+
+def _lot_order(line: FulfillmentLine) -> tuple:
+    return (_natural(line.lot.grn), _natural(line.lot.package)) if line.lot else ((), ())
 
 
 def _positive(value: Decimal, label: str) -> Decimal:
@@ -287,6 +363,24 @@ class FulfillmentLine:
             return replace(self, issued=self.requirement, reserved=Decimal("0"))
         return replace(self, issued=self.reserved, reserved=Decimal("0"))
 
+    def issue_part(self, quantity: Decimal) -> tuple[FulfillmentLine, FulfillmentLine | None]:
+        """A portion takes `quantity` of a covered line: the issued part becomes its own line (a new id, the same lot,
+        nothing reserved), the rest keeps the line's id with its reserve less that much — reserved and issued never
+        share a line. The whole line → the line itself is issued (keeps its id). → (issued, remainder or None)."""
+        if not self.covered:
+            raise FulfillmentValidationError(f"«{self.name}»: выдать можно только набранную позицию")
+        amount = _positive(quantity, "Количество выдачи")
+        if amount > self.requirement:
+            raise FulfillmentValidationError(f"«{self.name}»: выдача больше набранного")
+        if amount == self.requirement:
+            return self.mark_issued(), None
+        issued = replace(self, id=uuid4(), requirement=amount, reserved=Decimal("0"), issued=amount)
+        rest = replace(
+            self, requirement=self.requirement - amount,
+            reserved=Decimal("0") if self.off_book else self.reserved - amount,
+        )
+        return issued, rest
+
     def settle_return(
         self,
         returned_good: Decimal,
@@ -320,6 +414,44 @@ class FulfillmentLine:
 
 
 @dataclass(frozen=True)
+class PortionTake:
+    """What one portion takes from one covered line: `line` as it was, `quantity` of it. `issued_line_id` — the line
+    that holds the issued part afterwards (set by `issue_portion`; a preview leaves it None)."""
+
+    line: FulfillmentLine
+    quantity: Decimal
+    issued_line_id: UUID | None = None
+
+
+@dataclass(frozen=True)
+class ReleasedReserve:
+    """Over-report confirmation cut `quantity` off a reserved lot line: the lot's РЕЗЕРВ goes down by that much."""
+
+    line: FulfillmentLine
+    quantity: Decimal
+
+
+@dataclass(frozen=True)
+class OverReportCut:
+    """What confirming an over-report took off the kit: lot reserves released (newest ГРН first), the waiting need and
+    the «есть, но не заведено» need dropped (no stock moves for those two)."""
+
+    released: tuple[ReleasedReserve, ...]
+    waiting: Decimal
+    off_book: Decimal
+
+
+@dataclass(frozen=True)
+class _PortionGroup:
+    key: tuple[str, str, str]
+    lines: tuple[FulfillmentLine, ...]
+    total: Decimal
+    issued: Decimal
+    covered: Decimal
+    step: Decimal
+
+
+@dataclass(frozen=True)
 class FulfillmentRequest:
     id: UUID
     number: str
@@ -348,6 +480,12 @@ class FulfillmentRequest:
     at_returned: datetime | None = None
     at_closed: datetime | None = None
     kind: FulfillmentKind = FulfillmentKind.MAIN
+    # Portions (owner 07.12.2026): how many pieces the КБ is (its kitset run; None — a manual request, a «Довыдача» or a
+    # kit past picking: issued whole only), how many pieces went to the shop, how many an over-report confirmation took
+    # off the КБ (`kb_quantity` already counts that cut).
+    kb_quantity: int | None = None
+    pieces_issued: int = 0
+    pieces_waived: int = 0
 
     @classmethod
     def create(
@@ -363,6 +501,7 @@ class FulfillmentRequest:
         created_at: datetime,
         requester_id: UUID | None = None,
         kind: FulfillmentKind = FulfillmentKind.MAIN,
+        kb_quantity: int | None = None,
     ) -> FulfillmentRequest:
         # FF-1: Issue.gs:121, 919 — a request without a deadline is refused.
         if deadline is None or not str(deadline).strip():
@@ -389,6 +528,11 @@ class FulfillmentRequest:
             or not str(purpose).strip()
         ):
             raise FulfillmentValidationError("Номер, заявитель и назначение обязательны")
+        if kb_quantity is not None:
+            if FulfillmentKind(kind) is not FulfillmentKind.MAIN:
+                raise FulfillmentValidationError("Количество КБ указывают только у основной заявки КБ")
+            if isinstance(kb_quantity, bool) or not isinstance(kb_quantity, int) or kb_quantity < 1:
+                raise FulfillmentValidationError("Количество КБ — целое число от 1")
         return cls(
             id=uuid4(),
             number=str(number).strip(),
@@ -403,11 +547,15 @@ class FulfillmentRequest:
             lines=lines,
             requester_id=requester_id,
             kind=FulfillmentKind(kind),
+            kb_quantity=kb_quantity,
         )
 
     @property
     def fully_reserved(self) -> bool:
-        return bool(self.lines) and all(line.covered for line in self.lines)
+        """Every line not yet handed out is covered (a lot holding its need, or «есть, но не заведено»); lines a
+        portion issued don't count. A kit with nothing left to hand out is not «reserved»."""
+        pending = [line for line in self.lines if line.issued == 0]
+        return bool(pending) and all(line.covered for line in pending)
 
     def bind_line(
         self,
@@ -475,8 +623,8 @@ class FulfillmentRequest:
         return "; ".join(parts)
 
     def open_lines(self) -> tuple[FulfillmentLine, ...]:
-        """Lines a lot does not close yet (issueStatusSweep_: КОЛ-ВО < ПОТРЕБНОСТЬ)."""
-        return tuple(line for line in self.lines if not line.covered)
+        """Lines a lot does not close yet (issueStatusSweep_: КОЛ-ВО < ПОТРЕБНОСТЬ); issued lines are not open."""
+        return tuple(line for line in self.lines if not line.covered and line.issued == 0)
 
     def mark_complete(self) -> FulfillmentRequest:
         """«Укомплектован» by hand (ISS_MODES_.pick.next: from «Новая» and «Недоукомплектован»). Picking the last open
@@ -515,7 +663,8 @@ class FulfillmentRequest:
                 changes["at_work"] = now
         if status is FulfillmentStatus.READY and self.at_picked is None:
             changes["at_picked"] = now
-        if status is FulfillmentStatus.ISSUED and self.at_issued is None:
+        # ВЫДАНА at the first portion too: the shop got the kit's first pieces then.
+        if status in {FulfillmentStatus.ISSUED, FulfillmentStatus.PARTLY_ISSUED} and self.at_issued is None:
             changes["at_issued"] = now
         if status is FulfillmentStatus.RETURNED and self.at_returned is None:
             changes["at_returned"] = now
@@ -540,7 +689,7 @@ class FulfillmentRequest:
         return replace(
             self,
             lines=_merged_free(updated),
-            status=FulfillmentStatus.UNDERFILLED,
+            status=self._short_status(),
             handout_location=None,
             version=self.version + 1,
             shortfall_note=None,
@@ -580,7 +729,7 @@ class FulfillmentRequest:
         return replace(
             self,
             lines=_merged_free(lines),
-            status=FulfillmentStatus.UNDERFILLED,
+            status=self._short_status(),
             handout_location=None,
             version=self.version + 1,
             shortfall_note=None,
@@ -595,7 +744,7 @@ class FulfillmentRequest:
             raise FulfillmentValidationError("Позиция заявки не найдена")
         lines = tuple(line.mark_absent(by, at) if line.id == line_id else line for line in self.lines)
         return replace(
-            self, lines=lines, status=FulfillmentStatus.UNDERFILLED, handout_location=None,
+            self, lines=lines, status=self._short_status(), handout_location=None,
             version=self.version + 1, shortfall_note=None,
         )
 
@@ -607,9 +756,16 @@ class FulfillmentRequest:
             raise FulfillmentValidationError("Позиция заявки не найдена")
         lines = [line.clear_absent() if line.id == line_id else line for line in self.lines]
         return replace(
-            self, lines=_merged_free(lines), status=FulfillmentStatus.UNDERFILLED, version=self.version + 1,
+            self, lines=_merged_free(lines), status=self._short_status(), version=self.version + 1,
             shortfall_note=None,
         )
+
+    def _short_status(self) -> FulfillmentStatus:
+        """A line waits again (lot or mark removed): «Недоукомплектован» — but a kit already partly handed out stays
+        «Выдана частично» (its issued pieces don't roll back; the rest is picked on in that status)."""
+        if self.status is FulfillmentStatus.PARTLY_ISSUED:
+            return self.status
+        return FulfillmentStatus.UNDERFILLED
 
     def mark_ready(self, handout_location: str) -> FulfillmentRequest:
         if self.status is not FulfillmentStatus.COMPLETE or not self.fully_reserved:
@@ -644,6 +800,8 @@ class FulfillmentRequest:
             status=FulfillmentStatus.ISSUED,
             lines=tuple(line.mark_issued() for line in self.lines),
             handout_location=None,
+            # the whole kit is every piece of the КБ (also after «Выдать набранное»: the rest comes as «Довыдача»)
+            pieces_issued=self.kb_quantity if self.kb_quantity is not None else self.pieces_issued,
             version=self.version + 1,
         )
 
@@ -813,7 +971,7 @@ class FulfillmentRequest:
             version=self.version + 1,
         )
 
-    def resized(self, needs: Sequence[ItemNeed]) -> FulfillmentRequest:
+    def resized(self, needs: Sequence[ItemNeed], kb_quantity: int | None | object = KEEP_KB) -> FulfillmentRequest:
         """The КБ's run changed (owner 02.12.2026, 115К.5: «заявка на комплектацию там же тоже не бьётся»): each
         position's need becomes the kitset's new one. `needs` — every position of the КБ by article + name (as
         `item_line_key`); a position of the request the kitset no longer lists needs 0.
@@ -822,7 +980,13 @@ class FulfillmentRequest:
         line under the position's `requirement_id`; a position new to the request gets its own waiting line. A cut
         takes from waiting lines only — from the last one, a line reaching 0 is dropped; a cut into a reserved lot,
         «есть, но не заведено» or an issued quantity is refused, the person frees it first. «Укомплектован» with a
-        waiting line again → «Недоукомплектован»; «Новая» stays «Новая». Nothing to change → the request itself."""
+        waiting line again → «Недоукомплектован»; «Новая» stays «Новая». Nothing to change → the request itself.
+        `kb_quantity` — the КБ's new piece count (the run, `kb_quantity_of`) for a main kit; `KEEP_KB` leaves it."""
+        if self.status is FulfillmentStatus.PARTLY_ISSUED:
+            raise FulfillmentValidationError(
+                f"Комплект по заявке {self.number} уже выдан частично ({self.pieces_issued} из {self.kb_quantity} шт): "
+                "тираж не меняют — недостающее оформите «Довыдачей»."
+            )
         if self.status is FulfillmentStatus.READY:
             raise FulfillmentValidationError(
                 f"Заявка {self.number} «Готов к выдаче»: сначала верните комплект в комплектацию."
@@ -882,15 +1046,252 @@ class FulfillmentRequest:
                         "отмечено «есть, но не заведено» или выдано — сначала снимите ГРН или отметку с лишнего."
                     )
                 changed = True
+        kb = self.kb_quantity
+        if kb_quantity is not KEEP_KB and self.kind is FulfillmentKind.MAIN and kb_quantity != self.kb_quantity:
+            if self.pieces_waived > 0:
+                raise FulfillmentValidationError(
+                    f"По заявке {self.number} уже подтверждён перевыпуск ({self.pieces_waived} шт): тираж не меняют — "
+                    "недостающее оформите «Довыдачей»."
+                )
+            kb = kb_quantity if isinstance(kb_quantity, int) and not isinstance(kb_quantity, bool) and kb_quantity >= 1 else None
         if not changed:
-            return self
+            return self if kb == self.kb_quantity else replace(self, kb_quantity=kb, version=self.version + 1)
         if not lines:
             raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
         resized = tuple(lines)
         status = self.status
         if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
             status = FulfillmentStatus.UNDERFILLED
-        return replace(self, lines=resized, status=status, shortfall_note=None, version=self.version + 1)
+        return replace(
+            self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1,
+        )
+
+    # ── Portions: «выдать на N шт» (owner 07.12.2026) ──────────────────────────────────────────────────────────────
+
+    def _portion_groups(self) -> tuple[_PortionGroup, ...]:
+        """The kit's positions (`portion_group_key`) in line order, with total need, issued and covered amounts:
+        covered = issued + the need of covered lines not issued yet (a lot holding its need, or «есть, не заведено»)."""
+        grouped: dict[tuple[str, str, str], list[FulfillmentLine]] = {}
+        for line in self.lines:
+            grouped.setdefault(portion_group_key(line), []).append(line)
+        groups = []
+        for key, lines in grouped.items():
+            total = sum((line.requirement for line in lines), Decimal("0"))
+            issued = sum((line.issued for line in lines), Decimal("0"))
+            covered = issued + sum((line.requirement for line in lines if line.covered), Decimal("0"))
+            groups.append(_PortionGroup(
+                key=key, lines=tuple(lines), total=total, issued=issued, covered=covered,
+                step=_portion_step(key[2], total),
+            ))
+        return tuple(groups)
+
+    @property
+    def pieces_left(self) -> int | None:
+        """Pieces of the КБ not handed out yet; None — the kit is not portioned (no КБ quantity)."""
+        return None if self.kb_quantity is None else self.kb_quantity - self.pieces_issued
+
+    @property
+    def pieces_covered(self) -> int | None:
+        """«Набрано на»: the most pieces k (counting those issued) whose share of every position is picked —
+        portion_target(k) ≤ covered for each. The exact max under round-up, so a portion never over-issues; it equals
+        min ⌊covered ÷ norm⌋ except where rounding bites. None — the kit is not portioned."""
+        if self.kb_quantity is None:
+            return None
+        groups = self._portion_groups()
+
+        def fits(pieces: int) -> bool:
+            return all(portion_target(g.total, pieces, self.kb_quantity, g.step) <= g.covered for g in groups)
+
+        low, high = self.pieces_issued, self.kb_quantity
+        if fits(high):
+            return high
+        while high - low > 1:  # fits is monotone (targets only grow with k); not fits(high)
+            middle = (low + high) // 2
+            if fits(middle):
+                low = middle
+            else:
+                high = middle
+        return low
+
+    def line_norms(self) -> dict[UUID, Decimal]:
+        """Per-piece norm of each line's position: the position's total need ÷ the КБ quantity ({} without one)."""
+        if self.kb_quantity is None:
+            return {}
+        norms: dict[UUID, Decimal] = {}
+        for group in self._portion_groups():
+            norm = group.total / Decimal(self.kb_quantity)
+            for line in group.lines:
+                norms[line.id] = norm
+        return norms
+
+    def _require_portioned(self, action: str) -> int:
+        if self.kind is not FulfillmentKind.MAIN:
+            raise FulfillmentValidationError(f"{action} — только для основной заявки КБ; довыдачу выдают целиком")
+        if self.kb_quantity is None:
+            raise FulfillmentValidationError(
+                f"У заявки {self.number} не указано количество КБ — по штукам не выдают; выдай комплект целиком"
+            )
+        return self.kb_quantity
+
+    def portion_plan(self, pieces: int) -> tuple[PortionTake, ...]:
+        """What «выдать на `pieces` шт» takes, line by line, without changing anything (the screen's preview reads
+        exactly this). Each position gets portion_target(issued pieces + N) less what it got before, taken from its
+        covered lines FIFO by ГРН (then package), «есть, но не заведено» last. Refused: no КБ quantity, a «Довыдача»,
+        a closed status, N < 1, N above the pieces left or above «набрано на»."""
+        kb = self._require_portioned("Выдача по штукам")
+        if self.status not in PORTION_FROM:
+            raise FulfillmentValidationError(
+                f"Заявку {self.number} в статусе «{self.status.value}» по штукам не выдают"
+            )
+        if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
+            raise FulfillmentValidationError("Укажи, на сколько штук выдать — целое число от 1")
+        left = kb - self.pieces_issued
+        if pieces > left:
+            raise FulfillmentValidationError(
+                f"Осталось выдать {left} шт из {kb} — на {pieces} шт выдать нельзя"
+            )
+        covered = self.pieces_covered or 0
+        if self.pieces_issued + pieces > covered:
+            ready = max(covered - self.pieces_issued, 0)
+            raise FulfillmentValidationError(
+                f"Набрано на {ready} шт — на {pieces} шт выдать нельзя: доберите позиции или выдайте меньше"
+            )
+        target = self.pieces_issued + pieces
+        takes: list[PortionTake] = []
+        for group in self._portion_groups():
+            due = portion_target(group.total, target, kb, group.step) - group.issued
+            if due <= 0:
+                continue
+            ready_lines = [line for line in group.lines if line.covered]
+            ordered = sorted(
+                (line for line in ready_lines if not line.off_book), key=_lot_order,
+            ) + [line for line in ready_lines if line.off_book]
+            for line in ordered:
+                if due <= 0:
+                    break
+                take = min(due, line.requirement)
+                takes.append(PortionTake(line=line, quantity=take))
+                due -= take
+            if due > 0:  # «набрано на» guarantees cover; a miss here is a bug, never a silent short issue
+                raise FulfillmentValidationError(f"«{group.lines[0].name}»: не хватает набранного на эту выдачу")
+        return tuple(takes)
+
+    def issue_portion(self, pieces: int) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
+        """«Выдать на N шт»: the takes of `portion_plan` become issued lines (`FulfillmentLine.issue_part`), the rest of
+        each line stays reserved under its id; waiting lines are untouched and picking goes on. «Выдана частично», or
+        «КБ Выдана» when the last pieces went (then every line is issued). The handout place is forgotten: what is
+        left goes back to picking. → (request, takes with the issued line ids)."""
+        takes = self.portion_plan(pieces)
+        by_line = {take.line.id: take for take in takes}
+        lines: list[FulfillmentLine] = []
+        done: list[PortionTake] = []
+        for line in self.lines:
+            take = by_line.get(line.id)
+            if take is None:
+                lines.append(line)
+                continue
+            issued, rest = line.issue_part(take.quantity)
+            lines.append(issued)
+            if rest is not None:
+                lines.append(rest)
+            done.append(replace(take, issued_line_id=issued.id))
+        issued_pieces = self.pieces_issued + pieces
+        whole = issued_pieces == self.kb_quantity
+        if whole and any(line.issued == 0 for line in lines):
+            raise FulfillmentValidationError("Последняя выдача должна забрать все позиции комплекта")
+        return replace(
+            self,
+            lines=tuple(lines),
+            status=FulfillmentStatus.ISSUED if whole else FulfillmentStatus.PARTLY_ISSUED,
+            pieces_issued=issued_pieces,
+            handout_location=None,
+            shortfall_note=None,
+            version=self.version + 1,
+        ), tuple(done)
+
+    def confirm_over_report(self, pieces: int, delivered: int) -> tuple[FulfillmentRequest, OverReportCut]:
+        """The shop handed in more pieces than were issued (`delivered` − issued) and the handout confirms `pieces` of
+        that (owner 07.12.2026): the КБ shrinks by `pieces`. Each position's need becomes portion_target(КБ − pieces)
+        on the current basis (never below what was issued); the cut is taken from waiting lines first (no stock moves),
+        then from reserved lot lines newest ГРН first (their reserve is released — the caller moves the lots), then
+        from «есть, но не заведено»; a line cut to 0 is dropped. Issued lines and their write-offs stay as they are.
+        КБ quantity −= pieces, pieces_waived += pieces; nothing left to hand out → «КБ Выдана»."""
+        kb = self._require_portioned("Подтверждение перевыпуска")
+        if self.status not in PORTION_FROM:
+            raise FulfillmentValidationError(
+                f"Заявка {self.number} — «{self.status.value}»: сокращать в ней нечего"
+            )
+        if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
+            raise FulfillmentValidationError("Укажи, сколько штук подтвердить — целое число от 1")
+        over = max(int(delivered) - self.pieces_issued, 0)
+        if pieces > over:
+            raise FulfillmentValidationError(
+                f"Сдано сверх выданного {over} шт — подтвердить {pieces} шт нельзя"
+            )
+        left = kb - self.pieces_issued
+        if pieces > left:
+            raise FulfillmentValidationError(f"Осталось выдать {left} шт — сократить на {pieces} шт нельзя")
+        reduced = kb - pieces
+        if reduced < 1:
+            raise FulfillmentValidationError(
+                f"По заявке {self.number} ничего не выдано — сокращать КБ до нуля нельзя, отмените заявку"
+            )
+        lines = list(self.lines)
+        released: list[ReleasedReserve] = []
+        cut_waiting = cut_off_book = Decimal("0")
+
+        def shrink(line: FulfillmentLine, amount: Decimal) -> None:
+            index = next(position for position, item in enumerate(lines) if item.id == line.id)
+            if amount == line.requirement:
+                del lines[index]
+            else:
+                lines[index] = replace(
+                    line, requirement=line.requirement - amount,
+                    reserved=line.reserved - amount if line.lot is not None else line.reserved,
+                )
+
+        for group in self._portion_groups():
+            if reduced == self.pieces_issued:
+                keep = group.issued
+            else:
+                keep = max(portion_target(group.total, reduced, kb, group.step), group.issued)
+            cut = group.total - keep
+            if cut <= 0:
+                continue
+            waiting = [line for line in reversed(group.lines) if line.waiting]
+            reserved = sorted(
+                (line for line in group.lines if line.issued == 0 and line.lot is not None),
+                key=_lot_order, reverse=True,
+            )
+            off_book = [line for line in reversed(group.lines) if line.issued == 0 and line.off_book]
+            for kind, candidates in (("waiting", waiting), ("lot", reserved), ("off_book", off_book)):
+                for line in candidates:
+                    if cut <= 0:
+                        break
+                    take = min(cut, line.requirement)
+                    shrink(line, take)
+                    cut -= take
+                    if kind == "waiting":
+                        cut_waiting += take
+                    elif kind == "lot":
+                        released.append(ReleasedReserve(line=line, quantity=take))
+                    else:
+                        cut_off_book += take
+            if cut > 0:
+                raise FulfillmentValidationError(f"«{group.lines[0].name}»: сократить потребность не удалось")
+        if not lines:
+            raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её")
+        whole = reduced == self.pieces_issued
+        return replace(
+            self,
+            lines=tuple(lines),
+            kb_quantity=reduced,
+            pieces_waived=self.pieces_waived + pieces,
+            status=FulfillmentStatus.ISSUED if whole else self.status,
+            handout_location=None if whole else self.handout_location,
+            shortfall_note=None,
+            version=self.version + 1,
+        ), OverReportCut(released=tuple(released), waiting=cut_waiting, off_book=cut_off_book)
 
     def _require_editable(self) -> None:
         if self.status in {

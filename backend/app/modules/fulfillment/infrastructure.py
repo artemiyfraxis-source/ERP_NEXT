@@ -31,6 +31,21 @@ LIVE_KIT_WHERE = (
     "kind = 'main' AND status <> 'Отменена' AND project_key IS NOT NULL AND item_index IS NOT NULL"
 )
 
+# Portions (migration 0247): the КБ quantity is a main kit's whole number ≥ 1 or nothing; issued/waived pieces only with
+# it, issued never above it; «Выдана частично» is some but not all pieces out. A line never holds reserve and issue at
+# once, never more than its need, and a return never settles more than was issued.
+KB_QUANTITY_CHECK = "kb_quantity IS NULL OR kb_quantity >= 1"
+PIECES_CHECK = (
+    "pieces_issued >= 0 AND pieces_waived >= 0 AND (kb_quantity IS NOT NULL OR (pieces_issued = 0 AND pieces_waived = 0))"
+    " AND (kb_quantity IS NULL OR pieces_issued <= kb_quantity)"
+)
+KB_MAIN_CHECK = "kind = 'main' OR kb_quantity IS NULL"
+PARTLY_CHECK = "status <> 'Выдана частично' OR (pieces_issued > 0 AND pieces_issued < kb_quantity)"
+LINE_NONNEG_CHECK = "requirement >= 0 AND reserved >= 0 AND issued >= 0"
+LINE_ONE_SIDE_CHECK = "reserved = 0 OR issued = 0"
+LINE_WITHIN_CHECK = "reserved + issued <= requirement"
+LINE_SETTLED_CHECK = "returned_good + defective_returned + defective_missing <= issued"
+
 
 class FulfillmentRequestRow(Base):
     __tablename__ = "fulfillment_requests"
@@ -38,6 +53,10 @@ class FulfillmentRequestRow(Base):
         Index("ix_fulfillment_status_created_id", "status", "created_at", "id"),
         Index("ix_fulfillment_created_id", "created_at", "id"),
         CheckConstraint("kind IN ('main', 'extra')", name="ck_fulfillment_requests_kind"),
+        CheckConstraint(KB_QUANTITY_CHECK, name="ck_fulfillment_requests_kb_quantity"),
+        CheckConstraint(PIECES_CHECK, name="ck_fulfillment_requests_pieces"),
+        CheckConstraint(KB_MAIN_CHECK, name="ck_fulfillment_requests_kb_main"),
+        CheckConstraint(PARTLY_CHECK, name="ck_fulfillment_requests_partly"),
         # One live request per КБ of a project (migration 0089): a second «Отправить на комплектацию» can't double it.
         Index(
             "uq_fulfillment_requests_live_kit", "project_key", "item_index", unique=True,
@@ -69,6 +88,10 @@ class FulfillmentRequestRow(Base):
     at_issued: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     at_returned: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     at_closed: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Portions (migration 0247): the КБ's piece count, pieces handed out, pieces an over-report confirmation took off.
+    kb_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pieces_issued: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    pieces_waived: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -94,6 +117,10 @@ class FulfillmentLineRow(Base):
     __table_args__ = (
         CheckConstraint(ABSENT_WHO_WHEN_CHECK, name="ck_fulfillment_lines_absent_who_when"),
         CheckConstraint(ABSENT_ALONE_CHECK, name="ck_fulfillment_lines_absent_alone"),
+        CheckConstraint(LINE_NONNEG_CHECK, name="ck_fulfillment_lines_nonneg"),
+        CheckConstraint(LINE_ONE_SIDE_CHECK, name="ck_fulfillment_lines_one_side"),
+        CheckConstraint(LINE_WITHIN_CHECK, name="ck_fulfillment_lines_within"),
+        CheckConstraint(LINE_SETTLED_CHECK, name="ck_fulfillment_lines_settled"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -147,7 +174,10 @@ class ArticleSplitLineLogRow(Base):
     migrated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-_OPEN_STATUSES = (FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE)
+# Lots can still change on these: a partly issued kit keeps picking (an arrival binds its waiting lines too).
+_OPEN_STATUSES = (
+    FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE, FulfillmentStatus.PARTLY_ISSUED,
+)
 
 
 class FulfillmentKitReserveRow(Base):
@@ -295,6 +325,9 @@ class SqlAlchemyFulfillmentRepository:
             at_returned=row.at_returned,
             at_closed=row.at_closed,
             kind=FulfillmentKind(row.kind or FulfillmentKind.MAIN.value),
+            kb_quantity=row.kb_quantity,
+            pieces_issued=row.pieces_issued or 0,
+            pieces_waived=row.pieces_waived or 0,
         )
 
     def get(self, request_id: UUID) -> FulfillmentRequest | None:
@@ -368,7 +401,8 @@ class SqlAlchemyFulfillmentRepository:
         return [(row[0], row[1], row[2], row[3], row[4], Decimal(str(row[5]))) for row in rows]
 
     def open_requests(self) -> list[FulfillmentRequest]:
-        """Requests whose lots can still change («Новая», «Недоукомплектован», «Укомплектован»), creation order."""
+        """Requests whose lots can still change («Новая», «Недоукомплектован», «Укомплектован», «Выдана частично»),
+        creation order."""
         rows = self.session.scalars(
             select(FulfillmentRequestRow)
             .where(FulfillmentRequestRow.status.in_(tuple(status.value for status in _OPEN_STATUSES)))
@@ -461,6 +495,9 @@ class SqlAlchemyFulfillmentRepository:
         row.at_issued = request.at_issued
         row.at_returned = request.at_returned
         row.at_closed = request.at_closed
+        row.kb_quantity = request.kb_quantity
+        row.pieces_issued = request.pieces_issued
+        row.pieces_waived = request.pieces_waived
         self.session.flush()
         existing = {
             line.id: line

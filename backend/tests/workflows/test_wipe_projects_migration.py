@@ -124,6 +124,9 @@ def database(tmp_path, monkeypatch):
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN project_key VARCHAR(128)"))
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN item_index VARCHAR(64)"))
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'main'"))
+        connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN kb_quantity INTEGER"))
+        connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_issued INTEGER NOT NULL DEFAULT 0"))
+        connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_waived INTEGER NOT NULL DEFAULT 0"))
         Base.metadata.tables["fulfillment_request_counters"].create(connection)
         # The picked ГРН is reserved at once (T1): the kit request then looks for the project's «Со склада» covers.
         Base.metadata.tables["procurement_stock_covers"].create(connection)

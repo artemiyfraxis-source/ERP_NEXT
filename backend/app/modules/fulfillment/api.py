@@ -36,9 +36,11 @@ from .application import (
     BindProjectLotsCommand,
     CompleteReturnCommand,
     ConcurrentFulfillmentUpdate,
+    ConfirmOverReportCommand,
     CreateFulfillmentCommand,
     DeleteFulfillmentCommand,
     IssueBatchCommand,
+    IssuePortionCommand,
     MarkReadyCommand,
     MarkReturnedCommand,
     OffBookCommand,
@@ -59,6 +61,9 @@ from .application import (
     reserve_holders,
     complete_kit,
     complete_return,
+    confirm_over_report,
+    issue_portion,
+    portion_preview,
     CreateExtraIssueCommand,
     ExtraIssueLine,
     create_extra_issue,
@@ -192,7 +197,14 @@ def _stamp(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
+def _norm(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    return format(value.quantize(Decimal("0.000001")).normalize(), "f")
+
+
 def _result(request: FulfillmentRequest) -> dict:
+    norms = request.line_norms()
     return {
         "id": str(request.id),
         "number": request.number,
@@ -213,6 +225,13 @@ def _result(request: FulfillmentRequest) -> dict:
         "at_issued": _stamp(request.at_issued),
         "at_returned": _stamp(request.at_returned),
         "at_closed": _stamp(request.at_closed),
+        # Portions «выдать на N шт»: КБ quantity (None — issued whole only), pieces out, pieces an over-report
+        # confirmation took off, «набрано на» (pieces whose share of every position is picked, issued included), left.
+        "kb_quantity": request.kb_quantity,
+        "pieces_issued": request.pieces_issued,
+        "pieces_waived": request.pieces_waived,
+        "pieces_covered": request.pieces_covered,
+        "pieces_left": request.pieces_left,
         "lines": [
             {
                 "id": str(line.id),
@@ -230,6 +249,7 @@ def _result(request: FulfillmentRequest) -> dict:
                 "off_book": line.off_book,
                 "absent_at": _stamp(line.absent_at),
                 "absent_by": line.absent_by or None,
+                "norm": _norm(norms.get(line.id)),  # the position's need per piece of the КБ
                 "lot": None if line.lot is None else {
                     "id": str(line.lot.lot_id),
                     "warehouse": line.lot.warehouse,
@@ -827,6 +847,121 @@ def issue_picked_route(
     body["message"] = (
         f"Выдано позиций: {issued_lines} ({kit_label(result.issued)}). "
         f"Остальное ({len(result.extra.lines)} поз.) — в довыдаче {result.extra.number}."
+    )
+    return body
+
+
+class PiecesPayload(VersionPayload):
+    pieces: int = Field(ge=1, le=100000)
+
+
+@router.get("/{request_id}/portion-preview")
+def portion_preview_route(
+    request_id: UUID,
+    _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+    pieces: Annotated[int, Query(ge=1, le=100000)],
+) -> dict:
+    """What «выдать на N шт» would take, line by line (ГРН, quantity, unit): the server rounds, the screen only shows."""
+    try:
+        request, takes = portion_preview(request_id, pieces, uow_factory())
+    except FulfillmentValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Заявка на выдачу не найдена") from error
+    return {
+        "id": str(request.id),
+        "version": request.version,
+        "pieces": pieces,
+        "kb_quantity": request.kb_quantity,
+        "pieces_issued": request.pieces_issued,
+        "pieces_covered": request.pieces_covered,
+        "pieces_after": request.pieces_issued + pieces,
+        "lines": [
+            {
+                "line_id": str(take.line.id),
+                "article": take.line.article,
+                "name": take.line.name,
+                "unit": take.line.unit,
+                "quantity": _number(take.quantity),
+                "off_book": take.line.off_book,
+                "grn": take.line.lot.grn if take.line.lot else None,
+                "package": take.line.lot.package if take.line.lot else None,
+                "storage_location": take.line.lot.storage_location if take.line.lot else None,
+            }
+            for take in takes
+        ],
+    }
+
+
+@router.post("/{request_id}/issue-portion")
+def issue_portion_route(
+    request_id: UUID,
+    payload: PiecesPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Выдать на N шт» (owner 07.12.2026): the share of every position for N more pieces is written off and handed
+    out, the rest stays reserved. A version that moved on (a double click) → 409, nothing written."""
+    body = _run(lambda: issue_portion(IssuePortionCommand(
+        request_id=request_id, expected_version=payload.version, pieces=payload.pieces,
+        actor=principal.actor, now=now,
+    ), uow_factory()))
+    issued = body["request"]
+    body["message"] = f"Выдано на {payload.pieces} шт: всего {issued['pieces_issued']} из {issued['kb_quantity']}."
+    return body
+
+
+def _delivered_pieces(http_request: Request, request_id: UUID, uow_factory: Callable[[], UnitOfWork]) -> int:
+    """Pieces of the КБ the shop handed in («сдано»), read from production by the reader the app wires on
+    `app.state.kit_delivered_reader` (request → pieces or None). No reader → the confirmation is unavailable."""
+    reader = getattr(http_request.app.state, "kit_delivered_reader", None)
+    if not callable(reader):
+        raise HTTPException(status_code=503, detail="Сданные изделия не читаются — подтверждение перевыпуска недоступно")
+    with uow_factory() as uow:
+        request = uow.fulfillment.get(request_id)
+    if request is None:
+        raise HTTPException(status_code=404, detail="Заявка на выдачу не найдена")
+    delivered = reader(request)
+    if delivered is None:
+        raise HTTPException(status_code=422, detail="По этой КБ нет сданных изделий — подтверждать нечего")
+    return int(delivered)
+
+
+@router.post("/{request_id}/confirm-over-report")
+def confirm_over_report_route(
+    http_request: Request,
+    request_id: UUID,
+    payload: PiecesPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Сдано больше, чем выдано» confirmed: the КБ shrinks by `pieces`, the reserve the rest no longer needs goes back
+    to its lots (newest ГРН first). Issued lines and write-offs stay; production and close are never refused."""
+    delivered = _delivered_pieces(http_request, request_id, uow_factory)
+    holder: dict = {}
+
+    def operation() -> FulfillmentRequest:
+        holder["result"] = confirm_over_report(ConfirmOverReportCommand(
+            request_id=request_id, expected_version=payload.version, pieces=payload.pieces, delivered=delivered,
+            actor=principal.actor, now=now,
+        ), uow_factory())
+        return holder["result"].request
+
+    body = _run(operation)
+    cut = holder["result"].cut
+    body["released"] = [
+        {
+            "line_id": str(item.line.id), "lot_id": str(item.line.lot.lot_id), "grn": item.line.lot.grn,
+            "name": item.line.name, "unit": item.line.unit, "quantity": _number(item.quantity),
+        }
+        for item in cut.released
+    ]
+    body["message"] = (
+        f"Подтверждено {payload.pieces} шт сверх выданного: КБ теперь {body['request']['kb_quantity']} шт."
+        + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
     )
     return body
 
