@@ -30,8 +30,11 @@ export const COLUMNS: Record<BoardMode, ColumnInfo[]> = {
 export const PAGE_SIZE = 20;
 const CLOSED_DAYS = 30;
 const AT_HANDOUT = "Готов к выдаче";
+export const PARTLY = "Выдана частично";
 /** Статусы, после которых срок заявки уже не горит. */
 const HANDED = ["КБ Выдана", "КБ Возвращена", "Готово", "Отменена"];
+/** Статусы, из которых сервер выдаёт «на N шт» (PORTION_FROM). */
+const PORTION_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", AT_HANDOUT, PARTLY];
 
 /** Что-то набрано: строка закрыта партией или отметкой «есть, не заведено». */
 export const touchedLine = (line: FulfillmentLine) => Boolean(line.lot) || isOffBook(line);
@@ -92,6 +95,8 @@ export type Bucket = "" | "handout" | "part" | "soon" | "idle";
 export function columnOf(mode: BoardMode, request: FulfillmentRequest, now: Date): { column: ColumnId; bucket: Bucket } | null {
   const status = request.status;
   if (mode === "pick") {
+    // «Выдана частично»: часть штук в цехе, остальное добирается — на экране набора она в наборе.
+    if (status === PARTLY) return { column: "picking", bucket: "" };
     if (TO_PICK_STAGES.includes(status)) {
       if (waitingForSupply(request)) return { column: "waiting", bucket: "" };
       return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking", bucket: "" };
@@ -104,7 +109,7 @@ export function columnOf(mode: BoardMode, request: FulfillmentRequest, now: Date
     return { column: "picking", bucket: status === "Новая" && !touched(request) ? "idle" : "soon" };
   }
   if (PICKED_STAGES.includes(status)) return { column: "toIssue", bucket: "" };
-  if (status === "КБ Выдана") return { column: "inShop", bucket: "" };
+  if (status === "КБ Выдана" || status === PARTLY) return { column: "inShop", bucket: "" };
   if (status === "КБ Возвращена") return { column: "returned", bucket: "" };
   if (status === "Готово") {
     const closed = dayOf(request.at_closed);
@@ -188,6 +193,37 @@ export function progressOf(requests: FulfillmentRequest[]) {
 
 /** КБ с полностью закрытыми строками (то, что можно отметить «Укомплектован»). */
 export const completeRows = (rows: KbRow[]) => rows.filter((row) => row.waiting + row.absent === 0);
+
+// ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
+
+/** Штук, которые можно выдать сейчас: «набрано на» минус уже выданное; 0 — нечего или КБ без количества. */
+export function portionMax(request: FulfillmentRequest) {
+  if (request.kb_quantity == null || !PORTION_STAGES.includes(request.status)) return 0;
+  return Math.max(0, (request.pieces_covered ?? 0) - (request.pieces_issued ?? 0));
+}
+export const portionable = (request: FulfillmentRequest) => portionMax(request) > 0;
+/** «Выдать на N шт…» главная кнопка у комплекта, готового к выдаче или уже выдававшегося частями. */
+export const portionPrimary = (request: FulfillmentRequest) => [...PICKED_STAGES, PARTLY].includes(request.status);
+/** «Сдано больше, чем выдано» ещё без подтверждения: штук. */
+export const overReportOf = (request: FulfillmentRequest) => Math.max(0, request.over_reported ?? 0);
+
+export interface PieceRow {
+  request: FulfillmentRequest;
+  kb: string;
+  total: number;
+  issued: number;
+  covered: number;
+  /** Сдано цехом; null — не читалось. */
+  delivered: number | null;
+}
+/** Строка с шкалой штук у КБ, у которой есть количество; иначе null — карточка рисует позиции. */
+export function pieceRow(request: FulfillmentRequest): PieceRow | null {
+  if (request.kb_quantity == null) return null;
+  return {
+    request, kb: kbName(request), total: request.kb_quantity, issued: request.pieces_issued ?? 0,
+    covered: Math.max(request.pieces_covered ?? 0, request.pieces_issued ?? 0), delivered: request.ready_pieces ?? null,
+  };
+}
 
 /** «КБ1, КБ2» или «5 КБ» — перечень в одну строку. */
 export function kbList(names: string[], limit = 3) {

@@ -19,6 +19,7 @@ import { PageWindow } from "./PageWindow";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
 import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
+import { CloseRemainderWindow, OverReportWindow, PortionIssueWindow } from "./FulfillmentPortion";
 import { columnOf } from "./fulfillmentBoardModel";
 import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
 
@@ -35,14 +36,14 @@ function ComponentLinks({ links = [] }: { links?: string[] }) {
 const MODES = {
   pick: {
     title: "Запросы на комплектацию",
-    stages: ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче"],
+    stages: ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "Выдана частично"],
     empty: "Заявок на комплектацию нет. Они появятся из состава производственного комплекта.",
   },
   give: {
     title: "Выдача со списанием",
     // «Укомплектован» too (owner 06.10.2026): a fully picked kit is handed out from here, sent to the handout point
     // on the way — otherwise an order whose КБ were all only picked would not show on the screen at all.
-    stages: ["Укомплектован", "Готов к выдаче", "КБ Выдана", "КБ Возвращена"],
+    stages: ["Укомплектован", "Готов к выдаче", "Выдана частично", "КБ Выдана", "КБ Возвращена"],
     empty: "Заявок к выдаче нет. Сюда приходят укомплектованные заявки.",
   },
 };
@@ -87,7 +88,7 @@ function stageChips(mode: keyof typeof MODES | undefined, stages: string[]): Sta
   return mode === "pick" ? [{ label: TO_PICK_LABEL, stages: TO_PICK_STAGES, hint: "Не начата и недоукомплектован" }, ...single] : single;
 }
 
-const ALL_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "КБ Выдана", "КБ Возвращена"];
+const ALL_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "Выдана частично", "КБ Выдана", "КБ Возвращена"];
 
 type Mutate = (requestId: string, operation: () => Promise<unknown>) => Promise<void>;
 
@@ -202,6 +203,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const [query] = useState(() => urlParam("q"));  // from «Поиск по ERP» (28.10.2026): its word opens the board searched
   const [win, setWin] = useState<Win | null>(null);
   const [issuingId, setIssuingId] = useState<string | null>(null);
+  const [portionWin, setPortionWin] = useState<{ kind: "issue" | "close" | "over"; ids: string[] } | null>(null);
   const [creating, setCreating] = useState(false);
   const [fromCalc, setFromCalc] = useState(false);
   const [requests, setRequests] = useState<FulfillmentRequest[]>([]);
@@ -338,7 +340,17 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     sendOut: (card, list) => void mutate(`batch:${card.id}`, () => eachRequest(list, "Отправлены на выдачу",
       (request) => fulfillmentApi.ready(request.id, request.version, request.handout_place || DEFAULT_HANDOUT_PLACE))),
     issuePicked: (card, list) => { if (list.length === 1) setIssuingId(list[0].id); else boardActions.open(card); },
+    portion: (_card, list) => setPortionWin({ kind: "issue", ids: list.map((request) => request.id) }),
+    closeRemainder: (_card, list) => setPortionWin({ kind: "close", ids: list.map((request) => request.id) }),
+    confirmOver: (_card, list) => setPortionWin({ kind: "over", ids: list.map((request) => request.id) }),
     archive: () => { setWin(null); setArchive(true); },
+  };
+  // Окна порций держат id заявок, свежие версии берутся из списка; исчезнувшая заявка из окна уходит сама.
+  const portionRequests = portionWin ? portionWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
+  const portionProps = {
+    requests: portionRequests, close: () => setPortionWin(null),
+    done: (message: string) => { setPortionWin(null); setError(""); setNotice(message); void reload(); },
+    stale: () => void reload(),
   };
 
   const winRequest = win ? requests.find((request) => request.id === win.requestId) : undefined;
@@ -393,6 +405,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
             initialTab={win.tab} openIssue={win.issue} busyId={busy} {...cardProps} />
           : <FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} busy={busy === winRequest!.id} {...cardProps} />}
       </PageWindow>}
+      {portionWin?.kind === "issue" && portionRequests.length > 0 && <PortionIssueWindow {...portionProps} />}
+      {portionWin?.kind === "close" && portionRequests.length > 0 && <CloseRemainderWindow {...portionProps} />}
+      {portionWin?.kind === "over" && portionRequests.length > 0 && <OverReportWindow {...portionProps} />}
       {issuing && <IssuePickedWindow request={issuing} place={issuing.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === issuing.id} close={() => setIssuingId(null)}
         onIssue={() => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version)); }} />}
     </section>

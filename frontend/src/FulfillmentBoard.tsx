@@ -5,7 +5,7 @@ import { issuable } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
   absentPositions, buildBoard, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, isOverdue, kbList, kbName, kbRow, lastAbsentDay,
-  PAGE_SIZE, progressOf, requestMatches, columnOf, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
+  overReportOf, PAGE_SIZE, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
 import "./productionIntake.css";
 import "./fulfillmentBoard.css";
@@ -28,6 +28,10 @@ export interface BoardActions {
   complete: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   sendOut: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   issuePicked: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  /** «Выдать на N шт…», «Закрыть остаток…», «Подтвердить…» — окна на КБ карточки (страница открывает окно). */
+  portion: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  closeRemainder: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  confirmOver: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   archive: () => void;
 }
 interface Ctx extends BoardActions { mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean }
@@ -48,6 +52,38 @@ function Rows({ children, more }: { children: ReactNode; more: number }) {
 
 const Row = ({ kb, value, pills }: { kb: string; value?: ReactNode; pills?: ReactNode }) =>
   <tr><td className="kb">{kb}</td><td className="n">{value}</td><td className="st">{pills}</td></tr>;
+
+/** КБ с количеством: «КБ3  60 шт  [шкала]  выдано 20 из 60, сдано 12». Тёмная часть шкалы — выдано, светлая — набрано и ждёт выдачи. */
+function PieceRows({ rows, picked }: { rows: PieceRow[]; picked?: boolean }) {
+  const pct = (value: number, total: number) => `${total ? Math.min(100, (value / total) * 100) : 0}%`;
+  return <div className="fb-pieces">{rows.slice(0, ROWS_SHOWN).map((row) => <div className="fb-piece" key={row.request.id} data-kb={row.kb}>
+    <span className="kb">{row.kb}</span><span className="fb-piece-q">{row.total} шт</span>
+    <div className="fb-bar" role="img" aria-label={`выдано ${row.issued} из ${row.total} шт, набрано на ${row.covered}`}>
+      <span className="fb-bar-done" style={{ width: pct(row.issued, row.total) }} /><span className="fb-bar-ready" style={{ width: pct(row.covered - row.issued, row.total) }} /></div>
+    <span className="fb-piece-t">{row.issued > 0 || !picked ? <>выдано <b>{row.issued}</b> из {row.total}</> : <>набрано на <b>{row.covered}</b> из {row.total}</>}
+      {row.delivered !== null && <>, сдано <b>{row.delivered}</b></>}</span>
+  </div>)}{rows.length > ROWS_SHOWN && <div className="kb-more">ещё {rows.length - ROWS_SHOWN} КБ</div>}</div>;
+}
+
+/** КБ карточки: у кого есть количество — со шкалой штук, остальные — прежней строкой `legacy`. */
+function KbBlock({ card, legacy, picked }: { card: BoardCard; legacy: (request: FulfillmentRequest) => ReactNode; picked?: boolean }) {
+  const pieces = card.requests.map(pieceRow).filter((row): row is PieceRow => row !== null);
+  const plain = card.requests.filter((request) => request.kb_quantity == null);
+  return <>
+    {pieces.length > 0 && <PieceRows rows={pieces} picked={picked} />}
+    {plain.length > 0 && <Rows more={Math.max(0, plain.length - ROWS_SHOWN)}>{plain.slice(0, ROWS_SHOWN).map(legacy)}</Rows>}
+  </>;
+}
+
+/** «Сдано больше, чем выдано, на X шт» по КБ карточки — янтарная строка с «Подтвердить…». */
+function OverReport({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
+  const over = card.requests.filter((request) => overReportOf(request) > 0);
+  if (!over.length || !ctx.canHandout) return null;
+  return <div className="fb-over" role="status">
+    <span>{over.map((request) => <span key={request.id} className="fb-over-line">{over.length > 1 ? `${kbName(request)}: ` : ""}Сдано больше, чем выдано, на <b>{overReportOf(request)} шт</b></span>)}</span>
+    <button type="button" className="secondary small" disabled={ctx.busy} onClick={(event) => { event.stopPropagation(); ctx.confirmOver(card, over); }}>Подтвердить…</button>
+  </div>;
+}
 
 function Pill({ tone, children }: { tone: "ok" | "warn" | "wait" | "danger" | "info"; children: ReactNode }) {
   return <span className={`pill ${tone}`}>{children}</span>;
@@ -113,6 +149,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
           {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Продолжить набор…</Act>}
         </>}
         {ctx.mode === "give" && ctx.canHandout && part.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.issuePicked(card, part)}>Выдать набранное…</Act>}
+        {ctx.mode === "give" && ctx.canHandout && card.requests.some(portionable) && <Act ctx={ctx} tone="secondary" onClick={() => ctx.portion(card, card.requests.filter(portionable))}>Выдать на N шт…</Act>}
       </>;
     }
     case "waiting": {
@@ -141,20 +178,25 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     }
     case "toIssue": {
       const ready = card.requests.filter(issuable);
+      const byPieces = card.requests.filter(portionable);
       return <>
-        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb} value={`${row.total} поз.`}
-          pills={row.request.status === "Готов к выдаче" ? <Pill tone="ok">{row.request.handout_location || "на выдаче"}</Pill>
-            : <Pill tone="wait">{row.request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />)}</Rows>
-        {ctx.canHandout && ready.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card, { issue: true })}>Выдать {names(ready)}…</Act>}
+        <KbBlock card={card} picked legacy={(request) => <Row key={request.id} kb={kbName(request)} value={`${(request.lines ?? []).length} поз.`}
+          pills={request.status === "Готов к выдаче" ? <Pill tone="ok">{request.handout_location || "на выдаче"}</Pill>
+            : <Pill tone="wait">{request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />} />
+        {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone={portionPrimary(byPieces[0]) ? "primary" : "secondary"} onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
+        {ctx.canHandout && ready.length > 0 && <Act ctx={ctx} tone={byPieces.length ? "secondary" : "primary"} onClick={() => ctx.open(card, { issue: true })}>Выдать {names(ready)}{byPieces.length ? " целиком" : ""}…</Act>}
       </>;
     }
-    case "inShop":
+    case "inShop": {
+      const byPieces = card.requests.filter(portionable);
       return <>
-        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
-          value={row.request.at_issued ? `выдана ${formatDayMonth(row.request.at_issued)}` : "выдана"}
-          pills={row.request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />)}</Rows>
+        <KbBlock card={card} legacy={(request) => <Row key={request.id} kb={kbName(request)}
+          value={request.at_issued ? `выдана ${formatDayMonth(request.at_issued)}` : "выдана"}
+          pills={request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />} />
+        {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
         {ctx.canHandout && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card, { tab: firstTab })}>Комплект вернулся…</Act>}
       </>;
+    }
     case "returned":
       return <>
         <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
@@ -176,14 +218,18 @@ function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     const place = [...new Set(card.requests.map((request) => request.handout_location).filter(Boolean))].join(", ");
     return <CompactLine card={card} ctx={ctx} tail={place} />;
   }
+  const partly = ctx.canHandout ? card.requests.filter((request) => request.status === PARTLY) : [];
+  const menu = [{ label: "Открыть", run: () => ctx.open(card) },
+    ...partly.map((request) => ({ label: `Закрыть остаток${card.requests.length > 1 ? ` ${kbName(request)}` : ""}…`, run: () => ctx.closeRemainder(card, [request]) }))];
   return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
     <div className="board-card-head">
       <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={card.title} onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
         <strong>{card.title}</strong></button>
       <Deadline card={card} now={ctx.now} />
-      <CardMenu items={[{ label: "Открыть", run: () => ctx.open(card) }]} label={card.title} />
+      <CardMenu items={menu} label={card.title} />
     </div>
     <Body card={card} ctx={ctx} />
+    <OverReport card={card} ctx={ctx} />
   </article>;
 }
 

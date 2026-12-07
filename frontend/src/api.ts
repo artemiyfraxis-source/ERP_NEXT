@@ -913,8 +913,36 @@ export interface FulfillmentRequest {
   at_issued?: string | null;
   at_returned?: string | null;
   at_closed?: string | null;
+  /** «Выдать на N шт»: штук в КБ (null — комплект выдаётся только целиком), выдано, снято подтверждением перевыпуска,
+      «набрано на» (с выданными) и сколько осталось выдать. */
+  kb_quantity?: number | null;
+  pieces_issued?: number;
+  pieces_waived?: number;
+  pieces_covered?: number | null;
+  pieces_left?: number | null;
+  /** Сдано цехом (null — производство не прочитано) и «сдано больше, чем выдано» ещё без подтверждения. */
+  ready_pieces?: number | null;
+  over_reported?: number | null;
   lines: FulfillmentLine[];
 }
+
+/** Что заберёт «Выдать на N шт»: по строке — количество, ГРН и партия (округляет сервер). */
+export interface FulfillmentPortionPreview {
+  id: string;
+  version: number;
+  pieces: number;
+  kb_quantity: number;
+  pieces_issued: number;
+  pieces_covered: number;
+  pieces_after: number;
+  lines: Array<{
+    line_id: string; article: string; name: string; unit: string; quantity: string; off_book: boolean;
+    grn: string | null; package: string | null; storage_location: string | null;
+  }>;
+}
+
+/** Резерв, который вернула операция на склад. */
+export interface FulfillmentReleased { line_id: string; lot_id: string; grn: string; name: string; unit: string; quantity: string }
 
 /** Rack layout for the handout address (SUPPLYMAP issueCardResp_ `places.config`). */
 export interface FulfillmentPlaces {
@@ -4259,6 +4287,23 @@ export const fulfillmentApi = {
     api<{ request: FulfillmentRequest; extra: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-picked`, {
       method: "POST",
       body: JSON.stringify({ version }),
+    }),
+  /** «Выдать на N шт…»: что спишется на N изделий (предпросмотр, ничего не пишет). */
+  portionPreview: (requestId: string, pieces: number) =>
+    api<FulfillmentPortionPreview>(`/api/issues/${requestId}/portion-preview?pieces=${pieces}`),
+  issuePortion: (requestId: string, version: number, pieces: number) =>
+    api<{ request: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-portion`, {
+      method: "POST", body: JSON.stringify({ version, pieces }),
+    }),
+  /** «Сдано больше, чем выдано»: КБ уменьшается на `pieces`, лишний резерв возвращается на склад. */
+  confirmOverReport: (requestId: string, version: number, pieces: number) =>
+    api<{ request: FulfillmentRequest; released: FulfillmentReleased[]; message: string }>(`/api/issues/${requestId}/confirm-over-report`, {
+      method: "POST", body: JSON.stringify({ version, pieces }),
+    }),
+  /** «Закрыть остаток» у «Выдана частично»: невыданный резерв возвращается, КБ становится выданным числом штук. */
+  closeRemainder: (requestId: string, version: number) =>
+    api<{ request: FulfillmentRequest; released: FulfillmentReleased[]; message: string }>(`/api/issues/${requestId}/close-remainder`, {
+      method: "POST", body: JSON.stringify({ version }),
     }),
   returned: (requestId: string, version: number, returnLocation: string) =>
     api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/returned`, {
