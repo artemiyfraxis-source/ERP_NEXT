@@ -9,7 +9,7 @@ const kb = (extra: Partial<QcProjectKb> = {}): QcProjectKb => ({
   control: "КСВН каждое", escalated: false, vswr_mode: "all", vswr_norm: 1.5, batch: false,
   counts: counts({ items: 6, waiting: 2, accepted: 2, rejected: 1, rework: 1 }), last_accepted_at: null, done: false, ...extra,
 });
-const project = (kbs: QcProjectKb[]): QcProject => ({ project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: null, active: true,
+const project = (kbs: QcProjectKb[]): QcProject => ({ key: "831К.1", project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: null, active: true,
   counts: counts({ items: 6, waiting: 2, accepted: 2, rejected: 1, rework: 1 }), kbs });
 const board = (extra: Partial<QcBoard> = {}): QcBoard => ({ groups: [], workshop_defects: 0, expired_instruments: 0, accepted_days: 30, projects: [], ...extra });
 
@@ -98,6 +98,18 @@ it("shows «принят по образцу» for an item accepted by the sampl
   expect(await screen.findByText("принят по образцу FRX.831К.КБ4.1")).toBeInTheDocument();
 });
 
+it("says «ещё не сдано» only when every item is idle, even if some box was handed", () => {
+  show({ project: project([kb({ counts: counts({ items: 6, idle: 6 }) })]) });
+  expect(screen.getByText("В ОТК ещё не сдано")).toBeInTheDocument();
+  expect(qualityApi.task).not.toHaveBeenCalled();
+});
+
+it("loads a КБ with a handed moment but some items still idle", async () => {
+  show({ project: project([kb({ counts: counts({ items: 6, idle: 3, waiting: 3 }) })]) });
+  expect(screen.queryByText("В ОТК ещё не сдано")).not.toBeInTheDocument();
+  await screen.findByRole("table", { name: "Изделия КБ4" });
+});
+
 it("says a КБ is not handed to ОТК yet and does not load it", () => {
   const spy = qualityApi.task as ReturnType<typeof vi.fn>;
   show({ project: project([kb({ handed_at: null, counts: counts({ items: 6, idle: 6 }) })]) });
@@ -137,6 +149,10 @@ it("lists boxes of a batch КБ with «Принять партию» and the ear
   expect(rows[1]).toHaveTextContent("брак");
   expect(rows[1]).toHaveTextContent("1 шт — брак");
   expect(within(rows[2]).getByRole("button")).toHaveTextContent("Открыть");
+  // «Сдано» — момент самой коробки: приёмка для принятых, сдача коробки для ждущих, не общий момент КБ.
+  expect(rows[0]).toHaveTextContent("06.12 15:05");
+  expect(rows[1]).toHaveTextContent("06.12 10:00");
+  expect(rows[2]).toHaveTextContent("05.12 10:00");
   fireEvent.click(within(rows[0]).getByRole("button", { name: "Принять партию" }));
   expect(onOpenBatch).toHaveBeenCalledWith(group);
   expect(qualityApi.task).not.toHaveBeenCalled();
@@ -160,18 +176,55 @@ it("highlights the scanned serial and scrolls it into view", async () => {
   await waitFor(() => expect(scroll).toHaveBeenCalled());
 });
 
-it("keeps the card and refetches the КБ when the board is reloaded, keeping the highlight", async () => {
+it("refetches a КБ only when its own data changed or its task card reported a change, keeping the highlight", async () => {
   const spy = qualityApi.task as ReturnType<typeof vi.fn>;
   const props = { project: project([kb()]), canQuality: true, highlight: "s3", close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn() };
   const { rerender } = render(<QcProjectWindow {...props} board={board()} />);
   await screen.findByRole("table");
   expect(spy).toHaveBeenCalledTimes(1);
+  // Доска перечитана, но КБ та же — без запроса.
+  rerender(<QcProjectWindow {...props} project={project([kb()])} board={board()} />);
+  expect(spy).toHaveBeenCalledTimes(1);
+  // Изменились счётчики КБ — перечитывается.
   spy.mockResolvedValue(card([row(3, "accepted", { inspector: "Соколова Е." })]));
-  rerender(<QcProjectWindow {...props} board={board()} />);
+  rerender(<QcProjectWindow {...props} project={project([kb({ counts: counts({ items: 6, waiting: 1, accepted: 3, rejected: 1, rework: 1 }) })])} board={board()} />);
   await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
   const updated = await screen.findByRole("row", { name: /КБ4\.3/ });
   await waitFor(() => expect(updated).toHaveTextContent("годен"));
   expect(updated).toHaveAttribute("aria-current", "true");
+  // В карточке задания этой КБ что-то сделали — перечитывается и при тех же счётчиках; чужое задание не трогает.
+  const same = project([kb({ counts: counts({ items: 6, waiting: 1, accepted: 3, rejected: 1, rework: 1 }) })]);
+  rerender(<QcProjectWindow {...props} project={same} board={board()} refreshed={{ taskId: "other", n: 1 }} />);
+  expect(spy).toHaveBeenCalledTimes(2);
+  rerender(<QcProjectWindow {...props} project={same} board={board()} refreshed={{ taskId: "t4", n: 1 }} />);
+  await waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+});
+
+const control = (extra: Record<string, unknown> = {}) => ({ mode: "sample", every: 3, text: "выборочно 1 из 3", escalated: false, escalation_reason: "", ...extra });
+const buttons = async (items: unknown[], otk: unknown, props: Partial<Parameters<typeof QcProjectWindow>[0]> = {}) => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card(items, { otk_control: otk }));
+  show(props);
+  const table = await screen.findByRole("table", { name: "Изделия КБ4" });
+  return within(table).getAllByRole("button").map((button) => button.textContent);
+};
+
+it("«1 из N» without VSWR: only the ОТК sample is «Проверить», the rest «Открыть»", async () => {
+  const items = [row(1, "waiting", { in_sample: false, otk_sample: true }), row(2, "waiting", { in_sample: false, otk_sample: false }),
+    row(3, "waiting", { in_sample: false, otk_sample: false })];
+  expect(await buttons(items, control(), { project: project([kb({ vswr_mode: "none", vswr_norm: null })]) })).toEqual(["Проверить", "Открыть", "Открыть"]);
+});
+
+it("«1 из N» with VSWR: the VSWR sample is checked too, the rest «Открыть»", async () => {
+  const items = [row(1, "waiting", { in_sample: false, otk_sample: true }), row(2, "waiting", { in_sample: true, otk_sample: false }),
+    row(3, "waiting", { in_sample: false, otk_sample: false })];
+  expect(await buttons(items, control())).toEqual(["Проверить", "Проверить", "Открыть"]);
+});
+
+it("escalated control and «каждое изделие» check every item", async () => {
+  const items = [row(1, "waiting", { in_sample: false, otk_sample: false }), row(2, "waiting", { in_sample: false, otk_sample: false, attempt: 2 })];
+  expect(await buttons(items, control({ escalated: true }))).toEqual(["Проверить", "Проверить повторно"]);
+  vi.restoreAllMocks();
+  expect(await buttons(items, control({ mode: "all", every: null }))).toEqual(["Проверить", "Проверить повторно"]);
 });
 
 it("shows a loading line, then its own error line when a КБ fails, without hiding the other КБ", async () => {

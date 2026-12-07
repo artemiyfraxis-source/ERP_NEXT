@@ -25,12 +25,14 @@ function stateTag(item: SerialRow): { cls: string; label: string } {
 }
 
 /** Кнопка строки: что делает инспектор с этим изделием. Без права «ОТК» — только «Открыть». */
-function rowAction(item: SerialRow, kb: QcProjectKb, canQuality: boolean): { label: string; primary: boolean } {
+function rowAction(item: SerialRow, control: QcTaskCard["otk_control"], canQuality: boolean): { label: string; primary: boolean } {
   if (!canQuality) return { label: "Открыть", primary: false };
   if (item.state === "open") return { label: "Продолжить", primary: true };
   if (item.state === "waiting") {
-    // Выборка КСВН: изделия вне образца принимаются «по выборке» на карточке задания, не по одному.
-    if (item.in_sample === false && item.otk_sample !== true && kb.vswr_mode === "sample" && !kb.escalated) return { label: "Открыть", primary: false };
+    // «Контроль ОТК» с выборкой: изделия вне образцов ОТК и КСВН принимаются «по выборке» на карточке задания, не по одному;
+    // сплошной контроль (выборка не прошла) и «каждое изделие» проверяют все.
+    const sampled = control != null && control.mode !== "all" && !control.escalated;
+    if (sampled && item.otk_sample !== true && item.in_sample !== true) return { label: "Открыть", primary: false };
     return { label: item.attempt > 1 ? "Проверить повторно" : "Проверить", primary: true };
   }
   return { label: "Открыть", primary: false };
@@ -59,19 +61,21 @@ function KbHead({ kb, suffix }: { kb: QcProjectKb; suffix: boolean }) {
 }
 
 /** КБ, проверяемые по изделиям: таблица зав. номеров из карточки задания, своя загрузка и своя ошибка. */
-function SerialTable({ kb, board, canQuality, highlight, onOpenTask }: {
-  kb: QcProjectKb; board: QcBoard; canQuality: boolean; highlight: string; onOpenTask: (taskId: string, serialId?: string) => void;
+function SerialTable({ kb, refresh, canQuality, highlight, onOpenTask }: {
+  kb: QcProjectKb; refresh: number; canQuality: boolean; highlight: string; onOpenTask: (taskId: string, serialId?: string) => void;
 }) {
   const [card, setCard] = useState<QcTaskCard | null>(null);
   const [error, setError] = useState("");
   const selected = useRef<HTMLTableRowElement>(null);
-  // Доска перечитана после действия (в т.ч. 409) — карточка КБ перечитывается, старая остаётся на экране до ответа.
+  // КБ перечитывается, только когда изменились её данные на доске (счётчики, сдача, приёмка) или в её карточке задания
+  // что-то сделали (`refresh`); старая карточка остаётся на экране до ответа. Перечитанная доска без изменений КБ — без запроса.
+  const signature = `${JSON.stringify(kb.counts)}|${kb.handed_at ?? ""}|${kb.last_accepted_at ?? ""}`;
   useEffect(() => {
     let live = true;
     qualityApi.task(kb.task_id).then((result) => { if (live) { setCard(result); setError(""); } })
       .catch((reason) => { if (live) setError(reason instanceof Error ? reason.message : "Изделия КБ не загрузились"); });
     return () => { live = false; };
-  }, [kb.task_id, board]);
+  }, [kb.task_id, signature, refresh]);
   useEffect(() => { if (card && highlight) selected.current?.scrollIntoView?.({ block: "center" }); }, [card, highlight]);
   if (error && !card) return <p className="error-banner" role="alert">{error}</p>;
   if (!card) return <p className="empty qcp-load">Загрузка…</p>;
@@ -83,7 +87,7 @@ function SerialTable({ kb, board, canQuality, highlight, onOpenTask }: {
       <thead><tr><th>Зав. номер</th><th>Состояние</th>{showVswr && <th className="num">КСВН</th>}<th>Сдано</th><th>Проверил</th><th>Когда</th><th>Замечание</th><th /></tr></thead>
       <tbody>{rows.map((item) => {
         const tag = stateTag(item);
-        const action = rowAction(item, kb, canQuality);
+        const action = rowAction(item, card.otk_control, canQuality);
         const open = () => onOpenTask(kb.task_id, item.serial_id);
         const norm = item.vswr?.norm_vswr_max ?? kb.vswr_norm;
         const over = item.vswr != null && norm != null && item.vswr.max_vswr > norm;
@@ -130,7 +134,7 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
         return <tr key={`${entry.box}:${entry.inspected_at}`} className={entry.rejected ? "hot" : undefined} {...rowProps(() => onOpenTask(kb.task_id))}>
           <td className="serial">{entry.box}</td><td className="num tabular">{entry.quantity}</td>
           <td><span className={`qcb-tag ${entry.rejected ? "bad" : "ok"}`}>{entry.rejected ? "брак" : "годен"}</span></td>
-          <td className="tabular">{formatMoment(kb.handed_at) || "—"}</td><td>{entry.inspector || "—"}</td>
+          <td className="tabular">{formatMoment(entry.inspected_at) || "—"}</td><td>{entry.inspector || "—"}</td>
           <td className={`note${entry.rejected ? " tone-danger" : ""}`} title={note}>{note || "—"}</td>
           <td className="act"><button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); onOpenTask(kb.task_id); }}>Открыть</button></td>
         </tr>;
@@ -142,12 +146,14 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
 
 /** Карточка проекта в ОТК (владелец 07.12.2026): шапка и сводка, затем блок на каждую КБ проекта — изделия таблицей, без
  *  сворачивания принятых. Действия строки открывают карточку задания на этом изделии. */
-export function QcProjectWindow({ project, board, canQuality, highlight = "", close, onOpenTask, onOpenBatch }: {
+export function QcProjectWindow({ project, board, canQuality, highlight = "", refreshed = null, close, onOpenTask, onOpenBatch }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
   /** Изделие, найденное сканом: строка выделена и прокручена в видимую часть. */
   highlight?: string;
+  /** Задание, в карточке которого только что что-то изменили: его КБ перечитывается. */
+  refreshed?: { taskId: string; n: number } | null;
   close: () => void;
   onOpenTask: (taskId: string, serialId?: string) => void;
   onOpenBatch: (group: QcBoardGroup) => void;
@@ -175,9 +181,9 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", cl
       <div className="qcp-body">
         {project.kbs.map((kb) => <section key={kb.task_id} className="qcp-kb" aria-label={`${kb.kb} ${kb.name}`}>
           <KbHead kb={kb} suffix={(perKb.get(kb.kb) ?? 0) > 1} />
-          {!kb.handed_at ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
+          {kb.counts.idle === kb.counts.items ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
             : kb.batch ? <BatchTable kb={kb} board={board} canQuality={canQuality} onOpenTask={onOpenTask} onOpenBatch={onOpenBatch} />
-            : <SerialTable kb={kb} board={board} canQuality={canQuality} highlight={highlight} onOpenTask={onOpenTask} />}
+            : <SerialTable kb={kb} refresh={refreshed?.taskId === kb.task_id ? refreshed.n : 0} canQuality={canQuality} highlight={highlight} onOpenTask={onOpenTask} />}
         </section>)}
       </div>
     </div>

@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { formatDay, formatNumber } from "./format";
 import { canAct } from "./navigation";
+import { normalizeProjectNumber } from "./projectNumber";
 import { BoxName } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
 import { printCoaxPassport } from "./coaxPassportPrint";
@@ -71,8 +72,10 @@ export function QualityPage({ principal }: { principal: Principal }) {
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
   const [openProject, setOpenProject] = useState<{ code: string; serial: string; snapshot?: QcProject } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
-    return code === null ? null : { code, serial: "" };
+    return code === null ? null : { code: normalizeProjectNumber(code), serial: "" };
   });
+  // Задание, в карточке которого что-то изменили: его КБ в карточке проекта перечитывается, остальные — только по своим данным.
+  const [touched, setTouched] = useState<{ taskId: string; n: number } | null>(null);
   const [flow, setFlow] = useState(false);
   // «Доска · Методики» (владелец 02.12.2026: «где посмотреть наши 2 методики» — «внутри ОТК»).
   const [tab, setTab] = useState<QualityTab>(urlTab);
@@ -138,7 +141,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   }
 
   const batchBox = batch?.box;
-  const projectData = openProject ? board?.projects?.find((entry) => entry.project === openProject.code) ?? openProject.snapshot ?? null : null;
+  const projectData = openProject ? board?.projects?.find((entry) => entry.key === openProject.code) ?? openProject.snapshot ?? null : null;
   const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
     <header className="page-head qc-head"><h1>ОТК</h1>
@@ -158,15 +161,16 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
-      onOpenProject={(project, serial) => setOpenProject({ code: project.project, serial: serial ?? "", snapshot: project })}
+      onOpenProject={(project, serial) => setOpenProject({ code: project.key, serial: serial ?? "", snapshot: project })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
-    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
+    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
       close={() => setOpenProject(null)} onOpenTask={(taskId, serialId) => setOpenTask({ taskId, serialId: serialId ?? "" })}
       onOpenBatch={(group) => setBatch(group)} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
-      close={() => setOpenTask(null)} onChanged={reload} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
+      close={() => setOpenTask(null)}
+      onChanged={() => { setTouched((last) => ({ taskId: openTask.taskId, n: (last?.n ?? 0) + 1 })); return reload(); }} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
     {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} flow={flow}
       close={() => setOpenItem("")} onChanged={reload} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}

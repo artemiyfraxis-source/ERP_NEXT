@@ -284,3 +284,61 @@ def test_a_project_with_nothing_for_otk_and_no_recent_accept_is_hidden(productio
     _task(client, "708К.8", "КБ1", quantity=2)
     assert _board(client)["projects"] == []
     assert projects_module.keep_project({"active": False, "kbs": [{"last_accepted_at": None}]}, NOW) is False
+
+
+def test_project_rows_carry_the_normalized_key(production_api):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "709К.9", "КБ1", quantity=2)
+    _hand(task, 1)
+    project = _project(_board(client), "709К.9")
+    assert project["key"] == projects_module.normalize_project_number("709K.9") == "709К.9"
+    assert projects_module.project_row("", "", None, [])["key"] == ""
+
+
+def test_batch_kb_shipped_by_the_warehouse_without_inspections_is_accepted_not_idle(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    task = _task(client, "710К.1", "КБ1", quantity=4, vswr="none")
+    _hand(task, 4)
+    other = _task(client, "710К.1", "КБ2", quantity=2)  # активная сестра держит проект на доске
+    _hand(other, 2, minutes=7)
+    everything = lambda uow, tasks: {item.id for item in tasks if item.id == UUID(task["id"])}  # noqa: E731
+    monkeypatch.setattr("app.workflows.qc_items_api.shipped_task_ids", everything)
+    monkeypatch.setattr(projects_module, "shipped_task_ids", everything)
+    kb = _kb(_project(_board(client), "710К.1"), "КБ1")
+    assert kb["batch"] is True
+    assert kb["counts"] == {"items": 4, "idle": 0, "waiting": 0, "rework": 0, "rejected": 0, "accepted": 4, "scrapped": 0}
+
+
+def _statements(client, path):
+    from sqlalchemy import event
+
+    with app.state.production_uow_factory() as uow:
+        engine = uow.session.get_bind()
+    seen: list[str] = []
+
+    def capture(*args):
+        seen.append(args[2])
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert client.get(path).status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    return len(seen)
+
+
+def test_board_reads_each_task_etk_once_and_sibling_kbs_cost_a_bounded_number_of_statements(production_api, monkeypatch):  # noqa: F811
+    from app.workflows import qc_items_api
+
+    client, _ = production_api
+    first = _task(client, "711К.1", "КБ1", quantity=2)
+    _hand(first, 1)
+    calls = []
+    real = qc_items_api._task_etk
+    monkeypatch.setattr(qc_items_api, "_task_etk", lambda factory, task: calls.append(task.id) or real(factory, task))
+    base = _statements(client, "/api/production/qc/board")
+    assert calls == [UUID(first["id"])]  # задание доски: ЭТК читается один раз — группами и проектами
+    for number in range(2, 5):
+        _task(client, "711К.1", f"КБ{number}", quantity=2)  # сёстры проекта, ещё не сданные в ОТК
+    many = _statements(client, "/api/production/qc/board")
+    assert many - base <= 3 * 14, (base, many)  # на сестру — фиксированный набор чтений, без роста от истории

@@ -70,7 +70,8 @@ export interface QcProjectKb {
 
 /** Проект на доске ОТК: строка таблицы «Проекты в ОТК» и содержимое карточки проекта. */
 export interface QcProject {
-  project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
+  /** Нормализованный номер проекта (как на сервере): по нему ищут проект по коду из скана и ссылки; "" — без проекта. */
+  key: string; project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
 }
 
 /** Приёмка коробки партией (последние `accepted_days` дней). */

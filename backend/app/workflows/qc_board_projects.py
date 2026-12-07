@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from app.modules.production.api import shipped_task_ids
 from app.modules.production.baseline import MOSCOW, moment
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
@@ -139,7 +140,7 @@ def project_row(project: str, customer: str, deadline, kbs: list[dict[str, Any]]
     for row in kbs:
         add_counts(counts, row["counts"])
     handed = _latest(datetime.fromisoformat(row["handed_at"]) for row in kbs if row["handed_at"])
-    return {"project": project, "customer": customer, "deadline": deadline.isoformat() if deadline else None,
+    return {"project": project, "key": normalize_project_number(project), "customer": customer, "deadline": deadline.isoformat() if deadline else None,
             "last_handed_at": _iso(handed), "active": has_work(counts), "counts": counts, "kbs": sort_kbs(kbs)}
 
 
@@ -207,18 +208,26 @@ class _Loaded:
     members: dict[str, list[UUID]] = field(default_factory=dict)
 
 
-def board_projects(factory, techcards, now: datetime, since: datetime, *, tasks: Mapping[UUID, Any],
+@dataclass(frozen=True)
+class BoardRules:
+    """Правила доски, которые считает `qc_items_api` (проекты не импортируют его обратно): `etk_of(task)` — (документ ЭТК,
+    `OtkState`) с памятью доски, `item_state`/`items_mode`/`vswr_progress`/`control_text` — те же функции, что у групп."""
+    etk_of: Callable[[Any], tuple[Mapping[str, Any], Any]]
+    item_state: Callable[[Any, QcReview | None], str]
+    items_mode: Callable[..., bool]
+    vswr_progress: Callable[..., dict | None]
+    control_text: Callable[[Mapping[str, Any]], str]
+
+
+def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UUID, Any],
                    per_task: Mapping[UUID, tuple], boxes: Sequence[Any], shipped: set[UUID],
-                   board_reviews: Sequence[QcReview], pending_rejected: Mapping[UUID, int]) -> dict[str, Any]:
+                   board_reviews: Sequence[QcReview], pending_rejected: Mapping[UUID, int],
+                   rules: BoardRules) -> dict[str, Any]:
     """`projects`, `today`, `batch_history` доски. `tasks`/`per_task`/`shipped` — уже прочитанное доской (без повторных
     запросов); недостающее дочитывается одним проходом: приёмки коробок (2 запроса), остальные задания проектов
-    (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос)."""
-    from app.modules.production.api import shipped_task_ids
-
-    from .coax_vswr_api import _task_etk
-    from .otk_sample import otk_state
-    from .qc_items_api import _control_text, item_state, items_mode, vswr_progress
-
+    (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос).
+    Проекты отбираются до свёртки: в доске остаются проекты, где есть задание доски или приёмка коробки за окно `since`;
+    сестёр читаем только им (`keep_project` потом убирает из них те, где ОТК нечего делать)."""
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
     with factory() as uow:
         loaded.recent = uow.qc.box_inspections(since=since)
@@ -257,10 +266,9 @@ def board_projects(factory, techcards, now: datetime, since: datetime, *, tasks:
         for task_id in ids:
             task = loaded.tasks[task_id]
             task_boxes, serials, reviews, _verdicts = loaded.per_task[task_id]
-            document = _task_etk(techcards, task)[0] if techcards is not None else {}
-            otk = otk_state(factory, task, document)
-            progress = vswr_progress(document, serials, {}, otk)
-            batch = not items_mode(document, serials, bool(reviews))
+            document, otk = rules.etk_of(task)
+            progress = rules.vswr_progress(document, serials, {}, otk)
+            batch = not rules.items_mode(document, serials, bool(reviews))
             handed = _latest(box.closed_at or box.created_at for box in task_boxes)
             if batch:
                 done = inspections_by_task.get(task_id, [])
@@ -269,6 +277,9 @@ def board_projects(factory, techcards, now: datetime, since: datetime, *, tasks:
                 pending = min(pending_rejected.get(task_id, 0), rejected)
                 waiting = 0 if task_id in loaded.shipped else sum(int(box.available) for box in task_boxes)
                 counts = counts_for_batch(task.quantity, waiting, accepted, rejected - pending, pending)
+                if task_id in loaded.shipped:  # склад отгрузил КБ мимо ОТК: нереализованные штуки приняты, не «не сдано»
+                    counts["accepted"] += counts["idle"]
+                    counts["idle"] = 0
                 last = _latest(item.inspected_at for item in done if item.accepted)
                 handed = handed or _latest(item.inspected_at for item in done)
             else:
@@ -276,7 +287,7 @@ def board_projects(factory, techcards, now: datetime, since: datetime, *, tasks:
                 queued = {serial.id for serial in (*queue.reviewed, *queue.waiting)} if task_id not in loaded.shipped else set()
                 states = []
                 for serial in sorted(serials, key=lambda item: item.position):
-                    state = serial_state(serial, queue.latest.get(serial.id), serial.id in queued, item_state)
+                    state = serial_state(serial, queue.latest.get(serial.id), serial.id in queued, rules.item_state)
                     if state == "idle" and task_id in loaded.shipped:
                         state = "accepted"  # склад отгрузил КБ мимо ОТК (`shipped_task_ids`): ждать проверки нечего
                     states.append(state)
@@ -285,7 +296,7 @@ def board_projects(factory, techcards, now: datetime, since: datetime, *, tasks:
                 last = _latest(r.disposed_at or r.decided_at for r in finals)
                 handed = handed or _latest(r.opened_at for r in reviews)
             kbs.append(kb_row(KbFacts(
-                task=task, counts=counts, control=" · ".join(p for p in (_control_text(document), otk.board_text) if p),
+                task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),
                 escalated=otk.escalated, vswr_mode=(progress or {}).get("mode") or "none",
                 vswr_norm=(progress or {}).get("norm_vswr_max"), batch=batch, handed_at=handed, last_accepted_at=last)))
         first = loaded.tasks[ids[0]] if ids else None

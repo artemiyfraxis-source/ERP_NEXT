@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QualityPage } from "./QualityPage";
 import { type Principal, type ProductionInstrument, type ProductionOperation, type ProductionTask, type QcPlan } from "./api";
 import type { QcBoardGroup } from "./qualityApi";
+import { normalizeProjectNumber } from "./projectNumber";
 
 const user = { id: "10000000-0000-0000-0000-000000000001", email: "u@example.test", name: "Сотрудник", department: "Производство" };
 // Access levels: the section «ОТК» (`quality`) holds the inspection and the instrument registry, «Ресурсное планирование»
@@ -135,7 +136,7 @@ function board(data: Data) {
   // Проект 591K.3 на доске: КБ1 партией — по коробкам, ждущим ОТК (как строит сервер: projects + today).
   const waiting = groups.filter((group) => group.kind === "batch");
   const counts = { items: 10, idle: 0, waiting: waiting.length ? 10 : 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0 };
-  const projects = waiting.length ? [{ project: branched.project, customer: "Заказчик", deadline: "2026-10-01", last_handed_at: waiting[0].handed_at, active: true, counts,
+  const projects = waiting.length ? [{ key: normalizeProjectNumber(branched.project), project: branched.project, customer: "Заказчик", deadline: "2026-10-01", last_handed_at: waiting[0].handed_at, active: true, counts,
     kbs: [{ task_id: branched.id, task_number: branched.number, kb: "КБ1", item: branched.item, name: branched.name, quantity: 10, handed_at: waiting[0].handed_at,
       control: "1 шт. на партию", escalated: false, vswr_mode: "none" as const, vswr_norm: null, batch: true, counts, last_accepted_at: null, done: false }] }] : [];
   return { groups, workshop_defects: (data.defects ?? []).length, expired_instruments: 0, accepted_days: 30, projects, today: { checked: 0, rejected: 0 }, batch_history: [] };

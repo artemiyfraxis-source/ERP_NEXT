@@ -10,12 +10,12 @@ const kb = (extra: Partial<QcProjectKb> = {}): QcProjectKb => ({
   control: "КСВН каждое", escalated: false, vswr_mode: "all", vswr_norm: 1.5, batch: false, counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }),
   last_accepted_at: null, done: false, ...extra,
 });
-const hot: QcProject = { project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: "2026-12-07T08:30:00+03:00", active: true,
+const hot: QcProject = { key: "831К.1", project: "831К.", customer: "Заказчик Север", deadline: "2026-12-12", last_handed_at: "2026-12-07T08:30:00+03:00", active: true,
   counts: counts({ items: 8, waiting: 4, accepted: 2, rejected: 1, rework: 1 }), kbs: [kb()] };
-const calm: QcProject = { project: "713К.4", customer: "", deadline: null, last_handed_at: null, active: true,
+const calm: QcProject = { key: "713К.4", project: "713К.4", customer: "", deadline: null, last_handed_at: null, active: true,
   counts: counts({ items: 6, waiting: 6 }), kbs: [kb({ task_id: "t2", kb: "КБ3", item: "713К.4..КБ3", name: "Жгут питания", vswr_mode: "none", counts: counts({ items: 6, waiting: 6 }) })] };
 const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
-const doneRecent: QcProject = { project: "708К.", customer: "Навигатор", deadline: null, last_handed_at: null, active: false, counts: counts({ items: 40, accepted: 39, scrapped: 1 }),
+const doneRecent: QcProject = { key: "708К.1", project: "708К.", customer: "Навигатор", deadline: null, last_handed_at: null, active: false, counts: counts({ items: 40, accepted: 39, scrapped: 1 }),
   kbs: [kb({ task_id: "t3", kb: "КБ1", item: "708К..КБ1", name: "FAKRA D", quantity: 40, done: true, last_accepted_at: daysAgo(2), counts: counts({ items: 40, accepted: 39, scrapped: 1 }) }),
     kb({ task_id: "t4", kb: "КБ2", item: "708К..КБ2", name: "FAKRA C старая", quantity: 10, done: true, last_accepted_at: daysAgo(20), counts: counts({ items: 10, accepted: 10 }) })] };
 

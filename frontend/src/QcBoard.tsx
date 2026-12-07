@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { normalizeProjectNumber } from "./projectNumber";
 import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcScanItem, type QcVswrProgress } from "./qualityApi";
@@ -73,7 +74,7 @@ function coaxProjects(tasks: VswrTaskListItem[], known: Set<string>): QcProject[
   for (const task of tasks) {
     if (known.has(task.id) || task.control.mode === "none") continue;
     const code = task.project ?? "";
-    const project = byProject.get(code) ?? { project: code, customer: "", deadline: null, last_handed_at: null, active: false, counts: { ...EMPTY_COUNTS }, kbs: [] };
+    const project = byProject.get(code) ?? { key: normalizeProjectNumber(code), project: code, customer: "", deadline: null, last_handed_at: null, active: false, counts: { ...EMPTY_COUNTS }, kbs: [] };
     project.kbs.push({ task_id: task.id, task_number: task.number, kb: kbName(task.item), item: task.item, name: task.name, quantity: task.quantity,
       handed_at: null, control: "", escalated: false, vswr_mode: task.control.mode as QcProjectKb["vswr_mode"],
       vswr_norm: task.norm.status === "ok" ? task.norm.vswr_max : null, batch: false,
@@ -143,17 +144,17 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
     const map = new Map<string, string>();
     for (const group of board.groups) {
       const numbers = group.items.map((item) => item.factory_number ?? "").join(" ");
-      if (group.task && numbers.trim()) map.set(group.task.project, `${map.get(group.task.project) ?? ""} ${numbers}`);
+      if (group.task && numbers.trim()) { const key = normalizeProjectNumber(group.task.project); map.set(key, `${map.get(key) ?? ""} ${numbers}`); }
     }
     return map;
   }, [board]);
   const needle = query.trim().toLocaleLowerCase("ru");
-  const shown = [...working, ...extra].filter((project) => !needle || [project.project, project.customer, serials.get(project.project) ?? "",
+  const shown = [...working, ...extra].filter((project) => !needle || [project.project, project.customer, serials.get(project.key) ?? "",
     ...project.kbs.map((kb) => `${kb.kb} ${kb.item} ${kb.name}`)].join(" ").toLocaleLowerCase("ru").includes(needle));
 
   function openMatch(match: QcScanItem) {
     setScan(""); setScanError(""); setMatches([]);
-    const project = projects.find((entry) => entry.project === match.project);
+    const project = projects.find((entry) => entry.key === normalizeProjectNumber(match.project));
     // «Поток» и изделие вне доски проектов — прежний путь: сразу проверка изделия в задании.
     if (flow || !project) onOpenTask(match.task_id, match.serial_id);
     else onOpenProject(project, match.serial_id);
