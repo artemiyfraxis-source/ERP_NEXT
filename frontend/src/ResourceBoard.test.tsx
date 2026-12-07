@@ -368,7 +368,7 @@ describe("доска «Ресурсное планирование»", () => {
   });
 
   it("взятая в работу доля не перетаскивается и не переносится", async () => {
-    const taken = task("1", "AAA", [{ ...placedOp, shares: [{ ...placedOp.shares[0], started_at: "2026-12-07T09:30:00" }] }, freeOp]);
+    const taken = task("1", "AAA", [{ ...placedOp, shares: [{ ...placedOp.shares![0], started_at: "2026-12-07T09:30:00" }] }, freeOp]);
     mount({ tasks: [taken] });
     const bar = await screen.findByRole("button", { name: /Опрессовка/ });
     expect(bar).toHaveAttribute("draggable", "false");
