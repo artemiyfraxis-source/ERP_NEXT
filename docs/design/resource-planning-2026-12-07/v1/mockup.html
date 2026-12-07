@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Ресурсное планирование — доска мастера, макет 07.12.2026</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --primary-soft: #e3f5f1; --primary-ink: #0b7a6c;
+  --accent: #f0f1f5; --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --warn-soft: #fff7e6; --danger-soft: #fdecea; --info: #1d4ed8; --info-soft: #eef4ff; --seg-bg: #e9eeee; --seg-fg: #4b5a58;
+  --table-head: #f3f6f6; --table-head-fg: #3d4a5c; --table-zebra: #f6f8f9; --sheet-line: #e7ebee; --idle: #cfd6d5;
+  --load-ok: #5fb8a9; --load-full: #d39a2c; --load-over: #c94b43; --off: #eef1f1;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); font-size: 14px; }
+.num, .tabular { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+button { font: inherit; cursor: pointer; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 6px 14px; font-weight: 600; font-size: 13px; line-height: 20px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+.small { padding: 3px 10px; font-size: 12px; }
+.link { border: 0; background: none; color: var(--primary-ink); font-weight: 600; padding: 0; font-size: 13px; }
+
+.shell { display: flex; min-height: 100vh; }
+.sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); padding: 18px 12px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 18px; }
+.brand-mark { width: 38px; height: 38px; border-radius: 12px; display: inline-grid; place-items: center; background: #dbff57; font-weight: 900; }
+.wordmark { font-size: 19px; letter-spacing: .08em; }
+.nav-group { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.nav-group h4 { margin: 0 0 6px 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; }
+.nav-item { display: block; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+.nav-item.active { color: var(--primary); background: #e0f5f2; box-shadow: inset 2px 0 var(--primary); font-weight: 500; }
+.workspace { flex: 1; min-width: 0; padding: 20px 24px 24px; }
+
+.page-head { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.page-head h1 { margin: 0; font-size: 20px; font-weight: 500; white-space: nowrap; }
+.page-head { flex-wrap: wrap; }
+@media (max-width: 1450px) { .cell .v span:not(.add):not(.free) { display: none; } .wk col.c-name { width: 156px; } }
+.page-head .right { margin-left: auto; display: flex; gap: 8px; }
+.seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); }
+.seg-tabs button { border: 0; border-radius: 9px; padding: 5px 12px; background: transparent; color: var(--seg-fg); font-size: 13px; font-weight: 600; }
+.seg-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,26,24,.12); }
+.seg-tabs.mini { padding: 3px; border-radius: 9px; } .seg-tabs.mini button { padding: 3px 10px; font-size: 12px; border-radius: 7px; }
+
+.board { display: grid; grid-template-columns: minmax(440px, 37%) 1fr; gap: 12px; align-items: start; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.p-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px; flex-wrap: wrap; min-height: 52px; }
+.p-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.p-head .sp { flex: 1; }
+.count { color: var(--muted-foreground); font-size: 13px; }
+.period { font-weight: 600; font-size: 13px; }
+
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 0 12px 8px; flex-wrap: wrap; }
+.search { flex: 1; min-width: 180px; height: 30px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; font-size: 13px; color: var(--muted-foreground); display: flex; align-items: center; }
+.fchip { border: 1px solid var(--border); background: var(--card); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--seg-fg); white-space: nowrap; }
+.fchip b { font-variant-numeric: tabular-nums; color: var(--foreground); margin-left: 2px; }
+.fchip.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-ink); }
+.fchip.zero { color: #9aa3a6; } .fchip.zero b { color: #9aa3a6; }
+
+/* Очередь операций */
+.q-wrap { border-top: 1px solid var(--border); max-height: max(640px, calc(100vh - 190px)); overflow: auto; border-radius: 0 0 10px 10px; }
+.q { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.q thead th { position: sticky; top: 0; z-index: 1; background: var(--table-head); color: var(--table-head-fg); font-weight: 500; font-size: 12px; text-align: left; padding: 0 6px; height: 28px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.q td { padding: 0 6px; height: 30px; border-bottom: 1px solid var(--sheet-line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q th.n, .q td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.q col.c-ck { width: 28px; } .q col.c-kb { width: 54px; } .q col.c-q { width: 44px; } .q col.c-h { width: 44px; } .q col.c-st { width: 100px; }
+.q tr.op:hover td { background: #eef6f4; cursor: pointer; }
+.q tr.op.sel td { background: var(--primary-soft); }
+.q tr.op.sel td:first-child { box-shadow: inset 3px 0 var(--primary); }
+.q tr.op.done td { color: #8a9396; }
+.q td.kb { font-weight: 700; }
+.q td.opn small { color: var(--muted-foreground); margin-left: 6px; font-size: 11px; }
+.ck { width: 15px; height: 15px; border: 1.5px solid #9aa6a8; border-radius: 4px; display: inline-block; vertical-align: middle; background: #fff; position: relative; }
+.ck.on { background: var(--primary); border-color: var(--primary); }
+.ck.on::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+tr.grp td { background: #fafbfb; height: 34px; border-bottom: 1px solid var(--border); border-top: 1px solid var(--border); }
+tr.grp .g { display: flex; align-items: center; gap: 8px; overflow: hidden; }
+tr.grp .tw { width: 14px; color: var(--muted-foreground); font-size: 11px; flex: none; }
+tr.grp .pn { font-weight: 700; }
+tr.grp .cu { color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+tr.grp .gr { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; font-size: 12px; }
+tr.grp.blocked td { background: #fbf6f5; }
+tr.grp.blocked .pn, tr.grp.blocked .cu { color: #7d8789; }
+tr.kbh td { height: 26px; background: #fff; font-size: 12px; color: var(--muted-foreground); }
+tr.kbh td b { color: var(--foreground); }
+tr.more td { height: 28px; color: var(--primary-ink); font-weight: 600; font-size: 12px; padding-left: 34px; }
+.tag { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+.t-danger { background: var(--danger-soft); color: var(--tone-danger); }
+.t-warn { background: var(--warn-soft); color: var(--tone-warn); }
+.t-info { background: var(--info-soft); color: var(--info); }
+.t-neutral { background: #eef0f2; color: #4b5563; }
+.t-ok { background: #ecfdf3; color: var(--tone-ok); }
+.dl { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dl.late { color: var(--tone-danger); } .dl.soon { color: var(--tone-warn); } .dl.ok { color: var(--muted-foreground); }
+.st-warn { color: var(--tone-warn); font-size: 12px; font-weight: 600; }
+.st-mute { color: var(--muted-foreground); font-size: 12px; }
+.who { font-size: 12px; }
+.who b { font-weight: 600; }
+.who small { color: var(--muted-foreground); font-size: 11px; }
+
+/* Неделя монтажников */
+.wk-wrap { border-top: 1px solid var(--border); overflow: auto; }
+.wk { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.wk col.c-name { width: 172px; } .wk col.c-off { width: 30px; }
+.wk thead th { background: var(--table-head); color: var(--table-head-fg); font-weight: 500; height: 40px; border-bottom: 1px solid var(--border); text-align: center; line-height: 15px; }
+.wk thead th b { display: block; font-size: 13px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.wk thead th.name { text-align: left; padding-left: 12px; }
+.wk thead th.today { color: var(--primary-ink); box-shadow: inset 0 -3px var(--primary); }
+.wk thead th.today b { color: var(--primary-ink); }
+.wk thead th.off b { color: #9aa3a6; }
+.wk tbody th { text-align: left; padding: 0 8px 0 12px; font-weight: 400; height: 44px; border-bottom: 1px solid var(--sheet-line); white-space: nowrap; overflow: hidden; }
+.wk tbody th b { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.wk tbody th small { color: var(--muted-foreground); font-size: 11px; }
+.wk tbody th small.no { color: var(--tone-danger); font-weight: 600; }
+.wk tbody th small.yes { color: var(--tone-ok); font-weight: 600; }
+.wk td { border-bottom: 1px solid var(--sheet-line); border-left: 1px solid var(--sheet-line); padding: 4px 6px; vertical-align: middle; height: 44px; }
+.wk td.off { background: repeating-linear-gradient(135deg, var(--off) 0 4px, #fff 4px 8px); }
+.wk td.today { background: #f4fbfa; }
+.cell { display: flex; flex-direction: column; gap: 3px; }
+.cell .v { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; font-size: 12px; }
+.cell .v b { font-weight: 600; }
+.cell .v span { color: var(--muted-foreground); }
+.bar { height: 6px; border-radius: 3px; background: #eceff0; overflow: hidden; display: flex; }
+.bar i { display: block; height: 100%; }
+.bar i.ok { background: var(--load-ok); } .bar i.full { background: var(--load-full); } .bar i.over { background: var(--load-over); }
+.bar i.ghost { background: repeating-linear-gradient(135deg, var(--primary) 0 3px, #8fdccf 3px 6px); }
+.cell .free { color: #a2abad; }
+.cell .abs { color: var(--muted-foreground); font-style: italic; }
+.cell .over { color: var(--tone-danger); }
+tr.dim th, tr.dim td { opacity: .42; }
+td.cand { box-shadow: inset 0 0 0 1px #9fdcd2; cursor: pointer; }
+td.cand:hover { box-shadow: inset 0 0 0 2px var(--primary); }
+td.pick { box-shadow: inset 0 0 0 2px var(--primary); background: var(--primary-soft); }
+td.tail { background: #f0faf8; }
+.cell .add { color: var(--primary-ink); font-weight: 600; }
+.legend { display: flex; gap: 16px; padding: 8px 12px 12px; font-size: 12px; color: var(--muted-foreground); flex-wrap: wrap; align-items: center; }
+.legend i { display: inline-block; width: 18px; height: 6px; border-radius: 3px; margin-right: 6px; vertical-align: middle; }
+.legend i.hatch { height: 10px; background: repeating-linear-gradient(135deg, var(--off) 0 3px, #fff 3px 6px); border: 1px solid var(--border); }
+.machines { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.machines .tw { color: var(--muted-foreground); font-size: 11px; }
+
+/* День: часы */
+.dy { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.dy col.c-name { width: 172px; }
+.dy thead th { background: var(--table-head); color: var(--table-head-fg); font-weight: 500; height: 32px; border-bottom: 1px solid var(--border); text-align: left; padding-left: 4px; font-variant-numeric: tabular-nums; }
+.dy thead th.name { padding-left: 12px; }
+.dy thead th.lunch { background: repeating-linear-gradient(135deg, var(--off) 0 4px, var(--table-head) 4px 8px); }
+.dy tbody th { text-align: left; padding: 0 8px 0 12px; font-weight: 400; height: 46px; border-bottom: 1px solid var(--sheet-line); white-space: nowrap; }
+.dy tbody th b { display: block; font-size: 13px; font-weight: 600; }
+.dy tbody th small { color: var(--muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dy td.lane { position: relative; border-bottom: 1px solid var(--sheet-line); padding: 0; height: 46px;
+  background-image: linear-gradient(to right, var(--sheet-line) 1px, transparent 1px); background-size: calc(100% / 9) 100%; }
+.dy td.lane .lunch { position: absolute; top: 0; bottom: 0; left: calc(100% / 9 * 4); width: calc(100% / 9); background: repeating-linear-gradient(135deg, var(--off) 0 4px, #fff 4px 8px); }
+.blk { position: absolute; top: 5px; bottom: 5px; border-radius: 6px; padding: 3px 6px; font-size: 11px; line-height: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 1px solid; }
+.blk b { display: block; font-size: 11px; }
+.blk.a { background: #e3f5f1; border-color: #9fdcd2; color: #0b4f46; }
+.blk.b { background: #eef4ff; border-color: #bcd0fb; color: #1e3a8a; }
+.blk.c { background: #fff7e6; border-color: #f0cf8c; color: #7a4a06; }
+.blk.run { box-shadow: inset 3px 0 var(--primary); }
+.blk.late { background: var(--danger-soft); border-color: #f5b5ae; color: var(--tone-danger); }
+.nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--tone-danger); z-index: 2; }
+.absent { position: absolute; inset: 6px 4px; border-radius: 6px; background: repeating-linear-gradient(135deg, var(--off) 0 4px, #fff 4px 8px); color: var(--muted-foreground); font-style: italic; font-size: 12px; display: flex; align-items: center; padding-left: 8px; }
+
+/* Панель назначения */
+.assign { position: sticky; bottom: 0; margin-top: 12px; background: var(--card); border: 1px solid var(--primary); border-radius: 10px; box-shadow: 0 -4px 16px rgba(0,26,24,.08); padding: 12px 16px; display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center; }
+.assign .what { font-size: 13px; }
+.assign .what b { font-size: 14px; }
+.assign .row { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12px; }
+.field .in { border: 1px solid var(--border); border-radius: 8px; height: 30px; padding: 0 10px; display: inline-flex; align-items: center; color: var(--foreground); font-size: 13px; font-variant-numeric: tabular-nums; background: #fff; }
+.field .in.sel::after { content: "▾"; margin-left: 8px; color: var(--muted-foreground); font-size: 10px; }
+.assign .acts { display: flex; gap: 8px; grid-row: span 2; }
+.assign .acts .primary { padding: 8px 18px; font-size: 14px; }
+.okline { color: var(--tone-ok); font-size: 12px; font-weight: 600; }
+.warnline { color: var(--tone-warn); font-size: 12px; font-weight: 600; }
+.banner-ok { background: #ecfdf3; border: 1px solid #b7e4c7; color: var(--tone-ok); border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; margin-bottom: 12px; display: flex; gap: 12px; align-items: center; }
+.empty { padding: 32px 16px; text-align: center; color: var(--muted-foreground); font-size: 13px; }
+.empty b { display: block; color: var(--foreground); font-size: 14px; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark">F</span><span class="wordmark">FRAXIS</span></div>
+    <div class="nav-group"><h4>Производство</h4>
+      <div class="nav-item">Проекты</div><div class="nav-item active">Ресурсное планирование</div><div class="nav-item">Мастер участка</div>
+      <div class="nav-item">ОТК</div><div class="nav-item">Стенд ВАЦ</div></div>
+    <div class="nav-group"><h4>Склад</h4>
+      <div class="nav-item">Остатки</div><div class="nav-item">Комплектация</div><div class="nav-item">Отгрузка</div></div>
+    <div class="nav-group"><h4>Справочники</h4>
+      <div class="nav-item">Техкарты</div><div class="nav-item">Средства измерений</div></div>
+  </aside>
+  <main class="workspace" id="app"></main>
+</div>
+<script>
+const S = new URLSearchParams(location.search).get("s") || "board";
+const fmt = (n) => String(Math.round(n * 10) / 10).replace(".", ",");
+
+/* Монтажники ЦАР. load — часы по дням пн..пт (07.12–11.12); "о" — отпуск. skill — допуск на опрессовку (выбранная группа). */
+const PEOPLE = [
+  { n: "Петров Алексей", load: [7.5, 8, 6, 3, 0], skill: true },
+  { n: "Смирнова Елена", load: [8, 0, 0, 2, 0], skill: true, rate: "1,2" },
+  { n: "Кузнецов Илья", load: [6, 6.5, 8, 8, 4], skill: true },
+  { n: "Соколова Мария", load: [9.5, 8, 4, 0, 0], skill: false },
+  { n: "Попов Дмитрий", load: ["о", "о", "о", "о", "о"], skill: true },
+  { n: "Лебедева Ольга", load: [4, 0, 0, 0, 0], skill: true },
+  { n: "Морозов Сергей", load: [8, 8, 8, 7, 6], skill: true },
+  { n: "Волкова Наталья", load: [3, 5, 0, 0, 0], skill: false },
+  { n: "Новиков Павел", load: [8, 2.5, 0, 0, 0], skill: true },
+  { n: "Фёдорова Татьяна", load: [0, 0, 0, 0, 0], skill: false },
+  { n: "Орлов Виктор", load: [5, 8, 8, 1, 0], skill: true },
+];
+const DAYS = [["07.12", "пн"], ["08.12", "вт"], ["09.12", "ср"], ["10.12", "чт"], ["11.12", "пт"], ["12.12", "сб", 1], ["13.12", "вс", 1]];
+const CAP = 8;
+if (S === "done") { PEOPLE[1].load = [8, 8, 4.5, 2, 0]; }
+const WIDE = innerWidth >= 2000;
+if (WIDE) {
+  DAYS.push(["14.12", "пн"], ["15.12", "вт"], ["16.12", "ср"], ["17.12", "чт"], ["18.12", "пт"], ["19.12", "сб", 1], ["20.12", "вс", 1]);
+  const W2 = [[6, 4, 0, 0, 0], [0, 0, 0, 0, 0], [3, 0, 0, 0, 0], [0, 0, 0, 0, 0], ["о", "о", "о", "о", "о"], [0, 0, 0, 0, 0], [5, 2, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]];
+  PEOPLE.forEach((p, i) => { p.load = [...p.load, 0, 0, ...W2[i]]; });
+}
+
+/* Очередь: проекты по сроку, внутри — операции без исполнителя. st: готовность к работе (только проблемы). */
+const PROJECTS = [
+  { p: "345К.3", c: "ООО «Хохланд Русланд»", dl: "16.09", dlc: "late", block: "СТОП", free: 6 },
+  { p: "345К.4", c: "ООО «Хохланд Русланд»", dl: "23.09", dlc: "late", block: "СТОП", free: 6 },
+  { p: "359К.2", c: "ООО «Криптомед»", dl: "30.09", dlc: "late", block: "СТОП", free: 5 },
+  { p: "97К.13", c: "ООО «АСЦН»", dl: "23.11", dlc: "late", block: "ОЖИД КОМПЛ", free: 4 },
+  { p: "663К.3", c: "ООО «НПК РТС»", dl: "07.12", dlc: "late", free: 14, hours: 21.5, open: true, kbs: [
+    { kb: "КБ1", q: 20, isNew: true, ops: [["Резка с разделкой", "CUT+2strip", 1.5], ["Опрессовка контактов", "CRIMP", 4], ["Сборка в корпус", "ASM", 3]] },
+    { kb: "КБ2", q: 20, st: ["warn", "нет ЭТК"], ops: [["Резка с разделкой", "CUT+2strip", 1.5], ["Пайка", "SOLD", 5]] },
+  ], more: 9 },
+  { p: "719К.3", c: "ООО «Райт Групп»", dl: "10.12", dlc: "soon", free: 4, hours: 6, open: true, kbs: [
+    { kb: "КБ1", q: 12, isNew: true, ops: [["Резка коаксиального кабеля", "CUT_COAX", 0.8], ["Разделка коаксиального кабеля", "STRIP_COAX", 1.6], ["Пайка центрального контакта", "SOLD_PIN", 2.4], ["Обжим оплётки", "CRIMP_SH", 1.2]] },
+  ] },
+  { p: "663К.2", c: "ООО «НПК РТС»", dl: "14.12", dlc: "ok", free: 103, hours: 146, open: true, kbs: [
+    { kb: "КБ7", q: 40, ops: [["Резка с разделкой", "CUT+2strip", 2.5], ["Опрессовка контактов", "CRIMP", 6], ["Сборка в корпус", "ASM", 4]], pick: true },
+    { kb: "КБ8", q: 40, st: ["mute", "ждёт этап 2"], ops: [["Маркировка", "MARK", 1.5], ["Термоусадка", "SHRINK", 2]] },
+  ], more: 98 },
+  { p: "708К.", c: "ООО «ЯНДЕКС.ИСПЫТАНИЯ»", dl: "—", dlc: "ok", block: "СТОП", free: 160 },
+];
+
+function chipsBar(onFilter) {
+  return `<div class="toolbar"><div class="search">№ проекта, КБ или операция</div>
+    <button class="fchip ${onFilter === "free" ? "on" : ""}">Без исполнителя <b>${S === "done" ? 100 : 103}</b></button>
+    <button class="fchip">Готово к запуску <b>56 КБ</b></button>
+    <button class="fchip zero">Просрочено <b>0</b></button>
+    <button class="fchip zero">Ждёт ОТК <b>0</b></button></div>`;
+}
+
+function queueRows(sel) {
+  let h = "";
+  for (const pr of PROJECTS) {
+    const blocked = Boolean(pr.block);
+    const open = pr.open && !(sel && pr.p !== "663К.2");
+    const tw = open ? "▾" : "▸";
+    const tone = pr.block === "СТОП" ? "t-danger" : "t-warn";
+    h += `<tr class="grp${blocked ? " blocked" : ""}"><td colspan="5"><div class="g"><span class="tw">${tw}</span>
+      <span class="pn">${pr.p}</span><span class="cu">${pr.c}</span>
+      <span class="gr">${pr.block ? `<span class="tag ${tone}">${pr.block}</span>` : ""}
+      <span class="muted num">${S === "done" && pr.p === "663К.2" ? 100 : pr.free} оп.${pr.hours ? ` · ${fmt(pr.hours)} ч` : ""}</span>
+      <span class="dl ${pr.dlc}">ДЛ ${pr.dl}</span>
+      ${!blocked ? `<button class="link">Автоплан</button>` : ""}</span></div></td></tr>`;
+    if (!open) continue;
+    for (const kb of pr.kbs) {
+      if (S === "done" && kb.pick) continue;
+      h += `<tr class="kbh"><td></td><td colspan="4"><b>${pr.p}.${kb.kb}</b> × ${kb.q} шт${kb.isNew ? ` · <span class="tag t-info">не запущено — задание создастся при назначении</span>` : ""}</td></tr>`;
+      kb.ops.forEach((op, i) => {
+        const on = sel && kb.pick;
+        const st = kb.st ? `<span class="st-${kb.st[0]}">${kb.st[1]}</span>` : `<span class="st-mute">—</span>`;
+        h += `<tr class="op${on ? " sel" : ""}"><td><span class="ck${on ? " on" : ""}"></span></td><td class="opn">${i + 1}. ${op[0]}</td><td class="n">${kb.q}</td><td class="n">${fmt(op[2])}</td><td>${st}</td></tr>`;
+      });
+    }
+    if (pr.more) h += `<tr class="more"><td colspan="5">ещё ${pr.more} операций ${pr.p} ▾</td></tr>`;
+  }
+  return h;
+}
+
+function queuePanel(sel) {
+  return `<section class="panel">
+    <div class="p-head"><h2>Операции к назначению</h2><span class="count">${S === "done" ? 100 : 103} без исполнителя · 8 проектов</span><span class="sp"></span></div>
+    ${chipsBar("free")}
+    <div class="q-wrap"><table class="q"><colgroup><col class="c-ck"><col><col class="c-q"><col class="c-h"><col class="c-st"></colgroup>
+      <thead><tr><th></th><th>Операция</th><th class="n">Шт</th><th class="n">Ч</th><th>Готовность</th></tr></thead>
+      <tbody>${queueRows(sel)}</tbody></table></div></section>`;
+}
+
+function loadCell(h, extra = "") {
+  if (h === "о") return `<div class="cell"><span class="abs">отпуск</span></div>`;
+  if (!h && !extra) return `<div class="cell"><div class="v"><span class="free">свободен</span></div><div class="bar"></div></div>`;
+  const cls = h > CAP ? "over" : h >= 7 ? "full" : "ok";
+  const w = Math.min(h, CAP) / CAP * 100;
+  return `<div class="cell"><div class="v"><b class="${h > CAP ? "over" : ""}">${fmt(h)} ч</b><span>${h > CAP ? "перегруз" : `своб. ${fmt(CAP - h)}`}</span></div>
+    <div class="bar"><i class="${cls}" style="width:${w}%"></i>${extra}</div></div>`;
+}
+
+function weekPanel(sel) {
+  let rows = "";
+  PEOPLE.forEach((p, idx) => {
+    const dim = sel && (!p.skill || p.load[0] === "о");
+    const nameLine = sel
+      ? (p.load[0] === "о" ? `<small>отпуск до 18.12</small>` : p.skill ? `<small class="yes">допуск есть${p.rate ? ` · скорость ×${p.rate}` : ""}</small>` : `<small class="no">нет допуска: опрессовка</small>`)
+      : `<small class="num">неделя: ${p.load[0] === "о" ? "отпуск" : fmt(p.load.slice(0, 5).reduce((a, b) => a + b, 0)) + " из 40 ч"}</small>`;
+    let cells = "";
+    DAYS.forEach((d, i) => {
+      if (d[2]) { cells += `<td class="off"></td>`; return; }
+      const h = p.load[i];
+      let cls = i === 0 ? "today" : "";
+      let html = loadCell(h);
+      if (sel && !dim && h !== "о" && i > 0) {
+        if (idx === 1 && i === 1) { cls = "pick"; html = `<div class="cell"><div class="v"><b>8 ч</b><span class="add">+8 ч</span></div><div class="bar"><i class="ghost" style="width:100%"></i></div></div>`; }
+        else if (idx === 1 && i === 2) { cls = "tail"; html = `<div class="cell"><div class="v"><b>4,5 ч</b><span class="add">+4,5 ч</span></div><div class="bar"><i class="ghost" style="width:56%"></i></div></div>`; }
+        else if (h < CAP) { cls += " cand"; }
+      }
+      cells += `<td class="${cls}">${html}</td>`;
+    });
+    rows += `<tr class="${dim ? "dim" : ""}"><th><b>${p.n}</b>${nameLine}</th>${cells}</tr>`;
+  });
+  const head = DAYS.map((d, i) => `<th class="${d[2] ? "off" : ""}${i === 0 ? " today" : ""}">${d[2] ? `<b>${d[0].slice(0, 2)}</b>${d[1]}` : `<b>${d[0]}</b>${d[1]}${i === 0 ? " · сегодня" : ""}`}</th>`).join("");
+  const cols = DAYS.map((d) => d[2] ? `<col class="c-off">` : `<col>`).join("");
+  return `<section class="panel">
+    <div class="p-head"><h2>Монтажники</h2><span class="count">ЦАР · 11</span>
+      <div class="seg-tabs mini" style="margin-left:8px"><button>ЦАР</button><button>ЖУК</button><button class="on">Все</button></div>
+      <span class="sp"></span><span class="period">${WIDE ? "7–20 декабря 2026" : "7–13 декабря 2026"}</span>
+      <div class="seg-tabs mini"><button class="on">${WIDE ? "2 недели" : "Неделя"}</button><button>День</button></div>
+      <button class="secondary small">←</button><button class="secondary small">Сегодня</button><button class="secondary small">→</button></div>
+    <div class="wk-wrap"><table class="wk"><colgroup><col class="c-name">${cols}</colgroup>
+      <thead><tr><th class="name">${sel ? "Кому — нажмите день" : "Монтажник"}</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="legend"><span><i style="background:var(--load-ok)"></i>до 7 ч</span><span><i style="background:var(--load-full)"></i>7–8 ч</span><span><i style="background:var(--load-over)"></i>больше смены</span>
+      ${sel ? `<span><i style="background:repeating-linear-gradient(135deg,var(--primary) 0 3px,#8fdccf 3px 6px)"></i>выбранное</span>` : ""}<span><i class="hatch"></i>выходной</span><span class="muted">смена 08:00–17:00, обед 12:00–13:00 · 8 ч</span></div>
+    <div class="machines"><span class="tw">▸</span><b>Загрузка станков</b><span class="muted">ОБ.019 — 62 % недели · ОБ.099 — 18 % · Godex — 9 %</span></div>
+  </section>`;
+}
+
+function dayPanel() {
+  const hours = ["08", "09", "10", "11", "12", "13", "14", "15", "16"];
+  const pct = (t) => (t - 8) / 9 * 100;
+  const B = [
+    [[8, 12, "a", "663К.2.КБ5", "Опрессовка контактов", "run"], [13, 17, "b", "663К.2.КБ5", "Сборка в корпус"]],
+    [],
+    [[8, 12, "a", "663К.2.КБ4", "Пайка", "run"], [13, 15.5, "c", "663К.2.КБ4", "Маркировка"]],
+    [[8, 12, "late", "663К.2.КБ3", "Опрессовка · затянулось +1,5 ч"], [13, 17, "b", "663К.2.КБ3", "Сборка в корпус"]],
+    "о",
+    [],
+    [[8, 12, "a", "663К.2.КБ6", "Опрессовка контактов"], [13, 17, "a", "663К.2.КБ6", "Опрессовка контактов"]],
+    [[9, 12, "b", "663К.2.КБ1", "Термоусадка"], [13, 15, "b", "663К.2.КБ1", "Маркировка"]],
+    [[8, 10.5, "c", "663К.2.КБ2", "Резка с разделкой"]],
+    [],
+    [[8, 12, "a", "663К.2.КБ9", "Пайка"], [13, 17, "a", "663К.2.КБ9", "Пайка"]],
+  ];
+  let rows = "";
+  PEOPLE.forEach((p, i) => {
+    const b = B[i];
+    let lane = `<div class="lunch"></div>`;
+    if (b === "о") lane += `<div class="absent">отпуск до 18.12</div>`;
+    else b.forEach((x) => { lane += `<div class="blk ${x[2]}${x[5] ? " " + x[5] : ""}" style="left:calc(${pct(x[0])}% + 2px);width:calc(${pct(x[1]) - pct(x[0])}% - 4px)"><b>${x[3]}</b>${x[4]}</div>`; });
+    const sum = b === "о" ? 0 : b.reduce((a, x) => a + (x[1] - x[0]) - (x[0] < 12 && x[1] > 13 ? 1 : 0), 0);
+    rows += `<tr><th><b>${p.n}</b><small>${b === "о" ? "отпуск" : sum ? `${fmt(sum)} из 8 ч` : "свободен весь день"}</small></th><td class="lane" colspan="9">${lane}</td></tr>`;
+  });
+  return `<section class="panel">
+    <div class="p-head"><h2>Монтажники</h2><span class="count">ЦАР · 11</span>
+      <div class="seg-tabs mini" style="margin-left:8px"><button>ЦАР</button><button>ЖУК</button><button class="on">Все</button></div>
+      <span class="sp"></span><span class="period">вторник, 08.12.2026</span>
+      <div class="seg-tabs mini"><button>Неделя</button><button class="on">День</button></div>
+      <button class="secondary small">←</button><button class="secondary small">Сегодня</button><button class="secondary small">→</button></div>
+    <div class="wk-wrap"><table class="dy"><colgroup><col class="c-name">${hours.map(() => "<col>").join("")}</colgroup>
+      <thead><tr><th class="name">Монтажник</th>${hours.map((h) => `<th class="${h === "12" ? "lunch" : ""}">${h}:00</th>`).join("")}</tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <div class="legend"><span><i style="background:#9fdcd2"></i>опрессовка, пайка</span><span><i style="background:#bcd0fb"></i>сборка, термоусадка</span><span><i style="background:#f0cf8c"></i>резка, маркировка</span><span><i style="background:#f5b5ae"></i>затянулось</span><span><i style="background:var(--primary);width:3px"></i>взял в работу</span><span class="muted">Перетащите блок, чтобы сдвинуть время или передать другому</span></div>
+  </section>`;
+}
+
+function assignBar() {
+  return `<div class="assign">
+    <div class="row what"><b>Выбрано 3 операции · 663К.2.КБ7 × 40 шт · 12,5 ч</b><span class="muted">Резка с разделкой → Опрессовка контактов → Сборка в корпус</span></div>
+    <div class="acts"><button class="secondary">Снять выбор</button><button class="primary">Назначить Смирновой Е. с 08.12</button></div>
+    <div class="row">
+      <span class="field">Кому<span class="in sel">Смирнова Елена</span></span>
+      <span class="field">Штук<span class="in sel">все 40</span></span>
+      <span class="field">Начало<span class="in sel">вт 08.12 08:00</span></span>
+      <span class="field">Конец<span class="in">ср 09.12 13:30</span></span>
+      <span class="okline">Станок резки ОБ.019 свободен 08.12 08:00–10:30</span>
+    </div></div>`;
+}
+
+function head(extra = "") {
+  return `<div class="page-head"><h1>Ресурсное планирование</h1>
+    <div class="seg-tabs"><button>Сегодня</button><button class="on">Доска</button><button>Загрузка</button><button>Норма и факт</button><button>Очередь резки</button><button>Паспорта</button></div>
+    <div class="right"><button class="secondary">Простои</button><button class="secondary">Календарь цеха</button><button class="secondary">Компетенции</button></div></div>${extra}`;
+}
+
+const app = document.getElementById("app");
+if (S === "board") app.innerHTML = head() + `<div class="board">${queuePanel(false)}${weekPanel(false)}</div>`;
+if (S === "pick") app.innerHTML = head() + `<div class="board">${queuePanel(true)}${weekPanel(true)}</div>${assignBar()}`;
+if (S === "done") app.innerHTML = head(`<div class="banner-ok">Назначено Смирновой Е.: 663К.2.КБ7 × 40 — 3 операции, 08.12 08:00 – 09.12 13:30<button class="link">Отменить</button></div>`) + `<div class="board">${queuePanel(false)}${weekPanel(false)}</div>`;
+if (S === "day") app.innerHTML = head() + `<div class="board">${queuePanel(false)}${dayPanel()}</div>`;
+if (S === "empty") app.innerHTML = head() + `<div class="board"><section class="panel"><div class="p-head"><h2>Операции к назначению</h2><span class="count">0</span></div>
+  <div class="empty"><b>Все операции распределены</b>Новые появятся здесь сами, когда технолог выдаст ЭТК на КБ.<br><br><button class="secondary">Показать распределённые</button></div></section>${weekPanel(false)}</div>`;
+</script>
+</body>
+</html>
