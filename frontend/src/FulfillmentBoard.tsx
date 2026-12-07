@@ -1,0 +1,280 @@
+import { useMemo, useState, type ReactNode } from "react";
+import type { FulfillmentRequest } from "./api";
+import { formatDay, formatDayMonth } from "./format";
+import { issuable } from "./FulfillmentPage";
+import { CardMenu } from "./IntakeBoardView";
+import {
+  absentPositions, buildBoard, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, isOverdue, kbList, kbName, kbRow, lastAbsentDay,
+  PAGE_SIZE, progressOf, requestMatches, columnOf, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
+} from "./fulfillmentBoardModel";
+import "./productionIntake.css";
+import "./fulfillmentBoard.css";
+
+/* Доска вместо плиток на «Запросах на комплектацию» и «Выдаче со списанием» (владелец 07.12.2026, макеты в
+   docs/design/kitting-board-2026-12-07): колонки по стадиям, карточка — проект в колонке. Клик по карточке открывает окно
+   с карточкой проекта; кнопки на карточке делают следующий шаг или открывают окно на нужной КБ. Классы доски — из
+   productionIntake.css («Приёмка с производства»), свои — fulfillmentBoard.css. */
+
+const DEFAULT_PLACE = "Зона выдачи";
+const ROWS_SHOWN = 6;
+/** Подгруппы колонки «Набирается» экрана выдачи; «Не начата» свёрнута, пока владелец не раскроет. */
+const GIVE_GROUPS: Array<{ id: string; title: string }> = [
+  { id: "part", title: "Можно выдать часть" }, { id: "soon", title: "Скоро к выдаче" }, { id: "idle", title: "Не начата" },
+];
+
+export interface OpenOptions { tab?: string; issue?: boolean }
+export interface BoardActions {
+  open: (card: BoardCard, options?: OpenOptions) => void;
+  complete: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  sendOut: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  issuePicked: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  archive: () => void;
+}
+interface Ctx extends BoardActions { mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean }
+
+function Bar({ done, absent, total }: { done: number; absent: number; total: number }) {
+  const pct = (value: number) => `${total ? Math.min(100, (value / total) * 100) : 0}%`;
+  return <div className="fb-bar" role="img" aria-label={`набрано ${done} из ${total}${absent ? `, нет на складе ${absent}` : ""}`}>
+    <span className="fb-bar-done" style={{ width: pct(done) }} /><span className="fb-bar-absent" style={{ width: pct(absent) }} />
+  </div>;
+}
+
+function Rows({ children, more }: { children: ReactNode; more: number }) {
+  return <>
+    <table className="kb-list"><tbody>{children}</tbody></table>
+    {more > 0 && <div className="kb-more">ещё {more} КБ</div>}
+  </>;
+}
+
+const Row = ({ kb, value, pills }: { kb: string; value?: ReactNode; pills?: ReactNode }) =>
+  <tr><td className="kb">{kb}</td><td className="n">{value}</td><td className="st">{pills}</td></tr>;
+
+function Pill({ tone, children }: { tone: "ok" | "warn" | "wait" | "danger" | "info"; children: ReactNode }) {
+  return <span className={`pill ${tone}`}>{children}</span>;
+}
+
+/** КБ с недобором: «КБ3  12/14  [ждут ГРН 2] [нет 1]». */
+function PickRows({ card }: { card: BoardCard }) {
+  const open = card.requests.map(kbRow).filter((row) => row.waiting + row.absent > 0);
+  return <Rows more={Math.max(0, open.length - ROWS_SHOWN)}>{open.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
+    value={`${row.done}/${row.total}`}
+    pills={<>{row.waiting > 0 && <Pill tone="warn">ждут ГРН {row.waiting}</Pill>}{row.absent > 0 && <Pill tone="danger">нет {row.absent}</Pill>}</>} />)}</Rows>;
+}
+
+function Act({ ctx, tone, onClick, children }: { ctx: Ctx; tone: "primary" | "secondary"; onClick: () => void; children: ReactNode }) {
+  return <div className="card-act"><button type="button" className={`board-card-act ${tone}`} disabled={ctx.busy}
+    onClick={(event) => { event.stopPropagation(); onClick(); }}>{children}</button></div>;
+}
+
+function Deadline({ card, now }: { card: BoardCard; now: Date }) {
+  // Срок заявки — про набор и выдачу; у выданного в цех и вернувшегося он больше ничего не значит.
+  if (!card.deadline || card.column === "inShop" || card.column === "returned") return null;
+  const tone = dueTone(card.deadline, now);
+  return <span className={`fb-due${tone ? ` ${tone}` : ""}`} title={`Срок заявки: ${formatDay(card.deadline)}`}>срок {formatDayMonth(card.deadline)}</span>;
+}
+
+/** Компактная карточка в одну строку: закрытая и «на выдаче». */
+function CompactLine({ card, ctx, tail }: { card: BoardCard; ctx: Ctx; tail: string }) {
+  const names = [...new Set(card.requests.map(kbName))];
+  return <article className="board-card is-closed" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
+    <div className="board-card-head">
+      {card.column === "closed" ? <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span> : <span className="board-card-closed tone-ok" role="img" title="На выдаче" aria-label="На выдаче">✓</span>}
+      <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={`${card.title} · ${kbList(names, 99)}${tail ? ` · ${tail}` : ""}`}
+        onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
+        <strong>{card.title}</strong><span className="board-card-customer"> · {kbList(names)}{tail ? ` · ${tail}` : ""}</span></button>
+      <CardMenu items={[{ label: "Открыть", run: () => ctx.open(card) }]} label={card.title} />
+    </div>
+  </article>;
+}
+
+function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
+  const rows = card.requests.map(kbRow);
+  const names = (list: FulfillmentRequest[]) => kbList(list.map(kbName), 4);
+  const positions = rows.reduce((sum, row) => sum + row.total, 0);
+  const firstTab = card.requests[0]?.id;
+  switch (card.column) {
+    case "notStarted":
+      return <>
+        <div className="board-card-kb">{card.requests.length} КБ · {positions} поз.</div>
+        {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Набрать…</Act>}
+      </>;
+    case "picking": {
+      const progress = progressOf(card.requests);
+      const complete = completeRows(rows);
+      const finishable = ctx.mode === "pick" ? complete.map((row) => row.request) : [];
+      const part = card.bucket === "part" ? card.requests : [];
+      return <>
+        <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
+        <Bar {...progress} />
+        {ctx.mode === "pick" && <>
+          <PickRows card={card} />
+          {complete.length > 0 && <div className="kb-more">{complete.length > 4 ? `набраны ${complete.length} КБ` : `${kbList(complete.map((row) => row.kb), 4)} ${complete.length > 1 ? "набраны" : "набран"} полностью`}</div>}
+          {ctx.canEdit && finishable.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.complete(card, finishable)}>Укомплектован {names(finishable)}</Act>}
+          {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Продолжить набор…</Act>}
+        </>}
+        {ctx.mode === "give" && ctx.canHandout && part.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.issuePicked(card, part)}>Выдать набранное…</Act>}
+      </>;
+    }
+    case "waiting": {
+      const progress = progressOf(card.requests);
+      const lack = absentPositions(card.requests);
+      const last = lastAbsentDay(card.requests);
+      return <>
+        <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
+        <Bar {...progress} />
+        <PickRows card={card} />
+        <div className="todo danger">
+          <span className="todo-who">Нет на складе{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
+          {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span></div>)}
+          {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
+        </div>
+      </>;
+    }
+    case "picked": {
+      const places = [...new Set(card.requests.map((request) => request.handout_place || DEFAULT_PLACE))];
+      return <>
+        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb} value={`${row.total} поз.`} />)}</Rows>
+        <div className="fb-place">Место выдачи: <b>{places.length === 1 ? places[0] : "по КБ разное"}</b>{" "}
+          {ctx.canEdit && <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.open(card, { tab: firstTab }); }}>другое</button>}</div>
+        {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.sendOut(card, card.requests)}>Отправить на выдачу {names(card.requests)}</Act>}
+      </>;
+    }
+    case "toIssue": {
+      const ready = card.requests.filter(issuable);
+      return <>
+        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb} value={`${row.total} поз.`}
+          pills={row.request.status === "Готов к выдаче" ? <Pill tone="ok">{row.request.handout_location || "на выдаче"}</Pill>
+            : <Pill tone="wait">{row.request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />)}</Rows>
+        {ctx.canHandout && ready.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card, { issue: true })}>Выдать {names(ready)}…</Act>}
+      </>;
+    }
+    case "inShop":
+      return <>
+        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
+          value={row.request.at_issued ? `выдана ${formatDayMonth(row.request.at_issued)}` : "выдана"}
+          pills={row.request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />)}</Rows>
+        {ctx.canHandout && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card, { tab: firstTab })}>Комплект вернулся…</Act>}
+      </>;
+    case "returned":
+      return <>
+        <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
+          value={row.request.at_returned ? `вернулась ${formatDayMonth(row.request.at_returned)}` : "вернулась"}
+          pills={row.request.return_location ? <Pill tone="wait">{row.request.return_location}</Pill> : undefined} />)}</Rows>
+        {ctx.canHandout && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card, { tab: firstTab })}>Разнести возврат…</Act>}
+      </>;
+    default:
+      return null;
+  }
+}
+
+function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
+  if (card.column === "closed") {
+    const last = card.requests.map((request) => request.at_closed ?? "").sort().pop() ?? "";
+    return <CompactLine card={card} ctx={ctx} tail={last ? formatDayMonth(last) : ""} />;
+  }
+  if (card.bucket === "handout") {
+    const place = [...new Set(card.requests.map((request) => request.handout_location).filter(Boolean))].join(", ");
+    return <CompactLine card={card} ctx={ctx} tail={place} />;
+  }
+  return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
+    <div className="board-card-head">
+      <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={card.title} onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
+        <strong>{card.title}</strong></button>
+      <Deadline card={card} now={ctx.now} />
+      <CardMenu items={[{ label: "Открыть", run: () => ctx.open(card) }]} label={card.title} />
+    </div>
+    <Body card={card} ctx={ctx} />
+  </article>;
+}
+
+/** Первые 20 карточек группы, дальше «ещё N · показать». */
+function Cards({ cards, ctx }: { cards: BoardCard[]; ctx: Ctx }) {
+  const [shown, setShown] = useState(PAGE_SIZE);
+  const rest = cards.length - shown;
+  return <>
+    {cards.slice(0, shown).map((card) => <BoardCardView key={card.id} card={card} ctx={ctx} />)}
+    {rest > 0 && <button type="button" className="board-more" onClick={() => setShown(shown + PAGE_SIZE)}>ещё {rest} · показать</button>}
+  </>;
+}
+
+function Group({ id, title, tone, cards, ctx, folded, toggle }: {
+  id: string; title: string; tone?: string; cards: BoardCard[]; ctx: Ctx; folded: boolean; toggle: (id: string) => void;
+}) {
+  const kbs = cards.reduce((sum, card) => sum + card.requests.length, 0);
+  return <div className="board-group">
+    <button type="button" className={`board-group-head${tone ? ` ${tone}` : ""}`} aria-expanded={!folded} onClick={() => toggle(id)}>
+      <span aria-hidden="true">{folded ? "▸" : "▾"}</span>
+      <span className="board-group-text">{title} · {cards.length}<span className="muted"> · {kbs} КБ</span></span></button>
+    {!folded && <Cards cards={cards} ctx={ctx} />}
+  </div>;
+}
+
+function Column({ info, cards, ctx, filtered, folded, toggle }: {
+  info: ColumnInfo; cards: BoardCard[]; ctx: Ctx; filtered: boolean; folded: Record<string, boolean>; toggle: (id: string) => void;
+}) {
+  const kbs = cards.reduce((sum, card) => sum + card.requests.length, 0);
+  // Поиск или фильтр раскрывают свёрнутую по умолчанию «Не начата»: иначе найденное прячется за счётчиком.
+  const fold = (id: string) => folded[`${info.id}:${id}`] ?? (id === "idle" && !filtered);
+  const grouped = (): ReactNode => {
+    if (ctx.mode === "pick" && info.id === "notStarted") {
+      return DEADLINE_GROUPS.map((group) => ({ group, list: cards.filter((card) => deadlineGroup(card.deadline, ctx.now) === group.id) })).filter((item) => item.list.length)
+        .map(({ group, list }) => <Group key={group.id} id={`${info.id}:${group.id}`} title={group.title} tone={group.id === "overdue" ? "is-late" : undefined} cards={list} ctx={ctx}
+          folded={fold(group.id)} toggle={toggle} />);
+    }
+    if (ctx.mode === "give" && info.id === "picking") {
+      return GIVE_GROUPS.map((group) => ({ group, list: cards.filter((card) => card.bucket === group.id) })).filter((item) => item.list.length)
+        .map(({ group, list }) => <Group key={group.id} id={`${info.id}:${group.id}`} title={group.title} cards={list} ctx={ctx} folded={fold(group.id)} toggle={toggle} />);
+    }
+    if (ctx.mode === "pick" && info.id === "picked") {
+      const main = cards.filter((card) => card.bucket !== "handout");
+      const out = cards.filter((card) => card.bucket === "handout");
+      return <>
+        {main.length > 0 && <Cards cards={main} ctx={ctx} />}
+        {out.length > 0 && <Group id={`${info.id}:handout`} title="На выдаче" cards={out} ctx={ctx} folded={fold("handout")} toggle={toggle} />}
+      </>;
+    }
+    return <Cards cards={cards} ctx={ctx} />;
+  };
+  return <section className={`board-column${info.context ? " is-context" : ""}`} data-column={info.id} aria-label={info.title}>
+    <header className="board-column-head">
+      <h2>{info.title}</h2>
+      <span className="board-count">{cards.length}<span className="muted"> · {kbs} КБ</span></span>
+    </header>
+    <div className="fb-hint muted">{info.hint}</div>
+    <div className="board-column-body">
+      {cards.length ? grouped() : <div className="board-empty muted">{filtered ? "Ничего не найдено." : info.empty}</div>}
+      {info.id === "closed" && <button type="button" className="board-journal link-button" onClick={ctx.archive}>Старше 30 дней — в архиве</button>}
+    </div>
+  </section>;
+}
+
+export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHandout, initialQuery, ...actions }: BoardActions & {
+  mode: BoardMode; requests: FulfillmentRequest[]; loaded: boolean; busy: boolean; canEdit: boolean; canHandout: boolean; initialQuery: string;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const [late, setLate] = useState(false);
+  const [folded, setFolded] = useState<Record<string, boolean>>({});
+  // «Сейчас» меняется со списком заявок: срок «сегодня» не залипает на открытой с вечера вкладке после обновления.
+  const now = useMemo(() => new Date(), [requests]);
+  const matched = useMemo(() => requests.filter((request) => requestMatches(request, query)), [requests, query]);
+  // Столько карточек, сколько покажет доска после клика по чипу.
+  const overdue = useMemo(() => Object.values(buildBoard(mode, matched.filter((request) => isOverdue(request, now)), now)).reduce((sum, cards) => sum + cards.length, 0),
+    [matched, mode, now]);
+  const board = useMemo(() => buildBoard(mode, late ? matched.filter((request) => isOverdue(request, now)) : matched, now), [mode, matched, late, now]);
+  const filtered = Boolean(query.trim() || late);
+  const ctx: Ctx = { ...actions, mode, now, busy, canEdit, canHandout };
+  const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !(current[id] ?? id.endsWith(":idle")) }));
+  const columns = COLUMNS[mode];
+
+  return <div className="board fb" data-mode={mode}>
+    <div className="board-tools">
+      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <button type="button" className={`board-chip${late ? " on" : ""}`} aria-pressed={late} onClick={() => setLate(!late)}>Просрочено {overdue}</button>
+      {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setLate(false); }}>Сбросить</button>}
+    </div>
+    {!loaded ? <div className="empty">Загружаю…</div>
+      : <div className="board-columns fb-columns" style={{ "--fb-cols": columns.length } as React.CSSProperties}>
+        {columns.map((info) => <Column key={info.id} info={info} cards={board[info.id as ColumnId]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle} />)}
+      </div>}
+  </div>;
+}

@@ -1,5 +1,5 @@
 import { usePurposeLabel } from "./purposeLabels";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import {
   ApiError,
@@ -18,6 +18,8 @@ import { openPrintSheet } from "./print";
 import { PageWindow } from "./PageWindow";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
+import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
+import { columnOf } from "./fulfillmentBoardModel";
 import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates. */
@@ -85,9 +87,6 @@ function stageChips(mode: keyof typeof MODES | undefined, stages: string[]): Sta
   return mode === "pick" ? [{ label: TO_PICK_LABEL, stages: TO_PICK_STAGES, hint: "Не начата и недоукомплектован" }, ...single] : single;
 }
 
-function sameStages(a: string[], b: string[]) {
-  return a.length === b.length && a.every((item) => b.includes(item));
-}
 const ALL_STAGES = ["Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче", "КБ Выдана", "КБ Возвращена"];
 
 type Mutate = (requestId: string, operation: () => Promise<unknown>) => Promise<void>;
@@ -100,7 +99,7 @@ export function projectOf(request: Pick<FulfillmentRequest, "purpose" | "project
 }
 
 /** issKb_: the КБ of a request inside its project (second part of НАЗНАЧЕНИЕ), otherwise its number. */
-function kbOf(request: FulfillmentRequest) {
+export function kbOf(request: FulfillmentRequest) {
   const kb = String(request.purpose ?? "").split(" · ")[1] || request.number;
   return request.kind === "extra" ? `${kb} · довыдача ${request.number}` : kb;
 }
@@ -115,7 +114,7 @@ export function closedLine(line: FulfillmentLine) {
   return isOffBook(line) || (Boolean(line.lot) && picked(line) >= Number(line.requirement));
 }
 
-function openLines(request: FulfillmentRequest) {
+export function openLines(request: FulfillmentRequest) {
   return (request.lines ?? []).filter((line) => !closedLine(line));
 }
 
@@ -172,7 +171,8 @@ function day(value?: string | null) {
   return match ? `${match[3]}.${match[2]}.${match[1]}` : value ?? "";
 }
 
-// The screen opens as tiles (SUPPLYMAP issRender); «Таблицей» is remembered per browser, and a blocked storage keeps tiles.
+// The screen opens as the board («Доска», formerly tiles — the stored value stays "tiles"); «Таблица» is remembered per
+// browser, and a blocked storage keeps the board.
 const VIEW_KEY = "erp.fulfillment.view";
 
 function savedView(): "tiles" | "table" {
@@ -191,114 +191,7 @@ function saveView(view: "tiles" | "table") {
   }
 }
 
-// «Выдача со списанием» opens on what is to be handed out or taken back (owner, 10.10.2026), not on «Все»; the chips
-// there pick several stages at once, and the choice is remembered per browser like the view.
-export const GIVE_DEFAULT_STAGES = [...PICKED_STAGES, "КБ Возвращена"];
-const GIVE_STAGES_KEY = "erp.fulfillment.give.stages";
-
-function savedGiveStages(): string[] {
-  try {
-    const raw = window.localStorage.getItem(GIVE_STAGES_KEY);
-    const parsed: unknown = raw === null ? null : JSON.parse(raw);
-    if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) return GIVE_DEFAULT_STAGES;
-    // Saved before the two stages became one: a chip ticked on one of them is ticked on both.
-    return parsed.some((item) => PICKED_STAGES.includes(item)) ? [...new Set([...parsed, ...PICKED_STAGES])] : parsed;
-  } catch {
-    return GIVE_DEFAULT_STAGES;
-  }
-}
-
-function saveGiveStages(stages: string[]) {
-  try {
-    window.localStorage.setItem(GIVE_STAGES_KEY, JSON.stringify(stages));
-  } catch {
-    // Blocked storage: the choice lives until the page is reloaded.
-  }
-}
-
-/** issMatch_: every word of the search is found in the number, purpose, requester or stage. */
-function issMatch(request: FulfillmentRequest, query: string) {
-  return matchesWords([request.number, request.purpose, request.requester, request.status, stageLabel(request.status)], query);
-}
-
-function createdDay(value?: string | null) {
-  const date = new Date(value ?? "");
-  return Number.isNaN(date.getTime()) ? day(value) : date.toLocaleDateString("ru-RU");
-}
-
-/** The stage chips of a tile with their counts; the two «Укомплектован» statuses are one chip, the place — of a single request. */
-function StageChips({ counts, place }: { counts: Map<string, number>; place?: string | null }) {
-  const merged = new Map<string, number>();
-  for (const [status, count] of counts) {
-    const key = status === AT_HANDOUT ? PICKED : status;
-    merged.set(key, (merged.get(key) ?? 0) + count);
-  }
-  const only = counts.size === 1 ? [...counts.keys()][0] : "";
-  return <div className="kit-chips">{[...merged].map(([status, count]) => <span key={status} className="iss-chip-wrap">
-    <RequestStatus status={only || status} place={only ? place : null} />
-    {count > 1 && <small className="t-sub">×{count}</small>}
-  </span>)}</div>;
-}
-
-type TileItem = { project: string; requests: FulfillmentRequest[] } | { project: ""; request: FulfillmentRequest };
-
-/* issRender: tiles, not a table (owner 22.09.2026 «карточки топ»). A request is created per КБ, so the requests of one
-   project are one tile that opens the project card; a manual request without a project keeps its own tile. The order
-   is the sheet's (creation), a project standing where its first request stands. */
-function RequestTiles({ requests, openProject, openRequest }: {
-  requests: FulfillmentRequest[];
-  openProject: (project: string) => void;
-  openRequest: (id: string) => void;
-}) {
-  const purposeText = usePurposeLabel();
-  const items: TileItem[] = [];
-  const byProject = new Map<string, { project: string; requests: FulfillmentRequest[] }>();
-  for (const request of requests) {
-    const project = projectOf(request);
-    if (!project) { items.push({ project: "", request }); continue; }
-    let group = byProject.get(project);
-    if (!group) { group = { project, requests: [] }; byProject.set(project, group); items.push(group); }
-    group.requests.push(request);
-  }
-  const tile = (key: string, title: string, open: () => void, body: ReactNode) =>
-    <div key={key} className="tile iss-tile" role="button" tabIndex={0} title={title} onClick={open}
-      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } }}>
-      <div className="tile-body">{body}</div>
-    </div>;
-
-  return <div className="tiles iss-tiles">{items.map((item) => {
-    if ("request" in item) {
-      const request = item.request;
-      const count = (request.lines ?? []).length;
-      return tile(request.id, `Открыть заявку ${request.number}`, () => openRequest(request.id), <>
-        <div className="t-row"><strong className="t-h">{request.number}</strong><span className="t-sub">{createdDay(request.created_at)}</span></div>
-        <StageChips counts={new Map([[request.status, 1]])} place={request.handout_location} />
-        <div className="t-in">{purposeText(request.purpose) || "—"}</div>
-        {request.shortfall && <div className="t-warn">недобор: {request.shortfall}</div>}
-        <div className="t-sub">{request.requester}{request.deadline ? ` · до ${day(request.deadline)}` : ""}{count ? ` · позиций ${count}` : ""}</div>
-      </>);
-    }
-    const counts = new Map<string, number>();
-    const who = new Set<string>();
-    let count = 0;
-    let deadline = "";
-    for (const request of item.requests) {
-      counts.set(request.status, (counts.get(request.status) ?? 0) + 1);
-      if (request.requester) who.add(request.requester);
-      count += (request.lines ?? []).length;
-      if (request.deadline && (!deadline || request.deadline < deadline)) deadline = request.deadline;
-    }
-    const short = item.requests.filter((request) => request.shortfall).length;
-    // «Сборки:» as a caption: a bare list of КБ read like an error (owner 22.09.2026), though it is the order's make-up.
-    return tile(`project:${item.project}`, `Открыть проект ${item.project}`, () => openProject(item.project), <>
-      <div className="t-row"><strong className="t-h">{item.project}</strong><span className="t-sub">сборок: {item.requests.length}</span></div>
-      <StageChips counts={counts} />
-      <div className="t-in">Сборки: {item.requests.map(kbOf).join(" · ")}</div>
-      {short > 0 && <div className="t-warn">с недобором: {short} из {item.requests.length}</div>}
-      <div className="t-sub">{[...who].join(", ")}{deadline ? ` · до ${day(deadline)}` : ""}{count ? ` · позиций ${count}` : ""}</div>
-    </>);
-  })}</div>;
-}
+type Win = { project: string; requestId: string; tab?: string; issue?: boolean };
 
 export function FulfillmentPage({ principal, mode }: { principal: Principal; mode?: keyof typeof MODES }) {
   const purposeText = usePurposeLabel();
@@ -306,21 +199,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const [byProject, setByProject] = useState(false);
   const [project, setProject] = useState<string | null>(null);
   const [view, setView] = useState(savedView);
-  const [query, setQuery] = useState(() => urlParam("q"));  // from «Поиск по ERP» (28.10.2026): its word, every stage
-  // The chosen stage chips; empty — «Все». The handout screen picks several, the others one.
-  const [picked, setPicked] = useState<string[]>(() => (urlParam("q") ? [] : mode === "give" ? savedGiveStages() : mode === "pick" ? TO_PICK_STAGES : []));
-  const multi = mode === "give";
-  function choose(next: string[]) {
-    setPicked(next);
-    if (multi) saveGiveStages(next);
-  }
-  // The picking screen always opens on «К набору»; its chips are exclusive, «Все» clears them.
-  function toggle(item: StageChip) {
-    if (!multi) return choose(sameStages(picked, item.stages) ? [] : item.stages);
-    const on = item.stages.some((stage) => picked.includes(stage));
-    choose(on ? picked.filter((value) => !item.stages.includes(value)) : [...picked, ...item.stages]);
-  }
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [query] = useState(() => urlParam("q"));  // from «Поиск по ERP» (28.10.2026): its word opens the board searched
+  const [win, setWin] = useState<Win | null>(null);
+  const [issuingId, setIssuingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [fromCalc, setFromCalc] = useState(false);
   const [requests, setRequests] = useState<FulfillmentRequest[]>([]);
@@ -363,19 +244,6 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
 
   useEffect(() => { void reload(); }, []);
 
-  // «Выдача» must not open on empty stages while requests wait (audit В-1): once, after the first load, when the chosen
-  // stages hold nothing, pick the stages that do — «Готов к выдаче» first. Not saved: a later visit decides again.
-  const giveSettled = useRef(false);
-  useEffect(() => {
-    if (!loaded || !multi || giveSettled.current) return;
-    giveSettled.current = true;
-    const stagesIn = MODES.give.stages;
-    const have = stagesIn.filter((stage) => requests.some((request) => request.status === stage));
-    if (!have.length || picked.some((stage) => have.includes(stage))) return;
-    // One chip for both «Укомплектован» statuses: a kit of either brings both along.
-    setPicked(have.some((stage) => PICKED_STAGES.includes(stage)) ? [...new Set([...have, ...PICKED_STAGES])] : have);
-  }, [loaded, multi, requests, picked]);
-
   const mutate: Mutate = async (requestId, operation) => {
     if (busy) return;
     setBusy(requestId);
@@ -401,7 +269,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     mutate,
   };
 
-  // issFilterRender_: one chip per stage of the screen with its count; the archive splits into its two closings.
+  // issFilterRender_: the table keeps the stage presets with their counts; the archive splits into its two closings.
   const chips: StageChip[] = archive ? ARCHIVE.map((stage) => ({ label: stage, stages: [stage] })) : stageChips(mode, stages ?? ALL_STAGES);
   const presets = chips.map((chip) => ({
     label: chip.label,
@@ -427,70 +295,84 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     { key: "waiting", title: "Ждут ГРН", numeric: true, value: (request) => openLines(request).length },
   ];
 
-  // The project card shows the requests of the chosen chip only, like its tile does.
-  const projectRequests = project ? requests.filter((request) => projectOf(request) === project && inScreenIgnoringStage(request) && (archive || mode !== "pick" || !picked.length || picked.includes(request.status))) : [];
+  // The project card shows every active request of the project, on the board window and from the table alike.
+  const activeOf = (name: string) => requests.filter((request) => projectOf(request) === name && !ARCHIVE.includes(request.status));
   // Прод 719К.2: отменённая КБ пропадала из карточки проекта без следа — в активной карточке она остаётся серой плашкой.
-  const projectCancelled = project && !archive ? requests.filter((request) => projectOf(request) === project && request.status === "Отменена") : [];
-  function inScreenIgnoringStage(request: FulfillmentRequest) {
-    // portalIssueProject reads active or archive requests, not one stage.
-    return archive ? ARCHIVE.includes(request.status) : !ARCHIVE.includes(request.status);
-  }
+  const cancelledOf = (name: string) => archive ? [] : requests.filter((request) => projectOf(request) === name && request.status === "Отменена");
 
   function switchView(next: "tiles" | "table") {
     setView(next);
     saveView(next);
   }
 
-  // issFilterRender_: the chips count what the search left, not what the chip itself narrows to.
-  const found = shown.filter((request) => issMatch(request, query));
-  const tiled = picked.length ? found.filter((request) => picked.includes(request.status)) : found;
-  const opened = openId ? requests.find((request) => request.id === openId) : undefined;
-  const allLast = mode === "pick" && !archive;
-  const allChip = <button type="button" className={`calendar-chip${picked.length ? "" : " active"}`} aria-pressed={!picked.length} onClick={() => choose([])}>Все · {found.length}</button>;
+  const boardOn = Boolean(mode) && !archive && view === "tiles";
+  const boardCount = useMemo(() => {
+    if (!mode) return 0;
+    const now = new Date();
+    return requests.filter((request) => columnOf(mode, request, now)).length;
+  }, [mode, requests]);
   const emptyText = archive ? "В архиве пусто." : screen?.empty ?? "Заявок на выдачу нет. Они появятся из состава производственного комплекта.";
+
+  /* Board actions. A card is a project in a column: its buttons either act on the requests of the card in one go
+     (one confirmation, requests one after another, one reload) or open the project window on the right КБ. */
+  async function eachRequest(list: FulfillmentRequest[], done: string, run: (request: FulfillmentRequest) => Promise<unknown>) {
+    const finished: string[] = [];
+    for (const request of list) {
+      try {
+        await run(request);
+        finished.push(kbOf(request));
+      } catch (reason) {
+        // Some kits already moved: show them before the error says which one stopped.
+        if (finished.length || (reason instanceof ApiError && reason.status === 409)) await reload();
+        throw new Error(`${finished.length ? `${done}: ${finished.join(", ")}. ` : ""}${kbOf(request)}: ${reason instanceof Error ? reason.message : "не выполнено"}`);
+      }
+    }
+    return { message: `${done}: ${finished.join(", ")}` };
+  }
+  const boardActions: BoardActions = {
+    open: (card, options) => setWin({ project: card.project, requestId: card.requests[0].id, tab: options?.tab, issue: options?.issue }),
+    complete: (card, list) => {
+      if (!window.confirm(`Укомплектован: ${list.map(kbOf).join(", ")}\n\nКомплект собран полностью. Отдать его в цех — отдельной кнопкой «Отправить на выдачу».`)) return;
+      void mutate(`batch:${card.id}`, () => eachRequest(list, "Укомплектованы", (request) => fulfillmentApi.complete(request.id, request.version)));
+    },
+    sendOut: (card, list) => void mutate(`batch:${card.id}`, () => eachRequest(list, "Отправлены на выдачу",
+      (request) => fulfillmentApi.ready(request.id, request.version, request.handout_place || DEFAULT_HANDOUT_PLACE))),
+    issuePicked: (card, list) => { if (list.length === 1) setIssuingId(list[0].id); else boardActions.open(card); },
+    archive: () => { setWin(null); setArchive(true); },
+  };
+
+  const winRequest = win ? requests.find((request) => request.id === win.requestId) : undefined;
+  // Карточка «Закрыто» — проект, у которого всё закрыто: окно показывает его закрытые заявки (довыдача, печать).
+  const winActive = win?.project ? activeOf(win.project) : [];
+  const winProject = win?.project && !winActive.length ? requests.filter((request) => projectOf(request) === win.project && request.status === "Готово") : winActive;
+  const issuing = issuingId ? requests.find((request) => request.id === issuingId) : undefined;
 
   return (
     <section className="page">
       <header className="page-head">
-        <h1>{screen?.title ?? "Выдача в цех"}</h1><span className="page-count">{mode === "pick" && view === "tiles" ? tiled.length : shown.length}</span>
+        <h1>{screen?.title ?? "Выдача в цех"}</h1><span className="page-count">{boardOn ? boardCount : shown.length}</span>
+        {mode && !archive && <div className="seg-tabs" role="tablist" aria-label="Вид экрана">
+          <button type="button" role="tab" aria-selected={view === "tiles"} className={view === "tiles" ? "on" : undefined} onClick={() => switchView("tiles")}>Доска</button>
+          <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : undefined} onClick={() => switchView("table")}>Таблица</button>
+        </div>}
         <div className="page-actions">
-        {mode && <button className={archive ? "secondary small active" : "secondary small"} onClick={() => { setArchive((value) => !value); setPicked(archive && mode === "pick" ? TO_PICK_STAGES : []); setOpenId(null); }}>{archive ? "Активные" : "Архив"}</button>}
+        {mode && <button className={archive ? "secondary small active" : "secondary small"} onClick={() => { setArchive((value) => !value); setWin(null); }}>{archive ? "Активные" : "Архив"}</button>}
         {canEdit && mode !== "give" && !archive && <button className="primary small" onClick={() => { setCreating((value) => !value); setFromCalc(false); }}>+ Заявка</button>}
         {canEdit && mode !== "give" && !archive && <button className="secondary small" onClick={() => { setFromCalc((value) => !value); setCreating(false); }}>Заявка по расчёту</button>}
-        <button className="secondary small" onClick={() => switchView(view === "tiles" ? "table" : "tiles")}>{view === "tiles" ? "Таблицей" : "Плитками"}</button>
         </div>
       </header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {notice && <div className="success-banner" role="status">{notice}</div>}
       {fromCalc && <CalcRequestForm onClose={() => setFromCalc(false)} onCreated={async () => { setFromCalc(false); await reload(); }} />}
       {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async () => { setCreating(false); await reload(); }} />}
-      {project && <ProjectPanel project={project} requests={projectRequests} cancelled={projectCancelled} onClose={() => setProject(null)} busyId={busy} {...cardProps} />}
-      {!project && view === "tiles" && (opened
-        ? <div className="fulfillment-open">
-          <button className="secondary small" onClick={() => setOpenId(null)}>← К заявкам</button>
-          <FulfillmentCard key={`${opened.id}:${opened.version}`} request={opened} busy={busy === opened.id} {...cardProps} />
-        </div>
-        : <>
-          <div className="filters table-toolbar">
-            <div className="table-search"><input className="search" type="search" aria-label={`Поиск: ${screen?.title ?? "Заявки на выдачу"}`} placeholder="Поиск: проект, КБ, заявка, заявитель…" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
-          </div>
-          <div className="calendar-chips" role="group" aria-label="Стадии">
-            {!allLast && allChip}
-            {chips.map((item) => {
-              const on = multi ? item.stages.some((stage) => picked.includes(stage)) : sameStages(picked, item.stages);
-              return <button type="button" key={item.label} title={item.hint} className={`calendar-chip${on ? " active" : ""}`} aria-pressed={on} onClick={() => toggle(item)}>{item.label} · {found.filter((request) => item.stages.includes(request.status)).length}</button>;
-            })}
-            {allLast && allChip}
-          </div>
-          {tiled.length
-            ? <RequestTiles requests={tiled} openProject={setProject} openRequest={setOpenId} />
-            : <div className="empty">{!loaded ? "Загружаю…" : query ? "Ничего не нашлось." : !shown.length ? emptyText : allLast && sameStages(picked, TO_PICK_STAGES) ? "Набирать нечего: заявок «Не начата» и «Недоукомплектован» нет." : picked.length ? `На ${picked.length > 1 ? "стадиях" : "стадии"} ${picked.map((item) => `«${stageLabel(item)}»`).join(", ")} заявок нет.` : emptyText}</div>}
-        </>)}
-      {!project && view === "table" && <DataTable
+      {project && <ProjectPanel project={project} requests={activeOf(project)} cancelled={cancelledOf(project)} onClose={() => setProject(null)} busyId={busy} {...cardProps} />}
+      {!project && boardOn && mode && <FulfillmentBoard mode={mode} requests={requests} loaded={loaded} busy={Boolean(busy)} canEdit={canEdit} canHandout={canHandout}
+        initialQuery={query} {...boardActions} />}
+      {!project && !boardOn && <DataTable
         key={archive ? "archive" : "active"}
         rows={shown}
         defaultPreset={defaultPreset}
-        allLast={allLast}
+        allLast={mode === "pick" && !archive}
         columns={columns}
         rowKey={(request) => request.id}
         label={screen?.title ?? "Заявки на выдачу"}
@@ -504,6 +386,15 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         </>}
         renderDetail={(request) => <FulfillmentCard key={`${request.id}:${request.version}`} request={request} busy={busy === request.id} {...cardProps} />}
       />}
+      {win && (win.project ? winProject.length > 0 : Boolean(winRequest)) && <PageWindow label={win.project || winRequest!.number} close={() => setWin(null)} width={1100}>
+        <div className="fb-window-head"><button type="button" className="secondary small" onClick={() => setWin(null)}>Закрыть</button></div>
+        {win.project
+          ? <ProjectPanel project={win.project} requests={winProject} cancelled={cancelledOf(win.project)} onClose={() => setWin(null)} inWindow
+            initialTab={win.tab} openIssue={win.issue} busyId={busy} {...cardProps} />
+          : <FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} busy={busy === winRequest!.id} {...cardProps} />}
+      </PageWindow>}
+      {issuing && <IssuePickedWindow request={issuing} place={issuing.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === issuing.id} close={() => setIssuingId(null)}
+        onIssue={() => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version)); }} />}
     </section>
   );
 }
@@ -521,14 +412,20 @@ type CardProps = {
 
 /* portalIssueProject: requests are created one per КБ; the project card glues them on reading — «Весь заказ» (every
    position across the КБ, picked / needed per КБ) and a tab per КБ with the ordinary request card. */
-function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, ...cardProps }: CardProps & {
+function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWindow = false, initialTab, openIssue = false, ...cardProps }: CardProps & {
   project: string;
   requests: FulfillmentRequest[];
   cancelled?: FulfillmentRequest[];
   onClose: () => void;
   busyId: string;
+  /** Inside the board's window: the window has its own close, «← К заявкам» goes. */
+  inWindow?: boolean;
+  /** The request to open on (its КБ tab); «Весь заказ» otherwise. */
+  initialTab?: string;
+  /** Start with the «Выдать комплекты» chooser open. */
+  openIssue?: boolean;
 }) {
-  const [tab, setTab] = useState("all");
+  const [tab, setTab] = useState(initialTab ?? "all");
   const current = requests.find((request) => request.id === tab);
   const positions = useMemo(() => {
     const groups = new Map<string, { article: string; name: string; links: string[]; unit: string; need: number; got: number; off: number; absent: number; remaining: number; kb: Map<string, { request: FulfillmentRequest; need: number; got: number; off: number; absent: number; remaining: number }> }>();
@@ -586,7 +483,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, ...c
   // Both actions go through the page's mutate: one busy lock, the banner, the reload; a 409 reloads and says so.
   const runBulk = (operation: () => Promise<{ message: string }>) => void cardProps.mutate(`project:${project}`, operation);
   // «Выдать…» (owner 06.10.2026): the whole order or the КБ ticked, in one call; the chooser closes once it went through.
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState(openIssue);
   const canGive = cardProps.canHandout && cardProps.showGive;
   const canIssue = canGive && requests.some(issuable);
   const issuableRequests = requests.filter(issuable);
@@ -608,7 +505,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, ...c
     <div className="procurement-title">
       <div><strong>Проект {project}</strong><small>КБ: {requests.length}{gone.length ? ` · отменено: ${gone.length}` : ""} · набрано {done} из {positions.length} поз. по заказу</small></div>
       <div className="fulfillment-head-actions">
-        <button className="secondary" onClick={onClose}>← К заявкам</button>
+        {!inWindow && <button className="secondary" onClick={onClose}>← К заявкам</button>}
       </div>
     </div>
     {choosing && canIssue && <IssueChooser
