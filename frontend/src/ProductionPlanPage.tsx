@@ -15,6 +15,10 @@ import { MachineLoadGrid } from "./MachineLoad";
 import { PeopleLoadGrid } from "./PeopleLoad";
 import { PlanBaseline } from "./PlanBaseline";
 import { EMPTY, formatDate, formatDayMonth } from "./format";
+import { PageWindow } from "./PageWindow";
+import { DowntimeReport } from "./DowntimeReport";
+import { ProductionNormFact } from "./ProductionNormFact";
+import { ShopWorkloadView } from "./ShopWorkload";
 import { PlanLoadSheet, periodWords, type SheetMark } from "./PlanLoadSheet";
 
 const emptyPlan: ProductionPlanResult = { blockers: [], stages: [], review_values: [], rows: [] };
@@ -38,6 +42,7 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showDowntime, setShowDowntime] = useState(false);
   const canEdit = canAct(principal, "production");
 
   async function reload() {
@@ -139,5 +144,18 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         ? <div className="empty">Загрузка станков недоступна: {loadError}</div>
         : <MachineLoadGrid holidays={holidays} shift={shift} week={week} onWeekChange={setWeek} refreshKey={planVersion} />}
     </section>
+
+    {canSee(principal, "production") && <section className="panel plan-load" aria-label="Загрузка в нормочасах">
+      <div className="plan-section-head"><h2>Загрузка в нормочасах</h2></div>
+      <ShopWorkloadView />
+    </section>}
+
+    {canSee(principal, "production") && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}
+
+    {canSee(principal, "production") && <section className="panel plan-load" aria-label="Простои">
+      <div className="plan-section-head"><h2>Простои</h2>
+        <button type="button" className="small" onClick={() => setShowDowntime(true)}>Открыть отчёт</button></div>
+    </section>}
+    {showDowntime && canSee(principal, "production") && <PageWindow label="Простои" dismissable close={() => setShowDowntime(false)}><DowntimeReport close={() => setShowDowntime(false)} /></PageWindow>}
   </section>;
 }
