@@ -310,13 +310,13 @@ def test_the_defects_table_guards_its_rows_and_the_downgrade_keeps_them(tmp_path
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     path = tmp_path / "qc-defects.db"
     config = _config(path)
-    command.upgrade(config, "0245_cutting_line_progress")
+    command.upgrade(config, "0246_archive_factory_numbers")
     engine = create_engine(f"sqlite+pysqlite:///{path.as_posix()}")
     try:
         seed(engine, rows=2)
     finally:
         engine.dispose()
-    command.upgrade(config, "0246_qc_review_defects")
+    command.upgrade(config, "0247_qc_review_defects")
     insert = ("INSERT INTO production_qc_review_defects (id, review_id, position, code, name, defect_class, location) "
               "VALUES (?, ?, ?, ?, ?, ?, ?)")
     with sqlite3.connect(path) as db:
@@ -336,16 +336,16 @@ def test_the_defects_table_guards_its_rows_and_the_downgrade_keeps_them(tmp_path
                 db.execute(insert, (uuid4().hex, *bad))
         db.commit()
     with pytest.raises(RuntimeError, match="откат потерял бы"):
-        command.downgrade(config, "0245_cutting_line_progress")
+        command.downgrade(config, "0246_archive_factory_numbers")
     with sqlite3.connect(path) as db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("DELETE FROM production_qc_reviews WHERE id = ?", (review,))   # ON DELETE CASCADE
         assert db.execute("SELECT count(*) FROM production_qc_review_defects").fetchone()[0] == 0
         db.commit()
-    command.downgrade(config, "0245_cutting_line_progress")
+    command.downgrade(config, "0246_archive_factory_numbers")
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT name FROM sqlite_master WHERE name = 'production_qc_review_defects'").fetchall() == []
-    command.upgrade(config, "0246_qc_review_defects")
+    command.upgrade(config, "0247_qc_review_defects")
 
 
 def _border(task, position):

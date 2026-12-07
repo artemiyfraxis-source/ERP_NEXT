@@ -9,8 +9,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "0246_qc_review_defects"
-down_revision: str | None = "0245_cutting_line_progress"
+revision: str = "0247_qc_review_defects"
+down_revision: str | None = "0246_archive_factory_numbers"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False
