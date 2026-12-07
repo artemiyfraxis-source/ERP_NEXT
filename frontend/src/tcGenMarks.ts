@@ -195,7 +195,7 @@ export function markRowsFromConfig(config: unknown): MarkRow[] {
   // Метки TP80E (владелец 07.12) — у их печати (KD_PRINT_KEY), материал строки — «Термотрубка TP80E (авто Ø)»; встают на своё
   // место среди меток формы (`row`), длина по умолчанию (`autoLen`) не запоминается.
   const marks: Array<Record<string, unknown>> = [...marksOf((item) => item.type === "insMark")];
-  marksOf((item) => item.opKey === KD_PRINT_KEY).map((mark) => ({ ...mark, tp80e: true }))
+  marksOf((item) => item.opKey === KD_PRINT_KEY).map((mark): Record<string, unknown> => ({ ...mark, tp80e: true }))
     .sort((a, b) => (Number.isInteger(a.row) ? Number(a.row) : Infinity) - (Number.isInteger(b.row) ? Number(b.row) : Infinity))
     .forEach((mark) => { marks.splice(Number.isInteger(mark.row) ? Math.min(Number(mark.row), marks.length) : marks.length, 0, mark); });
   if (!marks.some((mark) => mark && (mark.text || mark.target))) return [];
