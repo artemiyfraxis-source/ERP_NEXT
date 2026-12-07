@@ -1,7 +1,7 @@
 /** Схема ПФ из данных доски: блоки (операции-ПФ) со входами, уровни сети, «кому быстрее всего». Чистые функции, без React.
  *  Время — миллисекунды эпохи; расчёт окон — те же функции, что у доски мастера (loadWindow / firstFreeStart / workFinish). */
 import type { BoardTask, ProductionShare, ProductionSkill } from "./api";
-import { firstFreeStart, loadWindow, workFinish, type LoadClock } from "./MasterBoard";
+import { firstFreeStart, loadWindow, workFinish, type LoadClock } from "./masterBoardModel";
 import type { PfCandidate, PfKey, PfNode, PfSlot, PfState, PlanContext } from "./resourceBoardTypes";
 
 /** Ключ ПФ операции задания (id операции) или будущего задания (`techcard_id:position`). */
