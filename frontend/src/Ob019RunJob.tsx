@@ -63,6 +63,9 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
   inventory: string; run: MachineRun; manual: ManualJob | null; onDone: (text: string) => void; onCancel: () => void;
 }) {
   const counted = run.done !== null && run.stage !== "reset" && run.stage !== "nolink";
+  // Without a fresh machine count (also a lost continuation) the operator says how many were cut — the server requires it.
+  const needCount = run.kind === "cutting" && (run.count_known === false || run.lost === true);
+  const [cut, setCut] = useState("");
   const [good, setGood] = useState(counted ? String(run.done) : "");
   const [defect, setDefect] = useState("0");
   const [reason, setReason] = useState("");
@@ -73,7 +76,8 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
   const isManual = run.kind === "manual";
   const goodValue = whole(good);
   const defectValue = defect.trim() ? whole(defect) : 0;
-  const problem = !isManual ? ""
+  const cutValue = whole(cut);
+  const problem = !isManual ? (needCount && cutValue === null ? "Укажите, сколько нарезано, шт" : "")
     : !manual ? "Работа не найдена — обновите карточку"
       : goodValue === null ? "Укажите годные, шт"
         : defectValue === null ? "Брак — целое число"
@@ -87,7 +91,7 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
       const answer = await machineControlApi.closeRun(inventory, isManual && manual
         ? { run_id: run.id, version: manual.version, good: goodValue ?? 0, defect: defectValue ?? 0, defect_reason: reason,
           material, material_note: note }
-        : { run_id: run.id });
+        : { run_id: run.id, ...(needCount && cutValue !== null ? { counted: cutValue } : {}) });
       const total = answer.run.machine_count;
       onDone(isManual
         ? `Работа ${manual?.number ?? ""} завершена: годных ${goodValue}${total === null ? ", количество вручную" : ""}`
@@ -122,8 +126,11 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
       {material === "not_issued" && <label className="wide"><span>Почему не списывать</span>
         <input value={note} maxLength={300} onChange={(event) => setNote(event.target.value)} /></label>}
     </div> : run.kind === "wire" ? <p className="machine-muted">Результат сохранится в журнале станка.</p>
-      : <p className="machine-muted">Материалы не двигаются: число попадёт в «Сдать группу» в «Мои задания», там его
-      подтверждают годными и браком.</p>}
+      : <>
+        {needCount && <label className="machine-input"><span className="machine-input-label">Сколько нарезано, шт</span>
+          <input inputMode="numeric" autoComplete="off" value={cut} onChange={(event) => setCut(event.target.value)} /></label>}
+        <p className="machine-muted">Материалы не двигаются: число попадёт в «Сдать группу» в «Мои задания», там его
+      подтверждают годными и браком.</p></>}
     {problem && <p className="warning-inline">{problem}</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="machine-actions">

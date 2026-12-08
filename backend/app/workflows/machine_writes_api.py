@@ -511,8 +511,8 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
     after part of it was cut asks only for the rest (`planned` − `done`): `done` is what the queue shows as «сделано» —
     every run of the job on this machine (production/machine_runs.cut_by_job), the open one, closed ones (a job
     interrupted at 20 of 50 asks 30) and a lost re-send; a finished job asks 0 and every write path refuses it
-    (`refuse_when_done`). A count the machine cannot tell (counter reset or unread under a run) — 0: the whole job,
-    the operator corrects «Тираж» by hand, as before."""
+    (`refuse_when_done`). A run whose count the machine cannot tell (counter reset or unread) adds nothing to `done`
+    and sets `done_unknown`: the plan's «Тираж» is then not written without the operator's own (`refuse_when_unknown`)."""
     length = _length(length_text)
     group = _group(session, group_id)
     nominal = group_nominal(group.recipe or {})
@@ -522,20 +522,25 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
                          nominal.partial_back, _conductor(_wires(session), nominal.wire))
     rows, missing, blocking = _plan_rows(session, link, nominal, length, JOB_RECIPE_KEYS)
     planned = _quantity(session, group.id, length)
-    done = _cut(session, link, group, length, now) if now else 0
+    cut = _cut(session, link, group, length, now) if now else {"done": 0, "unknown": False, "frozen": 0}
+    done = cut["done"]
     quantity = max(planned - done, 0)
     job = {"total_set": quantity, "order_quantity": quantity, "order_number": latin(group.number),
            "product": latin(f"{nominal.wire} L{_shown(length)}")}
     return {"group_id": str(group.id), "version": group.version, "number": group.number,
             "wire": nominal.wire, "length_mm": _shown(length),
-            "quantity": quantity, "planned": planned, "done": done, "rows": rows, "job": job, "missing": missing,
+            "quantity": quantity, "planned": planned, "done": done, "done_unknown": cut["unknown"],
+            "frozen": cut["frozen"], "rows": rows, "job": job, "missing": missing,
             "blocking": blocking,
             "marking": marking_plan(group_laser_mark(group.recipe or {}), length, latin)}
 
 
-def _cut(session, link: rules.MachineLinkRow, group: CuttingGroupRow, length: Decimal, now: datetime) -> int:
+NO_COUNT = {"done": 0, "unknown": False, "frozen": 0}
+
+
+def _cut(session, link: rules.MachineLinkRow, group: CuttingGroupRow, length: Decimal, now: datetime) -> dict:
     counts = runs.cut_by_job(session, link.equipment_id, group.created_at, now)
-    return counts.get((str(group.id), runs.length_key(length)), 0) or 0
+    return counts.get((str(group.id), runs.length_key(length)), NO_COUNT)
 
 
 def _expected_source(plan: dict) -> dict:
@@ -634,8 +639,13 @@ def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dic
     members = list(session.scalars(select(CuttingMemberRow).where(
         CuttingMemberRow.state == "active", CuttingMemberRow.group_id.in_([group.id for group in groups]))))
     counts = runs.cut_by_job(session, link.equipment_id, min(group.created_at for group in groups), now)
-    return group_choices(groups, members,
-                         lambda group_id, length: counts.get((str(group_id), runs.length_key(length)), 0))
+    count = lambda group_id, length: counts.get((str(group_id), runs.length_key(length)), NO_COUNT)  # noqa: E731
+    choices = group_choices(groups, members, lambda group_id, length: count(group_id, length)["done"])
+    for choice in choices:
+        # «сделано N + ?»: a run of the job without a machine count; `frozen` — pieces of a lost re-send fixed.
+        found = count(choice["group_id"], choice["length_mm"])
+        choice.update(done_unknown=found["unknown"], frozen=found["frozen"])
+    return choices
 
 
 @router.post("/card/{inventory}/transfer")
@@ -651,6 +661,7 @@ def transfer(inventory: str, payload: TransferPayload, principal: Writer, factor
         if plan["blocking"]:
             raise HTTPException(422, "В ЭТК не задано: " + ", ".join(plan["blocking"]))
         refuse_when_done(plan)
+        refuse_when_unknown(plan)
         writes = [commands.FieldWrite(row["key"], row["value"]) for row in plan["rows"] if row["value"] is not None]
         writes += [commands.FieldWrite(key, value) for key, value in plan["job"].items() if value not in ("", None)]
         current = runs.current(session, link.equipment_id)
@@ -692,6 +703,16 @@ def cutting_run(plan: dict, length_mm: str, values: dict | None = None) -> dict:
 def refuse_when_done(plan: dict) -> None:
     if plan["quantity"] < 1:
         raise HTTPException(422, f"По станку уже сделано {plan['done']} из {plan['planned']} — завершите задание")
+
+
+COUNT_UNKNOWN = "Счёт станка неизвестен — введите тираж"
+
+
+def refuse_when_unknown(plan: dict) -> None:
+    """The plan's «Тираж» (planned − known done) is not written while a run of the job has no count: it could cut the
+    pieces of that run again. The operator types «Тираж» instead (the path with values)."""
+    if plan.get("done_unknown"):
+        raise HTTPException(422, COUNT_UNKNOWN)
 
 
 def refuse_while_manual(session, equipment_id: UUID) -> None:
@@ -784,6 +805,7 @@ STALE_LIVE = "Нет свежих данных со станка — повто�
 LIVE_CHANGED = "Значение на станке изменилось после пробы — проверьте и повторите"
 WRITE_OPEN = "Идёт запись на станок — подождите"
 ONE_PER_PARAMETER = "Одна правка на параметр — уберите повтор"
+STALE_CARD = "Карточка устарела — обновите страницу и повторите замер"
 
 
 def _live_value(session, link: rules.MachineLinkRow, key: str, now: datetime) -> Decimal | None:
@@ -850,12 +872,15 @@ def _apply_correction(uow, link: rules.MachineLinkRow, payload: CorrectionPayloa
             raise HTTPException(422, "Для поправки длины введите измеренную длину, а не поправку ERP")
         if got is None or payload.seen in (None, ""):
             raise HTTPException(422, "Укажите измеренную длину и показанную длину на станке")
+        if payload.seen_correction in (None, ""):
+            # Without the D54 the card showed, a repeated measurement (an old screen after «результат неизвестен»)
+            # would correct the length twice.
+            raise HTTPException(422, STALE_CARD)
         try:
             row, expired = commands.enqueue_length_correction(
                 session, equipment_id=equipment_id, measured=got, seen=_decimal(payload.seen, "На станке"),
                 actor_id=principal.actor.id, actor_name=principal.actor.name, now=now,
-                seen_correction=None if payload.seen_correction in (None, "")
-                else _decimal(payload.seen_correction, "Поправка длины станка"))
+                seen_correction=_decimal(payload.seen_correction, "Поправка длины станка"))
         except rules.MachineWriteInvalid as error:
             raise HTTPException(422, str(error)) from error
         except commands.MachineCommandRefused as error:

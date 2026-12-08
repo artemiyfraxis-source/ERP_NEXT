@@ -31,8 +31,8 @@ const SAVE = { name: /^Записать поправку/ };
 afterEach(() => { vi.restoreAllMocks(); });
 
 it("words the correction the server will make from the machine value", () => {
-  expect(correctionPreview(325, 320, 325)).toBe("На станке 325,00, получилось 320,00 → поправка +5,00, следующая запись 330,00");
-  expect(correctionPreview(5, 5.4, null)).toBe("На станке 5,00, получилось 5,40 → поправка -0,40");
+  expect(correctionPreview(325, 320, 325)).toBe("На станке 325,00, получилось 320,00 → поправка +5,00 мм, следующая запись 330,00");
+  expect(correctionPreview(5, 5.4, null)).toBe("На станке 5,00, получилось 5,40 → поправка -0,40 мм");
 });
 
 it("shows three rows with the machine value and words what will happen for each measurement", () => {
@@ -45,7 +45,7 @@ it("shows three rows with the machine value and words what will happen for each 
   fireEvent.change(trial("Длина"), { target: { value: "298,5" } });
   expect(screen.getByText(/Станок сам пересчитает поправку длины/)).toHaveTextContent("(сейчас +0,40 мм); длина задания 300,00 мм остаётся");
   fireEvent.change(trial("Зачистка начала"), { target: { value: "4,6" } });
-  expect(screen.getByText("На станке 5,00, получилось 4,60 → поправка +0,40, следующая запись 5,40")).toBeInTheDocument();
+  expect(screen.getByText("На станке 5,00, получилось 4,60 → поправка +0,40 мм, следующая запись 5,40")).toBeInTheDocument();
   fireEvent.change(trial("Зачистка конца"), { target: { value: "5" } });
   expect(screen.getByText("совпадает — без поправки")).toBeInTheDocument();
   // The matching row is not sent: «· 2».
@@ -225,10 +225,19 @@ it("a repeat after a lost answer sends the D54 seen when the length was measured
   expect(posts.map((post) => (post.body as { items: { seen_correction?: string }[] }).items[0].seen_correction)).toEqual(["0,40", "0,40"]);
   // A new measurement over the new correction: cleared and typed again, it carries D54 as it is now.
   await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
-  fireEvent.change(trial("Длина"), { target: { value: "" } });
-  fireEvent.change(trial("Длина"), { target: { value: "300,5" } });
+  // The server refused (409): replacing the text in ONE edit, no empty value between, must recapture D54.
+  fireEvent.change(trial("Длина"), { target: { value: "319,5" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
   await waitFor(() => expect(posts).toHaveLength(3));
   expect((posts[2].body as { items: { seen_correction?: string }[] }).items[0].seen_correction).toBe("5,40");
+});
+
+it("no D54 from the machine: a length measurement is refused with the reason and nothing is sent", () => {
+  const posts = server({});
+  render(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, length_correction: undefined }} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "298" } });
+  expect(screen.getByText("Станок не прислал поправку длины — дождитесь данных")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Записать поправку/ })).toBeDisabled();
+  expect(posts).toEqual([]);
 });

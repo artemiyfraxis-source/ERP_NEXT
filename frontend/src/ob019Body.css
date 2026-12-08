@@ -33,7 +33,7 @@
 .ob019-body .q-foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 8px; font-size: 13.5px; color: var(--muted-foreground); }
 .ob019-body .q-foot .machine-actions { margin: 0; }
 .ob019-body .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--seg-bg); }
-.ob019-body .tabs button { border: 0; border-radius: 8px; padding: 6px 14px; background: transparent; color: var(--seg-fg); font-size: 13.5px; font-weight: 600; min-height: 36px; }
+.ob019-body .tabs button { border: 0; border-radius: 8px; padding: 6px 14px; background: transparent; color: var(--seg-fg); font-size: 13.5px; font-weight: 600; min-height: 44px; }
 .ob019-body .tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0, 26, 24, .12); }
 .ob019-body .tabs .cnt { margin-left: 6px; font-size: 11.5px; padding: 1px 6px; border-radius: 8px; background: color-mix(in srgb, var(--primary) 14%, var(--card)); }
 .ob019-body .way { display: grid; gap: 8px; max-width: 520px; }
@@ -52,7 +52,7 @@
 .ob019-body .machine-input.is-diff input { border-color: var(--warn-border); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn-border); }
 .ob019-body .machine-input.is-locked input { background: var(--panel-soft); }
 .ob019-body .machine-input.is-locked .machine-step { display: none; }
-.ob019-body .machine-pull-modes button { min-height: 40px; padding: 0 9px; min-width: 0; font-size: 13.5px; }
+.ob019-body .machine-pull-modes button { min-height: 44px; padding: 0 9px; min-width: 0; font-size: 13.5px; }
 .ob019-body .machine-pull-modes button.on { background: var(--card); color: var(--primary); font-weight: 700; }
 .ob019-body .machine-pull-modes { background: var(--seg-bg); border: 0; padding: 3px; gap: 2px; }
 .ob019-body .machine-pull-modes button { border: 0; border-radius: 7px; background: transparent; }
@@ -112,7 +112,7 @@
 .ob019-body .remember > span:first-child { flex: 1 1 auto; min-width: 0; }
 .ob019-body .remember > .sp { display: none; }
 .ob019-body .remember > button, .ob019-body .remember > .machine-muted { flex: none; white-space: nowrap; }
-.ob019-body button.link { border: 0; background: none; padding: 0; min-height: 0; height: auto; color: var(--primary); text-decoration: underline; font-size: 13.5px; font-weight: 500; }
+.ob019-body button.link { border: 0; background: none; padding: 0 4px; min-height: 44px; height: auto; color: var(--primary); text-decoration: underline; font-size: 13.5px; font-weight: 500; }
 .ob019-body button.link:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
 .ob019-body .wire-mark-row .machine-input-box input[inputmode="decimal"] { width: 56px; height: 40px; font-size: 14px; }
 @media (max-width: 900px) {
@@ -124,8 +124,8 @@
 .ob019-body .wire-back-bottom .machine-input.machine-pull { grid-template-columns: minmax(0, 1fr); justify-items: end; }
 .ob019-body .wire-back-bottom .machine-pull-modes { justify-self: end; }
 
-/* Tablet at the machine: the tabs and the text-link button reach a 40 px touch target (erp-machine-hmi). */
+/* Tablet at the machine: the tabs and the text-link button reach a 44 px touch target (erp-machine-hmi). */
 @media (pointer: coarse) {
-  .ob019-body .tabs button { min-height: 40px; }
-  .ob019-body button.link { min-height: 40px; padding: 0 4px; }
+  .ob019-body .tabs button { min-height: 44px; }
+  .ob019-body button.link { min-height: 44px; padding: 0 4px; }
 }

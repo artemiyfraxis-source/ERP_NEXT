@@ -175,6 +175,30 @@ it("asks for a manual count when the machine counter was reset, and sends a cutt
   expect(await screen.findByText(/подтвердите в «Мои задания» → «Сдать группу»/)).toBeInTheDocument();
 });
 
+it("without a machine count (or a lost continuation) «Завершить» needs «Сколько нарезано, шт» and sends it as counted", async () => {
+  for (const extra of [{ count_known: false }, { lost: true, count_known: true }] as Partial<MachineRun>[]) {
+    const posts = server({ run: makeRun("running", { done: 3, ...extra }) });
+    const { unmount } = render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+    const finish = await screen.findByRole("group", { name: "Завершение задания" });
+    expect(within(finish).getByRole("button", { name: "Завершить задание" })).toBeDisabled();
+    fireEvent.change(within(finish).getByLabelText("Сколько нарезано, шт"), { target: { value: "7" } });
+    fireEvent.click(within(finish).getByRole("button", { name: "Завершить задание" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].body).toEqual({ run_id: "w1", counted: 7 });
+    unmount();
+    vi.restoreAllMocks();
+  }
+});
+
+it("with a fresh machine count the field is not asked", async () => {
+  server({ run: makeRun("running", { done: 3, count_known: true }) });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+  const finish = await screen.findByRole("group", { name: "Завершение задания" });
+  expect(within(finish).queryByLabelText("Сколько нарезано, шт")).toBeNull();
+});
+
 it("spreads the machine count over the КБ of that length, never above what each still needs", () => {
   const row = (id: string, length: string, planned: string, blanks: string, good = "0"): CuttingMember => ({
     id, cut_length_mm: length, operation_quantity: planned, blank_quantity: blanks, good, defects: "0" } as CuttingMember);

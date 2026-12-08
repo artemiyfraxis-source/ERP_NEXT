@@ -110,6 +110,10 @@ export interface TransferChoice {
   wire: string;
   length_mm: string;
   quantity: string;
+  /** Штуки зафиксированы вручную из «потерянного» продолжения прогона (без счёта станка). */
+  frozen?: number;
+  /** Есть закрытый или замороженный прогон с неизвестным счётом: «сделано N + ?». */
+  done_unknown?: boolean;
   /** Сколько штук этой группы и длины уже отрезано на этом станке (прогоны, считая открытый); null — неизвестно. */
   done?: number | null;
   /** Маркировка из ЭТК: режим и текст (null — неизвестно). */
@@ -232,6 +236,10 @@ export interface MachineRun {
   closed_why: string;
   machine_count: number | null;
   closed_reset: boolean;
+  /** Счётчик станка свежий сейчас; false — при завершении количество вводит оператор («Сколько нарезано, шт»). */
+  count_known?: boolean;
+  /** Потерянное продолжение прогона: закрывается тем же завершением. */
+  lost?: boolean;
   created_by: string;
   created_at: string;
   stage: RunStage;
@@ -262,9 +270,11 @@ export type RunRequest =
   | { kind: "wire"; wire: string; values?: Record<string, string> }
   | { kind: "manual"; job_id: string; values?: Record<string, string> };
 
-export type ConfirmedRunRequest =
+export type ConfirmedRunRequest = (
   | (Extract<RunRequest, { kind: "cutting" }> & TransferConfirmation)
-  | (Extract<RunRequest, { kind: "manual" | "wire" }> & { expected_active_run_id: string | null });
+  | (Extract<RunRequest, { kind: "manual" | "wire" }> & { expected_active_run_id: string | null })
+) & { /** The excess over the job's remainder the operator confirmed (server answers 422 «Сверх задания +E шт — подтвердите» otherwise). */
+  over_confirm?: number };
 
 export interface RunClose {
   run_id: string;
@@ -274,6 +284,8 @@ export interface RunClose {
   defect_reason?: string;
   material?: "pending" | "not_issued";
   material_note?: string;
+  /** Сколько нарезано, когда счёт станка неизвестен (обязательно в этом случае). */
+  counted?: number;
 }
 
 /** Закрытый прогон группы резки, ещё не сданный: «Сдать группу» подставляет его число. */

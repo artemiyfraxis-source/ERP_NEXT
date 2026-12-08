@@ -56,11 +56,15 @@ const WIRE_PLAN: TransferPlan = {
 const WIRES = [{ label: "ПВАМ 0,35", conductor_mm: "0,52", has_recipe: true }, { label: "ПВАМ 0,50", conductor_mm: "0,64", has_recipe: false }];
 
 /** A fake machine: a write is taken at once and read back into the window on the next poll. */
-function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse = "", refuseTransfer = "", live = {}, run = null, runOpens = false }: {
+function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse = "", refuseTransfer = "", live = {}, run = null, runOpens = false, noReadBack = false, refuseRun = null }: {
   control?: MachineControl; plan?: TransferPlan; wirePlan?: TransferPlan; refuse?: string; refuseTransfer?: string; live?: Record<string, number>;
   run?: MachineRun | null;
   /** A transfer of the job opens its run on the machine (what the real server does). */
   runOpens?: boolean;
+  /** The command is done but the machine window keeps the old values (the poll has not caught up). */
+  noReadBack?: boolean;
+  /** The start of the run is refused with this status and detail. */
+  refuseRun?: { status: number; detail: string } | null;
 } = {}) {
   const posts: { url: string; body: Record<string, unknown> }[] = [];
   const gets: string[] = [];
@@ -82,6 +86,7 @@ function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse =
       }
       if (url.endsWith("/versions")) return json({ recipe_id: "r1", version: 3, title: "ПВАМ 0,35", created_at: "2026-11-19T14:05:00+01:00" });
       if (refuse) return json({ detail: refuse }, 409);
+      if (refuseRun && url.endsWith("/run")) return json({ detail: refuseRun.detail }, refuseRun.status);
       if (refuseTransfer && url.endsWith("/run")) return json({ detail: refuseTransfer }, 409);
       if (url.endsWith("/run") && body.kind === "cutting" && (JSON.stringify(body.expected_source) !== JSON.stringify(state.plan.expected_source)
         || body.expected_active_run_id !== state.plan.expected_active_run_id)) return json({ detail: "План загрузки изменился" }, 409);
@@ -92,7 +97,7 @@ function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse =
       // «Передать на станок» writes the job's plan; a write — its values.
       const values = (body.values ?? Object.fromEntries([...state.plan.rows.filter((row) => row.value !== null).map((row) => [row.key, row.value]),
         ["total_set", String(state.plan.job.total_set)]])) as Record<string, string>;
-      for (const group of window.settings) for (const item of group.fields) {
+      if (!noReadBack) for (const group of window.settings) for (const item of group.fields) {
         if (item.key && item.key in values) item.value = item.kind === "bit0" ? values[item.key] === "1" : Number(values[item.key].replace(",", "."));
       }
       commands.unshift({ id, status: "done", status_text: "Записано", tone: "ok", purpose: "settings", summary: "Запись", fields: [], error: "",
@@ -119,6 +124,12 @@ async function confirmLoad() {
   const button = within(dialog).getByRole("button", { name: "Подтвердить загрузку" });
   await waitFor(() => expect(button).toBeEnabled(), { timeout: 4000 });
   fireEvent.click(button);
+}
+
+/** The typed tirage is above what the fake queue row (12, done 4) still needs: confirm «Сверх задания». */
+async function confirmOver() {
+  const over = await screen.findByRole("dialog", { name: "Сверх задания" });
+  fireEvent.click(within(over).getByRole("button", { name: "Подтвердить" }));
 }
 
 /** A row of the machine queue is picked: its values stand on the drawing as a draft; «Записать в станок…» opens the old → new
@@ -410,6 +421,28 @@ it("an edited field is a draft: yellow with the machine value, listed old → ne
   await waitFor(() => expect(length).toHaveValue("326,00"), { timeout: 4000 });
 });
 
+it("a finished write stays closed until the machine shows the values: a second press cannot write twice, and it reopens after the wait", async () => {
+  const { posts } = server({ noReadBack: true });
+  render(<Ob019SettingsPanel inventory="ОБ.019" />);
+  const length = await screen.findByLabelText("Длина провода");
+  await waitFor(() => expect(length).toHaveValue("325,00"));
+  fireEvent.change(length, { target: { value: "326" } });
+  fireEvent.keyDown(length, { key: "Enter" });
+  fireEvent.click(within(writeBar()).getByRole("button", { name: "Записать в станок…" }));
+  await confirmWrite();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(await screen.findByText("Ждём, пока станок покажет записанные значения", {}, { timeout: 4000 })).toBeInTheDocument();
+  const button = within(writeBar()).getByRole("button", { name: "Записать в станок…" });
+  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  expect(screen.queryByRole("dialog", { name: "Записать в станок" })).toBeNull();
+  expect(posts).toHaveLength(1);
+  // The machine never shows the values: after the wait the normal diff is writable again.
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 16000);
+  await waitFor(() => expect(within(writeBar()).getByRole("button", { name: "Записать в станок…" })).toBeEnabled(), { timeout: 4000 });
+});
+
 it("reports the number of unwritten differences, and a value restored to the machine's is no difference", async () => {
   server();
   const pending = vi.fn();
@@ -524,13 +557,50 @@ it("a «Тираж» edit with a job picked goes as that job's run, so «Пус�
   await pickJob();
   await waitFor(() => expect(posts).toHaveLength(1));
   await waitFor(() => expect(screen.queryByText("записывается…")).toBeNull(), { timeout: 4000 });
-  type("Тираж", "30");
+  type("Тираж", "8");  // the group still needs 12 − 4 = 8: not above the remainder
   fireEvent.click(await screen.findByRole("button", { name: "Записать в станок…" }));
   await confirmLoad();
   await waitFor(() => expect(posts).toHaveLength(2), { timeout: 4000 });
   expect(posts[1]).toEqual({ url: "/api/production/machines/card/ОБ.019/run",
-    body: { kind: "cutting", group_id: "g1", length_mm: "325", values: { total_set: "30" }, ...CONFIRMATION, confirm_state: 102 } });
+    body: { kind: "cutting", group_id: "g1", length_mm: "325", values: { total_set: "8" }, ...CONFIRMATION, confirm_state: 102 } });
 }, 10000);
+
+it("a tirage above what the job still needs asks «Сверх задания +E шт — подтвердить»; Cancel sends nothing, Confirm sends over_confirm", async () => {
+  const { posts } = server();
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={{ ...LIVE, state: { code: 102, text: "Готов, ждёт пуска", tone: "ok" as const } }} />);
+  await pickJob();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByText("записывается…")).toBeNull(), { timeout: 4000 });
+  type("Тираж", "30");  // 12 − 4 = 8 left: +22 over
+  fireEvent.click(await screen.findByRole("button", { name: "Записать в станок…" }));
+  await confirmLoad();
+  const over = await screen.findByRole("dialog", { name: "Сверх задания" });
+  expect(within(over).getByText("Сверх задания +22 шт — подтвердить")).toBeInTheDocument();
+  fireEvent.click(within(over).getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("dialog", { name: "Сверх задания" })).toBeNull();
+  expect(posts).toHaveLength(1);
+  fireEvent.click(await screen.findByRole("button", { name: "Подтвердить загрузку" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Сверх задания" })).getByRole("button", { name: "Подтвердить" }));
+  await waitFor(() => expect(posts).toHaveLength(2), { timeout: 4000 });
+  expect(posts[1].body).toEqual({ kind: "cutting", group_id: "g1", length_mm: "325", values: { total_set: "30" }, ...CONFIRMATION,
+    over_confirm: 22, confirm_state: 102 });
+}, 15000);
+
+it("the server's «Тираж задания уже выполнен» is shown and the queue is reloaded", async () => {
+  const text = "Тираж задания уже выполнен — завершите задание или передайте новое";
+  const { gets } = server({ refuseRun: { status: 422, detail: text } });
+  render(<Ob019SettingsPanel inventory="ОБ.019" />);
+  const queueReads = () => gets.filter((url) => url.endsWith("/transfer")).length;
+  const row = await screen.findByRole("radio", { name: /ГР-0007/ });
+  fireEvent.click(row);
+  const write = screen.getByRole("button", { name: "Записать в станок…" });
+  await waitFor(() => expect(write).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(write);
+  const before = queueReads();
+  await confirmLoad();
+  expect((await screen.findAllByText(new RegExp(text), {}, { timeout: 4000 })).length).toBeGreaterThan(0);
+  await waitFor(() => expect(queueReads()).toBeGreaterThan(before), { timeout: 4000 });
+}, 15000);
 
 it("picking a wire stands a fresh quantity on the drawing and confirms a standalone run", async () => {
   const { posts, gets } = server();
@@ -1008,18 +1078,19 @@ it.each([false, true])("incoming same-job quantity sends the remaining pieces an
   fireEvent.keyDown(back, { key: "Enter" });
   expect(posts).toEqual([]);
   await confirmLoad();
+  await confirmOver();
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toMatchObject({ kind: "cutting", group_id: "g1", length_mm: "325",
-    values: { total_set: "103", strip_back_mm: "6" }, ...confirmation });
+    values: { total_set: "103", strip_back_mm: "6" }, ...confirmation, over_confirm: 95 });
   expect(posts[0].body.values).toEqual({ total_set: "103", strip_back_mm: "6", pull_back_mm: "8,00",
     ...(withMarking ? { marking: "0" } : {}) });
 });
 
 it.each([
-  { label: "Тираж", staged: "150", restored: "120", values: { total_set: "73" } },
-  { label: "Длина провода", staged: "330", restored: "326", values: { length_mm: "326" } },
-  { label: "Зачистка начала", staged: "6", restored: "5", values: { strip_front_mm: "5", pull_front_mm: "7,00" } },
-])("restoring staged $label to its live value rebuilds the pending same-job request", async ({ label, staged, restored, values }) => {
+  { label: "Тираж", staged: "150", restored: "120", values: { total_set: "73" }, over: 65 },
+  { label: "Длина провода", staged: "330", restored: "326", values: { length_mm: "326" }, over: 0 },
+  { label: "Зачистка начала", staged: "6", restored: "5", values: { strip_front_mm: "5", pull_front_mm: "7,00" }, over: 0 },
+])("restoring staged $label to its live value rebuilds the pending same-job request", async ({ label, staged, restored, values, over }) => {
   const run = { ...OPEN_RUN, group_id: "g1", length_mm: "325" };
   const confirmation = { ...CONFIRMATION, expected_active_run_id: run.id };
   const { posts } = server({ run, plan: { ...PLAN, ...confirmation }, live: { length_mm: 326, pull_front_mm: 7 } });
@@ -1038,9 +1109,10 @@ it.each([
   expect(input).toHaveValue(restored);
   expect(posts).toEqual([]);
   await confirmLoad();
+  if (over) await confirmOver();
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toEqual({ kind: "cutting", group_id: "g1", length_mm: "325", values,
-    ...confirmation, confirm_state: 102 });
+    ...confirmation, ...(over ? { over_confirm: over } : {}), confirm_state: 102 });
 });
 
 it("with a job open «Тираж» requires confirmation of the pieces left and the active run", async () => {
@@ -1147,6 +1219,7 @@ it("a «Тираж» typed while the job waits for a missing size goes with the 
   await waitFor(() => expect(within(writeBar()).getByRole("button", { name: "Записать в станок…" })).toBeEnabled());
   fireEvent.click(within(writeBar()).getByRole("button", { name: "Записать в станок…" }));
   await confirmLoad();
+  await confirmOver();
   await waitFor(() => expect(posts).toHaveLength(1));
   expect((posts[0].body.values as Record<string, string>).total_set).toBe("20");
 });

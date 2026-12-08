@@ -60,6 +60,8 @@ const CHOICES_MS = 30000;
 export const SELECT_WAIT_MS = 800;
 /** Запись, итога которой опрос так и не показал, перестаёт держать очередь (сервер: 10 с на взятие + 30 с на ответ). */
 const IN_FLIGHT_MAX_MS = 45000;
+/** How long a finished write may wait for the machine to show its values before «Записать» opens again. */
+const SETTLE_MAX_MS = 15000;
 /** Начало текста сервера «нельзя писать в этом состоянии» (machine_writes.idle_problem) — его заменяет одна причина. */
 const STATE_PROBLEM = "Записывать можно, когда";
 /** Full parameters without fresh machine data: one status line instead of empty rows. */
@@ -260,6 +262,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Record<string, FieldStatus>>({});
   const [sending, setSending] = useState(false);
+  /** Typed tirage above what the job still needs: asks «Сверх задания +E шт — подтвердить» before anything is sent. */
+  const [overDue, setOverDue] = useState<{ excess: number; body: ConfirmedRunRequest; values: Record<string, string> } | null>(null);
   const [message, setMessage] = useState<{ tone: Tone; text: string } | null>(null);
   const [recipeAt, setRecipeAt] = useState<string | null>(null);
   const [recipeVersion, setRecipeVersion] = useState<number | null>(null);
@@ -268,6 +272,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   // The write this card sent last: open until the poll shows it finished (one open write per machine on the server).
   const [inFlight, setInFlight] = useState<{ id: string; at: number } | null>(null);
   // The last write's keys and values, to say how it ended and to read it back from the machine.
+  const [settledAt, setSettledAt] = useState<{ id: string; at: number } | null>(null);
   const [lastWrite, setLastWrite] = useState<{ id: string; keys: string[]; values: Record<string, string> } | null>(null);
   // A batch write (no job to start) waiting for the operator's confirmation of «было → станет».
   const [batchDue, setBatchDue] = useState<Record<string, string> | null>(null);
@@ -384,6 +389,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     if (lastWrite) {
       const row = control.commands.find((command) => command.id === lastWrite.id);
       if (row?.status === "done") {
+        if (settledAt?.id !== lastWrite.id) setSettledAt({ id: lastWrite.id, at: Date.now() });
         const settled = lastWrite.keys.filter((key) => edits[key] === lastWrite.values[key] && !draftDiffers(key, lastWrite.values[key]));
         // An open run took the typed total as pieces (total − done): the draft is spent once the run holds the typed total.
         if (edits.total_set !== undefined && runOpen && runOpen.quantity !== null && lastWrite.keys.includes("total_set")
@@ -589,13 +595,28 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   }
 
   /** Задание — прогоном станка (`POST …/run`): сервер пишет значения задания, тираж и маркировку и начинает счёт. */
-  async function sendRun(body: ConfirmedRunRequest, values: Record<string, string>) {
+  async function sendRun(body: ConfirmedRunRequest, values: Record<string, string>, overConfirm?: number) {
     const attempt = loadAttempt.current;
+    // The typed tirage against the job's remainder (quantity − done): above it only after the operator confirms the excess.
+    if (overConfirm === undefined && body.kind === "cutting" && values.total_set !== undefined) {
+      const row = choices?.find((item) => item.group_id === body.group_id && item.length_mm === body.length_mm);
+      const quantity = row ? decimal(row.quantity) : null;
+      const typed = decimal(values.total_set);
+      // The plan's own quantity is not a typed tirage (the server judges only what the operator entered).
+      const planned = due?.preview?.quantity ?? plan?.quantity ?? null;
+      if (row && quantity !== null && typeof row.done === "number" && typed !== null && typed > quantity - row.done
+        && !(planned !== null && typed === planned)) {
+        setOverDue({ excess: Math.round(typed - (quantity - row.done)), body, values });
+        return;
+      }
+    }
     postingLoad.current = true;
     const keys = Object.keys(values);
     setSending(true);
     try {
-      const command = await machineControlApi.startRun(inventory, body, control?.state ?? null);
+      const command = await machineControlApi.startRun(inventory, overConfirm === undefined ? body : { ...body, over_confirm: overConfirm },
+        control?.state ?? null);
+      setOverDue(null);
       setInFlight({ id: command.id, at: Date.now() });
       setLastWrite({ id: command.id, keys, values });
       setStatus((current) => without(current, keys));
@@ -607,6 +628,10 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     } catch (reason) {
       if (!active.current || attempt !== loadAttempt.current) return;
       const text = operatorText(failureText(reason, "не записано"));
+      const over = reason instanceof ApiError && reason.status === 422 ? /^Сверх задания \+(\d+) шт — подтвердите$/.exec(reason.message) : null;
+      if (over) { setOverDue({ excess: Number(over[1]), body, values }); return; }
+      setOverDue(null);
+      if (reason instanceof ApiError && reason.status === 422 && reason.message.startsWith("Тираж задания уже выполнен")) reloadChoices();
       if (keys.length) setStatus((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, { kind: "failed", value: values[key], text }])) }));
       setMessage({ tone: "danger", text: `Задание не передано: ${text}` });
       if (reason instanceof ApiError && reason.status === 409) {
@@ -1129,8 +1154,24 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   const wireNotReady = jobNow?.kind === "wire" && unrun
     && ((decimal(wireValues().total_set ?? "") ?? 0) <= 0 || (decimal(wireValues().length_mm ?? "") ?? 0) <= 0);
   const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  // How the last write ended: «записывается…», «✓ Записано 11:46 и прочитано обратно», the refusal.
+  const lastRow = lastWrite ? commands.find((command) => command.id === lastWrite.id) : undefined;
+  // «Тираж» of an open run went as pieces (total − done) and the field shows the run's total: its read-back is the
+  // run's own counter check, not this comparison.
+  const readBack = !!lastWrite && lastWrite.keys.every((key) => !fields.has(key) || (key === "total_set" && (tirazh === null || !!runOpen))
+    || !liveOf(key) || !draftDiffers(key, lastWrite.values[key]));
+  const outcome: WriteOutcome | null = !lastWrite ? null
+    : !lastRow ? (inFlight?.id === lastWrite.id ? { kind: "writing" } : null)
+    : OPEN.includes(lastRow.status) ? { kind: "writing" }
+    : lastRow.status === "done" ? { kind: "done", at: clock(lastRow.finished_at), verified: readBack }
+    : { kind: "failed", text: commandResult(lastRow).text.replace(/^отказ: /, "") };
+  // Between «command done» and «the poll shows the new values» nothing is in flight but the edits still differ: the
+  // button stays closed (a second press would write the same changes again) until the read-back or SETTLE_MAX_MS.
+  const settling = !!lastWrite && lastRow?.status === "done" && !readBack && settledAt?.id === lastWrite.id
+    && Date.now() - settledAt.at < SETTLE_MAX_MS;
   const writeWhy = old ? "Запись — когда станок на связи" : !canWrite ? capital(refusal())
-    : !free ? "Дождитесь конца записи" : planLoading || (unrun && jobNow?.kind === "cutting" && !plan?.group_id) ? "Расчёт параметров…"
+    : !free ? "Дождитесь конца записи" : settling ? "Ждём, пока станок покажет записанные значения"
+    : planLoading || (unrun && jobNow?.kind === "cutting" && !plan?.group_id) ? "Расчёт параметров…"
     : missingNow.length ? `Не заданы параметры: ${plan!.rows.filter((row) => missingNow.includes(row.key)).map((row) => row.label).join(", ")}`
     : wireNotReady ? "Укажите положительные длину и тираж"
     : plan?.marking?.blocking.length && unrun ? "Маркировка из ЭТК с ошибкой — исправьте ЭТК"
@@ -1174,17 +1215,6 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     setBatchDue(typed);
   }
 
-  // How the last write ended: «записывается…», «✓ Записано 11:46 и прочитано обратно», the refusal.
-  const lastRow = lastWrite ? commands.find((command) => command.id === lastWrite.id) : undefined;
-  // «Тираж» of an open run went as pieces (total − done) and the field shows the run's total: its read-back is the
-  // run's own counter check, not this comparison.
-  const readBack = !!lastWrite && lastWrite.keys.every((key) => !fields.has(key) || (key === "total_set" && (tirazh === null || !!runOpen))
-    || !liveOf(key) || !draftDiffers(key, lastWrite.values[key]));
-  const outcome: WriteOutcome | null = !lastWrite ? null
-    : !lastRow ? (inFlight?.id === lastWrite.id ? { kind: "writing" } : null)
-    : OPEN.includes(lastRow.status) ? { kind: "writing" }
-    : lastRow.status === "done" ? { kind: "done", at: clock(lastRow.finished_at), verified: readBack }
-    : { kind: "failed", text: commandResult(lastRow).text.replace(/^отказ: /, "") };
   // The job from an instruction is not on the machine until «Загрузить в станок»: the machine still holds another
   // wire's values, which must not be saved as this wire's setting.
   const rememberWhy = !plan?.wire ? "выберите задание или провод" : !linkUp ? "нужна связь со станком"
@@ -1274,6 +1304,17 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
         <button type="button" className="primary" disabled={Boolean(loadProblem) || !free || checkingLoad} onClick={() => void confirmJobLoad()}>
           {checkingLoad ? "Проверка…" : "Подтвердить загрузку"}</button>
       </div>
+      </section>
+    </PageWindow>}
+    {overDue && <PageWindow label="Сверх задания" close={() => { if (!sending) setOverDue(null); }} width={520}>
+      <section className="panel machine-card">
+        <h2>Сверх задания +{overDue.excess} шт — подтвердить</h2>
+        <p>Введённый тираж больше, чем осталось сделать по заданию. Лишние штуки запишутся в журнал как «сверх задания».</p>
+        <div className="machine-actions">
+          <button type="button" className="secondary" disabled={sending} onClick={() => setOverDue(null)}>Отмена</button>
+          <button type="button" className="primary" disabled={sending || loadLock.current}
+            onClick={() => void sendRun(overDue.body, overDue.values, overDue.excess)}>Подтвердить</button>
+        </div>
       </section>
     </PageWindow>}
     {batchDue && <PageWindow label="Записать в станок" close={() => { if (!sending) setBatchDue(null); }} width={680}>

@@ -18,7 +18,9 @@ purpose `transfer`) as `payload["run"]`; the words the command writes (`blocks`,
   job itself — its length D32, order and product texts as the run wrote them (`expect`): a wire picked by hand over the
   job's settings would otherwise be counted into the job.
 - Closed by «Завершить» (or a newer run of another job on the machine): `machine_count`, `counter_end`, `reset` (the
-  counter went back), `unread` (no fresh counter: count unknown, not a reset), `closed_at`. Never while it cuts.
+  counter went back), `unread` (no fresh counter: count unknown, not a reset), `closed_at`. Never while it cuts. A
+  cutting run closed by «Завершить» always has a count: the machine's, else the operator's «сколько нарезано»
+  (`count_source: operator`). A job's «сделано» sums its known counts; a run without one only marks it unknown.
   Every change of a run's payload locks its write row first (`lock`): a close and a re-send never both count it. A cutting run's count then pre-fills «Сдать группу» in «Мои задания» (the operator confirms, materials
   move only there); a manual run finishes its manual job.
 A run of the same job again (after a correction) keeps the first `counter_start`: the pieces of both writes count."""
@@ -260,26 +262,49 @@ def verified(session: Session, row: queue.MachineWriteRow, now: datetime) -> dic
     return run
 
 
+def close_count(session: Session | None, row: queue.MachineWriteRow, words: dict[int, int],
+                link_ok: bool) -> int | None:
+    """The count a close of this run would take from the machine now; None — unknown (counter reset, no fresh data, or
+    a lost continuation whose machine no longer holds its job). A frozen lost continuation keeps its frozen count."""
+    run = info(row) or {}
+    if lost(row):
+        if "frozen_count" in run:
+            return run["frozen_count"]
+        return _frozen_count(session, row, words, link_ok)
+    return progress(row, words, link_ok)["done"]
+
+
 def close(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool, now: datetime, actor_name: str,
-          why: str = "Завершено") -> dict:
-    """Close a run with what the counter says now. → the closed run."""
+          why: str = "Завершено", *, counted: int | None = None, session: Session | None = None) -> dict:
+    """Close a run with what the counter says now. `counted` — the operator's count, taken only when the machine's is
+    unknown (marked `count_source: operator`). → the closed run."""
     run = dict(info(row) or {})
     seen = progress(row, words, link_ok)
+    count = close_count(session, row, words, link_ok)
+    reset = bool(seen["reset"]) and "frozen_count" not in run
     run.update({"closed_at": queue.moment(now), "closed_by": " ".join(actor_name.split())[:200], "closed_why": why,
-                "machine_count": seen["done"], "counter_end": seen["counter"], "reset": bool(seen["reset"]),
-                "unread": seen["done"] is None and not seen["reset"]})
+                "machine_count": count, "counter_end": seen["counter"], "reset": reset,
+                "unread": count is None and not reset})
+    if count is None and counted is not None:
+        run.update(machine_count=counted, count_source="operator")
     _set(row, run)
     return run
 
 
-def lost_continuation(row: queue.MachineWriteRow | None) -> bool:
+def lost(row: queue.MachineWriteRow | None) -> bool:
     """A run that took over the counter start of its job's earlier run («Передано на станок ещё раз») and then failed or
     turned void before it counted (write expired / refused, counter check moved or unknown): the pieces cut under the
-    earlier run are still counted from that start — by it, until another write continues it or freezes its count."""
+    earlier run are still counted from that start — by it, live (`lost_continuation`) until another write continues it,
+    its count is frozen (`frozen_count`) or it is closed by «Завершить»."""
     run = info(row)
     return (run is not None and bool(run.get("continues")) and not run.get("closed_at") and not run.get("continued")
-            and run.get("counter_start") is not None and "frozen_count" not in run
+            and run.get("counter_start") is not None
             and (row.status in FAILED or run.get("check") in VOID_CHECKS))
+
+
+def lost_continuation(row: queue.MachineWriteRow | None) -> bool:
+    """A lost run still counting live (not frozen)."""
+    return lost(row) and "frozen_count" not in (info(row) or {})
 
 
 def _lost_done(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> int | None:
@@ -288,8 +313,38 @@ def _lost_done(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool)
     return None if seen["reset"] else seen["done"]
 
 
-def _freeze(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool, now: datetime) -> None:
-    _set(row, {**(info(row) or {}), "frozen_count": _lost_done(row, words, link_ok), "frozen_at": queue.moment(now)})
+def _expects(session: Session | None, row: queue.MachineWriteRow) -> list[dict]:
+    """What a lost continuation's job looks like on the machine: its own write's words and, its write having failed or
+    gone unknown, possibly still those of the run it continued (same job)."""
+    run = info(row) or {}
+    found = [run["expect"]] if run.get("expect") else []
+    if session is not None and run.get("continues"):
+        try:
+            before = session.get(queue.MachineWriteRow, UUID(str(run["continues"])))
+        except ValueError:
+            before = None
+        if before is not None and (info(before) or {}).get("expect"):
+            found.append(info(before)["expect"])
+    return found
+
+
+def holds_job(session: Session | None, row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> bool:
+    """The machine still holds the job of a lost continuation — its length, order and product (`expect`): only then is
+    its counter the job's. No fresh data — not known to hold it. A run written before the check (no `expect`) is not
+    checked."""
+    if not link_ok:
+        return False
+    expects = _expects(session, row)
+    return not expects or any(all(words.get(int(address)) == word for address, word in expect.items())
+                              for expect in expects)
+
+
+def _freeze(row: queue.MachineWriteRow, count: int | None, now: datetime) -> None:
+    _set(row, {**(info(row) or {}), "frozen_count": count, "frozen_at": queue.moment(now)})
+
+
+def _frozen_count(session: Session, row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> int | None:
+    return _lost_done(row, words, link_ok) if holds_job(session, row, words, link_ok) else None
 
 
 def freeze_lost(session: Session, equipment_id: UUID, now: datetime) -> bool:
@@ -301,7 +356,29 @@ def freeze_lost(session: Session, equipment_id: UUID, now: datetime) -> bool:
     if not lost_continuation(row):
         return False
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
-    _freeze(row, rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok", now)
+    words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
+    _freeze(row, _frozen_count(session, row, words, link_ok), now)
+    session.flush()
+    return True
+
+
+def watch_lost(session: Session, equipment_id: UUID, words: dict[int, int], now: datetime,
+               counter_before: int | None) -> bool:
+    """Every report of the machine on the link (workflows/machines_api.agent_report): a lost continuation counts live
+    only while the machine holds its job (`holds_job`). A wire, length, order or product set on the panel outside ERP
+    freezes it at once. Its count is the counter now only when the machine is idle and the counter did not move since
+    the previous report (`counter_before`): pieces cut meanwhile may be the other wire's — unknown, the operator
+    enters it. → True when a run was frozen."""
+    row = session.scalar(select(queue.MachineWriteRow).where(
+        queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer")
+        .order_by(queue.MachineWriteRow.created_at.desc()).limit(1))
+    if not lost_continuation(row) or not _expects(session, row) or holds_job(session, row, words, True):
+        return False
+    lock(session, row)
+    if not lost_continuation(row):
+        return False
+    still = words.get(766) not in RUNNING_STATES and counter_before is not None and counter_before == counter(words)
+    _freeze(row, _lost_done(row, words, True) if still else None, now)
     session.flush()
     return True
 
@@ -318,11 +395,11 @@ def supersede(session: Session, equipment_id: UUID, new: dict, now: datetime, ac
     carried = lambda old: {"expect": old["expect"]} if "expect" not in new and old.get("expect") is not None else {}  # noqa: E731
     if lost_continuation(row):
         old = info(row) or {}
-        done = _lost_done(row, words, link_ok)
+        done = _frozen_count(session, row, words, link_ok)
         if same_job(old, new) and done is not None:
             _set(row, {**old, "continued": True})
             return {**new, "counter_start": old["counter_start"], "continues": str(row.id), **carried(old)}
-        _freeze(row, words, link_ok, now)
+        _freeze(row, done, now)
         return new
     if not is_open(row):
         return new
@@ -362,7 +439,8 @@ def view(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> di
             "verified_at": run.get("verified_at"), "closed_at": run.get("closed_at"),
             "closed_why": run.get("closed_why", ""), "machine_count": run.get("machine_count"),
             "closed_reset": bool(run.get("reset")), "closed_unread": bool(run.get("unread")),
-            "created_by": row.created_by_name,
+            "count_source": run.get("count_source", "plc"), "lost": lost(row),
+            "frozen_count": run.get("frozen_count"), "created_by": row.created_by_name,
             # The run starts with its write (a continued run with the first write of the job: its counter start).
             "created_at": queue.moment(row.created_at), "started_at": queue.moment(row.created_at), **seen}
 
@@ -382,42 +460,65 @@ def done_before(session: Session, equipment_id: UUID, new: dict, now: datetime) 
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
     if lost_continuation(row):
-        return (_lost_done(row, words, link_ok) or 0) if link_ok else 0
+        return _frozen_count(session, row, words, link_ok) or 0
     if not is_open(row):
         return 0
     seen = progress(row, words, link_ok)
     return seen["done"] or 0 if seen["stage"] not in ("reset", "nolink") else 0
 
 
-def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datetime) -> dict[tuple[str, str], int | None]:
-    """Pieces each cutting job (group, cut length) has made on this machine: the counts of its closed runs and of the
-    open one, written since `since`. A run closed as «Передано на станок ещё раз» (`continued`) counts nothing by
-    itself: it lends its start to the next one, which counts the pieces of both from that start. A failed or void run
-    counts nothing — unless it is a lost continuation (`lost_continuation`): then it counts from the start it took
-    over, live, or its count frozen when another job was written. None — a run whose count is unknown (counter reset
-    or unread, no fresh data)."""
+JOB_RUNS = 1000  # the newest transfer writes of a machine read for its jobs' counts (bounded like the other readers)
+
+
+def job_count(session: Session | None, row: queue.MachineWriteRow, words: dict[int, int],
+              link_ok: bool) -> dict | None:
+    """What one cutting run adds to its job's «сделано»: `{"count": int | None, "frozen": bool, "live": bool}`; None —
+    it counts nothing. A run closed as «Передано на станок ещё раз» (`continued`) counts nothing by itself: it lends its
+    start to the next one, which counts the pieces of both from that start. A failed or void run counts nothing —
+    unless it is a lost continuation (`lost`): then it counts from the start it took over, live while the machine holds
+    its job, its count frozen when another job, batch or setup took the machine over, or the count it was closed with.
+    `count` None — unknown (counter reset or unread, no fresh data, the job no longer on the machine)."""
+    run = info(row)
+    if run is None or run["kind"] != "cutting" or run.get("continued"):
+        return None
+    if row.status in FAILED or run.get("check") in VOID_CHECKS:
+        if not (run.get("continues") and run.get("counter_start") is not None):
+            return None
+        if run.get("closed_at"):
+            return {"count": run.get("machine_count"), "frozen": False, "live": False}
+        if "frozen_count" in run:
+            return {"count": run["frozen_count"], "frozen": True, "live": False}
+        return {"count": _frozen_count(session, row, words, link_ok), "frozen": False, "live": True}
+    if run.get("closed_at"):
+        return {"count": run.get("machine_count"), "frozen": False, "live": False}
+    seen = progress(row, words, link_ok)
+    count = 0 if seen["stage"] == "writing" and seen["done"] is None else seen["done"]
+    return {"count": count, "frozen": False, "live": True}
+
+
+def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datetime) -> dict[tuple[str, str], dict]:
+    """Pieces each cutting job (group, cut length) has made on this machine, from the runs written since `since`
+    (`job_count`): `{"done": the sum of the known counts, "unknown": a run of it with an unknown count,
+    "frozen": pieces of frozen lost continuations}`. An unknown count never wipes the known ones out."""
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
-    counts: dict[tuple[str, str], int | None] = {}
+    counts: dict[tuple[str, str], dict] = {}
     for row in session.scalars(select(queue.MachineWriteRow).where(
             queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
-            queue.MachineWriteRow.created_at >= since)):
-        run = info(row)
-        if run is None or run["kind"] != "cutting" or run.get("continued"):
+            queue.MachineWriteRow.created_at >= since)
+            .order_by(queue.MachineWriteRow.created_at.desc()).limit(JOB_RUNS)):
+        counted = job_count(session, row, words, link_ok)
+        if counted is None:
             continue
-        lost = (row.status in FAILED or run.get("check") in VOID_CHECKS)
-        if lost and not (run.get("continues") and run.get("counter_start") is not None and not run.get("closed_at")):
+        run = info(row) or {}
+        entry = counts.setdefault((str(run.get("group_id")), length_key(run.get("length_mm"))),
+                                  {"done": 0, "unknown": False, "frozen": 0})
+        if counted["count"] is None:
+            entry["unknown"] = True
             continue
-        if lost:
-            count = run["frozen_count"] if "frozen_count" in run else _lost_done(row, words, link_ok)
-        elif run.get("closed_at"):
-            count = run.get("machine_count")
-        else:
-            seen = progress(row, words, link_ok)
-            count = 0 if seen["stage"] == "writing" and seen["done"] is None else seen["done"]
-        key = (str(run.get("group_id")), length_key(run.get("length_mm")))
-        before = counts.get(key, 0)
-        counts[key] = None if before is None or count is None else before + count
+        entry["done"] += counted["count"]
+        if counted["frozen"]:
+            entry["frozen"] += counted["count"]
     return counts
 
 

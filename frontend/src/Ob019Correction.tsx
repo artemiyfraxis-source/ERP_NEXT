@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { failureText } from "./api";
+import { ApiError, failureText } from "./api";
 import { commandResult, machineControlApi, operatorText, type CorrectionBody, type CorrectionCase, type MachineCommand, type MachineControl,
   type TransferPlan } from "./machineControlApi";
 
@@ -30,7 +30,7 @@ const signedText = (text: string) => { const value = decimal(text); return value
 export function correctionPreview(written: number, measured: number, base: number | null): string {
   const offset = written - measured;
   const next = base === null ? "" : `, следующая запись ${mm(Math.max(base + offset, 0))}`;
-  return `На станке ${mm(written)}, получилось ${mm(measured)} → поправка ${signed(offset)}${next}`;
+  return `На станке ${mm(written)}, получилось ${mm(measured)} → поправка ${signed(offset)} мм${next}`;
 }
 
 const sameSize = (a: number, b: number) => Math.abs(a - b) < 0.005;
@@ -75,6 +75,9 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
   // panel re-polls every 1–3 s: the live value at the click would already hold a pulse whose answer was lost, and the
   // server's «поправка станка изменилась» guard would let the same measurement correct the length twice.
   const [lengthSeen, setLengthSeen] = useState<string | null>(null);
+  // After the server refused the length (D54 moved), the old D54 is stale: the next edit of the text re-captures it —
+  // replacing «320» with «319,5» in one action must not stay refused forever.
+  const [lengthRefused, setLengthRefused] = useState(false);
   const lengthEntered = (measured.length_mm ?? "").trim() !== "";
   const liveCorrection = lengthNow !== null ? control.length_correction?.value || null : null;
   useEffect(() => {
@@ -164,6 +167,7 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
       setMeasured((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key === "length_mm")));
       setResults(out);
     } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409 && toSend.some((row) => row.length)) setLengthRefused(true);
       setResults([{ tone: "danger", text: failureText(reason, "Не удалось записать поправку") }]);
     } finally {
       setBusy(false);
@@ -211,7 +215,10 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
         <span className="num tnum" role="cell">{row.written === null ? "—" : `${mm(row.written)} мм`}</span>
         <span className="num" role="cell"><input inputMode="decimal" autoComplete="off" placeholder="мм" aria-label={`${row.label}: получилось, мм`}
           value={measured[row.key] ?? ""} disabled={busy || (row.length && correctionPending)}
-          onChange={(event) => setMeasured((current) => ({ ...current, [row.key]: event.target.value }))} /></span>
+          onChange={(event) => {
+            if (row.length && lengthRefused) { setLengthRefused(false); setLengthSeen(null); }
+            setMeasured((current) => ({ ...current, [row.key]: event.target.value }));
+          }} /></span>
         <span className={`say${row.mute ? " mute" : ""}${row.problem ? " tone-danger" : ""}`} role="cell">{row.say}</span>
       </div>)}
     </div>

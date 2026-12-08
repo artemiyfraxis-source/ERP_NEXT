@@ -9,8 +9,10 @@ production/machine_runs.py; the write itself is the card's write queue (machine_
   expected_active_run_id}` → the queued write that starts a run. Cutting uses the source guard from the transfer
   preview; both kinds compare the active run UUID/null under the machine lock (409 → refresh and confirm again).
   Cutting without `values`
-  writes the ETK plan (the same words as «Передать на станок»); with `values` — those (the drawing edited by hand)
-  plus the ETK marking (422 «Маркировка: …» when it is blocked, nothing written).
+  writes the ETK plan (the same words as «Передать на станок»), refused while a run of the job has no machine count
+  (422 «Счёт станка неизвестен — введите тираж»); with `values` — those (the drawing edited by hand) plus the ETK
+  marking (422 «Маркировка: …» when it is blocked, nothing written). A typed «Тираж» over the job's remaining by E
+  needs `over_confirm: E` (else 422 «Сверх задания +E шт — подтвердите»), journalled with the write.
   A manual job writes `values` plus its own order number «R-000001», product line and planned quantity.
 - The same POST accepts `{kind: "wire", wire, values, expected_active_run_id, confirm_state}` for a standalone
   batch. Values include a positive quantity, length and all confirmed geometry. The client stages recipe/reference
@@ -19,13 +21,16 @@ production/machine_runs.py; the write itself is the card's write queue (machine_
   count, sets D22 to the fresh D649 counter and clears job/marking fields. With `{reset_counters: true, seen_total,
   seen_batch}` (owner 23.11.2026) the same one command first zeroes D649/D645 (runner 1.5.2, production/machine_writes
   `enqueue_reset_counters`) and writes the target 0; otherwise D649/D645 are not written.
-- `POST /api/production/machines/card/{ОБ}/run/close` (edit) `{run_id}` for a cutting run → closed with the machine
-  count (the hand-in in «Мои задания» is pre-filled with it, the operator confirms there); for a manual run also
+- `POST /api/production/machines/card/{ОБ}/run/close` (edit) `{run_id, counted?}` for a cutting run (open, or a lost
+  re-send — `run.lost`) → closed with the machine count, else with `counted` «сколько нарезано» (`count_source`
+  operator; without it 422 while the machine count is unknown — GET shows `run.count_known`); the hand-in in «Мои
+  задания» is pre-filled with it, the operator confirms there; for a manual run also
   `{version, good, defect, defect_reason, material, material_note}` → the manual job is finished (`count_source` plc, or
   «Вручную» with a mark: `counter_reset` when the counter went back, `counter_unread` when it was not read). Refused
   while the machine cuts (103/104/106): «Стоп» first.
-- `GET  /api/production/machines/runs/cutting/{group_id}` (view) → `{runs}`: closed machine runs of the group not handed
-  in yet (no output of that length after the run closed), summed per length — «Сдать группу» pre-fills from them."""
+- `GET  /api/production/machines/runs/cutting/{group_id}` (view) → `{runs}`: closed machine runs of the group (and frozen
+  lost re-sends) not handed in yet (no output of that length after the run closed), summed per length by the same
+  count as the queue's «сделано» (machine_runs.job_count) — «Сдать группу» pre-fills from them."""
 
 from __future__ import annotations
 
@@ -53,7 +58,7 @@ from app.shared.http_auth import Principal
 from .machine_writes_api import (_can_edit, _closed, _confirm, _enqueue, _journal, _link, _wire_choices, _wire_plan, can_control,
                                  confirm_active_run, confirmed_transfer_plan, ExpectedSource, locked_link,
                                  cutting_run, latin, machines_edit_principal, marking_writes, refuse_when_done,
-                                 refuse_while_manual, settle_run, transfer_summary)
+                                 refuse_when_unknown, refuse_while_manual, settle_run, transfer_summary)
 from .machines_api import Reader
 from .manual_jobs_api import view as manual_view
 from .ob019_setup import wire_label
@@ -78,6 +83,8 @@ class RunPayload(Payload):
     confirm_state: int | None = None
     expected_source: ExpectedSource | None = None
     expected_active_run_id: UUID | None = None
+    # A typed «Тираж» over the job's remaining: the excess E the operator confirmed («Сверх задания +E шт»).
+    over_confirm: int | None = Field(default=None, ge=0, le=100000)
 
 
 class ResetPayload(Payload):
@@ -92,6 +99,8 @@ class ResetPayload(Payload):
 
 class ClosePayload(Payload):
     run_id: UUID
+    # A cutting run whose machine count is unknown (no fresh counter, counter reset): «сколько нарезано», шт.
+    counted: int | None = Field(default=None, ge=0, le=100000)
     # A manual run finishes its manual job.
     version: int | None = Field(default=None, ge=1)
     good: int | None = Field(default=None, ge=0, le=manual.LIMIT)
@@ -120,7 +129,12 @@ def run_state(inventory: str, principal: Reader, factory: Factory, now: Now) -> 
         settle_run(uow, link.equipment_id, now)
         words, link_ok, problem = _live(session, link.equipment_id, now)
         row = runs.current(session, link.equipment_id)
-        result = {"run": runs.view(row, words, link_ok) if row is not None else None,
+        view = runs.view(row, words, link_ok) if row is not None else None
+        if view is not None:
+            # «Завершить» takes the machine's count now; false — the screen asks «Сколько нарезано, шт» first.
+            view["count_known"] = (runs.close_count(session, row, words, link_ok) is not None
+                                   if runs.is_open(row) or runs.lost(row) else view["machine_count"] is not None)
+        result = {"run": view,
                   "expected_active_run_id": str(row.id) if runs.is_open(row) else None,
                   "manual": _manual_view(session, manual.running(session, link.equipment_id)),
                   "link_ok": link_ok, "problem": problem, "can_edit": _can_edit(principal),
@@ -175,6 +189,21 @@ def _wire_run(uow, link, payload: RunPayload, principal: Principal, now: datetim
     return _enqueue(uow, link, principal, "transfer", writes, f"Загрузить тираж: {run['label']}", now, run=run)
 
 
+def _over_remaining(plan: dict, payload: RunPayload) -> str:
+    """A «Тираж» typed over the job's remaining (planned − done) by E: 422 until the operator confirms exactly E; then
+    journalled with the write («сверх задания +E шт»). Not checked while a run of the job has no count (`done_unknown`):
+    the remaining is not known, the typed «Тираж» is the operator's."""
+    typed = _whole(payload.values.get("total_set"))
+    if typed is None or plan.get("done_unknown"):
+        return ""
+    excess = typed - plan["quantity"]
+    if excess <= 0:
+        return ""
+    if payload.over_confirm != excess:
+        raise HTTPException(422, f"Сверх задания +{excess} шт — подтвердите")
+    return f"; сверх задания +{excess} шт"
+
+
 @router.post("/card/{inventory}/run")
 def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: Factory, now: Now) -> dict:
     with factory() as uow:
@@ -193,9 +222,11 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
             refuse_while_manual(session, link.equipment_id)
             plan = confirmed_transfer_plan(session, link, payload.group_id, payload.length_mm,
                                            payload.expected_source, now)
+            summary = transfer_summary(plan)
             if payload.values:
                 # A finished job is refused here too: a «Тираж» typed over it would cut the batch twice.
                 refuse_when_done(plan)
+                summary += _over_remaining(plan, payload)
                 # A size missing in the ETK comes with the values the first time (a re-send of the open run of this job,
                 # e.g. «Тираж» changed, keeps what is on the machine); the ETK marking goes with them as without (a
                 # blocked marking refuses the whole job, nothing is written). A marking value typed wins.
@@ -226,13 +257,14 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
                 if plan["blocking"]:
                     raise HTTPException(422, "В ЭТК не задано: " + ", ".join(plan["blocking"]))
                 refuse_when_done(plan)
+                refuse_when_unknown(plan)
                 writes = [commands.FieldWrite(row["key"], row["value"]) for row in plan["rows"] if row["value"] is not None]
                 writes += [commands.FieldWrite(key, value) for key, value in plan["job"].items() if value not in ("", None)]
                 current = runs.current(session, link.equipment_id)
                 new_job = not (runs.is_open(current) and runs.same_job(runs.info(current), job))
                 writes += marking_writes(plan, new_job=new_job)
                 run = cutting_run(plan, payload.length_mm)
-            return _enqueue(uow, link, principal, "transfer", writes, transfer_summary(plan), now, run=run)
+            return _enqueue(uow, link, principal, "transfer", writes, summary, now, run=run)
         job = session.get(manual.ManualJobRow, payload.job_id) if payload.job_id else None
         if job is None or job.equipment_id != link.equipment_id:
             raise HTTPException(404, "Работа этого станка не найдена")
@@ -326,21 +358,33 @@ def close_run(inventory: str, payload: ClosePayload, principal: Writer, factory:
         link = locked_link(session, inventory)
         settle_run(uow, link.equipment_id, now)
         row = runs.current(session, link.equipment_id, for_update=True)  # a parallel close or re-send waits here
-        if row is None or row.id != payload.run_id or not runs.is_open(row):
+        kind = (runs.info(row) or {}).get("kind")
+        # A lost re-send (its write failed or turned void, it still counts the job from its start) is closed here too.
+        lost = runs.lost(row) and kind != "manual"
+        if row is None or row.id != payload.run_id or not (runs.is_open(row) or lost):
             raise HTTPException(409, "Это задание на станке уже завершено или сменилось — обновите карточку")
         if row.status in commands.OPEN:
             raise HTTPException(409, "Задание ещё записывается на станок — дождитесь результата")
         if runs.pending(row):
             raise HTTPException(409, "Запись задания проверяется по счётчику станка — повторите через секунду")
-        if (runs.info(row) or {}).get("kind") == "manual" and (payload.version is None or payload.good is None):
+        if kind == "manual" and (payload.version is None or payload.good is None):
             raise HTTPException(422, "Укажите годные и брак")
         words, link_ok, _problem = _live(session, link.equipment_id, now)
-        if runs.cutting_now(words, link_ok):
+        frozen = "frozen_count" in (runs.info(row) or {})
+        if runs.cutting_now(words, link_ok) and not frozen:  # a frozen count no longer moves with the machine
             raise HTTPException(409, runs.CUTTING)
-        run = runs.close(row, words, link_ok, now, principal.actor.name)
+        operator = None
+        if kind == "cutting" and runs.close_count(session, row, words, link_ok) is None:
+            # A closed cutting run always has a count: «Сдать группу» and the job's «сделано» are taken from it.
+            if payload.counted is None:
+                raise HTTPException(422, COUNT_NEEDED)
+            operator = payload.counted
+        run = runs.close(row, words, link_ok, now, principal.actor.name, counted=operator, session=session)
         count = run["machine_count"]
-        counted = (f"по станку {count} шт" if count is not None else "счётчик станка сброшен — вручную" if run["reset"]
-                   else "счётчик станка не прочитан — вручную")
+        machine = ("счётчик станка сброшен" if run["reset"] else "счётчик станка не прочитан" if run["unread"]
+                   else "")
+        counted = (f"введено оператором {count} шт ({machine})" if operator is not None
+                   else f"по станку {count} шт" if count is not None else f"{machine} — вручную")
         job = None
         if run["kind"] == "manual":
             result = manual.Finish(payload.good, payload.defect, payload.defect_reason, payload.material,
@@ -369,6 +413,9 @@ def close_run(inventory: str, payload: ClosePayload, principal: Writer, factory:
     return result
 
 
+COUNT_NEEDED = "Счёт станка неизвестен — введите, сколько нарезано"
+
+
 @router.get("/runs/cutting/{group_id}")
 def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
     """Machine runs of a cutting group closed after the last hand-in of their cut length — summed per length (a job
@@ -391,22 +438,27 @@ def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
         for row in session.scalars(select(commands.MachineWriteRow).where(commands.MachineWriteRow.purpose == "transfer")
                                    .order_by(commands.MachineWriteRow.created_at.desc()).limit(500)):
             run = runs.info(row)
-            if (run is None or run["kind"] != "cutting" or run.get("group_id") != str(group_id)
-                    or not run.get("closed_at") or run.get("continued") or run.get("check") in runs.VOID_CHECKS):
+            if run is None or run.get("group_id") != str(group_id):
                 continue
-            closed = datetime.fromisoformat(run["closed_at"])
+            # The same count as the job's «сделано» in the card's queue (machine_runs.job_count); a run still counting
+            # live (open, or a lost re-send not frozen) is handed in after «Завершить».
+            counted = runs.job_count(session, row, {}, False)
+            if counted is None or counted["live"]:
+                continue
+            moment = run.get("closed_at") or run["frozen_at"]
+            closed = datetime.fromisoformat(moment)
             last = handed.get(run["length_mm"])
             if last is not None and (last.replace(tzinfo=closed.tzinfo) if last.tzinfo is None else last) >= closed:
                 continue  # handed in after this run closed
             entry = found.setdefault(run["length_mm"], {
                 "run_id": str(row.id), "inventory": "", "length_mm": run["length_mm"], "count": None, "runs": 0,
-                "unknown": False, "closed_at": run["closed_at"], "closed_by": run.get("closed_by", "")})
+                "unknown": False, "closed_at": moment, "closed_by": run.get("closed_by", "")})
             entry["runs"] += 1
             inventory = links.get(row.equipment_id, "")
             if inventory and inventory not in entry["inventory"].split(", "):
                 entry["inventory"] = ", ".join(part for part in (entry["inventory"], inventory) if part)
-            if run.get("machine_count") is None:
+            if counted["count"] is None:
                 entry["unknown"] = True
             else:
-                entry["count"] = (entry["count"] or 0) + run["machine_count"]
+                entry["count"] = (entry["count"] or 0) + counted["count"]
     return {"runs": list(found.values())}

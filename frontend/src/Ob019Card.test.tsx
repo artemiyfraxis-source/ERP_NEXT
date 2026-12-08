@@ -13,7 +13,7 @@ const LIVE: Ob019Live = {
     order_finished: 0, order_number: null, product: null, order_running: false },
   wire: { length_mm: 325, strip_front_mm: 5, pull_front_mm: 5, strip_back_mm: 5, pull_back_mm: 5, diameter_mm: 0.8, knife_back_mm: 0.1 },
 };
-const CARD = { equipment_id: "e1", inventory: "ОБ.019", name: "ОБ.019", pc: "PC-108", ip: "", service: "", service_version: "",
+const CARD = { equipment_id: "e1", inventory: "ОБ.019", name: "ОБ.019", pc: "PC-TEST", ip: "", service: "", service_version: "",
   bridge_version: "", link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-23T10:00:00+03:00", age_seconds: 1,
   error: "", live: LIVE } as unknown as MachineCard;
 const CONTROL: MachineControl = { problem: "", state: 107, commands: [], offsets: [], can_edit: true };

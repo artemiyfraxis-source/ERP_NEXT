@@ -32,6 +32,12 @@ export function markingText(item: Pick<TransferChoice, "marking_mode" | "marking
   return EMPTY;
 }
 
+/** «сделано N + ?» / «?» — в задании есть прогон с неизвестным счётом. */
+function doneText(done: number | null, unknown: boolean | undefined): string {
+  if (!unknown) return done === null ? EMPTY : formatNumber(done);
+  return done ? `${formatNumber(done)} + ?` : "?";
+}
+
 export function lengthText(length: string): string {
   const value = whole(length);
   return value === null ? length : `${formatNumber(value, { digits: 2, minDigits: 0 })} мм`;
@@ -68,8 +74,9 @@ export function Ob019Queue({ choices, choice, onPick, disabled, only }: {
         <span className="num tnum">{stripText(item)}</span>
         <span className="machine-muted">{markingText(item)}</span>
         <span className="done">
-          <span><b className="tnum">{done === null ? EMPTY : formatNumber(done)}</b> <span className="machine-muted">из {item.quantity} шт</span>
+          <span><b className="tnum">{doneText(done, item.done_unknown)}</b> <span className="machine-muted">из {item.quantity} шт</span>
             {finished && <span className="tone-ok"> · сделано</span>}</span>
+          {!!item.frozen && item.frozen > 0 && <span className="machine-muted frozen">часть прогона без счёта станка — {formatNumber(item.frozen)} шт зафиксировано</span>}
           <span className="qbar" role="progressbar" aria-label="Сделано по группе" aria-valuemin={0} aria-valuemax={total ?? 0} aria-valuenow={done ?? 0}>
             <i style={{ width: `${share}%` }} /></span>
         </span>
