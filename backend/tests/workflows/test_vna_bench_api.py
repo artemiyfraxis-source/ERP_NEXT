@@ -1315,6 +1315,41 @@ def test_close_without_vna_refuses_each_unmet_condition(env, monkeypatch, case):
     assert _events(env, "production.vna_bench_closed_without_vna") == 0
 
 
+def test_a_stop_or_close_queued_for_an_absent_vna_says_what_it_waits_for(env):
+    """03.12 / 07.12.2026: the banner names the VNA the stop or the close waits for, from the agent's own report."""
+    view = _stopped(env)
+    assert view["session"]["vna_wait"] is None   # the VNA is on line: the stop goes out on the agent's next poll
+    _vna_gone(env, minutes=1)
+    assert state(env)["session"]["vna_wait"] == f"Прерывание ждёт ВАЦ {SERIAL}: прибор не подключён"
+    # The agent stops reporting altogether: the banner says so instead of blaming the VNA.
+    env["clock"].now += timedelta(minutes=10)
+    assert state(env)["session"]["vna_wait"] == f"Прерывание ждёт ВАЦ {SERIAL}: агент на ПК ОТК-ВАЦ не на связи"
+    control_heartbeat(env["agent"], version="2.15.0")
+    assert env["stub"].poll()["op"] == "abort"
+    assert state(env)["session"]["vna_wait"] is None   # the agent took it: no longer waiting for the VNA
+
+
+def test_a_close_queued_while_the_vna_is_off_waits_for_it_on_the_banner(env):
+    view = calibrate(env)
+    view = post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    assert view["session"]["state"] == "releasing" and view["session"]["vna_wait"] is None
+    _vna_gone(env, minutes=1)
+    assert state(env)["session"]["vna_wait"] == f"Закрытие сеанса ждёт ВАЦ {SERIAL}: прибор не подключён"
+
+
+def test_a_claim_without_an_observed_serial_says_the_agent_does_not_see_the_vna(env):
+    """07.12.2026: a close waited all weekend; the claim without a serial now names the cause, not a serial mismatch."""
+    view = calibrate(env)
+    post(env, session_path(view, "/close"), {"version": view["session"]["version"]})
+    response = TestClient(app).post(CLAIM, json=dict(machine_id="pc-1", kinds=["vna_control"]), headers=env["agent"])
+    assert response.status_code == 409, response.text
+    assert "Агент не видит ВАЦ" in response.text and "прочитайте серийный номер" not in response.text
+    response = TestClient(app).post(CLAIM, json=dict(machine_id="pc-1", kinds=["vna_control"], observed_vna_serial="99999999"),
+                                    headers=env["agent"])
+    assert response.status_code == 409 and "прочитайте серийный номер" in response.text
+    assert env["stub"].poll()["op"] == "release"   # with the session's serial the close goes out
+
+
 def test_a_vna_never_seen_on_the_pc_counts_from_the_queued_stop(env):
     view = _stopped(env)
     with env["sessions"]() as db:
