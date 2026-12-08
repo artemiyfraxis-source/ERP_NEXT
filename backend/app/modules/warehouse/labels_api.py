@@ -18,7 +18,12 @@ The label designer (owner 23.10.2026), kind = «lot» | «intake», format = «5
 - `PUT /api/stock/labels/templates/{kind}/{format}` (edit) `{template, version|null}` → saved; 409 — stale version;
 - `DELETE /api/stock/labels/templates/{kind}/{format}` (edit) → back to the built-in template;
 - `POST /api/stock/labels/templates/{kind}/{format}/preview` (edit — every POST of the warehouse takes edit)
-  `{template, sample}` → image/png.
+  `{template, sample}` → image/png; `sample` — an id from the samples list, null — the built-in sample;
+- `GET /api/stock/labels/templates/{kind}/samples` (view) → `{samples: [{id, number, text, note, group, at, values,
+  stamp}], builtin}` — real labels to try the template on (printed lately, the hardest to fit);
+- `POST /api/stock/labels/templates/{kind}/{format}/test` (edit) `{copies, template?, sample?}` — the saved template,
+  or the unsaved draft, on the sample, to the printer queue;
+- `GET /api/stock/labels/templates/{kind}/{format}/sample.png` (view) — what the kind prints now, on its sample.
 Every print and preview draws the template of its kind in the settings' current format (labels_application.py)."""
 
 from __future__ import annotations
@@ -35,7 +40,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (
-    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, warehouse_edit_principal, warehouse_view_principal,
+    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, section_allowed, warehouse_edit_principal,
+    warehouse_view_principal,
 )
 
 from .api import warehouse_uow_factory
@@ -60,9 +66,14 @@ from .labels_application import (
     save_label_settings,
     save_label_template,
     templates_view,
-    sample_content,
+    SAMPLE_SOURCES,
+    sample_label,
+    sample_print_journal,
+    samples_view,
+    thumbnail_png,
     _sized,
 )
+from .labels.template import parse_template
 
 AGENT_SCOPE = "labels:print"
 AGENT_ONLY = "Очередь печати забирает только агент печати склада (токен API «labels:print»)."
@@ -226,8 +237,14 @@ class TemplatePayload(BaseModel):
 
 class PreviewPayload(BaseModel):
     template: Any = None
-    sample: str | None = None  # a lot's id for kind «lot»; null — the sample label
+    sample: str | None = Field(default=None, max_length=64)  # an id of the samples list; null — the built-in sample
     form: FormMetadata | None = None
+
+
+class TestPayload(BaseModel):
+    copies: int = Field(default=1, ge=1, le=COPIES_MAX)
+    template: Any = None  # the designer's unsaved draft; null — the saved (or built-in) template
+    sample: str | None = Field(default=None, max_length=64)
 
 
 def _kind_format(kind: str, label_format: str | None = None, category: str = "") -> None:
@@ -260,6 +277,23 @@ def grn_templates(
         templates_view(uow_factory(), kind, settings, category) for category in GRN_DESIGN_REVISIONS]})
 
 
+SAMPLE_RIGHTS = "Примеры этого вида этикетки открыты только тем, кому открыт их раздел"
+
+
+def _may_sample(principal: Principal, kind: str, what: str) -> bool:
+    """A real sample shows another module's data: its own rights too (SampleSource.read / test_print)."""
+    source = SAMPLE_SOURCES.get(kind)
+    if source is None:
+        return True
+    sections, minimum = source.read if what == "read" else source.test_print
+    return not principal.service and section_allowed(principal, sections, minimum)
+
+
+def _sample_rights(principal: Principal, kind: str, what: str) -> None:
+    if not _may_sample(principal, kind, what):
+        raise HTTPException(status_code=403, detail=SAMPLE_RIGHTS)
+
+
 def _designed(operation):
     try:
         return operation()
@@ -281,6 +315,30 @@ def get_templates(
     _kind_format(kind, category=category)
     return _designed(lambda: templates_view(uow_factory(), kind,
         _designer_settings(uow_factory, kind, category, printer_name), category))
+
+
+@router.get("/labels/templates/{kind}/samples")
+def template_samples(
+    kind: str, principal: Annotated[Principal, Depends(warehouse_view_principal)], uow_factory: UowFactory,
+    category: str = "",
+) -> dict:
+    """Declared before `/{label_format}`: «samples» is not a format."""
+    _kind_format(kind, category=category)
+    _sample_rights(principal, kind, "read")
+    # `test_print` — this user may test-print a real sample (the warehouse's edit and the source's own rights): the
+    # designer starts on the built-in sample otherwise, not on one whose print answers 403.
+    may_print = section_allowed(principal, ("warehouse",), "edit") and _may_sample(principal, kind, "test_print")
+    return _designed(lambda: samples_view(uow_factory, kind, category) | {"test_print": may_print})
+
+
+@router.get("/labels/templates/{kind}/{label_format}/sample.png")
+def template_thumbnail(
+    kind: str, label_format: str, _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory, category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
+) -> Response:
+    _kind_format(kind, label_format, category)
+    settings = _sized(_designer_settings(uow_factory, kind, category, printer_name), label_format)
+    return _png(_designed(lambda: thumbnail_png(uow_factory(), kind, settings, category)))
 
 
 @router.put("/labels/templates/{kind}/{label_format}")
@@ -334,25 +392,17 @@ def preview_template(
     kind: str,
     label_format: str,
     payload: PreviewPayload,
-    _principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
 ) -> Response:
     """The unsaved template as image/png, dot for dot what would print (the format's size, the settings' dpi)."""
     _kind_format(kind, label_format, category)
-
-    def content():
-        if kind != "lot" or not payload.sample:
-            return None  # the sample label of the kind
-        try:
-            lot_id = UUID(payload.sample)
-        except ValueError as error:
-            raise KeyError("Партия не найдена") from error
-        return lot_content(lot_label_data(uow_factory(), lot_id))
-
+    if payload.sample:
+        _sample_rights(principal, kind, "read")
     return _png(_designed(lambda: preview_template_png(
-        payload.template, kind, label_format, _designer_settings(uow_factory, kind, category, printer_name), content(),
-        category=category, form=payload.form)))
+        payload.template, kind, label_format, _designer_settings(uow_factory, kind, category, printer_name),
+        sample_label(uow_factory, kind, category, payload.sample), category=category, form=payload.form)))
 
 
 @router.post("/labels/templates/{kind}/{label_format}/test")
@@ -360,12 +410,22 @@ def test_template(
     kind: str, label_format: str, principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)], uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
-    payload: PrintPayload | None = None,
+    payload: TestPayload | None = None,
 ) -> dict:
+    """A test label of the template (or of the designer's unsaved draft) on the chosen sample; queued as «sample»."""
     _kind_format(kind, label_format, category)
+    payload = payload or TestPayload()
+    if payload.sample:
+        _sample_rights(principal, kind, "test_print")
     settings = _sized(_designer_settings(uow_factory, kind, category, printer_name), label_format)
-    return _designed(lambda: print_label(uow_factory(), sample_content(kind, category), settings,
-        (payload or PrintPayload()).copies, now, kind="sample", lot_id=None, created_by=principal.actor.name)).as_dict()
+
+    def queued():
+        draft = parse_template(payload.template, kind, label_format) if payload.template is not None else None
+        content = sample_label(uow_factory, kind, category, payload.sample)
+        return print_label(uow_factory(), content, settings, payload.copies, now, kind="sample", lot_id=None,
+                           created_by=principal.actor.name, draft=draft,
+                           journal=sample_print_journal(kind, payload.sample, content, principal.actor, now))
+    return _designed(queued).as_dict()
 
 
 @router.post("/labels/agent/claim")

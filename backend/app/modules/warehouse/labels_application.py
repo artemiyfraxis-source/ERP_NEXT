@@ -8,6 +8,7 @@ built-in one (`labels/defaults.py`)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
@@ -51,7 +52,7 @@ SAMPLE = GrnLabelData(
     quality_state="RELEASED",  # the designer shows the stamp of a released lot
 )
 # The sample of an act of «Приёмка с производства» (ГРН «FRX.YY.NNNNNN», «проект КБ» in the article's place).
-SAMPLE_INTAKE = intake_content(GrnLabelData(
+SAMPLE_INTAKE_DATA = GrnLabelData(
     grn="FRX.26.000012",
     sku="533К.12 КБ1",
     item_name="Жгут CCW-0,2 питания блока",
@@ -61,7 +62,8 @@ SAMPLE_INTAKE = intake_content(GrnLabelData(
     received_on=date(2026, 10, 22),
     place="А-1",
     warehouse="ГП",
-), "533К.12", "КБ1")
+)
+SAMPLE_INTAKE = intake_content(SAMPLE_INTAKE_DATA, "533К.12", "КБ1")
 
 
 def sample_content(kind: str, category: str = "") -> LabelContent:
@@ -89,6 +91,150 @@ def sample_content(kind: str, category: str = "") -> LabelContent:
                         "Потери, дБ ≤     0,05  0,10  0,10  0,50"),
             measured_on=date(2026, 11, 16), next_control=date(2027, 11, 16), measurement_date="Замер 16.11.26")
     return SAMPLE_INTAKE if kind == "intake" else lot_content(SAMPLE)
+
+
+def designer_sample(kind: str, category: str = "") -> LabelContent:
+    """The designer's own «Пример» before a real label is chosen, its thumbnail and its test print. A ГП label carries
+    the act's own number in its category (FRX.26.000012, decision 08.12.2026), not a lot's PPM sample."""
+    if kind == "intake" and category:
+        number = f"{category}.26.000012"
+        return intake_content(replace(SAMPLE_INTAKE_DATA, grn=number, grn_number=number, category=category,
+                                      quality_state="RELEASED"), "533К.12", "КБ1")
+    return sample_content(kind, category)
+
+
+# --- Real samples: the designer's «Пример» (04.12.2026 render) ------------------------------------------------------
+
+SAMPLES_RECENT = 3
+
+
+Rights = tuple[tuple[str, ...], str]  # (sections — any of them, «view» | «edit»)
+
+
+@dataclass(frozen=True)
+class SampleSource:
+    """Where the real samples of a label kind come from. `listing(uow_factory, category)` → [{id, number, text, note,
+    group: «recent» (printed lately) | «check» (the hardest to fit), at}]; `content(uow_factory, id)` → the label's
+    values (KeyError — gone). Lots live here; acts and instruments register theirs from `workflows/finished_goods_label.py`
+    and `workflows/instrument_labels.py`.
+
+    A real sample shows and prints another module's data, so it takes that module's own rights on top of the
+    warehouse's: `read` to list samples and preview one, `test_print` for a test print on one (an СИ label with «ГОДЕН» is
+    printed by ОТК only). `journal` — the audit event of a test print on a real sample, its aggregate the sample."""
+
+    listing: Callable[[Callable[[], object], str], list[dict]]
+    content: Callable[[Callable[[], object], str], LabelContent]
+    read: Rights = (("warehouse",), "view")
+    test_print: Rights = (("warehouse",), "edit")
+    journal: str = ""
+
+
+SAMPLE_SOURCES: dict[str, SampleSource] = {}
+
+
+def register_sample_source(kind: str, source: SampleSource) -> None:
+    SAMPLE_SOURCES[kind] = source
+
+
+def sample_values(content: LabelContent) -> dict:
+    """What the designer shows of a sample: the text of every field of its kind and what the stamp prints."""
+    values = {key: content.value(key) for key in FIELDS[content.kind]}
+    return {"values": values, "stamp": "" if not (content.stamp.show or content.stamp.word)
+            else content.stamp.word or "печать"}
+
+
+def samples_view(uow_factory, kind: str, category: str = "") -> dict:
+    """The samples of a kind: real ones (recent first, then those that test the fit) and the built-in one last."""
+    source = SAMPLE_SOURCES.get(kind)
+    found = source.listing(uow_factory, category) if source else []
+    samples, seen = [], set()
+    for item in found:
+        if item["id"] in seen:
+            continue
+        try:
+            content = source.content(uow_factory, item["id"])
+        except (KeyError, ValueError):
+            continue  # gone or unreadable since — not offered
+        if content.category != category:
+            continue
+        seen.add(item["id"])
+        samples.append({**item, **sample_values(content)})
+    builtin = designer_sample(kind, category)
+    text = (builtin.value("project_item") or builtin.value("type_model_line")
+            or " · ".join(part for part in (builtin.value("article"), builtin.value("name")) if part))
+    return {"samples": samples, "builtin": {"id": "", "number": builtin.value("grn") or builtin.value("inventory_number")
+                                            or builtin.code, "text": text, "note": "образец ERP", "group": "builtin",
+                                            **sample_values(builtin)}}
+
+
+def sample_label(uow_factory, kind: str, category: str, sample: str | None) -> LabelContent:
+    """The content a designer's preview or test print is drawn with: the chosen real sample or the built-in one."""
+    if not sample:
+        return designer_sample(kind, category)
+    source = SAMPLE_SOURCES.get(kind)
+    if source is None:
+        raise KeyError("Для этого вида этикетки нет примеров")
+    content = source.content(uow_factory, sample)
+    if content.category != category:
+        raise ValueError("Категория образца не совпадает с категорией шаблона")
+    return content
+
+
+def _lot_listing(uow_factory, category: str) -> list[dict]:
+    from sqlalchemy import func, select
+
+    from .infrastructure import StockLotRow
+    from .label_jobs import LabelJobRow
+    in_category = StockLotRow.grn_category == category if category else StockLotRow.grn_category.is_(None)
+    with uow_factory() as uow:
+        session = uow.session
+        recent = session.execute(
+            select(StockLotRow, func.max(LabelJobRow.created_at).label("at"))
+            .join(LabelJobRow, LabelJobRow.lot_id == StockLotRow.id)
+            .where(LabelJobRow.kind == "lot", in_category)
+            .group_by(StockLotRow.id).order_by(func.max(LabelJobRow.created_at).desc()).limit(SAMPLES_RECENT)).all()
+        longest = session.scalar(select(StockLotRow).where(in_category)
+                                 .order_by(func.length(StockLotRow.name).desc(), StockLotRow.grn).limit(1))
+        held = session.scalar(select(StockLotRow).where(in_category, StockLotRow.quality_state.in_(("IQH", "QTN", "PNC", "REJECTED")))
+                              .order_by(func.length(StockLotRow.name).desc(), StockLotRow.grn).limit(1))
+
+        def row(lot, group: str, note: str = "", at=None) -> dict:
+            return {"id": str(lot.id), "number": lot_code(lot.grn, lot.package), "group": group, "note": note,
+                    "text": " · ".join(part for part in (lot.article if lot.article != lot.name else "", lot.name) if part),
+                    "at": at.isoformat() if at else None}
+        listing = [row(lot, "recent", at=at) for lot, at in recent]
+        if longest is not None:
+            listing.append(row(longest, "check", f"самое длинное наименование ({len(longest.name)} зн.)"))
+        if held is not None:
+            listing.append(row(held, "check", "карантин или брак — словом вместо печати"))
+        return listing
+
+
+def sample_print_journal(kind: str, sample: str | None, content: LabelContent, actor: Actor, now: datetime):
+    """The audit record of a test print on a real sample whose source asks for one; None — nothing to journal."""
+    source = SAMPLE_SOURCES.get(kind)
+    if not sample or source is None or not source.journal:
+        return None
+    try:
+        aggregate = UUID(sample)
+    except ValueError:
+        aggregate = UUID(int=0)
+    number = content.value("inventory_number") or content.value("grn") or content.code
+    return lambda job_id: AuditEvent(
+        id=uuid4(), aggregate_id=aggregate, event_type=source.journal, actor=actor, occurred_at=now,
+        details={"sample": sample, "number": number, "job_id": str(job_id),
+                 "message": f"Пробная этикетка {number} из редактора шаблонов — в очереди принтера"})
+
+
+def _lot_sample(uow_factory, sample: str) -> LabelContent:
+    try:
+        lot_id = UUID(sample)
+    except ValueError as error:
+        raise KeyError("Партия не найдена") from error
+    return lot_content(lot_label_data(uow_factory(), lot_id))
+
+
+register_sample_source("lot", SampleSource(listing=_lot_listing, content=_lot_sample))
 
 
 @dataclass(frozen=True)
@@ -290,12 +436,16 @@ def with_form(content: LabelContent, form: FormMetadata | None) -> LabelContent:
     return replace(content, values=values)
 
 
-def prepare_label_in(session, content: LabelContent, settings: PrintSettings):
-    """Read the design once: raster and provenance always describe the same revision and payload."""
+DRAFT_REVISION = "draft"  # a designer's unsaved template sent to «Пробная печать»
+
+
+def prepare_label_in(session, content: LabelContent, settings: PrintSettings, draft: LabelTemplate | None = None):
+    """Read the design once: raster and provenance always describe the same revision and payload. `draft` — the
+    designer's unsaved template, printed as is (its form metadata stays the stored one)."""
     stored = selected_template_in(session, content, settings)
     content = with_form(content, stored.form if stored else None)
-    template = stored.template if stored and stored.template else None
-    revision = f"db:{stored.version}" if template else ""
+    template = draft or (stored.template if stored and stored.template else None)
+    revision = DRAFT_REVISION if draft else f"db:{stored.version}" if template else ""
     if template:
         layout = render_saved(template, content, settings)
     else:
@@ -335,6 +485,11 @@ def preview_png(uow, content: LabelContent, settings: PrintSettings) -> bytes:
     return label_png(render_label(uow, content, settings))
 
 
+def thumbnail_png(uow, kind: str, settings: PrintSettings, category: str = "") -> bytes:
+    """The template a kind prints with now (saved or built-in) on the designer's sample: the printer card's tiles."""
+    return preview_png(uow, designer_sample(kind, category), settings)
+
+
 # --- The designer's templates ------------------------------------------------------------------------------------
 
 
@@ -363,9 +518,11 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
     formats = {}
     for label_format in FORMATS:
         saved = stored.get(label_format)
-        template = saved.template if saved is not None and saved.template is not None else \
-            default_template(kind, label_format, settings.code_type, category)
-        formats[label_format] = _template_view(template, saved, label_format, category)
+        builtin = default_template(kind, label_format, settings.code_type, category)
+        template = saved.template if saved is not None and saved.template is not None else builtin
+        # `builtin` — the built-in elements the designer puts back («Таблица» re-adds the band grid of an СИ label).
+        formats[label_format] = _template_view(template, saved, label_format, category) | {
+            "builtin": builtin.model_dump(mode="json")}
     return {
         "kind": kind,
         "kind_label": KIND_LABELS[kind],
@@ -380,7 +537,8 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
 def check_renders(template: LabelTemplate, kind: str, label_format: str, settings: PrintSettings,
                   content: LabelContent | None = None, category: str = "", form: FormMetadata | None = None) -> LabelLayout:
     """Draw the template on the sample (or the given content) at the format's size. ValueError — a code does not fit."""
-    return render_saved(template, with_form(content or sample_content(kind, category), form), _sized(settings, label_format))
+    # The designer's sample, as its preview draws: what is saved is checked on what the user has just seen.
+    return render_saved(template, with_form(content or designer_sample(kind, category), form), _sized(settings, label_format))
 
 
 def save_label_template(uow, kind: str, label_format: str, raw, expected_version: int | None, settings: PrintSettings,
@@ -430,7 +588,8 @@ def tspl_job(layout: LabelLayout, settings: PrintSettings, copies: int) -> bytes
 
 
 def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int, now: datetime, *, kind: LabelKind,
-                lot_id: UUID | None, created_by: str) -> PrintResult:
+                lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None,
+                journal: Callable[[UUID], AuditEvent] | None = None) -> PrintResult:
     """The TSPL job (copies inside it) goes to the print queue; the agent of the warehouse PC prints it. The label is
     drawn from the template of `content.kind`; `kind` is the job's kind in the queue."""
     if not 1 <= copies <= COPIES_MAX:
@@ -443,8 +602,10 @@ def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int
             if lot is None:
                 raise KeyError("Партия не найдена")
             content = lot_content(_data_in(uow.session, lot, uow.warehouse.received_at(lot_id)))
-        layout, snapshot = prepare_label_in(uow.session, content, settings)
+        layout, snapshot = prepare_label_in(uow.session, content, settings, draft)
         job_id = add_job(uow.session, tspl=tspl_job(layout, settings, copies), copies=copies, kind=kind, lot_id=lot_id,
                          created_by=created_by, now=now, snapshot=snapshot)
+        if journal is not None:  # in the job's transaction: no job without its record
+            uow.audit.add(journal(job_id))
         uow.commit()
     return PrintResult(status="queued", reason=QUEUED, file=str(job_id), copies=copies, job_id=str(job_id))

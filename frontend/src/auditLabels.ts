@@ -118,6 +118,7 @@ const EVENT_NAMES: Record<string, string> = {
   "production.instrument_registered": "Средство измерения добавлено",
   "production.instrument_serial_assigned": "Присвоен собственный номер СИ",
   "production.instrument_label_queued": "Этикетки СИ поставлены в очередь печати",
+  "production.instrument_label_test_printed": "Пробная этикетка СИ из редактора шаблонов",
   "production.calendar_replaced": "Календарь цеха сохранён",
   "production.skills_replaced": "Компетенции сохранены",
   "production.stage_changed": "Смена этапа проекта",
