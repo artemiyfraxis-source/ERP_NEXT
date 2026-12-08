@@ -71,7 +71,8 @@ from .grn import GrnCategory, GrnContext, GrnConflict, GrnCapacityExceeded
 from .item_types import ITEM_TYPE_MAX_LENGTH, ITEM_TYPES_MAX
 from .journal import warehouse_journal
 from .material_owners import create_owner, list_owners
-from .rack_check import orphaned_lots, orphaned_text, plural
+from .rack_check import plural
+from .rack_layout_save import save_rack_layout_checked
 from .receipts_application import article_facts, lot_receipts
 from .reference_fields import (
     BULK_EDIT_FIELDS,
@@ -584,13 +585,6 @@ def _layout_dict(layout: RackLayout) -> dict:
     }
 
 
-def rack_layout_store(request: Request):
-    store = getattr(request.app.state, "rack_layout_store", None)
-    if store is None:
-        raise HTTPException(status_code=503, detail="База ERP не настроена")
-    return store
-
-
 @router.get("/rack-layout")
 def rack_layout(_principal: Annotated[Principal, Depends(warehouse_view_principal)]) -> dict:
     """«Раскладка»: сколько стеллажей, полок по умолчанию и стеллажи со своим числом полок."""
@@ -603,7 +597,6 @@ def save_rack_layout(
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
-    store=Depends(rack_layout_store),
 ) -> dict:
     """portalStock05PlacesSave / stock05PlacesSave_: те же проверки и то же сообщение; правка — в журнал.
     Раскладка, после которой партии с остатком окажутся на несуществующих местах, не сохраняется (STK-03)."""
@@ -611,21 +604,18 @@ def save_rack_layout(
         layout = rack_layout_from_config(payload.model_dump())
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    # STK-03: a layout that drops racks or shelves where lots still lie is refused, with the lots and their places.
-    with uow_factory() as uow:
-        orphans = orphaned_lots(uow.warehouse.every(), layout)
-    if orphans:
-        raise HTTPException(status_code=422, detail=orphaned_text(orphans))
     message = (
         f"Стеллажей: {layout.racks}, полок по умолчанию: {layout.shelves}"
         + (f", особых стеллажей: {len(layout.per_rack)}" if layout.per_rack else "")
         + "."
     )
-    store.save(layout, AuditEvent(
+    # STK-03: the occupancy check and the save are one transaction (rack_layout_save); a layout that drops racks or
+    # shelves where lots still lie is refused with the lots and their places.
+    _guarded(lambda: save_rack_layout_checked(uow_factory(), layout, AuditEvent(
         id=uuid4(), aggregate_id=UUID(int=0), event_type="warehouse.rack_layout_saved",
         actor=principal.actor, occurred_at=now,
         details={**_layout_dict(layout), "message": f"раскладка стеллажей — {message}"},
-    ))
+    )))
     return {"layout": _layout_dict(layout), "message": message}
 
 
@@ -1085,7 +1075,8 @@ def rename_type(
     result = _guarded(lambda: rename_item_type(payload.source, payload.target, principal.actor, now, uow_factory()))
     source, target = payload.source.strip(), payload.target.strip()
     message = (
-        f"Тип «{source}» → «{target}»: строк {result.rows}." if result.found
+        f"Тип «{source}» → «{target}». Переименовано: {result.rows} {plural(result.rows, ('строка', 'строки', 'строк'))}."
+        if result.found
         else f"Строк с типом «{source}» на складе нет."
     )
     return {**_bulk_result(result), "message": message}

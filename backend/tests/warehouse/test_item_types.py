@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from app.main import app
-from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.item_types import (
     ITEM_TYPES_CANON,
     canonical_item_type,
@@ -116,7 +116,7 @@ def test_rename_changes_the_type_in_every_row_of_both_warehouses_and_journals_ea
     response = client.post("/api/stock/item-types/rename", json={"source": " Разъёмы ", "target": "Соединитель"})
 
     assert response.status_code == 200, response.text
-    assert response.json()["message"] == "Тип «Разъёмы» → «Соединитель»: строк 2."
+    assert response.json()["message"] == "Тип «Разъёмы» → «Соединитель». Переименовано: 2 строки."
     types = _types_of_lots()
     assert types["OLD.26.0000001"] == ("Соединитель", 2)
     assert types["OLD.26.0000002"] == ("Соединитель", 2)
@@ -133,7 +133,7 @@ def test_rename_to_an_alias_writes_the_canonical_type_and_merges_into_an_existin
 
     response = client.post("/api/stock/item-types/rename", json={"source": "ТтК", "target": "ТуТ"})
 
-    assert response.json()["message"] == "Тип «ТтК» → «ТуТ»: строк 1."
+    assert response.json()["message"] == "Тип «ТтК» → «ТуТ». Переименовано: 1 строка."
     assert _types_of_lots()["OLD.26.0000001"] == ("Термоусадочная трубка", 2)
     assert client.get("/api/stock/item-types").json()["counts"]["Термоусадочная трубка"] == 2
 
@@ -145,7 +145,7 @@ def test_rename_without_rows_or_names(warehouse_api):  # noqa: F811
     assert none.status_code == 200
     assert none.json()["message"] == "Строк с типом «Реле» на складе нет."
     same = client.post("/api/stock/item-types/rename", json={"source": "Комплектующие", "target": "Комплектующие"})
-    assert same.json()["message"] == "Тип «Комплектующие» → «Комплектующие»: строк 0."
+    assert same.json()["message"] == "Тип «Комплектующие» → «Комплектующие». Переименовано: 0 строк."
     assert _audit("warehouse.row_edited") == []
 
     blank = client.post("/api/stock/item-types/rename", json={"source": "Комплектующие", "target": " "})
@@ -163,7 +163,7 @@ def test_rename_of_a_listed_type_renames_it_in_the_dictionary_too(warehouse_api)
 
     assert response.status_code == 200, response.text
     assert response.json()["errors"] == []
-    assert response.json()["message"] == "Тип «Расходники» → «Расходные материалы»: строк 2."
+    assert response.json()["message"] == "Тип «Расходники» → «Расходные материалы». Переименовано: 2 строки."
     body = client.get("/api/stock/item-types").json()
     assert body["types"] == ["Комплектующие", "Расходные материалы", "Провод"]  # in the old one's place
     assert body["counts"] == {"Комплектующие": 1, "Расходные материалы": 2}
@@ -200,9 +200,49 @@ def test_rename_of_a_type_outside_the_dictionary_leaves_the_dictionary(warehouse
 
     response = client.post("/api/stock/item-types/rename", json={"source": "Комплектующие", "target": "Соединитель"})
 
-    assert response.json()["message"] == "Тип «Комплектующие» → «Соединитель»: строк 1."
+    assert response.json()["message"] == "Тип «Комплектующие» → «Соединитель». Переименовано: 1 строка."
     assert client.get("/api/stock/item-types").json()["types"] == list(ITEM_TYPES_CANON)
     assert _audit("warehouse.item_types_saved") == []
+
+
+def _skip_rows_of(monkeypatch, grn):
+    real = StockLot.edit_row
+
+    def edit_row(lot, values):
+        if lot.grn == grn:
+            raise WarehouseValidationError("Строка занята")
+        return real(lot, values)
+
+    monkeypatch.setattr(StockLot, "edit_row", edit_row)
+
+
+def test_a_rename_with_skipped_rows_keeps_the_old_name_in_the_dictionary(warehouse_api, monkeypatch):  # noqa: F811
+    """The skipped row still carries «Расходники»: the old name stays listed, next to the new one."""
+    client, _ = warehouse_api
+    client.put("/api/stock/item-types", json={"types": ["Комплектующие", "Расходники", "Провод"]})
+    _put(_lot("OLD.26.0000001", "Расходники"), _lot("OLD.26.0000002", "Расходники"))
+    _skip_rows_of(monkeypatch, "OLD.26.0000002")
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Расходники", "target": "Расходные материалы"})
+
+    assert [row["grn"] for row in response.json()["errors"]] == ["OLD.26.0000002"]
+    assert response.json()["message"] == "Тип «Расходники» → «Расходные материалы». Переименовано: 1 строка."
+    assert _types_of_lots()["OLD.26.0000001"] == ("Расходные материалы", 2)
+    assert _types_of_lots()["OLD.26.0000002"] == ("Расходники", 1)
+    assert client.get("/api/stock/item-types").json()["types"] == ["Комплектующие", "Расходные материалы", "Расходники", "Провод"]
+
+
+def test_a_rename_with_every_row_skipped_leaves_the_dictionary(warehouse_api, monkeypatch):  # noqa: F811
+    client, _ = warehouse_api
+    client.put("/api/stock/item-types", json={"types": ["Комплектующие", "Расходники"]})
+    _put(_lot("OLD.26.0000002", "Расходники"))
+    _skip_rows_of(monkeypatch, "OLD.26.0000002")
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Расходники", "target": "Расходные материалы"})
+
+    assert response.json()["message"] == "Тип «Расходники» → «Расходные материалы». Переименовано: 0 строк."
+    assert client.get("/api/stock/item-types").json()["types"] == ["Комплектующие", "Расходники"]
+    assert len(_audit("warehouse.item_types_saved")) == 1  # the save of the list only
 
 
 def test_quick_entry_writes_the_canonical_type(warehouse_api):  # noqa: F811

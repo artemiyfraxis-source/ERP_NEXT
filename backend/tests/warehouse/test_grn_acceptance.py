@@ -258,6 +258,15 @@ def test_owner_by_a_bare_inn_is_the_inn_key(stand, typed, stored):
     assert prefixed.json()["owner"] == response.json()["owner"]
 
 
+def test_a_bare_inn_of_an_existing_owner_is_that_owner_not_a_second_one(stand):
+    client, _ = stand
+    first = client.post("/api/stock/material-owners", json={"display_name": "Заказчик", "legal_identity": "ИНН:7707083893"})
+    again = client.post("/api/stock/material-owners", json={"display_name": "ООО «Заказчик»", "legal_identity": "7707083893"})
+    assert again.status_code == 200
+    assert again.json()["owner"] == first.json()["owner"]
+    assert client.get("/api/stock/material-owners").json()["owners"] == [first.json()["owner"]]
+
+
 @pytest.mark.parametrize(("typed", "detail"), [
     ("7707083894", "Проверьте ИНН владельца"),  # a bare ИНН is checked like a prefixed one
     ("77070838", "Укажите ИНН (10 или 12 цифр) или ключ вида ОГРН:1027700132195"),

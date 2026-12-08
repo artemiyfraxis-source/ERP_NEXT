@@ -195,10 +195,11 @@ def _bulk_edit(
     now: datetime,
     reason: str,
     uow: UnitOfWork,
+    commit: bool = True,
 ) -> BulkEditResult:
     """stock05BulkEditLocked_: the diff of every row, and with `apply` the write — one version bump and one
     `warehouse.row_edited` event per changed row, «КОЛОНКА: «было» → «стало»» as in the row edit journal.
-    Runs inside the caller's `with uow`; commits only with `apply`."""
+    Runs inside the caller's `with uow`; commits only with `apply` (and `commit`: the caller may commit itself)."""
     original: dict[UUID, StockLot] = {}
     current: dict[UUID, StockLot] = {}
     changes: list[BulkChange] = []
@@ -253,7 +254,8 @@ def _bulk_edit(
                 id=uuid4(), aggregate_id=lot_id, event_type="warehouse.row_edited",
                 actor=actor, occurred_at=now, details=details,
             ))
-        uow.commit()
+        if commit:
+            uow.commit()
     return BulkEditResult(
         applied=apply, found=sum(lot is not None for lot, _ in edits), rows=len(touched), changes=tuple(changes), missing=tuple(missing), errors=tuple(errors),
     )
@@ -279,49 +281,58 @@ def import_reference_fields(
         return _bulk_edit(matched, apply, actor, now, "импорт таблицы", uow)
 
 
-def _rename_in_dictionary(old: str, new: str, actor: Actor, now: datetime, uow: UnitOfWork) -> bool:
+def _renamed_dictionary(old: str, new: str, types: list[str]) -> tuple[list[str], list[str]] | None:
     """STK-18: a type of the dictionary renamed is renamed in the dictionary too — the new name takes the old one's
     place (or the old one just leaves, when the new name is listed already), so the renamed rows are not «нет в
-    справочнике» and the old name is no longer offered. A type outside the dictionary leaves the dictionary as it is.
-    Journaled as a save of the list; True when the dictionary changed."""
-    types = _dictionary_types(uow)
+    справочнике» and the old name is no longer offered. Returns (the list after a full rename, the list when some rows
+    keep the old type — both names stay); None for a type outside the dictionary, which leaves the dictionary as is."""
     target = canonical_item_type(new)
     if type_key(old) == type_key(target) or not any(type_key(item) == type_key(old) for item in types):
-        return False
+        return None
     if len(" ".join(target.split())) > ITEM_TYPE_MAX_LENGTH:
         raise WarehouseValidationError(f"Тип длиннее {ITEM_TYPE_MAX_LENGTH} символов.")
     if any(type_key(item) == type_key(target) for item in types):
-        renamed = [item for item in types if type_key(item) != type_key(old)]
-    else:
-        renamed = normalize_item_types([target if type_key(item) == type_key(old) else item for item in types])
-    uow.item_types.replace(renamed)
-    uow.audit.add(AuditEvent(
-        id=uuid4(), aggregate_id=ITEM_TYPES_AGGREGATE, event_type="warehouse.item_types_saved",
-        actor=actor, occurred_at=now,
-        details={"types": json.dumps(renamed, ensure_ascii=False), "count": str(len(renamed)),
-                 "reason": f"переименование типа «{old}» → «{target}»"},
-    ))
-    return True
+        return [item for item in types if type_key(item) != type_key(old)], list(types)
+    renamed = normalize_item_types([target if type_key(item) == type_key(old) else item for item in types])
+    both = normalize_item_types([name for item in types
+                                 for name in ((target, item) if type_key(item) == type_key(old) else (item,))])
+    return renamed, both
 
 
 def rename_item_type(source: str, target: str, actor: Actor, now: datetime, uow: UnitOfWork) -> BulkEditResult:
     """stock05TypeRename_: every stock row (both warehouses, zero balance too) whose ТИП is exactly `source`
     gets `target` — through the bulk edit, so the target goes to its canonical form and every row is journaled.
-    A listed type is renamed in the dictionary first, in the same transaction, so the rows pass its check."""
+    A listed type is renamed in the dictionary in the same transaction (first, so the rows pass its check); when some
+    rows were skipped, they still carry the old type, so the old name stays in the dictionary next to the new one."""
     old, new = str(source or "").strip(), str(target or "").strip()
     if not old or not new:
         raise WarehouseValidationError("Нужны оба названия: что меняем и на что.")
     with uow:
-        dictionary_changed = _rename_in_dictionary(old, new, actor, now, uow)
+        types = _dictionary_types(uow)
+        lists = _renamed_dictionary(old, new, types)
+        if lists is not None:
+            uow.item_types.replace(lists[0])
         edits = [
             (lot, ReferenceEdit(grn=lot.grn, package=lot.package, warehouse=lot.warehouse, fields={"item_type": new}))
             for lot in uow.warehouse.every()
             if lot.item_type.strip() == old
         ]
-        result = (_bulk_edit(edits, True, actor, now, f"переименование типа «{old}» → «{new}»", uow) if edits
-                  else BulkEditResult(applied=True, found=0, rows=0, changes=(), missing=(), errors=()))
-        if dictionary_changed and not result.rows:
-            uow.commit()  # `_bulk_edit` commits only when a row changed
+        result = (_bulk_edit(edits, True, actor, now, f"переименование типа «{old}» → «{new}»", uow, commit=False)
+                  if edits else BulkEditResult(applied=True, found=0, rows=0, changes=(), missing=(), errors=()))
+        if lists is not None:
+            # Every row skipped: nothing was renamed, the dictionary stays as it was.
+            final = lists[0] if not result.errors else lists[1] if result.rows else list(types)
+            if final != lists[0]:
+                uow.item_types.replace(final)
+            if final != types:
+                uow.audit.add(AuditEvent(
+                    id=uuid4(), aggregate_id=ITEM_TYPES_AGGREGATE, event_type="warehouse.item_types_saved",
+                    actor=actor, occurred_at=now,
+                    details={"types": json.dumps(final, ensure_ascii=False), "count": str(len(final)),
+                             "reason": f"переименование типа «{old}» → «{canonical_item_type(new)}»"},
+                ))
+        if result.rows or lists is not None:
+            uow.commit()
         return result
 
 

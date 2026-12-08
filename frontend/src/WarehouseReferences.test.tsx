@@ -19,7 +19,7 @@ it("saves the dictionary as lines and renames a stock type in every row", async 
       return json({ ...dictionary, types: ["Лента", "Кабель"], message: "Справочник типов сохранён: 2." });
     }
     if (path === "/api/stock/item-types") return json(dictionary);
-    if (path === "/api/stock/item-types/rename") return json({ message: "Тип «ТуТ» → «Термоусадочная трубка»: строк 3." });
+    if (path === "/api/stock/item-types/rename") return json({ message: "Тип «ТуТ» → «Термоусадочная трубка». Переименовано: 3 строки." });
     throw new Error(`Unexpected request: ${path}`);
   });
   const onChanged = vi.fn();
@@ -38,7 +38,7 @@ it("saves the dictionary as lines and renames a stock type in every row", async 
   fireEvent.click(screen.getAllByRole("button", { name: "Переименовать" })[1]); // «ТуТ» sorts after «Кабель»
   fireEvent.change(screen.getByLabelText("Новый тип для «ТуТ»"), { target: { value: "Термоусадочная трубка" } });
   fireEvent.click(screen.getByRole("button", { name: "Переименовать 3 строки" }));
-  expect(await screen.findByText("Тип «ТуТ» → «Термоусадочная трубка»: строк 3.")).toBeInTheDocument();
+  expect(await screen.findByText("Тип «ТуТ» → «Термоусадочная трубка». Переименовано: 3 строки.")).toBeInTheDocument();
   expect(sent[1]).toEqual(["/api/stock/item-types/rename", { source: "ТуТ", target: "Термоусадочная трубка" }]);
   await waitFor(() => expect(onChanged).toHaveBeenLastCalledWith(expect.anything(), true));
 });
@@ -48,7 +48,7 @@ it("says which rows a rename skipped and why", async () => {
     const path = String(input);
     if (path === "/api/stock/item-types") return json(dictionary);
     if (path === "/api/stock/item-types/rename") {
-      return json({ message: "Тип «ТуТ» → «Трубка»: строк 0.", rows: 0, errors: [{ warehouse: "ЦАР", grn: "OLD.1", package: "П1", error: "Тип «Трубка» не из справочника." }] });
+      return json({ message: "Тип «ТуТ» → «Трубка». Переименовано: 0 строк.", rows: 0, errors: [{ warehouse: "ЦАР", grn: "OLD.1", package: "П1", error: "Тип «Трубка» не из справочника." }] });
     }
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -58,7 +58,7 @@ it("says which rows a rename skipped and why", async () => {
   fireEvent.change(screen.getByLabelText("Новый тип для «ТуТ»"), { target: { value: "Трубка" } });
   fireEvent.click(screen.getByRole("button", { name: "Переименовать 3 строки" }));
 
-  expect(await screen.findByText("Тип «ТуТ» → «Трубка»: строк 0. Не переименованы (1): OLD.1 / П1 — Тип «Трубка» не из справочника.")).toHaveClass("danger-text");
+  expect(await screen.findByText("Тип «ТуТ» → «Трубка». Переименовано: 0 строк. Не переименованы (1): OLD.1 / П1 — Тип «Трубка» не из справочника.")).toHaveClass("danger-text");
 });
 
 it("previews the imported table and writes it only on the second button", async () => {

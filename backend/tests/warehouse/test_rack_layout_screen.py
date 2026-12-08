@@ -11,7 +11,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.warehouse.domain import StockLot
-from app.modules.warehouse.infrastructure import SqlAlchemyRackLayoutStore, SqlAlchemyWarehouseUnitOfWork
+from app.modules.warehouse.infrastructure import (
+    SqlAlchemyRackLayoutStore, SqlAlchemyWarehouseUnitOfWork, WarehouseRackLayoutRow,
+)
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
@@ -117,3 +119,37 @@ def test_a_layout_that_keeps_every_occupied_place_is_saved(client):
     assert shrunk.status_code == 200, shrunk.text
     assert grown.status_code == 200, grown.text
     assert http.get("/api/stock/rack-layout").json()["layout"] == {"racks": 40, "shelves": 26, "perRack": {}}
+
+
+def test_a_lot_placed_after_the_lock_is_seen_by_the_same_transaction_and_refused(client, monkeypatch):
+    """The check reads the lots after taking the layout lock and the save runs in that same transaction: a lot that
+    lands on a removed place before the read (here: right inside the lock) refuses the layout; nothing is saved."""
+    http, sessions = client
+    from app.modules.warehouse import rack_layout_save
+
+    real_lock = rack_layout_save.lock_rack_layout
+
+    def lock_then_a_receipt_lands(session):
+        row = real_lock(session)
+        _put_lots(sessions, ("PPM.26.000009", "4A1", "5"))
+        return row
+
+    monkeypatch.setattr(rack_layout_save, "lock_rack_layout", lock_then_a_receipt_lands)
+
+    refused = http.put("/api/stock/rack-layout", json={"racks": 2, "shelves": 2})
+
+    assert refused.status_code == 422
+    assert "PPM.26.000009 — 4A1 (ЦАР)" in refused.json()["detail"]
+    assert http.get("/api/stock/rack-layout").json()["layout"] == {"racks": 32, "shelves": 26, "perRack": {}}
+    from app.modules.warehouse.journal import warehouse_journal
+
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        assert not warehouse_journal(uow, "раскладка").rows
+
+
+def test_the_layout_and_its_journal_line_are_written_together(client):
+    http, sessions = client
+    http.put("/api/stock/rack-layout", json={"racks": 5, "shelves": 7})
+    with sessions() as session:
+        row = session.get(WarehouseRackLayoutRow, 1)
+        assert (row.racks, row.shelves, row.updated_by, row.updated_at) == (5, 7, "Кладовщик", NOW)
