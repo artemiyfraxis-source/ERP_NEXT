@@ -216,7 +216,11 @@ it("accepts a row: the supply is created first, then the position with its place
   expect(dialog.getByText("GHR-04V-S · Разъём · 10 шт")).toBeInTheDocument();
   fireEvent.click(dialog.getByRole("button", { name: "Принять" }));
   expect(await dialog.findByRole("alert")).toHaveTextContent("Укажите место");
+  expect(dialog.getByLabelText("Место хранения")).toHaveAttribute("aria-invalid", "true");
+  expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(false);
   fireEvent.change(dialog.getByLabelText("Место хранения"), { target: { value: "1F4" } });
+  expect(dialog.getByLabelText("Место хранения")).not.toHaveAttribute("aria-invalid");
+  expect(dialog.queryByRole("alert")).toBeNull();
   fireEvent.change(dialog.getByLabelText("Этикеток"), { target: { value: "3" } });
   fireEvent.click(dialog.getByRole("button", { name: "Принять" }));
 
