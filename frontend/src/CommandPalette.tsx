@@ -48,8 +48,7 @@ const SECTION_WORDS: Partial<Record<Section, string>> = {
   staff: "люди сотрудники отделы",
   access: "права уровни пароли",
   references: "бд справочники",
-  handout: "списание выдача в цех",
-  issues: "комплектация набрать кб",
+  kitting: "комплектация выдача списание в цех набрать кб возврат довыдача",
 };
 
 /** Every menu section plus the explicit jumps above; an explicit jump to the same place wins. */

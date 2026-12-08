@@ -93,7 +93,10 @@ it("portion window: presets and max, preview per line, the button posts the piec
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 20 шт" }));
   await waitFor(() => expect(posts()).toHaveLength(1));
   expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20, received_by: { staff_id: "staff-1", name: "Иванов С." } } });
-  expect(await screen.findByText("Готово: сделано")).toBeInTheDocument();
+  // The result shows in the window itself (and in the toast above it); the window stays until «Готово».
+  expect((await screen.findAllByText(/Готово: сделано/)).length).toBeGreaterThan(0);
+  expect(within(dialog).getByRole("status")).toHaveTextContent("Готово: сделано");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
   expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
 });
 
@@ -136,7 +139,7 @@ it("portion window: a stale version (409) stays in the window as an error and th
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
-  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась");
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявку уже изменили — данные обновлены");
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 

@@ -254,8 +254,8 @@ it("records good return and both defect quantities for every issued line", async
   fireEvent.change(await screen.findByLabelText("Годное Разъём"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("Брак возвращён Разъём"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Брак не возвращён Разъём"), { target: { value: "0.5" } });
-  fireEvent.change(screen.getByLabelText("Место хранения Разъём"), { target: { value: "2A1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Провести возврат" }));
+  fireEvent.change(screen.getByLabelText("Место возврата"), { target: { value: "2A1" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Провести: списать 1 поз\., вернуть 1/ }));
 
   await waitFor(() => expect(payload).toEqual({
     version: 7,
@@ -747,7 +747,7 @@ it("shows the purchased name in bold and unique read-only links across КБ and 
   }
   expect(within(row).getByText("8 шт")).toBeInTheDocument();
   expect(within(row).queryByRole("textbox")).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "КБ1 · ждут 2" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "КБ1 · ждут 1" })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: "КБ2 · ждут 1" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "КБ2 0 / 4" }));
   const kbRow = screen.getByText("CON-001").closest("tr")!;
