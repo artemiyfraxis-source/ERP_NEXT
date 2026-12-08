@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, JSON, Numeric, String, Text, UniqueConstraint, Uuid,
-    delete, false as sa_false, func, literal, select, text, union_all,
+    delete, false as sa_false, func, inspect as sa_inspect, literal, null, select, text, union_all,
 )
 from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session, declared_attr, mapped_column, sessionmaker
@@ -227,6 +227,53 @@ class EquipmentInstrumentBindingRow(Base):
     instrument_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("production_instruments.id", ondelete="RESTRICT"), unique=True, nullable=False)
 
 
+# --- «Каждая вкладка «Базы данных» — своя таблица» (owner 28–29.10, 08.12.2026; migration 0251) ---
+
+# The bases whose live records are registered in `reference_records`: every base but equipment (its own identity
+# `equipment_units`, 0179/0180) and heat shrink / coverings (own tables and journal columns, 0183). Migration 0251 holds
+# a literal copy; a new base widens the CHECK in a migration.
+REGISTRY_TABS = tuple(tab.value for tab in TechOperationTab if tab not in (*EQUIPMENT_TABS, *MATERIAL_TABS[1:]))
+REGISTRY_TAB_CHECK = "tab IN (" + ", ".join(f"'{tab}'" for tab in REGISTRY_TABS) + ")"
+
+
+class ReferenceRecordRow(Base):
+    """Which base owns each live record id — no fields. A record keeps its id when it moves between the bases (and,
+    once a base has a table of its own, between the tables); the stock journal points here, so a move never breaks it."""
+    __tablename__ = "reference_records"
+    __table_args__ = (
+        UniqueConstraint("id", "tab", name="uq_reference_records_owner"),
+        CheckConstraint(REGISTRY_TAB_CHECK, name="ck_reference_records_tab"),
+    )
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tab: Mapped[str] = mapped_column(String(16), nullable=False)
+
+
+class _ReferenceRecordRow(Base):
+    """The table of one base (S1 adds `lug_records`): `RECORD_TAB` names it. Its rows are registered in
+    `reference_records` under that base — the deferred FK (id, tab) refuses an unregistered row at COMMIT."""
+    __abstract__ = True
+    RECORD_TAB: str
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    tab: Mapped[str] = mapped_column(String(16), nullable=False)
+    display_text: Mapped[str] = mapped_column(String(2000), nullable=False)
+    normalized_search: Mapped[str] = mapped_column(Text, nullable=False)
+    source_sheet: Mapped[str] = mapped_column(String(255), nullable=False)
+    sort_key: Mapped[str] = mapped_column(String(2000), nullable=False)
+    fields: Mapped[dict] = mapped_column(JSON, nullable=False)
+    mirror_key: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    edited_in_erp: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
+
+    @declared_attr.directive
+    def __table_args__(cls):
+        name, tab = cls.__tablename__, cls.RECORD_TAB
+        return (
+            CheckConstraint(f"tab = '{tab}'", name=f"ck_{name}_tab"),
+            ForeignKeyConstraint(["id", "tab"], ["reference_records.id", "reference_records.tab"],
+                                 name=f"fk_{name}_owner", deferrable=True, initially="DEFERRED"),
+            Index(f"ix_{name}_sort", "sort_key", "id"),
+        )
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -294,6 +341,68 @@ class CoveringRecordRow(_MaterialRecordRow):
 
 
 MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
+# A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
+# `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
+RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {}
+
+
+def _registry_owner(tab: str) -> type:
+    return RECORD_ROWS.get(tab, TechOperationRecordRow)
+
+
+def _registered_tab(row) -> str | None:
+    """The base `row` holds its id for in the registry; None — not a live record of a registered base (a БД.ОБ or
+    material archive row, or a stale copy in a table its base has left)."""
+    if isinstance(row, _ReferenceRecordRow):
+        return row.tab
+    if (row.tab in REGISTRY_TABS and not row.material_archived
+            and _registry_owner(row.tab) is TechOperationRecordRow):
+        return row.tab
+    return None
+
+
+def _changed(row, *names: str) -> bool:
+    attrs = sa_inspect(row).attrs
+    return any(name in attrs and attrs[name].history.has_changes() for name in names)
+
+
+@event.listens_for(Session, "before_flush")
+def _sync_record_registry(session: Session, _context, _instances) -> None:
+    """Keeps `reference_records` in step with every ORM writer (the repository, a workflow, a fixture): a new live
+    record is registered, a move updates its base, a delete or a freeze into the archive unregisters it. A move between
+    tables writes the new row first (the registry follows it), then drops the old copy — that one no longer owns the id
+    and leaves the registry as it is."""
+    kinds = (TechOperationRecordRow, _ReferenceRecordRow)
+    touched = [row for row in session.new if isinstance(row, kinds)]
+    touched += [row for row in session.deleted if isinstance(row, kinds)]
+    touched += [row for row in session.dirty if isinstance(row, kinds) and row not in session.deleted
+                and _changed(row, "tab", "material_archived")]
+    if not touched:
+        return
+    with session.no_autoflush:
+        ids = list({row.id for row in touched})
+        owners = {}
+        for start in range(0, len(ids), 500):
+            owners.update((owner.id, owner) for owner in session.scalars(
+                select(ReferenceRecordRow).where(ReferenceRecordRow.id.in_(ids[start:start + 500]))))
+        claims: dict[UUID, set[str]] = {}
+        for row in touched:
+            tab = None if row in session.deleted else _registered_tab(row)
+            if tab is not None:
+                claims.setdefault(row.id, set()).add(tab)
+        for identifier, tabs in claims.items():
+            if len(tabs) > 1:
+                raise ReferenceValidationError(f"Запись {identifier} не может быть сразу в базах {', '.join(sorted(tabs))}")
+            tab, owner = next(iter(tabs)), owners.get(identifier)
+            if owner is None:
+                session.add(ReferenceRecordRow(id=identifier, tab=tab))
+            elif owner.tab != tab:
+                owner.tab = tab
+        for row in touched:
+            owner = owners.get(row.id)
+            if row.id not in claims and owner is not None and owner not in session.deleted \
+                    and type(row) is _registry_owner(owner.tab):
+                session.delete(owner)
 
 
 class EquipmentOperationLinkRow(Base):
@@ -397,6 +506,11 @@ _RECORD_COLUMNS = ("id", "tab", "display_text", "normalized_search", "source_she
                    "mirror_key", "edited_in_erp", "equipment_model_id", "material_group", "classification_status")
 
 
+def _link_column(tab: str) -> str:
+    """The stock-journal column that points at a record of `tab` (equipment has `equipment_unit_id`, set apart)."""
+    return {"heat_shrink": "heat_shrink_id", "cov": "covering_id"}.get(tab, "record_id")
+
+
 def _write_row(row, record: TechOperationRecord, edited_in_erp: bool) -> None:
     for name in _RECORD_COLUMNS:
         if name not in ("id", "equipment_model_id") and hasattr(type(row), name):
@@ -404,11 +518,17 @@ def _write_row(row, record: TechOperationRecord, edited_in_erp: bool) -> None:
     row.edited_in_erp = edited_in_erp
 
 
+def _union_column(row, name: str):
+    if hasattr(row, name):
+        return getattr(row, name)
+    return null().cast(Uuid(as_uuid=True)).label(name) if name == "equipment_model_id" else literal("").label(name)
+
+
 def _record_union():
     sources = [select(*(getattr(TechOperationRecordRow, name) for name in _RECORD_COLUMNS))
                .where(TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))]
-    sources.extend(select(*(getattr(row, name, literal("").label(name)) for name in _RECORD_COLUMNS))
-                   for row in (*EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values()))
+    sources.extend(select(*(_union_column(row, name) for name in _RECORD_COLUMNS))
+                   for row in (*EQUIPMENT_ROWS.values(), *MATERIAL_ROWS.values(), *RECORD_ROWS.values()))
     return union_all(*sources).subquery("live_reference_records")
 
 
@@ -502,12 +622,14 @@ class SqlAlchemyTechOperationRepository:
         unit = self.session.get(EquipmentUnitRow, record_id)
         if unit is not None:
             return self.session.get(EQUIPMENT_ROWS[unit.catalog], record_id)
+        owner = self.session.get(ReferenceRecordRow, record_id)
+        if owner is not None:
+            return self.session.get(_registry_owner(owner.tab), record_id)
         for model in MATERIAL_ROWS.values():
             material = self.session.get(model, record_id)
             if material is not None:
                 return material
-        row = self.session.get(TechOperationRecordRow, record_id)
-        return row if row is not None and row.tab != "ob" and not row.material_archived else None
+        return None
 
     def get(self, record_id):
         row = self._row(record_id)
@@ -516,7 +638,7 @@ class SqlAlchemyTechOperationRepository:
     def _delete_row(self, row):
         if row.tab in {tab.value for tab in MATERIAL_TABS}:
             # SQLite test databases need not have FK enforcement; retain the journal either way.
-            target = {"heat_shrink": "heat_shrink_id", "cov": "covering_id"}.get(row.tab, "record_id")
+            target = _link_column(row.tab)
             for link in self.session.scalars(select(ReferenceStockLinkRow).where(
                     getattr(ReferenceStockLinkRow, target) == row.id)):
                 setattr(link, target, None)
@@ -620,39 +742,53 @@ class SqlAlchemyTechOperationRepository:
         else:
             if row is not None and row.tab in CATALOG_TABLES:
                 raise ReferenceValidationError("Нельзя превращать оборудование в запись другой базы")
+            model = _registry_owner(record.tab.value)
+            if row is not None and not isinstance(row, model):
+                return self._move(row, model, record)
             if row is None:
-                row = TechOperationRecordRow(id=record.id)
+                row = model(id=record.id)
                 self.session.add(row)
-            row.equipment_model_id = None
+            if hasattr(row, "equipment_model_id"):
+                row.equipment_model_id = None
         _write_row(row, record, record.edited_in_erp)
         return row
 
     def _put_material(self, record, row):
         record = prepare_material(record, current_tab=row.tab if row is not None else None,
                                   previous=row.fields if row is not None else None)
-        model = MATERIAL_ROWS.get(record.tab.value, TechOperationRecordRow)
-        moved = row is not None and row.tab != record.tab.value
-        target = model(id=record.id) if row is None or moved else row
+        model = MATERIAL_ROWS.get(record.tab.value) or _registry_owner(record.tab.value)
+        if row is not None and row.tab != record.tab.value:
+            return self._move(row, model, record)
+        target = model(id=record.id) if row is None else row
         target.equipment_model_id = None
         _write_row(target, record, record.edited_in_erp)
-        if row is None or moved:
+        if row is None:
             self.session.add(target)
-        if moved:
-            # Insert the new target before retargeting the journal; only then freeze/delete the old owner.
-            self.session.flush()
-            old_key = {"heat_shrink": "heat_shrink_id", "cov": "covering_id"}.get(row.tab, "record_id")
-            new_key = {"heat_shrink": "heat_shrink_id", "cov": "covering_id"}.get(target.tab, "record_id")
+        return target
+
+    def _move(self, row, model, record):
+        """The record goes to the table of another base under the same id: the new row is written first (the registry
+        follows it), the journal is retargeted when the base keeps its links in another column, then the old row goes —
+        a legacy «Материалы» row stays frozen in the archive, as 0183 left them; any other is deleted."""
+        target = model(id=record.id)
+        if hasattr(target, "equipment_model_id"):
+            target.equipment_model_id = None
+        _write_row(target, record, record.edited_in_erp)
+        self.session.add(target)
+        self.session.flush()
+        old_key, new_key = _link_column(row.tab), _link_column(target.tab)
+        if old_key != new_key:
             for link in self.session.scalars(select(ReferenceStockLinkRow).where(
                     getattr(ReferenceStockLinkRow, old_key) == row.id)):
                 setattr(link, old_key, None)
                 setattr(link, new_key, row.id)
                 link.record_tab = target.tab
             self.session.flush()
-            if isinstance(row, TechOperationRecordRow):
-                row.material_archived = True
-            else:
-                self.session.delete(row)
-            self.session.flush()
+        if isinstance(row, TechOperationRecordRow) and row.tab == TechOperationTab.MATERIAL.value:
+            row.material_archived = True
+        else:
+            self.session.delete(row)
+        self.session.flush()
         return target
 
     def save(self, record):
@@ -686,7 +822,8 @@ class SqlAlchemyTechOperationRepository:
         rows = [*self.session.scalars(select(TechOperationRecordRow).where(
                     TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))),
                 *self.session.scalars(select(EquipmentRecordRow)),
-                *(row for model in MATERIAL_ROWS.values() for row in self.session.scalars(select(model)))]
+                *(row for model in (*MATERIAL_ROWS.values(), *RECORD_ROWS.values())
+                  for row in self.session.scalars(select(model)))]
         matched = _match_stable(records, [row for row in rows if row.tab in _STABLE_TABS])
         # One mirror row may generate several wire colours. A source tombstone blocks regeneration,
         # but existing siblings must survive even if they have never been edited in ERP.
@@ -1167,7 +1304,8 @@ class ReferenceStockLinkRow(Base):
     name: Mapped[str] = mapped_column(String(1024), nullable=False)
     record_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("tech_operation_records.id", ondelete="SET NULL", name="fk_reference_stock_links_record_id"),
+        # A record of a registered base, by its id in the registry (0251): it survives a move between the bases.
+        ForeignKey("reference_records.id", ondelete="SET NULL", name="fk_reference_stock_links_record_id"),
         nullable=True)
     record_tab: Mapped[str] = mapped_column(String(16), nullable=False)
     equipment_unit_id: Mapped[UUID | None] = mapped_column(
