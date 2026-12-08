@@ -72,7 +72,7 @@ def act_label_data(sessions: Callable[[], Session], grn: str) -> ActLabel:
             raise KeyError(NOT_FOUND)
         act = next((item for item in repo.acts([good.id]).get(good.id, ()) if item.id == row.id), None)
         quantity = act.net if act is not None else Decimal(row.quantity)
-        # Акт перевода ошибочного прихода (0257): в строке партии — партии поставщика его складских партий.
+        # Акт перевода ошибочного прихода (0259): в строке партии — партии поставщика его складских партий.
         from .misreceipt_to_finished import source_batches
         batch = source_batches(repo.misreceipt_sources([row.id]).get(row.id, []))
         return ActLabel(row.id, GrnLabelData(

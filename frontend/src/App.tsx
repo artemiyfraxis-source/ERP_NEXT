@@ -444,7 +444,7 @@ export function App() {
         {activeSection === "receiving" && <ReceivingPage readOnly={!canAct(principal, "receiving")} />}
         {activeSection === "stock" && <WarehousePage key={visit} admin={hasFullAccess(principal)} readOnly={!canAct(principal, "warehouse")}
           canEditReferences={hasAccess(principal.permissions, "erpref", "edit")} finishedGoods={canSee(principal, "shipping") || canSee(principal, "shipping_goods")}
-          equipment={canSee(principal, "warehouse")} />}
+          equipment={canSee(principal, "warehouse")} canFinish={canAct(principal, "warehouse") && canAct(principal, "shipping_goods")} />}
         {activeSection === "intake" && <ProductionIntakePage key={visit} principal={principal} />}
         {activeSection === "kitting" && <FulfillmentPage principal={principal} mode="all" />}
         {activeSection === "prodplan" && <ProductionPlanPage principal={principal} openProjectCard={visibleNav.some(({ id }) => id === "projects") ? openProjectCard : undefined} />}

@@ -27,8 +27,8 @@ from app.modules.shipping.infrastructure import (
     FinishedGoodsActRow, FinishedGoodsMisreceiptLotRow, FinishedGoodsMisreceiptRow, SqlAlchemyShippingUnitOfWork,
 )
 from app.modules.warehouse.application import (
-    MISRECEIPT_RETURN_MESSAGE, ConcurrentWarehouseUpdate, ReturnWriteOffCommand, UndoLastCommand, return_writeoff,
-    undo_last_movement,
+    MISRECEIPT_RETURN_MESSAGE, ConcurrentWarehouseUpdate, ReturnWriteOffCommand, UndoLastCommand, WriteOffCommand,
+    return_writeoff, undo_last_movement, write_off,
 )
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, WriteOffEntryRow
@@ -38,8 +38,8 @@ from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.finished_goods_label import act_label_data
 from app.workflows.misreceipt_to_finished import (
-    EVENT, LOT_EVENT, ConvertCommand, MisreceiptConflict, MisreceiptRefused, SourceLot, UndoCommand, convert, lot_hold,
-    source_batches, undo, window,
+    EVENT, LOT_EVENT, RETRY_LATER, ConvertCommand, MisreceiptConflict, MisreceiptRefused, SourceLot, UndoCommand, _run,
+    convert, lot_hold, source_batches, undo, window,
 )
 
 NOW = datetime(2026, 12, 8, 10, 0)
@@ -305,6 +305,113 @@ def test_database_keeps_link_quantities_equal_to_journal_and_act(shop):
             session.flush()
 
 
+def _attempt(sessions, row) -> bool:
+    """True — the row was accepted by the database (then rolled back), False — refused."""
+    with sessions() as session:
+        session.add(row)
+        try:
+            session.flush()
+            accepted = True
+        except IntegrityError:
+            accepted = False
+        session.rollback()
+    return accepted
+
+
+def test_composite_keys_alone_hold_link_quantities_to_journal_and_act(shop):
+    """Each refused row breaks ONLY one composite foreign key — no UNIQUE, CHECK or plain key; the same row with the
+    matching quantity is accepted, so it is the composite key that refuses it."""
+    _, sessions = shop
+    good = _good(sessions, ordered=500)
+    first = _lot(sessions, "PPM.26.000148", 120, "0921039")
+    second = _lot(sessions, "PPM.26.000149", 50, "1105045")
+    convert(_command(good, [first], quantities=[100], key="a"), sessions)
+    other_head = convert(_command(_get_good(sessions, good.id), [second], key="b"), sessions)
+    # Another write-off and a return of the first lot, outside any conversion: other ids, other quantities.
+    write_off(WriteOffCommand(lot_id=first.id, expected_version=_get_lot(sessions, first.id).version, quantity=Decimal(5),
+                              purpose=PROJECT, reason="", actor=STOREKEEPER, now=NOW), SqlAlchemyWarehouseUnitOfWork(sessions))
+    return_writeoff(ReturnWriteOffCommand(lot_id=first.id, expected_version=_get_lot(sessions, first.id).version,
+                                          quantity=Decimal(3), source=PROJECT, reason="Возврат", actor=STOREKEEPER, now=NOW),
+                    SqlAlchemyWarehouseUnitOfWork(sessions))
+    # An ordinary acceptance act of the КБ, linked to no conversion.
+    current = _get_good(sessions, good.id)
+    accept_good(AcceptGoodCommand(good_id=good.id, expected_version=current.version, quantity=Decimal(7),
+                                  received_at=NOW.date(), actor=STOREKEEPER, now=NOW), SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        other_writeoff = session.scalar(select(WriteOffEntryRow.id).where(
+            WriteOffEntryRow.lot_id == first.id, WriteOffEntryRow.kind == "writeoff", WriteOffEntryRow.quantity == Decimal(5)))
+        other_return = session.scalar(select(WriteOffEntryRow.id).where(
+            WriteOffEntryRow.lot_id == first.id, WriteOffEntryRow.kind == "return", WriteOffEntryRow.quantity == Decimal(3)))
+        free_act = session.scalar(select(FinishedGoodsActRow.id).where(FinishedGoodsActRow.quantity == Decimal(7)))
+    assert other_writeoff and other_return and free_act
+
+    def line(quantity, return_id=None):
+        return FinishedGoodsMisreceiptLotRow(id=uuid4(), misreceipt_id=other_head.id, lot_id=first.id, position=9,
+                                             grn="PPM.26.000148", series="", quantity=Decimal(quantity),
+                                             writeoff_id=other_writeoff, return_id=return_id)
+
+    assert not _attempt(sessions, line(99))  # fk_finished_goods_misreceipt_lots_writeoff only
+    assert _attempt(sessions, line(5))
+    assert not _attempt(sessions, line(5, return_id=other_return))  # fk_finished_goods_misreceipt_lots_return only
+
+    def head(quantity):
+        return FinishedGoodsMisreceiptRow(id=uuid4(), version=1, finished_good_id=good.id, act_id=free_act, article=ARTICLE,
+                                          quantity=Decimal(quantity), reason="r", fingerprint="f", actor="a",
+                                          actor_id=uuid4(), created_at=NOW)
+
+    assert not _attempt(sessions, head(99))  # fk_finished_goods_misreceipts_act only
+    assert _attempt(sessions, head(7))
+
+
+def test_lots_are_locked_in_one_order_whatever_the_request_order(shop):
+    _, sessions = shop
+    good = _good(sessions)
+    lots = [_lot(sessions, f"PPM.26.0001{n}", 10, f"S{n}") for n in range(50, 54)]
+    done = convert(_command(good, list(reversed(lots))), sessions)
+    with sessions() as session:
+        order = session.scalars(select(FinishedGoodsMisreceiptLotRow.lot_id).where(
+            FinishedGoodsMisreceiptLotRow.misreceipt_id == done.id).order_by(FinishedGoodsMisreceiptLotRow.position)).all()
+    assert [str(item) for item in order] == sorted(str(lot.id) for lot in lots)
+
+
+def test_replay_after_undo_answers_with_the_undone_state(shop):
+    _, sessions = shop
+    good = _good(sessions)
+    lot = _lot(sessions, "PPM.26.000148", 100, "0921039")
+    command = _command(good, [lot])
+    done = convert(command, sessions)
+    undo(UndoCommand(done.id, done.version, "не та КБ", STOREKEEPER, NOW), sessions)
+    again = convert(command, sessions)
+    assert again.replayed and again.undone and again.version == 2
+
+
+def test_integrity_sees_an_undone_mark_without_the_act_rolled_back(shop):
+    engine, sessions = shop
+    good = _good(sessions)
+    lot = _lot(sessions, "PPM.26.000148", 100, "0921039")
+    done = convert(_command(good, [lot]), sessions)
+    assert _integrity(engine)["misreceipt_undone_net_mismatch"] == 0
+    with sessions.begin() as session:  # a hand edit: «отменён» without the rollback of the act
+        row = session.get(FinishedGoodsMisreceiptRow, done.id)
+        row.undone_at, row.undone_by, row.undone_by_id, row.undo_reason, row.version = NOW, "x", uuid4(), "x", 2
+    assert _integrity(engine)["misreceipt_undone_net_mismatch"] == 1
+
+
+def test_deadlock_and_serialization_failures_answer_409_retry():
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+
+    class Deadlock(Exception):
+        sqlstate = "40P01"
+
+    def fail():
+        raise OperationalError("UPDATE warehouse_lots", {}, Deadlock())
+
+    with pytest.raises(HTTPException) as error:
+        _run(fail)
+    assert error.value.status_code == 409 and error.value.detail == RETRY_LATER
+
+
 def test_source_batches_on_the_label_stay_short():
     rows = [{"series": f"S{n}"} for n in range(22)] + [{"series": "S1"}, {"series": ""}]
     assert source_batches(rows) == "S0, S1 и ещё 20"
@@ -325,9 +432,9 @@ def api(shop):
     del app.state.shipping_uow_factory
 
 
-def _as(permissions):
+def _as(permissions, roles=frozenset({"staff"})):
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
-        actor=STOREKEEPER, email="store@example.test", roles=frozenset({"staff"}), permissions=permissions)
+        actor=STOREKEEPER, email="store@example.test", roles=roles, permissions=permissions)
 
 
 def test_http_needs_both_sections_and_answers_in_words(api):
@@ -339,9 +446,15 @@ def test_http_needs_both_sections_and_answers_in_words(api):
     _as({"warehouse": "edit"})
     denied = client.post("/api/stock/to-finished", json=body, headers={"Idempotency-Key": "k1"})
     assert denied.status_code == 403 and "Отгрузка — склад" in denied.json()["detail"]
+    hidden = client.get(f"/api/stock/to-finished/lots/{lot.id}", params={"project": PROJECT})
+    assert hidden.status_code == 403 and "Отгрузка — склад" in hidden.json()["detail"]
     _as({"warehouse": "edit", "shipping_goods": "edit"})
-    shown = client.get(f"/api/stock/to-finished/lots/{lot.id}", params={"project": PROJECT})
+    shown = client.get(f"/api/stock/to-finished/lots/{lot.id}", params={"project": " 35к.м.35 "})
     assert shown.status_code == 200 and shown.json()["goods"][0]["waiting"] == "350" and PROJECT in shown.json()["projects"]
+    assert shown.json()["project"] == PROJECT and shown.json()["project_found"] is True
+    assert shown.json()["can_convert"] is True and shown.json()["can_undo"] is False
+    missing = client.get(f"/api/stock/to-finished/lots/{lot.id}", params={"project": "999К.1"}).json()
+    assert missing["project_found"] is False and missing["goods"] == []
     over = client.post("/api/stock/to-finished", json={**body, "lots": [{**body["lots"][0], "quantity": "101"}]},
                        headers={"Idempotency-Key": "k0"})
     assert over.status_code == 422 and "остаток 100" in over.json()["detail"]
@@ -352,5 +465,42 @@ def test_http_needs_both_sections_and_answers_in_words(api):
     assert again.status_code == 200 and again.json()["replayed"] is True
     stale = client.post("/api/stock/to-finished", json=body, headers={"Idempotency-Key": "k2"})
     assert stale.status_code == 409
-    undone = client.post(f"/api/stock/to-finished/{done.json()['id']}/undo", json={"version": 1, "reason": "ошибка"})
-    assert undone.status_code == 200 and undone.json()["version"] == 2
+    url = f"/api/stock/to-finished/{done.json()['id']}/undo"
+    refused = client.post(url, json={"version": 1, "reason": "ошибка"})
+    assert refused.status_code == 403 and "руководитель" in refused.json()["detail"]
+    _as({"warehouse": "edit", "shipping_goods": "edit"}, roles=frozenset({"admin"}))
+    assert client.get(f"/api/stock/to-finished/lots/{lot.id}").json()["can_undo"] is True
+    undone = client.post(url, json={"version": 1, "reason": "ошибка"})
+    assert undone.status_code == 200 and undone.json()["version"] == 2 and undone.json()["undone"] is True
+    replay = client.post("/api/stock/to-finished", json=body, headers={"Idempotency-Key": "k1"})
+    assert replay.status_code == 200 and replay.json()["replayed"] is True and replay.json()["undone"] is True
+
+
+@pytest.mark.parametrize("quantity", ["0", "-5", "0.0000001"])
+def test_http_refuses_zero_negative_and_too_fine_quantities(api, quantity):
+    client, sessions = api
+    good = _good(sessions)
+    lot = _lot(sessions, "PPM.26.000148", 100, "0921039")
+    _as({"warehouse": "edit", "shipping_goods": "edit"})
+    before = _counts(sessions)
+    answer = client.post("/api/stock/to-finished", headers={"Idempotency-Key": f"q{quantity}"}, json={
+        "good_id": str(good.id), "good_version": good.version,
+        "lots": [{"lot_id": str(lot.id), "version": lot.version, "quantity": quantity}]})
+    assert answer.status_code == 422 and _counts(sessions) == before
+
+
+def test_http_undo_after_a_later_acceptance_is_409_in_words(api):
+    client, sessions = api
+    good = _good(sessions, ordered=500)
+    lot = _lot(sessions, "PPM.26.000148", 100, "0921039")
+    _as({"warehouse": "edit", "shipping_goods": "edit"}, roles=frozenset({"admin"}))
+    done = client.post("/api/stock/to-finished", headers={"Idempotency-Key": "k"}, json={
+        "good_id": str(good.id), "good_version": good.version,
+        "lots": [{"lot_id": str(lot.id), "version": lot.version, "quantity": "100"}]}).json()
+    current = _get_good(sessions, good.id)
+    accept_good(AcceptGoodCommand(good_id=good.id, expected_version=current.version, quantity=Decimal(10),
+                                  received_at=NOW.date(), actor=STOREKEEPER, now=NOW), SqlAlchemyShippingUnitOfWork(sessions))
+    before = _counts(sessions)
+    answer = client.post(f"/api/stock/to-finished/{done['id']}/undo", json={"version": done["version"], "reason": "ошибка"})
+    assert answer.status_code == 409 and "сначала откатите её" in answer.json()["detail"]
+    assert _counts(sessions) == before

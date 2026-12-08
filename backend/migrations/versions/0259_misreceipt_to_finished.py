@@ -21,8 +21,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0257_misreceipt_to_finished"
-down_revision: str | None = "0256_dia_records"
+revision: str = "0259_misreceipt_to_finished"
+down_revision: str | None = "0258_vswr_remeasure_reason"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 DESTRUCTIVE = False
@@ -112,7 +112,7 @@ def downgrade() -> None:
     count = op.get_bind().execute(sa.text(f"SELECT count(*) FROM {HEADS}")).scalar_one()
     if count:
         raise RuntimeError(
-            f"Откат 0257 невозможен: записано переводов ошибочного прихода в ГП — {count}; откат потерял бы связь "
+            f"Откат 0259 невозможен: записано переводов ошибочного прихода в ГП — {count}; откат потерял бы связь "
             "партий с актами. Восстановите копию базы до обновления."
         )
     op.drop_index("ix_finished_goods_misreceipt_lots_lot_id", table_name=LINES)

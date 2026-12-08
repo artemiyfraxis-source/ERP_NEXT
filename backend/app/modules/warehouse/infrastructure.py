@@ -349,7 +349,7 @@ class WriteOffEntryRow(Base):
     __tablename__ = "warehouse_writeoffs"
     __table_args__ = (
         UniqueConstraint("source_key", name="uq_warehouse_writeoffs_source_key"),
-        # Цель составных ключей партий перевода ошибочного прихода в ГП (0257): списано/возвращено ровно столько.
+        # Цель составных ключей партий перевода ошибочного прихода в ГП (0259): списано/возвращено ровно столько.
         UniqueConstraint("id", "lot_id", "quantity", name="uq_warehouse_writeoffs_id_lot_quantity"),
         Index("ix_warehouse_writeoffs_occurred_at", "occurred_at"),
         Index("ix_warehouse_writeoffs_lot_id", "lot_id"),

@@ -66,7 +66,7 @@ function passportParts(mass: string, fields: Partial<Omit<WarehouseLotPassport, 
  *  `readOnly` — «режим просмотра» (ID-6): the stock is read, every entry/move/writeoff/edit control is gone
  *  (SUPPLYMAP portalApplyAccess_ 'view' drops b.edit, portalStock05Guard_ refuses writes).
  *  `finishedGoods` — the viewer reads «Отгрузка»: the «Готовая продукция» tab (read-only, owner 12.10.2026). */
-export function WarehousePage({ admin = false, readOnly = false, finishedGoods = false, canEditReferences = false, equipment = false }: { admin?: boolean; readOnly?: boolean; finishedGoods?: boolean; canEditReferences?: boolean; equipment?: boolean } = {}) {
+export function WarehousePage({ admin = false, readOnly = false, finishedGoods = false, canEditReferences = false, equipment = false, canFinish = false }: { admin?: boolean; readOnly?: boolean; finishedGoods?: boolean; canEditReferences?: boolean; equipment?: boolean; /** «Склад» и «Отгрузка — склад» на правку: «В готовую продукцию…» у партии. */ canFinish?: boolean } = {}) {
   // `?section=stock&view=goods` opens «Готовая продукция», `view=equipment` — «Оборудование» (a link, a screenshot;
   // the old `?section=equipment` lands on the second one). A sub-tab the viewer has no access to falls back to «Материалы».
   const [view, setView] = useState<StockView>(() => {
@@ -100,7 +100,7 @@ export function WarehousePage({ admin = false, readOnly = false, finishedGoods =
     {views}
     <FinishedGoodsPanel />
   </section>;
-  return <StockPage admin={admin} readOnly={readOnly} canEditReferences={canEditReferences} views={views} />;
+  return <StockPage admin={admin} readOnly={readOnly} canEditReferences={canEditReferences} canFinish={canFinish} views={views} />;
 }
 
 type StockView = "stock" | "goods" | "equipment" | "owners" | "work-materials";
@@ -118,7 +118,7 @@ function StockViews({ view, onChange, goods, equipment }: { view: StockView; onC
   </div>;
 }
 
-function StockPage({ admin, readOnly, canEditReferences, views }: { admin: boolean; readOnly: boolean; canEditReferences: boolean; views: ReactNode }) {
+function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { admin: boolean; readOnly: boolean; canEditReferences: boolean; canFinish: boolean; views: ReactNode }) {
   const purposeText = usePurposeLabel();
   const [lots, setLots] = useState<WarehouseLot[]>([]);
   // Keep the latest version of every lot loaded during this visit. Server search/pagination changes the rows,
@@ -501,6 +501,7 @@ function StockPage({ admin, readOnly, canEditReferences, views }: { admin: boole
             history={admin || !readOnly}
             readOnly={readOnly}
             canLink={canEditReferences}
+            canFinish={canFinish}
             purposeText={purposeText}
           />)}</tbody>
         </table>
@@ -905,7 +906,7 @@ function grnCell(key: ColumnKey, lots: WarehouseLot[], pinned: boolean) {
   </td>;
 }
 
-function ArticleGroup({ group, columns, pinned, expanded, toggle, busy, disabled, mutate, onMove, history, readOnly, canLink, purposeText }: {
+function ArticleGroup({ group, columns, pinned, expanded, toggle, busy, disabled, mutate, onMove, history, readOnly, canLink, canFinish, purposeText }: {
   group: WarehouseGroup;
   columns: ColumnKey[];
   pinned: ColumnKey;
@@ -918,6 +919,7 @@ function ArticleGroup({ group, columns, pinned, expanded, toggle, busy, disabled
   history: boolean;
   readOnly: boolean;
   canLink: boolean;
+  canFinish: boolean;
   purposeText: (value: string) => string;
 }) {
   const lotItems = useContext(LotItems);
@@ -930,7 +932,7 @@ function ArticleGroup({ group, columns, pinned, expanded, toggle, busy, disabled
           {columns.map((key) => articleCell(key, item, open, () => toggle(item.key), key === pinned, lotItems.items, purposeText))}
         </tr>
         {open && <tr className="stock-cards-row"><td colSpan={columns.length}><div className="lot-cards">
-          {item.lots.map((lot) => <LotCard key={`${lot.id}:${lot.version}`} lot={lot} busy={busy === lot.id} disabled={disabled} mutate={mutate} onMove={onMove} history={history} readOnly={readOnly} canLink={canLink} />)}
+          {item.lots.map((lot) => <LotCard key={`${lot.id}:${lot.version}`} lot={lot} busy={busy === lot.id} disabled={disabled} mutate={mutate} onMove={onMove} history={history} readOnly={readOnly} canLink={canLink} canFinish={canFinish} />)}
         </div></td></tr>}
       </Fragment>;
     })}
@@ -1469,7 +1471,7 @@ function LotHistoryDialog({ lot, onClose }: { lot: WarehouseLot; onClose: () => 
   </LotDialog>;
 }
 
-function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLink }: {
+function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLink, canFinish }: {
   lot: WarehouseLot;
   busy: boolean;
   disabled: boolean;
@@ -1479,6 +1481,8 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
   readOnly: boolean;
   /** «Справочник» на правку: кнопка «В базу данных…». */
   canLink: boolean;
+  /** «Отгрузка — склад» на правку: «В готовую продукцию…» (перевод создаёт акт приёмки ГП). */
+  canFinish: boolean;
 }) {
   const purposeText = usePurposeLabel();
   // Every action is a window over the stock, as the buttons on a SUPPLYMAP partition card (− / + / ✎ / История).
@@ -1518,7 +1522,7 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
           <button className="secondary small" disabled={disabled} onClick={() => onMove(lot)}>{busy ? "Сохраняем…" : "Переместить"}</button>
           <button className="secondary small" disabled={disabled} onClick={() => setDialog("edit")}>✎ Правка</button>
           <button className="secondary small" title="Предпросмотр и печать этикетки ГРН" onClick={() => setDialog("label")}>Этикетка…</button>
-          <button className="secondary small" disabled={disabled} title="Приняли материалом по ошибке: списать и принять в КБ актом ГП" onClick={() => setDialog("finished")}>В готовую продукцию…</button>
+          {canFinish && <button className="secondary small" disabled={disabled} title="Приняли материалом по ошибке: списать и принять в КБ актом ГП" onClick={() => setDialog("finished")}>В готовую продукцию…</button>}
         </>}
         {!readOnly && <button className="secondary small" disabled={disabled} onClick={() => setDialog("item")}>Позиция номенклатуры…</button>}
         {canLink && <button className="secondary small" title="Привязать к записи базы или создать запись" onClick={() => setDialog("link")}>В базу данных…</button>}
@@ -1534,7 +1538,7 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
         <LotLabel key={lot.version} lotId={lot.id} />
         <div className="move-actions"><button type="button" className="secondary" onClick={close}>Закрыть</button></div>
       </LotDialog>}
-      {!readOnly && dialog === "finished" && <MisreceiptToFinishedWindow lotId={lot.id} close={close} onChanged={() => { void mutate(lot.id, async () => undefined); }} />}
+      {!readOnly && canFinish && dialog === "finished" && <MisreceiptToFinishedWindow lotId={lot.id} close={close} onChanged={() => { void mutate(lot.id, async () => undefined); }} />}
       {!readOnly && dialog === "item" && <LotItemDialog lot={lot} brief={brief} onClose={close} onChanged={itemsCtx.reload} />}
     </article>
   );

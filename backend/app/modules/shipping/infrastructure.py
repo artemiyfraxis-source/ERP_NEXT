@@ -304,7 +304,7 @@ class FinishedGoodsActRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-# Перевод ошибочного прихода в ГП (0257, workflows/misreceipt_to_finished.py). Литералы — те же, что в миграции.
+# Перевод ошибочного прихода в ГП (0259, workflows/misreceipt_to_finished.py). Литералы — те же, что в миграции.
 MISRECEIPT_CHECKS = {
     "ck_finished_goods_misreceipts_quantity": "quantity > 0",
     "ck_finished_goods_misreceipts_version": "version >= 1",
@@ -325,7 +325,7 @@ MISRECEIPT_LOT_CHECKS = {
 
 
 class FinishedGoodsMisreceiptRow(Base):
-    """Перевод ошибочного прихода в ГП (0257): партии склада, принятые материалом по ошибке, списаны и приняты в КБ
+    """Перевод ошибочного прихода в ГП (0259): партии склада, принятые материалом по ошибке, списаны и приняты в КБ
     одним актом. `id` — из ключа повтора: тот же запрос второй раз ничего не пишет. Составной ключ (act_id, quantity)
     на акт: штук перевода ровно столько, сколько принято актом; акт — у одного перевода."""
 
@@ -358,7 +358,7 @@ class FinishedGoodsMisreceiptRow(Base):
 
 
 class FinishedGoodsMisreceiptLotRow(Base):
-    """Партия-источник перевода (0257): одна строка на партию и перевод. Составные ключи на журнал СПИСАНИЯ —
+    """Партия-источник перевода (0259): одна строка на партию и перевод. Составные ключи на журнал СПИСАНИЯ —
     (writeoff_id, lot_id, quantity) на списание и (return_id, lot_id, quantity) на возврат отмены: списано и возвращено
     с этой партии ровно столько, сколько записано здесь. ГРН и партия поставщика — снимок на момент перевода (их видят
     акт и этикетка ГП)."""
@@ -725,7 +725,7 @@ class SqlAlchemyFinishedGoodsRepository:
             for good_id, items in found.items()
         }
     def misreceipt_of_act(self, act_id: UUID) -> UUID | None:
-        """Неотменённый перевод ошибочного прихода, чей это акт (0257), или None."""
+        """Неотменённый перевод ошибочного прихода, чей это акт (0259), или None."""
         return self.session.scalar(select(FinishedGoodsMisreceiptRow.id).where(
             FinishedGoodsMisreceiptRow.act_id == act_id, FinishedGoodsMisreceiptRow.undone_at.is_(None)))
     def misreceipt_sources(self, act_ids) -> dict[UUID, list[dict]]:

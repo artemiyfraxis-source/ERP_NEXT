@@ -31,7 +31,7 @@ def _intake(request: Request) -> Callable[[], object]:
 
 
 def _act_sources(request: Request, act_ids: list) -> dict:
-    """Партии-источники актов перевода ошибочного прихода в ГП (0257) — одним запросом на весь список."""
+    """Партии-источники актов перевода ошибочного прихода в ГП (0259) — одним запросом на весь список."""
     factory = getattr(request.app.state, "shipping_uow_factory", None)
     sessions = getattr(factory() if callable(factory) else None, "session_factory", None)
     if not callable(sessions) or not act_ids:

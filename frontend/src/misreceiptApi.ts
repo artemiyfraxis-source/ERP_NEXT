@@ -6,13 +6,13 @@ import { api } from "./api";
 /** Партия того же артикула: `hold` — почему её нельзя перевести (резерв, ОТК, давальческая), "" — можно. */
 export interface MisreceiptLot {
   id: string; version: number; grn: string; package: string; warehouse: string; storage_location: string;
-  article: string; name: string; series: string; unit: string; balance: string; reserved: string; available: string;
-  hold: string;
+  article: string; maker_article?: string; name: string; series: string; unit: string; balance: string; reserved: string;
+  available: string; hold: string;
 }
 
 /** КБ проекта, которая ещё ждёт штук: `waiting` = заказано − принято. */
 export interface MisreceiptGood {
-  id: string; version: number; project: string; item_index: string; name: string; unit: string;
+  id: string; version: number; project: string; item_index: string; name: string; article?: string; unit: string;
   ordered: string; accepted: string; waiting: string;
 }
 
@@ -23,14 +23,17 @@ export interface MisreceiptConversion {
   undo_reason: string | null;
 }
 
+/** `can_convert` / `can_undo` — что этому сотруднику можно в окне (отмена — руководитель, как «Откатить приёмку»). */
 export interface MisreceiptWindow {
   lot: MisreceiptLot; siblings: MisreceiptLot[]; conversions: MisreceiptConversion[]; projects: string[];
-  goods: MisreceiptGood[];
+  goods: MisreceiptGood[]; project?: string; project_found?: boolean | null; can_convert?: boolean; can_undo?: boolean;
 }
 
 export interface MisreceiptResult {
   id: string; version: number; act_id: string; grn: string; quantity: string; project: string; item_index: string;
   replayed: boolean;
+  /** Повтор того же ключа после отмены: перевод уже отменён. */
+  undone?: boolean;
 }
 
 export const misreceiptApi = {

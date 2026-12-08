@@ -651,7 +651,8 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .misreceipt-done h3 { margin: 0; }
 .misreceipt-window h3 { margin: 4px 0 -4px; font-size: 13px; font-weight: 600; }
 .misreceipt-what { margin: -6px 0 0; color: var(--muted-foreground); font-size: 13px; }
-.misreceipt-lots td input[type="number"] { width: 120px; text-align: right; font-variant-numeric: tabular-nums; }
+.misreceipt-lots td input[inputmode="decimal"] { width: 120px; text-align: right; font-variant-numeric: tabular-nums; }
+.misreceipt-lots td:nth-child(-n+5) { white-space: nowrap; }
 .misreceipt-lots td input[type="checkbox"] { width: auto; margin: 0; }
 .misreceipt-lots tr.muted td { color: var(--muted-foreground); }
 .misreceipt-plan { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); font-size: 13px; }

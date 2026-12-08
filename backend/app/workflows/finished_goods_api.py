@@ -51,7 +51,7 @@ def acceptance_acts(good_id: UUID, request: Request,
         if uow.goods.get(good_id) is None:
             raise HTTPException(status_code=404, detail="Позиция готовой продукции не найдена")
         acts = uow.goods.acts([good_id]).get(good_id, ())
-        # Акт перевода ошибочного прихода в ГП (0257): складские партии и партии поставщика, из которых он принят.
+        # Акт перевода ошибочного прихода в ГП (0259): складские партии и партии поставщика, из которых он принят.
         sources = uow.goods.misreceipt_sources([act.id for act in acts])
         return {"acts": [{"id": str(act.id), "grn": act.grn, "quantity": _number(act.net),
                           **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},

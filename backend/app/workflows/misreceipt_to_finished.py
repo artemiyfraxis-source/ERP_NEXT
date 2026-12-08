@@ -3,7 +3,7 @@
 и принимаются в КБ готовой продукции актом с ГРН FRX/R&D (`allocate_production_act` через `accept_into_stock`).
 
 Склад (Warehouse) и готовая продукция (Shipping) пишутся в ОДНОЙ транзакции: всё или ничего. Инварианты держат
-ограничения базы (миграция 0257), а не исправления задним числом:
+ограничения базы (миграция 0259), а не исправления задним числом:
 
 * штук сохраняется — акт приёмки принимает ровно Σ списанного: составной ключ (act_id, quantity) шапки на акт и
   (writeoff_id, lot_id, quantity) строки партии на её строку журнала СПИСАНИЯ; Σ строк = шапке сверяет `app.db_integrity`;
@@ -16,7 +16,7 @@
 Отказ словами для кладовщика: партия под резервом (комплектация, «Со склада»), на удержании ОТК (входной контроль, карантин, брак),
 давальческая, другого артикула или единицы, больше остатка; в КБ — больше, чем она ещё ждёт.
 
-Обратное действие — «Отменить перевод в ГП» (руководитель склада с тем же доступом): пока штуки акта не набраны в
+Обратное действие — «Отменить перевод в ГП» (руководитель, как «Откатить приёмку»): пока штуки акта не набраны в
 отправку и после акта нет другой приёмки КБ, акт откатывается ходом «принято → в производстве» (`roll_back_act`), а
 каждая партия получает возврат ровно своих штук с ключом `misreceipt-undo:…` (составной ключ return_id). Обычные
 «Вернуть на склад», «Отменить последнее» и «Откатить приёмку» эти штуки не трогают."""
@@ -35,7 +35,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -44,7 +44,8 @@ from app.modules.shipping.application import (
 )
 from app.modules.shipping.domain import GoodsState, MoveKind, ShippingValidationError
 from app.modules.shipping.infrastructure import (
-    FinishedGoodsActRow, FinishedGoodsMisreceiptLotRow, FinishedGoodsMisreceiptRow, SqlAlchemyFinishedGoodsRepository,
+    FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsMisreceiptLotRow, FinishedGoodsMisreceiptRow,
+    SqlAlchemyFinishedGoodsRepository,
     SqlAlchemyShipmentRepository, SqlAlchemyShippingUnitOfWork,
 )
 from app.modules.warehouse.application import (
@@ -162,6 +163,8 @@ class ConvertResult:
     project: str
     item_index: str
     replayed: bool = False
+    # Перевод уже отменён: повтор того же ключа после отмены возвращает его нынешнее состояние.
+    undone: bool = False
 
 
 def misreceipt_id(idempotency_key: str) -> UUID:
@@ -181,7 +184,7 @@ def _result(session: Session, row: FinishedGoodsMisreceiptRow, replayed: bool) -
     act = session.get(FinishedGoodsActRow, row.act_id)
     good = SqlAlchemyFinishedGoodsRepository(session).get(row.finished_good_id)
     return ConvertResult(row.id, row.version, row.act_id, act.grn, Decimal(row.quantity), good.project,
-                         good.item_index, replayed)
+                         good.item_index, replayed, undone=row.undone_at is not None)
 
 
 def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> ConvertResult:
@@ -212,7 +215,9 @@ def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> Convert
         if good.version != command.good_version:
             raise ConcurrentShippingUpdate(f"{good.project} {good.item_index}: КБ изменилась после загрузки окна — обновите его")
         lots: list[tuple[StockLot, Decimal]] = []
-        for item in command.lots:
+        # Партии блокируются (версия строки) всегда в одном порядке — по id: два перевода с общими партиями в разном
+        # порядке иначе ждут друг друга (взаимная блокировка на PostgreSQL).
+        for item in sorted(command.lots, key=lambda entry: str(entry.lot_id)):
             lot = uow.warehouse.get(item.lot_id)
             if lot is None:
                 raise KeyError("Складская партия не найдена")
@@ -363,7 +368,7 @@ def undo(command: UndoCommand, sessions: Callable[[], Session]) -> ConvertResult
         ))
         session.flush()
         return ConvertResult(head.id, head.version, act.id, act.grn, Decimal(head.quantity), good.project,
-                             good.item_index)
+                             good.item_index, undone=True)
 
 
 # ── Что видит окно ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -372,25 +377,32 @@ def undo(command: UndoCommand, sessions: Callable[[], Session]) -> ConvertResult
 def _lot_view(lot: StockLot) -> dict:
     return {
         "id": str(lot.id), "version": lot.version, "grn": lot.grn, "package": lot.package, "warehouse": lot.warehouse,
-        "storage_location": lot.storage_location, "article": lot.article, "name": lot.name, "series": lot.series,
+        "storage_location": lot.storage_location, "article": lot.article, "maker_article": lot.maker_article,
+        "name": lot.name, "series": lot.series,
         "unit": lot.unit, "balance": _plain(lot.balance), "reserved": _plain(lot.reserved),
         "available": _plain(lot.available), "hold": lot_hold(lot),
     }
 
 
+def _project_key(value: str) -> str:
+    return "".join(str(value or "").split()).casefold()
+
+
 def window(lot_id: UUID, project: str, sessions: Callable[[], Session]) -> dict:
     """Окно перевода у партии: она и остальные партии того же артикула с остатком, её прежние переводы, проекты с КБ,
-    которые ещё ждут штук, и КБ выбранного проекта."""
+    которые ещё ждут штук, и КБ выбранного проекта. Проект ищется без учёта регистра и пробелов; `project_found` —
+    нашёлся ли он среди проектов, чьи КБ ждут штук. Партии артикула читаются одним запросом, проекты — одним."""
     with sessions() as session:
         warehouse = SqlAlchemyWarehouseRepository(session)
         goods = SqlAlchemyFinishedGoodsRepository(session)
         lot = warehouse.get(lot_id)
         if lot is None:
             raise KeyError("Складская партия не найдена")
-        ids = session.scalars(select(StockLotRow.id).where(
-            StockLotRow.article == lot.article, StockLotRow.inbound > StockLotRow.written_off,
+        rows = session.scalars(select(StockLotRow).where(
+            StockLotRow.article == lot.article, StockLotRow.inbound > StockLotRow.written_off, StockLotRow.id != lot.id,
         ).order_by(StockLotRow.grn, StockLotRow.package)).all()
-        siblings = [item for item in (warehouse.get(found) for found in ids if found != lot.id)
+        # Строки уже в сессии: get берёт их из карты идентичности, без запроса на каждую партию.
+        siblings = [item for item in (warehouse.get(row.id) for row in rows)
                     if item is not None and _unit(item.unit) == _unit(lot.unit)]
         conversions = []
         for head, line in session.execute(select(FinishedGoodsMisreceiptRow, FinishedGoodsMisreceiptLotRow).join(
@@ -401,22 +413,24 @@ def window(lot_id: UUID, project: str, sessions: Callable[[], Session]) -> dict:
             conversions.append({
                 "id": str(head.id), "version": head.version, "act_grn": act.grn, "project": good.project,
                 "item_index": good.item_index, "unit": good.unit, "quantity": _plain(Decimal(head.quantity)),
-                "lot_quantity": _plain(Decimal(line.quantity)), "lots": session.scalar(select(func.count()).select_from(FinishedGoodsMisreceiptLotRow).where(
+                "lot_quantity": _plain(Decimal(line.quantity)),
+                "lots": session.scalar(select(func.count()).select_from(FinishedGoodsMisreceiptLotRow).where(
                     FinishedGoodsMisreceiptLotRow.misreceipt_id == head.id)),
                 "created_at": head.created_at.isoformat(), "actor": head.actor, "reason": head.reason,
                 "undone_at": head.undone_at.isoformat() if head.undone_at else None, "undo_reason": head.undo_reason,
             })
-        waiting = [good for good in goods.list(limit=1_000_000) if good.ordered > good.accepted]
-        projects = sorted({good.project for good in waiting})
-        wanted = str(project or "").strip()
-        rows = [good for good in goods.for_project(wanted) if good.ordered > good.accepted] if wanted else []
+        projects = sorted(set(session.scalars(select(FinishedGoodRow.project).where(
+            FinishedGoodRow.ordered > FinishedGoodRow.accepted).distinct()).all()))
+        wanted = _project_key(project)
+        found = next((item for item in projects if _project_key(item) == wanted), None) if wanted else None
+        rows_goods = [good for good in goods.for_project(found) if good.ordered > good.accepted] if found else []
     return {
         "lot": _lot_view(lot), "siblings": [_lot_view(item) for item in siblings], "conversions": conversions,
-        "projects": projects,
+        "projects": projects, "project": found or "", "project_found": bool(found) if wanted else None,
         "goods": [{"id": str(good.id), "version": good.version, "project": good.project, "item_index": good.item_index,
-                   "name": good.name, "unit": good.unit, "ordered": _plain(good.ordered),
+                   "name": good.name, "article": good.article, "unit": good.unit, "ordered": _plain(good.ordered),
                    "accepted": _plain(good.accepted), "waiting": _plain(good.ordered - good.accepted)}
-                  for good in rows],
+                  for good in rows_goods],
     }
 
 
@@ -434,6 +448,11 @@ def source_batches(sources: list[dict], limit: int = 3) -> str:
 router = APIRouter(prefix="/api/stock/to-finished", tags=["warehouse"])
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)]
 GOODS_EDIT_DENIED = "Перевод создаёт акт приёмки ГП: нужен раздел «Отгрузка — склад» на правку"
+GOODS_VIEW_DENIED = "Окно показывает КБ готовой продукции: нужен раздел «Отгрузка — склад»"
+# Отмена двигает ГП назад «принято → в производстве», как «Откатить приёмку» — только руководитель (координатор 08.12).
+UNDO_DENIED = "Отменить перевод может руководитель — как «Откатить приёмку»"
+RETRY_LATER = "Эти партии сейчас правит другая операция — повторите действие"
+RETRY_SQLSTATES = {"40P01", "40001"}  # deadlock_detected, serialization_failure
 
 
 class SourceLotPayload(BaseModel):
@@ -470,6 +489,16 @@ def _editor(principal: Principal) -> None:
         raise HTTPException(status_code=403, detail=GOODS_EDIT_DENIED)
 
 
+def can_convert(principal: Principal) -> bool:
+    return not principal.service and section_allowed(principal, ("warehouse",), "edit") \
+        and section_allowed(principal, ("shipping_goods",), "edit")
+
+
+def can_undo(principal: Principal) -> bool:
+    """Как «Откатить приёмку» (`shipping/api.py`): полный доступ, не токен API."""
+    return principal.full_access and not principal.service
+
+
 def _run(operation):
     try:
         return operation()
@@ -479,6 +508,11 @@ def _run(operation):
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail="Данные изменились: обновите окно") from error
+    except DBAPIError as error:
+        state = getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
+        if state in RETRY_SQLSTATES:
+            raise HTTPException(status_code=409, detail=RETRY_LATER) from error
+        raise
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
 
@@ -486,15 +520,20 @@ def _run(operation):
 def _converted(result: ConvertResult) -> dict:
     return {"id": str(result.id), "version": result.version, "act_id": str(result.act_id), "grn": result.grn,
             "quantity": _plain(result.quantity), "project": result.project, "item_index": result.item_index,
-            "replayed": result.replayed}
+            "replayed": result.replayed, "undone": result.undone}
 
 
 @router.get("/lots/{lot_id}")
 def misreceipt_window(
-    lot_id: UUID, request: Request, _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    lot_id: UUID, request: Request, principal: Annotated[Principal, Depends(warehouse_view_principal)],
     project: str = Query(default="", max_length=255),
 ) -> dict:
-    return _run(lambda: window(lot_id, project, _sessions(request)))
+    """Окно перевода: проекты и КБ готовой продукции — только с разделом «Отгрузка — склад»; `can_convert` /
+    `can_undo` — что этому сотруднику можно в окне."""
+    if not section_allowed(principal, ("shipping_goods",), "view"):
+        raise HTTPException(status_code=403, detail=GOODS_VIEW_DENIED)
+    return {**_run(lambda: window(lot_id, project, _sessions(request))),
+            "can_convert": can_convert(principal), "can_undo": can_undo(principal)}
 
 
 @router.post("")
@@ -519,8 +558,9 @@ def undo_misreceipt(
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
 ) -> dict:
-    """«Отменить перевод в ГП»: пока штуки акта не набраны в отправку и после него нет приёмки КБ."""
-    _editor(principal)
+    """«Отменить перевод в ГП»: руководитель, пока штуки акта не набраны в отправку и после него нет приёмки КБ."""
+    if not can_undo(principal):
+        raise HTTPException(status_code=403, detail=UNDO_DENIED)
     return _converted(_run(lambda: undo(UndoCommand(
         misreceipt_id=misreceipt_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor,
         now=now,

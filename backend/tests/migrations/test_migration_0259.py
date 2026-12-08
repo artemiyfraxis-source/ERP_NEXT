@@ -1,4 +1,4 @@
-"""Migration 0257: the misreceipt → finished goods link tables, the additive UNIQUE keys that carry their composite
+"""Migration 0259: the misreceipt → finished goods link tables, the additive UNIQUE keys that carry their composite
 foreign keys, and a downgrade that refuses to lose recorded conversions."""
 
 import sqlite3
@@ -10,7 +10,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
-AFTER = "0257_misreceipt_to_finished"
+AFTER = "0259_misreceipt_to_finished"
 TABLES = ("finished_goods_misreceipts", "finished_goods_misreceipt_lots")
 
 
@@ -61,7 +61,7 @@ def test_downgrade_refuses_while_a_conversion_exists_and_is_clean_when_empty(dat
             "INSERT INTO finished_goods_misreceipts (id, version, finished_good_id, act_id, article, quantity, reason,"
             " fingerprint, actor, actor_id, created_at) VALUES ('m1', 1, 'g1', 'a1', 'A', 5, 'r', 'f', 'Кладовщик',"
             " 'u1', '2026-12-08 10:00:00')")
-    with pytest.raises(RuntimeError, match="Откат 0257 невозможен"):
+    with pytest.raises(RuntimeError, match="Откат 0259 невозможен"):
         command.downgrade(_config(database), BEFORE)
     assert set(TABLES) <= _tables(database)
     with sqlite3.connect(database) as connection:

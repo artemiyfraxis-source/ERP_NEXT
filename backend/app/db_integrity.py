@@ -103,9 +103,11 @@ _COUNT_LABELS = {
         "переводы ошибочного прихода в ГП, где отмена и возвраты партий не сходятся (отменён без возврата или наоборот)",
     "misreceipt_journal_kind_mismatch":
         "партии переводов в ГП, чьё списание не «writeoff» или возврат не «return» в журнале СПИСАНИЯ",
+    "misreceipt_undone_net_mismatch":
+        "переводы в ГП, где отметка «отменён» не сходится с актом (отменён ⇔ штук акта на складе 0)",
 }
 
-# Перевод ошибочного прихода в ГП (0257): Σ партий = штукам перевода (= штукам акта по составному ключу); отменён ⇔ у
+# Перевод ошибочного прихода в ГП (0259): Σ партий = штукам перевода (= штукам акта по составному ключу); отменён ⇔ у
 # каждой партии есть возврат.
 MISRECEIPTS = "finished_goods_misreceipts"
 MISRECEIPT_LOTS = "finished_goods_misreceipt_lots"
@@ -302,6 +304,11 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
             f" WHERE w.{q('id')} = p.{q('return_id')} AND w.{q('kind')} = 'return'))"
         ))
 
+    if schema.has(MISRECEIPTS, "act_id", "finished_good_id", "undone_at") and schema.has(
+            GOOD_ACTS, "id", "finished_good_id", "quantity", "created_at", "grn") and schema.has(
+            GOOD_MOVES, "finished_good_id", "from_state", "to_state", "quantity", "occurred_at"):
+        counts["misreceipt_undone_net_mismatch"] = _misreceipt_undone_mismatch(connection, q)
+
     catalogs = {"ob": "equipment_machines", "ob_measuring": "equipment_measuring_units",
                 "ob_support": "equipment_support_units", "ob_applicators": "equipment_applicators",
                 "ob_dies": "equipment_dies", "ob_tools": "equipment_tools"}
@@ -338,6 +345,50 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
         counts["fk_not_validated"] = len(rows)
         details["fk_not_validated"] = [f"{table}.{name}" for table, name in rows]
     return counts, sums, details
+
+
+def _rolled_back(acts: list[tuple[Any, Any, Decimal]], rollbacks: list[tuple[Any, Decimal]]) -> dict[Any, Decimal]:
+    """Штук каждого акта КБ, снятых откатами «принято → в производстве»: откат снимает с самого нового акта, принятого к
+    его моменту, остаток — с предыдущего (копия `shipping.domain.roll_back_acts`; модуль не тянет код приложения).
+    `acts` — (id, когда, штук) в порядке создания; `rollbacks` — (когда, штук)."""
+    taken = {act_id: Decimal(0) for act_id, _, _ in acts}
+    for when, quantity in sorted(rollbacks, key=lambda item: item[0]):
+        left = Decimal(quantity)
+        for act_id, created, act_quantity in reversed([act for act in acts if act[1] <= when]):
+            take = min(left, Decimal(act_quantity) - taken[act_id])
+            if take > 0:
+                taken[act_id] += take
+                left -= take
+            if left <= 0:
+                break
+    return taken
+
+
+def _misreceipt_undone_mismatch(connection: Connection, q) -> int:
+    """Переводы в ГП (0259), где «отменён» не равно «штук акта на складе 0» (акт за вычетом откатов)."""
+    heads = connection.execute(text(
+        f"SELECT {q('act_id')}, {q('finished_good_id')}, {q('undone_at')} FROM {q(MISRECEIPTS)}")).all()
+    if not heads:
+        return 0
+    # Raw driver values bind back as they came (SQLite keeps UUIDs as hex text, PostgreSQL as uuid); str() only keys.
+    goods = {str(good): good for _, good, _ in heads}
+    acts: dict[str, list[tuple[Any, Any, Decimal]]] = {}
+    rollbacks: dict[str, list[tuple[Any, Decimal]]] = {}
+    for key, good in goods.items():
+        acts[key] = [(str(act_id), created, Decimal(quantity)) for act_id, created, quantity in connection.execute(text(
+            f"SELECT {q('id')}, {q('created_at')}, {q('quantity')} FROM {q(GOOD_ACTS)} WHERE {q('finished_good_id')} = :good"
+            f" ORDER BY {q('created_at')}, {q('grn')}"), {"good": good}).all()]
+        rollbacks[key] = [(when, Decimal(quantity)) for when, quantity in connection.execute(text(
+            f"SELECT {q('occurred_at')}, {q('quantity')} FROM {q(GOOD_MOVES)} WHERE {q('finished_good_id')} = :good"
+            f" AND {q('from_state')} = 'accepted' AND {q('to_state')} = 'production'"), {"good": good}).all()]
+    taken = {key: _rolled_back(acts[key], rollbacks[key]) for key in goods}
+    bad = 0
+    for act_id, good, undone_at in heads:
+        quantity = next((amount for found, _, amount in acts[str(good)] if found == str(act_id)), None)
+        net = None if quantity is None else quantity - taken[str(good)].get(str(act_id), Decimal(0))
+        if net is None or (undone_at is not None) != (abs(net) <= Decimal(_EPS)):
+            bad += 1
+    return bad
 
 
 def _has_lot_key(schema: _Schema) -> bool:
