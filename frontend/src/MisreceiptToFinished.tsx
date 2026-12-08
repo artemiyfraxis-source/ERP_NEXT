@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
+import { parseDecimal } from "./decimalInput";
 import { countLabel, formatMoment, formatNumber, formatQty, plural } from "./format";
 import {
   misreceiptApi, type MisreceiptConversion, type MisreceiptGood, type MisreceiptLot, type MisreceiptWindow,
@@ -9,14 +10,15 @@ import { PageWindow } from "./PageWindow";
 /* «В готовую продукцию» у партии склада (08.12.2026): партии, принятые материалом по ошибке, списываются и принимаются
    в КБ одним актом ГП. Окно показывает до записи, сколько спишется с каких партий и сколько примет КБ. */
 
-const QUANTITY = /^\d+([.,]\d{1,6})?$/;
+// Числа — как везде в ERP (`decimalInput`): «12,5», «1 000»; знаков после запятой — не больше 6, как у сервера.
+const fraction = (text: string) => (text.trim().split(/[.,]/)[1] ?? "").length;
+const validQuantity = (text: string) => parseDecimal(text) !== null && fraction(text) <= 6;
+/** То, что уходит на сервер: набранное число без разделителей тысяч, с точкой. */
+const wire = (text: string) => text.trim().replace(/[ \u00a0\u202f]/g, "").replace(",", ".");
 const STALE = "Данные изменились — окно обновлено, проверьте и повторите";
 const UNDO_FOR_MANAGER = "Отменить перевод может руководитель";
 
-const num = (value: string | number | null | undefined) => {
-  const parsed = Number(String(value ?? "").trim().replace(",", "."));
-  return Number.isFinite(parsed) ? parsed : 0;
-};
+const num = (value: string | number | null | undefined) => parseDecimal(String(value ?? "")) ?? 0;
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 const place = (lot: MisreceiptLot) => [lot.storage_location || "без места", lot.warehouse].join(" · ");
 const projectKey = (value: string) => value.replace(/\s+/g, "").toLocaleLowerCase("ru");
@@ -71,9 +73,9 @@ export function MisreceiptToFinishedWindow({ lotId, close, onChanged }: {
   const unit = data?.lot.unit || "шт";
   const waiting = good ? num(good.waiting) : 0;
   const problems = [
-    ...chosen.filter((lot) => !QUANTITY.test(picked[lot.id].trim()))
+    ...chosen.filter((lot) => !validQuantity(picked[lot.id]))
       .map((lot) => `${lot.grn}: укажите число, не больше 6 знаков после запятой`),
-    ...chosen.filter((lot) => QUANTITY.test(picked[lot.id].trim()) && num(picked[lot.id]) <= 0)
+    ...chosen.filter((lot) => validQuantity(picked[lot.id]) && num(picked[lot.id]) <= 0)
       .map((lot) => `${lot.grn}: укажите количество`),
     ...chosen.filter((lot) => num(picked[lot.id]) > num(lot.available)).map((lot) => `${lot.grn}: остаток ${formatQty(lot.available, lot.unit)}`),
     ...(good && total > waiting ? [`${good.project} ${good.item_index} ждёт ещё ${formatQty(waiting, good.unit)} — уменьшите количество`] : []),
@@ -101,7 +103,7 @@ export function MisreceiptToFinishedWindow({ lotId, close, onChanged }: {
     try {
       const result = await misreceiptApi.convert({
         good_id: good.id, good_version: good.version, note: note.trim(),
-        lots: chosen.map((lot) => ({ lot_id: lot.id, version: lot.version, quantity: picked[lot.id].trim().replace(",", ".") })),
+        lots: chosen.map((lot) => ({ lot_id: lot.id, version: lot.version, quantity: wire(picked[lot.id]) })),
       }, key);
       setDone(result.undone
         ? `Этот перевод уже был сделан и отменён: акт ${result.grn}, ${result.project} ${result.item_index}`
