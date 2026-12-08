@@ -61,6 +61,17 @@ def etk_values(built: Mapping, warnings: list[str]) -> list[dict]:
     return result
 
 
+def crimp_rows(built: Mapping) -> list[dict]:
+    """The step's crimp ends from the ETK (`fields.crimpEnds`), one entry per end/section; empty for other steps."""
+    ends = _mapping(built.get("fields")).get("crimpEnds")
+    if not isinstance(ends, list):
+        return []
+    return [{"terminal": _text(item.get("art")) or None, "wire": _text(item.get("wire")) or None,
+             "section": _text(item.get("section")) or None, "applicator": _text(item.get("applicator")) or None,
+             "crimp_height": _text(item.get("crimpHeight")) or None, "pull_force": _text(item.get("pullForce")) or None}
+            for item in ends if isinstance(item, Mapping)]
+
+
 def source_of(params: Mapping | None) -> dict | None:
     """The job's source as the responses show it: {task_id, operation_id, etk_position, label}; None for a free job."""
     value = _mapping(params).get(SOURCE)
@@ -160,6 +171,7 @@ def queue_rows(candidates: list[dict], documents: Mapping, unit: PoolUnit,
             continue
         warnings: list[str] = []
         project = row_project(task, document)
+        crimp = crimp_rows(built)
         rows.append({
             "key": f"{task.id}:{operation.id}:{part.position}", "task_id": str(task.id), "operation_id": str(operation.id),
             "task_number": task.number, "project": project, "item": task.item,
@@ -168,6 +180,8 @@ def queue_rows(candidates: list[dict], documents: Mapping, unit: PoolUnit,
             "etk": etk_values(built, warnings), "warnings": warnings,
             "job": ({"id": str(running["id"]), "number": number_text(running["number"]),
                      "progress_quantity": running["progress"]} if running else None),
+            **({"crimp": crimp, "planned_start": operation.planned_start.isoformat() if operation.planned_start else None}
+               if crimp else {}),
             "_order": (project, task.item, task.number, operation.position, part.position),
         })
     rows.sort(key=lambda row: row["_order"])
@@ -177,5 +191,5 @@ def queue_rows(candidates: list[dict], documents: Mapping, unit: PoolUnit,
 
 
 def queue_version(rows: list[dict]) -> str:
-    return digest([[row["key"], row["planned"], row["done"], row["left"], row["etk"], row["warnings"], row["job"]]
-                   for row in rows])
+    return digest([[row["key"], row["planned"], row["done"], row["left"], row["etk"], row["warnings"], row["job"],
+                    row.get("crimp"), row.get("planned_start")] for row in rows])
