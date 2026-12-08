@@ -113,12 +113,21 @@ app = FastAPI(
 )
 
 
+def _validation_item(item: dict) -> dict:
+    out = {key: item[key] for key in ("type", "loc", "msg") if key in item}
+    ctx = item.get("ctx")
+    if isinstance(ctx, dict) and ctx:
+        out["ctx"] = {str(key): value if isinstance(value, (int, float, str)) and not isinstance(value, bool) else str(value)
+                      for key, value in ctx.items()}
+    return out
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_error_without_input(_request: Request, error: RequestValidationError) -> JSONResponse:
     """FastAPI's 422 echoes the whole rejected body back (`input`) — a password among it on a bad login (21.10).
-    Keep only where and what failed."""
-    return JSONResponse(status_code=422, content={"detail": [
-        {key: item[key] for key in ("type", "loc", "msg") if key in item} for item in error.errors()]})
+    Keep only where and what failed, plus `ctx` (the limits: gt/ge/le/max_length…, stringified) so the screen can say
+    «не меньше 0» instead of «undefined»."""
+    return JSONResponse(status_code=422, content={"detail": [_validation_item(item) for item in error.errors()]})
 
 
 @app.exception_handler(ResourcesBusy)
