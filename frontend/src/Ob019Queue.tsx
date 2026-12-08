@@ -56,6 +56,8 @@ export function Ob019Queue({ choices, choice, onPick, disabled, only }: {
       const on = item.key === choice;
       return <label key={item.key} className={`qr${on ? " on" : ""}${disabled ? " is-disabled" : ""}`}>
         <input type="radio" name="ob019-queue" className="qr-radio" checked={on} disabled={disabled} onChange={() => onPick(item.key)}
+          // A checked radio fires no change: a click on the picked row is the way to retry its plan.
+          onClick={() => { if (on) onPick(item.key); }}
           aria-label={`${item.number} · ${item.project} · ${item.wire} · ${lengthText(item.length_mm)}`} />
         <span className="t">{item.number} · {item.project}</span>
         <span>{item.wire}</span>

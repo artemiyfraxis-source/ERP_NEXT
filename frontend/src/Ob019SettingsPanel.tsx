@@ -54,6 +54,8 @@ const STEPS: Record<string, number> = { length_mm: 1, diameter_mm: 0.01, knife_b
 const OPEN = ["queued", "taken"];
 const FAST_MS = 1000;
 const IDLE_MS = 3000;
+/** The machine queue is read again at least this often while the card is open (new cutting groups). */
+const CHOICES_MS = 30000;
 /** Выбор в списке пишется после паузы: стрелки по закрытому списку меняют значение на каждом шаге. */
 export const SELECT_WAIT_MS = 800;
 /** Запись, итога которой опрос так и не показал, перестаёт держать очередь (сервер: 10 с на взятие + 30 с на ответ). */
@@ -272,15 +274,28 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   const [journalOpen, setJournalOpen] = useState(false);
   const query = useRef<PlanQuery | null>(null);
 
-  useEffect(() => {
-    let alive = true;
+  // The queue («сделано X из N», new cutting groups) is read again on the run's poll — a run that appears, counts or
+  // closes — after «Новый тираж», and every CHOICES_MS; only the newest answer counts.
+  const choicesRead = useRef(0);
+  const choicesShown = useRef(false);
+  const reloadChoices = useCallback(() => {
+    const read = ++choicesRead.current;
     machineControlApi.choices(inventory).then((answer) => {
-      if (!alive) return;
+      if (!active.current || read !== choicesRead.current) return;
+      choicesShown.current = true;
       setChoices(answer.choices);
       setWires(Array.isArray(answer.wires) ? answer.wires : []);
-    }).catch((reason) => { if (alive) setMessage({ tone: "danger", text: failureText(reason, "Не удалось загрузить задания резки") }); });
-    return () => { alive = false; };
+    }).catch((reason) => {
+      // A later read that fails keeps the queue shown; only a queue never loaded says so.
+      if (active.current && read === choicesRead.current && !choicesShown.current) setMessage({ tone: "danger", text: failureText(reason, "Не удалось загрузить задания резки") });
+    });
   }, [inventory]);
+  useEffect(() => {
+    choicesShown.current = false;
+    reloadChoices();
+    const timer = window.setInterval(reloadChoices, CHOICES_MS);
+    return () => { choicesRead.current += 1; window.clearInterval(timer); };
+  }, [reloadChoices]);
 
   const fields = useMemo(() => new Map((card?.settings ?? []).flatMap((item) => item.fields)
     .filter((field) => field.key).map((field) => [field.key as string, field])), [card]);
@@ -302,6 +317,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   // A run that still counts on the machine (not closed, failed or void).
   const runOpen = runNow && !["closed", "failed", "moved"].includes(runNow.stage) ? runNow : null;
   useEffect(() => { onRun?.(runState); }, [runState, onRun]);
+  useEffect(() => { if (runNow) reloadChoices(); }, [runNow?.id, runNow?.stage, runNow?.done]); // eslint-disable-line react-hooks/exhaustive-deps
   const manualJob = [runManual, started].find((item) => item && choice === manualKey(item.id)) ?? null;
   /** «Тираж» — штук в этом задании: сколько станку осталось до цели (цель D22 − счётчик D649). */
   const counter = typeof live?.job?.total_finished === "number" ? live.job.total_finished : null;
@@ -422,7 +438,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       // An unrun ETK job would write its plan value over the machine's: keep the reverted value as an explicit edit.
       const planned = unrun && jobNow?.kind === "cutting" && plan?.group_id ? planDiff(plan) : {};
       const keep = Object.fromEntries(Object.keys(values).filter((item) => item in planned && !differs(item, values[item])).map((item) => [item, values[item]]));
-      setEdits((current) => ({ ...without(current, pullKey ? [key, pullKey] : [key]), ...keep }));
+      // Only the pull-off that follows this strip goes with it; one the operator set on its own stays.
+      setEdits((current) => ({ ...without(current, Object.keys(values)), ...keep }));
       setStatus((current) => without(current, [key]));
       return;
     }
@@ -682,7 +699,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       clearSelection();
       setIncomingReleased(true);
       setMessage({ tone: "info", text: "Новый тираж: выберите провод или задание" });
-      reloadRun(); reloadWindow();
+      reloadRun(); reloadWindow(); reloadChoices();
     } else setMessage({ tone: "danger", text: `Новый тираж не подготовлен: ${operatorText(command.error || command.status_text)}` });
   }, [control]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -741,6 +758,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     loadPlan(next).then((answer) => { if (query.current === next) setPlan(answer); })
       .catch(() => { if (query.current === next) query.current = null; });
   }, [incoming, runOpen?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The queue is read again while the card is open: the job from the instruction is picked once, not on every read.
+  const incomingPicked = useRef("");
   useEffect(() => {
     if (!incoming || !choices) return;
     const matches = source ? choices.filter((item) => item.group_id === source.group_id
@@ -750,6 +769,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       return;
     }
     const item = matches[0];
+    if (incomingPicked.current === item.key) return;
+    incomingPicked.current = item.key;
     setChoice(item.key);
     void pickRef.current({ group_id: item.group_id, length: item.length_mm });
   }, [incoming, choices, source]);
@@ -765,7 +786,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   };
   /** Выбор строки очереди: считает значения и ставит их на чертёж черновиком — на станок ничего не уходит. */
   const pickJob = (key: string) => {
-    if (postingLoad.current || busyWriting || resetPending || key === choice) return;
+    // The same row again does nothing — unless its plan failed to load: then it is the way to try again.
+    if (postingLoad.current || busyWriting || resetPending || (key === choice && (plan || planLoading))) return;
     clearSelection();
     setChoice(key);
     if (key === NEW_MANUAL) return;  // the form opens in «Выполнение задания»; its job is picked once started
@@ -1086,6 +1108,16 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   const onPendingRef = useRef(onPending);
   onPendingRef.current = onPending;
   useEffect(() => { onPendingRef.current?.(pendingCount); }, [pendingCount]);
+  // «Завершить» (here or on another screen) closed the run of the picked job: the finished job is not offered for
+  // writing again — nothing stays picked, no draft stays pending; the queue shows what was cut.
+  const seenRun = useRef<{ id: string; stage: string } | null>(null);
+  useEffect(() => {
+    const previous = seenRun.current;
+    seenRun.current = runNow ? { id: runNow.id, stage: runNow.stage } : null;
+    if (!runNow || runNow.stage !== "closed" || !previous || previous.id !== runNow.id || previous.stage === "closed") return;
+    if (incoming || (jobNow && !sameRun(runNow, jobNow))) return;
+    clearSelection();
+  }, [runNow?.id, runNow?.stage]); // eslint-disable-line react-hooks/exhaustive-deps
   const missingNow = plan?.group_id && !incoming && unrun ? blockingKeys(plan).filter((key) => !(key in edits)) : [];
   const wireValues = () => {
     const values: Record<string, string> = Object.fromEntries(Object.entries(edits).filter(([key]) => fields.has(key)));
@@ -1142,14 +1174,19 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
 
   // How the last write ended: «записывается…», «✓ Записано 11:46 и прочитано обратно», the refusal.
   const lastRow = lastWrite ? commands.find((command) => command.id === lastWrite.id) : undefined;
-  const readBack = !!lastWrite && lastWrite.keys.every((key) => !fields.has(key) || (key === "total_set" && tirazh === null)
+  // «Тираж» of an open run went as pieces (total − done) and the field shows the run's total: its read-back is the
+  // run's own counter check, not this comparison.
+  const readBack = !!lastWrite && lastWrite.keys.every((key) => !fields.has(key) || (key === "total_set" && (tirazh === null || !!runOpen))
     || !liveOf(key) || !draftDiffers(key, lastWrite.values[key]));
   const outcome: WriteOutcome | null = !lastWrite ? null
     : !lastRow ? (inFlight?.id === lastWrite.id ? { kind: "writing" } : null)
     : OPEN.includes(lastRow.status) ? { kind: "writing" }
     : lastRow.status === "done" ? { kind: "done", at: clock(lastRow.finished_at), verified: readBack }
     : { kind: "failed", text: commandResult(lastRow).text.replace(/^отказ: /, "") };
+  // The job from an instruction is not on the machine until «Загрузить в станок»: the machine still holds another
+  // wire's values, which must not be saved as this wire's setting.
   const rememberWhy = !plan?.wire ? "выберите задание или провод" : !linkUp ? "нужна связь со станком"
+    : incoming && !(runOpen && jobNow && sameRun(runOpen, jobNow)) ? "сначала «Загрузить в станок»"
     : pendingCount > 0 ? "сначала «Записать в станок»" : outcome?.kind === "writing" ? "идёт запись"
     : outcome?.kind === "failed" ? "последняя запись не прошла" : "";
   const recipeText = recipeVersion !== null ? `версия ${recipeVersion}${recipeAt ? ` от ${formatMoment(recipeAt).split(" ")[0]}` : ""}`
