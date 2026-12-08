@@ -412,6 +412,9 @@ def test_executor_controls_leave_the_otk_points_and_are_listed_apart():
                 "Проверить длину L пробных образцов (тестовый рез) линейкой"]
     assert all(is_executor_control(text) for text in executor)
     assert not is_executor_control("Проверить диэлектрик кабеля: оплавления и вспучивания нет.")
+    # «Пробник» (прозвонка) — проверка ОТК, не пробный образец исполнителя.
+    assert not is_executor_control("Прозвонить цепи пробником: обрыва и КЗ нет")
+    assert not is_executor_control("Проверить пробником мультиметра каждую цепь")
     visual = {"kind": "visual", "title": "Внешний осмотр", "method": "", "tools": ["Лупа 4×"], "items": [
         {"operation": "1. Резка", "text": executor[0], "tolerance": ""},
         {"operation": "3. Пайка", "text": "Диэлектрик без порезов; экран без бахромы", "tolerance": ""},

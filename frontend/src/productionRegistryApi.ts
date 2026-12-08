@@ -27,6 +27,8 @@ export interface RegistryItem {
   task_id: string;
   task_number: string;
   task_cancelled: boolean;
+  /** Номер присвоен в ERP задним числом (после отгрузки), на изделии не нанесён: без задания, проверок и паспорта. */
+  archive: boolean;
   etk_revision: number | null;
   status: RegistryStatus;
   /** Статус из базы; `status` — выведенный из склада ГП (`derived`). */
@@ -88,6 +90,8 @@ export interface RegistryGroup {
   no_serials: boolean;
   /** Штук склада ГП сверх изделий КБ (приняты сверх тиража заданий или сделаны до номеров) — в счётчиках, без номеров. */
   unnumbered: number;
+  /** Изделий КБ с номерами, присвоенными в ERP после отгрузки (архивные; входят в `numbered`). */
+  archive: number;
   /** Отгружено без решения ОТК (штук). */
   no_qc: number;
   /** Строка склада ГП этой КБ (штуки КБ); null — склад её не вёл. */
@@ -110,8 +114,10 @@ export interface KbPlan {
 }
 
 export interface KbCard extends RegistryGroup {
-  /** Изделий КБ по отбору списка (поиск, статус, период) — строки `rows`; `items` — вся КБ. */
+  /** Изделий КБ по отбору списка (поиск, статус, период) — всего строк; `rows` — одна страница из них; `items` — вся КБ. */
   shown: number;
+  offset: number;
+  limit: number;
   plan: KbPlan | null;
   /** План ОТК не собрался (ЭТК, справочник): причина; колонки тогда — по записанным проверкам. */
   plan_error: string;
@@ -141,6 +147,8 @@ export interface RegistryPage {
 }
 
 export const REGISTRY_PAGE = 100;
+/** Строк карточки КБ за один запрос (сервер: 1–500). */
+export const KB_PAGE = 200;
 
 export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGISTRY_PAGE): string {
   const params = new URLSearchParams();
@@ -156,8 +164,9 @@ export function registryQuery(filters: RegistryFilters, offset = 0, limit = REGI
 export const registryApi = {
   page: (filters: RegistryFilters, offset = 0) => api<RegistryPage>(`/api/production/registry?${registryQuery(filters, offset)}`),
   /** Карточка КБ; изделия — по тому же отбору, что у списка (кроме проекта: КБ уже названа). */
-  kb: (project: string, item: string, filters: RegistryFilters) => {
-    const params = new URLSearchParams({ project, item });
+  kb: (project: string, item: string, filters: RegistryFilters, offset = 0, limit = KB_PAGE) => {
+    const params = new URLSearchParams({ project, item, limit: String(limit) });
+    if (offset) params.set("offset", String(offset));
     if (filters.cancelled) params.set("cancelled", "true");
     for (const key of ["q", "status", "date_from", "date_to"] as const) if (filters[key]) params.set(key, filters[key]);
     return api<KbCard>(`/api/production/registry/kb?${params.toString()}`);
