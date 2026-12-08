@@ -119,7 +119,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       </div>
       <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : `Введите число от 1 до ${max}`}</span>
     </div>
-    <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
+    <ReceiverSelect choice={receiver} />
     <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
     <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>
       <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>

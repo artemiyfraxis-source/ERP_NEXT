@@ -342,6 +342,9 @@ def _line(row: FulfillmentLineRow) -> FulfillmentLine:
     )
 
 
+_HANDOUT_CHUNK = 1000
+
+
 class SqlAlchemyFulfillmentRepository:
     def __init__(self, session: Session):
         self.session = session
@@ -350,18 +353,36 @@ class SqlAlchemyFulfillmentRepository:
         # check passed on the newer version. Held, the UPDATE … WHERE version = <the version read> refuses it.
         self._read: dict[UUID, FulfillmentRequestRow] = {}
 
-    def _domain(self, row: FulfillmentRequestRow) -> FulfillmentRequest:
+    def _handouts_of(self, request_ids: Sequence[UUID]) -> dict[UUID, list[FulfillmentHandoutRow]]:
+        """Handout rows of many requests in `seq` order: one query per chunk of ids (a list or a page), not one per
+        request. Chunked so a 10 000-request read stays under the drivers' bound-parameter limits."""
+        found: dict[UUID, list[FulfillmentHandoutRow]] = {request_id: [] for request_id in request_ids}
+        ids = list(found)
+        for start in range(0, len(ids), _HANDOUT_CHUNK):
+            for handout in self.session.scalars(
+                select(FulfillmentHandoutRow)
+                .where(FulfillmentHandoutRow.request_id.in_(ids[start:start + _HANDOUT_CHUNK]))
+                .order_by(FulfillmentHandoutRow.request_id, FulfillmentHandoutRow.seq)
+            ):
+                found[handout.request_id].append(handout)
+        return found
+
+    def _domains(self, rows: Sequence[FulfillmentRequestRow]) -> list[FulfillmentRequest]:
+        rows = list(rows)
+        handouts = self._handouts_of([row.id for row in rows])
+        return [self._domain(row, handouts[row.id]) for row in rows]
+
+    def _domain(
+        self, row: FulfillmentRequestRow, handouts: Sequence[FulfillmentHandoutRow] | None = None,
+    ) -> FulfillmentRequest:
         self._read[row.id] = row
         lines = self.session.scalars(
             select(FulfillmentLineRow)
             .where(FulfillmentLineRow.request_id == row.id)
             .order_by(FulfillmentLineRow.position)
         )
-        handouts = self.session.scalars(
-            select(FulfillmentHandoutRow)
-            .where(FulfillmentHandoutRow.request_id == row.id)
-            .order_by(FulfillmentHandoutRow.seq)
-        )
+        if handouts is None:
+            handouts = self._handouts_of([row.id])[row.id]
         return FulfillmentRequest(
             id=row.id,
             number=row.number,
@@ -468,7 +489,7 @@ class SqlAlchemyFulfillmentRepository:
             .where(FulfillmentRequestRow.status.in_(tuple(status.value for status in _OPEN_STATUSES)))
             .order_by(FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
         )
-        return [self._domain(row) for row in rows]
+        return self._domains(rows)
 
     def list(self, limit: int = 200, after_id: UUID | None = None) -> list[FulfillmentRequest]:
         # Creation order, as SUPPLYMAP reads the ВЫДАЧА sheet top to bottom; ids are random, so the page cursor
@@ -483,7 +504,7 @@ class SqlAlchemyFulfillmentRepository:
                 )
         order = (FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
         rows = self.session.scalars(statement.order_by(*order).limit(limit))
-        return [self._domain(row) for row in rows]
+        return self._domains(rows)
 
     def for_project(self, project: str) -> list[FulfillmentRequest]:
         """Запросы одного проекта (проект НАЗНАЧЕНИЯ точно по ключу), в порядке `list()`, без общего лимита.
@@ -499,7 +520,7 @@ class SqlAlchemyFulfillmentRepository:
         rows = self.session.scalars(
             statement.order_by(FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
         )
-        return [self._domain(row) for row in rows if project_from_purpose(row.purpose) == key]
+        return self._domains([row for row in rows if project_from_purpose(row.purpose) == key])
 
     def issued_lots(self, kits: Sequence[tuple[str, str]]) -> list[tuple[str, str, str, str, str, str, str]]:
         """Lots handed to the shop for kits of project + КБ (`kit_key` form: «180К.11», «КБ1»), the main request and

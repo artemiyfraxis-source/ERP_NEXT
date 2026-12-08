@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
@@ -222,6 +222,41 @@ def test_issue_picked_records_picked_on_the_kit_and_the_dovydacha_records_extra_
     ])
 
 
+def _handout_selects(factory, read) -> int:
+    """How many SELECTs on `fulfillment_handouts` one read runs."""
+    with factory() as uow:
+        engine = uow.session.get_bind()
+    statements: list[str] = []
+    listener = lambda conn, cursor, statement, *args: statements.append(statement)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        read()
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    return sum(1 for statement in statements if "FROM fulfillment_handouts" in statement)
+
+
+def test_the_list_reads_handouts_in_one_query_whatever_the_number_of_requests(shop):
+    client, lots, factory = shop
+    first = _ready(client, _kit(client, lots, "КБ1", {"Разъём": "2"}))
+    issued = client.post(f"/api/issues/{first['id']}/issue", json={"version": first["version"], "received_by": {"name": "Петров"}})
+    assert issued.status_code == 200, issued.text
+    _kit(client, lots, "КБ2", {"Клемма": "3"})
+
+    def listed():
+        with factory() as uow:
+            return uow.fulfillment.list(limit=10_000)
+
+    assert _handout_selects(factory, listed) == 1
+    for kb in range(3, 8):
+        _kit(client, lots, f"КБ{kb}", {"Клемма": "1"})
+    requests: list = []
+    assert _handout_selects(factory, lambda: requests.extend(listed())) == 1
+    assert len(requests) == 7
+    assert [len(request.handouts) for request in requests] == [1, 0, 0, 0, 0, 0, 0]
+    assert _handout_selects(factory, lambda: client.get("/api/issues").raise_for_status()) == 1
+
+
 def test_creating_a_dovydacha_needs_no_receiver_and_writes_no_handout(shop):
     client, lots, factory = shop
     kit = _ready(client, _kit(client, lots, "КБ1", {"Разъём": "2"}))
@@ -306,7 +341,7 @@ def test_portion_handouts_never_add_up_past_the_pieces_issued():
     request = _portion_request()
     issued, _ = request.issue_portion(1)
     receiver = Receiver.of("Иванов")
-    with pytest.raises(FulfillmentValidationError, match="больше, чем выдано"):
+    with pytest.raises(FulfillmentValidationError, match="Сумма выдач частями больше выданных штук КБ"):
         issued.handed_out(HandoutKind.PORTION, receiver, NOW, ACTOR.name, pieces=2)
     with pytest.raises(FulfillmentValidationError):
         issued.handed_out(HandoutKind.WHOLE, receiver, NOW, ACTOR.name, pieces=1)

@@ -67,6 +67,9 @@
 
 /* «Получил» в окнах выдачи и список выдач на карточке «В цехе». */
 .fb-receiver { display: inline-flex; flex-direction: column; gap: 3px; min-width: 240px; font-size: 12px; color: var(--muted-foreground); }
-.fb-receiver select { font-size: 13px; }
+.fb-receiver-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 12px; margin: 10px 0; }
+.fb-receiver-row .warning-inline { flex-basis: 100%; margin: 0; }
+.fb-receiver select, .fb-receiver input { font-size: 13px; }
+@media (pointer: coarse) { .fb-receiver select, .fb-receiver input { min-height: 40px; } }
 .fb-handouts { display: grid; gap: 1px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-handouts .none { color: var(--muted-foreground); font-style: italic; }

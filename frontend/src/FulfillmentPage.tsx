@@ -654,8 +654,8 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
         {[...writeOff.values()].map((item) => <tr key={`${item.grn}|${item.name}`}><td className="text"><strong>{item.article || "—"}</strong><small>{item.name}</small></td><td>{item.grn}</td><td>{item.place}</td><td className="num">{item.qty} {item.unit}</td></tr>)}
       </tbody></table></div>}
     </details>
+    <ReceiverSelect choice={receiver} />
     <div className="fulfillment-actions">
-      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
       <button className="primary" disabled={busy || !chosen.length || !receiver.receiver} onClick={() => receiver.receiver && onIssue(chosen, receiver.receiver)}>{chosen.length ? `Выдать выбранные (${chosen.length})` : "Выдать выбранные"}</button>
       <button className="secondary" onClick={onCancel}>Отмена</button>
     </div>
@@ -832,7 +832,7 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
           <td className="num">{line.requirement}</td><td>{line.unit}</td><td>{state(line)}</td>
         </tr>)}
       </tbody></table></div>
-      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
+      <ReceiverSelect choice={receiver} />
       <div className="fulfillment-actions">
         <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать набранное ({given.length} поз.)</button>
         <button type="button" className="secondary" onClick={close}>Отмена</button>
@@ -855,7 +855,7 @@ function IssueWholeWindow({ request, place, busy, close, onIssue }: {
       <header className="page-head"><h2>Выдать комплект · {request.number}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="muted">{request.status === "Укомплектован" ? `Комплект уйдёт на выдачу (место: ${place}) и сразу будет выдан. ` : ""}Количество спишется со склада, заявка станет «КБ Выдана». Отменить можно только возвратом.</p>
-      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
+      <ReceiverSelect choice={receiver} />
       <div className="fulfillment-actions">
         <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать комплект</button>
         <button type="button" className="secondary" onClick={close}>Отмена</button>

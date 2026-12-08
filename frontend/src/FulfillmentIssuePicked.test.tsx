@@ -42,11 +42,11 @@ const kb1: FulfillmentRequest = {
   lines: [line("k1-bound", "CON-001", "Разъём", { requirement: "2", reserved: "2", lot })],
 };
 
-function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body: unknown }>) {
+function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body: unknown }>, staff: () => Response = staffResponse) {
   const requests = [kb1, ...kits];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === STAFF_PATH) return staffResponse();
+    if (path === STAFF_PATH) return staff();
     if (init?.method === "POST" && path.endsWith("/issue-picked")) {
       bodies.push({ path, body: JSON.parse(String(init.body)) });
       return json({
@@ -100,7 +100,7 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
   ]);
   expect(within(dialog).getByText(/без списания \(«есть, не заведено»\): 1/)).toBeInTheDocument();
 
-  // Без исполнителя задания получатель не выбран, и кнопка выключена, пока его не укажут.
+  // Заявка без `executor` (бэкенд пока его не присылает): получатель не выбран, и кнопка выключена, пока его не укажут.
   expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeDisabled();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" }));
@@ -110,12 +110,58 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
-it("«Получил» defaults to the production task's executor", async () => {
+it("«Получил» defaults to the executor only when the request carries `executor` (the backend does not send it yet)", async () => {
   mockApi([{ ...kit, executor: { staff_id: "staff-1", name: "Иванов С." } }], []);
   await openKit();
   fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
   const dialog = screen.getByRole("dialog");
   await waitFor(() => expect(within(dialog).getByLabelText("Получил")).toHaveValue("staff-1"));
+  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
+});
+
+it("«Другой (вписать)…» sends the typed name without a staff id", async () => {
+  const bodies: Array<{ path: string; body: unknown }> = [];
+  mockApi([kit], bodies);
+  await openKit();
+  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  const dialog = screen.getByRole("dialog");
+  const issue = within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" });
+
+  await within(dialog).findByRole("option", { name: "Петров А. — Монтаж" });
+  fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "__other__" } });
+  expect(issue).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Фамилия получателя"), { target: { value: "  Сидоров   В. " } });
+  expect(issue).toBeEnabled();
+  fireEvent.click(issue);
+
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { name: "Сидоров В." } } }]));
+});
+
+it("a staff list that failed to load says so and falls back to typing the name", async () => {
+  const bodies: Array<{ path: string; body: unknown }> = [];
+  mockApi([kit], bodies, () => new Response(JSON.stringify({ detail: "нет" }), { status: 500, headers: { "Content-Type": "application/json" } }));
+  await openKit();
+  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  const dialog = screen.getByRole("dialog");
+
+  expect(await within(dialog).findByText("Список сотрудников не загрузился — впишите фамилию")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
+  const issue = within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" });
+  expect(issue).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "Сидоров В." } });
+  fireEvent.click(issue);
+
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { name: "Сидоров В." } } }]));
+});
+
+it("an empty staff list also falls back to typing the name", async () => {
+  mockApi([kit], [], () => new Response(JSON.stringify({ staff: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  await openKit();
+  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  const dialog = screen.getByRole("dialog");
+
+  expect(await within(dialog).findByText("Список сотрудников пуст — впишите фамилию")).toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "Сидоров В." } });
   expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
 });
 

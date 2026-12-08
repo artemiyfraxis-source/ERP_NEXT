@@ -564,7 +564,7 @@ class FulfillmentRequest:
         if kind is HandoutKind.PORTION:
             portions = sum(handout.pieces or 0 for handout in self.handouts if handout.kind is HandoutKind.PORTION)
             if pieces is None or portions + pieces > self.pieces_issued:
-                raise FulfillmentValidationError("Выдачи частями больше, чем выдано штук КБ")
+                raise FulfillmentValidationError("Сумма выдач частями больше выданных штук КБ")
         handout = Handout(
             id=uuid4(),
             seq=max((handout.seq for handout in self.handouts), default=0) + 1,
