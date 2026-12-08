@@ -283,7 +283,8 @@ def test_a_rejected_item_is_not_archived(production_api):  # noqa: F811
     client, _ = production_api
     _task, passport, response, _instrument_ = _measured(client, content=BAD)
     assert passport["checks"][0]["verdict"] == "fail"
-    assert response.status_code == 200 and _archive(app.state.production_uow_factory) == []
+    # Негодная и не решённая ОТК сборка: листа «требованиям не соответствует» нет (QUALITY-22) и в архиве пусто.
+    assert response.status_code == 409 and _archive(app.state.production_uow_factory) == []
 
 
 def test_no_pdf_before_a_measurement(production_api):  # noqa: F811
@@ -421,7 +422,8 @@ def _v3_passport(*, approval=True, loss_db=2.14):
     magnitude = 10 ** (-loss_db / 20)
     s21 = [(10, 0.993), (3000, 10 ** (-1.33 / 20)), (5991.7, magnitude), (6000, magnitude * 1.001)]
     passport = {
-        "product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.1", "project": "831К.1", "length_m": 1.0},
+        "product": {"name": "Кабельная сборка", "factory_number": "FRX.831К.КБ2.1", "project": "831К.1", "length_m": 1.0,
+                    "status": "Принято ОТК"},   # решение ОТК есть — лист с фразой о приёмке и подписями (QUALITY-22)
         "etk": {}, "inspected_at": "2026-12-01T12:00:00+03:00", "certificate": {"made_on": "2026-12-01"},
         "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 6000],
                  "loss": {"status": "ok", "loss_max_db": 2.3, "cable_db": 1.934, "connector_db": 0.294, "top_mhz": 6000}},
@@ -657,7 +659,9 @@ def test_the_archive_takes_a_passport_only_after_the_otk_decision_and_never_from
     client, _ = production_api
     task, passport, first, _instrument_ = _measured(client, accept=False)
     factory = passport["product"]["factory_number"]
-    assert first.status_code == 200 and _archive(app.state.production_uow_factory) == []
+    # До решения ОТК паспорта нет вовсе (QUALITY-22): ни листа с фразой о приёмке, ни записи в архив.
+    assert first.status_code == 409 and "после приёмки ОТК" in first.json()["detail"]
+    assert passport["passport_available"] is False and _archive(app.state.production_uow_factory) == []
     assert passport["approval"] is None
     _anonymous()
     page = client.get(item_passport_path(factory, public_settings()))

@@ -315,10 +315,13 @@ def test_a_concession_item_prints_the_decision_not_the_conformity_and_the_public
     assert passport["acceptance"]["concession"]["defect_number"] == number
     assert passport["acceptance"]["concession"]["act_reference"] == "Акт 03.12-07"
     assert "fail" in {row["result"] for row in passport["checklist"]}
-    text = _text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content)
-    assert f"допущено к поставке по решению о несоответствии № {number} (основание: Акт 03.12-07)" in text
-    assert "соответствие требованиям чертежа в части отмеченных проверок не подтверждается" in text
-    assert "подтверждает соответствие изделия" not in text and "Не годно" in text
+    text = " ".join(_text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content).split())
+    # QUALITY-05: кто и когда решил, отклонение, № решения и основание; соответствие в части отклонения не подтверждено.
+    assert "Допущено с отклонением по решению Мастер от " in text
+    assert "отклонение: 4.1 Внешний вид; Царапина изоляции" in text
+    assert f"Решение о несоответствии № {number} — «использовать как есть», основание: Акт 03.12-07" in text
+    assert "Соответствие требованиям чертежа в части отклонения не подтверждается" in text
+    assert "подтверждает соответствие изделия" not in text and "не соответствует" not in text and "Не годно" in text
     app.dependency_overrides.pop(authenticated_principal, None)
     html = client.get(item_passport_path(factory, public_settings())).text
     assert "Принято по решению о несоответствии" in html and "Годно — принято ОТК" not in html and number not in html

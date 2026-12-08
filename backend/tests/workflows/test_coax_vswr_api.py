@@ -940,6 +940,11 @@ def test_a_held_pass_is_not_ready_in_the_passports_register_until_the_controller
         _confirm_held(task, expected_id=uuid4())
     confirmed = _confirm_held(task, expected_id=held_id)
     assert confirmed.verdict_manual and confirmed.outcome is VswrVerdict.PASS
+    # Подтверждённое «Годно» — ещё не паспорт: до приёмки ОТК «не принято ОТК», без ссылки (QUALITY-22).
+    item = register()
+    assert (item["status"], item["pdf_url"]) == ("not_accepted", "")
+    from tests.workflows.test_coax_passport_pdf import _accept
+    _accept(task)
     item = register()
     assert item["status"] == "ready" and item["pdf_url"].endswith("/serials/1/passport.pdf")
 
@@ -963,7 +968,7 @@ def test_a_re_measure_after_a_held_pass_is_judged_afresh(production_api):  # noq
     with pytest.raises(ProductionValidationError, match="Подтверждать нечего"):
         _confirm_held(task)
     item = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
-    assert item["status"] == "ready"
+    assert item["status"] == "not_accepted"   # годный замер, но ОТК изделие ещё не приняло — паспорта нет (QUALITY-22)
 
 
 def test_the_passport_register_names_what_a_legacy_border_series_waits_for(production_api):  # noqa: F811

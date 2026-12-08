@@ -46,6 +46,9 @@ from app.modules.production.qc_items import (
     accepted_by_batch,
     accepted_by_sample,
     conceded,
+    covering_sample,
+    current_vswr,
+    ReviewState,
     latest_reviews,
     task_complete,
     vswr_withheld,
@@ -73,13 +76,14 @@ from .coax_passport_pdf import (
     peak_frequency,
 )
 from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
-from .item_passport import RESULTS, _local, instrument_tool, is_coax, technical_groups
+from .item_passport import RESULTS, _local, concession_facts, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
 from .otk_sample import OtkState, coax_vswr_control, otk_state, vswr_requirement
 from .passport_sheet import (
     DASH,
     ITEM_RESOURCES,
     checklist_table,
+    concession_text,
     created_of,
     day,
     item_grid,
@@ -112,6 +116,8 @@ BATCH_ACCEPTANCE_TEXT = (
 BATCH_ACCEPTED = ("По результатам приёмки ОТК подтверждает соответствие изделий партии требованиям чертежа и "
                   "согласованным техническим характеристикам.")
 BATCH_PENDING = "Приёмка ОТК партии не проведена — документ паспортом не является."
+BATCH_CONCESSION = (", кроме {numbers}: допущено с отклонением по решению о несоответствии (строка допуска в таблице "
+                    "проверенных изделий), соответствие в части отклонения не подтверждается.")
 # Заказчик автоматической печати паспорта на партию: ключ «batch:<задание>:<версия>» — один на всех (UNIQUE очереди
 # печати по заказчику и ключу), поэтому две одновременные «последние» приёмки печатают паспорт один раз.
 AUTO_PRINT_REQUESTER = UUID("00000000-0000-0000-0000-0000000ba7c4")
@@ -123,9 +129,11 @@ AUTO_PRINT_REQUESTER = UUID("00000000-0000-0000-0000-0000000ba7c4")
 BY_BATCH_LINE = "приёмка партией ОТК — приняты сданные изделия, кроме отсеянных; замеры — только выполненные"
 
 
-def control_line(state: OtkState, measured: bool = False, by_batch: bool = False) -> str:
-    """Строка раздела 3: как ОТК проверяло партию; `measured` — «без проверки», но ЭТК велит мерить КСВН каждой сборки;
-    `by_batch` — паспорт изделий, принятых «партией ОТК» при «Контроле ОТК» каждое изделие."""
+def control_line(state: OtkState, measured: int = 0, by_batch: bool = False, quantity: int = 0) -> str:
+    """Строка раздела 3 — как ОТК на деле проверяло партию (QUALITY-M01): «выборочный … ГОСТ Р ИСО 2859-1» пишется
+    только у паспорта, который выдан (`refusal_of` пропускает выборку лишь с принятым ОТК образцом). `measured` —
+    сколько изделий паспорта с замером КСВН, `quantity` — сколько в паспорте; `by_batch` — паспорт изделий, принятых
+    «партией ОТК» при «Контроле ОТК» каждое изделие."""
     if by_batch and not state.sampled:
         return BY_BATCH_LINE
     if state.mode == "sample":
@@ -133,12 +141,99 @@ def control_line(state: OtkState, measured: bool = False, by_batch: bool = False
     if state.mode == "batch":
         return f"выборочный, 1 шт. на партию ({STANDARD})"
     if state.mode == "none":
-        return ("без проверки — приёмка по ЭТК; КСВН — замер каждой сборки на ВАЦ" if measured
-                else "без проверки — приёмка по ЭТК без измерений")
+        if not measured:
+            return "без проверки — приёмка по ЭТК без измерений"
+        if quantity and measured < quantity:
+            return f"без проверки — приёмка по ЭТК; КСВН — замер {measured} из {quantity} сборок на ВАЦ по ЭТК"
+        return "без проверки — приёмка по ЭТК; КСВН — замер каждой сборки на ВАЦ"
     return "сплошной, каждое изделие"
 
 
-CONCESSION_ROW = "Допущено к поставке по решению о несоответствии № {number} (основание: {act}) — «использовать как есть»"
+# Паспорт на партию не строится (QUALITY-06, координатор 08.12.2026 по правилу владельца 03.12.2026): фраза «ОТК
+# подтверждает соответствие изделий партии» — только про изделия, у которых есть то, что требует план контроля ЭТК.
+REFUSED = "Паспорт на партию не выдаётся"
+NO_VSWR = "нет годного замера КСВН, которого требует ЭТК, у {numbers} — измерьте их на ВАЦ"
+NO_SAMPLE = ("нет принятого ОТК образца выборки ({plan}) у {numbers} — «выборочный контроль» без проверенного образца "
+             "в паспорт не пишется")
+
+
+class BatchPassportRefused(ValueError):
+    """Паспорт на партию не строится: изделия партии без того, что требует план контроля ЭТК (API — 409 с номерами)."""
+
+
+def refused_of(passport: Mapping[str, Any]) -> str:
+    """Текст отказа паспорта на партию (JSON `refused.text`); паспорт выдаётся — ""."""
+    refused = passport.get("refused")
+    return str(refused.get("text") or REFUSED) if isinstance(refused, Mapping) and refused else ""
+
+
+def passport_measurement(review, measurements: Sequence[VswrMeasurement]) -> VswrMeasurement | None:
+    """Замер КСВН изделия для паспорта: тот, по которому его приняли (`accepted_measurement`); принятое «партией ОТК»
+    без замера своей попытки — замер, сделанный после приёмки в той же попытке (ОТК доизмерило изделие)."""
+    if review is None:
+        return None
+    linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
+    if linked or not accepted_by_batch(review):
+        return accepted_measurement(review, measurements)
+    own = [item for item in measurements if item.serial_id == review.serial_id]
+    if not own:
+        return None
+    return current_vswr(max(own, key=lambda item: item.attempt), review.opened_at if review.attempt > 1 else None)
+
+
+def _measured_pass(review, measurements: Sequence[VswrMeasurement]) -> bool:
+    found = passport_measurement(review, measurements)
+    return found is not None and found.outcome is VswrVerdict.PASS
+
+
+def _inspected(serial, review, measurements: Sequence[VswrMeasurement]) -> bool:
+    """ОТК решило изделие само: принято своим чек-листом, «использовать как есть», принято «партией ОТК» с годным
+    замером КСВН или (старый порядок) принято коробкой ОТК без попытки; не «по выборке» и не «без проверки»."""
+    if review is None:
+        return serial.status.value in OTK_ACCEPTED
+    if conceded(review):
+        return True
+    if review.state is not ReviewState.ACCEPTED or accepted_by_sample(review):
+        return False
+    return not accepted_by_batch(review) or _measured_pass(review, measurements)
+
+
+def _covers(serial, review, measurements: Sequence[VswrMeasurement]) -> bool:
+    """Образец покрывает свою группу: ОТК приняло его само (`_inspected`), не допуском с отклонением."""
+    return not conceded(review) and _inspected(serial, review, measurements)
+
+
+def refusal_of(accepted: Sequence[tuple[Any, Any]], serials: Sequence[Any], latest: Mapping[UUID, Any],
+               measurements: Sequence[VswrMeasurement], required: Callable[[Any], bool] | None,
+               state: OtkState | None) -> dict[str, Any] | None:
+    """Почему паспорт на партию из изделий `accepted` не выдаётся (None — выдаётся): ЭТК требует замер КСВН изделия, а
+    годного замера (или решения «использовать как есть») нет; выборка ЭТК (1 из N, 1 шт. на партию), а изделие не
+    проверено ОТК само и его образец ОТК не принял. → {text, numbers}."""
+    by_position = {serial.position: serial for serial in serials}
+    no_vswr: list[Any] = []
+    no_sample: list[Any] = []
+    for serial, review in accepted:
+        if required is not None and required(serial) and not conceded(review) and not _measured_pass(review, measurements):
+            no_vswr.append(serial)
+        if state is None or state.mode not in ("sample", "batch") or _inspected(serial, review, measurements):
+            continue
+        position = covering_sample(state.mode, state.every, serial.position)
+        sample = by_position.get(position) if position is not None and position != serial.position else None
+        if sample is None or not _covers(sample, latest.get(sample.id), measurements):
+            no_sample.append(serial)
+    if not no_vswr and not no_sample:
+        return None
+
+    def listed(items: Sequence[Any]) -> list[str]:
+        return [serial.factory_number or f"№ {serial.position}" for serial in items]
+
+    parts = []
+    if no_vswr:
+        parts.append(NO_VSWR.format(numbers=numbers_text(listed(no_vswr))))
+    if no_sample:
+        parts.append(NO_SAMPLE.format(plan=state.text if state is not None else "", numbers=numbers_text(listed(no_sample))))
+    numbers = list(dict.fromkeys(listed(no_vswr) + listed(no_sample)))
+    return {"text": f"{REFUSED}: " + "; ".join(parts) + ".", "numbers": numbers}
 
 
 def withheld_of(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any], document: Mapping[str, Any] | None) -> set[UUID]:
@@ -201,10 +296,12 @@ def batch_number(task, first_factory_number: str, seq: int) -> str:
 
 
 def _accepted(serial, review) -> bool:
+    """Принято ОТК: статус «Принято ОТК» / «Сдано на ГП» или окончательное «годное» решение; «использовать как есть» —
+    и пока коробка не закрыта (изделие ещё числится «Брак»), паспорт тогда — со строкой допуска (QUALITY-05)."""
     if serial.status.value in OTK_ACCEPTED:
         return True
     return (review is not None and review.final and review.accepted_outcome
-            and serial.status is not SerialStatus.DEFECT)
+            and (serial.status is not SerialStatus.DEFECT or conceded(review)))
 
 
 def _vswr_rows(number_text: str, measurement, instruments: Mapping[UUID, Any]) -> list[dict[str, Any]]:
@@ -226,12 +323,22 @@ def _vswr_rows(number_text: str, measurement, instruments: Mapping[UUID, Any]) -
              "tool": f"{tool}, {when}" if when else tool}]
     if measurement.loss_peak_db is not None:
         loss = f"пик {number(measurement.loss_peak_db)} дБ"
-        if measurement.loss_norm_db is not None:
+        result = {"pass": "pass", "fail": "fail"}.get(measurement.loss_verdict.value)
+        if measurement.loss_norm_db is not None and result is not None:
+            label = "Затухание"
             loss += f", норма ≤ {number(measurement.loss_norm_db)} дБ"
-        rows.append({"kind": "loss", "title": number_text, "criterion": f"Затухание: {loss}",
-                     "result": {"pass": "pass", "fail": "fail"}.get(measurement.loss_verdict.value),
+        else:
+            # Норма затухания не определена (СТО ФРАК-002 п. 13.3.4) — «не оценивается», а не два пустых флажка (M03).
+            label, result = "Затухание (норма не определена)", "na"
+        rows.append({"kind": "loss", "title": number_text, "criterion": f"{label}: {loss}", "result": result,
                      "tool": f"{tool}, {when}" if when else tool})
     return rows
+
+
+def concession_row(label: str, review) -> dict[str, Any]:
+    """«Использовать как есть» в таблице проверенных изделий: кто и когда решил, отклонение, № решения, основание."""
+    return {"kind": "concession", "title": label, "result": "concession", "tool": DASH, "full": True,
+            "criterion": concession_text(concession_facts(review))}
 
 
 def _iso(moment: datetime | None) -> str | None:
@@ -295,11 +402,14 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         first = accepted[0][0] if accepted else (serials[0] if serials else None)
         first_number = (first.factory_number if first is not None else "") or ""
         number_text = task_number(uow, task, archived, first_number)
+    refused = refusal_of(accepted, serials, latest, measurements,
+                         vswr_requirement(coax_vswr_control(document), document), state)
     numbers = [serial.factory_number for serial, _review in accepted if serial.factory_number]
     used: dict[UUID, VswrMeasurement] = {}
     rows: list[dict[str, Any]] = []
     inspected: list[dict[str, Any]] = []
     samples: list[Any] = []
+    conceded_numbers: list[str] = []
     for serial, review in accepted:
         if review is None:
             continue
@@ -320,17 +430,15 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             tool = tool or " ".join(str(check.tools or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
-        linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
-        measurement = accepted_measurement(review, measurements) if linked or not batched else None
+        measurement = passport_measurement(review, measurements)
         if measurement is not None:
             own += _vswr_rows(label, measurement, instruments)
             samples.append(serial)
             used[serial.id] = measurement
         if conceded(review):
-            # «Использовать как есть»: изделие в партии по решению о несоответствии — его № Б-… в таблице проверок.
-            own.append({"kind": "concession", "title": label, "result": None, "tool": DASH,
-                        "criterion": CONCESSION_ROW.format(number=review.defect_number or DASH,
-                                                           act=review.act_reference or DASH)})
+            # «Использовать как есть»: изделие в партии по решению о несоответствии — строка допуска в таблице проверок.
+            own.append(concession_row(label, review))
+            conceded_numbers.append(label)
         if batched and not own:
             continue
         rows += own
@@ -354,7 +462,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
     made, made_source = made_on(task, last)
     quantity = len(accepted)
     measured = [used[serial.id] for serial in samples]
-    return {
+    passport = {
         "kind": BATCH,
         "number": number_text,
         "product": {
@@ -363,7 +471,7 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             "position": first.position if first else None, "status": first.status.value if first else None,
         },
         "etk": etk,
-        "control": {**state.as_json(), "line": control_line(state, bool(samples), by_batch_only(state))},
+        "control": {**state.as_json(), "line": control_line(state, len(samples), by_batch_only(state), quantity)},
         "quantity": quantity,
         "task_quantity": task.quantity,
         "numbers": {"first": numbers[0] if numbers else None, "last": numbers[-1] if numbers else None,
@@ -389,17 +497,37 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         "basis_key": basis_key(accepted, measured) if quantity else None,
         "archive": [{"version": item.version, "issued_at": item.issued_at.isoformat(), "quantity": item.quantity,
                      "issued_by": item.issued_by} for item in archived],
+        "conceded": conceded_numbers,   # допущены «использовать как есть» — соответствие в части отклонения не подтверждено
+        "refused": None,
     }
+    if refused is None:
+        return passport
+    # Отказ: документа нет — ни одного изделия «в партии», ни фразы о приёмке, ни подписей; экраны показывают причину.
+    return {**passport, "quantity": 0, "numbers": {"first": None, "last": None, "text": "", "list": []},
+            "certificate": {**passport["certificate"], "quantity": 0}, "checklist": [], "inspected": [], "charts": [],
+            "charts_total": 0, "acceptance": None, "verdict": None, "approval": None, "inspector": None,
+            "inspected_at": None, "basis_key": None, "conceded": [],
+            "refused": {**refused, "quantity": quantity}}
 
 
 def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
-                  withheld: Collection[UUID] = (), by_batch: bool = False) -> dict[str, Any]:
+                  withheld: Collection[UUID] = (), by_batch: bool = False, *,
+                  required: Callable[[Any], bool] | None = None, state: OtkState | None = None) -> dict[str, Any]:
     """Паспорт на партию коротко для карточки задания ОТК (в открытой транзакции): {number, available, quantity,
-    pdf_url, issued_version}. `withheld` — принятые изделия без годного замера КСВН, которого требует ЭТК (`withheld_of`);
-    `by_batch` — только изделия, принятые «партией ОТК» (`by_batch_only`)."""
+    pdf_url, issued_version, refused}. `withheld` — принятые изделия без годного замера КСВН, которого требует ЭТК
+    (`withheld_of`); `by_batch` — только изделия, принятые «партией ОТК» (`by_batch_only`); `required` (требует ли ЭТК
+    замер КСВН изделия, `vswr_requirement`) и `state` («Контроль ОТК» ЭТК) — проверка отказа (`refusal_of`); без них
+    отказ видит только PDF (409)."""
     accepted = [serial for serial in sorted(serials, key=lambda serial: serial.position)
                 if _accepted(serial, latest.get(serial.id)) and serial.id not in withheld
                 and (not by_batch or accepted_by_batch(latest.get(serial.id)))]
+    refused = None
+    if accepted and (required is not None or state is not None):
+        refused = refusal_of([(serial, latest.get(serial.id)) for serial in accepted], serials, latest,
+                             list(uow.vswr.list_for_task(task.id)), required, state)
+        if refused is not None:
+            refused = {**refused, "quantity": len(accepted)}
+            accepted = []
     archived = uow.batch_passport_documents.versions(task.id)
     first = next((serial.factory_number for serial in accepted if serial.factory_number), "") or next(
         (serial.factory_number for serial in sorted(serials, key=lambda serial: serial.position) if serial.factory_number), "")
@@ -410,11 +538,11 @@ def batch_summary(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any],
             "numbers": numbers_text(numbers), "first": numbers[0] if numbers else None,
             "issued_version": archived[-1].version if archived else None,
             "issued_quantity": archived[-1].quantity if archived else None,
-            "issued_at": archived[-1].issued_at.isoformat() if archived else None}
+            "issued_at": archived[-1].issued_at.isoformat() if archived else None, "refused": refused}
 
 
 def available(passport: Mapping[str, Any]) -> bool:
-    return bool(passport.get("quantity"))
+    return bool(passport.get("quantity")) and not refused_of(passport)
 
 
 def file_name(passport: Mapping[str, Any]) -> str:
@@ -433,10 +561,15 @@ def acceptance_text(passport: Mapping[str, Any]) -> str:
     product, etk = passport.get("product") or {}, passport.get("etk") or {}
     name = " ".join(str(product.get("name") or etk.get("product_name") or "").split()) or DASH
     first = (passport.get("numbers") or {}).get("first") or ""
+    result = BATCH_ACCEPTED if available(passport) else BATCH_PENDING
+    conceded_numbers = list(passport.get("conceded") or ()) if available(passport) else []
+    if conceded_numbers:
+        # Допущенные «использовать как есть» фразой о соответствии не покрываются (QUALITY-05).
+        result = BATCH_ACCEPTED.removesuffix(".") + BATCH_CONCESSION.format(numbers=numbers_text(conceded_numbers))
     return BATCH_ACCEPTANCE_TEXT.format(
         company=COMPANY, name=f"«{name}»" if name != DASH else name, designation=product_designation(first) or DASH,
         quantity=passport.get("quantity") or 0, numbers=(passport.get("numbers") or {}).get("text") or DASH,
-        result=BATCH_ACCEPTED if available(passport) else BATCH_PENDING)
+        result=result)
 
 
 def _section_1(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
@@ -491,7 +624,10 @@ def _charts(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
 
 
 def batch_passport_pdf(passport: Mapping[str, Any], *, public_url: str = "") -> bytes:
-    """PDF «Паспорта на партию» по JSON `batch_passport_data`."""
+    """PDF «Паспорта на партию» по JSON `batch_passport_data`. Отказ (`refused`) — `BatchPassportRefused`: документа с
+    фразой о соответствии изделий без того, что требует план контроля, не бывает."""
+    if refused_of(passport):
+        raise BatchPassportRefused(refused_of(passport))
     number_text = str(passport.get("number") or "ПС")
     pdf = FraxisPdf(form="", created=created_of(passport))
     pdf.set_title(f"Паспорт на партию {number_text}")
@@ -574,6 +710,8 @@ def batch_pdf_of(uow_factory, techcards_factory, refs_factory, task, *, issued_b
                  archive: bool = True) -> tuple[bytes, str, Any]:
     """(PDF, имя файла, выданный документ) — 409, пока ни одно изделие партии не принято."""
     passport = batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now)
+    if refused_of(passport):
+        raise HTTPException(status_code=409, detail=refused_of(passport))
     if not available(passport):
         raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
     content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now, archive=archive)
@@ -605,7 +743,7 @@ def print_batch_when_complete(task, actor: Actor, now: datetime, factory, techca
     """Решено последнее изделие задания с паспортом на партию — паспорт на принтер ОТК один раз (ключ
     «batch:<задание>:<версия>»), если там включено «сразу». Сбой печати решений ОТК не отменяет. `by_batch` — только что
     «Принять партию» при «Контроле ОТК» каждое изделие: паспорт принятых партией — сразу, не дожидаясь остальных.
-    → not_batch | incomplete | no_printer | print_off | nothing | printed | print_failed."""
+    → not_batch | incomplete | no_printer | print_off | nothing | refused | printed | print_failed."""
     from app.modules.warehouse import document_print
     from app.modules.warehouse.domain import WarehouseValidationError
 
@@ -627,6 +765,9 @@ def print_batch_when_complete(task, actor: Actor, now: datetime, factory, techca
         return "print_off"
     try:
         passport = batch_passport_data(factory, techcards, refs, task, now)
+        if refused_of(passport):
+            log.warning("Паспорт на партию %s не напечатан: %s", task.number, refused_of(passport))
+            return "refused"
         if not available(passport):
             return "nothing"
         content, document = issued_batch_pdf(factory, task, passport, issued_by=actor.name, now=now)

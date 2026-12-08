@@ -23,8 +23,10 @@ const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" 
 
 type Reissue = (item: { pdf_url: string }, name: string) => Promise<void>;
 
-const BATCH_STATUS: Record<PassportBatch["status"], { text: string; tone: "success" | "info" | "neutral" }> = {
+const BATCH_STATUS: Record<PassportBatch["status"], { text: string; tone: "success" | "info" | "neutral" | "danger" }> = {
   issued: { text: "Выдан", tone: "success" }, ready: { text: "Готов к выдаче", tone: "info" }, not_accepted: { text: "Не принято ОТК", tone: "neutral" },
+  // В партии изделия без замера или проверенного образца, которых требует ЭТК: паспорта нет, причина — в строке.
+  refused: { text: "Не выдаётся", tone: "danger" },
 };
 
 const projectColumns: DataColumn<PassportProject>[] = [
@@ -52,7 +54,7 @@ export function ProductionPassports() {
   return <section className="panel passports" aria-label="Паспорта">
     {error && <div className="error-banner" role="alert">{error}</div>}
     {projects === null && <p className="empty">Загрузка…</p>}
-    {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — они появляются после замера КСВН изделия в ОТК → «Замеры КСВН».</p>}
+    {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — паспорт появляется, когда ОТК примет изделие («Годен») или партию («Принять партию») в карточке задания ОТК.</p>}
     {projects !== null && projects.length > 0 && <DataTable rows={projects} columns={projectColumns} rowKey={(row) => row.project} label="Паспорта по проектам"
       storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
       onRowClick={(row) => setOpen(row.project)} rowTitle={(row) => `Карточка проекта ${row.project}`} />}

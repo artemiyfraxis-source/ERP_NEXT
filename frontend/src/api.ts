@@ -1746,7 +1746,7 @@ export interface PassportProjectCard {
 /** Паспорт на партию (выборочный контроль ОТК, 03.12): одна строка на задание вместо строк изделий. */
 export interface PassportBatch {
   task_id: string; item: string; name: string; number: string; quantity: number; task_quantity: number; numbers: string;
-  status: "issued" | "ready" | "not_accepted"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
+  status: "issued" | "ready" | "not_accepted" | "refused"; reason: string; version: number | null; issued_at: string | null; pdf_url: string; public_url: string; reissuable?: boolean;
 }
 export interface PassportRow { label: string; value: string }
 export interface PassportCertificate {

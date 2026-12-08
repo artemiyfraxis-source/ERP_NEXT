@@ -718,7 +718,9 @@ def test_a_coax_assembly_used_as_is_gets_its_passport_with_the_nonconformity_num
                        defect_description="КСВН выше нормы на 6 ГГц")
     assert rejected.status_code == 200, rejected.text
     number = rejected.json()["defect_number"]
-    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["passport_available"] is True
+    # «Брак» ОТК без решения по несоответствию — паспорта нет (QUALITY-22): лист «не соответствует» не выдаётся.
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["passport_available"] is False
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").status_code == 409
     _as({"production": "edit"}, name="Мастер")
     review_version = _card(client, serial_id)["item"]["review_version"]
     disposed = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
@@ -728,8 +730,13 @@ def test_a_coax_assembly_used_as_is_gets_its_passport_with_the_nonconformity_num
     passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
     assert passport["kind"] == "coax" and passport["passport_available"] is True
     assert passport["acceptance"]["concession"]["defect_number"] == number
-    text = _text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content)
-    assert f"допущено к поставке по решению о несоответствии № {number} (основание: Акт 03.12-11)" in text
+    text = " ".join(_text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content).split())
+    # QUALITY-05: строка допуска — кто, когда, отклонение, № решения, основание; ни «не соответствует», ни простого
+    # «подтверждает соответствие».
+    assert "Допущено с отклонением по решению Мастер от " in text
+    assert "отклонение: 4.8 КСВН вне нормы; КСВН выше нормы на 6 ГГц" in text
+    assert f"Решение о несоответствии № {number} — «использовать как есть», основание: Акт 03.12-11" in text
+    assert "не соответствует" not in text and "подтверждает соответствие" not in text
     [(basis, measurement, _factory)] = _archive()
     assert basis.startswith("review:") and measurement is None
     [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]

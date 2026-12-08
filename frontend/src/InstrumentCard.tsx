@@ -180,6 +180,10 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
   const resource = matings?.resource ?? rf?.mating_resource ?? null;
 
   const measured = application?.measured ?? null;
+  // Лист контроля на ВАЦ — у перехода и тестового кабеля (или уже измеренной записи); у анализатора, штангенциркуля,
+  // мультиметра PDF — карточка с поверкой (QUALITY-10, сервер: `instrument_passport_sheet.vna_controlled`).
+  const vnaSheet = Boolean(measured) || (record.files ?? []).some(isMeasurement) || ["adapter", "test_cable"].includes(rf?.role ?? "")
+    || ((!rf || rf.role === "unknown") && ports.length === 2);
   const reference = application?.reference ?? null;
   const measurementRows: MeasurementRow[] = (record.files ?? []).filter(isMeasurement)
     .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))
@@ -219,7 +223,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
         {chip && <StatusChip tone={chip.tone} className="instrument-card-chip">{chip.text}</StatusChip>}
         <div className="header-actions">
           {production && <a className="primary small instrument-passport" href={productionApi.instrumentPassportUrl(record.id)}
-            target="_blank" rel="noopener noreferrer">Паспорт (PDF)</a>}
+            target="_blank" rel="noopener noreferrer">{vnaSheet ? "Паспорт (PDF)" : "Карточка (PDF)"}</a>}
           {production && <button type="button" className="secondary small" disabled={busy} onClick={() => setLabels(true)}>Печать этикетки</button>}
           {canEdit && <button type="button" className="secondary small" disabled={busy} onClick={onEdit}>Изменить</button>}
           {menu.length > 0 && <RowActionMenu label="Ещё действия" items={menu} disabled={busy} />}

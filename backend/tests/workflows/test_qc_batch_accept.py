@@ -275,13 +275,29 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
         vswr_third = next(check for check in rows[UUID(third["serial_id"])].checks if check.kind == "vswr")
         assert vswr_first.vswr_measurement_id is not None and vswr_first.result == "ok"
         assert (vswr_third.vswr_measurement_id, vswr_third.result, vswr_third.value) == (None, None, "партией")
-    # ЭТК требует КСВН каждого (владелец 07.12: принять можно), паспорт на партию — с обоими, КСВН — только у замеренного.
+    # ЭТК требует КСВН каждого (владелец 07.12: принять можно), но паспорт на партию с фразой о соответствии — только
+    # когда замер есть у каждого (QUALITY-06, правило владельца 03.12.2026): до замера третьего — отказ с его номером.
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
-    assert passport["quantity"] == 2 and third["number"] not in passport["withheld"]
+    assert passport["available"] is False and passport["quantity"] == 0 and passport["pdf_url"] == ""
+    assert passport["refused"]["numbers"] == [third["number"]] and passport["refused"]["quantity"] == 2
+    assert "нет годного замера КСВН" in passport["refused"]["text"] and third["number"] in passport["refused"]["text"]
+    refused = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport.pdf")
+    assert refused.status_code == 409 and third["number"] in refused.json()["detail"], refused.text
+    for position in (1, 3):   # паспорт любого изделия этой партии — тот же отказ, документа нет
+        own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/{position}/passport.pdf")
+        assert own.status_code == 409 and "не выдаётся" in own.json()["detail"], own.text
+    assert client.get(item_passport_path(third["number"], public_settings(), pdf=True)).status_code == 404
+    [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
+    assert [(batch["status"], batch["pdf_url"]) for batch in kb["batches"]] == [("refused", "")]
+    assert third["number"] in kb["batches"][0]["reason"]
+    # ОТК доизмерило третье изделие — паспорт на партию выдаётся с замерами обоих.
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=3, name="sn3.csv")).status_code == 200
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["available"] is True and passport["refused"] is None and passport["quantity"] == 2
     assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
-    assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"]]
+    assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"], third["number"]]
     assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
-    # Паспорт изделия, принятого партией без замера, — паспорт на партию (и PDF, и электронный паспорт по QR).
+    # Паспорт изделия, принятого партией, — паспорт на партию (и PDF, и электронный паспорт по QR).
     own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport")
     assert own.status_code == 200 and own.json()["kind"] == "batch" and own.json()["item"]["in_batch"] is True
     pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport.pdf")
@@ -302,9 +318,14 @@ def test_any_otk_mode_accepts_the_batch_and_a_batch_accepted_sample_covers_nobod
     assert "ОТК выборочно 1 из 3" in window["control_text"]
     response = _post(client, task, window["task"]["version"])
     assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
-    # Задание решено целиком — паспорт на партию по выборке на принтер один раз.
-    assert response.json()["passport"] == "printed"
-    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["quantity"] == 3
+    # Образец принят партией, без своей проверки ОТК: «выборочный, 1 из 3 (ГОСТ Р ИСО 2859-1)» был бы неправдой —
+    # паспорт на партию не выдаётся и не печатается (QUALITY-M01).
+    assert response.json()["passport"] != "printed"
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["quantity"] == 0 and passport["available"] is False and passport["refused"]["quantity"] == 3
+    assert "нет принятого ОТК образца выборки (выборочно 1 из 3)" in passport["refused"]["text"]
+    pdf = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport.pdf")
+    assert pdf.status_code == 409 and "образца" in pdf.json()["detail"]
     sample = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
                       opened_at=NOW, checks=(), reason=f"{BY_BATCH}, отсеяно 1 из 3")
     assert accepted_by_batch(sample)
