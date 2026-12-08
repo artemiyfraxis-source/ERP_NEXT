@@ -126,7 +126,11 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
         const row = toSend[index];
         const result = answer.items[index];
         if (row.length) {
-          if (!result?.command) throw new Error("Станок не подтвердил приём поправки — обновите карточку");
+          if (!result?.command) {
+            // The strips above are already applied: show them next to the failure.
+            setResults([...out, { tone: "danger", text: "Станок не подтвердил приём поправки — обновите карточку" }]);
+            return;
+          }
           setLengthCommand(result.command);
           await onSaved(item.parameter);
           continue;

@@ -102,7 +102,10 @@ it("a disabled command says why on the row; no link — one grey line instead of
   rerender(<Ob019Controls card={card(100, "Не сброшен — нужен сброс", {
     link: { code: "stale", text: "Нет связи с ПК станка", tone: "danger" } })} />);
   expect(screen.getByText(/Команды недоступны — нет связи со станком/)).toBeVisible();
-  expect(screen.queryAllByRole("button")).toHaveLength(0);
+  // «Стоп по сети» stays even without a link — with the warning that it may not arrive.
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(noteOf("Стоп по сети")).toBe("без связи может не дойти");
+  expect(screen.queryByRole("button", { name: "Пуск" })).toBeNull();
 });
 
 it("Start waits for «Записать в станок» while differences are unwritten, and says so on the row and upward", async () => {

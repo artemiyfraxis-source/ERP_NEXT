@@ -369,6 +369,9 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       const row = control.commands.find((command) => command.id === lastWrite.id);
       if (row?.status === "done") {
         const settled = lastWrite.keys.filter((key) => edits[key] === lastWrite.values[key] && !draftDiffers(key, lastWrite.values[key]));
+        // An open run took the typed total as pieces (total − done): the draft is spent once the run holds the typed total.
+        if (edits.total_set !== undefined && runOpen && runOpen.quantity !== null && lastWrite.keys.includes("total_set")
+          && decimal(edits.total_set) === decimal(String(runOpen.quantity)) && !settled.includes("total_set")) settled.push("total_set");
         if (settled.length) setEdits((current) => without(current, settled));
       }
     }
@@ -416,7 +419,10 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     }
     // Back to what the machine holds: no difference — the earlier draft of it (and of its pull-off) goes away.
     if (!missingSize && !differs(key, value)) {
-      setEdits((current) => without(current, pullKey ? [key, pullKey] : [key]));
+      // An unrun ETK job would write its plan value over the machine's: keep the reverted value as an explicit edit.
+      const planned = unrun && jobNow?.kind === "cutting" && plan?.group_id ? planDiff(plan) : {};
+      const keep = Object.fromEntries(Object.keys(values).filter((item) => item in planned && !differs(item, values[item])).map((item) => [item, values[item]]));
+      setEdits((current) => ({ ...without(current, pullKey ? [key, pullKey] : [key]), ...keep }));
       setStatus((current) => without(current, [key]));
       return;
     }
@@ -958,7 +964,10 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     return { key, label: key === "total_set" ? "Тираж задания" : field.label,
       before: key === "total_set" ? `${tirazh ?? EMPTY} шт` : shown(field), after };
   });
-  const changedRows = rowsOf(changes);
+  // A value reverted to the machine's is sent only so the plan does not override it: not a difference to show.
+  const changedRows = rowsOf(Object.fromEntries(Object.entries(changes)
+    .filter(([key, value]) => !fields.has(key) || MARK_KEYS.includes(key) || key === "total_set" || differs(key, value)
+      || (shownPlan ? blockingKeys(shownPlan) : []).includes(key))));
   const rowTable = (rows: ReturnType<typeof rowsOf>, empty: string) => rows.length ? <table className="machine-table" aria-label="Изменённые значения">
     <thead><tr><th>Параметр</th><th>На станке</th><th>Будет записано</th></tr></thead>
     <tbody>{rows.map((row) => <tr key={row.key}><th scope="row">{row.label}</th><td className="num">{row.before}</td><td className="num">{row.after}</td></tr>)}</tbody>
@@ -1104,7 +1113,12 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     setMessage(null);
     if (jobNow && (unrun || "total_set" in typed)) {
       if (jobNow.kind === "wire") {
-        const values = wireValues();
+        // An open run takes «Тираж» as pieces (total − done); an unrun wire is sent as typed.
+        const values = unrun ? wireValues() : pieces(wireValues(), jobNow);
+        if (values === null) {
+          setMessage({ tone: "warn", text: "Счётчик станка не прочитан — повторите, когда станок на связи" });
+          return;
+        }
         await runJob({ kind: "wire", wire: jobNow.wire, values }, values, jobNow.wire);
       } else if (jobNow.kind === "cutting" && plan?.group_id && unrun) {
         const staged = Object.fromEntries(Object.entries(edits).filter(([key]) => fields.has(key)));
