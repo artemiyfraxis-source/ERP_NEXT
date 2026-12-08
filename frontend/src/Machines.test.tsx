@@ -13,7 +13,7 @@ function json(body: unknown, status = 200) {
 
 const OB019: MachineRow = {
   key: "machine:u19", kind: "machine", equipment_id: "u19", inventory: "ОБ.019",
-  name: "Автомат резки и зачистки провода с лазерной маркировкой", pc: "PC-108", ip: "192.168.1.108",
+  name: "Автомат резки и зачистки провода с лазерной маркировкой", pc: "PC-TEST", ip: "192.0.2.8",
   service: "Агент ERP · станок", version: "1.0.0", link: { code: "ok", text: "На связи", tone: "ok" },
   last_seen: "2026-11-18T10:00:00+03:00", device: "ПЛК линии резки", state: { text: "Аварийный стоп", tone: "danger" }, card: true,
   others: "", article: "EW-3185+L", site: "ЦАР", operations: ["Резка", "Резка с разделкой"], family: "Резка",
@@ -36,7 +36,7 @@ const PLANAR: MachineRow = {
 
 function card(overrides: Partial<MachineCard> = {}): MachineCard {
   return {
-    equipment_id: "u19", inventory: "ОБ.019", name: OB019.name, pc: "PC-108", ip: "192.168.1.108",
+    equipment_id: "u19", inventory: "ОБ.019", name: OB019.name, pc: "PC-TEST", ip: "192.0.2.8",
     service: "Агент ERP · станок", service_version: "mbd 1", bridge_version: "1.0.0",
     link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T10:00:00+03:00", age_seconds: 2, error: "",
     live: {
@@ -119,7 +119,7 @@ it("keeps the same seven tile slots for machines, printers and analysers with mi
   expect(emptyTile.querySelector(".machine-tile-foot")).toHaveTextContent("ПК не известен");
   expect(emptyTile.querySelector(".machine-tile-foot")?.children).toHaveLength(1);
   const machineTile = screen.getByText("ОБ.019").closest("button")!;
-  expect(machineTile.querySelector(".machine-tile-foot")?.firstElementChild).toHaveTextContent("PC-108 · 192.168.1.108");
+  expect(machineTile.querySelector(".machine-tile-foot")?.firstElementChild).toHaveTextContent("PC-TEST · 192.0.2.8");
   expect(machineTile.querySelector(".machine-tile-seen")).toBeTruthy();
   expect(screen.getByText("Нет агента")).toBeTruthy();
   const printer = container.querySelector<HTMLButtonElement>(".machine-group[aria-label='Принтеры и МФУ'] .machine-tile")!;
@@ -298,7 +298,7 @@ it("filters by site and searches by number, name, article, PC or IP", async () =
   fireEvent.change(search, { target: { value: "8620dx" } });
   expect(screen.getByText("ОБ.070.1")).toBeTruthy();
   expect(screen.queryByText("ОБ.005")).toBeNull();
-  fireEvent.change(search, { target: { value: "pc-108" } });
+  fireEvent.change(search, { target: { value: "pc-test" } });
   expect(screen.getByText("ОБ.019")).toBeTruthy();
   fireEvent.change(search, { target: { value: "нет такого" } });
   expect(screen.getByText("Ничего не найдено по «нет такого»")).toBeTruthy();
@@ -399,7 +399,7 @@ it("PC up, machine silent: says so with a pointer to «Подключение»,
   expect(within(status).getByText("Станок не отвечает — подробности в «Подключении»")).toBeTruthy();
   expect(status).not.toHaveTextContent("COM8");
   const fold = screen.getByText("Подключение", { selector: "summary" });
-  expect(fold).toHaveTextContent("ПК PC-108, 192.168.1.108, агент 1.0.0");
+  expect(fold).toHaveTextContent("ПК PC-TEST, 192.0.2.8, агент 1.0.0");
   expect(within(fold.closest("details")!).getByText("COM8 занят")).toBeInTheDocument();
 });
 

@@ -26,3 +26,14 @@ it("a finished job («12 из 12») cannot be picked again and says «сдела
   fireEvent.click(screen.getByRole("radio", { name: /ГР-0008/ }));
   expect(pick).toHaveBeenCalledWith("b");
 });
+
+it("an unknown machine count reads «сделано N + ?» / «?», a frozen continuation gets its own line", () => {
+  const row = (key: string, number: string, extra: Partial<TransferChoice>): TransferChoice => ({ key, group_id: key, number, project: "708К.",
+    wire: "ПВАМ 0,35", length_mm: "325", quantity: "12", done: 0, marking_mode: "none", marking_text: null, strip_front_mm: "5", strip_back_mm: "5", ...extra });
+  render(<Ob019Queue choices={[row("a", "ГР-0007", { done: 5, done_unknown: true }), row("b", "ГР-0008", { done: 0, done_unknown: true }),
+    row("c", "ГР-0009", { done: 3, frozen: 4 })]} choice="" onPick={() => {}} disabled={false} />);
+  expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).toHaveTextContent("5 + ? из 12 шт");
+  expect(screen.getByRole("radio", { name: /ГР-0008/ }).closest("label")).toHaveTextContent("? из 12 шт");
+  expect(screen.getByRole("radio", { name: /ГР-0009/ }).closest("label")).toHaveTextContent("часть прогона без счёта станка — 4 шт зафиксировано");
+  expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).not.toHaveTextContent("зафиксировано");
+});

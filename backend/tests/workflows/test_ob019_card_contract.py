@@ -63,14 +63,15 @@ def test_a_choice_says_how_many_this_machine_already_cut_of_the_job(machines_api
     assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 12, 0)
 
 
-def test_a_reset_counter_makes_the_count_unknown(machines_api):
+def test_a_reset_counter_marks_the_count_unknown_without_wiping_it(machines_api):
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions)
     sent = _post(admin, RUN, {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102})
     machine.written(sent.json()["id"])
     machine.report(_counter(0))  # the counter went back below the run's start
-    assert _choices(admin)[("ГР-0007", "325")]["done"] is None
+    choice = _choices(admin)[("ГР-0007", "325")]
+    assert (choice["done"], choice["done_unknown"], choice["frozen"]) == (0, True, 0)
 
 
 def test_a_choice_carries_the_etk_strip_and_laser_marking(machines_api):
@@ -291,7 +292,7 @@ def test_one_trial_saves_the_strip_offsets_and_queues_the_length_pulse_last(mach
     sessions, clock, admin, ob019, _ = machines_api
     bridge = _bridge(admin)
     assert _report(bridge, registers={**WORDS, **SEEN}).status_code == 200
-    length = {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325"}
+    length = {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325", "seen_correction": "1,00"}
     front = {"parameter": "strip_front_mm", "case": "machine", "measured": "4,6", "seen": "5"}
     back = {"parameter": "strip_back_mm", "case": "machine", "offset": "-0,2", "note": "проба 3 шт"}
     answer = _batch(admin, length, front, back)
@@ -320,7 +321,8 @@ def test_one_refused_item_saves_nothing_of_the_batch(machines_api):
     changed = _batch(admin, back, {"parameter": "strip_front_mm", "case": "machine", "measured": "4,6", "seen": "5,3"})
     assert changed.status_code == 409 and changed.json()["detail"] == machine_writes_api.LIVE_CHANGED
     # The length shown is not the machine's any more: the offset before it is rolled back, no pulse queued.
-    stale = _batch(admin, front, {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "326"})
+    stale = _batch(admin, front, {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "326",
+                                  "seen_correction": "1,00"})
     assert stale.status_code == 409 and "Длина на станке изменилась" in stale.json()["detail"]
     invalid = _batch(admin, front, {"parameter": "strip_back_mm", "case": "machine", "measured": "4,605"})
     assert invalid.status_code == 422
@@ -398,6 +400,13 @@ def test_a_length_measurement_taken_over_another_plc_correction_is_refused(machi
     assert _claim(bridge) is None
     single = admin.post(CARD + "/correction", json={**length, "seen_correction": "0,4"}, headers=_csrf(admin))
     assert single.status_code == 409 and single.json()["detail"] == commands.LENGTH_CORRECTION_CHANGED
+    # An old screen that does not send the D54 it showed is refused in machine mode, in both routes.
+    for missing in (length, {**length, "seen_correction": ""}):
+        old = _batch(admin, missing)
+        assert (old.status_code, old.json()["detail"]) == (422, machine_writes_api.STALE_CARD)
+        old = admin.post(CARD + "/correction", json=missing, headers=_csrf(admin))
+        assert (old.status_code, old.json()["detail"]) == (422, machine_writes_api.STALE_CARD)
+    assert _claim(bridge) is None
     same = _batch(admin, {**length, "seen_correction": "1,00"})
     assert same.status_code == 200, same.text
     assert _claim(bridge)["kind"] == "length_correction"
@@ -441,7 +450,7 @@ def test_the_card_keeps_the_raw_agent_error_and_when_the_plc_last_answered(machi
     clock.now += timedelta(seconds=3)
     raw = "mbd: unexpected  frame 0x83"
     assert TestClient(app).post("/api/production/machines/agent/report", headers=bridge, json={
-        "proto": 1, "inventory": "ОБ.019", "machine_id": "guid-108", "pc_name": "PC-108", "ip_lan": "192.168.1.108",
+        "proto": 1, "inventory": "ОБ.019", "machine_id": "guid-108", "pc_name": "PC-TEST", "ip_lan": "192.0.2.8",
         "bridge_version": "1.0.0", "service_version": "mbd 1", "boot": "boot-1", "seq": 2, "link": "no_plc",
         "error": raw, "registers": {}}).status_code == 200
     card = admin.get(f"{LIST}/{ob019}").json()

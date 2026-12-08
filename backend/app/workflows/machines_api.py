@@ -37,6 +37,7 @@ from sqlalchemy import func, select
 
 from app.modules.equipment_setup.recipes import wire_key
 from app.modules.production import machine_history as history
+from app.modules.production import machine_runs
 from app.modules.production import machines as rules
 from app.modules.production import ob099
 from app.modules.production.api import production_uow_factory
@@ -836,6 +837,9 @@ def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, facto
             raise HTTPException(status_code=409, detail=(
                 f"{inventory} нет в справочнике оборудования" if not units
                 else f"{inventory} указан у нескольких записей справочника оборудования"))
+        # The ОБ.019 counter before this report: a lost re-send frozen by it keeps the count only if it did not move.
+        counter_before = (machine_runs.counter(rules.snapshot_words(session.get(rules.MachineSnapshotRow, units[0].id)))
+                          if rules.SUPPORTED.get(inventory) == rules.KIND_OB019 else None)
         try:
             link, bound, accepted = rules.report(
                 session, equipment_id=units[0].id, inventory=inventory, token_id=bridge.actor.id, info=info,
@@ -854,6 +858,9 @@ def agent_report(payload: ReportPayload, request: Request, bridge: Bridge, facto
             # Speed history (machine_history): a row when the counter, state, run or setup changed.
             history.record(session, link, rules.checked_registers(link.kind, payload.registers), payload.boot,
                            payload.seq, now, wire_of=lambda text: wire_key(wire_label(text)))
+            # A lost re-send stops counting the moment the panel holds another job (production/machine_runs.watch_lost).
+            machine_runs.watch_lost(session, link.equipment_id, rules.snapshot_words(
+                session.get(rules.MachineSnapshotRow, link.equipment_id)), now, counter_before)
         uow.commit()
     return {"ok": True, "accepted": accepted, "bound": bound}
 
