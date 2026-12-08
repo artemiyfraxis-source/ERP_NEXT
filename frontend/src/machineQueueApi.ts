@@ -11,6 +11,16 @@ export interface MachineQueueEtk {
   source: string;
 }
 
+/** Запись обжима шага ЭТК (`fields.crimpEnds`): один конец или сечение; пусто — `null`. Есть только у шагов опрессовки. */
+export interface MachineQueueCrimp {
+  terminal: string | null;
+  wire: string | null;
+  section: string | null;
+  applicator: string | null;
+  crimp_height: string | null;
+  pull_force: string | null;
+}
+
 export interface MachineQueueJob { id: string; number: string; progress_quantity: number | null }
 
 export interface MachineQueueRow {
@@ -33,6 +43,10 @@ export interface MachineQueueRow {
   warnings: string[];
   /** Работа, начатая по этой строке. */
   job: MachineQueueJob | null;
+  /** Только у шагов опрессовки. */
+  crimp?: MachineQueueCrimp[];
+  /** Плановое начало операции (ISO). */
+  planned_start?: string | null;
 }
 
 export interface MachineQueue { equipment_id: string; inventory: string; version: string; rows: MachineQueueRow[] }
