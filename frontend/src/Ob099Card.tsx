@@ -89,7 +89,7 @@ function Counters({ card, running }: { card: Ob099MachineCard; running: boolean 
       ? <span className="c"><span>Партия</span><b className="tnum">{count(done)} из {count(set)}</b><span>шт</span>
         <span className="mini" aria-hidden="true"><i style={{ width: `${share}%` }} /></span></span>
       : <span className="c"><span>Партия</span><b>не задана</b></span>)}
-    {counters && counters.total_done !== null && <span className="c"><span>Всего</span><b className="tnum">{count(counters.total_done)}</b><span>шт</span></span>}
+    {counters && counters.total_done !== null && <span className="c"><span>Всего</span><b className="tnum">{count(counters.total_done)}{counters.total_set ? ` из ${count(counters.total_set)}` : ""}</b><span>шт</span></span>}
     {tools.length > 0 && <span className="c"><span>Ножи</span>
       {tools.map((tool, index) => <span key={tool.name} className="c">
         {index > 0 && <span>·</span>}<span>{toolName(tool.name)}</span>
