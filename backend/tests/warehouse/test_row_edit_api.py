@@ -219,3 +219,16 @@ def test_expiry_required_can_be_switched_on_without_a_date_and_off_again_and_is_
     changes = [details["changes"] for _, details in _audit("warehouse.row_edited")]
     assert changes[0].endswith("СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН: «—» → «да»") or "→ «да»" in changes[0]
     assert "«да» → «нет»" in changes[1]
+
+
+def test_a_type_already_on_the_stock_is_accepted_as_the_form_offers_it(warehouse_api):  # noqa: F811
+    # Coordinator review 08.12: the form offers the dictionary plus the types already on the stock
+    # (`item_type_dictionary().choices`); the server takes the same list (`listed_item_type`).
+    client, lot = warehouse_api  # «Комплектующие» lies on the stock, not in the saved dictionary below
+    assert client.put("/api/stock/item-types", json={"types": ["Разъёмы", "Кабель"]}).status_code == 200
+
+    response = client.put(f"/api/stock/batches/{lot.id}/row",
+                          json={"version": lot.version, "item_type": " КОМПЛЕКТУЮЩИЕ ", "manufacturer": "Molex"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["lot"]["item_type"] == "Комплектующие"

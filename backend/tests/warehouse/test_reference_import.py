@@ -162,3 +162,17 @@ def test_import_is_for_the_admin_only_and_has_a_limit(warehouse_api):  # noqa: F
     _as_admin()
     too_many = client.post("/api/stock/import", json={"edits": [{"grn": "G"}] * 5001})
     assert too_many.status_code == 422
+
+
+def test_the_table_import_takes_a_new_type_only_from_the_dictionary(warehouse_api):  # noqa: F811
+    # Coordinator review 08.12: the admin import follows the row edit rule — an off-list type skips its row.
+    client, lot = warehouse_api
+    _as_admin()
+
+    body = client.post("/api/stock/import", json={"apply": True, "edits": [
+        {"warehouse": "ЦАР", "grn": lot.grn, "item_type": "Разъёмы", "manufacturer": "Molex"},
+    ]}).json()
+
+    assert body["rows"] == 0
+    assert "не из справочника" in str(body["errors"])
+    assert _lots()[("ЦАР", lot.grn, "")].item_type == "Комплектующие"

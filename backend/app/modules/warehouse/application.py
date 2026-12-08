@@ -36,7 +36,7 @@ from .domain import (
     normalize_location_as_is,
     normalize_location_code,
 )
-from .item_types import ITEM_TYPES_CANON, canonical_item_type, type_key
+from .item_types import canonical_item_type
 from .grn import NO_QC_CATEGORIES, GrnCategory, GrnContext, GrnRequest, fingerprint_body
 from .acceptance import (
     allocator_in, check_owner, claim_quick_acceptance, lot_by_grn, lot_for_identity, quick_result, quick_result_id,
@@ -1397,17 +1397,19 @@ ROW_EDIT_TYPE_HINT = "Тип — из справочника типов скла
 
 
 def _row_item_type(current: StockLot, raw: object, uow: UnitOfWork) -> str:
-    """The type a row edit sets: unchanged or empty passes as sent; a new type must be in the dictionary (the saved
-    list, else the canonical one — `reference_fields.item_types`) and is spelled as the list spells it. An old
-    spelling («ТУТ») counts as its canonical type. A legacy off-list type that is left as it is stays."""
+    """The type a row edit sets: unchanged or empty passes as sent; a new type must be one the form offers — the
+    dictionary, then the canonical types already on the stock (`reference_fields.listed_item_type`, the same rule as
+    «Приход на склад») — and is spelled as that list spells it. A legacy off-list type left as it is stays.
+    Runs inside the caller's open unit of work."""
     text = str(raw if raw is not None else "").strip()
     if not text or text == current.item_type.strip():
         return text
-    key = type_key(canonical_item_type(text))
-    for listed in uow.item_types.saved() or ITEM_TYPES_CANON:
-        if type_key(listed) == key:
-            return listed
-    raise WarehouseValidationError(f"Тип «{text}» не из справочника. {ROW_EDIT_TYPE_HINT}.")
+    from .reference_fields import listed_item_type  # reference_fields imports this module
+
+    listed = listed_item_type(uow, text)
+    if listed is None:
+        raise WarehouseValidationError(f"Тип «{text}» не из справочника. {ROW_EDIT_TYPE_HINT}.")
+    return listed
 
 
 def edit_lot_row(command: EditLotRowCommand, uow: UnitOfWork) -> tuple[StockLot, list[LotRowChange]]:
