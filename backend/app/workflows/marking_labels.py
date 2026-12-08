@@ -29,8 +29,8 @@ from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardRepository
 from app.modules.warehouse.devices import PrinterRow, printer_online
 from app.modules.warehouse.label_jobs import (
-    JobFinished, LabelJobRow, add_marking_job, ancestor_sequence, cancel_pending_marking, expire_marking, marking_halts,
-    pending_marking_by_printer, reprint_tree,
+    NO_REASON, JobFinished, LabelJobRow, add_marking_job, ancestor_sequence, cancel_pending_marking, expire_marking,
+    marking_halts, pending_marking_by_printer, reprint_tree,
 )
 from app.modules.warehouse.marking_profiles import MarkingBatchRow, MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.marking_render import DPI, Geometry, dots, halves, render
@@ -121,23 +121,28 @@ def audit(uow, actor, now, identifier, action, **details):
 
 
 def calibration_times(session, rows):
-    """When each profile was last confirmed calibrated: the save that started its current calibrated run, moved by a
-    later ruler check («calibration_checked»); an ordinary save or a rename does not move it, an uncalibrating save
-    clears it. None while uncalibrated or when no save is journaled."""
+    """When each profile was last confirmed calibrated: the latest ruler check («calibration_checked»), else the save
+    that started its current calibrated run after the journal saw it uncalibrated; an ordinary save or a rename does
+    not move it, an uncalibrating save clears it. None while uncalibrated or when the calibration predates the journal."""
     ids = [row.id for row in rows if row.calibrated]
     result = {}
     if not ids:
         return result
     events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.marking_profile_saved",
         AuditEventRow.aggregate_id.in_(ids)).order_by(AuditEventRow.occurred_at))
+    uncalibrated: set = set()
     for event in events:
         details = event.details or {}
         if details.get("calibrated") and details.get("calibration_checked"):
             result[event.aggregate_id] = event.occurred_at
         elif details.get("calibrated"):
-            result.setdefault(event.aggregate_id, event.occurred_at)
+            # A plain save starts a run only after the journal saw the profile uncalibrated; before that the
+            # calibration is older than the journal and its date is unknown.
+            if event.aggregate_id in uncalibrated:
+                result.setdefault(event.aggregate_id, event.occurred_at)
         else:
             result.pop(event.aggregate_id, None)
+            uncalibrated.add(event.aggregate_id)
     return result
 
 
@@ -790,8 +795,12 @@ def job_message(job, raw=False):
         said = receipt.get("message") or ""
         late = STATUS_LABELS[receipt["outcome"]] + (f": {said if raw else operator_print_error(said)}" if said else "")
         return f"{job.error or ''} Агент сообщил позже — {late}".strip()
-    if job.status == "spooled" and receipt.get("print_state") in ("error", "cancelled") and receipt.get("print_message"):
-        return receipt["print_message"]
+    if job.status == "spooled":
+        # Printed (by the agent or as the operator resolved it): only a spool error reported afterwards is a message —
+        # never the receipt's old «delivery unknown» or a late failure the operator overruled.
+        if receipt.get("print_state") in ("error", "cancelled"):
+            return receipt.get("print_message") or ""
+        return ""
     return job.error or receipt.get("message", "")
 
 
@@ -802,7 +811,8 @@ def job_words(job):
     """What the operator reads in the batch table and on the card: the reason he wrote himself as written; an
     outcome the agent could not learn never as «не напечатал» (the label may be out — a reprint would duplicate it)."""
     receipt = job.receipt or {}
-    if job.status == "failed" and receipt.get("outcome") != "failed":
+    agents = (receipt.get("message") or "", NO_REASON) if receipt.get("outcome") == "failed" else ()
+    if job.status == "failed" and (job.error or "") not in agents:
         # Not the agent's own failure: the reason the operator wrote at «Указать результат» (or the system's Russian
         # text) — shown as written, whatever the language.
         return job.error or receipt.get("message", "")

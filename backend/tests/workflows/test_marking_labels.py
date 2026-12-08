@@ -723,10 +723,13 @@ def test_print_errors_reach_the_operator_in_words_and_calibration_date_follows_t
     row = [item for machine in client.get(BASE + "/machines").json()["machines"] for item in machine["profiles"] if item["id"] == marking[2]["profile_id"]][0]
     assert row["calibrated"] is True and row["calibrated_at"] is None  # seeded calibrated, nothing journaled
     saved = client.put(path, json={"version": 1, "calibrated": True, "geometry": presets()[-1][2], "name": "Новое имя"}).json()
-    assert saved["calibrated_at"]
-    again = client.put(path, json={"version": 2, "calibrated": True, "geometry": presets()[-1][2], "name": "Ещё имя"}).json()
-    assert again["calibrated_at"] == saved["calibrated_at"]  # a rename keeps the date of the confirmation
-    dirty = client.put(path, json={"version": 3, "calibrated": True, "geometry": {**presets()[-1][2], "offset_x_mm": 0.1}}).json()
+    assert saved["calibrated"] is True and saved["calibrated_at"] is None  # calibrated before the journal: date unknown
+    again = client.put(path, json={"version": 2, "calibrated": True, "geometry": presets()[-1][2], "name": "Ещё имя",
+                                   "calibration_checked": True}).json()
+    assert again["calibrated_at"]  # the ruler check dates it
+    renamed = client.put(path, json={"version": 3, "calibrated": True, "geometry": presets()[-1][2], "name": "Третье имя"}).json()
+    assert renamed["calibrated_at"] == again["calibrated_at"]  # a rename keeps the date
+    dirty = client.put(path, json={"version": 4, "calibrated": True, "geometry": {**presets()[-1][2], "offset_x_mm": 0.1}}).json()
     assert dirty["calibrated"] is False and dirty["calibrated_at"] is None
 
 
@@ -772,7 +775,9 @@ def test_a_ruler_check_moves_the_calibration_date_a_plain_save_does_not():
     session = SimpleNamespace(scalars=lambda _query: iter(events))
     row = SimpleNamespace(id="p", calibrated=True)
     assert calibration_times(session, [row])["p"] == checked
-    assert calibration_times(SimpleNamespace(scalars=lambda _q: iter(events[:2])), [row])["p"] == first
+    assert "p" not in calibration_times(SimpleNamespace(scalars=lambda _q: iter(events[:2])), [row])  # predates the journal
+    run = [SimpleNamespace(aggregate_id="p", occurred_at=first, details={"calibrated": False}), *events[:2]]
+    assert calibration_times(SimpleNamespace(scalars=lambda _q: iter(run)), [row])["p"] == first
 
 
 def test_the_batch_shows_an_undelivered_label_as_unknown_with_the_printers_text_in_message_raw(marking):
@@ -787,3 +792,17 @@ def test_the_batch_shows_an_undelivered_label_as_unknown_with_the_printers_text_
                    outcome="unknown", message=raw, spool_job_id=None, now=NOW)
     shown = next(item for item in client.get(BASE + "/batches/" + batch["id"]).json()["jobs"] if item["id"] == job["id"])
     assert shown["message"] == UNKNOWN_OUTCOME and shown["message_raw"] == raw
+
+
+def test_a_job_resolved_as_printed_shows_no_message_and_an_overruled_late_failure_keeps_the_reason():
+    from types import SimpleNamespace
+
+    from app.workflows.marking_labels import job_words
+    unknown = {"outcome": "unknown", "message": "EndDoc failed; delivery unknown"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=unknown)) == ""
+    late_failed = {"outcome": "failed", "message": "Driver rejected DEVMODE"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=late_failed)) == ""
+    assert job_words(SimpleNamespace(status="failed", error="paper jam, cut by hand", receipt=late_failed)) == "paper jam, cut by hand"
+    assert job_words(SimpleNamespace(status="failed", error="Driver rejected DEVMODE", receipt=late_failed)).startswith("Драйвер принтера")
+    errored = {"outcome": "spooled", "print_state": "error", "print_message": "Paper out"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=errored)).startswith("В принтере закончились")
