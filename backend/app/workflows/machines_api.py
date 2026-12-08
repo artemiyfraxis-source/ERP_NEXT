@@ -205,6 +205,13 @@ def _catalog(unit: EquipmentMachineRow | None, groups: dict[UUID, str | None]) -
                                            field(fields, MAKER_KEY))}
 
 
+def machine_site(session, inventory: str) -> str:
+    """ЦАР / ЖУК of a machine by its БД.ОБ «Расположение»; '' — not known (no row, several rows that differ, or empty)."""
+    sites = {normalized_site(field(unit.fields or {}, SITE_KEY))
+             for unit in _equipment(session).get(_inventory(inventory), [])}
+    return sites.pop() if len(sites) == 1 else ""
+
+
 SETUP_OPEN = ("New", "InProgress", "Blocked")
 SETUP_CONFIGURED = "production.setup_configured"
 NO_SETUP = {"code": None, "label": ""}
@@ -682,6 +689,11 @@ def _journal_marking(session, binding: MarkingBindingRow, now: datetime) -> list
     return journal
 
 
+def _raw_error(snapshot: rules.MachineSnapshotRow | None) -> str | None:
+    """The agent's error line as it came — the engineer's detail; the operator reads `rules.agent_error`."""
+    return (" ".join((snapshot.error or "").split()) or None) if snapshot is not None else None
+
+
 def _connection(entry: dict, now: datetime) -> dict:
     if entry["kind"] in ("ob019", "ob099") and entry.get("link") is not None:
         link = entry["link"]
@@ -689,17 +701,18 @@ def _connection(entry: dict, now: datetime) -> dict:
                 "version": link.bridge_version, "link": _tone(rules.link_status(entry["snapshot"], now)),
                 "last_seen": entry["last_seen"],
                 "extra": [["Служба Modbus", link.service_version]] if entry["kind"] == "ob019" else [],
-                "error": rules.agent_error(entry["snapshot"].error) if entry["snapshot"] else ""}
+                "error": rules.agent_error(entry["snapshot"].error) if entry["snapshot"] else "",
+                "error_raw": _raw_error(entry["snapshot"])}
     if entry["kind"] == "marking":
         agent = entry["agent"]
         return {"pc": agent.pc_name if agent else "", "ip": _address(agent.ip_lan, _outside_docker(agent.ip_seen)) if agent else "",
                 "agent": PRINT_SERVICE, "version": agent.version if agent else "",
                 "link": _agent_link(agent, now) if agent else _tone("not_installed"), "last_seen": entry["last_seen"],
-                "extra": [["Принтер", entry["printer"]]], "error": ""}
+                "extra": [["Принтер", entry["printer"]]], "error": "", "error_raw": None}
     planned = rules.PLANNED.get(entry["inventory"])
     return {"pc": planned.pc if planned else "", "ip": planned.ip if planned else "",
             "agent": rules.KIND_NAMES[rules.KIND_OB019], "version": "", "link": _tone("not_installed"),
-            "last_seen": None, "extra": [], "error": ""}
+            "last_seen": None, "extra": [], "error": "", "error_raw": None}
 
 
 @router.get("/card/{inventory}")
@@ -792,6 +805,10 @@ def machine_card(equipment_id: UUID, _principal: Reader, factory: Factory, now: 
             "link": _tone(code), "reported_at": _moment(reported, now),
             "age_seconds": None if reported is None else max(0, int(rules.since(reported, now).total_seconds())),
             "error": rules.agent_error(snapshot.error) if snapshot else "",
+            # The agent's own words for the engineer («Подключение»); the operator reads only `error`.
+            "error_raw": _raw_error(snapshot),
+            # The last time the PLC itself answered (a report with words), not just the agent.
+            "plc_seen_at": _moment(snapshot.last_state_at, now) if snapshot else None,
             # The last words stay visible when the link is lost, marked by `link` and `reported_at` as old.
             "live": rules.decode(link.kind, snapshot),
         }

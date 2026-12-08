@@ -370,7 +370,9 @@ def since(moment: datetime, now: datetime) -> timedelta:
     return now - moment
 
 
-# The agent's own error lines (ASCII, tools/machine-agent) → what people read; an unknown one stays as it came.
+# The agent's own error lines (ASCII, tools/machine-agent) → what people read; an unknown one is never shown to the
+# operator as it came (its raw text is the engineer's detail in «Подключение», machine card `error_raw`).
+AGENT_ERROR_UNKNOWN = "Станок не отвечает — подробности в «Подключении»"
 AGENT_ERRORS = (
     (("busy:", "PXS_HMI", "Access to the port", "denied"), HMI_OPEN),
     (("no reply", "timeout", "timed out"), "ПЛК не отвечает"),
@@ -387,7 +389,7 @@ def agent_error(text: str | None) -> str:
     for needles, shown in AGENT_ERRORS:
         if any(needle.lower() in low for needle in needles):
             return shown
-    return clean
+    return AGENT_ERROR_UNKNOWN
 
 
 def link_status(snapshot: MachineSnapshotRow | None, now: datetime) -> str:
