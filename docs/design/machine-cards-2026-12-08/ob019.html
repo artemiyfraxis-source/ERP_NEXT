@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ОБ.019 EW-3185+L — карточка, макет 08.12.2026</title>
+<link rel="stylesheet" href="shell.css">
+<style>
+/* Команды: одна строка, постоянный порядок, у каждой — свой итог */
+.cmds { display: flex; align-items: flex-start; gap: 10px; padding: 12px 20px 10px; border-bottom: 1px solid var(--border); }
+.cmd { display: flex; flex-direction: column; gap: 4px; }
+.cmd .btn { height: 48px; font-size: 15px; min-width: 112px; border-radius: 10px; }
+.cmd .r { font-size: 12.5px; color: var(--muted-foreground); min-height: 17px; white-space: nowrap; }
+.cmd .r.ok { color: var(--tone-ok); font-weight: 600; }
+.cmd .r.info { color: var(--primary-ink); font-weight: 600; }
+.btn.stop { color: var(--tone-danger); border-color: var(--danger-line); }
+.btn.toggle b { font-weight: 700; }
+.btn.toggle span { font-weight: 400; color: var(--muted-foreground); }
+.cmds .estop { margin-left: auto; align-self: center; text-align: right; font-size: 13px; color: var(--muted-foreground); line-height: 1.4; max-width: 300px; }
+.cmds .estop b { color: var(--foreground); }
+.cmds-off { display: flex; gap: 14px; align-items: center; padding: 11px 20px; border-bottom: 1px solid var(--border); font-size: 14px; color: var(--muted-foreground); }
+.cmds-off b { color: var(--foreground); font-weight: 600; }
+.cmds-off .sp { flex: 1; }
+
+/* Разделы по ходу работы */
+.sec { padding: 14px 20px 16px; border-bottom: 1px solid var(--border); }
+.sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.sec-head .sp { flex: 1; }
+.sec-head .hint { font-size: 13px; color: var(--muted-foreground); }
+.step { width: 22px; height: 22px; border-radius: 50%; background: var(--seg-bg); color: var(--seg-fg); font-size: 12px; font-weight: 700; display: inline-grid; place-items: center; }
+.sec.focus { background: #f6fbfa; box-shadow: inset 3px 0 0 var(--primary); }
+.sec.quiet { padding-top: 11px; padding-bottom: 11px; }
+.sec.quiet .sec-head { margin-bottom: 0; }
+
+/* Очередь станка — строки групп резки из ЭТК */
+.queue { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.qr { display: grid; grid-template-columns: 26px minmax(0, 1.3fr) minmax(0, 1fr) 96px 110px minmax(0, 1fr) 190px; gap: 12px; align-items: center; padding: 0 14px; min-height: 48px; border-bottom: 1px solid var(--sheet-line); font-size: 14px; }
+.qr:last-child { border-bottom: 0; }
+.qr.h { min-height: 32px; background: var(--table-head); font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+.qr.on { background: #eef8f6; box-shadow: inset 3px 0 0 var(--primary); }
+.qr .t { font-weight: 700; }
+.qr .num { text-align: right; }
+.qr .done { display: flex; flex-direction: column; gap: 4px; }
+.qr .done span { text-align: right; font-size: 13.5px; }
+.radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #b5c0be; }
+.qr.on .radio { border: 5px solid var(--primary); }
+.bar { height: 6px; background: #e6ecec; border-radius: 3px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--primary); }
+.q-foot { display: flex; gap: 16px; align-items: center; margin-top: 8px; font-size: 13.5px; color: var(--muted-foreground); }
+
+/* Чертёж провода: поля на своих местах */
+.draw { display: grid; grid-template-columns: 26% minmax(0, 1fr) 26%; row-gap: 6px; margin-top: 4px; }
+.draw .c-l { justify-self: start; } .draw .c-m { justify-self: center; display: flex; gap: 22px; align-items: flex-end; } .draw .c-r { justify-self: end; }
+.draw .span { grid-column: 1 / -1; }
+.fld { display: flex; flex-direction: column; gap: 3px; }
+.fld .fl { font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+.fld .fi { display: flex; align-items: center; gap: 4px; }
+.fld .stp { width: 44px; height: 44px; border: 1px solid var(--border); background: #fff; border-radius: 8px; font-size: 18px; color: var(--seg-fg); }
+.fld input { width: 84px; height: 44px; border: 1px solid #cfd6d5; border-radius: 8px; text-align: right; padding: 0 10px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--foreground); background: #fff; }
+.fld .u { font-size: 13px; color: var(--muted-foreground); width: 22px; }
+.fld .fn { font-size: 12.5px; color: var(--muted-foreground); white-space: nowrap; }
+.fld .fn .ok { color: var(--tone-ok); }
+.fld .fn .df { color: var(--tone-warn); font-weight: 700; }
+.fld .fn .old { color: #8a9896; }
+.fld.diff input { border-color: var(--warn-border); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn-border); }
+.fld.lock input { background: var(--panel-soft); border-color: var(--border); }
+.fld.lock .stp { display: none; }
+.draw .c-r .fld { align-items: flex-end; }
+.blade { width: 22px; height: 22px; fill: none; stroke: #5f6b85; stroke-width: 1.6; margin-bottom: 30px; }
+
+.wire { position: relative; height: 60px; }
+.wire .core { position: absolute; left: 0; right: 0; top: 24px; height: 12px; background: #c98a3c; border-radius: 2px; }
+.wire .ins { position: absolute; left: 26%; right: 26%; top: 9px; height: 42px; background: #557a9e; border-radius: 3px; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; }
+.wire .ins i { font-style: normal; font-family: Consolas, monospace; font-size: 12px; color: #fff; letter-spacing: .5px; opacity: .95; }
+.wire .slug { position: absolute; left: 7%; width: 13%; top: 11px; height: 38px; background: #7d9bb8; border-radius: 3px; }
+.wire .cut { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed #5f6b85; }
+.pull { display: flex; flex-direction: column; gap: 3px; }
+.pull .fl { font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+.seg.sm button { height: 40px; padding: 0 12px; font-size: 13.5px; }
+.c-r .pull { align-items: flex-end; }
+.mid-note { font-size: 13px; color: var(--muted-foreground); align-self: center; }
+
+.mark { display: flex; align-items: flex-end; gap: 8px; }
+.mark input.txt { width: 150px; height: 40px; border: 1px solid #cfd6d5; border-radius: 8px; padding: 0 10px; font-family: Consolas, monospace; font-size: 14px; }
+.mark input.n { width: 56px; height: 40px; border: 1px solid #cfd6d5; border-radius: 8px; text-align: right; padding: 0 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mark label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+.mark .u { font-size: 13px; color: var(--muted-foreground); padding-bottom: 11px; }
+.mark-mode { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.mark-mode .fl { font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+
+.dim { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; margin-top: 4px; }
+.dim .ln { height: 0; border-top: 1.5px solid #5f6b85; position: relative; }
+.dim .ln.l::before { content: ""; position: absolute; left: 0; top: -9px; height: 16px; border-left: 1.5px solid #5f6b85; }
+.dim .ln.r::after { content: ""; position: absolute; right: 0; top: -9px; height: 16px; border-left: 1.5px solid #5f6b85; }
+.dim .fld { align-items: center; }
+
+/* Тираж / пучок / режим */
+.jobrow { display: flex; align-items: flex-end; gap: 26px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+
+/* Запись в станок: что изменится, старое → новое */
+.writebar { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-soft); }
+.writebar.pending { border-color: var(--warn-border); background: var(--warn-soft); }
+.writebar .what { font-size: 14px; line-height: 1.55; }
+.writebar .what s { color: #8a9896; }
+.writebar .what .sep { color: #b5c0be; margin: 0 6px; }
+.writebar .sp { flex: 1; }
+.writebar .then { font-size: 13.5px; color: var(--muted-foreground); white-space: nowrap; }
+.writebar .ok { color: var(--tone-ok); font-weight: 600; }
+
+/* Идёт резка */
+.runbar { display: grid; grid-template-columns: auto 1fr auto; gap: 18px; align-items: center; margin-top: 14px; padding: 12px 16px; border: 1px solid #b6e3dc; background: #f2fbf9; border-radius: 10px; }
+.runbar .n { font-size: 24px; font-weight: 700; white-space: nowrap; }
+.runbar .bar { height: 10px; }
+.runbar .meta { font-size: 13.5px; color: var(--muted-foreground); margin-top: 6px; display: flex; gap: 18px; }
+
+/* Проба и поправка */
+.trial { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.tr { display: grid; grid-template-columns: 170px 120px 150px minmax(0, 1fr); gap: 14px; align-items: center; padding: 0 14px; min-height: 52px; border-bottom: 1px solid var(--sheet-line); font-size: 14px; }
+.tr:last-child { border-bottom: 0; }
+.tr.h { min-height: 32px; background: var(--table-head); font-size: 12.5px; font-weight: 600; color: #3d4a5c; }
+.tr .num { text-align: right; }
+.tr input { width: 100px; height: 44px; border: 1px solid #cfd6d5; border-radius: 8px; text-align: right; padding: 0 10px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tr input::placeholder { font-weight: 400; color: #b5c0be; }
+.tr .say { font-size: 14px; }
+.tr .say b { font-weight: 700; }
+.tr .say.mute { color: var(--muted-foreground); }
+.trial-foot { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+.trial-foot .sp { flex: 1; }
+.trial-foot .hint { font-size: 13.5px; color: var(--muted-foreground); }
+
+.remember { display: flex; align-items: center; gap: 14px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); font-size: 14px; }
+.remember .sp { flex: 1; }
+.remember .muted { font-size: 13.5px; }
+</style>
+</head>
+<body>
+<div class="win" id="win"></div>
+<div class="note" id="note"></div>
+<script>
+const s = new URLSearchParams(location.search).get("s") || "ready";
+const ready = s === "ready", run = s === "run", trial = s === "trial", off = s === "off", bridge = s === "bridge";
+const linkUp = ready || run || trial;
+const lastAt = off ? "08:36" : "11:31";         // последние данные станка, когда связи нет
+
+/* ——— Полоса состояния ——— */
+const status = off
+  ? `<div class="status danger"><span class="st"><i class="dot"></i>Нет связи с ПК станка с 08:36 (3 ч)</span>
+     <span class="facts">тогда станок: Готов · ниже серым — значения на 08:36</span>
+     <span class="next">Включите станок — ПК включается вместе с ним</span></div>`
+  : bridge
+  ? `<div class="status warn"><span class="st"><i class="dot"></i>ПК на связи, станок не отвечает</span>
+     <span class="facts">ПК станка 11:42 · станок молчит с 11:31</span>
+     <span class="next" style="white-space:nowrap">Закройте пульт на ПК или перезапустите агент</span>
+     <button class="btn" style="white-space:nowrap">Закрыть пульт на ПК</button><button class="btn" style="white-space:nowrap">Перезапустить агент</button></div>`
+  : run
+  ? `<div class="status run"><span class="st"><i class="dot"></i><span>Режет <span class="tnum" id="cnt1">37</span> из 100</span></span>
+     <span class="facts">РЗ-0035 · ПВАМ 0,35 · 300 мм · <b class="tnum">840</b> шт/ч · на связи 11:47</span>
+     <span class="next">Следите за проводом — станок встанет сам после 100 шт</span></div>`
+  : trial
+  ? `<div class="status"><span class="st"><i class="dot"></i>Готов · проба отрезана</span>
+     <span class="facts">3 шт в режиме «Один цикл» в 11:50 · на связи 11:51</span>
+     <span class="next">Измерьте пробу, введите в «Проба и поправка» и запишите поправку</span></div>`
+  : `<div class="status"><span class="st"><i class="dot"></i>Готов</span>
+     <span class="facts">на связи 11:42 · ролики опущены · сегодня <b class="tnum">240</b> шт</span>
+     <span class="next">Запишите 2 изменения в станок, затем «Пуск»</span></div>`;
+
+/* ——— Команды: Стоп · Сброс · Пуск · Сброс аварии · ролики ——— */
+const cmd = (label, res = "", tone = "", cls = "", disabled = false) =>
+  `<div class="cmd"><button class="btn ${cls}"${disabled ? " disabled" : ""}>${label}</button><span class="r ${tone}">${res}</span></div>`;
+const cmdRow = linkUp ? `<div class="cmds">
+    ${cmd("Стоп по сети", run ? "" : "станок стоит", "", "stop", !run)}
+    ${cmd("Сброс", run ? "сначала «Стоп по сети»" : trial ? "выполнено 11:46" : "уже сброшен", trial ? "ok" : "", "", true)}
+    ${cmd("Пуск", run ? "выполнено 11:44" : trial ? "«Один цикл» — 1 шт на пробу" : "сначала «Записать в станок»", run ? "ok" : "", "", run || ready)}
+    ${cmd("Сброс аварии", "аварии нет", "", "", true)}
+    ${cmd(run ? "<b>Ролики опущены</b> <span>· поднять</span>" : "<b>Ролики опущены</b> <span>· поднять</span>",
+          run ? "только когда станок стоит" : "прочитано со станка 11:42", "", "toggle", run)}
+    <div class="estop">Аварийно — <b>красный грибок на станке</b>.<br>Он выключает и ПК станка.</div>
+  </div>`
+  : `<div class="cmds-off"><b>Стоп, Сброс, Пуск, ролики — когда станок на связи.</b>
+     <span>${off ? "Сейчас команды не дойдут: ПК станка выключен или без сети." : "ПК принимает команды, но станок их не получит."}</span>
+     <span class="sp"></span><span>Аварийно — <b>красный грибок на станке</b></span></div>`;
+
+/* ——— 1. Что режем ——— */
+const rows = [
+  { t: "РЗ-0035 · 663К.2", w: "ПВАМ 0,35", l: "300", strip: "5 / 5", m: "по краям «663K2 W…»", done: run ? 37 : 0, all: 100, on: true },
+  { t: "РЗ-0035 · 663К.2", w: "ПВАМ 0,35", l: "450", strip: "5 / 8", m: "по краям «663K2 W…»", done: 0, all: 40 },
+  { t: "РЗ-0031 · 708К.4", w: "ПВАМ 0,5", l: "1 200", strip: "6 / 6", m: "без маркировки", done: 4, all: 12 },
+  { t: "РЗ-0036 · 663К.2", w: "ПВАМ 0,75", l: "180", strip: "7 / 7", m: "по всей длине, шаг 100 мм", done: 0, all: 60 },
+];
+const qrow = (r) => `<div class="qr${r.on ? " on" : ""}"><span class="radio"></span>
+  <span class="t">${r.t}</span><span>${r.w}</span><span class="num tnum">${r.l} мм</span><span class="num tnum">${r.strip} мм</span>
+  <span class="muted">${r.m}</span>
+  <span class="done"><span><b class="tnum"${r.on && run ? ' id="cnt2"' : ""}>${r.done}</b> <span class="muted">из ${r.all} шт</span></span><span class="bar"><i style="width:${Math.round(r.done / r.all * 100)}%"></i></span></span></div>`;
+const qhead = `<div class="qr h"><span></span><span>Группа резки · проект</span><span>Провод</span><span class="num">Длина</span><span class="num">Зачистка</span><span>Маркировка</span><span class="num">Сделано</span></div>`;
+const jobSec = `<div class="sec">
+  <div class="sec-head"><span class="step">1</span><h3 class="sec-title">Что режем</h3>
+    <div class="seg"><button class="on">Очередь станка<span class="cnt">4</span></button><button>Провод вручную</button></div>
+    <span class="sp"></span><span class="hint">${run || trial ? "сменить задание — после «Стоп по сети» и «Новый тираж»" : "группы резки из ЭТК на площадке ЦАР · новые сверху"}</span></div>
+  <div class="queue">${qhead}${(run || trial ? rows.slice(0, 1) : rows).map(qrow).join("")}</div>
+  ${run || trial ? "" : `<div class="q-foot"><span>Выбрал строку — ниже её значения, на станок ничего не уходит до «Записать в станок»</span></div>`}
+</div>`;
+
+/* ——— 2. Параметры: чертёж провода ——— */
+const machOld = ready || off || bridge;  // на станке ещё прошлое задание (450 мм, конец 4,00)
+const P = {
+  strip_front: { l: "Зачистка начала", v: "5,00", src: "из ЭТК", m: "5,00" },
+  knife:       { l: "Нож смыкается до Ø", v: "0,79", src: "= Ø жилы 0,64 + 0,15", m: "0,79" },
+  knife_back:  { l: "Отвод ножа", v: "0,30", src: "из настройки 18.11", m: "0,30" },
+  strip_back:  { l: "Зачистка конца", v: "5,00", src: "из ЭТК", m: machOld ? "4,00" : "5,00" },
+  length:      { l: "Длина", v: "300,00", src: "из ЭТК", m: machOld ? "450,00" : "300,00" },
+  total:       { l: "Тираж", v: "100", src: "по заданию", m: "100", u: "шт" },
+  batch:       { l: "Пучок", v: "50", src: "из настройки", m: "50", u: "шт" },
+  pause:       { l: "Пауза между пучками", v: "2,0", src: "", m: "2,0", u: "с" },
+};
+function fld(key) {
+  const p = P[key], diff = p.v !== p.m;
+  let mach;
+  if (!linkUp) mach = diff ? `<span class="old">было ${p.m}</span>` : "";
+  else if (diff) mach = `<span class="df">на станке ${p.m}</span>`;
+  else mach = `<span class="ok">✓ на станке</span>`;
+  const cls = run ? " lock" : linkUp && diff ? " diff" : "";
+  return `<div class="fld${cls}"><span class="fl">${p.l}</span>
+    <span class="fi"><button class="stp" aria-label="меньше">−</button><input class="tnum" value="${p.v}"${run ? " disabled" : ""}><button class="stp" aria-label="больше">+</button><span class="u">${p.u || "мм"}</span></span>
+    <span class="fn">${[p.src, mach].filter(Boolean).join(" · ") || "&nbsp;"}</span></div>`;
+}
+const pull = (label, on) => `<div class="pull"><span class="fl">${label}</span>
+  <div class="seg sm">${["Полностью", "Наполовину", "Не стягивать"].map(t => `<button class="${t === on ? "on" : ""}"${run ? " disabled" : ""}>${t}</button>`).join("")}</div></div>`;
+const markEnd = (label) => `<div class="mark"><label>${label}<input class="txt" value="663K2 W1"${run ? " disabled" : ""}></label>
+  <label>от торца<input class="n" value="20"${run ? " disabled" : ""}></label><span class="u">мм</span></div>`;
+
+const writeList = `Длина <s class="tnum">450,00</s> → <b class="tnum">300,00</b> мм<span class="sep">·</span>Зачистка конца <s class="tnum">4,00</s> → <b class="tnum">5,00</b> мм`;
+const writeBar = ready
+  ? `<div class="writebar pending"><div class="what"><b>Запишется в станок 2 изменения:</b><br>${writeList}</div><span class="sp"></span>
+     <button class="btn big primary">Записать в станок…</button><span class="then">затем «Пуск» вверху</span></div>`
+  : trial
+  ? `<div class="writebar"><div class="what"><span class="ok">✓ Записано 11:46 и прочитано обратно</span> — на станке всё как на чертеже</div><span class="sp"></span>
+     <button class="btn big" disabled>Нечего записывать</button></div>`
+  : run
+  ? `<div class="runbar"><span class="n tnum"><span id="cnt3">37</span> из 100 шт</span>
+       <div><div class="bar"><i id="bar3" style="width:37%"></i></div>
+         <div class="meta"><span>пучок <b class="tnum" id="cnt4">37</b> из 50 шт</span><span>840 шт/ч · осталось ≈ 5 мин</span><span>пущен 11:44</span></div></div>
+       <button class="btn big">Завершить задание…</button></div>`
+  : `<div class="writebar"><div class="what"><b>Запишется 2 изменения</b> (от значений на ${lastAt}):<br>${writeList}</div><span class="sp"></span>
+     <span class="then" style="color:var(--tone-danger);font-weight:600">Запись — когда станок на связи</span>
+     <button class="btn big" disabled>Записать в станок…</button></div>`;
+
+const paramSec = `<div class="sec">
+  <div class="sec-head"><span class="step">2</span><h3 class="sec-title">Параметры · ПВАМ 0,35 · 300 мм</h3>
+    <span class="chip grey">настройка провода от 18.11</span>
+    <span class="sp"></span><span class="hint">${run ? "правка — после «Стоп по сети»" : linkUp ? "жёлтым — отличается от станка; остальное уже на станке" : `«было» — что стояло на станке в ${lastAt}`}</span></div>
+  <div class="draw">
+    <div class="c-l">${fld("strip_front")}</div>
+    <div class="c-m"><svg class="blade" viewBox="0 0 20 20"><path d="M3 2h14v7l-7 9-7-9z"/><path d="M3 9h14"/></svg>${fld("knife")}${fld("knife_back")}</div>
+    <div class="c-r">${fld("strip_back")}</div>
+    <div class="span wire"><span class="core"></span><span class="slug"></span><span class="ins"><i>663K2 W1</i><i>663K2 W1</i></span>
+      <span class="cut" style="left:26%"></span><span class="cut" style="left:74%"></span></div>
+    <div class="c-l">${pull("Стягивание начала", "Наполовину")}</div>
+    <div class="c-m"><span class="mid-note">средняя зачистка выключена</span></div>
+    <div class="c-r">${pull("Стягивание конца", "Полностью")}</div>
+    <div class="c-l" style="margin-top:6px">${markEnd("Метка у начала")}</div>
+    <div class="c-m" style="margin-top:6px"><div class="mark-mode"><span class="fl">Лазерная маркировка <span class="chip grey" style="font-size:11.5px">из ЭТК</span></span>
+      <div class="seg sm">${["Без", "По краям", "По всей длине"].map(t => `<button class="${t === "По краям" ? "on" : ""}"${run ? " disabled" : ""}>${t}</button>`).join("")}</div></div></div>
+    <div class="c-r" style="margin-top:6px">${markEnd("Метка у конца")}</div>
+    <div class="span dim"><span class="ln l"></span>${fld("length")}<span class="ln r"></span></div>
+  </div>
+  <div class="jobrow">${fld("total")}${fld("batch")}
+    <div class="pull"><span class="fl">Режим</span><div class="seg sm">${["Пошаговый", "Один цикл", "Автомат"].map(t => `<button class="${t === (trial ? "Один цикл" : "Автомат") ? "on" : ""}"${run ? " disabled" : ""}>${t}</button>`).join("")}</div>
+      <span class="fld"><span class="fn">${trial ? "проба — «Один цикл», потом «Автомат»" : "«Один цикл» — для пробы"}</span></span></div>
+    ${fld("pause")}</div>
+  ${writeBar}
+</div>`;
+
+/* ——— 3. Проба и поправка ——— */
+const trialRows = trial ? [
+  ["Длина", "300,00", "298,50", `Станок сам пересчитает поправку длины: <span class="tnum">+0,40</span> → ≈ <b class="tnum">+1,90</b> мм; длина задания <span class="tnum">300,00</span> мм остаётся`],
+  ["Зачистка начала", "5,00", "4,60", `На станке <span class="tnum">5,00</span>, получилось <span class="tnum">4,60</span> → поправка <b class="tnum">+0,40</b>, следующая запись <b class="tnum">5,40</b> мм`],
+  ["Зачистка конца", "5,00", "5,00", `<span class="mute">совпадает — без поправки</span>`],
+] : [
+  ["Длина", "300,00", "", `<span class="mute">поправка длины станка сейчас +0,40 мм</span>`],
+  ["Зачистка начала", "5,00", "", ""],
+  ["Зачистка конца", "5,00", "", ""],
+];
+const trialSec = run || !linkUp
+  ? `<div class="sec quiet"><div class="sec-head"><span class="step">3</span><h3 class="sec-title">Проба и поправка</h3>
+      <span class="hint">${run ? "— когда станок стоит: отрежьте 1–3 шт в режиме «Один цикл» и измерьте" : "— когда станок на связи: поправка считается от значения на станке"}</span></div></div>`
+  : `<div class="sec${trial ? " focus" : ""}">
+  <div class="sec-head"><span class="step">3</span><h3 class="sec-title">Проба и поправка</h3>
+    <span class="sp"></span><span class="hint">отрежьте 1–3 шт в режиме «Один цикл», измерьте линейкой, введите, что получилось</span></div>
+  <div class="trial">
+    <div class="tr h"><span>Что мерили</span><span class="num">На станке</span><span class="num">Получилось</span><span>Что будет</span></div>
+    ${trialRows.map(([n, m, g, say]) => `<div class="tr"><span>${n}</span><span class="num tnum">${m} мм</span>
+      <span class="num"><input value="${g}" placeholder="мм"></span><span class="say${g === "" ? " mute" : ""}">${say}</span></div>`).join("")}
+  </div>
+  <div class="trial-foot">
+    <span class="hint">${trial ? "После записи отрежьте ещё 1 шт и проверьте" : "Поправка считается от значения на станке, пустые строки не трогаются"}</span>
+    <span class="sp"></span><button class="link">Размер в ЭТК неверный…</button>
+    <button class="btn big${trial ? " primary" : ""}"${trial ? "" : " disabled"}>${trial ? "Записать поправку · 2" : "Записать поправку"}</button></div>
+  <div class="remember"><span><b>Запомнить для провода</b> — значения станка станут настройкой ПВАМ 0,35 на ОБ.019; в следующий раз начнём с них</span>
+    <span class="sp"></span><span class="muted">сейчас: версия 3 от 18.11</span>
+    <button class="btn big"${trial ? " disabled" : ""}>Запомнить для ПВАМ 0,35</button></div>
+  ${trial ? `<div class="trial-foot" style="margin-top:6px"><span class="sp"></span><span class="hint">«Запомнить» — после поправки и удачной пробы</span></div>` : ""}
+</div>`;
+
+/* ——— Свёрнутые группы: эксперту ——— */
+const folds = `<div class="folds" style="margin-top:4px">
+  <div class="fold">Внутренний слой <span class="muted">· выключен</span></div>
+  <div class="fold">Средняя зачистка <span class="muted">· выключена</span></div>
+  <div class="fold">Разделение жил <span class="muted">· выключено</span></div>
+  <div class="fold">Намотка <span class="muted">· выключена</span></div>
+  <div class="fold">Настройка маркировки <span class="muted">· высота знака 1,8 мм, мощность лазера 60 %</span></div>
+  <div class="fold">Скорости <span class="muted">· подача 800 мм/с, протяжка 600 мм/с</span></div>
+  <div class="fold">Журнал станка <span class="muted">· команды, записи и поправки за 30 дней</span></div>
+  <div class="fold">Подключение <span class="muted">· ПК SY-2401009007, 192.168.1.71, агент 1.2.0${off ? " · последняя ошибка агента — здесь" : ""}</span></div>
+</div>`;
+
+document.getElementById("win").innerHTML = `
+  <div class="head"><h2>ОБ.019 · Резка, зачистка и лазерная маркировка проводов <span class="model">· EW-3185+L · ЦАР</span></h2><span class="sp"></span>
+    <button class="btn">Закрыть</button></div>
+  ${status}${cmdRow}${jobSec}${paramSec}${trialSec}${folds}`;
+
+if (run) { // счёт живой: раз в ≈ 4,3 с (840 шт/ч)
+  let n = 37;
+  setInterval(() => { if (n >= 100) return; n++; for (const id of ["cnt1", "cnt2", "cnt3"]) document.getElementById(id).textContent = n;
+    document.getElementById("cnt4").textContent = n > 50 ? n - 50 : n; document.getElementById("bar3").style.width = n + "%"; }, 4300);
+}
+
+const notes = {
+  ready: "<b>Готов, задание выбрано.</b> Сверху один раз: станок в порядке, что дальше. Команды — одной строкой в постоянном порядке, у каждой свой итог или причина под кнопкой; «Стоп по сети» назван честно, аварийный — грибок на станке. Задание — первым: очередь станка строками групп резки из ЭТК (что, длина, зачистка, маркировка, сделано X из N). Ниже чертёж: каждое поле показывает, что запишем, и что на станке; жёлтым — только 2 отличия. «Записать в станок…» перечисляет старое → новое, после неё — «Пуск». Регистров на экране нет; эксперту — свёрнутые группы внизу, «Подключение» последним.",
+  run: "<b>Режет 37 из 100.</b> Счёт живой (раз в секунду с ПЛК); очередь свёрнута до одного задания, поля заперты с причиной «правка — после «Стоп по сети»». Внизу параметров — ход тиража и «Завершить задание…». Проба и поправка — одной строкой «когда станок стоит».",
+  trial: "<b>После пробы.</b> Оператор вводит только то, что намерил. Для зачистки — поправка словами: «На станке 5,00, получилось 4,60 → поправка +0,40, следующая запись 5,40 мм». Длину станок поправляет сам (своей поправкой длины), длина задания остаётся 300,00 — это сказано в строке. «Запомнить для ПВАМ 0,35» — явная кнопка, после удачной пробы.",
+  off: "<b>Нет связи с ПК станка.</b> Одна красная строка словами оператора с временем и длительностью — вместо китайского текста исключения и адреса 127.0.0.1:5020 (он уходит в «Подключение»). Команды — одной серой строкой с причиной, без красной кнопки и четырёх серых. Задание можно выбрать заранее; на чертеже серым «было …» — только там, где станок на 08:36 отличался; «Записать» серая, причина рядом.",
+  bridge: "<b>ПК на связи, станок не отвечает.</b> Отдельное жёлтое состояние: ПК жив, а программа связи со станком не отвечает (открыт пульт станка или упал агент). В строке — два действия: «Закрыть пульт на ПК» и «Перезапустить агент». Остальное — как без связи.",
+};
+document.getElementById("note").innerHTML = notes[s];
+</script>
+</body>
+</html>
