@@ -15,11 +15,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.modules.references.domain import (
-    StockArticle, StockLinkEntry, StockLinkEvent, TechOperationRecord, TechOperationTab,
+    ReferenceValidationError, StockArticle, StockLinkEntry, StockLinkEvent, TechOperationRecord, TechOperationTab,
 )
 from app.modules.references.infrastructure import (
-    REGISTRY_TABS, STOCK_LINK_TABS, ReferenceRecordRow, ReferenceStockLinkRow, SqlAlchemyReferencesUnitOfWork,
-    TechOperationRecordRow, _record_union,
+    REGISTRY_TABS, STOCK_LINK_TABS, ConsumableRecordRow, ReferenceRecordRow, ReferenceStockLinkRow,
+    SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow, _record_union,
 )
 from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
@@ -143,9 +143,10 @@ def test_a_material_that_becomes_heat_shrink_leaves_the_registry_with_its_journa
     _save(sessions, replace(record, fields={"Наименование": "ТУТ 8/4", "Группа": "ТУТ"}))
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         assert uow.tech_operations.get(record.id).tab == TechOperationTab.HEAT_SHRINK
-    assert _registry(sessions) == {}  # its id is the heat shrink table's now; the old row is the frozen archive
+    assert _registry(sessions) == {}  # its id is the heat shrink table's now; the live row left (0259: deleted)
     with sessions() as session:
-        assert session.get(TechOperationRecordRow, record.id).material_archived
+        assert session.get(ConsumableRecordRow, record.id) is None
+        assert session.get(TechOperationRecordRow, record.id) is None
         row = session.get(ReferenceStockLinkRow, link)
         assert (row.record_id, row.heat_shrink_id, row.record_tab) == (None, record.id, "heat_shrink")
 
@@ -176,15 +177,30 @@ def test_a_mirror_reload_keeps_the_registry_equal_to_the_live_records(sessions, 
 def test_an_orm_writer_past_the_repository_is_registered_too(sessions):
     identifier = uuid4()
     with sessions() as session:
-        # БД.ОП and БД.МАТ: bases still in the shared table («Коаксиальные разъёмы» have their own since 0254)
+        # БД.ОП: the one registered base still in the shared table («Материалы» have their own since 0259)
         session.add(TechOperationRecordRow(id=identifier, tab="op", display_text="SMA", normalized_search="sma",
                                            source_sheet="", sort_key="SMA", fields={}))
         session.commit()
     assert _registry(sessions) == {identifier: "op"}
     with sessions() as session:
         session.get(TechOperationRecordRow, identifier).tab = "mat"
+        with pytest.raises(ReferenceValidationError, match="consumable_records"):
+            session.commit()
+    assert _registry(sessions) == {identifier: "op"}
+    with sessions() as session:
+        session.add(ConsumableRecordRow(id=identifier, tab="mat", display_text="SMA", normalized_search="sma",
+                                        source_sheet="", sort_key="SMA", fields={}))
+        session.delete(session.get(TechOperationRecordRow, identifier))
         session.commit()
     assert _registry(sessions) == {identifier: "mat"}
+    with sessions() as session:
+        session.delete(session.get(ConsumableRecordRow, identifier))
+        session.commit()
+    assert _registry(sessions) == {}
+    with sessions() as session:
+        session.add(TechOperationRecordRow(id=identifier, tab="op", display_text="SMA", normalized_search="sma",
+                                           source_sheet="", sort_key="SMA", fields={}))
+        session.commit()
     with sessions() as session:
         session.delete(session.get(TechOperationRecordRow, identifier))
         session.commit()
