@@ -83,7 +83,8 @@ def scan_references(url: str, article: str):
     inspector = inspect(engine)
     with engine.connect() as connection:
         for table in sorted(inspector.get_table_names()):
-            if table == "warehouse_lots" or table.startswith(SKIP_PREFIX):
+            # coax_connector_records — сами строки разъёмов (0254), не ссылки на артикул
+            if table in ("warehouse_lots", "coax_connector_records") or table.startswith(SKIP_PREFIX):
                 continue
             columns = [c["name"] for c in inspector.get_columns(table) if isinstance(c["type"], (String, Text, JSON))
                        or "JSON" in type(c["type"]).__name__.upper()]
