@@ -365,60 +365,59 @@ it("polls every 3 seconds only while the tab is visible", async () => {
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
 });
 
-it("keeps the last PLC values greyed when the machine PC is gone and says so once, in one line", () => {
+it("no link to the machine PC: one red line with the time and the length, no fact table, no raw agent text", () => {
   const { container } = render(<Ob019CardView card={card({
-    link: { code: "stale", text: "Нет связи с ПК станка", tone: "danger" }, age_seconds: 75 })} />);
+    link: { code: "stale", text: "Нет связи с ПК станка", tone: "danger" }, age_seconds: 3 * 3600 + 60, error_raw: "dial tcp 127.0.0.1:5020: refused" })} />);
   const status = screen.getByRole("status", { name: "Состояние станка" });
   expect(status.className).toContain("is-danger");
-  expect(within(status).getByText("Нет связи с ПК станка")).toBeTruthy();
-  expect(within(status).getByText(/1 мин назад/)).toBeTruthy();
-  expect(screen.getAllByText("Нет связи с ПК станка")).toHaveLength(1);
-  expect(container.querySelector(".machine-old")).not.toBeNull();
-  expect(screen.queryByText(/на станке —/)).toBeNull();
+  expect(within(status).getByText(/^Нет связи с ПК станка с \d\d:\d\d \(3 ч\)$/)).toBeTruthy();
+  expect(within(status).getByText(/ниже серым — значения на \d\d:\d\d/)).toBeTruthy();
+  expect(container.querySelector(".machine-summary.machine-old, [aria-label='Последние полученные данные']")).toBeNull();
+  // The agent's own text lives only in the «Подключение» fold.
+  expect(within(status).queryByText(/5020/)).toBeNull();
+  expect(screen.getByText("Подключение", { selector: "summary" })).toBeInTheDocument();
+  expect(screen.getByText(/5020/).closest("details")).not.toBeNull();
 });
 
-it("names the open operator panel in operator words instead of the agent's raw error, without an empty panel", () => {
+it("names the open operator panel in operator words: PC is up, the machine is silent; the raw error stays in «Подключение»", () => {
   const text = "Открыт пульт станка на ПК — закройте его, чтобы ERP могла управлять станком";
   render(<Ob019CardView card={card({ link: { code: "port_busy", text, tone: "warn" },
-    error: "mbd: busy: PXS_HMI is running, bus refused", live: null })} />);
+    error: "mbd: busy: PXS_HMI is running, bus refused", live: null, plc_seen_at: "2026-11-18T09:30:00+03:00" })} />);
   const status = screen.getByRole("status", { name: "Состояние станка" });
   expect(status.className).toContain("is-warn");
+  expect(within(status).getByText(/^ПК на связи, станок молчит с \d\d:\d\d$/)).toBeTruthy();
   expect(within(status).getByText(text)).toBeTruthy();
   expect(screen.getAllByText(text)).toHaveLength(1);
-  expect(screen.queryByText(/Нет данных ПЛК/)).toBeNull();
-  // An untranslated raw agent line is the same cause: not repeated in the folded «Подключение».
-  expect(screen.queryByText(/PXS_HMI|busy/)).toBeNull();
+  expect(within(status).queryByText(/PXS_HMI|busy/)).toBeNull();
+  expect(screen.getByText(/PXS_HMI/).closest("details")).not.toBeNull();
 });
 
-it("keeps PC, agent, link and an extra agent answer in the status line without a connection fold", () => {
+it("PC up, machine silent: says so with a pointer to «Подключение», where the PC, address and agent answer are", () => {
   render(<Ob019CardView card={card({ link: { code: "no_plc", text: "ПЛК не отвечает", tone: "danger" }, error: "COM8 занят", live: null })} />);
-  expect(within(screen.getByRole("status", { name: "Состояние станка" })).getByText("ПЛК не отвечает")).toBeTruthy();
   const status = screen.getByRole("status", { name: "Состояние станка" });
-  expect(status).toHaveTextContent("ПК: PC-108 · агент: 1.0.0");
-  expect(status).toHaveTextContent("COM8 занят");
-  expect(screen.queryByText("Подключение")).toBeNull();
+  expect(within(status).getByText("ПК на связи, станок ещё не отвечал")).toBeTruthy();
+  expect(within(status).getByText("Станок не отвечает — подробности в «Подключении»")).toBeTruthy();
+  expect(status).not.toHaveTextContent("COM8");
+  const fold = screen.getByText("Подключение", { selector: "summary" });
+  expect(fold).toHaveTextContent("ПК PC-108, 192.168.1.108, агент 1.0.0");
+  expect(within(fold.closest("details")!).getByText("COM8 занят")).toBeInTheDocument();
 });
 
-it("keeps only journal and close in the machine header", async () => {
+it("the machine header has only «Закрыть»; the journal is a fold inside the body, «Подключение» is the last one", async () => {
   machines();
   vi.spyOn(manualJobsApi, "list").mockResolvedValue({ date_from: "", date_to: "", rows: [], can_edit: false, waiting_count: 0 });
   globalThis.window.history.replaceState({}, "", "/?section=machines&equipment=u19");
   const { container } = render(<MachinesPage />);
-  await screen.findByRole("button", { name: "Журнал" });
-  expect(screen.getAllByRole("button", { name: "Журнал" })).toHaveLength(1);
-  expect(container.querySelector(".machine-connection, .machine-journal, .machine-more")).toBeNull();
-  expect(screen.queryByText(/Остальные параметры/)).toBeNull();
-  const journal = screen.getByRole("button", { name: "Журнал" });
-  expect(journal.closest("header")).not.toBeNull();
-  fireEvent.click(journal);
-  const window = await screen.findByRole("dialog", { name: "Журнал станка" });
-  expect(await within(window).findByText("Записей пока нет")).toBeInTheDocument();
-  expect(within(window).getAllByRole("region", { name: "Журнал работ" })[0]).toBeVisible();
-  await waitFor(() => expect(manualJobsApi.list).toHaveBeenCalledWith(
-    expect.any(String), expect.any(String), "u19", expect.any(AbortSignal), false));
-  fireEvent.keyDown(window, { key: "Escape" });
+  const journal = await screen.findByText("Журнал станка", { selector: "summary" });
+  expect(screen.queryByRole("button", { name: "Журнал" })).toBeNull();
   expect(screen.queryByRole("dialog", { name: "Журнал станка" })).toBeNull();
-  expect(within(journal.closest("header")!).getAllByRole("button").map((button) => button.textContent)).toEqual(["Журнал", "Закрыть"]);
+  const header = container.ownerDocument.querySelector(".machine-card-head")!;
+  expect(within(header as HTMLElement).getAllByRole("button").map((button) => button.textContent)).toEqual(["Закрыть"]);
+  const summaries = [...container.ownerDocument.querySelectorAll("details.machine-extra > summary")].map((item) => item.textContent ?? "");
+  expect(summaries[summaries.length - 1]).toMatch(/^Подключение/);
+  expect(summaries.findIndex((text) => text.startsWith("Журнал станка"))).toBeLessThan(summaries.length - 1);
+  fireEvent.click(journal);
+  expect(await screen.findByText("Записей пока нет")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Все параметры" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Ручная работа" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Наладка" })).toBeNull();
@@ -429,9 +428,9 @@ it("says the state, the link and the next step once at the top; an alarm leads",
   const { rerender } = render(<Ob019CardView card={card()} />);
   let status = screen.getByRole("status", { name: "Состояние станка" });
   expect(within(status).getByText("Аварийный стоп")).toBeTruthy();
-  expect(within(status).getByText(/На связи · сигнал/)).toBeTruthy();
+  expect(within(status).getByText(/^на связи \d\d:\d\d$/)).toBeTruthy();
   expect(within(status).getByText("Отпустите аварийную кнопку на станке и нажмите «Сброс»")).toBeTruthy();
-  expect(within(status).getByText("Аварийная остановка — кнопкой на станке")).toBeTruthy();
+  expect(within(status).queryByText(/Аварийная остановка/)).toBeNull();  // the red mushroom is said once, on the command row
   const running = card();
   running.live = { ...running.live!, state: { code: 103, text: "Работает", tone: "ok" } };
   rerender(<Ob019CardView card={running} />);
@@ -481,6 +480,8 @@ it("the next step of a ready machine is the Пуск reason of the command row, 
   expect(machineStatus(ready, "опустите ролики").hint).toBe("Опустите ролики");
   expect(machineStatus(ready, "ждём записи задания").hint).toBe("Ждём записи задания");
   // Unknown (no right to start, not loaded yet): the general step.
+  expect(machineStatus(ready, "сначала «Записать в станок»", 2).hint).toBe("Запишите 2 изменения в станок, затем «Пуск»");
+  expect(machineStatus(ready, "", 5).hint).toBe("Запишите 5 изменений в станок, затем «Пуск»");
   expect(machineStatus(ready).hint).toBe("Выберите, что режем, проверьте значения на чертеже и нажмите «Пуск»");
   const running = card();
   running.live = { ...running.live!, state: { code: 103, text: "Работает", tone: "ok" } };

@@ -1,22 +1,22 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { failureText } from "./api";
 import { PageWindow } from "./PageWindow";
-import { EMPTY, formatMoment, formatNumber } from "./format";
+import { EMPTY, formatMoment, formatNumber, plural } from "./format";
 import { machineControlApi, PULT_OPEN, operatorText, RESET_STATES, resetCountersText, type MachineCommand, type MachineControl,
   type MachineRunState } from "./machineControlApi";
 import { machinesApi, usePolled, type MachineCard, type Ob019Live, type Tone } from "./machinesApi";
 import { Ob099CardView } from "./Ob099Card";
 import { Ob019Controls, Ob019Pult } from "./Ob019Controls";
+import { Ob019Connection } from "./Ob019Connection";
 import { Ob019SettingsPanel } from "./Ob019SettingsPanel";
+import "./ob019Shell.css";
 
 /** Живая карточка ОБ.019 (линия резки и зачистки с лазерной маркировкой) как пульт у станка (навык erp-machine-hmi,
  *  владелец 19.11.2026): сверху один раз — состояние словами, связь и что делать дальше; под ним команды
  *  (Ob019Controls.tsx), затем «Выполнение задания», «Что режем», чертёж провода, запись, проба и поправка
- *  (Ob019SettingsPanel.tsx); the journal opens from the header; auxiliary settings stay inline and the connection stays in the status line. Открытый на ПК пульт станка — одной строкой, без имени
+ *  (Ob019SettingsPanel.tsx); журнал и «Подключение» — свёрнутые группы внизу. Открытый на ПК пульт станка — одной строкой, без имени
  *  программы, с кнопкой «Закрыть пульт на ПК»; на связи — тихая «Открыть пульт на ПК» (Ob019Pult). Опрос раз в 3 с,
  *  пока окно открыто. */
-
-type Fact = [label: string, value: string, action?: ReactNode];
 
 const toneClass = (tone?: Tone) => (tone && tone !== "neutral" && tone !== "ok" ? `tone-${tone}` : "");
 
@@ -49,7 +49,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** Одна строка состояния: станок словами, связь с возрастом сигнала и следующий шаг. `startWhy` — почему «Пуск» не пойдёт
  *  (та же причина, что под кнопкой; '' — пойдёт; undefined — неизвестно): у готового станка шаг называет её. */
-export function machineStatus(card: MachineCard, startWhy?: string): MachineStatus {
+export function machineStatus(card: MachineCard, startWhy?: string, pending = 0): MachineStatus {
   const linkOk = card.link.code === "ok";
   const pult = card.link.code === "port_busy" || operatorText(card.error || "") === PULT_OPEN;
   const signal = card.reported_at ? `сигнал ${formatMoment(card.reported_at)}${card.age_seconds === null ? "" : `, ${ago(card.age_seconds)}`}`
@@ -72,24 +72,11 @@ export function machineStatus(card: MachineCard, startWhy?: string): MachineStat
   const { total_set: set, total_finished: done } = live.job;
   const title = code === 103 && set ? `Режет ${count(done)} из ${count(set)}` : live.state.text;
   const tone = live.state.tone === "danger" ? "danger" : live.state.tone === "warn" ? "warn" : "neutral";
-  const ready = code === 102 && startWhy !== undefined
-    ? startWhy ? capital(startWhy) : "Значения на станке ✓ — нажмите «Пуск»" : null;
+  const ready = code === 102 && pending > 0
+    ? `Запишите ${pending} ${plural(pending, ["изменение", "изменения", "изменений"])} в станок, затем «Пуск»`
+    : code === 102 && startWhy !== undefined
+      ? startWhy ? capital(startWhy) : "Значения на станке ✓ — нажмите «Пуск»" : null;
   return { title, tone, link, hint: ready ?? (code === null ? "" : NEXT_STEP[code] ?? "") };
-}
-
-/** Ход задания на станке одной строкой; пустое не показывается. «Сделано» — только без открытого задания: при нём счёт
- *  уже в строке состояния и в «Выполнении задания». `zero` — кнопка «Обнулить» рядом со «Сделано». */
-function liveFacts(live: Ob019Live, running: boolean, zero?: ReactNode): Fact[] {
-  const { job } = live;
-  const facts: Fact[] = [
-    ["Режим", live.mode.text],
-    ["Сделано", job.total_set === null || running ? "" : `${count(job.total_finished)} из ${count(job.total_set)} шт`, zero],
-    ["Пучок", job.batch_set ? `${count(job.batch_finished)} из ${count(job.batch_set)} шт` : ""],
-    ["Заказ", job.order_number ?? ""],
-    ["Изделие", job.product ?? ""],
-    ["Скорость", job.uph ? `${formatNumber(job.uph)} шт/ч` : ""],
-  ];
-  return facts.filter(([, value]) => value && value !== EMPTY);
 }
 
 /** The newest done «Обнулить счётчики»: the machine read 0 back, the bridge may not have reported since — the card shows
@@ -153,8 +140,61 @@ export function Ob019ZeroCounters({ card, live, control }: { card: MachineCard; 
   </>;
 }
 
-function plain(value: string | null | undefined): string {
-  return value ? value : EMPTY;
+const hhmm = (value: string | null | undefined) => (value ? formatMoment(value).slice(-5) : "");
+
+/** «3 ч», «40 мин» — сколько прошло (из возраста сигнала в секундах). */
+function lasted(seconds: number | null): string {
+  if (seconds === null) return "";
+  if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))} мин`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} ч`;
+  return `${Math.floor(seconds / 86400)} дн`;
+}
+
+/** Три честных состояния одной строкой: нет связи с ПК станка; ПК на связи, станок молчит; станок на связи. */
+export type StripKind = "off" | "silent" | "ok";
+export function stripKind(card: MachineCard): StripKind {
+  const code = card.link.code;
+  if (code === "stale" || code === "no_service" || code === "not_installed") return "off";
+  if (code === "port_busy" || code === "no_plc" || !card.live) return "silent";
+  return "ok";
+}
+
+/** Строка состояния карточки ОБ.019. Сырой текст агента сюда не попадает — он в «Подключении». */
+function Ob019Strip({ card, startWhy, pending, rollers, control, controls, running }: {
+  card: MachineCard; startWhy: string | undefined; pending: number; rollers: boolean | null; control: MachineControl | null;
+  controls: boolean; running: boolean;
+}) {
+  const kind = stripKind(card);
+  const pult = card.link.code === "port_busy" || operatorText(card.error || "") === PULT_OPEN;
+  const live = card.live && control ? zeroedLive(card.live, Array.isArray(control.commands) ? control.commands : [], card.reported_at) : card.live;
+  const zero = controls && live && control && !running ? <Ob019ZeroCounters card={card} live={live} control={control} /> : null;
+  let title: string; let tone: Tone; let facts: string[] = []; let hint = "";
+  if (kind === "off") {
+    const since = hhmm(card.reported_at);
+    const length = lasted(card.age_seconds);
+    title = since ? `Нет связи с ПК станка с ${since}${length ? ` (${length})` : ""}` : "Нет связи с ПК станка";
+    tone = "danger";
+    facts = card.live ? [`тогда станок: ${card.live.state.text}`, `ниже серым — значения на ${since}`] : [];
+    hint = "Включите станок — ПК включается вместе с ним";
+  } else if (kind === "silent") {
+    const seen = hhmm(card.plc_seen_at);
+    title = seen ? `ПК на связи, станок молчит с ${seen}` : "ПК на связи, станок ещё не отвечал";
+    tone = "warn";
+    hint = pult ? PULT_OPEN : "Станок не отвечает — подробности в «Подключении»";
+  } else {
+    const status = machineStatus(card, startWhy, pending);
+    title = status.title; tone = status.tone; hint = status.hint;
+    const job = live?.job;
+    facts = [job?.uph ? `${formatNumber(job.uph)} шт/ч` : "", card.reported_at ? `на связи ${hhmm(card.reported_at)}` : "",
+      rollers === null ? "" : rollers ? "ролики подняты" : "ролики опущены"].filter((item): item is string => !!item);
+  }
+  return <div className={`machine-status ob019-strip${tone !== "neutral" ? ` is-${tone}` : ""}`} role="status" aria-label="Состояние станка">
+    <strong className={`machine-status-title ${toneClass(tone)}`}><span className="dot" aria-hidden="true" />{title}</strong>
+    {facts.length > 0 && <span className="machine-status-link">{facts.map((fact) => <span key={fact} className="fact">{fact}</span>)}</span>}
+    {zero}
+    {controls && <Ob019Pult card={card} control={control} />}
+    {hint && <span className="machine-status-hint">{hint}</span>}
+  </div>;
 }
 
 /** `controls` — строка команд (Ob019Controls.tsx) под строкой состояния. */
@@ -167,39 +207,23 @@ export function Ob019CardView({ card, controls = false, header, incoming }: {
   // strip and the command row say the same.
   const [runState, setRunState] = useState<MachineRunState | null>(null);
   const [startWhy, setStartWhy] = useState<string | undefined>(undefined);
+  const [pending, setPending] = useState(0);
+  const [rollers, setRollers] = useState<boolean | null>(null);
   // The command poll of the command row: the operator panel button in the status strip shows its progress too.
   const [control, setControl] = useState<MachineControl | null>(null);
-  const [toolsWindow, setToolsWindow] = useState<"journal" | null>(null);
   const run = runState?.run;
   const running = !!run && !["closed", "failed", "moved"].includes(run.stage);
-  const status = machineStatus(card, startWhy);
-  const live = card.live && control ? zeroedLive(card.live, Array.isArray(control.commands) ? control.commands : [], card.reported_at) : card.live;
-  const zero = controls && live && control && !running ? <Ob019ZeroCounters card={card} live={live} control={control} /> : undefined;
-  const facts = live ? liveFacts(live, running, zero) : [];
-  // The agent's answer only when it says more than the state line above (the server already translates known ones).
-  const agentNote = card.error && card.error !== card.link.text && operatorText(card.error) !== PULT_OPEN ? card.error : "";
   return <>
     <header className="machine-card-head">
       {header && <h2>{header.title}</h2>}
-      <button type="button" className="secondary small" onClick={() => setToolsWindow("journal")}>Журнал</button>
       {header && <button type="button" className="secondary small" onClick={header.close}>Закрыть</button>}
     </header>
-    <div className={`machine-status${status.tone !== "neutral" ? ` is-${status.tone}` : ""}`} role="status" aria-label="Состояние станка">
-      <strong className={`machine-status-title ${toneClass(status.tone)}`}>{status.title}</strong>
-      <span className="machine-status-link">ПК: {plain(card.pc)} · агент: {plain(card.bridge_version)} · {status.link}
-        {agentNote && <> · {agentNote}</>}</span>
-      {status.hint && <span className="machine-status-hint">{status.hint}</span>}
-      {controls && <Ob019Pult card={card} control={control} />}
-      <span className="machine-status-estop">Аварийная остановка — кнопкой на станке</span>
-    </div>
-    {facts.length > 0 && <dl className={`machine-summary${old ? " machine-old" : ""}`}
-      aria-label={old ? "Последние полученные данные" : "Данные станка"}>
-      {old && card.reported_at && <div><dt>Данные на</dt><dd>{formatMoment(card.reported_at)}</dd></div>}
-      {facts.map(([label, value, action]) => <div key={label}><dt>{label}</dt><dd>{value}{action}</dd></div>)}
-    </dl>}
-    {controls && <Ob019Controls card={card} run={runState ? runState.run : undefined} onStartWhy={setStartWhy} onControl={setControl} />}
+    <Ob019Strip card={card} startWhy={startWhy} pending={pending} rollers={rollers} control={control} controls={controls} running={running} />
+    {controls && <Ob019Controls card={card} run={runState ? runState.run : undefined} pending={pending} onStartWhy={setStartWhy}
+      onControl={setControl} onRollers={setRollers} />}
     <Ob019SettingsPanel incoming={incoming} inventory={card.inventory} equipmentId={card.equipment_id} live={card.live} old={old}
-      pult={card.link.code === "port_busy"} onRun={setRunState} toolsWindow={toolsWindow} closeTools={() => setToolsWindow(null)} />
+      pult={card.link.code === "port_busy"} onRun={setRunState} onPending={setPending} />
+    <Ob019Connection card={card} />
   </>;
 }
 
