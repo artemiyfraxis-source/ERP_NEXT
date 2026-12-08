@@ -445,3 +445,25 @@ def test_a_storage_place_on_an_off_book_line_is_refused(shop):
 
     after = _return(factory, done, _line(off_book.id, back="1"))  # a defect of an off-book line is still recorded
     assert next(line for line in after.lines if line.id == off_book.id).defective_returned == Decimal("1")
+
+
+def test_return_to_stock_after_a_legacy_settled_return_adds_on_top_and_stays_capped(shop):
+    """A legacy «КБ Выдана» row settled the old way ends «Готово»; «Вернуть на склад» then adds to that return and the
+    cap is issued − everything settled before (review 08.12)."""
+    client, factory, lots = shop
+    legacy = _set_status(factory, _whole(factory, _kit(factory, lots)).id, FulfillmentStatus.ISSUED)
+    returned = client.post(f"/api/issues/{legacy.id}/returned", json={
+        "version": legacy.version, "return_location": "Стеллаж возврата"}).json()["request"]
+    settled = client.post(f"/api/issues/{legacy.id}/complete-return", json={"version": returned["version"], "lines": [
+        {"line_id": line["id"], "returned_good": "1"} for line in returned["lines"]]})
+    assert settled.status_code == 200, settled.text
+    done = _stored(factory, legacy.id)
+    assert done.status is FulfillmentStatus.DONE
+    line = next(item for item in done.lines if item.lot.grn == "FRX.26.0000001")  # 5 issued, 1 back already
+    before = _lot_state(factory, lots)
+
+    after = _return(factory, done, _line(line.id, good="4"))
+    assert next(item for item in after.lines if item.id == line.id).returned_good == Decimal("5")
+    assert _lot_state(factory, lots)["FRX.26.0000001"][1] == before["FRX.26.0000001"][1] - 4
+    with pytest.raises(FulfillmentValidationError, match="вернуть ещё"):
+        _return(factory, after, _line(line.id, good="1"))
