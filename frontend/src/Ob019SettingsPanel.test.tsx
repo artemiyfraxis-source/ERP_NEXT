@@ -107,7 +107,7 @@ function server({ control = CONTROL, plan = PLAN, wirePlan = WIRE_PLAN, refuse =
     if (url.includes("/transfer?wire=")) return json(state.wirePlan);
     if (url.includes("/transfer?")) return json(state.plan);
     if (url.endsWith("/transfer")) return json({ choices: [{ key: "g1:325", group_id: "g1", number: "ГР-0007", project: "708К.",
-      wire: "ПВАМ 0,35", length_mm: "325", quantity: "12", done: 4, marking_mode: "none", marking_text: null, strip_front_mm: 5, strip_back_mm: 5 }],
+      wire: "ПВАМ 0,35", length_mm: "325", quantity: "12", done: 4, marking_mode: "none", marking_text: null, strip_front_mm: "5", strip_back_mm: "6.5" }],
       wires: WIRES });
     return json(window);
   });
@@ -374,7 +374,7 @@ it("the queue lists the machine's cutting groups with strip, marking and pieces 
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   const row = await screen.findByRole("radio", { name: /ГР-0007 · 708К\. · ПВАМ 0,35/ });
   const label = row.closest("label")!;
-  expect(label).toHaveTextContent("5 / 5 мм");
+  expect(label).toHaveTextContent("5 / 6,5 мм");
   expect(label).toHaveTextContent("без маркировки");
   expect(label).toHaveTextContent("4 из 12 шт");
   expect(within(label).getByRole("progressbar", { name: "Сделано по группе" })).toHaveAttribute("aria-valuenow", "4");
@@ -640,20 +640,77 @@ it("queues machine length correction in one batch and never writes a recalculate
 });
 
 it("a strip correction stands the new strip on the drawing as a draft that waits for «Записать в станок…»", async () => {
-  const { posts } = server();
+  const { posts, state } = server({ runOpens: true });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await pickJob();
   await waitFor(() => expect(posts).toHaveLength(1));
   await waitFor(() => expect(screen.getByLabelText("Зачистка начала")).toHaveValue("5,40"), { timeout: 4000 });
   const answers = vi.mocked(globalThis.fetch).getMockImplementation()!;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
-    if (init?.method === "POST" && String(input).endsWith("/corrections")) return json({ items: [{ offset: "0,40", etk: [], written: "5,40", measured: "5,00" }] });
+    if (init?.method === "POST" && String(input).endsWith("/corrections")) return json({ items: [{ offset: "0,80", etk: [], written: "5,40", measured: "5,00" }] });
     return answers(input, init);
   });
-  fireEvent.change(await screen.findByLabelText("Зачистка начала: получилось, мм"), { target: { value: "5" } });
+  // The server's plan after the correction: ETK 5,00 + the new offset 0,80.
+  state.plan = { ...PLAN, rows: PLAN.rows.map((row) => row.key === "strip_front_mm" ? { ...row, offset: "0,80", value: "5,80" } : row) };
+  fireEvent.change(await screen.findByLabelText("Зачистка начала: получилось, мм"), { target: { value: "4,6" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
-  expect(await screen.findByText(/Зачистка начала: поправка \+0,40 мм/)).toBeInTheDocument();
+  expect(await screen.findByText(/Зачистка начала: поправка \+0,80 мм/)).toHaveTextContent("Зачистка начала 5,80 мм ждёт записи в станок");
+  expect(screen.getByLabelText("Зачистка начала")).toHaveValue("5,80");
+  expect(writeBar()).toHaveTextContent("Запишется в станок 1 изменение:");
+  expect(writeBar()).toHaveTextContent("Зачистка начала 5,40 → 5,80 мм");
   expect(posts.filter((post) => post.url.endsWith("/write"))).toHaveLength(0);
+  await writeBatch();
+  await waitFor(() => expect(posts.filter((post) => post.url.endsWith("/write"))).toHaveLength(1));
+  expect(posts.find((post) => post.url.endsWith("/write"))!.body.values).toEqual({ strip_front_mm: "5,80" });
+});
+
+it("after «Завершить» the finished job is not offered again: nothing stays picked and the queue is read again", async () => {
+  const { posts, gets, state } = server({ runOpens: true });
+  render(<Ob019SettingsPanel inventory="ОБ.019" equipmentId="u19" />);
+  await pickJob();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  const row = () => screen.getByRole("radio", { name: /ГР-0007/ });
+  await waitFor(() => expect(row()).toBeDisabled(), { timeout: 4000 });  // the run is on the machine
+  const reads = () => gets.filter((url) => url.endsWith("/transfer")).length;
+  const before = reads();
+  // The machine cut some: the run's poll reads the queue («сделано X из N») again.
+  state.run = { ...state.run!, done: 5, counter: 105, stage: "running" };
+  await waitFor(() => expect(reads()).toBeGreaterThan(before), { timeout: 5000 });
+  state.run = { ...state.run!, done: 12, counter: 112, stage: "closed", closed_at: "2026-11-20T02:00:00+01:00", machine_count: 12 };
+  const closedAt = reads();
+  await waitFor(() => expect(row()).toBeEnabled(), { timeout: 5000 });
+  await waitFor(() => expect(reads()).toBeGreaterThan(closedAt), { timeout: 5000 });
+  expect(row()).not.toBeChecked();
+  expect(screen.queryByText(/будет передано/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Нечего записывать" })).toBeDisabled();
+  expect(screen.getByText("выберите задание или провод")).toBeInTheDocument();
+}, 20000);
+
+it("«Запомнить для провода» of a job from an instruction waits for «Загрузить в станок»: the machine holds another wire", async () => {
+  server();
+  vi.spyOn(productionApi, "operationMachineActions").mockResolvedValue(incomingActions());
+  render(<Ob019SettingsPanel inventory="ОБ.019" equipmentId="u19" incoming={{ ...incoming, loadRequested: false }} />);
+  await screen.findByText(/ГР-0007 · ПВАМ 0,35 · длина/);
+  const remember = await screen.findByRole("button", { name: "Запомнить для ПВАМ 0,35" });
+  expect(remember).toBeDisabled();
+  expect(screen.getByText("сначала «Загрузить в станок»")).toBeInTheDocument();
+});
+
+it("a row whose plan failed to load can be picked again to retry", async () => {
+  const { gets } = server();
+  const answers = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  let fail = true;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (fail && String(input).includes("/transfer?")) { fail = false; gets.push(decodeURIComponent(String(input))); return json({ detail: "Сервер недоступен" }, 503); }
+    return answers(input, init);
+  });
+  render(<Ob019SettingsPanel inventory="ОБ.019" />);
+  const row = await screen.findByRole("radio", { name: /ГР-0007/ });
+  fireEvent.click(row);
+  expect(await screen.findByText(/Сервер недоступен/)).toBeInTheDocument();
+  fireEvent.click(row);
+  await waitFor(() => expect(gets.filter((url) => url.includes("/transfer?"))).toHaveLength(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать в станок…" })).toBeEnabled(), { timeout: 4000 });
 });
 
 it("derives the pull-off mode from the machine values and gives the pull-off for a mode", () => {
