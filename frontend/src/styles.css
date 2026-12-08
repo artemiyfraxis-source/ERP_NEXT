@@ -643,6 +643,24 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .return-from { display: flex; flex-wrap: wrap; gap: 6px; }
 .return-from button.on { border-color: var(--primary); color: var(--primary); }
 .move-actions { display: flex; justify-content: flex-end; gap: 10px; }
+/* «В готовую продукцию» у партии склада (перевод ошибочного прихода в ГП). */
+.misreceipt-window { display: grid; gap: 12px; }
+.misreceipt-window .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.misreceipt-window .page-head h2 { margin: 0; }
+.misreceipt-done { display: grid; gap: 8px; }
+.misreceipt-done h3 { margin: 0; }
+.misreceipt-window h3 { margin: 4px 0 -4px; font-size: 13px; font-weight: 600; }
+.misreceipt-what { margin: -6px 0 0; color: var(--muted-foreground); font-size: 13px; }
+.misreceipt-lots td input[type="number"] { width: 120px; text-align: right; font-variant-numeric: tabular-nums; }
+.misreceipt-lots td input[type="checkbox"] { width: auto; margin: 0; }
+.misreceipt-lots tr.muted td { color: var(--muted-foreground); }
+.misreceipt-plan { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); font-size: 13px; }
+.misreceipt-plan > div { display: contents; }
+.misreceipt-plan dt { color: var(--muted-foreground); }
+.misreceipt-plan dd { margin: 0; font-variant-numeric: tabular-nums; }
+.misreceipt-note { display: grid; gap: 4px; max-width: 640px; }
+.misreceipt-undo { display: grid; gap: 8px; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.misreceipt-undo p { margin: 0; font-size: 13px; }
 .move-dialog.wide { width: min(1040px, 100%); }
 .move-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .dialog-form { display: grid; gap: 12px; }

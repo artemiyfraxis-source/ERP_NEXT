@@ -98,7 +98,18 @@ _COUNT_LABELS = {
         "КБ, где «передано из запаса» не равно сумме передач в неё или ходам «transfer» журнала",
     "lot_transfers_move_mismatch": "передачи запаса в КБ, чей ход журнала не «transfer» той же КБ на те же штуки",
     "lot_transfers_over_taken": "передачи запаса, из которых строки отправок взяли больше переданного",
+    "misreceipt_lots_mismatch": "переводы ошибочного прихода в ГП, где Σ штук партий не равна штукам акта",
+    "misreceipt_undo_mismatch":
+        "переводы ошибочного прихода в ГП, где отмена и возвраты партий не сходятся (отменён без возврата или наоборот)",
+    "misreceipt_journal_kind_mismatch":
+        "партии переводов в ГП, чьё списание не «writeoff» или возврат не «return» в журнале СПИСАНИЯ",
 }
+
+# Перевод ошибочного прихода в ГП (0257): Σ партий = штукам перевода (= штукам акта по составному ключу); отменён ⇔ у
+# каждой партии есть возврат.
+MISRECEIPTS = "finished_goods_misreceipts"
+MISRECEIPT_LOTS = "finished_goods_misreceipt_lots"
+WRITEOFFS = "warehouse_writeoffs"
 
 # Акты приёмки ГП (0128) сверяются с журналом ГП.
 GOODS = "finished_goods"
@@ -271,6 +282,25 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
             counts["lot_transfers_over_taken"] = int(scalar(
                 f"SELECT count(*) FROM {q(LOT_TRANSFERS)} t WHERE {taken} > t.{q('quantity')} + {_EPS}"
             ))
+
+    if schema.has(MISRECEIPTS, "id", "quantity", "undone_at") and schema.has(
+            MISRECEIPT_LOTS, "misreceipt_id", "quantity", "writeoff_id", "return_id") and schema.has(WRITEOFFS, "id", "kind"):
+        lines = (f"COALESCE((SELECT sum(p.{q('quantity')}) FROM {q(MISRECEIPT_LOTS)} p"
+                 f" WHERE p.{q('misreceipt_id')} = h.{q('id')}), 0)")
+        counts["misreceipt_lots_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(MISRECEIPTS)} h WHERE abs(h.{q('quantity')} - {lines}) > {_EPS}"
+        ))
+        counts["misreceipt_undo_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(MISRECEIPTS)} h WHERE EXISTS (SELECT 1 FROM {q(MISRECEIPT_LOTS)} p"
+            f" WHERE p.{q('misreceipt_id')} = h.{q('id')} AND ((h.{q('undone_at')} IS NULL AND p.{q('return_id')} IS NOT NULL)"
+            f" OR (h.{q('undone_at')} IS NOT NULL AND p.{q('return_id')} IS NULL)))"
+        ))
+        counts["misreceipt_journal_kind_mismatch"] = int(scalar(
+            f"SELECT count(*) FROM {q(MISRECEIPT_LOTS)} p WHERE NOT EXISTS (SELECT 1 FROM {q(WRITEOFFS)} w"
+            f" WHERE w.{q('id')} = p.{q('writeoff_id')} AND w.{q('kind')} = 'writeoff')"
+            f" OR (p.{q('return_id')} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {q(WRITEOFFS)} w"
+            f" WHERE w.{q('id')} = p.{q('return_id')} AND w.{q('kind')} = 'return'))"
+        ))
 
     catalogs = {"ob": "equipment_machines", "ob_measuring": "equipment_measuring_units",
                 "ob_support": "equipment_support_units", "ob_applicators": "equipment_applicators",

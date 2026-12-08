@@ -40,6 +40,7 @@ import {
   type ColumnKey, type ColumnLayout, type TableKind,
 } from "./WarehouseColumns";
 import { loadPersonalViews, migrateLocalView, resetPersonalView, savePersonalView } from "./personalViews";
+import { MisreceiptToFinishedWindow } from "./MisreceiptToFinished";
 
 /** Номенклатура на партиях (a failing read = no chip, no action). */
 const LotItems = createContext<{ items: Record<string, ItemBrief>; reload: () => void }>({ items: {}, reload: () => undefined });
@@ -1481,7 +1482,7 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
 }) {
   const purposeText = usePurposeLabel();
   // Every action is a window over the stock, as the buttons on a SUPPLYMAP partition card (− / + / ✎ / История).
-  const [dialog, setDialog] = useState<"" | "writeoff" | "return" | "edit" | "history" | "item" | "link" | "label">("");
+  const [dialog, setDialog] = useState<"" | "writeoff" | "return" | "edit" | "history" | "item" | "link" | "label" | "finished">("");
   const close = () => setDialog("");
   const writtenOff = Number(lot.written_off) > 0;
   const passport = passportLine(lot);
@@ -1517,6 +1518,7 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
           <button className="secondary small" disabled={disabled} onClick={() => onMove(lot)}>{busy ? "Сохраняем…" : "Переместить"}</button>
           <button className="secondary small" disabled={disabled} onClick={() => setDialog("edit")}>✎ Правка</button>
           <button className="secondary small" title="Предпросмотр и печать этикетки ГРН" onClick={() => setDialog("label")}>Этикетка…</button>
+          <button className="secondary small" disabled={disabled} title="Приняли материалом по ошибке: списать и принять в КБ актом ГП" onClick={() => setDialog("finished")}>В готовую продукцию…</button>
         </>}
         {!readOnly && <button className="secondary small" disabled={disabled} onClick={() => setDialog("item")}>Позиция номенклатуры…</button>}
         {canLink && <button className="secondary small" title="Привязать к записи базы или создать запись" onClick={() => setDialog("link")}>В базу данных…</button>}
@@ -1532,6 +1534,7 @@ function LotCard({ lot, busy, disabled, mutate, onMove, history, readOnly, canLi
         <LotLabel key={lot.version} lotId={lot.id} />
         <div className="move-actions"><button type="button" className="secondary" onClick={close}>Закрыть</button></div>
       </LotDialog>}
+      {!readOnly && dialog === "finished" && <MisreceiptToFinishedWindow lotId={lot.id} close={close} onChanged={() => { void mutate(lot.id, async () => undefined); }} />}
       {!readOnly && dialog === "item" && <LotItemDialog lot={lot} brief={brief} onClose={close} onChanged={itemsCtx.reload} />}
     </article>
   );
