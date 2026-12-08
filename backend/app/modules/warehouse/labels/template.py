@@ -179,6 +179,8 @@ class Element(BaseModel):
     # QR: the light field around the symbol inside the box, in modules — 4 by the standard; 2 lets a short ГРН's code
     # fill a small box (the 58 × 30 design: a 21-module code beside a white margin and a wordmark above).
     quiet_modules: int = Field(default=4, ge=2, le=4)
+    # The designer's «глаз» (04.12.2026 render): kept in the template, not printed — hidden instead of deleted.
+    hidden: bool = False
 
     @field_validator("id")
     @classmethod
@@ -239,7 +241,7 @@ _NAMES = {
     "w_mm": "ширина", "h_mm": "высота", "font_mm": "высота букв", "bold": "жирный", "align": "выравнивание",
     "max_lines": "строк", "fit": "вписывание", "mono": "моноширинный", "invert": "белым по чёрному",
     "caption": "подпись", "caption_mm": "колонка подписи", "sub": "строка под текстом печати",
-    "ring": "текст по кругу", "quiet_modules": "свободное поле QR, модулей",
+    "ring": "текст по кругу", "quiet_modules": "свободное поле QR, модулей", "hidden": "скрыт",
 }
 
 

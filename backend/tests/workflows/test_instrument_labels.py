@@ -308,3 +308,19 @@ def test_agent_announces_qr_link_configuration(production_api, monkeypatch):
     monkeypatch.setenv("ERP_PASSPORT_SECRET", "test-only-passport-key-do-not-deploy-123456789")
     assert client.get(f"{BASE}/label-agent").json()["qr_link_enabled"] is True
     assert client.get(f"{BASE}/label-agent").json()["qr_warning"] == ""
+
+
+def test_designer_samples_offer_the_card_printed_last_and_one_without_measurements(production_api):
+    client, _ = production_api
+    item, sessions = setup(client)
+    assert client.post(f"{BASE}/{item['id']}/label", json={"copies": 1}).status_code == 200
+    warehouse = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)  # noqa: E731
+    listing = instrument_labels._instrument_samples(warehouse, "")
+    assert [(row["id"], row["group"], row["number"]) for row in listing if row["group"] == "recent"] == [
+        (item["id"], "recent", "СИ.034")]
+    assert any(row["group"] == "check" and "без замеров" in row["note"] for row in listing)
+    assert instrument_labels._instrument_samples(warehouse, "PPM") == []
+    content = instrument_labels._instrument_sample(warehouse, item["id"])
+    assert content.kind == "instrument" and content.value("inventory_number") == "СИ.034"
+    with pytest.raises(KeyError):
+        instrument_labels._instrument_sample(warehouse, "x")

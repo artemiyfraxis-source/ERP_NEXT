@@ -12,21 +12,25 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
 from sqlalchemy.orm import Session
 
 from app.shared.project_identity import display_grn_context
 from app.modules.shipping.infrastructure import (
-    FinishedGoodsActRow, FinishedGoodsStockLotRow, SqlAlchemyFinishedGoodsRepository,
+    FinishedGoodRow, FinishedGoodsActRow, FinishedGoodsStockLotRow, SqlAlchemyFinishedGoodsRepository,
 )
+from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.labels.layout import GrnLabelData
 from app.modules.warehouse.labels.template import LabelContent, intake_content
-from app.modules.warehouse.labels_application import PrintResult, label_settings, print_label
+from app.modules.warehouse.labels_application import (
+    SAMPLES_RECENT, PrintResult, SampleSource, label_settings, print_label, register_sample_source,
+)
 
 GOODS_WAREHOUSE = "ГП"  # склад готовой продукции — вторая часть строки «место · склад» на этикетке
 NOT_FOUND = "Акт приёмки с таким ГРН не найден"
@@ -103,3 +107,37 @@ def print_act_label(sessions: Callable[[], Session], warehouse_uow_factory: Call
         warehouse_uow_factory(), label.content, label_settings(warehouse_uow_factory()), copies, now,
         kind="lot", lot_id=label.act_id, created_by=created_by,
     )
+
+
+# «Пример» of the label designer (04.12.2026 render): real acts of the category — printed lately, the longest name.
+
+def _act_samples(uow_factory: Callable[[], object], category: str) -> list[dict]:
+    in_category = FinishedGoodsActRow.grn_category == category if category else FinishedGoodsActRow.grn_category.is_(None)
+    columns = (FinishedGoodsActRow.id, FinishedGoodsActRow.grn, FinishedGoodRow.project, FinishedGoodRow.item_index,
+               FinishedGoodRow.name)
+    with uow_factory() as uow:
+        session = uow.session
+        joined = (select(*columns, func.max(LabelJobRow.created_at))
+                  .join(FinishedGoodRow, FinishedGoodRow.id == FinishedGoodsActRow.finished_good_id)
+                  .join(LabelJobRow, LabelJobRow.lot_id == FinishedGoodsActRow.id)
+                  .where(LabelJobRow.kind == "lot", in_category).group_by(*columns)
+                  .order_by(func.max(LabelJobRow.created_at).desc()).limit(SAMPLES_RECENT))
+        longest = session.execute(select(*columns, literal(None))
+                                  .join(FinishedGoodRow, FinishedGoodRow.id == FinishedGoodsActRow.finished_good_id)
+                                  .where(in_category).order_by(func.length(FinishedGoodRow.name).desc(),
+                                                               FinishedGoodsActRow.grn).limit(1)).all()
+
+        def row(found, group: str, note: str = "") -> dict:
+            _id, grn, project, item_index, name, at = found
+            return {"id": grn, "number": grn, "group": group, "note": note, "at": at.isoformat() if at else None,
+                    "text": " · ".join(part for part in (f"{project} {item_index}".strip(), name) if part)}
+        return ([row(found, "recent") for found in session.execute(joined).all()]
+                + [row(found, "check", f"самое длинное наименование ({len(found[4])} зн.)") for found in longest])
+
+
+def _act_sample(uow_factory: Callable[[], object], grn: str) -> LabelContent:
+    with uow_factory() as uow:
+        return act_label_data(lambda: nullcontext(uow.session), grn).content
+
+
+register_sample_source("intake", SampleSource(listing=_act_samples, content=_act_sample))

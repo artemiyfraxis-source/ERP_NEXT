@@ -437,7 +437,10 @@ def _draw_rule(canvas: _Canvas, element: Element) -> None:
 
 
 def render(template: LabelTemplate, content: LabelContent, settings: PrintSettings) -> LabelLayout:
-    """The label in printer dots, at the settings' size and dpi. ValueError — a code does not fit its element."""
+    """The label in printer dots, at the settings' size and dpi. ValueError — a code does not fit its element.
+    A hidden element (the designer's «глаз») is neither drawn nor checked."""
+    if any(element.hidden for element in template.elements):
+        template = template.model_copy(update={"elements": [element for element in template.elements if not element.hidden]})
     if content.category:
         from .template import check_template
         from .template import format_key
