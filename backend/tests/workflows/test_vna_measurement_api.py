@@ -633,3 +633,14 @@ def test_p3_heartbeat_capability_shape_is_persisted_without_reinterpretation(env
         capability = session.get(VnaControlRow, ("pc-1", SERIAL))
         assert capability.version == 1 and capability.methods == methods
         assert control_capability(session, "pc-1", env[2].now) == methods
+
+
+def test_a_band_above_the_stand_top_is_refused_by_the_old_sessions_api(env, monkeypatch):
+    """Ревью #1261: полосу нормы выше предела стенда (03.12.2026) меряет только рабочее место ВАЦ, которое пишет предел
+    в запись; старый API сеансов отказывает, а не записывает неполный замер браком."""
+    plan = deepcopy(env[5])
+    plan["profile"]["stand_top_mhz"] = 18000.0
+    monkeypatch.setattr(api, "vna_plan", lambda *args: deepcopy(plan))
+    response = create(env)
+    assert response.status_code in (409, 422), response.text
+    assert "предела стенда" in response.text

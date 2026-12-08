@@ -30,7 +30,7 @@ from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from .traceability import SerialStatus
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
-from .vna_profiles import stand_limit_note
+from .vna_profiles import stand_limit_note, stand_note_of
 
 if TYPE_CHECKING:
     from .quality import QualityUnitOfWork
@@ -861,6 +861,8 @@ def border_decision(
     reason = (f"Решение контролёра: {BORDER_DECISION_TEXT[accept]} — перемер тоже на границе допуска "
               f"(КСВН {_vswr_text(latest.max_vswr)} на {_mhz_text(latest.max_vswr_mhz)} МГц, норма {limit}"
               + (f", разброс {spread_text(repeat_spread(done))}" if repeat_spread(done) is not None else "") + ")")
+    if stand_note := stand_note_of(latest.file_meta):   # 03.12.2026: the decision keeps «выше … не проверяется»
+        reason += "; " + stand_note
     decision = VswrMeasurement(
         id=uuid4(), serial_id=serial.id, attempt=uow.vswr.next_attempt(serial.id), instrument_id=latest.instrument_id,
         band_from_mhz=latest.band_from_mhz, band_to_mhz=latest.band_to_mhz, max_vswr=latest.max_vswr,
@@ -924,6 +926,8 @@ def confirm_pass(
         raise KeyError(f"VSWR measurement not found: {latest.id}")
     why = latest.file_meta[CONFIRMATION_KEY]
     verdict_reason = f"Подтверждение контролёра: {text} ({why})"
+    if stand_note := stand_note_of(latest.file_meta):   # 03.12.2026: the decision keeps «выше … не проверяется»
+        verdict_reason += "; " + stand_note
     confirmed = VswrMeasurement(
         id=uuid4(), serial_id=serial.id, attempt=uow.vswr.next_attempt(serial.id), instrument_id=latest.instrument_id,
         band_from_mhz=latest.band_from_mhz, band_to_mhz=latest.band_to_mhz, max_vswr=latest.max_vswr,

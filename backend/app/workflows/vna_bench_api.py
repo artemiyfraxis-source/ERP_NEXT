@@ -4607,7 +4607,8 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     measurement = record_vswr(RecordVswrCommand(
         task_id=UUID(item["task_id"]), position=item["product_position"], instrument_id=row.instrument_id, file_name="",
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
-        loss_norm_db=measured_loss_norm(assembly["norm"]),
+        # Above the stand's top (03.12.2026) the loss is judged against its norm at the top measured, as the passport.
+        loss_norm_db=measured_loss_norm(assembly["norm"], top_mhz=assembly.get("stand_top_mhz")),
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "", confirmation_required=held,
         stand_top_mhz=Decimal(str(assembly["stand_top_mhz"])) if assembly.get("stand_top_mhz") else None,

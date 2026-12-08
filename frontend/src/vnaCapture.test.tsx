@@ -476,3 +476,19 @@ it("opens at once with the analyser used last time but waits for «Снять т
   expect(screen.getByLabelText("Средство измерений")).toHaveValue("planar");
   expect(vnaCaptureApi.start).not.toHaveBeenCalled();
 });
+
+// Ревью #1261: замер до предела стенда (03.12.2026) — заметка видна текстом под итогом, не только во всплывающей подсказке,
+// и её не вытесняет текст решения «выше нормы на …, в пределах U ВАЦ».
+it("shows «Выше 18 ГГц не проверяется — предел стенда» as visible text under the saved result", async () => {
+  vi.mocked(productionApi.uploadVswr).mockResolvedValue({ position: 1, measurement: {
+    id: "measure", verdict: "pass", verdict_name: "Годно", max_vswr: 1.81, max_vswr_mhz: 150, norm_vswr_max: 1.8, attempt: 1,
+    decision: { status: "pass", uncertainty: 0.03, text: "выше нормы на 0,01, в пределах U ВАЦ ±0,03" },
+    file_meta: { stand_top_mhz: 18000, stand_note: "Выше 18 ГГц не проверяется — предел стенда" },
+    trace: [{ mhz: 100, vswr: 1.5 }, { mhz: 200, vswr: 1.4 }], band_mhz: [100, 200],
+  } as unknown as VswrMeasurement });
+  await open(); chooseInstrument();
+  await screen.findByText("Выбран файл: vna.s1p", {}, { timeout: 3000 });
+  await waitFor(() => expect(uploadButton()).toBeEnabled());
+  fireEvent.click(uploadButton());
+  expect(await screen.findByRole("note")).toHaveTextContent("Выше 18 ГГц не проверяется — предел стенда");
+});

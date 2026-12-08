@@ -445,3 +445,36 @@ def test_a_pass_held_for_the_controller_is_not_ready_and_confirm_needs_a_reason(
     assert added == [confirmed] and events[0].event_type == "production.vswr_pass_confirmed"
     assert events[0].details["reason"] == "проверен по паспорту"
     assert acceptance_problems(review, confirmed) == []
+
+
+def test_the_stand_limit_note_stays_in_the_controllers_decision_and_the_batch_passport_row():
+    """Ревью #1261: «выше 18 ГГц не проверяется — предел стенда» — и в причине подтверждения контролёра, и в строке
+    паспорта на партию (`batch_passport._vswr_rows`)."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.production.traceability import SerialStatus
+    from app.modules.production.vswr import CONFIRMATION_KEY, VswrMeasurement, confirm_pass
+    from app.shared.identity import Actor
+    from app.workflows.batch_passport import _vswr_rows
+
+    serial = SimpleNamespace(id=uuid4(), status=SerialStatus.IN_PROGRESS, serial_number="ПЗ-1-0001")
+    held = VswrMeasurement(
+        id=uuid4(), serial_id=serial.id, attempt=1, instrument_id=uuid4(), band_from_mhz=Decimal(1),
+        band_to_mhz=Decimal(18000), max_vswr=Decimal("1.31"), max_vswr_mhz=Decimal(17200), norm={}, norm_vswr_max=Decimal("1.45"),
+        verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="Выше 18 ГГц не проверяется — предел стенда",
+        inspector_id=uuid4(), inspector_name="К", measured_at=datetime(2026, 12, 8, tzinfo=timezone.utc), file_name="a.s2p",
+        points=2, complete=True, file_meta={CONFIRMATION_KEY: "замер через переход СИ.054", "stand_top_mhz": 18000.0,
+                                            "stand_note": "Выше 18 ГГц не проверяется — предел стенда"})
+    added = []
+    vswr = SimpleNamespace(lock_task=lambda _task: None, latest_for_serial=lambda _id: held,
+                           file=lambda _id: ("a.s2p", b"x"), next_attempt=lambda _id: 2,
+                           add=lambda item, _content: added.append(item))
+    uow = SimpleNamespace(vswr=vswr, serials=SimpleNamespace(by_position=lambda _task, _pos: serial),
+                          audit=SimpleNamespace(add=lambda _event: None), outbox=SimpleNamespace(add=lambda _m: None))
+    confirmed = confirm_pass(uuid4(), 1, "проверен по паспорту", Actor(id=uuid4(), name="Контролёр", department="ОТК"),
+                             datetime(2026, 12, 8, tzinfo=timezone.utc), uow)
+    assert confirmed.verdict_reason.endswith("; выше 18 ГГц не проверяется — предел стенда")
+    [row] = [item for item in _vswr_rows("FRX.70К.26.20.1", confirmed, {}) if item["kind"] == "vswr"]
+    assert row["criterion"].endswith("; выше 18 ГГц не проверяется — предел стенда") and row["result"] == "pass"

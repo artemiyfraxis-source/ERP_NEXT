@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
+from app.modules.production.vna_profiles import stand_note_of
 from app.shared.clock import moscow_now
 from app.shared.fraxis_document import LOGO, REQUISITES
 from app.shared.public_passport_limits import PassportLimitsUnavailable, PublicPassportLimits
@@ -199,6 +200,8 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         "norm": norm_text(norm), "band": _band(norm.get("band_mhz")),
         "measured": measured_text(passport) if (check or sample_measured) else "",
         "measured_band": _band(measurement.get("band_mhz")),
+        # 03.12.2026: measured up to the stand's top — said next to the verdict and the measured band.
+        "stand_note": stand_note_of(measurement.get("file_meta")) if check else "",
         "decision": decision, "date": date, "passed": bool(check and check.get("verdict") == "pass")
         or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
         "instrument": instrument_text(check.get("instrument")) if check else "",
@@ -279,7 +282,8 @@ def _rows(rows) -> str:
 def _vswr_body(view: Mapping[str, Any]) -> list[str]:
     """Приёмка сборки по замеру: решение, дата и СИ; КСВН — норма, измерено, полоса и график."""
     if view["decision"]:
-        parts = [f'<p class="verdict">{escape(view["decision"])}</p>',
+        note = f' <span class="note">({escape(view["stand_note"])})</span>' if view.get("stand_note") else ""
+        parts = [f'<p class="verdict">{escape(view["decision"])}{note}</p>',
                  '<table class="fields"><tbody>',
                  _rows((("Дата решения", view["date"]), ("Средство измерений", view["instrument"]))),
                  '</tbody></table>']
@@ -288,7 +292,8 @@ def _vswr_body(view: Mapping[str, Any]) -> list[str]:
     parts += ['<h2>КСВН</h2><table class="values"><thead><tr><th>Параметр</th><th>Норма</th><th>Измерено</th></tr></thead><tbody>',
               f'<tr><td>КСВН</td><td>{escape(view["norm"])}</td><td>{escape(view["measured"] or "—")}</td></tr>']
     if view["band"] or view["measured_band"]:
-        parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(view["measured_band"])}</td></tr>')
+        measured_band = "; ".join(filter(None, (view["measured_band"], view.get("stand_note") or "")))
+        parts.append(f'<tr><td>Диапазон частот</td><td>{escape(view["band"] or "—")}</td><td>{escape(measured_band)}</td></tr>')
     parts += ['</tbody></table>', _svg(view["series"], view["norm_max"])]
     return parts
 

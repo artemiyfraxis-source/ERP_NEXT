@@ -16,6 +16,13 @@ def stand_limit_note(top_mhz: float) -> str:
     return f"Выше {top_mhz / 1000:g} ГГц не проверяется — предел стенда".replace(".", ",")
 
 
+def stand_note_of(file_meta) -> str:
+    """The note of a measurement taken up to the stand's top, ready to follow «; » in a document line («выше 18 ГГц не
+    проверяется — предел стенда»); "" — measured over the whole norm band."""
+    note = str((file_meta or {}).get("stand_note") or "") if isinstance(file_meta, dict) else ""
+    return note[:1].lower() + note[1:]
+
+
 def _number(value):
     try:
         result = float(value) if not isinstance(value, bool) else math.nan

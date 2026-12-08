@@ -462,3 +462,15 @@ def test_831k_loss_norms_with_the_typical_crimp_sma_default():
 @pytest.mark.parametrize(("raw", "shown"), [(1.714, 1.70), (1.661, 1.65), (1.725, 1.75), (1.6749, 1.65)])
 def test_the_variant_b_norm_rounds_to_the_nearest_0_05(raw, shown):
     assert norm_step(raw) == shown
+
+
+def test_the_loss_norm_of_a_band_above_the_stand_is_taken_at_the_stand_top():
+    """Ревью #1261: КБ до 26,5 ГГц меряется до 18 ГГц (03.12.2026) — затухание судится по норме на 18 ГГц, как в паспорте,
+    а не по норме верха полосы нормы (на ~20 % мягче)."""
+    from app.modules.references.coax_vswr import assembly_loss_norm, measured_loss_norm
+
+    norm = {"bandMhz": [1, 26500], "lengthM": 1, "ends": [{}, {}],
+            "cable": {"name": "RG-405", "attenuationMax": [[1000, 0.5], [18000, 2.0], [26500, 2.5]]}}
+    at_norm_top, at_stand = measured_loss_norm(norm), measured_loss_norm(norm, top_mhz=18000)
+    assert at_stand is not None and at_norm_top is not None and at_stand < at_norm_top
+    assert float(at_stand) == assembly_loss_norm(norm, 18000)["lossMaxDb"]

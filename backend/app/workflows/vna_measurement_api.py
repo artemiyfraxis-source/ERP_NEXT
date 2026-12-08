@@ -121,6 +121,10 @@ def create_session(payload: StartInput, principal: Person, now: Now, factory: Fa
                         factory, techcards_factory, refs_factory)
         if (plan["status"] == "qualified" or plan["chains"]["status"] == "qualified") and not payload.qualification_reason.strip():
             raise ValueError("Для квалифицированного метода укажите причину согласования; автоматическая приёмка запрещена")
+        if plan["profile"].get("stand_top_mhz"):
+            # 03.12.2026: a band above the stand's top is measured only on the bench, which records the limit with it.
+            raise ValueError("Полоса нормы выше предела стенда — такую КБ меряют на рабочем месте ВАЦ (запись с пометкой "
+                             "«выше 18 ГГц не проверяется»)")
         profile = resolved_profile(plan, payload.overrides)
         with factory() as uow:
             if uow.session.get(ScanAgentRow, payload.agent_id) is None:
