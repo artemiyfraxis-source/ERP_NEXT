@@ -358,6 +358,7 @@ def seeded_app(engine, resources=None):
             "instrument_id": instrument["id"], "file_id": file.json()["file"]["id"], "operation_key": "1",
             "session_id": str(UUID(int=99)), "item_id": "none",  # the bench passport of a session that does not exist: 404
             "group_id": str(UUID(int=98)),  # cutting group assign-options of a group that does not exist: 404
+            "serial_id": str(UUID(int=97)),  # ОТК defect catalogue of an item that does not exist: 404
         }
     finally:
         app.dependency_overrides.pop(authenticated_principal, None)

@@ -72,7 +72,7 @@ from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
 from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
-from .qc_batch_accept import BatchDefectInput, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
+from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
 
@@ -723,7 +723,7 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
 
 @router.get("/qc/items/{serial_id}/defect-catalogue")
 def qc_item_defect_catalogue(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_principal)], now: Now,
-                             factory: Factory, techcards: Techcards, refs: Refs) -> dict:
+                             factory: ReadFactory, techcards: Techcards, refs: Refs) -> dict:
     """Дефекты СТО для окна «Брак» изделия — тот же список и быстрые кнопки, что в «Принять партию»."""
     _serial_, _task_, plan, context, _checklist_ = _prepared(serial_id, now, factory, techcards, refs)
     continuity = any(check["kind"] == "continuity" for check in plan["checks"])
