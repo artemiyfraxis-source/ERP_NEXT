@@ -950,8 +950,10 @@ export interface FulfillmentScanResult {
   /** Проект, куда встала партия — для «отменить скан». */
   project?: string; kb: string; reserved: string | number;
   remaining: string | number; waiting_kb: string | null; waiting_kb_need: string | number | null; unit: string;
-  /** Привязки скана (с тем, что взято из «Со склада» и резерва техкарты) — отправляются назад без изменений. */
+  /** Привязки скана — для показа; «отменить» шлёт только `scan_id` и версии, взятое сервер читает из записи скана. */
   bindings: unknown[]; versions: Record<string, number>;
+  /** Id записи скана на сервере — по нему идёт «отменить скан». */
+  scan_id?: string | null;
 }
 /** «На складе найдено» по проектам доски: счётчики групп и найденные строки (карточка считает свои). */
 export interface FulfillmentFoundBrief {
@@ -4305,15 +4307,16 @@ export const fulfillmentApi = {
   found: (project: string) => api<FulfillmentFound>(`/api/issues/projects/${encodeURIComponent(project)}/found`),
   /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
   foundMany: (projects: string[], signal?: AbortSignal) =>
-    api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?projects=${encodeURIComponent(projects.join(","))}`, { signal }),
+    api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),
   /** «Скан ГРН»: партия по коду этикетки встаёт в резерв позиции проекта, которой подходит. */
   scanGrn: (project: string, code: string, versions?: Record<string, number>) =>
     api<FulfillmentScanResult>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn`, { method: "POST", body: JSON.stringify({ code, versions }) }),
   /** «Скан ГРН» с доски: сервер сам выбирает проект и берёт текущие версии заявок; `project` в ответе — для отмены. */
   scanGrnAny: (code: string) =>
     api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code }) }),
-  undoScan: (project: string, bindings: unknown[], versions: Record<string, number>) =>
-    api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ bindings, versions }) }),
+  /** «Отменить скан»: id скана и версии заявок после него; что скан привязал и забрал, сервер читает сам. */
+  undoScan: (project: string, scanId: string, versions: Record<string, number>) =>
+    api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ scan_id: scanId, versions }) }),
   /** «Набрать найденное» / «Назначить отмеченные»: резерв найденных позиций; без line_ids — всех найденных проекта. */
   bindFound: (project: string, lineIds?: string[], versions?: Record<string, number>) =>
     api<{ reserved_positions: number; partial_positions?: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/bind-found`, {

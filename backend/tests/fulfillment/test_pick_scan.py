@@ -196,7 +196,7 @@ def test_undo_releases_every_binding_of_the_scan(env):
     item = lot(factory, "FRX.26.0000008", "40")
     result = pick_scan(PROJECT, "FRX.26.0000008", KEEPER, NOW, factory)
 
-    undone = undo_pick(UndoPickCommand(PROJECT, result.bindings, result.versions, KEEPER, NOW), factory)
+    undone = undo_pick(UndoPickCommand(PROJECT, result.scan_id, result.versions, KEEPER, NOW), factory)
 
     assert {str(request.id) for request in undone} == {first["id"], second["id"]}
     assert reserved_on(factory, item.id) == Decimal("0")
@@ -212,4 +212,4 @@ def test_undo_refuses_after_the_request_changed(env):
     stale = {request_id: version - 1 for request_id, version in result.versions.items()}
 
     with pytest.raises(ConcurrentFulfillmentUpdate):
-        undo_pick(UndoPickCommand(PROJECT, result.bindings, stale, KEEPER, NOW), factory)
+        undo_pick(UndoPickCommand(PROJECT, result.scan_id, stale, KEEPER, NOW), factory)

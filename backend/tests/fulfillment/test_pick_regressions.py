@@ -8,6 +8,8 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
+
 from app.modules.fulfillment.application import HoldKitReserveCommand, hold_kit_reserve
 from app.modules.procurement.domain import ProcurementStatus, StockCover
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
@@ -45,11 +47,15 @@ def _cover(sessions, factory, item: StockLot, quantity: str, *, project: str = P
         uow.procurement.add(line)
         uow.stock_covers.add(cover)
         uow.commit()
+    _bump_reserve(factory, item.id, quantity)
+    return cover.id
+
+
+def _bump_reserve(factory, lot_id, quantity: str) -> None:
     with factory() as uow:
-        stored = uow.warehouse.get(item.id)
+        stored = uow.warehouse.get(lot_id)
         uow.warehouse.add(replace(stored, reserved=stored.reserved + Decimal(quantity), version=stored.version + 1))
         uow.commit()
-    return cover.id
 
 
 def _cover_state(sessions, cover_id):
@@ -190,7 +196,7 @@ def test_undo_gives_the_techcard_reserve_back(env):
     assert (reserved_on(factory, item.id), _kit_reserves(factory)["КБ1"].quantity) == (Decimal("10"), Decimal("6"))
 
     response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
 
     assert response.status_code == 200, response.text
@@ -210,7 +216,7 @@ def test_undo_gives_the_procurement_cover_back_and_frees_only_the_rest(env):
     assert (reserved_on(factory, item.id), _cover_state(sessions, cover_id)) == (Decimal("8"), (Decimal("0"), Decimal("5")))
 
     response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
 
     assert response.status_code == 200, response.text
@@ -232,7 +238,7 @@ def test_undo_is_all_or_nothing(env):
     assert manual.status_code == 200, manual.text
 
     response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
 
     assert response.status_code == 409
@@ -247,27 +253,187 @@ def test_undo_refuses_bindings_of_another_project(env):
     scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000524"}).json()
 
     response = client.post("/api/issues/projects/999К.1/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
 
     assert response.status_code == 422
     assert reserved_on(factory, item.id) == Decimal("10")
 
 
-def test_undo_refuses_a_takeover_the_request_never_made(env):
-    client, factory, _sessions = env
-    item = lot(factory, "FRX.26.0000525", "10")
-    _hold(factory, item.id, "КБ1", "3")
-    kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+def test_undo_ignores_what_the_screen_says_was_taken(env):
+    """The scan bound L2 from FREE stock; a forged undo claims L2 took the cover L1 consumed by hand. The server reads
+    what was taken only from the scan's record: the cover stays consumed, the lot's РЕЗЕРВ loses exactly L2's part."""
+    client, factory, sessions = env
+    item = lot(factory, "FRX.26.0000525", "8")
+    cover_id = _cover(sessions, factory, item, "5")
+    request = kit(client, "КБ1", (ARTICLE, "Контакт", "5"), (ARTICLE, "Контакт", "3"))
+    first = request["lines"][0]["id"]
+    manual = client.post(f"/api/issues/{request['id']}/lines/{first}/bind", json={
+        "version": request["version"], "lot_id": str(item.id),
+    })
+    assert manual.status_code == 200, manual.text
     scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000525"}).json()
-    forged = [{**scan["bindings"][0], "taken": [{**scan["bindings"][0]["taken"][0], "quantity": "4"}]}]
+    assert scan["bindings"][0]["taken"] == []
+    forged = [{**scan["bindings"][0], "taken": [{"source": "cover", "reserve_id": str(cover_id), "quantity": "3"}]}]
 
     response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": forged, "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"], "bindings": forged,
     })
 
-    assert response.status_code == 409
-    assert _kit_reserves(factory)["КБ1"].quantity == 0  # nothing written
+    assert response.status_code == 200, response.text
+    assert _cover_state(sessions, cover_id) == (Decimal("0"), Decimal("5"))  # not revived by the forged claim
+    assert reserved_on(factory, item.id) == Decimal("5")  # L1 still holds its 5, L2's 3 is free again
+    assert [line.reserved for line in lines_of(factory, request["id"])] == [Decimal("5"), Decimal("0")]
+
+
+def test_undo_needs_the_servers_scan_record(env):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+    item = lot(factory, "FRX.26.0000526", "10")
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000526"}).json()
+
+    without_id = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "bindings": scan["bindings"], "versions": scan["versions"],
+    })
+    unknown = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": str(uuid4()), "versions": scan["versions"],
+    })
+
+    assert (without_id.status_code, unknown.status_code) == (422, 422)
+    assert reserved_on(factory, item.id) == Decimal("4")
+
+
+def test_second_undo_of_one_scan_is_409_even_with_fresh_versions(env):
+    client, factory, sessions = env
+    item = lot(factory, "FRX.26.0000527", "20")
+    cover_id = _cover(sessions, factory, item, "5")
+    request = kit(client, "КБ1", (ARTICLE, "Контакт", "8"))
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000527"}).json()
+    first = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
+    })
+    assert first.status_code == 200, first.text
+    # The line is bound again by hand; the same scan's undo must not take that binding off.
+    fresh = first.json()["requests"][0]
+    again_bound = client.post(f"/api/issues/{request['id']}/lines/{fresh['lines'][0]['id']}/bind", json={
+        "version": fresh["version"], "lot_id": str(item.id),
+    })
+    assert again_bound.status_code == 200, again_bound.text
+    held = reserved_on(factory, item.id)
+
+    second = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": scan["scan_id"], "versions": {request["id"]: again_bound.json()["request"]["version"]},
+    })
+
+    assert second.status_code == 409
+    assert second.json()["detail"] == "Скан уже отменён — обнови экран"
+    assert reserved_on(factory, item.id) == held
+
+
+def test_undo_frees_the_cover_part_of_a_procurement_line_cancelled_after_the_scan(env):
+    from app.modules.procurement.application import (
+        OfflineAction, ProcurementOfflineCommand, set_procurement_offline_status,
+    )
+
+    client, factory, sessions = env
+    item = lot(factory, "FRX.26.0000528", "20")
+    source = _request("Контакт", "10", article=ARTICLE, project=PROJECT)
+    line = replace(_line(source, "10", ProcurementStatus.IN_WORK), stock_covered=Decimal("5"), buyer=None)
+    cover = StockCover(
+        id=uuid4(), line_id=line.id, legacy_id=line.legacy_id, project_reference=PROJECT, lot_id=item.id,
+        warehouse=item.warehouse, grn=item.grn, package=item.package, storage_location=item.storage_location,
+        unit=item.unit, quantity=Decimal("5"), created_at=NOW, created_by="Закупщик",
+    )
+    with SqlAlchemyProcurementUnitOfWork(sessions) as uow:
+        uow.procurement.add(line)
+        uow.stock_covers.add(cover)
+        uow.commit()
+    _bump_reserve(factory, item.id, "5")
+    kit(client, "КБ1", (ARTICLE, "Контакт", "5"))
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000528"}).json()
+    assert scan["bindings"][0]["taken"] == [{"source": "cover", "reserve_id": str(cover.id), "quantity": "5"}]
+    with SqlAlchemyProcurementUnitOfWork(sessions) as uow:
+        current = uow.procurement.get(line.id)
+    set_procurement_offline_status(ProcurementOfflineCommand(
+        line_id=line.id, expected_version=current.version, action=OfflineAction.CANCEL, actor=KEEPER, now=NOW,
+    ), SqlAlchemyProcurementUnitOfWork(sessions))
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert _cover_state(sessions, cover.id) == (Decimal("0"), Decimal("5"))  # the cancelled line holds nothing
+    assert reserved_on(factory, item.id) == Decimal("0")  # the part went to free stock
+
+
+class _Techcards:
+    def __init__(self, kitset):
+        self.kitsets = type("Kitsets", (), {"get": staticmethod(lambda project: kitset)})()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _spec(item, *, picked: bool):
+    from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kitset
+
+    chosen = KitLot(lot_id=item.id, warehouse=item.warehouse, grn=item.grn) if picked else None
+    return Kitset(
+        project=PROJECT, customer="АО «Заказчик»", calc_source="calc:1",
+        assemblies=(KitAssembly("КБ1", "Жгут", Decimal("1"), (
+            KitComponent(ARTICLE, "Контакт", per_unit=Decimal("4"), lot=chosen),
+        )),),
+        updated_at=NOW, updated_by="Технолог", created_at=NOW,
+    )
+
+
+@pytest.mark.parametrize("picked", [True, False])
+def test_undo_gives_the_techcard_reserve_back_only_while_the_spec_row_asks_for_the_lot(env, monkeypatch, picked):
+    from app.main import app
+
+    client, factory, _sessions = env
+    item = lot(factory, "FRX.26.0000529", "10")
+    _hold(factory, item.id, "КБ1", "4")
+    kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000529"}).json()
+    assert _kit_reserves(factory)["КБ1"].quantity == 0
+    # After the scan the technologist cleared the row's ГРН (picked=False) — or left it (picked=True).
+    monkeypatch.setattr(app.state, "techcards_uow_factory", lambda: _Techcards(_spec(item, picked=picked)), raising=False)
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
+    })
+
+    assert response.status_code == 200, response.text
+    reserve = _kit_reserves(factory)["КБ1"]
+    if picked:
+        assert (reserve.quantity, reserve.consumed) == (Decimal("4"), Decimal("0"))
+        assert reserved_on(factory, item.id) == Decimal("4")  # the techcard holds it again
+    else:
+        assert (reserve.quantity, reserve.consumed) == (Decimal("0"), Decimal("4"))  # not revived
+        assert reserved_on(factory, item.id) == Decimal("0")
+
+
+def test_undo_frees_a_techcard_reserve_released_after_the_scan(env):
+    client, factory, _sessions = env
+    item = lot(factory, "FRX.26.0000530", "10")
+    _hold(factory, item.id, "КБ1", "6")
+    kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000530"}).json()
+    _hold(factory, None, "КБ1", "0")  # the row's ГРН cleared: its active reserve (2 left) is released
+    assert _kit_reserves(factory)["КБ1"].released_at is not None
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert _kit_reserves(factory)["КБ1"].quantity == 0
+    assert reserved_on(factory, item.id) == Decimal("0")
 
 
 # ── 4. Скан с доски — текущие версии ────
@@ -356,6 +522,40 @@ def test_board_scan_prefers_the_project_holding_the_lot_and_names_it(env):
     assert body["message"] == "FRX.26.0000002 → 728К.2 КБ5: 52 шт"
 
 
+def test_board_scan_refuses_a_lot_held_whole_by_another_kb_of_the_waiting_project(env):
+    client, factory, _sessions = env
+    item = lot(factory, "FRX.26.0000911", "10")
+    _hold(factory, item.id, "КБ2", "10")  # КБ2's techcard holds the whole lot; ДОСТУПНО 0
+    ours = kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+    other = kit(client, "КБ1", (ARTICLE, "Контакт", "4"), project="900К.1")
+
+    board = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000911"})
+    window = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000911"})
+
+    detail = f"FRX.26.0000911 ({ARTICLE}): партию держит резерв КБ2 проекта {PROJECT} — подберите вручную"
+    assert (board.status_code, board.json()["detail"]) == (422, detail)
+    assert (window.status_code, window.json()["detail"]) == (422, detail)
+    assert lines_of(factory, ours["id"])[0].reserved == lines_of(factory, other["id"])[0].reserved == 0
+    assert _kit_reserves(factory)["КБ2"].quantity == Decimal("10")
+
+
+def test_another_kbs_reserve_does_not_make_the_project_hold_the_lot(env):
+    client, factory, sessions = env
+    item = lot(factory, "FRX.26.0000912", "10")
+    _hold(factory, item.id, "КБ2", "6")  # КБ2 of 728К.2 holds part; its КБ1 waits but holds nothing
+    kit(client, "КБ1", (ARTICLE, "Контакт", "4"))
+    early = kit(client, "КБ1", (ARTICLE, "Контакт", "4"), project="900К.1")
+    anna = _user(sessions, "Анна Монтажник")
+    _launch(sessions, "КБ1", datetime(2026, 12, 14, 8), anna)
+    _launch(sessions, "КБ1", datetime(2026, 12, 9, 8), anna, project="900К.1")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000912"})
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["project"], response.json()["bindings"][0]["request_id"]) == ("900К.1", early["id"])
+    assert _kit_reserves(factory)["КБ2"].quantity == Decimal("6")
+
+
 # ── 10. Пакетный «найдено» ────
 
 
@@ -365,7 +565,9 @@ def test_batched_found_reads_many_projects_like_the_window(env):
     theirs = kit(client, "КБ1", (ARTICLE, "Контакт", "5"), project="900К.1")
     lot(factory, "FRX.26.0000551", "6")
 
-    response = client.get("/api/issues/found", params={"projects": f"{PROJECT},900К.1,111К.1"})
+    response = client.get("/api/issues/found", params=[
+        ("project", PROJECT), ("project", "900К.1"), ("project", "111К.1"), ("project", "12К,1"),
+    ])
 
     assert response.status_code == 200, response.text
     projects = response.json()["projects"]
@@ -376,3 +578,4 @@ def test_batched_found_reads_many_projects_like_the_window(env):
     assert projects[PROJECT]["found"] == [{"line_id": ours["lines"][0]["id"], "request_id": ours["id"]}]
     assert projects["900К.1"]["found"] == [{"line_id": theirs["lines"][0]["id"], "request_id": theirs["id"]}]
     assert projects["111К.1"] == {"counts": {"found": 0, "similar": 0, "absent": 0, "picked": 0, "total": 0}, "found": []}
+    assert projects["12К,1"]["found"] == []  # a comma in the name is just a character

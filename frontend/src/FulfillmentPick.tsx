@@ -47,8 +47,9 @@ export function cardFound(found: BoardFound, project: string, requests: Fulfillm
 }
 
 /** Поле «Скан ГРН»: код с этикетки → резерв; строка результата с «отменить», ошибка красным под полем. Поле не
-    блокируется и держит фокус: Enter во время запроса ставит код в очередь (текст остаётся в поле) и уходит, как только
-    пришёл ответ; после каждого ответа фокус возвращается в поле, а текст выделен — следующий скан его заменит. */
+    блокируется и держит фокус: по Enter код сразу уходит в очередь, а поле очищается — два быстрых скана не склеиваются;
+    коды очереди уходят по одному, каждый после ответа на предыдущий. «Отменить» шлёт только id скана и версии: что скан
+    забрал из резервов, сервер читает из своей записи. */
 export function ScanGrnField({ project, requests, onChanged, compact = false }: {
   /** Пусто — скан с доски: проект и текущие версии берёт сервер. */
   project?: string; requests: FulfillmentRequest[]; onChanged: () => void | Promise<void>; compact?: boolean;
@@ -59,48 +60,49 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
-  const queued = useRef(false);
-  const codeRef = useRef("");
-  codeRef.current = code;
-  const refocus = () => { input.current?.focus(); input.current?.select(); };
+  const queue = useRef<string[]>([]);
+  const refocus = () => { input.current?.focus(); };
+  /** Следующий код из очереди, иначе фокус в поле. */
+  function next() {
+    const value = queue.current.shift();
+    if (value) void run(value);
+    else refocus();
+  }
   async function run(value: string) {
     busyRef.current = true; setBusy(true); setError("");
     try {
       // Окно проекта сверяет версии своих заявок; доска — нет: скан действует на партию, а не на прежний вид доски.
       const done = project ? await fulfillmentApi.scanGrn(project, value, versionsOf(requests)) : await fulfillmentApi.scanGrnAny(value);
       setResult(done);
-      if (codeRef.current.trim() === value) setCode("");
       await onChanged();
     } catch (reason) {
       setResult(null); setError(failureText(reason, "Не удалось поставить ГРН в резерв"));
       if (reason instanceof ApiError && reason.status === 409) await onChanged();
     } finally {
       busyRef.current = false; setBusy(false);
-      const next = queued.current ? codeRef.current.trim() : "";
-      queued.current = false;
-      if (next && next !== value) void run(next);
-      else refocus();
+      next();
     }
   }
   function scan(event: FormEvent) {
     event.preventDefault();
     const value = code.trim();
+    setCode("");
     if (!value) return;
-    if (busyRef.current) { queued.current = true; return; }
+    if (busyRef.current) { queue.current.push(value); return; }
     void run(value);
   }
   async function undo() {
-    if (!result || busyRef.current) return;
+    if (!result?.scan_id || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError("");
     try {
-      await fulfillmentApi.undoScan(result.project || project || "", result.bindings, result.versions);
+      await fulfillmentApi.undoScan(result.project || project || "", result.scan_id, result.versions);
       setResult(null);
       await onChanged();
     } catch (reason) {
       setError(failureText(reason, "Не удалось отменить"));
       // 409 — скан уже не отменить целиком: строка «отменить» уходит, доска перечитывается.
       if (reason instanceof ApiError && reason.status === 409) { setResult(null); await onChanged(); }
-    } finally { busyRef.current = false; setBusy(false); refocus(); }
+    } finally { busyRef.current = false; setBusy(false); next(); }
   }
   return <div className={`fb-scan${compact ? " is-compact" : ""}`}>
     <form className="fb-scan-form" onSubmit={scan}>
@@ -110,7 +112,7 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
           autoFocus aria-busy={busy} /></label>
     </form>
     {result && <div className="fb-scan-res" role="status"><span>{result.message}</span>
-      <button type="button" className="link-button" disabled={busy} onClick={() => void undo()}>отменить</button></div>}
+      {result.scan_id && <button type="button" className="link-button" disabled={busy} onClick={() => void undo()}>отменить</button>}</div>}
     {error && <div className="fb-scan-err" role="alert">{error}</div>}
   </div>;
 }

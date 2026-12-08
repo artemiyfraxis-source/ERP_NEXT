@@ -280,7 +280,7 @@ def test_undo_scan_sends_bindings_back_and_frees_the_lot(env):
     scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000015"}).json()
 
     response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
 
     assert response.status_code == 200, response.text
@@ -291,7 +291,7 @@ def test_undo_scan_sends_bindings_back_and_frees_the_lot(env):
     for request in (first, second):
         assert all(line.lot is None and line.reserved == 0 for line in lines_of(factory, request["id"]))
     again = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
-        "bindings": scan["bindings"], "versions": scan["versions"],
+        "scan_id": scan["scan_id"], "versions": scan["versions"],
     })
     assert again.status_code == 409
 
@@ -316,12 +316,12 @@ def test_scan_without_project_goes_to_the_project_whose_kb_starts_first(env):
     assert (body["project"], body["kb"], body["reserved"], body["grn"]) == ("900К.1", "КБ2", "10", "FRX.26.0000031")
     assert body["bindings"][0]["request_id"] == early["id"]
     assert set(body) >= {"message", "lot_id", "package", "article", "remaining", "waiting_kb", "waiting_kb_need", "unit",
-                         "bindings", "versions"}
+                         "bindings", "versions", "scan_id"}
     assert lines_of(factory, late["id"])[0].reserved == 0
     assert reserved_on(factory, item.id) == Decimal("10")
 
     undo = client.post(f"/api/issues/projects/{body['project']}/scan-grn/undo", json={
-        "bindings": body["bindings"], "versions": body["versions"],
+        "scan_id": body["scan_id"], "versions": body["versions"],
     })
     assert undo.status_code == 200, undo.text
     assert reserved_on(factory, item.id) == Decimal("0")

@@ -10,8 +10,8 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Protocol, Sequence
-from uuid import UUID, uuid4
+from typing import Callable, Protocol, Sequence
+from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
 from app.modules.warehouse.domain import (
@@ -100,10 +100,18 @@ class AppendOnlyRepository(Protocol):
     def add(self, item) -> None: ...
 
 
+class AuditRepository(AppendOnlyRepository, Protocol):
+    # «Отменить скан» reads the scan's own record back (`SCAN_BOUND` / `SCAN_UNDONE`) in its transaction.
+    def for_aggregate(self, aggregate_id: UUID, event_types: tuple[str, ...]) -> Sequence[AuditEvent]: ...
+
+
 class StockCoverRepository(Protocol):
     """Procurement «Со склада» reserves; optional on the unit of work (`stock_covers`), see `_project_covers`."""
 
     def active_on_lots(self, lot_ids: Sequence[UUID]) -> Sequence[StockCover]: ...
+    def get(self, cover_id: UUID) -> StockCover | None: ...
+    # Whether the cover's procurement line still takes «Со склада» back (not cancelled, ordered or bought).
+    def cover_open(self, line_id: UUID) -> bool: ...
     def add(self, cover: StockCover) -> None: ...
 
 
@@ -112,6 +120,7 @@ class KitReserveRepository(Protocol):
 
     def active_on_lots(self, lot_ids: Sequence[UUID]) -> Sequence[KitReserve]: ...
     def for_project(self, project: str) -> Sequence[KitReserve]: ...
+    def get(self, reserve_id: UUID) -> KitReserve | None: ...
     def add(self, reserve: KitReserve) -> None: ...
 
 
@@ -128,7 +137,7 @@ class UnitOfWork(Protocol):
     fulfillment: FulfillmentRepository
     warehouse: WarehouseRepository
     writeoffs: AppendOnlyRepository  # the warehouse СПИСАНИЕ journal
-    audit: AppendOnlyRepository
+    audit: AuditRepository
     outbox: NotificationOutbox
 
     def __enter__(self): ...
@@ -242,9 +251,15 @@ class BindProjectLotsCommand:
     off_book_quantity: Decimal | None = None
     # Скан ГРН (доска набора): only the waiting lines in this unit (`same_unit`) take the lot; None — every line.
     unit: str | None = None
+    # Скан ГРН: the server's id of this scan. The bindings and what each took over from a reserve are written in the
+    # same transaction as an audit event under it (`SCAN_BOUND`) — «отменить скан» reads them only from there.
+    scan_id: UUID | None = None
 
 
 COVER, KIT_RESERVE = "cover", "kit_reserve"
+# The scan's record (aggregate and id = scan_id) and its undo marker (id derived from scan_id: the primary key lets
+# only one undo of a scan ever be written, even when two arrive at once).
+SCAN_BOUND, SCAN_UNDONE = "fulfillment.pick_scan_bound", "fulfillment.pick_scan_undone"
 
 
 @dataclass(frozen=True)
@@ -371,6 +386,13 @@ def _kit_reserves(uow: UnitOfWork, lot: StockLot, purpose: str) -> list[KitReser
     if reserves is None or not project or not kb or lot.reserved <= 0:
         return []
     return [reserve for reserve in reserves.active_on_lots([lot.id]) if _serves_kit(reserve, project, kb)]
+
+
+def kit_held_on_lot(uow, lot: StockLot, purpose: str) -> Decimal:
+    """What the kit of `purpose` takes over first on the lot (`_reserve_for_kit`): its project's «Со склада» covers
+    and the techcard reserves of its own КБ — not another КБ's. With ДОСТУПНО it is all the kit can get there."""
+    held = sum((cover.quantity for cover in _project_covers(uow, lot, purpose)), Decimal("0"))
+    return held + sum((reserve.quantity for reserve in _kit_reserves(uow, lot, purpose)), Decimal("0"))
 
 
 def project_reserve_by_lot(
@@ -1265,46 +1287,124 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
                 saved.append(request)
         if not bound:
             raise FulfillmentValidationError("У выбранных партий нет доступного остатка")
+        if command.scan_id is not None:
+            _record_scan(command, bound, uow)
         uow.commit()
         return ProjectBindResult(bound=tuple(bound), short=short, unit=unit, requests=tuple(saved))
 
 
+def _record_scan(command: BindProjectLotsCommand, bound: Sequence[ProjectBinding], uow: UnitOfWork) -> None:
+    """The scan's own record: every binding it made and what each took over from a «Со склада» cover or a techcard
+    reserve — the only source «отменить скан» trusts."""
+    uow.audit.add(AuditEvent(
+        id=command.scan_id, aggregate_id=command.scan_id, event_type=SCAN_BOUND, actor=command.actor,
+        occurred_at=command.now, details={
+            "project": command.project,
+            "bindings": [
+                {
+                    "request_id": str(binding.request_id), "number": binding.number, "kb": binding.kb,
+                    "line_id": str(binding.line_id), "lot_id": str(binding.lot_id), "grn": binding.grn,
+                    "quantity": str(binding.quantity),
+                    "taken": [
+                        {"source": item.source, "reserve_id": str(item.reserve_id), "quantity": str(item.quantity)}
+                        for item in binding.taken
+                    ],
+                }
+                for binding in bound if binding.lot_id is not None
+            ],
+        },
+    ))
+
+
+def _scan_bindings(details: dict) -> tuple[ProjectBinding, ...]:
+    return tuple(
+        ProjectBinding(
+            request_id=UUID(item["request_id"]), number=item["number"], kb=item["kb"], line_id=UUID(item["line_id"]),
+            quantity=Decimal(item["quantity"]), lot_id=UUID(item["lot_id"]), grn=item.get("grn"),
+            taken=tuple(
+                TakenReserve(taken["source"], UUID(taken["reserve_id"]), Decimal(taken["quantity"]))
+                for taken in item.get("taken", ())
+            ),
+        )
+        for item in details.get("bindings", ())
+    )
+
+
 @dataclass(frozen=True)
 class UndoBindingsCommand:
-    """«Отменить скан»: the bindings one scan made (as it returned them) and the request versions it returned."""
+    """«Отменить скан»: the scan's id (`scan_id` the scan returned) and the request versions it returned. What the
+    scan bound and took over comes only from its record (`SCAN_BOUND`), never from the screen.
+    `spec_wants(reserve)` — whether the techcard spec row still asks for that reserve's lot (the techcards module
+    answers it, through the workflow); None — not known here, the reserve's own state decides."""
 
     project: str
-    bindings: tuple[ProjectBinding, ...]
+    scan_id: UUID
     versions: dict[UUID, int]
     actor: Actor
     now: datetime
+    spec_wants: Callable[[KitReserve], bool] | None = None
 
 
 def _changed_since_scan(what: str) -> ConcurrentFulfillmentUpdate:
     return ConcurrentFulfillmentUpdate(f"{what} изменилось после скана — обнови экран и сними резерв вручную")
 
 
+def _cover_takes_back(
+    item: TakenReserve, request: FulfillmentRequest, lot: StockLot, uow: UnitOfWork,
+) -> StockCover | None:
+    """The «Со склада» cover the binding took `item` from, if it can hold it again: on this lot, of the request's
+    project, not released, still showing that this request consumed that much, and its procurement line still open
+    for «Со склада» (not cancelled, ordered or bought — `cover_open`). Else None."""
+    covers = getattr(uow, "stock_covers", None)
+    cover = covers.get(item.reserve_id) if covers is not None else None
+    if (
+        cover is None or cover.lot_id != lot.id or not cover.serves_project(project_of(request.purpose))
+        or cover.released_at is not None or cover.consumed < item.quantity
+        or request.number not in cover.consumed_by.split(", ")
+    ):
+        return None
+    return cover if covers.cover_open(cover.line_id) else None
+
+
+def _kit_reserve_takes_back(
+    item: TakenReserve, request: FulfillmentRequest, lot: StockLot, uow: UnitOfWork,
+    spec_wants: Callable[[KitReserve], bool] | None,
+) -> KitReserve | None:
+    """The techcard reserve the binding took `item` from, if it can hold it again: on this lot, of the request's
+    project and КБ, not released, still showing that this request consumed that much, the only reserve of its spec
+    row (a row re-picked since holds another — no second), and the spec row still asking for this lot. Else None."""
+    reserves = getattr(uow, "kit_reserves", None)
+    reserve = reserves.get(item.reserve_id) if reserves is not None else None
+    if (
+        reserve is None or reserve.lot_id != lot.id
+        or not _serves_kit(reserve, project_of(request.purpose), kb_of(request.purpose))
+        or reserve.released_at is not None or reserve.consumed < item.quantity
+        or request.number not in reserve.consumed_by.split(", ")
+    ):
+        return None
+    if any(other.id != reserve.id for other in _row_reserves(uow, reserve.project, reserve.item_index, reserve.article)):
+        return None
+    if spec_wants is not None and not spec_wants(reserve):
+        return None
+    return reserve
+
+
 def _give_back_taken(
     binding: ProjectBinding, request: FulfillmentRequest, lot: StockLot, actor: Actor, now: datetime, uow: UnitOfWork,
+    spec_wants: Callable[[KitReserve], bool] | None = None,
 ) -> Decimal:
-    """Each reserve the binding took over goes back to its holder: the «Со склада» cover or the techcard reserve
-    gets the quantity again (`give_back`), the lot's РЕЗЕРВ keeps it. Only a holder of the request's own project (and
-    КБ), on this lot, still active, that this request consumed at least that much of — else nothing is written.
-    → how much went back."""
-    project = project_of(request.purpose)
+    """Each reserve the binding took over (from the scan's record) goes back to its holder if that holder can still
+    hold it (`_cover_takes_back`, `_kit_reserve_takes_back`): the cover or the techcard reserve gets the quantity
+    again (`give_back`) and the lot's РЕЗЕРВ keeps it. A holder that can't — cancelled line, cleared spec row,
+    released reserve — gets nothing: that part leaves the lot's РЕЗЕРВ with the rest. → how much went back."""
     returned = Decimal("0")
     for item in binding.taken:
         if item.quantity <= 0:
             raise FulfillmentValidationError("Количество возврата в резерв должно быть больше нуля")
         if item.source == COVER:
-            covers = getattr(uow, "stock_covers", None)
-            cover = covers.get(item.reserve_id) if covers is not None else None
-            if (
-                cover is None or cover.lot_id != lot.id or not cover.serves_project(project)
-                or cover.released_at is not None or cover.consumed < item.quantity
-                or request.number not in cover.consumed_by.split(", ")
-            ):
-                raise _changed_since_scan("«Со склада»")
+            cover = _cover_takes_back(item, request, lot, uow)
+            if cover is None:
+                continue
             uow.stock_covers.add(cover.give_back(item.quantity, request.number))
             details = {
                 "quantity": format(item.quantity.normalize(), "f"), "unit": cover.unit, "holder": cover.label,
@@ -1319,17 +1419,9 @@ def _give_back_taken(
                 actor=actor, occurred_at=now, details={**details, "legacy_id": cover.legacy_id},
             ))
         elif item.source == KIT_RESERVE:
-            reserves = getattr(uow, "kit_reserves", None)
-            reserve = reserves.get(item.reserve_id) if reserves is not None else None
-            if (
-                reserve is None or reserve.lot_id != lot.id or not _serves_kit(reserve, project, kb_of(request.purpose))
-                or reserve.released_at is not None or reserve.consumed < item.quantity
-                or request.number not in reserve.consumed_by.split(", ")
-            ):
-                raise _changed_since_scan("Резерв техкарты")
-            # One active reserve per spec row: a row re-picked since the scan holds another one — no second.
-            if any(other.id != reserve.id for other in _row_reserves(uow, reserve.project, reserve.item_index, reserve.article)):
-                raise _changed_since_scan("Резерв техкарты")
+            reserve = _kit_reserve_takes_back(item, request, lot, uow, spec_wants)
+            if reserve is None:
+                continue
             uow.kit_reserves.add(reserve.give_back(item.quantity, request.number))
             details = {**_reserve_details(reserve, item.quantity), "request": request.number}
             uow.audit.add(AuditEvent(
@@ -1349,20 +1441,26 @@ def _give_back_taken(
 
 
 def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tuple[FulfillmentRequest, ...]:
-    """«Отменить скан» in ONE transaction — every binding comes off or none does. A binding's request must belong to
-    the project and stand at the version the scan returned, its line must still hold exactly that lot and quantity
-    with nothing issued; otherwise `ConcurrentFulfillmentUpdate` and nothing is written. What the binding took over
-    from a «Со склада» cover or a techcard reserve goes back to that holder (`_give_back_taken`); only the rest leaves
-    the lot's РЕЗЕРВ. Each touched request steps one version, as after the scan."""
+    """«Отменить скан» in ONE transaction — every binding comes off or none does. The bindings and what each took
+    over are read from the scan's record (`SCAN_BOUND`, written with the scan); a scan already undone (`SCAN_UNDONE`)
+    → `ConcurrentFulfillmentUpdate`. A binding's request must belong to the project and stand at the version the scan
+    returned, its line must still hold exactly that lot and quantity with nothing issued; otherwise
+    `ConcurrentFulfillmentUpdate` and nothing is written. What the binding took over goes back to its holder if that
+    holder can still hold it (`_give_back_taken`); the rest leaves the lot's РЕЗЕРВ. Each touched request steps one
+    version, as after the scan."""
     key = project_key(command.project)
     if not key:
         raise FulfillmentValidationError("Не указан проект")
-    bindings = [binding for binding in command.bindings if binding.lot_id is not None]
-    if not bindings:
-        raise FulfillmentValidationError("Скан ничего не зарезервировал — отменять нечего")
-    if len({(binding.request_id, binding.line_id) for binding in bindings}) != len(bindings):
-        raise FulfillmentValidationError("Привязка скана повторяется")
     with uow:
+        events = uow.audit.for_aggregate(command.scan_id, (SCAN_BOUND, SCAN_UNDONE))
+        record = next((event for event in events if event.event_type == SCAN_BOUND), None)
+        if record is None or project_key(record.details.get("project", "")) != key:
+            raise FulfillmentValidationError("Скан не найден — отмени привязку вручную")
+        if any(event.event_type == SCAN_UNDONE for event in events):
+            raise ConcurrentFulfillmentUpdate("Скан уже отменён — обнови экран")
+        bindings = list(_scan_bindings(record.details))
+        if not bindings:
+            raise FulfillmentValidationError("Скан ничего не зарезервировал — отменять нечего")
         originals: dict[UUID, FulfillmentRequest] = {}
         for binding in bindings:
             if binding.request_id in originals:
@@ -1388,20 +1486,28 @@ def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tupl
             lot = lots.get(binding.lot_id) or uow.warehouse.get(binding.lot_id)
             if lot is None:
                 raise ConcurrentFulfillmentUpdate("Партия пропала со склада — обнови экран")
-            rest = binding.quantity - _give_back_taken(binding, request, lot, command.actor, command.now, uow)
+            returned = _give_back_taken(
+                binding, request, lot, command.actor, command.now, uow, command.spec_wants,
+            )
+            rest = binding.quantity - returned
             lot = lot.release_reserve(rest) if rest > 0 else replace(lot, version=lot.version + 1)
             lots[lot.id] = lot
             uow.warehouse.add(lot)
             current[request.id] = request.unbind_line(line.id)
             _audit(request, "fulfillment.lot_unbound", command.actor, command.now, {
                 "line_id": str(line.id), "lot_id": str(lot.id), "quantity": str(binding.quantity),
-                "returned_to_holders": str(binding.quantity - rest), "via": "scan_undo",
+                "returned_to_holders": str(returned), "freed": str(rest), "via": "scan_undo",
+                "scan_id": str(command.scan_id),
             }, uow)
         saved: list[FulfillmentRequest] = []
         for request_id, original in originals.items():
             request = replace(current[request_id], version=original.version + 1).stamped(command.now)
             uow.fulfillment.add(request)
             saved.append(request)
+        uow.audit.add(AuditEvent(
+            id=uuid5(command.scan_id, SCAN_UNDONE), aggregate_id=command.scan_id, event_type=SCAN_UNDONE,
+            actor=command.actor, occurred_at=command.now, details={"project": command.project},
+        ))
         uow.commit()
         return tuple(saved)
 

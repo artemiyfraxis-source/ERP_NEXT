@@ -5,7 +5,7 @@ import type { FulfillmentFound, FulfillmentLine, FulfillmentRequest, Principal }
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 /* Набор по найденному: «цех с», «на складе найдено», «Набрать найденное», «Скан ГРН» с «отменить» и разделы окна проекта.
-   Сервер подменён по контракту /api/issues/found?projects= | /api/issues/projects/{проект}/found | scan-grn | scan-grn/undo |
+   Сервер подменён по контракту /api/issues/found?project=…&project=… | /api/issues/projects/{проект}/found | scan-grn | scan-grn/undo |
    bind-found. «Сегодня» — 8.12.2026. */
 
 const principal: Principal = {
@@ -40,6 +40,7 @@ const found: FulfillmentFound = {
 const scanDone = {
   message: "FRX.26.0000037: Розетка SMA → КБ1 4 шт · КБ2 ждёт ещё 12 шт", lot_id: "lot-1", grn: "FRX.26.0000037", package: "3", article: "SMA-1", kb: "КБ1",
   reserved: "4", remaining: "14", waiting_kb: "КБ2", waiting_kb_need: "12", unit: "шт", bindings: [{ line_id: "1-1", lot_id: "lot-1" }], versions: { "1": 4 },
+  scan_id: "scan-1",
 };
 
 const brief = { counts: found.counts, found: [{ line_id: "1-1", request_id: "1" }, { line_id: "2-1", request_id: "2" }] };
@@ -87,7 +88,7 @@ it("board: one batched «найдено» for all projects, «цех с», per-c
   expect(within(card).getByText("08.12")).toBeInTheDocument();
   expect(await within(card).findByText("2 из 4", { exact: false })).toBeInTheDocument();
   expect(gets).toContain("/api/issues?starts=1");
-  expect(batches()).toEqual([`/api/issues/found?projects=${encodeURIComponent("663К.1")}`]);
+  expect(batches()).toEqual([`/api/issues/found?project=${encodeURIComponent("663К.1")}`]);
   expect(gets.some((path) => path.includes("/projects/") && path.endsWith("/found"))).toBe(false);
   fireEvent.click(within(card).getByRole("button", { name: "Набрать найденное · 2" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/bind-found"))).toBeTruthy());
@@ -128,7 +129,7 @@ it("board «Скан ГРН»: posts only the code, keeps focus, shows the resul
   fireEvent.click(screen.getByRole("button", { name: "отменить" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))).toBeTruthy());
   expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.path).toBe("/api/issues/projects/663%D0%9A.1/scan-grn/undo");
-  expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.body).toEqual({ bindings: scanDone.bindings, versions: scanDone.versions });
+  expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.body).toEqual({ scan_id: "scan-1", versions: scanDone.versions });
   await waitFor(() => expect(screen.queryByText(scanDone.message)).not.toBeInTheDocument());
   scanFails = true;
   fireEvent.change(input, { target: { value: "FRX.26.9999999" } });
@@ -137,25 +138,34 @@ it("board «Скан ГРН»: posts only the code, keeps focus, shows the resul
   await waitFor(() => expect(input).toHaveFocus());
 });
 
-it("«Скан ГРН» never disables the field: Enter while a scan is in flight keeps the text and sends it right after", async () => {
+/** Как сканер (и userEvent.type): символ за символом в текущее значение поля, затем Enter. */
+function typeScan(input: HTMLInputElement, text: string) {
+  for (const char of text) fireEvent.change(input, { target: { value: input.value + char } });
+  fireEvent.submit(input.closest("form")!);
+}
+
+it("«Скан ГРН» never disables the field: Enter queues the code and clears the field at once — two fast scans never glue", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="pick" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки") as HTMLInputElement;
   let release = () => {};
   scanGate = new Promise<void>((resolve) => { release = resolve; });
-  fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
-  fireEvent.submit(input.closest("form")!);
+  typeScan(input, "FRX.26.0000037");
+  expect(input.value).toBe("");
   await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/scan-grn"))).toHaveLength(1));
   expect(input).not.toBeDisabled();
-  fireEvent.change(input, { target: { value: "FRX.26.0000044" } });
-  fireEvent.submit(input.closest("form")!);
-  expect(input.value).toBe("FRX.26.0000044");
+  expect(input).toHaveFocus();
+  typeScan(input, "FRX.26.0000044");
+  typeScan(input, "FRX.26.0000051");
+  expect(input.value).toBe("");
   expect(posts.filter((post) => post.path.endsWith("/scan-grn"))).toHaveLength(1);
   scanGate = null;
   release();
-  await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/scan-grn")).map((post) => post.body.code)).toEqual(["FRX.26.0000037", "FRX.26.0000044"]));
-  await waitFor(() => expect(input.value).toBe(""));
+  await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/scan-grn")).map((post) => post.body.code)).toEqual([
+    "FRX.26.0000037", "FRX.26.0000044", "FRX.26.0000051",
+  ]));
+  await waitFor(() => expect(input).toHaveFocus());
 });
 
 it("undo refused with 409: the undo line goes away, the board reloads and the reason stays", async () => {

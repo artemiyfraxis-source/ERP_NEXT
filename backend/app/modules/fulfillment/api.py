@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -29,6 +29,7 @@ from app.shared.print_sheet import PrintSheet
 from app.workflows import issue_calc
 from app.workflows.fulfillment_links import links_for_requests
 from app.workflows.kit_pick_scan import pick_scan, pick_scan_any
+from app.workflows.kitset_reserve import spec_wants
 from app.workflows.kit_pieces import delivered_pieces_for, over_reported
 from app.workflows.kit_start import KitStart, starts_for_requests
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
@@ -50,7 +51,6 @@ from .application import (
     OffBookCommand,
     ProjectBinding,
     ReturnDisposition,
-    TakenReserve,
     UnitOfWork,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
@@ -836,33 +836,6 @@ def _guarded(operation):
 Versions = dict[UUID, Annotated[int, Field(ge=1)]]
 
 
-class TakenPayload(BaseModel):
-    """What a binding took over from a reserve on the lot — «отменить скан» gives it back there."""
-    source: Literal["cover", "kit_reserve"]
-    reserve_id: UUID
-    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
-
-
-class BindingPayload(BaseModel):
-    """One binding a scan made, sent back unchanged for «отменить скан»."""
-    request_id: UUID
-    number: str = Field(default="", max_length=64)
-    kb: str = Field(default="", max_length=64)
-    line_id: UUID
-    quantity: Decimal = Field(max_digits=18, decimal_places=6)
-    lot_id: UUID | None = None
-    grn: str | None = Field(default=None, max_length=255)
-    off_book: bool = False
-    taken: list[TakenPayload] = Field(default_factory=list, max_length=100)
-
-    def binding(self) -> ProjectBinding:
-        return ProjectBinding(
-            request_id=self.request_id, number=self.number, kb=self.kb, line_id=self.line_id, quantity=self.quantity,
-            lot_id=self.lot_id, grn=self.grn, off_book=self.off_book,
-            taken=tuple(TakenReserve(item.source, item.reserve_id, item.quantity) for item in self.taken),
-        )
-
-
 class ScanGrnPayload(BaseModel):
     code: str = Field(min_length=1, max_length=255)
     # Окно проекта: версии заявок этого проекта (чужие сервер не сверяет); omitted — the current ones.
@@ -875,7 +848,9 @@ class ScanGrnAnyPayload(BaseModel):
 
 
 class UndoScanPayload(BaseModel):
-    bindings: list[BindingPayload] = Field(min_length=1, max_length=500)
+    """«Отменить скан»: только id скана и версии заявок после него — что скан привязал и что забрал из резервов, сервер
+    читает из своей записи скана, не с экрана."""
+    scan_id: UUID
     versions: Versions = Field(max_length=500)
 
 
@@ -923,16 +898,19 @@ def projects_found(
     _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
-    projects: Annotated[str, Query(min_length=1, max_length=8000)],
+    project: Annotated[list[str], Query()],
 ) -> dict:
     """Доска набора: «на складе найдено» для многих проектов одним запросом — склад, резервы и заявки читаются один раз.
-    `projects` — через запятую (не больше 200). На проект: счётчики групп и найденные строки (`line_id`, `request_id`) —
-    карточка считает свои и отдаёт их в «Набрать найденное»."""
-    names = list(dict.fromkeys(part.strip() for part in projects.split(",") if part.strip()))
+    Проекты — повторяемым параметром `?project=a&project=b` (не больше 200; запятая в имени ничего не ломает). На
+    проект: счётчики групп и найденные строки (`line_id`, `request_id`) — карточка считает свои и отдаёт их в «Набрать
+    найденное»."""
+    names = list(dict.fromkeys(part.strip() for part in project if part.strip()))
     if not names:
         raise HTTPException(status_code=422, detail="Не указаны проекты")
     if len(names) > 200:
         raise HTTPException(status_code=422, detail="Не больше 200 проектов за раз")
+    if any(len(name) > 255 for name in names):
+        raise HTTPException(status_code=422, detail="Слишком длинное имя проекта")
     with uow_factory() as uow:
         found = found_by_project(uow, names, now.date())
     return {"projects": {
@@ -1022,6 +1000,7 @@ def _scan_body(result: PickScanResult) -> dict:
         "unit": result.unit,
         "bindings": [_binding(item) for item in result.bindings],
         "versions": {str(request_id): version for request_id, version in result.versions.items()},
+        "scan_id": str(result.scan_id) if result.scan_id else None,
     }
 
 
@@ -1034,13 +1013,15 @@ def undo_scan_grn(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    """«Отменить скан» одной транзакцией: каждая привязка скана снимается, взятое из «Со склада» и резерва техкарты
-    возвращается туда же; привязка не из проекта — 422; заявку или строку изменили после скана — 409, ничего не
-    записано."""
+    """«Отменить скан» одной транзакцией по `scan_id`: привязки и взятое из «Со склада» и резерва техкарты читаются из
+    записи скана; каждая привязка снимается, взятое возвращается держателю, если он ещё может держать (строка закупки
+    не отменена и не заказана, строка спецификации просит эту партию), иначе — в свободный остаток. Скан не найден или
+    не этого проекта — 422; заявку или строку изменили после скана, скан уже отменён — 409, ничего не записано."""
+    project = project.strip()
+    wants = spec_wants(project, getattr(http_request.app.state, "techcards_uow_factory", None))
     requests = _guarded(lambda: undo_pick(UndoPickCommand(
-        project=project.strip(), bindings=tuple(item.binding() for item in payload.bindings),
-        versions=dict(payload.versions),
-        actor=principal.actor, now=now,
+        project=project, scan_id=payload.scan_id, versions=dict(payload.versions),
+        actor=principal.actor, now=now, spec_wants=wants,
     ), uow_factory))
     return {"requests": _results(http_request, requests)}
 

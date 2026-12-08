@@ -9,12 +9,7 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from uuid import UUID
 
-from app.modules.fulfillment.application import (
-    free_for_project,
-    kit_key,
-    kit_lot_refusal,
-    project_reserve_by_lot,
-)
+from app.modules.fulfillment.application import kit_key, kit_lot_refusal
 from app.modules.fulfillment.domain import project_of
 from app.modules.fulfillment.pick_scan import (
     PickLotCommand,
@@ -22,6 +17,8 @@ from app.modules.fulfillment.pick_scan import (
     PickScanResult,
     _item,
     choose_position,
+    lot_for_waiting,
+    other_kb_refusal,
     pick_lot,
     project_requests,
     same_lot_unit,
@@ -106,10 +103,12 @@ def _project_order(project: str) -> tuple:
 def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], object] | None, on_date: date) -> str:
     """Проект для скана без выбранного проекта, среди проектов, где партию точно ждёт открытая позиция в той же единице
     и которым партия выдаётся и хоть что-то из неё свободно:
-    1) проект, который держит или владеет партией («Со склада» или резерв техкарты на ней, давальческое — его);
+    1) проект, который держит или владеет партией («Со склада» проекта или резерв техкарты ждущей КБ — не чужой КБ
+       того же проекта; давальческое — его);
     2) чья ждущая КБ раньше всех уходит в цех (самое раннее `planned_start` живого задания; без плана — в конце);
     3) номер проекта.
-    Нигде не ждут — отказ «подберите вручную» (ждут только в другой единице — отказ про единицу)."""
+    Нигде не ждут — отказ «подберите вручную» (ждут только в другой единице — отказ про единицу; партию целиком
+    держит резерв техкарты другой КБ ждущего проекта — отказ, какой КБ)."""
     by_project: dict[str, list] = {}
     for request in requests:
         project = project_of(request.purpose).strip()
@@ -117,6 +116,7 @@ def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], 
             by_project.setdefault(project_key(project), []).append(request)
     candidates: list[tuple[str, list, tuple[str, str], bool]] = []
     mismatch: str | None = None
+    held_by_kb: str | None = None
     for group in by_project.values():
         project = project_of(group[0].purpose).strip()
         ordered = project_requests(group, project)
@@ -126,14 +126,18 @@ def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], 
             continue
         if kit_lot_refusal(lot, project, uow, on_date) is not None:
             continue
-        held = project_reserve_by_lot(uow, [lot], project)
-        if free_for_project(lot, held) <= 0:
+        wanted = (item[0].strip().casefold(), item[1].strip().casefold())
+        found = lot_for_waiting(uow, lot, project, ordered, wanted)
+        if not found.takes:
+            if found.other_kbs:
+                held_by_kb = held_by_kb or other_kb_refusal(lot, project, found.other_kbs)
             continue
         owns = lot.grn_category == "CSM" and lot.grn_contract_version is not None  # прошёл проверку владельца
-        wanted = (item[0].strip().casefold(), item[1].strip().casefold())
-        candidates.append((project, ordered, wanted, owns or held.get(lot.id, 0) > 0))
+        candidates.append((project, ordered, wanted, owns or found.holds))
     if not candidates:
-        raise PickScanRefused(mismatch or "Нет позиции под эту партию ни в одном наборе — подберите вручную")
+        raise PickScanRefused(
+            held_by_kb or mismatch or "Нет позиции под эту партию ни в одном наборе — подберите вручную"
+        )
     starts = kit_starts_many(production_factory, [project for project, *_rest in candidates])
     ranked: list[tuple] = []
     for project, ordered, wanted, holds in candidates:
