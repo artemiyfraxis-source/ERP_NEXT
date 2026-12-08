@@ -237,7 +237,9 @@ def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
 
 
 @pytest.mark.parametrize("fields,detail", [
-    ({"storage_location": ""}, "укажи стеллаж, полку и № на полке"),
+    ({"storage_location": " "}, "Укажите место"),
+    ({"item_type": "", "storage_location": ""}, "Укажите тип и место"),
+    ({"item_type": "", "name": "", "storage_location": ""}, "Укажите тип, наименование и место"),
     ({"quantity": "0"}, "кол-во должно быть больше нуля"),
     ({"article": "", "name": ""}, "Укажите наименование"),
     ({"labels": 0}, "Этикеток — от 1 до 50"),
@@ -289,6 +291,14 @@ def test_type_is_kept_as_the_list_spells_it_old_spellings_and_stock_types_count(
         lot.item_type = "Инструмент"  # a type already on the stock stays in the list
         session.commit()
     assert _accept(client, receipt["id"], item_type="инструмент").json()["lot"]["item_type"] == "Инструмент"
+
+
+def test_a_complete_line_is_accepted_with_type_name_and_place(stand):
+    client, _ = stand
+    response = _accept(client, _receipt(client)["id"], item_type="Соединитель", name="Вилка", storage_location="1F4")
+    assert response.status_code == 200, response.text
+    lot = response.json()["lot"]
+    assert (lot["item_type"], lot["name"], lot["storage_location"]) == ("Соединитель", "Вилка", "1F4")
 
 
 def test_line_purpose_falls_back_to_the_delivery_then_to_sklad(stand):

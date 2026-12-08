@@ -63,17 +63,20 @@ def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem
     """What a line needs before it becomes a lot (owner's intake checks, 03.12.2026): a bought production material
     (PPM) needs the delivery's № УПД (or «—») and, with a number, the scan or ЭДО file — the other routes carry their
     own basis in the ГРН context (акт, документ передачи) or need no papers (GOS / PAM / R&D, contract 23.11); every line
-    has a «Тип» from the list and a «Наименование». «Место» is the quick entry's own check. Returns the line with the
-    type spelled as the list spells it."""
+    has a «Тип» from the list (the dictionary, then the types already on the stock — `listed_item_type`, the same rule as
+    «Правка строки»), a «Наименование» and a «Место» (owner's audit 23.11: lots without type, name or place). Returns
+    the line with the type spelled as the list spells it."""
     if str(item.grn_category or "") == GrnCategory.PPM.value:
         upd = receipt.upd_number.strip()
         if not upd:
             raise WarehouseValidationError("Укажите № УПД поставки или «—», если УПД нет")
         if upd not in NO_UPD and not receipt.scan_file.strip():
             raise WarehouseValidationError("Приложите скан или файл УПД поставки")
-    missing = [label for label, value in (("тип", item.item_type), ("наименование", item.name)) if not str(value or "").strip()]
+    missing = [label for label, value in (("тип", item.item_type), ("наименование", item.name),
+                                          ("место", item.storage_location)) if not str(value or "").strip()]
     if missing:
-        raise WarehouseValidationError("Укажите " + " и ".join(missing))
+        raise WarehouseValidationError("Укажите " + (", ".join(missing[:-1]) + " и " if len(missing) > 1 else "")
+                                       + missing[-1])
     listed = listed_item_type(uow, item.item_type)
     if listed is None:
         raise WarehouseValidationError(f"Тип «{str(item.item_type).strip()}» не из списка: выберите тип из списка")

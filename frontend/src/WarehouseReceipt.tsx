@@ -45,9 +45,10 @@ function AcceptDialog({ line, warehouse, onClose, onAccept }: {
   useEffect(() => { const timer = window.setTimeout(() => placeInput.current?.focus(), 0); return () => window.clearTimeout(timer); }, []);
   const count = Math.floor(Number(labels));
   const labelsOk = Number.isFinite(count) && count >= 1 && count <= LABELS_MAX;
+  const placeMissing = error === PLACE_MISSING && !place.trim();
 
   async function send(confirm: boolean) {
-    if (!place.trim()) { setError("Укажите место"); return; }
+    if (!place.trim()) { setError(PLACE_MISSING); placeInput.current?.focus(); return; }
     if (!labelsOk) { setError(`Этикеток от 1 до ${LABELS_MAX}`); return; }
     setBusy(true);
     setError("");
@@ -68,7 +69,9 @@ function AcceptDialog({ line, warehouse, onClose, onAccept }: {
       <p className="wr-summary">{lineSummary(line)}</p>
       <label>Место *
         <input ref={placeInput} autoFocus aria-label="Место хранения" placeholder="1F4" className={hint.busy ? "place-busy" : undefined}
-          title={hint.busy ? BUSY_TITLE : undefined} value={place} onChange={(event) => { setPlace(event.target.value); setConflict(""); }}
+          aria-invalid={placeMissing ? true : undefined} aria-describedby={placeMissing ? "wr-place-error" : undefined}
+          style={placeMissing ? { borderColor: "var(--tone-danger)", background: "var(--bg-red-6)" } : undefined}
+          title={hint.busy ? BUSY_TITLE : undefined} value={place} onChange={(event) => { setPlace(event.target.value); setConflict(""); if (error === PLACE_MISSING) setError(""); }}
           onKeyDown={(event) => { if (event.key === "Enter" && !conflict && !busy) { event.preventDefault(); void send(false); } }} />
       </label>
       {line.places.length > 0 && <p className="wr-places">уже лежит:{" "}
@@ -79,7 +82,7 @@ function AcceptDialog({ line, warehouse, onClose, onAccept }: {
         <input aria-label="Этикеток" type="number" min={1} max={LABELS_MAX} step={1} value={labels} onChange={(event) => setLabels(event.target.value)} />
       </label>
       <p className="page-sub">сколько пакетиков — столько этикеток</p>
-      {error && <p className="error-banner" role="alert">{error}</p>}
+      {error && <p className="error-banner" role="alert" id={placeMissing ? "wr-place-error" : undefined}>{error}</p>}
       {conflict && <p className="warning-inline" role="alert">{conflict}</p>}
       <div className="manual-stock-actions">
         {conflict
@@ -91,6 +94,7 @@ function AcceptDialog({ line, warehouse, onClose, onAccept }: {
   </PageWindow>;
 }
 
+const PLACE_MISSING = "Укажите место";
 const SCAN_POLL_MS = 1500;
 const isEdoFile = (file: File) => /\.(xml|zip)$/i.test(file.name) || /^(application|text)\/(xml|zip)$/.test(file.type);
 const SCAN_WAIT_MS = 130_000;
@@ -571,7 +575,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
     if (key === "item_type") {
       const unlisted = typeChoices.length > 0 && Boolean(value.trim()) && !listedType(value, typeChoices);
-      return <SuggestInput {...common} {...(unlisted ? { "aria-invalid": true, className: "rg-bad", title: "Тип не из списка: выберите из подсказки" } : {})}
+      return <SuggestInput {...common} {...(unlisted ? { "aria-invalid": true, className: "rg-bad", title: `Тип «${value.trim()}» не из списка: выберите из подсказки` } : {})}
         options={typeChoices} value={value} onChange={set} onBlur={() => { const listed = listedType(value, typeChoices); if (listed && listed !== value) set(listed); }} />;
     }
     if (key === "expiry_date") return !line.article.trim() ? null : <input {...common} type="date" value={value} onChange={(event) => set(event.target.value)} />;
