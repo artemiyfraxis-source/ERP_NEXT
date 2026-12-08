@@ -51,7 +51,7 @@ def terminal_card_checks(dialect: str, table: str = "tech_operation_records", ot
     «Наконечники», a tab of its own since — `TER_CARD_OTHER`): gender Male / Female or empty; insulation Ø from / to a
     positive number (decimal point or comma), from ≤ to; datasheet a http(s) link.
     `table` names the checks; `other` is the «row of another base» escape (default `TER_CARD_OTHER`; "" — none, the
-    table holds one terminal base only: `lug_records`, migration 0252 holds a literal copy).
+    table holds one terminal base only: `lug_records` / `terminal_records`, migrations 0252 / 0253 hold literal copies).
     CASE keeps a text from being cast before it is known to be a number (PostgreSQL does not order AND / OR)."""
     def value(key: str) -> str:
         raw = f"json_extract(fields, '$.{key}')" if dialect == "sqlite" else f"(fields ->> '{key}')"
@@ -88,6 +88,8 @@ def terminal_card_checks(dialect: str, table: str = "tech_operation_records", ot
 
 
 # A row of neither «Терминалы» nor «Наконечники»: the card CHECKs hold on both (migration 0165 holds a literal copy).
+# Both bases have tables of their own since 0252 / 0253, so in `tech_operation_records` these checks hold no live row
+# (kept as they are: a migration on main is never edited; PostgreSQL CHECKs `ck_tech_operation_records_not_lug/ter`).
 TER_CARD_OTHER = "tab NOT IN (" + ", ".join(f"'{tab.value}'" for tab in TERMINAL_TABS) + ")"
 # Every record is in a known base, «ter» first (migration 0165 holds a literal copy; a new tab widens it in a migration).
 TAB_CHECK = "tab IN (" + ", ".join(f"'{tab.value}'" for tab in sorted(
@@ -297,6 +299,17 @@ class LugRecordRow(_ReferenceRecordRow):
                      for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
 
 
+class TerminalRecordRow(_ReferenceRecordRow):
+    """«Терминалы» (migration 0253): the БД.ТЕР contact card CHECKs hold here, as they did in `tech_operation_records`."""
+    __tablename__ = "terminal_records"
+    RECORD_TAB = "ter"
+
+    @classmethod
+    def extra_table_args(cls) -> tuple:
+        return tuple(CheckConstraint(sql, name=name).ddl_if(dialect=dialect) for dialect in ("sqlite", "postgresql")
+                     for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -366,7 +379,7 @@ class CoveringRecordRow(_MaterialRecordRow):
 MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 # A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
 # `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
-RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"lug": LugRecordRow}
+RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow}
 
 
 def _registry_owner(tab: str) -> type:
