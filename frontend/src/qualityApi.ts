@@ -112,6 +112,8 @@ export interface QcVswr {
   verdict: "pass" | "fail" | "border" | "held"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
   /** 03.12.2026: замер до предела стенда — «выше 18 ГГц не проверяется — предел стенда» (строчными); "" — вся полоса нормы. */
   stand_note?: string;
+  /** Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258); null — первая попытка. */
+  remeasure_reason?: string | null;
 }
 
 export interface QcItemLink { serial_id: string; short: string }

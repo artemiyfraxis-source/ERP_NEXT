@@ -125,6 +125,8 @@ class RecordVswrPayload(BaseModel):
     band_to_mhz: Decimal | None = None
     verdict: VswrVerdict | None = None  # ручной — только когда нормы в ЭТК нет
     reason: str = Field(default="", max_length=1000)
+    # СТО ФРАК-002 п. 12.4.1 (0258): причина повторного измерения изделия — обязательна со второй попытки.
+    remeasure_reason: str = Field(default="", max_length=600)
     capture_settings: CaptureSettings | None = None
     capture_job_id: UUID | None = None
     port_mapping: dict[str, str] | None = None
@@ -376,6 +378,7 @@ def _measurement_result(item: VswrMeasurement, *, trace: bool = False) -> dict[s
         "vswr_verdict": item.verdict.value, "loss": _loss_result(item),
         "verdict_manual": item.verdict_manual, "verdict_reason": item.verdict_reason,
         "decision": vswr_decision(item),
+        "remeasure_reason": item.remeasure_reason,
         "repeat_of": str(item.repeat_of) if item.repeat_of is not None else None, "repeat_set": list(item.repeat_set),
         "vswr_spread": repeat_spread(item.repeat_set),
         "inspector": {"id": str(item.inspector_id), "name": item.inspector_name},
@@ -558,7 +561,7 @@ def upload_measurement(
         norm=norm, actor=principal.actor, now=now,
         band_from_mhz=payload.band_from_mhz, band_to_mhz=payload.band_to_mhz,
         loss_norm_db=measured_loss_norm(norm, payload.band_to_mhz),
-        verdict=payload.verdict, reason=payload.reason,
+        verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,

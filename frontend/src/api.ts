@@ -1568,6 +1568,8 @@ export interface VswrMeasurement {
   decision?: { status: "pass" | "fail" | "border" | "held"; uncertainty: number | null; text: string };
   /** Замер «на границе», который этот замер повторяет; у решившего повтор — все подключения повтора. */
   repeat_of?: string | null;
+  /** Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258); null — первая попытка, решение, перемер старой серии. */
+  remeasure_reason?: string | null;
   repeat_set?: Array<{ attempt: number; max_vswr: number; max_vswr_mhz: number; uncertainty: number }>;
   /** Разброс повторных подключений (наибольший минус наименьший из пиков КСВН подключений); null — одно подключение. */
   vswr_spread?: number | null;
@@ -1665,6 +1667,8 @@ export interface VswrTaskOverview {
 export interface VswrUploadPayload {
   task_id: string;
   position: number;
+  /** Причина повторного измерения (12.4.1): обязательна со второй попытки изделия. */
+  remeasure_reason?: string;
   instrument_id: string;
   file_name: string;
   file_base64: string;

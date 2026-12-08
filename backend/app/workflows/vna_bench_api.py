@@ -86,9 +86,9 @@ from app.modules.production.vna_session_infrastructure import (VnaBenchItemRow, 
                                                                VnaSessionRow, protocol)
 from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profile, SessionConflict, StrictModel,
                                                 closed_unrestored, resolved_profile)
-from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, RecordVswrCommand, VswrFileInput,
-                                         awaiting_controller, awaits_confirmation, border_decision, confirm_pass,
-                                         confirmation_reason, readiness, record_vswr)
+from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, REMEASURE_REQUIRED, RecordVswrCommand,
+                                         VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
+                                         confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
 from app.modules.warehouse import vna_jobs
@@ -266,6 +266,8 @@ class Target(StrictModel):
 
 class ItemInput(Version):
     target: Target
+    # «Измерить заново» (СТО ФРАК-002 п. 12.4.1, 0258): причина контролёра — обязательна, если объект уже измерен.
+    reason: str = Field(default="", max_length=600)
 
 
 class PlanInput(StrictModel):
@@ -1146,6 +1148,8 @@ def _item_view(uow, repository, row, run, all_runs, items, commands):
     label = next((it.result["label"] for it in reversed(rows) if (it.result or {}).get("label")), None)
     return dict(id=run["run_id"], version=row.version, target=target, plan=run.get("plan"), connections_total=total,
                 connections=connections, trace=trace, verdict=verdict, refusal=refusal,
+                # «Измерить заново» (12.4.1, 0258): причина контролёра, с которой этот объект измерен повторно.
+                remeasure_reason=run.get("remeasure_reason") or None,
                 recorded_at=max(recorded) if recorded else None,
                 recorded_to=(f"карточки {run['number']} и {pair['number']}" if pair
                              else f"карточка {run['number']}" if run["kind"] == "instrument"
@@ -1367,7 +1371,7 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
         m, s, t = ProductionVswrMeasurementRow, ProductionSerialRow, ProductionTaskRow
         # Only the journal's columns: no curve (`trace`, `traces`) or file bodies of up to 500 measurements.
         query = (select(m.id, m.measured_at, m.attempt, m.verdict, m.loss_verdict, m.verdict_manual, m.file_meta, m.max_vswr,
-                        m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name,
+                        m.max_vswr_mhz, m.norm_vswr_max, m.inspector_name, m.remeasure_reason,
                         s.factory_number, s.serial_number, s.position, t.name, t.item, t.project, t.number)
                  .join(s, s.id == m.serial_id).join(t, t.id == s.task_id)
                  .where(m.instrument_id == vna.id).order_by(m.measured_at.desc(), m.attempt.desc()).limit(HISTORY_LIMIT + 1))
@@ -1383,7 +1387,7 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                      verdict=readiness(r.verdict, r.loss_verdict, r.verdict_manual, r.file_meta),
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
-                     operator=r.inspector_name) for r in found[:HISTORY_LIMIT]]
+                     operator=r.inspector_name, remeasure_reason=r.remeasure_reason) for r in found[:HISTORY_LIMIT]]
         return {"rows": rows, "truncated": len(found) > HISTORY_LIMIT}
 
 
@@ -1719,6 +1723,32 @@ def _complete_arinst(uow, repository, row, command_id, payload, now):
         repository.finish(row, now)
     else:
         repository.proceed(row, now, tail=tail, snapshot=snapshot, error=message)
+
+def _measured_before(uow, repository, row, meta: dict) -> bool:
+    """«Измерить заново» (12.4.1): у КБ — у изделия уже есть замер; у СИ и сборки из базы — этот объект уже измерен в
+    сеансе: прогон с принятым замером (строкой объекта). Отказанная развёртка (температура, калибровка) строки не
+    оставляет — после неё «Измерить» причины не просит."""
+    if meta["kind"] == "assembly":
+        serial = uow.serials.by_position(UUID(meta["task_id"]), meta["product_position"])
+        return serial is not None and uow.vswr.latest_for_serial(serial.id) is not None
+    if meta["kind"] not in ("instrument", "adhoc"):
+        return False
+    measured = {str(item.run_id) for item in repository.items(row.id)}
+    key = "instrument_id" if meta["kind"] == "instrument" else "adhoc"
+    return any(run["kind"] == meta["kind"] and run.get(key) == meta.get(key) and run["run_id"] in measured for run in _runs(row))
+
+
+def _journal_remeasure(uow, repository, row, item: dict, now) -> None:
+    """The journal of a re-measure (12.4.1): once, when the run's first result is stored — not when «Измерить» is pressed."""
+    if not item.get("remeasure_reason") or sum(str(it.run_id) == item["run_id"] for it in repository.items(row.id)) != 1:
+        return
+    uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=row.id, event_type="production.vna_bench_remeasure",
+                             actor=_actor(row.snapshot), occurred_at=now,
+                             details={"session_id": str(row.id), "operator": row.snapshot["operator"]["name"],
+                                      "reason": item["remeasure_reason"], "run_id": item["run_id"],
+                                      "target": item.get("number") or item.get("task_number") or item["kind"],
+                                      "position": item.get("product_position")}))
+
 
 def _vswr_operation(task):
     for operation in task.operations:
@@ -3352,6 +3382,15 @@ def measure(session_id: UUID, payload: ItemInput, principal: Person, now: Now, f
             _refuse_awaiting_controller(uow, UUID(meta["task_id"]), meta["product_position"])
             # 12.5: the stand adapters are judged again before every КБ sweep, not only at session opening.
             meta["assembly"] = _revalidate_adapters(uow, row, _run_assembly(row, meta), now)
+        # СТО ФРАК-002 п. 12.4.1 (0258): a target measured before is measured again only with the controller's reason —
+        # refused here, before the sweep. A КБ record can still refuse later (a parallel session or an upload measured the
+        # item meanwhile): a clean refusal through JUDGE_ERRORS, the sweep is kept. The journal event is written when the
+        # result is stored (`_journal_remeasure`), not here — a sweep refused afterwards leaves none.
+        reason = remeasure_reason(payload.reason)
+        if _measured_before(uow, repository, row, meta):
+            if not reason:
+                raise Refusal("remeasure_reason", REMEASURE_REQUIRED)
+            meta["remeasure_reason"] = reason
         screen = Screen.model_validate(meta.pop("screen"))
         # A new КБ item is a new decision: its first sweep never continues an older «на границе» series.
         extra = (dict(task_id=meta["task_id"], product_position=meta["product_position"], fresh_series=True)
@@ -3453,6 +3492,14 @@ def _instrument_file(uow, row, run, item_row_or_none, raw, command, when, temper
     return file_name, write_touchstone(data, comments).encode(), data
 
 
+def header_reason(text: str) -> str:
+    """The controller's free text as one line of a СИ's .s2p header (ревью #1273): the header is read back by key tokens —
+    `captured=`, `calibration=`, `ACM serial=` and «… at <ISO>» (`instrument_characterization`, `instrument_passport_sheet`)
+    — so the reason keeps no «=» and no standalone «at»: a reason can never pose as the calibration date or the ACM."""
+    flat = " ".join(str(text or "").split()).replace("=", ":")
+    return re.sub(r"(?i)(?<![\w])at(?![\w])", "@", flat)
+
+
 def _file_comments(uow, row, run, data, top, command, when, temperatures, calibration, connection_no, head: str,
                    chain: str) -> list[str]:
     """The comment lines of a СИ's bench file (15.1): who/what, the station, temperatures, the chain, the calibration,
@@ -3468,6 +3515,8 @@ def _file_comments(uow, row, run, data, top, command, when, temperatures, calibr
                 f"Raw=ERP command {command['id']}; captured={as_utc(when).isoformat()}; deembedding=T-matrix; "
                 f"fmax_Hz={top:g}; connection={connection_no}",
                 U_RED2_MARK]   # review #1082: the U rule this file is judged by, for ever
+    if run.get("remeasure_reason"):   # СТО ФРАК-002 п. 12.4.1 (0258): the controller's reason stays with the СИ's record
+        comments.append(f"Remeasure reason={header_reason(run['remeasure_reason'])}")
     per_side = {side: sum(f["side"] == side for f in run["fixtures"]) for side in ("left", "right")}
     for fixture in run["fixtures"]:   # 12.5.3, изм. 1: how each fixture file met the sweep points
         found = resample(_file_data(uow, fixture["file_id"], fixture["sha256"], f"оснастки {fixture['inventory_number']}"),
@@ -4145,7 +4194,9 @@ def _judge(uow, repository, row, command, item, now) -> dict:
         return dict(tail=[], error=refusal, **bench.UNCALIBRATED)
     judge = {"instrument": _instrument, "assembly": _assembly, "adhoc": _adhoc, "flex": _flex, "control_standard": _control,
              "kit_standards": _kit, "kit_characterization": _kit_capture}[kind]
-    return judge(uow, repository, row, command, artifact, item, data, now)
+    outcome = judge(uow, repository, row, command, artifact, item, data, now)
+    _journal_remeasure(uow, repository, row, item, now)   # 12.4.1: only once the result is stored
+    return outcome
 
 
 def _calibration_ref(row) -> dict:
@@ -4612,6 +4663,7 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "", confirmation_required=held,
         stand_top_mhz=Decimal(str(assembly["stand_top_mhz"])) if assembly.get("stand_top_mhz") else None,
+        remeasure_reason=item.get("remeasure_reason") or "",
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
     # Результат изделия на стенде — худшее из КСВН и затухания (0226); «Годно», ждущее контролёра, остаётся «Годно» на
     # стенде с пометкой (его `outcome` для приёмки — не годен, пока контролёр не подтвердит).

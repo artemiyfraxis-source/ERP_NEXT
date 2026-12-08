@@ -331,9 +331,14 @@ def start_old_flex(env):
     return state(env)
 
 
-def measure(env, view, target=None, expect=200):
+# 0258 (СТО ФРАК-002 п. 12.4.1): «Измерить заново» carries the controller's reason; a first measurement ignores it.
+REMEASURE = "момент затяжки не соответствует"
+
+
+def measure(env, view, target=None, expect=200, reason=REMEASURE):
     target = target or dict(kind="instrument", instrument_id=str(env["ids"]["dut"]))
-    return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target}, expect)
+    return post(env, session_path(view, "/items"), {"version": view["session"]["version"], "target": target, "reason": reason},
+                expect)
 
 
 def matings(env, instrument_id):
@@ -1521,12 +1526,36 @@ def test_assembly_session_records_each_connection_through_the_vswr_rule(env, mon
         assert [r.connection_no for r in rows] == [1] and rows[0].vswr_measurement_id
         assert rows[0].result["repeat_of"] is None and "границ" not in rows[0].result["reason"]
     assert matings(env, env["ids"]["cable1"]) == 1 + 1   # the ACM calibration (no LOAD since 26.11) + one sweep
-    # «Измерить заново»: a new item of the same position decides by itself again.
+    # «Измерить заново»: a new item of the same position decides by itself again — only with the controller's reason
+    # (0258, СТО ФРАК-002 п. 12.4.1): without it the bench refuses before the sweep, nothing is queued.
     env["stub"].dut_vswr = 1.6   # above norm + U — брак
-    measure(env, state(env), target)
+    before = state(env)
+    refused = measure(env, before, target, reason=" ", expect=409)["detail"]
+    assert refused["code"] == "remeasure_reason"
+    assert len(state(env)["session"]["items"]) == len(before["session"]["items"]) and env["stub"].poll() is None
+    measure(env, state(env), target, reason="загрязнение соединителей")
+    assert _events(env, "production.vna_bench_remeasure") == 0   # written when the result is stored, not on the press
     env["stub"].drive()
     new = state(env)["session"]["items"][-1]
     assert new["verdict"]["code"] == "fail" and new["verdict"]["final"] and new["connections_total"] == 1
+    assert new["remeasure_reason"] == "загрязнение соединителей" and _events(env, "production.vna_bench_remeasure") == 1
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    with env["sessions"]() as session:
+        stored = session.scalars(select(ProductionVswrMeasurementRow).order_by(ProductionVswrMeasurementRow.attempt)).all()
+        assert [(m.attempt, m.remeasure_reason) for m in stored] == [(1, None), (2, "загрязнение соединителей")]
+    history = env["admin"].get(URL + "/history").json()["rows"]
+    assert history[0]["attempt"] == 2 and history[0]["remeasure_reason"] == "загрязнение соединителей"
+    assert history[1]["attempt"] == 1 and history[1]["remeasure_reason"] is None
+    # Ревью #1273: the record refuses (a parallel session measured the item meanwhile) — a clean refusal, and no
+    # re-measure journal event: it is written only with a stored result.
+    from app.modules.production.domain import ProductionValidationError
+
+    def refuse(*_args, **_kwargs):
+        raise ProductionValidationError("Замер изделия изменился — обновите экран и решите по последнему замеру")
+    monkeypatch.setattr(bench_api, "record_vswr", refuse)
+    measure(env, state(env), target, reason="момент затяжки не соответствует")
+    env["stub"].drive()
+    assert _events(env, "production.vna_bench_remeasure") == 1
     with env["sessions"]() as session:
         rows = session.scalars(select(VnaBenchItemRow).where(VnaBenchItemRow.kind == "assembly")).all()
         assert all(r.result["repeat_of"] is None for r in rows)
@@ -2069,3 +2098,46 @@ def test_a_legacy_border_series_restarts_after_a_recalibration(env):
 def deepcopy(value):
     from copy import deepcopy as copy
     return copy(value)
+
+
+def test_measuring_the_same_object_again_needs_the_controllers_reason(env):
+    """0258, СТО ФРАК-002 п. 12.4.1: «Измерить заново» — только по решению контролёра и с причиной в ERP. Первый замер
+    причины не требует; повторный без неё отказан до развёртки; причина видна в объекте сеанса и в журнале сеанса."""
+    view = measure(env, calibrate(env), reason="")
+    assert view["session"]["items"][-1]["remeasure_reason"] is None
+    env["stub"].drive()
+    refused = measure(env, state(env), reason="  ", expect=409)
+    assert refused["detail"]["code"] == "remeasure_reason" and "12.4.1" in refused["detail"]["message"]
+    again = measure(env, state(env), reason="  загрязнение   соединителей ")
+    assert again["session"]["items"][-1]["remeasure_reason"] == "загрязнение соединителей"
+    assert _events(env, "production.vna_bench_remeasure") == 0   # journaled once the result is stored
+    # The СИ's record — its measurement file in the card — carries the reason in its comment header.
+    env["stub"].drive()
+    from app.modules.production.infrastructure import ProductionInstrumentFileRow
+    with env["sessions"]() as db:
+        files = [bytes(row.content) for row in db.scalars(select(ProductionInstrumentFileRow)
+                                                           .order_by(ProductionInstrumentFileRow.uploaded_at))]
+    assert files and "Remeasure reason=загрязнение соединителей" in files[-1].decode("utf-8")
+    assert _events(env, "production.vna_bench_remeasure") == 1
+    assert not any("Remeasure reason" in content.decode("utf-8", "replace") for content in files[:-1])
+
+
+def test_a_reason_in_the_instrument_file_header_never_poses_as_its_fields():
+    """Ревью #1273: шапку .s2p СИ читают по меткам (`calibration=`, «… at <ISO>», `ACM serial=`, `captured=`). Причина —
+    свободный текст: в шапке она без «=» и без отдельного «at», и паспорт берёт настоящие поля, а не её."""
+    from datetime import date
+
+    from app.modules.production.instrument_characterization import Characterization
+    from app.modules.production.instrument_passport_sheet import _acm_serial, _calibrated_at
+    from app.workflows.vna_bench_api import header_reason
+
+    sneaky = ("плохой контакт at 2020-01-01T00:00 ACM serial=X9 calibration=2019-01-01T00:00\n"
+              "captured=2018-01-01T00:00")
+    line = f"Remeasure reason={header_reason(sneaky)}"
+    assert line.count("=") == 1 and "\n" not in line and " at " not in line and "captured=" not in line
+    head = ("Operator=Контролёр; tool=ERP bench session x; calibration=; check=; load_check=not_required",
+            "VNA serial=26030095; ACM serial=26140008")
+    neutral = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, line))
+    assert _calibrated_at(neutral) == "" and _acm_serial(neutral) == "26140008"
+    raw = Characterization("a.s2p", date(2026, 12, 8), "Контролёр", (), (*head, f"Remeasure reason={sneaky}"))
+    assert _calibrated_at(raw) == "01.01.2020, 00:00"   # what the reason would have posed as without neutralising

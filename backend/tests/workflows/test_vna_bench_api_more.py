@@ -211,7 +211,8 @@ def test_history_lists_the_bench_measurements_newest_first_and_filters_by_moscow
     assert rows[1]["max_vswr"] == 2.4 and rows[1]["operator"] == "Петров" and rows[1]["project"] == "831К." and rows[1]["item"] == "КБ1"
     assert rows[0]["factory_number"] is None
     assert set(rows[1]) == {"id", "measured_at", "factory_number", "serial_number", "product", "item", "project", "task_number",
-                            "position", "attempt", "verdict", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "operator"}
+                            "position", "attempt", "verdict", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "operator",
+                            "remeasure_reason"}
     assert rows[1]["task_number"] == "ИС-1" and rows[1]["position"] == 2 and rows[1]["norm_vswr_max"] == 1.5
     one_day = env["admin"].get(URL + "/history", params={"date_from": "2026-11-27", "date_to": "2026-11-27"}).json()
     assert len(one_day["rows"]) == 2 and not one_day["truncated"]

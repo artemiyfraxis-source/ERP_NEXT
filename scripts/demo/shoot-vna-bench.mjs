@@ -223,6 +223,63 @@ const scenarios = {
   ] }) },
 };
 
+// 08.12.2026 (0258, СТО ФРАК-002 п. 12.4.1): «Перемерить» после брака — сначала причина повторного измерения.
+scenarios.remeasure = scenarios.fail;
+scenarios["remeasure-empty"] = scenarios.fail;
+// Ревью #1273: сервер отказывает «только с причиной» (объект уже измерен в сеансе) — форма открывается по отказу.
+scenarios["remeasure-refused"] = scenarios.ready;
+scenarios["journal-reason"] = scenarios.journal;
+// Ревью #1273: журнал с длинной причиной повторного измерения; окно изделия ОТК с открытой формой причины в панели ВАЦ.
+const reasonHistory = { truncated: false, rows: [
+  { ...historyRow("r2", "R", "FRX.591К.3.КБ1.4", 2, "pass", 1.29, 8), remeasure_reason: "Загрязнение соединителей: на центральном "
+    + "контакте вилки стороны Б следы флюса после пайки, разъём почищен изопропиловым спиртом и подключён заново с моментом 0,9 Н·м" },
+  historyRow("r1", "R", "FRX.591К.3.КБ1.4", 1, "fail", 1.62, 7), historyRow("a2", "A", "FRX.591К.3.КБ1.1", 1, "pass", 1.31, 5)] };
+const qcTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ1.3", name: "Кабельная сборка",
+  item: "831К..КБ1" };
+const qcPlan = { ...kbPlan, band_mhz: [1, 12400], norm_vswr: 1.99 };
+const qcDone = { id: "q1", version: 4, target: qcTarget, plan: qcPlan, connections_total: 1,
+  connections: [{ no: 1, status: "failed", max_vswr: 2.31, max_mhz: 9400, measured_at: at("15:40") }],
+  trace: [{ mhz: 1, vswr: 1.1 }, { mhz: 9400, vswr: 2.31 }, { mhz: 12400, vswr: 1.6 }],
+  verdict: { code: "fail", worst_vswr: 2.31, worst_mhz: 9400, norm_vswr: 1.99, uncertainty: 0.06, reason: null, final: true },
+  refusal: null, recorded_at: at("15:41"), recorded_to: "изделие № 3" };
+const qcCheck = (position, kind, title, extra = {}) => ({ position, kind, title, criterion: `критерий ${title}`, source: "ЭТК оп. 1",
+  tools: "визуально", required: true, result: null, value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "",
+  checked_at: null, ...extra });
+const qcVswr = { id: "m1", attempt: 1, max_vswr: 2.31, max_vswr_mhz: 9400, norm_vswr_max: 1.99, verdict: "fail", verdict_name: "Не годно",
+  measured_at: at("15:41"), inspector: "Контролёр", instrument: "СИ.002 Planar S50180", stand_note: "", remeasure_reason: null };
+const qcCard = {
+  item: { serial_id: "s3", position: 3, serial_number: "ПЗ-0412-0003", factory_number: "FRX.831К.КБ1.3", short: ".КБ1.3", state: "open",
+    state_name: "На проверке", attempt: 1, version: 2, review_version: 2, reason: "", defect_number: null, defect_character: "",
+    defect_description: "", decided_at: null, inspector: "", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
+    task: { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 },
+    etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, handed_at: at("14:10"), status: "В работе",
+    can_check: true, blocked: "", state_label: "На проверке" },
+  checks: [qcCheck(1, "visual", "Внешний осмотр"), qcCheck(4, "vswr", "КСВН", { criterion: "≤ 1,99 в полосе 1–12 400 МГц", source: "по комплектующим" })],
+  vswr: qcVswr, measurements: [qcVswr], attempts: [], instruments: [],
+  defects: [{ code: "5.8.1", section: "5.8", designation: "СТО ФРАК-003-2026", defect: "КСВН вне нормы", criterion: "КСВН больше нормы", class: "Значительный" }],
+  sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" },
+  machine: { vna: true, analyser_id: "vna", link: "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3" },
+};
+const qcBench = { device, calibration: validCal, due, session: { ...session({ items: [qcDone] }), id: "bench-1", version: 2 } };
+scenarios["qc-remeasure"] = qcBench;
+// Окно задания ОТК (панель ВАЦ — `QcVnaPanel`): изделие 3 померено и не годно — «Измерить заново» открывает форму причины.
+const qcTask = { id: "t1", number: "ПЗ-0412", project: "831К.", item: "831К..КБ1", name: "Кабельная сборка SMA-Male to SMA-Male RG58C/U 500mm", quantity: 4 };
+const qcTile = (position, state, extra = {}) => ({ serial_id: `s${position}`, position, serial_number: `ПЗ-0412-000${position}`,
+  factory_number: `FRX.831К.КБ1.${position}`, short: `.КБ1.${position}`, state,
+  state_name: { waiting: "Ждёт ОТК", open: "Проверяется", accepted: "Годен", idle: "Не сдано в ОТК" }[state], attempt: 1, version: 0,
+  review_version: 2, reason: "", defect_number: null, defect_character: "", defect_description: "", decided_at: null, inspector: "",
+  disposition: null, act_reference: "", disposed_by: "", disposed_at: null, in_qc: state !== "idle", in_sample: true, vswr: null, ...extra });
+const qcTaskCard = { task: qcTask, etk: { item_index: "КБ1", product_name: "", revision: 3, current_revision: 3 }, control: "КСВН каждое · паспорт",
+  handed_at: at("14:10"), items_mode: true,
+  norm: { vswr_max: 1.99, band_mhz: [1, 12400], status: "ok", reason: "", basis: "по комплектующим: SMA-C58P ≤ 1,398 ×2", source: "components" },
+  vswr: { mode: "all", every: null, total: 4, measured: 2, failed: 1, norm_vswr_max: 1.99 },
+  items: [qcTile(1, "accepted", { vswr: { ...qcVswr, id: "m0", max_vswr: 1.27, verdict: "pass", verdict_name: "Годно" } }),
+    qcTile(2, "accepted", { vswr: { ...qcVswr, id: "m2", max_vswr: 1.31, verdict: "pass", verdict_name: "Годно" } }),
+    qcTile(3, "open", { vswr: qcVswr }), qcTile(4, "idle")],
+  without_numbers: 0, measurements: [{ ...qcVswr, serial_id: "s3", number: "FRX.831К.КБ1.3" }] };
+const REMEASURE_REFUSAL = { detail: { code: "remeasure_reason", message: "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): "
+  + "укажите, что было не так с подключением — момент затяжки, загрязнение соединителей, не тот переход" } };
+
 const browser = await chromium.launch();
 for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2560, height: 1440 }, { tag: "tablet", width: 1400, height: 900, touch: true }]) {
   const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, hasTouch: Boolean(vp.touch), locale: "ru-RU", timezoneId: "Europe/Moscow" });
@@ -242,26 +299,52 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
     const kbScenario = scenario === "kb" || scenario === "legacy" || scenario.startsWith("held");
-    const render = ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario);
+    const render = ["ready", "pick", "run", "pass", "fail", "menu", "remeasure", "remeasure-empty", "remeasure-refused"].includes(scenario);
     const sent = route.request().postDataJSON?.() ?? null;
+    if (scenario === "remeasure-refused" && url.pathname.endsWith("/items") && route.request().method() === "POST") {
+      return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify(REMEASURE_REFUSAL) });
+    }
+    if (scenario === "qc-remeasure") {
+      const qcBody = url.pathname.endsWith("/resolve") ? { candidates: [qcTarget] } : url.pathname.endsWith("/plan") ? qcPlan
+        : url.pathname.endsWith("/screens") ? { screens } : qcBench;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(qcBody) });
+    }
     const body = url.pathname.endsWith("/resolve") ? { candidates: [render ? si015 : kbScenario ? kb : target] } : url.pathname.endsWith("/plan")
       ? (render ? (sent?.target?.left === undefined && sent?.target?.right === undefined ? { ...plan015, fixture_suggestion: suggestion015 } : plan015)
         : scenario === "pair" ? pairPlan : scenario.startsWith("held") || scenario === "legacy" ? kbPlan : plan)
-      : url.pathname.endsWith("/screens") ? { screens } : url.pathname.endsWith("/history") ? legacyHistory : scenarios[scenario];
+      : url.pathname.endsWith("/screens") ? { screens } : url.pathname.endsWith("/history") ? (scenario === "journal-reason" ? reasonHistory : legacyHistory) : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
   const fulfil = (route, body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/production/qc/items/s3", (route) => scenario === "qc-remeasure" ? fulfil(route, qcCard) : route.continue());
+  await page.route(/\/api\/production\/qc\/tasks\/t1(\?.*)?$/, (route) => scenario === "qc-remeasure" ? fulfil(route, qcTaskCard) : route.continue());
+  await page.route("**/api/production/qc/tasks/t1/vna-session", (route) => scenario === "qc-remeasure"
+    ? fulfil(route, { sessions: [{ id: "bench-1", mine: true, task_id: "t1", for_task: true, characterization: false }] }) : route.continue());
   await page.route("**/api/production/vswr/tasks/**", (route) => scenario === "legacy" ? fulfil(route, legacyOverview) : route.continue());
   await page.route("**/api/production/passports**", (route) => scenario !== "passports" ? route.continue()
     : new URL(route.request().url()).pathname.endsWith("/project") ? fulfil(route, legacyPassports)
       : fulfil(route, { projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 1, issued: 1, last_date: "2026-12-01" }] }));
   const renderFixtures = [["si-094", "СИ.094", "Переход SMA розетка – BNC вилка"], ["si-095", "СИ.095", "Переход SMA розетка – BNC вилка"]]
     .map(([id, inventory_number, name]) => ({ id, inventory_number, name, files: [{ id: `${id}-f`, kind: "Прочее", file_name: `${inventory_number}.s2p`, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" }] }));
-  await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && (scenario.startsWith("fixture-") || ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario))
+  await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && (scenario.startsWith("fixture-") || ["ready", "pick", "run", "pass", "fail", "menu", "remeasure", "remeasure-empty", "remeasure-refused"].includes(scenario))
     ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ instruments: [...fixtureList, ...renderFixtures] }) }) : route.fallback());
   const names = (process.env.VNA_SCENARIOS || "idle,steps,border,checks,kb,screens,screen-edit").split(",");
   for (const name of names) {
     scenario = name;
+    if (name === "qc-remeasure") {
+      await page.goto(`${BASE}/?section=quality&task=t1&item=s3`, { waitUntil: "networkidle" });
+      try {
+        await page.getByRole("button", { name: /^Измерить заново: FRX\.831К\.КБ1\.3$/ }).click({ timeout: 15000 });
+        await page.getByRole("form", { name: "Повторное измерение" }).waitFor();
+      } catch (error) {
+        await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}-fail.png`) });
+        console.error(`${name} ${vp.tag}: ${String(error.message).slice(0, 200)}`);
+        continue;
+      }
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}.png`) });
+      continue;
+    }
     if (name === "passports") {
       await page.goto(`${BASE}/?section=quality&tab=passports`, { waitUntil: "networkidle" });
       await page.getByText("591К.3").first().click();
@@ -273,12 +356,22 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
     await page.locator(".analyser-card .vna-bench").first().waitFor({ timeout: 15000 }).catch(async (error) => { await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}-fail.png`) }); throw error; });
     if (name === "series") await page.getByRole("table", { name: "Подключения" }).waitFor();
-    if (["ready", "pick", "menu"].includes(name)) {
+    if (["ready", "pick", "menu", "remeasure-refused"].includes(name)) {
       await page.getByLabel("Скан этикетки или номер").fill("СИ.015");
       await page.getByRole("button", { name: "Найти" }).click();
       await page.getByText("подобран по разъёмам").first().waitFor();
     }
-    if (["run", "pass", "fail"].includes(name)) await page.getByRole("group", { name: "Цепочка подключения" }).waitFor();
+    if (["run", "pass", "fail", "remeasure", "remeasure-empty"].includes(name)) await page.getByRole("group", { name: "Цепочка подключения" }).waitFor();
+    if (name === "remeasure" || name === "remeasure-empty") {
+      await page.getByRole("button", { name: "Перемерить" }).click();
+      await page.waitForTimeout(500);
+      // До 0258 «Перемерить» сразу запускал замер — поля нет; после — форма причины (крупные кнопки частых причин).
+      if (name === "remeasure") await page.getByRole("button", { name: "Загрязнение", exact: true }).click({ timeout: 1500 }).catch(() => {});
+    }
+    if (name === "remeasure-refused") {
+      await page.getByRole("button", { name: "Измерить", exact: true }).click();
+      await page.getByRole("form", { name: "Повторное измерение" }).waitFor({ timeout: 5000 });
+    }
     if (name === "pick") await page.locator(".vna-replace > summary").first().click();
     if (name === "menu") await page.locator(".vna-head .vna-more > summary").click();
     if (name === "border" || name === "kb") {
@@ -291,7 +384,7 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
       await page.getByRole("button", { name: "Найти" }).click();
       await page.getByRole("region", { name: "Изделия КБ1" }).waitFor();
     }
-    if (name === "journal") {
+    if (name === "journal" || name === "journal-reason") {
       await page.getByRole("button", { name: "Журнал замеров" }).click();
       await page.getByRole("table", { name: "Замеры прибора" }).waitFor();
     }

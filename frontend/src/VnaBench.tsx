@@ -10,6 +10,7 @@ import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
 import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
+import { RemeasureReasonForm, isRemeasureRefusal } from "./RemeasureReason";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
@@ -952,6 +953,9 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
   const [passportError, setPassportError] = useState("");
   // Причина подтверждения «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — пишется в замер и журнал.
   const [confirmReason, setConfirmReason] = useState("");
+  // «Измерить заново» (СТО ФРАК-002 п. 12.4.1, 0258): причина контролёра — до развёртки; форма открыта ссылкой «Перемерить».
+  const [remeasureReason, setRemeasureReason] = useState("");
+  const [remeasureAsked, setRemeasureAsked] = useState(false);
   const [overview, setOverview] = useState<VswrTaskOverview | null>(null);
   // Подбор переходов СИ по разъёмам: что подставлено само и что ещё подходит (для «заменить ▾»), по СИ.
   const [suggested, setSuggested] = useState<{ instrumentId: string; ids: Set<string>; choices: Record<"left" | "right", VnaBenchFixtureChoice[]> } | null>(null);
@@ -996,6 +1000,8 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
 
   async function pick(next: VnaBenchTarget | null, autoOpen = false) {
     setFmaxText(""); setFmaxError("");
+    // Причина «Измерить заново» живёт, пока объект тот же (обновление состояния, отказ сервера); другой объект — с чистого листа.
+    if (!next || !target || benchTargetKey(next) !== benchTargetKey(target)) { setRemeasureAsked(false); setRemeasureReason(""); }
     if (!next) { planRequest.current += 1; setTarget(null); setPlan(null); return; }
     if (next.kind !== "adhoc") setChoosing(false);
     setTarget(next); setChoice(next.kind === "instrument" && next.kit ? "si" : modeOf(next));
@@ -1124,7 +1130,10 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       return;
     }
     if (action.kind === "step" && action.step) await act(`step:${action.step}`, () => vnaBenchApi.runStep(session.id, session.version, action.step!));
-    else if (action.kind === "measure" && target) await act("measure", () => vnaBenchApi.measure(session.id, session.version, target));
+    else if (action.kind === "measure" && target) await act("measure", async () => {
+      try { return await vnaBenchApi.measure(session.id, session.version, target); }
+      catch (reason) { if (isRemeasureRefusal(reason)) setRemeasureAsked(true); throw reason; }
+    });
     else if (action.kind === "connection" && item) await act("connection", () => vnaBenchApi.nextConnection(session.id, item.id, item.version));
     else if (action.kind === "record" && item) await act("record", () => vnaBenchApi.record(session.id, item.id, item.version));
   }
@@ -1248,15 +1257,41 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <button type="button" className="primary vna-big" disabled={busy} onClick={() => void decide("accept")}>{verdict?.code === "not_assessed" ? "Годен" : "Принять"}</button>
       <button type="button" className="secondary vna-big" disabled={busy} onClick={() => void decide("reject")}>Брак</button>
     </>;
+    // Повторный замер КБ, у изделия которой замер уже записан (СТО ФРАК-002 п. 12.4.1): сначала причина.
+    // Повторный замер (СТО ФРАК-002 п. 12.4.1): КБ с записанным замером — сразу форма причины; после отказа сервера
+    // `remeasure_reason` (объект уже измерен в сеансе, замер из другого сеанса) — тоже, с сохранённым текстом.
+    if (!finalShown && (remeasureAsked || kbOnRecord())) return remeasureForm();
     if (finalShown) return null;
     return <button type="button" className="primary vna-big" disabled={Boolean(actionReason) || action.kind === "wait"}
       aria-describedby={actionReason ? "vna-action-reason" : undefined} onClick={() => void execute()}>{action.label}</button>;
   }
-  const remeasure = canEdit && session && plan && !plan.refusal && target
-    ? () => void act("measure", () => vnaBenchApi.measure(session.id, session.version, target)) : null;
+  const remeasure = canEdit && session && plan && !plan.refusal && target ? () => setRemeasureAsked(true) : null;
+  /** «Измерить заново» с причиной контролёра (СТО ФРАК-002 п. 12.4.1, 0258): из поля итога («Перемерить») или вместо
+   *  «Измерить», если у изделия КБ замер уже записан. */
+  /** КБ, у изделия которой замер уже записан: «Измерить» — это повторное измерение. */
+  const kbOnRecord = () => action.kind === "measure" && target?.kind === "assembly" && Boolean(serialLatest) && !item;
+  function remeasureForm(): ReactNode {
+    return <RemeasureReasonForm reason={remeasureReason} onReason={setRemeasureReason} busy={Boolean(busy)} disabled={blockedStart}
+      onSubmit={() => void remeasureWithReason()} onCancel={() => {
+        const keep = remeasureAsked;
+        setRemeasureAsked(false); setRemeasureReason("");
+        if (!keep && kbOnRecord()) void pick(null);   // КБ с записанным замером: отмена — выбрать другое изделие
+      }} />;
+  }
+  async function remeasureWithReason() {
+    if (!session || !target || !remeasureReason.trim()) return;
+    const reason = remeasureReason.trim();
+    // A refusal keeps the form and the reason (act shows the error); only an accepted re-measure clears them.
+    await act("measure", async () => {
+      const next = await vnaBenchApi.measure(session.id, session.version, target, reason);
+      setRemeasureAsked(false); setRemeasureReason("");
+      return next;
+    });
+  }
   /** Следующее действие в поле итога: одна большая кнопка и ссылки (перемерить, этикетка, паспорт). */
   function nextActions(): ReactNode {
     if (!finalShown || !canEdit || !target) return null;
+    if (remeasureAsked) return <div className="vna-outcome-next">{remeasureForm()}</div>;
     const links: ReactNode[] = [];
     if (remeasure) links.push(<button key="again" type="button" className="link-button" disabled={busy || blockedStart} onClick={remeasure}>Перемерить</button>);
     let main: ReactNode = null;
@@ -1297,6 +1332,7 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
         {verdict.norm_vswr !== null ? ` · норма ≤ ${vswr(verdict.norm_vswr)}` : ""}
         {verdict.uncertainty !== null ? ` · U\u00a0${num(verdict.uncertainty, 3)}` : ""}</p>}
       {verdict?.reason && <span className="vna-verdict-reason">{verdict.reason}</span>}
+      {item.remeasure_reason && <span className="vna-verdict-reason">Измерено повторно: {item.remeasure_reason}</span>}
       {verdict?.confirmation_needed && verdict.confirmation_text
         && <span className="vna-verdict-reason tone-warn">Годен по замеру, но {verdict.confirmation_text}</span>}
       {verdict?.confirmed_by && <span className="vna-verdict-reason">{verdict.confirmed_by.reason} — {verdict.confirmed_by.name}</span>}

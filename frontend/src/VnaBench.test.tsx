@@ -927,7 +927,15 @@ it("measures the same object again after a final verdict, with its chain", async
   const again = await screen.findByRole("button", { name: "Перемерить" });
   expect(screen.getByLabelText(/Верхняя частота, ГГц/)).toBeEnabled();
   fireEvent.click(again);
-  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035));
+  // 0258, СТО ФРАК-002 п. 12.4.1: «Перемерить» сначала спрашивает причину — без неё кнопка неактивна, сервер не вызывается.
+  const form = await screen.findByRole("form", { name: "Повторное измерение" });
+  const go = within(form).getByRole("button", { name: "Измерить заново" });
+  expect(go).toBeDisabled();
+  expect(measure).not.toHaveBeenCalled();
+  fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: " загрязнение соединителей " } });
+  fireEvent.click(go);
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 3, si035, "загрязнение соединителей"));
+  await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
 });
 
 it("repeats a step refused for a reason other than the calibration; a calibration refusal asks for a new calibration", async () => {
@@ -1196,4 +1204,32 @@ it("renders an unpaired run unchanged", async () => {
   expect(await screen.findByText("ГОДЕН")).toBeInTheDocument();
   expect(outcomeNumbers()).toHaveTextContent("КСВН 1,08 на 3 100 МГц · норма ≤ 1,15 · U 0,02");
   expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
+});
+
+// Ревью #1273: клиент не всегда знает, что объект уже измерен (прогон в сеансе, замер из другого сеанса) — отказ сервера
+// `remeasure_reason` открывает форму причины; введённый текст переживает повторный отказ и уходит при следующей попытке.
+it("opens the reason form on the server's «only with a reason» refusal and keeps the text through a second refusal", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: allPassed }) }));
+  const target = { ...si035 as Extract<VnaBenchTarget, { kind: "instrument" }>, interfaces_text: "3.5mm вилка – 3.5mm розетка", last_measured_at: null };
+  vi.mocked(vnaBenchApi.targets).mockResolvedValue({ targets: [target] });
+  vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const refusal = new ApiError("Повторное измерение — только с причиной", 409,
+    { code: "remeasure_reason", message: "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1)" });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal)
+    .mockResolvedValue(state({ session: session({ steps: allPassed }) }));
+  render(<VnaBench canEdit />);
+  await chooseSi();
+  fireEvent.click(await screen.findByText("СИ.035"));
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
+  const form = await screen.findByRole("form", { name: "Повторное измерение" });
+  expect(within(form).getByLabelText("Причина повторного измерения")).toHaveFocus();
+  fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "не тот переход" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(2));
+  expect(within(await screen.findByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения"))
+    .toHaveValue("не тот переход");
+  fireEvent.click(screen.getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("s1", 3, expect.objectContaining({ instrument_id: target.instrument_id }),
+    "не тот переход"));
 });

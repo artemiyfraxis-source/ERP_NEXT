@@ -65,6 +65,8 @@ def review(env, *, fail_b=False, short=False, split=False):
 
 
 def record(env, view, **extra):
+    # 0258: a re-measure carries the controller's reason (СТО ФРАК-002 п. 12.4.1); a first attempt stores none.
+    extra.setdefault("remeasure_reason", "момент затяжки не соответствует")
     return env[0].post(f"{URL}/{view['id']}/record", json={"expected_version": view["version"], **extra},
                        headers=_csrf(env[0]))
 

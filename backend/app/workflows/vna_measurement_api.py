@@ -71,6 +71,8 @@ class ActionInput(StrictModel):
 
 class RecordInput(StrictModel):
     expected_version: int = Field(ge=1, strict=True)
+    # СТО ФРАК-002 п. 12.4.1 (0258): причина повторного измерения изделия — обязательна со второй попытки.
+    remeasure_reason: str = Field(default="", max_length=600)
 
 
 class CommandResultInput(StrictModel):
@@ -289,6 +291,7 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
                 task_id=row.task_id, position=row.product_position, instrument_id=row.instrument_id,
                 file_name="", content=b"", files=files, port_mapping=mapping, norm=norm,
                 loss_norm_db=measured_loss_norm(norm), actor=principal.actor, now=now,
+                remeasure_reason=payload.remeasure_reason,
             ), uow, manage_transaction=False)
             if measurement.outcome is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
                 raise SessionConflict("Метод сессии не допускает автоматическую приёмку — "

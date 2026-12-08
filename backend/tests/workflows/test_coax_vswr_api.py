@@ -83,8 +83,10 @@ def _instrument(client):
 
 
 def _body(task, instrument, content, position=1, name="sn1.csv", **extra):
+    # 0258: a re-measure carries the controller's reason (СТО ФРАК-002 п. 12.4.1); a first attempt stores none.
     return {"task_id": task["id"], "position": position, "instrument_id": instrument["id"],
-            "file_name": name, "file_base64": base64.b64encode(content).decode(), **extra}
+            "file_name": name, "file_base64": base64.b64encode(content).decode(),
+            "remeasure_reason": "контролёр: момент затяжки не соответствует", **extra}
 
 
 def _setup(client, norm=NORM):

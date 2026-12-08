@@ -301,3 +301,12 @@ it("shows «выше 18 ГГц не проверяется — предел ст
   open(card({ vswr: { ...vswr, stand_note: "выше 18 ГГц не проверяется — предел стенда" } }, { version: 2, state: "open" }));
   expect(await screen.findByText(/годно \(выше 18 ГГц не проверяется — предел стенда\) ·/)).toBeInTheDocument();
 });
+
+// 0258, СТО ФРАК-002 п. 12.4.1: причина повторного измерения видна в таблице замеров изделия.
+it("shows the re-measure reason in the item's VSWR attempts table", async () => {
+  open(card({ measurements: [{ ...vswr, id: "m2", attempt: 2, remeasure_reason: "загрязнение соединителей" }, vswr] },
+    { state: "accepted", state_name: "Годен", can_check: false }));
+  const table = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
+  expect(within(table).getByText(/повторно: загрязнение соединителей/)).toBeInTheDocument();
+  expect(within(table).getAllByText(/повторно:/)).toHaveLength(1);
+});

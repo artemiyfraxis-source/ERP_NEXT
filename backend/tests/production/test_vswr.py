@@ -50,6 +50,7 @@ def _record(setup, position: int, points, *, norm=NORM, **extra):
     values = dict(
         task_id=task.id, position=position, instrument_id=instrument.id, file_name=f"sn{position}.csv",
         content=_csv(points), norm=norm, actor=master, now=now,
+        remeasure_reason="контролёр: момент затяжки не соответствует",   # 0258: a re-measure needs the reason (СТО ФРАК-002 п. 12.4.1)
     )
     values.update(extra)
     return record_vswr(RecordVswrCommand(**values), factory())
@@ -485,3 +486,31 @@ def test_the_stand_limit_note_stays_in_the_controllers_decision_and_the_batch_pa
     # ОТК (окно изделия и задания) читает замер через `_vswr_result` — оговорка идёт вместе с вердиктом.
     from app.workflows.qc_items_api import _vswr_result
     assert _vswr_result(confirmed, {})["stand_note"] == "выше 18 ГГц не проверяется — предел стенда"
+
+
+def test_a_re_measure_needs_the_reason_and_keeps_it_with_the_record(setup):
+    """0258, СТО ФРАК-002 п. 12.4.1: со второй попытки изделия — причина повторного измерения; первая попытка её не
+    хранит; без причины — отказ (и ограничение базы)."""
+    first = _record(setup, 1, [(1000, 1.1), (2000, 1.2), (3000, 1.2)], remeasure_reason="лишнее")
+    assert first.attempt == 1 and first.remeasure_reason is None
+    with pytest.raises(ProductionValidationError, match="12.4.1"):
+        _record(setup, 1, [(1000, 1.1), (2000, 1.25), (3000, 1.2)], remeasure_reason=" ")
+    again = _record(setup, 1, [(1000, 1.1), (2000, 1.25), (3000, 1.2)], remeasure_reason="не тот\nпереход")
+    assert again.attempt == 2 and again.remeasure_reason == "не тот переход"
+    assert latest_vswr(again.serial_id, setup[0]()).remeasure_reason == "не тот переход"
+    with pytest.raises(ProductionValidationError, match="500"):   # another file: the same one is an idempotent replay
+        _record(setup, 1, [(1000, 1.1), (2000, 1.26), (3000, 1.2)], remeasure_reason="х" * 501)
+
+
+def test_a_hand_verdict_re_measure_needs_the_reason_too(setup):
+    """Ревью #1273: изделие без нормы КСВН в ЭТК, вердикт рукой контролёра — повторный замер тоже только с причиной
+    (12.4.1 не делает исключения для ручного вердикта)."""
+    points = [(1000, 1.1), (2000, 1.2), (3000, 1.2)]
+    band = dict(band_from_mhz=Decimal("1000"), band_to_mhz=Decimal("3000"))
+    _record(setup, 1, points, norm=UNDEFINED, verdict=VswrVerdict.PASS, reason="по паспорту разъёмов", remeasure_reason="", **band)
+    with pytest.raises(ProductionValidationError, match="12.4.1"):
+        _record(setup, 1, [(1000, 1.1), (2000, 1.25), (3000, 1.2)], norm=UNDEFINED, verdict=VswrVerdict.PASS,
+                reason="по паспорту разъёмов", remeasure_reason="", **band)
+    again = _record(setup, 1, [(1000, 1.1), (2000, 1.25), (3000, 1.2)], norm=UNDEFINED, verdict=VswrVerdict.PASS,
+                    reason="по паспорту разъёмов", remeasure_reason="момент затяжки не соответствует", **band)
+    assert again.verdict_manual and again.remeasure_reason == "момент затяжки не соответствует"

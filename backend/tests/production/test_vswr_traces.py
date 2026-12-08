@@ -29,7 +29,9 @@ def record(setup, content=None, **changes):
     factory, actor, _, task, instrument, now = setup
     values = dict(task_id=task.id, position=1, instrument_id=instrument.id, file_name="both.s2p",
                   content=content if content is not None else (b"" if changes.get("files") else s2p()),
-                  norm=NORM, actor=actor, now=now)
+                  norm=NORM, actor=actor, now=now,
+                  # 0258: a re-measure carries the controller's reason (СТО ФРАК-002 п. 12.4.1); a first attempt keeps none.
+                  remeasure_reason="контролёр: момент затяжки не соответствует")
     values.update(changes)
     return record_vswr(RecordVswrCommand(**values), factory())
 
@@ -187,8 +189,9 @@ def test_full_resolution_and_complex_evidence_survive_display_reduction(setup):
 def test_historical_attempt_response_is_not_reinterpreted(setup):
     factory = setup[0]
     current = record(setup)
+    # Attempt 2 is a re-measure: since 0258 a new row carries its reason (the DB check refuses one without it).
     legacy = replace(current, id=uuid4(), attempt=2, evidence_key=None, port_mapping=None, required_ends=(),
-                     end_results=(), complete=None, traces=(), files=())
+                     end_results=(), complete=None, traces=(), files=(), remeasure_reason="момент затяжки")
     before = _measurement_result(legacy, trace=True)
     with factory() as uow:
         uow.vswr.add(legacy, s2p())
