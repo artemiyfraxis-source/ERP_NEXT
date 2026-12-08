@@ -233,6 +233,8 @@ class LabelTemplate(BaseModel):
             if element.id in seen:
                 raise ValueError(f"id «{element.id}» повторяется")
             seen.add(element.id)
+        if all(element.hidden for element in self.elements):
+            raise ValueError("все элементы скрыты — этикетка напечатается пустой")
         return self
 
 

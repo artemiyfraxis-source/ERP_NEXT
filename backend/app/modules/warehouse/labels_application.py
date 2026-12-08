@@ -108,14 +108,25 @@ def designer_sample(kind: str, category: str = "") -> LabelContent:
 SAMPLES_RECENT = 3
 
 
+Rights = tuple[tuple[str, ...], str]  # (sections — any of them, «view» | «edit»)
+
+
 @dataclass(frozen=True)
 class SampleSource:
     """Where the real samples of a label kind come from. `listing(uow_factory, category)` → [{id, number, text, note,
     group: «recent» (printed lately) | «check» (the hardest to fit), at}]; `content(uow_factory, id)` → the label's
-    values (KeyError — gone). Lots live here; acts and instruments register theirs from `workflows/label_samples.py`."""
+    values (KeyError — gone). Lots live here; acts and instruments register theirs from `workflows/finished_goods_label.py`
+    and `workflows/instrument_labels.py`.
+
+    A real sample shows and prints another module's data, so it takes that module's own rights on top of the
+    warehouse's: `read` to list samples and preview one, `test_print` for a test print on one (an СИ label with «ГОДЕН» is
+    printed by ОТК only). `journal` — the audit event of a test print on a real sample, its aggregate the sample."""
 
     listing: Callable[[Callable[[], object], str], list[dict]]
     content: Callable[[Callable[[], object], str], LabelContent]
+    read: Rights = (("warehouse",), "view")
+    test_print: Rights = (("warehouse",), "edit")
+    journal: str = ""
 
 
 SAMPLE_SOURCES: dict[str, SampleSource] = {}
@@ -197,6 +208,22 @@ def _lot_listing(uow_factory, category: str) -> list[dict]:
         if held is not None:
             listing.append(row(held, "check", "карантин или брак — словом вместо печати"))
         return listing
+
+
+def sample_print_journal(kind: str, sample: str | None, content: LabelContent, actor: Actor, now: datetime):
+    """The audit record of a test print on a real sample whose source asks for one; None — nothing to journal."""
+    source = SAMPLE_SOURCES.get(kind)
+    if not sample or source is None or not source.journal:
+        return None
+    try:
+        aggregate = UUID(sample)
+    except ValueError:
+        aggregate = UUID(int=0)
+    number = content.value("inventory_number") or content.value("grn") or content.code
+    return lambda job_id: AuditEvent(
+        id=uuid4(), aggregate_id=aggregate, event_type=source.journal, actor=actor, occurred_at=now,
+        details={"sample": sample, "number": number, "job_id": str(job_id),
+                 "message": f"Пробная этикетка {number} из редактора шаблонов — в очереди принтера"})
 
 
 def _lot_sample(uow_factory, sample: str) -> LabelContent:
@@ -560,7 +587,8 @@ def tspl_job(layout: LabelLayout, settings: PrintSettings, copies: int) -> bytes
 
 
 def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int, now: datetime, *, kind: LabelKind,
-                lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None) -> PrintResult:
+                lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None,
+                journal: Callable[[UUID], AuditEvent] | None = None) -> PrintResult:
     """The TSPL job (copies inside it) goes to the print queue; the agent of the warehouse PC prints it. The label is
     drawn from the template of `content.kind`; `kind` is the job's kind in the queue."""
     if not 1 <= copies <= COPIES_MAX:
@@ -576,5 +604,7 @@ def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int
         layout, snapshot = prepare_label_in(uow.session, content, settings, draft)
         job_id = add_job(uow.session, tspl=tspl_job(layout, settings, copies), copies=copies, kind=kind, lot_id=lot_id,
                          created_by=created_by, now=now, snapshot=snapshot)
+        if journal is not None:  # in the job's transaction: no job without its record
+            uow.audit.add(journal(job_id))
         uow.commit()
     return PrintResult(status="queued", reason=QUEUED, file=str(job_id), copies=copies, job_id=str(job_id))

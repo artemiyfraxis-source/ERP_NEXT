@@ -341,7 +341,7 @@ def instrument_passport(
 
 # «Пример» of the label designer (04.12.2026 render): cards printed lately, then those that test the fit — the longest
 # name, a card without measurements (an empty band grid), a verdict other than «Годен» (a word instead of the stamp).
-VERDICT_SCAN = 60  # cards read for a «не годен» sample: bounded, every read is a measurement file
+VERDICT_SCAN = 20  # cards read for a «не годен» sample: bounded, every read is a measurement file
 
 
 def _instrument_samples(uow_factory, category: str) -> list[dict]:
@@ -393,4 +393,8 @@ def _instrument_sample(uow_factory, sample: str):
         return _content(item, uow.session)
 
 
-register_sample_source("instrument", SampleSource(listing=_instrument_samples, content=_instrument_sample))
+# An СИ card is production data (preview: «Производство» view, as `instrument_label_preview`); its label with «ГОДЕН»
+# is printed by ОТК only, as `print_instrument_label`, and the test print is journalled like a real one.
+register_sample_source("instrument", SampleSource(
+    listing=_instrument_samples, content=_instrument_sample, read=(("production",), "view"),
+    test_print=(("quality",), "edit"), journal="production.instrument_label_test_printed"))

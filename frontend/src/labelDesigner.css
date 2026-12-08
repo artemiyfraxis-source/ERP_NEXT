@@ -69,8 +69,14 @@
 
 /* toolbar and sample row */
 .ld-tb, .ld-samplerow { display: flex; align-items: center; gap: 3px; min-width: 0; }
-.ld-tb > *, .ld-samplerow > :not(.ld-sample):not(.ld-sp) { flex: none; }
+.ld-tb > :not(.ld-sp), .ld-samplerow > :not(.ld-sample):not(.ld-sp) { flex: none; }
+/* One row at 16" and on the tablet: where the column is narrow the rarer buttons keep only their icon (name in the
+   tooltip), and undo/redo stay together at the right. */
+.ld-center { container-type: inline-size; }
 .ld-tb { flex-wrap: wrap; row-gap: 4px; }
+.ld-history { display: inline-flex; gap: 3px; margin-left: auto; }
+@container (max-width: 860px) { .ld-tbtn.minor .ld-tbtn-t { display: none; } .ld-tbtn.minor { padding: 3px 6px; } }
+@container (max-width: 700px) { .ld-tb .ld-cap { display: none; } }
 .ld-samplerow { flex-wrap: wrap; row-gap: 6px; }
 .ld-samplerow { gap: 8px; }
 .ld-cap { margin-right: 4px; color: var(--muted-foreground); font-size: 11.5px; font-weight: 600; }
@@ -228,5 +234,6 @@
 }
 @media (pointer: coarse) {
   .ld-handle { width: 16px; height: 16px; margin: -4px 0 0 -4px; }
-  .ld-tbtn, .ld-ti, .ld-ly-main { min-height: 40px; }
+  .ld-tbtn, .ld-ti, .ld-ly-main, .ld-zoom button, .ld-seg button, .ld-dd-o, .ld-grp-h { min-height: 40px; }
+  .ld-eye { min-width: 40px; min-height: 40px; justify-content: center; }
 }

@@ -146,6 +146,8 @@ function labelStatus(view: LabelPrinterView): { title: string; tone: Tone | "rea
   return { title: "Готов", tone: "ready", text: `агент на связи · очередь пуста · ${seen}` };
 }
 
+const thumbnail = (url: string, edited: number) => edited ? `${url}${url.includes("?") ? "&" : "?"}v=${edited}` : url;
+
 type Tile = { kind: LabelKind; category: GrnCategory | ""; title: string; sub: string };
 const TILES: Tile[] = [
   { kind: "lot", category: "PPM", title: "Партия склада (ГРН)", sub: `${GRN_CATEGORIES.length} категорий ГРН` },
@@ -153,8 +155,10 @@ const TILES: Tile[] = [
   { kind: "instrument", category: "", title: "СИ и принадлежности", sub: "после «Годен» на ВАЦ" },
 ];
 
-export function LabelPrinterCardView({ view, reload, settings = null, openTemplates }: {
+export function LabelPrinterCardView({ view, reload, settings = null, openTemplates, edited = 0 }: {
   view: LabelPrinterView; reload: () => void; settings?: LabelSettings | null; openTemplates?: (kind: LabelKind) => void;
+  /** Bumped when the editor closes: the thumbnails are drawn again from the saved templates. */
+  edited?: number;
 }) {
   const [note, setNote] = useState<Note>(null);
   const [chosen, setChosen] = useState<LabelJob | null>(null);
@@ -184,7 +188,7 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
         {TILES.map((tile) => <button key={tile.kind} type="button" className="lp-tile" disabled={!openTemplates} onClick={() => openTemplates?.(tile.kind)}
           aria-label={`${tile.title} — открыть в редакторе`}>
           <img className="lp-thumb" alt="" loading="lazy"
-            src={templatesApi.thumbnail(tile.kind, format, { category: tile.category, printer_name: tile.category ? printer : "" })} />
+            src={thumbnail(templatesApi.thumbnail(tile.kind, format, { category: tile.category, printer_name: tile.category ? printer : "" }), edited)} />
           <span><span className="lp-t">{tile.title}</span><span className="lp-s">{formatText(format)} · {tile.sub}</span></span>
         </button>)}
         {openTemplates && <button type="button" className="link-button lp-open" onClick={() => openTemplates("lot")}>Открыть редактор</button>}
@@ -232,6 +236,7 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
 function LabelPrinterCard({ title, close }: { title: string; close: () => void }) {
   const canEdit = useCanAct("warehouse");
   const [templates, setTemplates] = useState<LabelKind | null>(null);
+  const [edited, setEdited] = useState(0);
   // A link «…&templates=1&label_kind=…» (from «Настройка печати») opens the editor over the card — after the card, so its
   // window lies on top.
   useEffect(() => {
@@ -248,10 +253,10 @@ function LabelPrinterCard({ title, close }: { title: string; close: () => void }
   return <Shell title={title} sub={sub} close={close} width={1180}>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!data && !error && <p className="empty">Загрузка…</p>}
-    {data && <LabelPrinterCardView view={data} reload={reload} settings={settings} openTemplates={setTemplates} />}
+    {data && <LabelPrinterCardView view={data} reload={reload} settings={settings} openTemplates={setTemplates} edited={edited} />}
     {templates && <LabelTemplatesWindow initialKind={templates} printerName={data?.template_printer ?? ""} host={data?.agent.host ?? ""}
-      readOnly={!canEdit} close={() => setTemplates(null)}
-      settingsWindow={(closeSettings) => <PrintSetupWindow kind={templates} readOnly={!canEdit} close={closeSettings} />} />}
+      readOnly={!canEdit} close={() => { setTemplates(null); setEdited((n) => n + 1); }}
+      settingsWindow={(closeSettings) => <PrintSetupWindow kind={templates} readOnly={!canEdit} close={closeSettings} templatesLink={false} />} />}
   </Shell>;
 }
 

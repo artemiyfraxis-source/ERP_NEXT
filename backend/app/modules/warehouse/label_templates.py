@@ -91,6 +91,31 @@ def _session(uow) -> Session:
     return session
 
 
+def _split_hidden(template: LabelTemplate) -> tuple[dict, list[dict]]:
+    """Rollback safety (the release before 08.12.2026 refuses unknown element keys): the stored template carries the
+    printed elements only, without the `hidden` key; the hidden ones ride beside it in the profile envelope, which that
+    release reads by its «template»/«form» keys and otherwise ignores."""
+    shown, hidden = [], []
+    for at, element in enumerate(template.elements):
+        dump = element.model_dump(mode="json")
+        if element.hidden:
+            hidden.append({"at": at, "element": dump})
+        else:
+            dump.pop("hidden", None)
+            shown.append(dump)
+    return {"elements": shown}, hidden
+
+
+def _with_hidden(raw, hidden) -> dict:
+    """The stored template with its hidden elements back in their places."""
+    if not hidden:
+        return raw
+    elements = list(raw.get("elements", []))
+    for item in sorted(hidden, key=lambda item: item["at"]):
+        elements.insert(min(int(item["at"]), len(elements)), item["element"])
+    return {**raw, "elements": elements}
+
+
 def _stored(row: LabelTemplateRow, printer_name: str = "") -> StoredTemplate:
     raw = row.template
     form = None
@@ -107,6 +132,7 @@ def _stored(row: LabelTemplateRow, printer_name: str = "") -> StoredTemplate:
                 raw = profile["template"]
                 if not raw:
                     raise TemplateError("Пустой шаблон принтера")
+                raw = _with_hidden(raw, profile.get("hidden"))
                 form = FormMetadata.model_validate(profile["form"]) if profile.get("form") else None
             else:
                 raw, form = None, None
@@ -150,19 +176,25 @@ def save_template(uow, kind: str, label_format: str, template: LabelTemplate, ex
                   form: FormMetadata | None = None) -> StoredTemplate:
     """Save over the version the designer loaded (None — the built-in one). StaleTemplate — someone saved or reset it
     in between."""
-    payload = template.model_dump(mode="json")
+    shown, hidden = _split_hidden(template)
     name = f"{KIND_LABELS[kind]}, {label_format}"
     try:
         with uow:
             session = _session(uow)
             row = session.scalar(select(LabelTemplateRow).where(
                 LabelTemplateRow.kind == kind, LabelTemplateRow.format == label_format, LabelTemplateRow.category == category))
-            profile = {"template": payload, "form": form.model_dump(mode="json") if form else None}
+            profile = {"template": shown, "form": form.model_dump(mode="json") if form else None}
+            if hidden:
+                profile["hidden"] = hidden
             if category:
                 # 0218 has one row per category/kind/format. Printer variants share its CAS version.
                 profiles = dict((row.template if row else {}).get("profiles", {}))
                 profiles[printer_name] = profile
                 payload = {"profiles": profiles}
+            else:
+                # Without hidden elements the plain template, as before; with them the envelope of the «no printer»
+                # profile, which the release before 08.12.2026 reads the same way (`_stored` with printer "").
+                payload = {"profiles": {"": profile}} if hidden else shown
             form_values = {key: getattr(form, key) if form and not category else None
                            for key in ("form_id", "form_revision", "form_effective_date")}
             if row is None:

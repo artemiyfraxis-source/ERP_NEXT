@@ -96,11 +96,11 @@ const KIND_NUMBER: Record<LabelKind, string> = { lot: "ГРН", intake: "ГРН"
 /** The template's title: its category, the ГП label or the СИ label. */
 export function targetTitle(target: Target) {
   if (target.kind === "instrument") return "СИ и принадлежности";
-  if (target.kind === "intake") return `Этикетка ГП (${target.category || "акт приёмки"})`;
+  if (target.kind === "intake") return target.category ? `Этикетка ГП (${target.category})` : "Этикетка ГП (старые акты)";
   const category = GRN_CATEGORIES.find(([code]) => code === target.category);
   return category ? `${category[1]} (${category[0]})` : "Без категории (старые ГРН)";
 }
-const shortTitle = (target: Target) => target.kind === "instrument" ? "СИ" : target.kind === "intake" ? `ГП ${target.category}` : target.category || "Без категории";
+const shortTitle = (target: Target) => target.kind === "instrument" ? "СИ" : target.kind === "intake" ? `ГП ${target.category || "старые"}` : target.category || "Без категории";
 
 const KIND_NAMES: Record<ElementKind | "table", string> = {
   field: "Поле данных", text: "Текст", qr: "QR-код", code128: "Штрихкод Code128", line: "Линия", box: "Рамка", logo: "Логотип", stamp: "Печать", table: "Таблица",
@@ -253,7 +253,8 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
   const [, bump] = useState(0);
   const drag = useRef<{ ids: string[]; mode: "move" | "resize"; edge: [number, number]; x: number; y: number; start: TemplateElement[] } | null>(null);
   const reorder = useRef<string | null>(null);
-  const { node: canvasNode, attach, width: boxWidth } = useCanvasBox();
+  const { attach, width: boxWidth } = useCanvasBox();
+  const canvasNode = useRef<HTMLDivElement | null>(null);
 
   const answer = answers[scopeKey]?.settings === settingsVersion ? answers[scopeKey] : undefined;
   const format = formats[scopeKey] ?? answer?.current ?? "58x30";
@@ -454,14 +455,24 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     if (start.kind === "stamp") { const side = Math.min(Math.max(w, h), width - x, height - y); w = side; h = side; }
     updateOne(start.id, place(start, x, y, w, h), "drag");
   }
-  const pointerUp = () => { drag.current = null; };
+  const pointerUp = () => {
+    drag.current = null;
+    const story = history.current[key];
+    if (story) story.mark = "";  // the next drag is a step of its own in «Отменить»
+  };
 
+  /** The editor's keys wherever the focus is in it (the canvas, the element list, the toolbar), not in a field and not in
+   *  a window opened over it. The key's place (`code`), not its letter: Ctrl+Z works in the Russian layout and with
+   *  Caps Lock; Ctrl+Shift+Z and Ctrl+Y redo. */
   function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (readOnly) return;
     const target = event.target as HTMLElement;
-    if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
-    if ((event.ctrlKey || event.metaKey) && (event.key === "z" || event.key === "я")) { event.preventDefault(); travel(!event.shiftKey); return; }
-    if ((event.ctrlKey || event.metaKey) && (event.key === "y" || event.key === "н")) { event.preventDefault(); travel(false); return; }
+    if (!event.currentTarget.contains(target) || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) || target.isContentEditable) return;
+    if ((event.ctrlKey || event.metaKey) && (event.code === "KeyZ" || event.code === "KeyY")) {
+      event.preventDefault();
+      travel(event.code === "KeyZ" && !event.shiftKey);
+      return;
+    }
     if (!selectedRow) return;
     const distance = event.shiftKey ? 1 : step;
     const moves: Record<string, [number, number]> = { ArrowLeft: [-distance, 0], ArrowRight: [distance, 0], ArrowUp: [0, -distance], ArrowDown: [0, distance] };
@@ -572,11 +583,13 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
       {GRN_CATEGORIES.map(([code, name]) => <div key={code}>
         <TreeItem on={kind === "lot" && target.category === code} own={own[code]} onClick={() => choose({ kind: "lot", category: code })}>
           {name} <span className="ld-code">({code})</span></TreeItem>
-        {code === "FRX" && <TreeItem sub on={kind === "intake"} onClick={() => choose({ kind: "intake", category: "FRX" })}>
-          Этикетка ГП — при проведении акта приёмки с производства</TreeItem>}
+        {(code === "FRX" || code === "R&D") && <TreeItem sub on={kind === "intake" && target.category === code} onClick={() => choose({ kind: "intake", category: code })}>
+          {code === "FRX" ? "Этикетка ГП — при проведении акта приёмки с производства" : "Этикетка ГП — акт приёмки НИОКР"}</TreeItem>}
       </div>)}
       <TreeItem on={kind === "lot" && !target.category} onClick={() => choose({ kind: "lot", category: "" })}>
         <span className="ld-muted-name">Без категории (старые ГРН)</span></TreeItem>
+      <TreeItem sub on={kind === "intake" && !target.category} onClick={() => choose({ kind: "intake", category: "" })}>
+        Этикетка ГП — старые акты (ГП.26.NNNNNNN)</TreeItem>
     </TreeGroup>
     <TreeGroup title="СИ и принадлежности" size="" open={openGroups.instrument ?? false}
       toggle={() => setOpenGroups((all) => ({ ...all, instrument: !(all.instrument ?? false) }))} sub="">
@@ -614,20 +627,25 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
 
   const toolbar = !readOnly && <div className="ld-tb" role="toolbar" aria-label="Добавить">
     <span className="ld-cap">Добавить</span>
-    {(["field", "text"] as ElementKind[]).map((item) => <button key={item} type="button" className="ld-tbtn" onClick={() => add(item)}><Icon name={ICONS[item]} />{item === "field" ? "Поле" : "Текст"}</button>)}
+    {(["field", "text"] as ElementKind[]).map((item) => <button key={item} type="button" className="ld-tbtn" aria-label={item === "field" ? "Поле" : "Текст"} onClick={() => add(item)}>
+      <Icon name={ICONS[item]} /><span className="ld-tbtn-t">{item === "field" ? "Поле" : "Текст"}</span></button>)}
     <button type="button" className="ld-tbtn" disabled={!builtinTable.length || hasTable} onClick={addTable}
-      title={!builtinTable.length ? "Таблица полос — только у этикетки СИ" : hasTable ? "Таблица полос уже есть" : "Таблица полос КСВН и потерь"}><Icon name="table" />Таблица</button>
-    {(["qr", "code128", "line", "box", "logo", "stamp"] as ElementKind[]).map((item) => <button key={item} type="button" className="ld-tbtn" onClick={() => add(item)}>
-      <Icon name={ICONS[item]} />{{ qr: "QR", code128: "Code128", line: "Линия", box: "Рамка", logo: "Логотип", stamp: "Печать" }[item as string]}</button>)}
+      aria-label="Таблица" title={!builtinTable.length ? "Таблица полос — только у этикетки СИ" : hasTable ? "Таблица полос уже есть" : "Таблица полос КСВН и потерь"}><Icon name="table" /><span className="ld-tbtn-t">Таблица</span></button>
+    {(["qr", "code128", "line", "box", "logo", "stamp"] as ElementKind[]).map((item) => {
+      const text = { qr: "QR", code128: "Code128", line: "Линия", box: "Рамка", logo: "Логотип", stamp: "Печать" }[item as string];
+      return <button key={item} type="button" className={["code128", "box", "logo", "stamp"].includes(item) ? "ld-tbtn minor" : "ld-tbtn"} aria-label={text} title={text}
+        onClick={() => add(item)}><Icon name={ICONS[item]} /><span className="ld-tbtn-t">{text}</span></button>;
+    })}
     <span className="ld-sp" />
+    <span className="ld-history">
     <button type="button" className="ld-tbtn icon" aria-label="Отменить действие" title="Отменить действие (Ctrl+Z)" disabled={!canUndo} onClick={() => travel(true)}><Icon name="undo" /></button>
-    <button type="button" className="ld-tbtn icon" aria-label="Повторить действие" title="Повторить (Ctrl+Y)" disabled={!canRedo} onClick={() => travel(false)}><Icon name="redo" /></button>
+    <button type="button" className="ld-tbtn icon" aria-label="Повторить действие" title="Повторить (Ctrl+Y)" disabled={!canRedo} onClick={() => travel(false)}><Icon name="redo" /></button></span>
   </div>;
 
   const sampleRow = <div className="ld-samplerow">
     <span className="ld-cap-strong">Пример:</span>
     <SamplePicker answer={sampleAnswer} chosen={sample} onChoose={(item) => setChosenSample((all) => ({ ...all, [targetKey(target)]: item.id }))}
-      findText={kind === "instrument" ? "Найти СИ по номеру, модели или наименованию…" : kind === "intake" ? "Найти акт по ГРН, проекту или изделию…" : "Найти партию по ГРН, артикулу или наименованию…"} />
+      findText="Найти среди примеров по номеру или наименованию…" />
     <span className="ld-sp" />
     <span className="ld-zoom" role="group" aria-label="Масштаб">
       <button type="button" aria-label="Мельче" onClick={() => setZoom(ZOOMS[Math.max(0, ZOOMS.findIndex((item) => item >= shownZoom) - 1)])}>−</button>
@@ -646,7 +664,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
         <Ruler length={width} scale={scale} mark={selectionBox ? [selectionBox.x, selectionBox.x + selectionBox.w] : null} />
         <Ruler length={height} scale={scale} vertical mark={selectionBox ? [selectionBox.y, selectionBox.y + selectionBox.h] : null} />
         <div className={preview.url ? "ld-canvas" : "ld-canvas no-preview"} tabIndex={0} role="group" aria-label={`Макет этикетки ${formatText(format)} мм`}
-          style={{ width: width * scale, height: height * scale }} onKeyDown={keyDown} onPointerDown={() => setSelected("")}>
+          ref={canvasNode} style={{ width: width * scale, height: height * scale }} onPointerDown={() => setSelected("")}>
           {preview.url && <img className="ld-preview" src={preview.url} alt={`Предпросмотр этикетки ${formatText(format)}`} draggable={false} />}
           {grid && <svg className="ld-grid" width={width * scale} height={height * scale} aria-hidden="true">
             {Array.from({ length: width + 1 }, (_, i) => <line key={`x${i}`} className={i % 5 ? "" : "major"} x1={i * scale + 0.5} x2={i * scale + 0.5} y1={0} y2={height * scale} />)}
@@ -709,7 +727,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     </>}
   </footer>;
 
-  return <section className="label-designer" aria-label="Шаблон этикетки" onKeyDown={(event) => { if (event.target === event.currentTarget) keyDown(event); }}>
+  return <section className="label-designer" aria-label="Шаблон этикетки" onKeyDown={keyDown}>
     {error && <div className="error-banner" role="alert">{error}{error === STALE && <button type="button" className="secondary small ld-reload" disabled={Boolean(busy)} onClick={() => void reloadFormat()}>Обновить</button>}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <div className="ld-ed">
@@ -762,7 +780,9 @@ function TemplateProps({ target, slot, format, current, printer, host, readOnly,
 }) {
   const number = target.kind === "instrument"
     ? <>Номер на этикетке — инвентарный номер (<b>ВО.NNN</b>, <b>ИО.NNN</b>, <b>СИ.NNN</b>). Категория ГРН у СИ не выбирается.</>
-    : target.kind === "intake" ? <>Номер на этикетке — <b>{target.category}.26.NNNNNN</b>: готовое изделие с приёмки — партия склада категории «Собственная продукция».</>
+    : target.kind === "intake" ? (target.category
+      ? <>Номер на этикетке — <b>{target.category}.26.NNNNNN</b>: готовое изделие с приёмки — партия склада категории «{target.category === "R&D" ? "Опытная разработка" : "Собственная продукция"}».</>
+      : <>Старые акты без категории ГРН: номер на этикетке — <b>ГП.26.NNNNNNN</b>, как у акта.</>)
       : target.category ? <>Номер на этикетке — ГРН категории: <b>{target.category}.26.NNNNNN</b>; категорию говорит префикс.</>
         : <>Старые партии без категории ГРН: номер — как в партии (OLD, ГП).</>;
   const form = slot.form;

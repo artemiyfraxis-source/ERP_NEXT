@@ -145,6 +145,9 @@ def test_the_act_label_prints_the_saved_intake_template_not_the_lots(labels):
 
 def test_designer_samples_offer_printed_acts_and_the_longest_name(labels):
     client, sessions, acts = labels
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(  # the acts are shipping's: its rights too
+        actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}),
+        permissions={"warehouse": "edit", "shipping_goods": "view"})
     assert client.post(f"/api/shipping/intake/{acts[1].grn}/label", json={"copies": 1}).status_code == 200
     answer = client.get("/api/stock/labels/templates/intake/samples")
     assert answer.status_code == 200, answer.text
@@ -157,3 +160,16 @@ def test_designer_samples_offer_printed_acts_and_the_longest_name(labels):
     assert preview.status_code == 200 and preview.headers["content-type"] == "image/png"
     # A legacy act (no ГРН category) is not a sample of the FRX template.
     assert client.get("/api/stock/labels/templates/intake/samples", params={"category": "FRX"}).json()["samples"] == []
+
+
+def test_a_real_act_sample_takes_the_shipping_rights(labels):
+    client, _sessions, acts = labels
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}), permissions={"warehouse": "edit"})
+    assert client.get("/api/stock/labels/templates/intake/samples").status_code == 403
+    assert client.post("/api/stock/labels/templates/intake/58x40/test", json={"sample": acts[0].grn}).status_code == 403
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=STOREKEEPER, email="sklad@example.test", roles=frozenset({"foreman"}),
+        permissions={"warehouse": "edit", "shipping_goods": "view"})
+    assert client.get("/api/stock/labels/templates/intake/samples").status_code == 200
+    assert client.post("/api/stock/labels/templates/intake/58x40/test", json={"sample": acts[0].grn}).status_code == 200

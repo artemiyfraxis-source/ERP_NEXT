@@ -151,16 +151,31 @@ it("drags on the 0,5 mm grid, resizes by a corner, nudges with arrows, undoes an
   fireEvent.pointerUp(corner, { pointerId: 2 });
   expect(props().getByLabelText("Ширина, мм")).toHaveValue("34");
   expect(props().getByLabelText("Высота, мм")).toHaveValue("6,5");
+  // A click on the element put the focus on the label: the keys go where the focus really is.
   const label = screen.getByRole("group", { name: /Макет этикетки 58 × 30/ });
-  fireEvent.keyDown(label, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(label);
+  const key = (init: Record<string, unknown>) => fireEvent.keyDown(document.activeElement!, init);
+  key({ key: "ArrowLeft", code: "ArrowLeft" });
   expect(props().getByLabelText("X, мм")).toHaveValue("6,5");
-  fireEvent.keyDown(label, { key: "ArrowUp", shiftKey: true });
+  key({ key: "ArrowUp", code: "ArrowUp", shiftKey: true });
+  expect(props().getByLabelText("Y, мм")).toHaveValue("3");
+  // Ctrl+Z in the Russian layout («я») and Ctrl+Shift+Z with Caps Lock («Я»): the key's place counts.
+  key({ key: "я", code: "KeyZ", ctrlKey: true });
+  expect(props().getByLabelText("Y, мм")).toHaveValue("4");
+  key({ key: "Я", code: "KeyZ", ctrlKey: true, shiftKey: true });
   expect(props().getByLabelText("Y, мм")).toHaveValue("3");
   fireEvent.click(screen.getByRole("button", { name: "Отменить действие" }));
   expect(props().getByLabelText("Y, мм")).toHaveValue("4");
   fireEvent.click(screen.getByRole("button", { name: "Повторить действие" }));
   expect(props().getByLabelText("Y, мм")).toHaveValue("3");
-  fireEvent.keyDown(label, { key: "Delete" });
+  // Typing in a field is the field's: no nudge.
+  fireEvent.keyDown(props().getByLabelText("X, мм"), { key: "ArrowLeft", code: "ArrowLeft" });
+  expect(props().getByLabelText("X, мм")).toHaveValue("6,5");
+  // From the element list too: the row's button has the focus after a click.
+  const row = list().getByRole("button", { name: "ГРН" });
+  row.focus();
+  fireEvent.click(row);
+  key({ key: "Delete", code: "Delete" });
   expect(canvas().queryByRole("button", { name: "ГРН" })).toBeNull();
   expect(screen.getByText("Этикетка пустая — добавьте поле.")).toBeInTheDocument();
   expect(screen.getByText("Изменено: 1 элемент — ГРН (удалён)")).toBeInTheDocument();
@@ -243,6 +258,55 @@ it("«Пробная печать» sends the draft unsaved on the sample, the s
   expect((draft.body?.template as { elements: TemplateElement[] }).elements).toHaveLength(2);
   expect(url(draft).searchParams.get("category")).toBe("PPM");
   expect(calls.some((call) => call.method === "PUT")).toBe(false);
+});
+
+it("each ГП template printing can pick is in the tree: FRX, R&D (НИОКР) and old acts without a category", async () => {
+  await designer();
+  const tree = within(screen.getByRole("navigation", { name: "Шаблоны" }));
+  const intake = () => calls.filter((call) => url(call).pathname === "/api/stock/labels/templates/intake").map((call) => url(call).searchParams.get("category"));
+  fireEvent.click(tree.getByRole("button", { name: "Этикетка ГП — акт приёмки НИОКР" }));
+  await waitFor(() => expect(intake()).toEqual(["R&D"]));
+  expect(await screen.findByText("Этикетка ГП (R&D)")).toBeInTheDocument();
+  fireEvent.click(tree.getByRole("button", { name: /Этикетка ГП — старые акты/ }));
+  await waitFor(() => expect(intake()).toEqual(["R&D", null]));
+  expect(await screen.findByText("Этикетка ГП (старые акты)")).toBeInTheDocument();
+  expect(screen.queryByText("Учёт формы")).toBeNull();  // no category, no form metadata
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить к стандартному…" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Сбросить шаблон" })).getByRole("button", { name: "Сбросить" }));
+  await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && url(call).pathname === "/api/stock/labels/templates/intake/58x30" && !url(call).search)).toBe(true));
+});
+
+it("a stamp: its kind's texts, square when resized, saved with its three lines; a size field takes «0,3»", async () => {
+  await designer();
+  await canvas().findByRole("button", { name: "ГРН" });
+  fireEvent.click(within(screen.getByRole("toolbar", { name: "Добавить" })).getByRole("button", { name: "Печать" }));
+  const stamp = canvas().getByRole("button", { name: "Печать ВК" });
+  expect(props().getByLabelText("В центре")).toHaveValue("ВК");  // a lot: the incoming-inspection stamp
+  expect(props().getByLabelText("Под надписью")).toHaveValue("ГОДЕН");
+  expect(props().getByLabelText("По кругу")).toHaveValue("FRAXIS · ВХОДНОЙ КОНТРОЛЬ");
+  expect(stamp).toHaveStyle({ width: `${10.2 * FALLBACK_SCALE}px` });
+  const corner = stamp.querySelector(".ld-handle.corner")!;
+  fireEvent.pointerDown(corner, { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+  fireEvent.pointerMove(corner, { clientX: 2 * FALLBACK_SCALE, clientY: 0, pointerId: 1 });
+  fireEvent.pointerUp(corner, { pointerId: 1 });
+  expect(props().getByLabelText("Ширина, мм")).toHaveValue(props().getByLabelText("Высота, мм").getAttribute("value"));
+  fireEvent.change(props().getByLabelText("По кругу"), { target: { value: "FRAXIS · ВК" } });
+  // «0,3» goes through «0», below the minimum: the field keeps what is typed and takes 0,3.
+  fireEvent.click(canvas().getByRole("button", { name: "ГРН" }));
+  const caption = props().getByLabelText("Колонка подписи, мм");
+  fireEvent.change(props().getByLabelText("Высота, мм"), { target: { value: "0" } });
+  expect(props().getByLabelText("Высота, мм")).toHaveValue("0");
+  fireEvent.change(props().getByLabelText("Высота, мм"), { target: { value: "0,3" } });
+  expect(props().getByLabelText("Высота, мм")).toHaveValue("0,3");
+  fireEvent.change(caption, { target: { value: "99" } });
+  fireEvent.blur(caption);
+  expect(caption).toHaveValue("29,5");  // out of range: brought into it when the field is left
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+  const [grn, saved] = (calls.find((call) => call.method === "PUT")!.body?.template as { elements: TemplateElement[] }).elements;
+  expect(grn).toMatchObject({ h_mm: 0.3, caption_mm: 29.5 });
+  expect(saved).toMatchObject({ kind: "stamp", text: "ВК", sub: "ГОДЕН", ring: "FRAXIS · ВК" });
+  expect(saved.w_mm).toBe(saved.h_mm);
 });
 
 it("the tree opens the СИ template without a category and the ГП label as FRX", async () => {

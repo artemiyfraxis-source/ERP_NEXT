@@ -195,6 +195,9 @@ it("the printer card shows what it prints; a tile or the old template link opens
   expect(await screen.findByRole("dialog", { name: "Несохранённый шаблон" })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Шаблоны этикеток" })).toBeNull());
+  // Closed: the thumbnails are drawn again (the saved templates may have changed), and «Настройки печати» from the
+  // editor has no link that would reload the page under its drafts.
+  expect(tiles.getByRole("button", { name: "Партия склада (ГРН) — открыть в редакторе" }).querySelector("img")?.getAttribute("src")).toMatch(/&v=1$/);
   fireEvent.click(tiles.getByRole("button", { name: "СИ и принадлежности — открыть в редакторе" }));
   await screen.findByRole("dialog", { name: "Шаблоны этикеток" });
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/labels/templates/instrument"))).toBe(true));

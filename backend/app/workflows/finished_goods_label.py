@@ -140,4 +140,7 @@ def _act_sample(uow_factory: Callable[[], object], grn: str) -> LabelContent:
         return act_label_data(lambda: nullcontext(uow.session), grn).content
 
 
-register_sample_source("intake", SampleSource(listing=_act_samples, content=_act_sample))
+# The acts are «Приёмка с производства» data: shipping's rights to see them; a test print also needs them.
+register_sample_source("intake", SampleSource(listing=_act_samples, content=_act_sample,
+                                             read=(("shipping", "shipping_goods"), "view"),
+                                             test_print=(("shipping", "shipping_goods"), "view")))

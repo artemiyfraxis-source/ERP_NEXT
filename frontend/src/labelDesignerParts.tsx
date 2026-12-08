@@ -55,18 +55,25 @@ export function Ruler({ length, scale, vertical = false, mark }: { length: numbe
   return <svg className="ld-ruler" width={vertical ? thick : size + 1} height={vertical ? size + 1 : thick} aria-hidden="true">{tint}{ticks}</svg>;
 }
 
-/** A number in mm: typed with a comma or a dot, applied as soon as it reads as a number. */
+/** A number in mm: typed with a comma or a dot, applied as soon as it reads as a number within [min, max] — so «0,3»
+ *  can be typed through «0» — and brought into the range when the field is left. */
 export function NumField({ label, value, min, max, onChange, unit = "мм", short, disabled }: {
   label: string; value: number; min: number; max: number; onChange: (value: number) => void; unit?: string; short?: string; disabled?: boolean;
 }) {
   const [text, setText] = useState(decimal(value));
   useEffect(() => { setText((old) => Number(old.replace(",", ".")) === value ? old : decimal(value)); }, [value]);
   return <span className="ld-inp">
-    <input aria-label={label} inputMode="decimal" value={text} disabled={disabled} onBlur={() => setText(decimal(value))}
+    <input aria-label={label} inputMode="decimal" value={text} disabled={disabled}
+      onBlur={() => {
+        const number = Number(text.replace(",", ".").trim());
+        const kept = text.trim() !== "" && Number.isFinite(number) ? clamp(number, min, max) : value;
+        if (kept !== value) onChange(kept);
+        setText(decimal(kept));
+      }}
       onChange={(event) => {
         setText(event.target.value);
         const number = Number(event.target.value.replace(",", ".").trim());
-        if (event.target.value.trim() !== "" && Number.isFinite(number)) onChange(clamp(number, min, max));
+        if (event.target.value.trim() !== "" && Number.isFinite(number) && number >= min && number <= max) onChange(number);
       }} />
     {unit && <span className="ld-unit">{short ?? unit}</span>}
   </span>;

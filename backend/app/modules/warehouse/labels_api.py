@@ -40,7 +40,8 @@ from sqlalchemy.exc import IntegrityError
 
 from app.shared.clock import moscow_now
 from app.shared.http_auth import (
-    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, warehouse_edit_principal, warehouse_view_principal,
+    TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, section_allowed, warehouse_edit_principal,
+    warehouse_view_principal,
 )
 
 from .api import warehouse_uow_factory
@@ -65,7 +66,9 @@ from .labels_application import (
     save_label_settings,
     save_label_template,
     templates_view,
+    SAMPLE_SOURCES,
     sample_label,
+    sample_print_journal,
     samples_view,
     thumbnail_png,
     _sized,
@@ -274,6 +277,19 @@ def grn_templates(
         templates_view(uow_factory(), kind, settings, category) for category in GRN_DESIGN_REVISIONS]})
 
 
+SAMPLE_RIGHTS = "Примеры этого вида этикетки открыты только тем, кому открыт их раздел"
+
+
+def _sample_rights(principal: Principal, kind: str, what: str) -> None:
+    """A real sample shows another module's data: its own rights too (SampleSource.read / test_print), else 403."""
+    source = SAMPLE_SOURCES.get(kind)
+    if source is None:
+        return
+    sections, minimum = source.read if what == "read" else source.test_print
+    if principal.service or not section_allowed(principal, sections, minimum):
+        raise HTTPException(status_code=403, detail=SAMPLE_RIGHTS)
+
+
 def _designed(operation):
     try:
         return operation()
@@ -299,11 +315,12 @@ def get_templates(
 
 @router.get("/labels/templates/{kind}/samples")
 def template_samples(
-    kind: str, _principal: Annotated[Principal, Depends(warehouse_view_principal)], uow_factory: UowFactory,
+    kind: str, principal: Annotated[Principal, Depends(warehouse_view_principal)], uow_factory: UowFactory,
     category: str = "",
 ) -> dict:
     """Declared before `/{label_format}`: «samples» is not a format."""
     _kind_format(kind, category=category)
+    _sample_rights(principal, kind, "read")
     return _designed(lambda: samples_view(uow_factory, kind, category))
 
 
@@ -368,12 +385,14 @@ def preview_template(
     kind: str,
     label_format: str,
     payload: PreviewPayload,
-    _principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     uow_factory: UowFactory,
     category: str = "", printer_name: Annotated[str, Query(max_length=200)] = "",
 ) -> Response:
     """The unsaved template as image/png, dot for dot what would print (the format's size, the settings' dpi)."""
     _kind_format(kind, label_format, category)
+    if payload.sample:
+        _sample_rights(principal, kind, "read")
     return _png(_designed(lambda: preview_template_png(
         payload.template, kind, label_format, _designer_settings(uow_factory, kind, category, printer_name),
         sample_label(uow_factory, kind, category, payload.sample), category=category, form=payload.form)))
@@ -389,13 +408,16 @@ def test_template(
     """A test label of the template (or of the designer's unsaved draft) on the chosen sample; queued as «sample»."""
     _kind_format(kind, label_format, category)
     payload = payload or TestPayload()
+    if payload.sample:
+        _sample_rights(principal, kind, "test_print")
     settings = _sized(_designer_settings(uow_factory, kind, category, printer_name), label_format)
 
     def queued():
         draft = parse_template(payload.template, kind, label_format) if payload.template is not None else None
         content = sample_label(uow_factory, kind, category, payload.sample)
         return print_label(uow_factory(), content, settings, payload.copies, now, kind="sample", lot_id=None,
-                           created_by=principal.actor.name, draft=draft)
+                           created_by=principal.actor.name, draft=draft,
+                           journal=sample_print_journal(kind, payload.sample, content, principal.actor, now))
     return _designed(queued).as_dict()
 
 
