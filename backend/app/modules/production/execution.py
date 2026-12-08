@@ -422,7 +422,8 @@ def start_work(command: StartWorkCommand, uow: ExecutionUnitOfWork) -> WorkSessi
                 raise ProductionValidationError("Комплект по заявке ещё не выдан в производство")
             if len({item.fulfillment_line_id for item in command.materials}) != len(command.materials):
                 raise ProductionValidationError("Одна позиция выдачи указана дважды")
-            for item in command.materials:
+            # line order = «Вернуть на склад» lock order (fulfillment lock_lines): no deadlock between the two
+            for item in sorted(command.materials, key=lambda material: material.fulfillment_line_id):
                 source = uow.materials.source(task.fulfillment_request_id, item.fulfillment_line_id)
                 if source is None:
                     raise ProductionValidationError("Позиция выдачи не найдена")
