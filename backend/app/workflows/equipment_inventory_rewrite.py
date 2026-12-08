@@ -15,7 +15,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.references.equipment import INV_KEY, field, inv_key
-from app.modules.references.infrastructure import EquipmentModelRow, EquipmentTemplateToolRow, TechOperationRecordRow, EquipmentRecordRow, EQUIPMENT_ROWS, MATERIAL_ROWS, SqlAlchemyTechOperationRepository
+from app.modules.references.infrastructure import EquipmentModelRow, EquipmentTemplateToolRow, TechOperationRecordRow, EquipmentRecordRow, EQUIPMENT_ROWS, MATERIAL_ROWS, RECORD_ROWS, SqlAlchemyTechOperationRepository
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
 from app.modules.techcards.infrastructure import (
@@ -65,6 +65,8 @@ LIVE_COLUMNS = (
     (TechOperationRecordRow, ("fields", "display_text", "sort_key", "normalized_search")),
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in EQUIPMENT_ROWS.values()),
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in MATERIAL_ROWS.values()),
+    # The bases with a table of their own («Наконечники», 0252).
+    *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in RECORD_ROWS.values()),
     (EquipmentModelRow, ("name", "article", "maker")),
     (EquipmentTemplateToolRow, ("tool_name", "inventory_number")),
     (OperationCardTemplateRow, ("document", "edited", "raw_rows", "title", "name", "description")),
@@ -74,6 +76,9 @@ LIVE_COLUMNS = (
     (ProjectTechcardRow, ("document", "inputs", "overrides")),
     (TdIssueRow, ("snapshot",)),
 )
+
+# Every reference record row: the shared table, equipment, materials and the bases with a table of their own.
+_REFERENCE_ROWS = (TechOperationRecordRow, EquipmentRecordRow, *MATERIAL_ROWS.values(), *RECORD_ROWS.values())
 
 
 class Replacements:
@@ -150,7 +155,7 @@ def plan_rewrites(
                 continue
             if isinstance(row, AssemblyDraftRow) and row.status != "draft":
                 continue
-            if isinstance(row, (TechOperationRecordRow, EquipmentRecordRow, *MATERIAL_ROWS.values())) and row.id in skipped_ids:
+            if isinstance(row, _REFERENCE_ROWS) and row.id in skipped_ids:
                 continue
             issued = isinstance(row, ProjectTechcardRow) and row.status == TechcardStatus.ISSUED.value
             values, occurrences, issued_document_changed = {}, 0, False
@@ -172,11 +177,11 @@ def plan_rewrites(
                     report.issued_documents_to_refresh += 1
                 else:
                     report.issued_documents_without_inputs.append(row.id)
-            if isinstance(row, (TechOperationRecordRow, EquipmentRecordRow, *MATERIAL_ROWS.values())) and row.id in field_updates:
+            if isinstance(row, _REFERENCE_ROWS) and row.id in field_updates:
                 values["fields"] = {**values.get("fields", row.fields), **field_updates[row.id]}
             if not values:
                 continue
-            if isinstance(row, (TechOperationRecordRow, EquipmentRecordRow, *MATERIAL_ROWS.values())):
+            if isinstance(row, _REFERENCE_ROWS):
                 fields = values.get("fields", row.fields)
                 display = values.get("display_text", row.display_text)
                 values["normalized_search"] = " ".join(f"{display} {' '.join(str(v) for v in fields.values())}".casefold().split())

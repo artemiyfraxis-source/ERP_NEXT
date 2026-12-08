@@ -1,13 +1,15 @@
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
+import { positionStats } from "./fulfillmentShared";
 import { openLines, partlyIssuable, PICKED_STAGES, projectOf, stageLabel, TO_PICK_STAGES } from "./FulfillmentPage";
 
 /* Доски «Запросы на комплектацию» и «Выдача со списанием»: чистая логика. Заявка создаётся на КБ; карточка доски — проект
    в одной колонке (заявки проекта, попавшие в колонку), заявка без проекта — отдельная карточка. Колонка заявки выводится
    из статуса и строк; ничего не хранится — перезагрузка списка перестраивает доску. */
 
-export type BoardMode = "pick" | "give";
+/** «pick» и «give» — прежние два экрана; «all» — одна «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08). */
+export type BoardMode = "pick" | "give" | "all";
 export type ColumnId = "notStarted" | "picking" | "waiting" | "picked" | "toIssue" | "inShop" | "returned" | "closed";
 export interface ColumnInfo { id: ColumnId; title: string; hint: string; empty: string; context?: boolean }
 
@@ -25,7 +27,17 @@ export const COLUMNS: Record<BoardMode, ColumnInfo[]> = {
     { id: "returned", title: "Возвращено", hint: "остатки ждут разноски на склад", empty: "Здесь будут возвраты из цеха, которые надо разнести." },
     { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
   ],
+  all: [],
 };
+
+COLUMNS.all = [
+  COLUMNS.pick[0], COLUMNS.pick[1],
+  { id: "waiting", title: "Ждёт поставки", hint: "набрано всё, что есть", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
+  { id: "toIssue", title: "К выдаче", hint: "ничего ещё не выдано", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
+  { id: "inShop", title: "В цехе", hint: "выдано, возврат не оформлен", empty: "Здесь будут выданные в цех комплекты." },
+  { id: "returned", title: "Возвращено", hint: "разнести остатки", empty: "Здесь будут возвраты из цеха, которые надо разнести." },
+  { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
+];
 
 export const PAGE_SIZE = 20;
 const CLOSED_DAYS = 30;
@@ -98,6 +110,14 @@ export type Bucket = "" | "handout" | "part" | "soon" | "idle";
 /** Колонка и подгруппа заявки на доске; `null` — на доске этого экрана её нет (архив, отменена, старше 30 дней). */
 export function columnOf(mode: BoardMode, request: FulfillmentRequest, now: Date): { column: ColumnId; bucket: Bucket } | null {
   const status = request.status;
+  if (mode === "all") {
+    if (TO_PICK_STAGES.includes(status)) {
+      if (waitingForSupply(request)) return { column: "waiting", bucket: "" };
+      return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking", bucket: "" };
+    }
+    if (PICKED_STAGES.includes(status)) return { column: "toIssue", bucket: "" };
+    return columnOf("give", request, now);
+  }
   if (mode === "pick") {
     // «Выдана частично»: часть штук в цехе, остальное добирается — на экране набора она в наборе.
     if (status === PARTLY) return { column: "picking", bucket: "" };
@@ -146,10 +166,12 @@ export function buildBoard(mode: BoardMode, requests: FulfillmentRequest[], now:
     const place = columnOf(mode, request, now);
     if (!place) continue;
     const project = projectOf(request);
-    const id = `${place.column}:${place.bucket}:${project ? `p:${project}` : `r:${request.id}`}`;
+    // «Довыдача» на одном экране — отдельная карточка «<проект> · <КБ> · довыдача», даже в одной колонке с комплектом.
+    const extra = mode === "all" && request.kind === "extra";
+    const id = `${place.column}:${place.bucket}:${extra ? `x:${request.id}` : project ? `p:${project}` : `r:${request.id}`}`;
     let card = cards.get(id);
     if (!card) {
-      card = { id, column: place.column, bucket: place.bucket, project, title: project || request.number, requests: [], deadline: "" };
+      card = { id, column: place.column, bucket: place.bucket, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || request.number, requests: [], deadline: "" };
       cards.set(id, card);
       out[place.column].push(card);
     }
@@ -183,11 +205,10 @@ export interface KbRow {
   absent: number;
 }
 
+/** Счётчики КБ — в позициях (артикул + название + единица): деление строки по партиям позицию не умножает. */
 export function kbRow(request: FulfillmentRequest): KbRow {
-  const open = openLines(request);
-  const absent = open.filter((line) => absentMark(line) !== null).length;
-  const total = (request.lines ?? []).length;
-  return { request, kb: kbName(request), total, done: total - open.length, waiting: open.length - absent, absent };
+  const stats = positionStats(request.lines ?? []);
+  return { request, kb: kbName(request), total: stats.total, done: stats.done, waiting: stats.waiting, absent: stats.absent };
 }
 
 export function progressOf(requests: FulfillmentRequest[]) {
@@ -257,4 +278,56 @@ export function lastAbsentDay(requests: FulfillmentRequest[]) {
     if (day > last) last = day;
   }
   return last;
+}
+
+// ---- «Довыдача», срок, чипы одного экрана -------------------------------------------------------------------------------
+
+const EXTRA_DONE = ["Готово", "Отменена"];
+/** Причина довыдачи: хвост НАЗНАЧЕНИЯ «… · Довыдача: <причина>». */
+export const extraReason = (request: FulfillmentRequest) => /Довыдача:\s*(.*)$/.exec(String(request.purpose ?? ""))?.[1]?.trim() ?? "";
+/** Открытая довыдача, добавленная к КБ `main` того же проекта (та же КБ по названию). */
+export function openExtraFor(main: FulfillmentRequest, all: FulfillmentRequest[]) {
+  return all.find((item) => item.kind === "extra" && item.id !== main.id && !EXTRA_DONE.includes(item.status)
+    && projectOf(item) === projectOf(main) && kbName(item) === kbName(main));
+}
+/** Основной комплект, к которому открыта довыдача. */
+export const mainOfExtra = (extra: FulfillmentRequest, all: FulfillmentRequest[]) =>
+  all.find((item) => item.kind !== "extra" && projectOf(item) === projectOf(extra) && kbName(item) === kbName(extra));
+/** «довыдача: N поз.» — позиций в открытой довыдаче. */
+export const extraPositions = (extra: FulfillmentRequest) => positionStats(extra.lines ?? []).total;
+
+/** Цех уже должен начинать, а комплект ещё не в цехе. */
+export function workshopWaits(request: FulfillmentRequest, now: Date) {
+  const start = dayOf(request.workshop_start?.planned_start);
+  const column = columnOf("all", request, now)?.column;
+  return Boolean(start) && start <= todayOf(now) && (column === "notStarted" || column === "picking" || column === "waiting" || column === "toIssue");
+}
+
+export type ChipId = "late" | "workshop" | "supply" | "partly" | "extra";
+export const CHIPS: Array<{ id: ChipId; label: string }> = [
+  { id: "late", label: "Просрочено" }, { id: "workshop", label: "Цех ждёт" }, { id: "supply", label: "Ждут поставки" },
+  { id: "partly", label: "Выдано частично" }, { id: "extra", label: "Довыдачи" },
+];
+/** Заявки, которые отбирает чип. */
+export function chipTest(id: ChipId, now: Date): (request: FulfillmentRequest) => boolean {
+  switch (id) {
+    case "late": return (request) => isOverdue(request, now);
+    case "workshop": return (request) => workshopWaits(request, now);
+    case "supply": return (request) => columnOf("all", request, now)?.column === "waiting";
+    case "partly": return (request) => request.status === PARTLY;
+    case "extra": return (request) => request.kind === "extra" && !EXTRA_DONE.includes(request.status);
+  }
+}
+
+export type StartGroup = "overdue" | "wait" | "near" | "later";
+export const START_GROUPS: Array<{ id: StartGroup; title: string }> = [
+  { id: "overdue", title: "Просрочено" }, { id: "wait", title: "Цех ждёт" }, { id: "near", title: "Цех начинает в ближайшие 3 дня" }, { id: "later", title: "Позже" },
+];
+/** Группа колонок «Не начата» и «К выдаче»: срок прошёл; цех уже должен начинать; цех начнёт в ближайшие 3 дня; позже или даты нет. */
+export function startGroup(card: BoardCard, now: Date): StartGroup {
+  if (dueTone(card.deadline, now) === "late") return "overdue";
+  const start = dayOf(workshopStartOf(card.requests));
+  if (!start) return "later";
+  const diff = daysBetween(todayOf(now), start);
+  return diff <= 0 ? "wait" : diff <= 3 ? "near" : "later";
 }

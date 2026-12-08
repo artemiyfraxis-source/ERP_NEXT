@@ -63,7 +63,13 @@ fi
 rm -f /tmp/app.tar.gz /tmp/supplymap.tar.gz
 "@
 $remote = $remote -replace "`r", ''
-$remote | & ssh @ssh $target "${sudo}bash -s"
+# The script goes as a BOM-less file, not through a pipe: Windows PowerShell prefixes piped stdin with a BOM and bash
+# then reads «<BOM>set» on line 1 (08.12.2026: the push stopped after unpacking app.new).
+$remoteFile = Join-Path $tmp 'remote.sh'
+[IO.File]::WriteAllText($remoteFile, $remote, (New-Object System.Text.UTF8Encoding $false))
+& scp @ssh $remoteFile "${target}:/tmp/erp-push-remote.sh"
+if ($LASTEXITCODE) { throw 'scp script failed' }
+& ssh @ssh $target "${sudo}bash /tmp/erp-push-remote.sh"
 if ($LASTEXITCODE) { throw "deploy failed on $Server" }
 Remove-Item -Recurse -Force $tmp
 Write-Host "Выложено: $rev"

@@ -46,10 +46,12 @@ class ReferenceEntryRow(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
-def terminal_card_checks(dialect: str) -> dict[str, str]:
+def terminal_card_checks(dialect: str, table: str = "tech_operation_records", other: str | None = None) -> dict[str, str]:
     """БД.ТЕР contact card CHECKs over the JSON `fields` (migration 0115 holds a literal copy; 0165 extended them to
     «Наконечники», a tab of its own since — `TER_CARD_OTHER`): gender Male / Female or empty; insulation Ø from / to a
     positive number (decimal point or comma), from ≤ to; datasheet a http(s) link.
+    `table` names the checks; `other` is the «row of another base» escape (default `TER_CARD_OTHER`; "" — none, the
+    table holds one terminal base only: `lug_records`, migration 0252 holds a literal copy).
     CASE keeps a text from being cast before it is known to be a number (PostgreSQL does not order AND / OR)."""
     def value(key: str) -> str:
         raw = f"json_extract(fields, '$.{key}')" if dialect == "sqlite" else f"(fields ->> '{key}')"
@@ -68,15 +70,19 @@ def terminal_card_checks(dialect: str) -> dict[str, str]:
         return f"CASE WHEN {text} = '' THEN TRUE WHEN {number(text)} THEN {cast(text)} > 0 ELSE FALSE END"
 
     gender, od_from, od_to, sheet = (value(key) for key in ("terGender", "terInsOdFrom", "terInsOdTo", "terDatasheet"))
-    other = TER_CARD_OTHER
+    other = TER_CARD_OTHER if other is None else other
+
+    def unless_other(sql: str) -> str:
+        return f"{other} OR {sql}" if other else sql
+
     return {
-        "ck_tech_operation_records_ter_gender": f"{other} OR {gender} IN ('', 'Male', 'Female')",
-        "ck_tech_operation_records_ter_ins_od": (
-            f"{other} OR (({positive(od_from)}) AND ({positive(od_to)}) AND (CASE WHEN {number(od_from)} AND"
+        f"ck_{table}_ter_gender": unless_other(f"{gender} IN ('', 'Male', 'Female')"),
+        f"ck_{table}_ter_ins_od": unless_other(
+            f"(({positive(od_from)}) AND ({positive(od_to)}) AND (CASE WHEN {number(od_from)} AND"
             f" {number(od_to)} THEN {cast(od_from)} <= {cast(od_to)} ELSE TRUE END))"
         ),
-        "ck_tech_operation_records_ter_datasheet": (
-            f"{other} OR {sheet} = '' OR {sheet} LIKE 'http://%' OR {sheet} LIKE 'https://%'"
+        f"ck_{table}_ter_datasheet": unless_other(
+            f"{sheet} = '' OR {sheet} LIKE 'http://%' OR {sheet} LIKE 'https://%'"
         ),
     }
 
@@ -249,7 +255,7 @@ class ReferenceRecordRow(Base):
 
 
 class _ReferenceRecordRow(Base):
-    """The table of one base (S1 adds `lug_records`): `RECORD_TAB` names it. Its rows are registered in
+    """The table of one base (`RECORD_ROWS`; «Наконечники» first, 0252): `RECORD_TAB` names it. Its rows are registered in
     `reference_records` under that base — the deferred FK (id, tab) refuses an unregistered row at COMMIT."""
     __abstract__ = True
     RECORD_TAB: str
@@ -271,7 +277,24 @@ class _ReferenceRecordRow(Base):
             ForeignKeyConstraint(["id", "tab"], ["reference_records.id", "reference_records.tab"],
                                  name=f"fk_{name}_owner", deferrable=True, initially="DEFERRED"),
             Index(f"ix_{name}_sort", "sort_key", "id"),
+            *cls.extra_table_args(),
         )
+
+    @classmethod
+    def extra_table_args(cls) -> tuple:
+        """The constraints of this base's own (a subclass adds them; its migration holds a literal copy)."""
+        return ()
+
+
+class LugRecordRow(_ReferenceRecordRow):
+    """«Наконечники» (migration 0252): the БД.ТЕР contact card CHECKs hold here, as they did in `tech_operation_records`."""
+    __tablename__ = "lug_records"
+    RECORD_TAB = "lug"
+
+    @classmethod
+    def extra_table_args(cls) -> tuple:
+        return tuple(CheckConstraint(sql, name=name).ddl_if(dialect=dialect) for dialect in ("sqlite", "postgresql")
+                     for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
 
 
 class TechOperationRecordRow(Base):
@@ -343,7 +366,7 @@ class CoveringRecordRow(_MaterialRecordRow):
 MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 # A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
 # `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
-RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {}
+RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"lug": LugRecordRow}
 
 
 def _registry_owner(tab: str) -> type:
@@ -381,6 +404,11 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
                 and _changed(row, "tab", "material_archived")]
     if not touched:
         return
+    for row in touched:
+        if isinstance(row, TechOperationRecordRow) and row not in deleted and row.tab in RECORD_ROWS:
+            # A base with a table of its own never gets a row back in the shared table (it would be no one's record).
+            raise ReferenceValidationError(
+                f"Запись {row.id} базы {row.tab} хранится в таблице {RECORD_ROWS[row.tab].__tablename__}")
     with session.no_autoflush:
         ids = list({row.id for row in touched})
         owners = {}
@@ -576,7 +604,7 @@ class SqlAlchemyTechOperationRepository:
     def _domain(row) -> TechOperationRecord:
         return TechOperationRecord(row.id, TechOperationTab(row.tab), row.display_text, row.normalized_search,
                                    row.source_sheet, row.sort_key, row.fields, row.mirror_key, row.edited_in_erp,
-                                   row.equipment_model_id, getattr(row, "material_group", ""),
+                                   getattr(row, "equipment_model_id", None), getattr(row, "material_group", ""),
                                    getattr(row, "classification_status", ""))
 
     def list(self, *, tab: TechOperationTab | Sequence[TechOperationTab] | None, query: str, limit: int):
@@ -855,7 +883,7 @@ class SqlAlchemyTechOperationRepository:
         self.session.flush()
         for record, row in wanted:
             if row is not None:
-                record = replace(record, id=row.id, equipment_model_id=row.equipment_model_id)
+                record = replace(record, id=row.id, equipment_model_id=getattr(row, "equipment_model_id", None))
             self._put(replace(record, edited_in_erp=False), row=row)
         self.session.flush()
         identity.reconcile(self.session, reload=True)

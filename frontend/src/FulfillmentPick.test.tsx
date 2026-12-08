@@ -252,3 +252,16 @@ it("a project split over two columns: each card counts and binds only its own К
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/bind-found"))).toBeTruthy());
   expect(posts.find((post) => post.path.endsWith("/bind-found"))!.body).toEqual({ line_ids: ["2-1"], versions: { "2": 3 } });
 });
+
+it("a «Набирается» card with nothing more found hides the «на складе найдено ещё 0 поз.» line", async () => {
+  const spy = serve();
+  const base = spy.getMockImplementation()!;
+  let asked = 0;
+  spy.mockImplementation(async (input, init) => String(input).startsWith("/api/issues/found?")
+    ? (asked += 1, json({ projects: { "663К.1": { counts: found.counts, found: [] } } })) : base(input, init));
+  requests = [{ ...requests[0], status: "Недоукомплектован" }, requests[1]];
+  render(<FulfillmentPage principal={principal} mode="pick" />);
+  await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+  await waitFor(() => expect(asked).toBeGreaterThan(0));
+  expect(screen.queryByText(/найдено ещё/)).not.toBeInTheDocument();
+});

@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Комплектация и выдача — одна секция, концепт, 08.12.2026</title>
+<style>
+
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c; --info: #1d4ed8;
+  --seg-bg: #e9eeee; --seg-fg: #4b5a58; --table-head: #f3f6f6; --sheet-line: #e7ebee;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); font-size: 14px; }
+button, select, input { font: inherit; }
+button { cursor: pointer; }
+.muted { color: var(--muted-foreground); } .ok { color: var(--tone-ok); } .warn { color: var(--tone-warn); } .danger { color: var(--tone-danger); }
+.tab { font-variant-numeric: tabular-nums; }
+.primary, .secondary { border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; font-weight: 600; font-size: 13px; line-height: 20px; white-space: nowrap; }
+.primary { color: #fff; background: var(--primary); }
+.secondary { border-color: var(--border); background: var(--card); color: var(--foreground); }
+.small { padding: 2px 9px; font-size: 12px; border-radius: 6px; }
+.lnk { color: var(--primary); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+
+.shell { display: flex; min-height: 100vh; }
+.sidebar { width: 240px; flex: none; background: var(--card); border-right: 1px solid var(--border); padding: 18px 12px; }
+.brand { display: flex; align-items: baseline; gap: 8px; padding: 2px 8px 14px; }
+.brand b { font-size: 21px; letter-spacing: .08em; } .brand small { color: var(--muted-foreground); font-size: 12px; }
+.nav-group { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.nav-group h4 { margin: 0 0 6px 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; }
+.nav-item { display: block; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
+.nav-item.active { color: var(--primary); background: #e0f5f2; box-shadow: inset 0 0 0 2px var(--primary); font-weight: 600; }
+.workspace { flex: 1; min-width: 0; padding: 22px 28px 30px; }
+.page-head { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
+.page-head h1 { margin: 0; font-size: 22px; font-weight: 500; }
+.page-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+.seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); }
+.seg-tabs button { border: 0; border-radius: 9px; padding: 6px 16px; background: transparent; color: var(--seg-fg); font-size: 14px; font-weight: 600; }
+.seg-tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0,26,24,.12); }
+
+/* board — productionIntake.css classes */
+.board-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.board-search { flex: 1 1 300px; max-width: 460px; min-height: 32px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 14px; }
+.board-chip { min-height: 32px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--foreground); font-size: 13px; white-space: nowrap; }
+.board-chip.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.board-chip .n { margin-left: 4px; font-weight: 700; } .board-chip.red .n { color: var(--tone-danger); }
+.board-customer { min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; max-width: 220px; }
+.scan-mini { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 4px 2px 10px; border: 1px dashed color-mix(in srgb, var(--primary) 60%, var(--border)); border-radius: 8px; background: var(--card); font-size: 13px; color: var(--muted-foreground); }
+.scan-mini input { border: 0; outline: 0; width: 210px; font-size: 13px; background: transparent; }
+.board-columns { display: grid; grid-template-columns: var(--grid); gap: 12px; overflow-x: auto; align-items: start; padding-bottom: 8px; }
+.board-column { display: flex; flex-direction: column; min-width: 0; max-height: calc(100vh - 170px); border-radius: 8px; background: var(--accent); }
+.board-column.context { background: color-mix(in srgb, var(--accent) 55%, var(--background)); }
+.board-column-head { display: flex; align-items: baseline; gap: 8px; padding: 10px 12px 2px; }
+.board-column-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.board-column-sub { padding: 0 12px 8px; font-size: 12px; color: var(--muted-foreground); }
+.board-count { margin-left: auto; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.board-count .muted { font-weight: 400; font-size: 12px; }
+.board-column-tools { padding: 0 8px 8px; }
+.board-column-tools .secondary { width: 100%; }
+.board-column-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; overflow-y: auto; }
+.board-group { display: flex; flex-direction: column; gap: 8px; }
+.board-group-head { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; padding: 2px 4px; border: 0; background: transparent; font-size: 12px; font-weight: 700; text-align: left; color: var(--muted-foreground); text-transform: none; }
+.board-group-head.late { color: var(--tone-danger); }
+.board-empty { padding: 12px 8px; font-size: 13px; text-align: center; }
+.board-more { align-self: center; min-height: 28px; padding: 2px 12px; border: 0; background: transparent; color: var(--muted-foreground); font-size: 13px; }
+.board-card { display: flex; flex-direction: column; gap: 5px; padding: 8px 8px 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 13px; line-height: 1.4; cursor: pointer; }
+.board-card:hover { border-color: var(--primary); }
+.board-card.is-closed { padding-block: 4px; }
+.board-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.board-card-title { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+.board-card-title strong { font-variant-numeric: tabular-nums; }
+.board-card-customer { color: var(--muted-foreground); }
+.board-card-closed { flex: none; font-weight: 600; color: var(--tone-ok); }
+.due { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.due.late { border-color: color-mix(in srgb, var(--tone-danger) 45%, var(--border)); color: var(--tone-danger); font-weight: 600; }
+.due.soon { border-color: color-mix(in srgb, var(--tone-warn) 45%, var(--border)); color: var(--tone-warn); font-weight: 600; }
+.board-menu-btn { flex: none; min-width: 24px; min-height: 22px; padding: 0 4px; border: 0; background: transparent; color: var(--muted-foreground); }
+.meta { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.meta b { color: var(--foreground); font-weight: 600; }
+.bar { position: relative; height: 6px; border-radius: 3px; background: var(--accent); overflow: hidden; display: flex; }
+.bar i { display: block; height: 100%; }
+.bar .g { background: var(--tone-ok); } .bar .f { background: color-mix(in srgb, var(--primary) 55%, var(--card)); } .bar .r { background: var(--tone-danger); }
+.bar-cap { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.bar-cap b { color: var(--foreground); }
+.kb-list { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kb-list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; border-top: 1px solid var(--border); }
+.kb-list td { padding: 0; white-space: nowrap; }
+.kb-list td.kb { min-width: 34px; font-weight: 600; }
+.kb-list td.n { color: var(--muted-foreground); } .kb-list td.n b { color: var(--foreground); font-weight: 600; }
+.kb-list td.st { margin-left: auto; text-align: right; display: flex; gap: 4px; }
+.kb-more { font-size: 12px; color: var(--muted-foreground); }
+.pill { display: inline-block; padding: 0 7px; border-radius: 10px; font-size: 12px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+.pill.ok { background: color-mix(in srgb, var(--tone-ok) 14%, var(--card)); color: var(--tone-ok); }
+.pill.warn { background: color-mix(in srgb, var(--tone-warn) 16%, var(--card)); color: var(--tone-warn); }
+.pill.danger { background: color-mix(in srgb, var(--tone-danger) 12%, var(--card)); color: var(--tone-danger); }
+.pill.wait { background: var(--accent); color: var(--muted-foreground); }
+.pill.info { background: color-mix(in srgb, var(--primary) 12%, var(--card)); color: color-mix(in srgb, var(--primary) 75%, var(--foreground)); }
+.found { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--tone-ok) 8%, var(--card)); font-size: 12px; }
+.found b { color: var(--tone-ok); }
+.todo { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--tone-warn) 8%, var(--card)); }
+.todo-who { font-size: 12px; font-weight: 700; color: var(--tone-warn); }
+.todo.danger { background: color-mix(in srgb, var(--tone-danger) 6%, var(--card)); } .todo.danger .todo-who { color: var(--tone-danger); }
+.todo-items { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.todo-items span { display: flex; justify-content: space-between; gap: 8px; } .todo-items span em { font-style: normal; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.place-line { font-size: 12px; color: var(--muted-foreground); } .place-line b { color: var(--foreground); font-weight: 600; }
+.card-act { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.board-card-act { min-height: 30px; padding: 4px 12px; font-size: 13px; }
+
+/* window */
+.overlay { position: fixed; inset: 0; background: rgba(0,26,24,.35); }
+.win { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); width: min(1280px, calc(100vw - 40px)); max-height: calc(100vh - 40px); overflow: auto; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); padding: 14px 20px 16px; }
+.win-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+.win-head h2 { margin: 0; font-size: 18px; } .win-head .cust { color: var(--muted-foreground); }
+.sp { flex: 1; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--muted-foreground); margin-bottom: 10px; }
+.facts b { color: var(--foreground); font-variant-numeric: tabular-nums; } .facts .warn b { color: var(--tone-warn); } .facts .danger b { color: var(--tone-danger); } .facts .ok b { color: var(--tone-ok); }
+.scanbar { display: flex; align-items: center; gap: 12px; padding: 8px 10px; margin-bottom: 10px; border: 2px solid var(--primary); border-radius: 10px; background: color-mix(in srgb, var(--primary) 5%, var(--card)); }
+.scanbar input { flex: 0 1 340px; min-height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; background: var(--card); }
+.scanbar .lbl { font-weight: 700; font-size: 13px; white-space: nowrap; }
+.scan-res { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.scan-res .pill { flex: none; }
+.scan-res span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-tabs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+.kb-tab { min-height: 30px; padding: 3px 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); font-size: 13px; white-space: nowrap; }
+.kb-tab.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.kb-tab .w { color: var(--tone-warn); } .kb-tab .d { color: var(--tone-danger); } .kb-tab .o { color: var(--tone-ok); }
+.sec { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.sec-head { display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: var(--table-head); font-size: 13px; }
+.sec-head h3 { margin: 0; font-size: 14px; font-weight: 700; }
+.sec-head .cnt { font-weight: 700; font-variant-numeric: tabular-nums; }
+.sec.s-ok .sec-head { background: color-mix(in srgb, var(--tone-ok) 9%, var(--card)); } .sec.s-ok h3 { color: var(--tone-ok); }
+.sec.s-warn .sec-head { background: color-mix(in srgb, var(--tone-warn) 9%, var(--card)); } .sec.s-warn h3 { color: var(--tone-warn); }
+.sec.s-danger .sec-head { background: color-mix(in srgb, var(--tone-danger) 7%, var(--card)); } .sec.s-danger h3 { color: var(--tone-danger); }
+.sec.s-done .sec-head { background: var(--accent); } .sec.s-done h3 { color: var(--muted-foreground); }
+table.grid { width: 100%; border-collapse: collapse; font-size: 13px; }
+.grid th { background: var(--card); color: #3d4a5c; font-size: 12px; font-weight: 600; text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.grid td { padding: 5px 10px; border-bottom: 1px solid var(--sheet-line); vertical-align: top; }
+.grid tr:last-child td { border-bottom: 0; }
+.grid tbody tr:nth-child(even) td { background: #fafbfc; }
+.grid .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.grid .chk { width: 30px; } .grid .loc { white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
+.grid td small { display: block; color: var(--muted-foreground); font-size: 12px; }
+.grid .acts { white-space: nowrap; text-align: right; } .grid .acts > * { margin-left: 4px; }
+.grid tr.hit td { background: color-mix(in srgb, var(--tone-ok) 10%, var(--card)) !important; }
+.kbq { display: inline-block; margin: 0 4px 2px 0; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; line-height: 18px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--tone-warn) 14%, var(--card)); color: var(--tone-warn); margin-left: 4px; vertical-align: 1px; }
+.win-foot { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+.danger-btn { color: var(--tone-danger); }
+.field { display: inline-flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted-foreground); }
+.field select, .field input { min-height: 32px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; color: var(--foreground); background: var(--card); }
+.qty { width: 76px; min-height: 28px; padding: 2px 6px; border: 1px solid var(--border); border-radius: 6px; text-align: right; font-variant-numeric: tabular-nums; }
+.qty.on { border-color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 6%, var(--card)); }
+.sum { display: flex; gap: 18px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; background: var(--accent); font-size: 13px; }
+.sum b { font-variant-numeric: tabular-nums; }
+.qbar { display: inline-flex; width: 90px; height: 8px; border-radius: 4px; background: repeating-linear-gradient(135deg, #e3e6ec 0 4px, #f0f1f5 4px 8px); overflow: hidden; vertical-align: middle; }
+.qbar i { display: block; height: 100%; }
+.qi, .qlegend .qi { background: var(--primary); } .qr, .qlegend .qr { background: color-mix(in srgb, var(--primary) 30%, var(--card)); } .qlegend .qn { background: repeating-linear-gradient(135deg, #d5d9e0 0 3px, #f0f1f5 3px 6px); }
+.kb-list.q td.qb { flex: 0 0 auto; } .kb-list.q td.st { gap: 6px; align-items: baseline; } .kb-list.q .qt { font-size: 12px; color: var(--muted-foreground); } .kb-list.q .qt b { color: var(--foreground); }
+.qlegend { display: flex; gap: 14px; margin: -4px 0 8px; font-size: 12px; color: var(--muted-foreground); } .qlegend i { display: inline-block; width: 18px; height: 8px; border-radius: 3px; margin-right: 5px; vertical-align: 0; }
+.hint { margin: 0 0 10px; font-size: 13px; color: var(--muted-foreground); }
+.portion td { vertical-align: middle; } .muted-row td { color: var(--muted-foreground); }
+.qty.big { width: 70px; min-height: 32px; font-size: 15px; font-weight: 700; }
+.presets { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.presets button { min-height: 28px; padding: 0 9px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); font-size: 12px; white-space: nowrap; }
+.presets button.on { border-color: var(--primary); color: var(--primary); font-weight: 700; background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
+.nowqty { white-space: nowrap; }
+.row-fields { display: flex; gap: 12px; align-items: flex-end; margin: 10px 0; }
+.exc { border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px 8px; } .exc summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 4px 0 6px; }
+
+/* ---- one-section additions ---- */
+.board-columns.seven { --grid: repeat(5, minmax(0,1fr)) 150px 112px; }
+.board-column-head h2 { font-size: 14px; }
+.board-column-head { padding-inline: 10px; } .board-column-sub { padding-inline: 10px; }
+.board-column-body { padding: 0 6px 8px; }
+.board-card { padding: 8px 8px 8px 10px; }
+.chips-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.chips-row b { color: var(--foreground); font-weight: 600; } .chips-row b.late { color: var(--tone-danger); }
+.pill.blue { background: color-mix(in srgb, var(--info) 11%, var(--card)); color: var(--info); }
+.board-card.extra { border-left: 3px solid var(--tone-warn); }
+.xlink { font-size: 12px; color: var(--primary); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+.miss { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--tone-danger) 5%, var(--card)); font-size: 12px; }
+.miss-row { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: baseline; padding: 2px 0; border-top: 1px solid color-mix(in srgb, var(--tone-danger) 12%, var(--card)); }
+.miss-row small { grid-column: 1 / -1; color: var(--muted-foreground); }
+.eta { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; } .eta.ok { color: var(--tone-ok); } .eta.no { color: var(--tone-danger); }
+.qbar.amb .qi { background: var(--tone-warn); }
+.qbar.grn .qi { background: var(--tone-ok); }
+.qbar { width: 60px; }
+.kb-list.q tr { gap: 2px 6px; }
+.rail-card { padding: 6px 8px; font-size: 12px; }
+.sub-note { font-size: 12px; color: var(--muted-foreground); }
+.scan-line { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 5px 10px; border-radius: 8px; background: color-mix(in srgb, var(--tone-ok) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--tone-ok) 30%, var(--border)); font-size: 13px; }
+.scan-line b { font-variant-numeric: tabular-nums; }
+.toast { position: fixed; z-index: 100; top: 16px; right: 20px; display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 10px; background: #14332f; color: #fff; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+.toast b { font-weight: 700; } .toast .ck { color: #7fe0cf; font-weight: 700; } .toast small { color: #b7d6d1; font-size: 12px; }
+.overlay { z-index: 50; } .win { z-index: 60; }
+.notice { display: flex; align-items: center; gap: 8px; padding: 5px 10px; margin-bottom: 8px; border-radius: 8px; font-size: 13px; background: color-mix(in srgb, var(--info) 8%, var(--card)); color: var(--info); border: 1px solid color-mix(in srgb, var(--info) 25%, var(--card)); }
+.notice.ok { background: color-mix(in srgb, var(--tone-ok) 9%, var(--card)); color: var(--tone-ok); border-color: color-mix(in srgb, var(--tone-ok) 30%, var(--card)); font-weight: 600; }
+.confirm { margin-top: 12px; padding: 10px 12px; border: 2px solid var(--primary); border-radius: 10px; background: color-mix(in srgb, var(--primary) 5%, var(--card)); font-size: 13px; }
+.confirm h3 { margin: 0 0 4px; font-size: 14px; } .confirm div { display: flex; gap: 8px; padding: 1px 0; } .confirm b { font-variant-numeric: tabular-nums; }
+.calc { font-weight: 700; font-variant-numeric: tabular-nums; } .calc.dim { color: var(--muted-foreground); font-weight: 400; }
+details.fold { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 12px; } details.fold > summary { cursor: pointer; padding: 7px 12px; background: var(--table-head); border-radius: 10px; font-size: 14px; font-weight: 700; list-style: none; } details.fold > summary .muted { font-weight: 400; font-size: 13px; }
+.tbl-wrap { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card); }
+.tbl-wrap .grid td, .tbl-wrap .grid th { padding: 5px 10px; } .tbl-wrap .grid tr { height: 32px; }
+.legend-st { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; font-size: 12px; color: var(--muted-foreground); align-items: center; }
+.touch .board-card-act, .touch .secondary, .touch .primary, .touch .board-chip, .touch .board-menu-btn { min-height: 40px; } .touch .board-menu-btn { min-width: 40px; }
+@media (min-width: 2000px) { .board-columns.seven { --grid: repeat(5, minmax(0,1fr)) 230px 170px; } body { font-size: 15px; } }
+@media (max-width: 1450px) { .sidebar { display: none; } .workspace { padding: 16px 14px; } }
+@media (max-width: 1560px) and (min-width: 1451px) { .workspace { padding: 20px 16px 24px; } }
+.board-column { overflow: hidden; }
+.found { display: block; line-height: 1.35; }
+.board-columns.seven { --grid: repeat(5, minmax(0,1fr)) 140px 96px; }
+.kb-list.q td.st { flex-basis: 100%; margin-left: 0; justify-content: space-between; align-items: center; }
+.kb-list.q td.qb { flex: 0 0 auto; }
+.miss-row { display: block; } .miss-row > span:first-child { display: block; } .miss-row .eta { display: inline-block; }
+.scan-mini input { width: 250px; }
+.rail-card .board-card-title { white-space: normal; }
+@media (max-width: 1560px) and (min-width: 1451px) { .sidebar { width: 200px; padding: 18px 8px; } .nav-item { padding: 7px 8px; } }
+.board-card-act { padding: 4px 8px; font-size: 12.5px; letter-spacing: -.1px; }
+.card-act { gap: 4px; }
+.miss-row small { display: block; }
+.kb-list.q td.st { flex-wrap: wrap; gap: 2px 4px; }
+.touch .board-card-act { padding: 4px 8px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><b>FRAXIS</b><small>ERP</small></div>
+    <div class="nav-group"><h4>Склад</h4>
+      <span class="nav-item">Приёмка</span><span class="nav-item">Склад</span>
+      <span class="nav-item active">Комплектация и выдача</span>
+      <span class="nav-item">Приёмка с производства</span></div>
+    <div class="nav-group"><h4>Менеджмент</h4><span class="nav-item">Производственный план</span></div>
+  </aside>
+  <main class="workspace" id="app"></main>
+</div>
+<div id="modal"></div>
+<script>
+const Q = new URLSearchParams(location.search);
+const S = Q.get("s") || "board";
+if (Q.get("touch")) document.body.classList.add("touch");
+const menu = `<button class="board-menu-btn" aria-label="Ещё действия">⋯</button>`;
+const due = (t, cls = "") => `<span class="due ${cls}">${t}</span>`;
+const bar = (g, f, r, total) => `<div class="bar">${g ? `<i class="g" style="width:${g / total * 100}%"></i>` : ""}${f ? `<i class="f" style="width:${f / total * 100}%"></i>` : ""}${r ? `<i class="r" style="width:${r / total * 100}%"></i>` : ""}</div>`;
+const head = (p, c, extra = "") => `<div class="board-card-head"><span class="board-card-title"><strong>${p}</strong><span class="board-card-customer"> · ${c}</span>${extra}</span>${menu}</div>`;
+const grp = (t, cls = "") => `<button class="board-group-head ${cls}">▾ ${t}</button>`;
+const act = (...b) => `<div class="card-act">${b.map(([c, t]) => `<button class="board-card-act ${c}">${t}</button>`).join("")}</div>`;
+const closedC = (p, t) => `<article class="board-card is-closed rail-card"><div class="board-card-head"><span class="board-card-title"><span class="ok">✓</span> <strong>${p}</strong><br><span class="muted">${t}</span></span></div></article>`;
+const chipsRow = (d, dc, when, wc = "") => `<div class="chips-row">${due(d, dc)}<span>цех с <b class="${wc}">${when}</b></span></div>`;
+const found = (x, n) => `<div class="found">на складе найдено <b>${x} из ${n}</b> поз.</div>`;
+const qb = (issued, total, cls = "") => `<span class="qbar ${cls}"><i class="qi" style="width:${issued / total * 100}%"></i></span>`;
+function column(title, count, kb, sub, body, o = {}) {
+  return `<section class="board-column${o.ctx ? " context" : ""}"><header class="board-column-head"><h2>${title}</h2><span class="board-count">${count}${kb !== "" ? `<span class="muted"> · ${kb} КБ</span>` : ""}</span></header>
+    ${sub ? `<div class="board-column-sub">${sub}</div>` : ""}<div class="board-column-body">${body}</div></section>`;
+}
+
+/* 1. Не начата */
+const c1 = grp("Просрочено · 1", "late")
+  + `<article class="board-card">${head("34К.ЗЭП.5", "ООО \"ЭЛЕСТИМ-…\"")}${chipsRow("срок 05.12", "late", "08.12")}
+      <div class="meta"><span><b>1 КБ</b> · 14 поз.</span></div>${found(12, 14)}${act(["primary", "Набрать найденное · 12"])}</article>`
+  + grp("Цех начинает в ближайшие 3 дня · 2")
+  + `<article class="board-card">${head("117К.2", "ООО \"Аэроприбор\"")}${chipsRow("срок 09.12", "soon", "09.12")}
+      <div class="meta"><span><b>2 КБ</b> · 16 поз.</span></div>${found(16, 16)}${act(["primary", "Набрать найденное · 16"])}</article>`
+  + `<article class="board-card">${head("115К.5", "ИП Профатилов А.Л.")}${chipsRow("срок 11.12", "", "10.12")}
+      <div class="meta"><span><b>5 КБ</b> · 63 поз.</span></div>${found(51, 63)}${act(["primary", "Набрать найденное · 51"])}</article>`
+  + grp("Позже · 4") + `<button class="board-more">4 проекта · показать</button>`;
+
+/* 2. Набирается */
+const c2 = `<article class="board-card">${head("663К.1", "ООО \"НПК РТС\"")}${chipsRow("срок 08.12", "soon", "08.12")}
+    <div class="bar-cap"><span>набрано <b>23</b> из 28 поз.</span></div>${bar(23, 0, 0, 28)}
+    <table class="kb-list"><tbody><tr><td class="kb">КБ5</td><td class="n"><b>12</b> из 14 поз.</td><td class="st"><span class="pill warn">ждут ГРН 2</span></td></tr><tr><td class="kb">КБ6</td><td class="n"><b>11</b> из 14 поз.</td></tr></tbody></table>
+    ${found(3, 5)}${act(["primary", "Набрать найденное · 3"])}</article>
+  <article class="board-card">${head("708К.1", "ООО \"ЯНДЕКС.ИСП…\"")}${chipsRow("срок 10.12", "", "09.12")}
+    <div class="bar-cap"><span>набрано <b>214</b> из 328 поз.</span></div>${bar(214, 0, 0, 328)}
+    <div class="meta"><span><b>41 КБ</b>: набраны 9 · в наборе 32</span></div>${found(96, 114)}${act(["primary", "Набрать найденное · 96"])}</article>
+  <article class="board-card extra" id="card-dovydacha">${head("801К.1 · КБ2 · довыдача", "ООО \"Вектор\"")}
+    <div class="chips-row">${due("срок 10.12")}<b class="warn" style="color:var(--tone-warn)">брак при опрессовке</b><span>ЗК-0398</span></div>
+    <div class="bar-cap"><span>набрано <b>0</b> из 2 поз.</span></div>${bar(0, 0, 0, 2)}
+    ${found(2, 2)}
+    <div class="sub-note">Довыдача для КБ2 · <span class="xlink">КБ2 в «В цехе» ↗</span></div>${act(["primary", "Набрать найденное · 2"])}</article>`;
+
+/* 3. Ждёт поставки */
+const miss = (rows) => `<div class="miss"><span style="font-size:12px;font-weight:700;color:var(--tone-danger)">Не хватает</span>${rows.map(([n, q, e, cls, s]) => `<div class="miss-row"><span><b>${n}</b> · ${q}</span><span class="eta ${cls}">${e}</span>${s ? `<small>${s}</small>` : ""}</div>`).join("")}</div>`;
+const c3 = `<article class="board-card" id="card-supply1">${head("663К.2", "ООО \"НПК РТС\"")}${chipsRow("срок 07.12", "late", "08.12", "late")}
+    <div class="bar-cap"><span>набрано <b>13</b> из 14 поз.</span></div>${bar(13, 0, 1, 14)}
+    ${miss([["Розетка SMA-KFD 50 Ом", "30 шт", "поставка 11.12", "ok", "заказ ЗП-0412 · Платан"]])}
+    ${act(["secondary", "Проверить приход…"])}</article>
+  <article class="board-card" id="card-supply2">${head("521К.3", "АО \"Радиант\"")}${chipsRow("срок 15.12", "", "14.12")}
+    <div class="bar-cap"><span>набрано <b>26</b> из 29 поз.</span></div>${bar(26, 0, 3, 29)}
+    ${miss([["Провод МГТФ 0,12 белый", "21 м", "срок не известен", "no", "заказ не подтверждён"], ["Наконечник НШВИ 0,5-8", "40 шт", "поставка 12.12", "ok", "заказ ЗП-0409 · ЭКМ"]])}
+    ${act(["secondary", "Проверить приход…"])}</article>`;
+
+/* 4. К выдаче */
+const rowK = (kb, n, pill) => `<tr><td class="kb">${kb}</td><td class="n"><b>${n}</b> шт</td><td class="st">${pill}</td></tr>`;
+const kl = (rows) => `<table class="kb-list"><tbody>${rows.join("")}</tbody></table>`;
+const c4 = grp("Цех ждёт · 1", "late")
+  + `<article class="board-card">${head("663К.1", "ООО \"НПК РТС\"")}${chipsRow("срок 08.12", "soon", "06.12", "late")}
+      ${kl([rowK("КБ2", 40, '<span class="pill info">Зона выдачи</span>'), rowK("КБ8", 20, '<span class="pill info">Зона выдачи</span>')])}
+      <div class="meta"><span>Резка · Иванов</span></div>${act(["primary", "Выдать КБ2, КБ8…"])}</article>`
+  + grp("Сегодня и завтра · 2")
+  + `<article class="board-card">${head("789К.", "ИП Закер…")}${chipsRow("срок 12.12", "", "08.12")}
+      ${kl([rowK("КБ1", 20, '<span class="pill info">Зона выдачи</span>'), rowK("КБ2", 10, '<span class="pill info">Зона выдачи</span>')])}
+      <div class="meta"><span>Резка · Петров</span></div>${act(["primary", "Выдать КБ1, КБ2…"])}</article>`
+  + `<article class="board-card">${head("503К.7", "АО \"…\"")}${chipsRow("срок 13.12", "", "08.12")}
+      ${kl([rowK("КБ1", 40, '<span class="pill ok">2·Б·3</span>'), rowK("КБ2", 40, '<span class="pill ok">2·Б·4</span>')])}
+      <div class="meta"><span>Опрессовка · Сидоров</span></div>${act(["primary", "Выдать КБ1, КБ2…"])}</article>`
+  + grp("Позже · 1") + `<button class="board-more">846К.2 · КБ4 · цех с 15.12</button>`;
+
+/* 5. В цехе */
+const qrowShop = (kb, total, issued, cls, text, pill) => `<tr><td class="kb">${kb}</td><td class="n">${total} шт</td><td class="qb">${qb(issued, total, cls)}</td><td class="st"><span class="qt">${text}</span>${pill || ""}</td></tr>`;
+const c5 = `<article class="board-card" id="card-shop1">${head("663К.1", "ООО \"НПК РТС\"")}${chipsRow("срок 08.12", "soon", "06.12")}
+    <table class="kb-list q"><tbody>${qrowShop("КБ3", 60, 20, "", "выдано <b>20</b> из 60", "")}</tbody></table>
+    <div class="meta"><span>05.12 · Иванов</span><span>сдано <b>12</b></span><span>готово на складе <b>40</b></span></div>
+    ${act(["secondary", "Закрыть остаток…"], ["primary", "Выдать ещё…"])}</article>
+  <article class="board-card" id="card-shop2">${head("801К.1", "ООО \"Вектор\"")}${chipsRow("срок 10.12", "", "02.12")}
+    <table class="kb-list q"><tbody>${qrowShop("КБ2", 30, 30, "amb", "выдано <b>30</b> из 30", '<span class="pill warn">довыдача: 2 поз.</span>')}</tbody></table>
+    <div class="meta"><span>02.12 · Сидоров</span><span>сдано <b>28</b></span></div>
+    <div class="sub-note">Довыдача набирается · <span class="xlink">801К.1 · КБ2 · довыдача ↗</span></div>
+    ${act(["secondary", "Комплект вернулся…"])}</article>
+  <article class="board-card">${head("35К.М.35", "ООО \"Меридиан\"")}${chipsRow("срок 12.12", "", "04.12")}
+    <table class="kb-list q"><tbody>${qrowShop("КБ1–КБ4", 40, 40, "grn", "сдано <b>40</b> из 40", '<span class="pill ok">всё сдано</span>')}</tbody></table>
+    <div class="meta"><span>04.12 · Петров</span></div>${act(["primary", "Комплект вернулся…"])}</article>`;
+
+const c6 = `<article class="board-card">${head("503К.6", "АО \"…\"")}<div class="chips-row">${due("срок 09.12")}</div>
+    <div class="meta"><span><b>КБ16</b> · 06.12</span></div><div class="todo"><span class="todo-who">6 поз. разнести</span></div>${act(["primary", "Разнести…"])}</article>`;
+const c7 = closedC("115К.4", "КБ1–КБ3 · 04.12") + closedC("503К.5", "КБ1 · 02.12") + closedC("708К.", "40 КБ · 01.12") + `<div class="sub-note" style="text-align:center">за 30 дней</div>`;
+
+const chips = `<button class="board-chip red">Просрочено<span class="n">2</span></button><button class="board-chip red">Цех ждёт<span class="n">1</span></button><button class="board-chip">Ждут поставки<span class="n">2</span></button><button class="board-chip">Выдано частично<span class="n">1</span></button><button class="board-chip">Довыдачи<span class="n">1</span></button>`;
+const scanRes = Q.get("scan") ? `<div class="scan-line"><span class="pill ok">✓</span><span><b>FRX.26.0000002</b> → <b>663К.2</b> КБ1, КБ5: <b>40 шт</b>, КБ5 ждёт ещё <b>12</b></span><span class="lnk">отменить</span></div>` : "";
+const tools = `<div class="board-tools"><input class="board-search" type="search" placeholder="Проект, КБ, № заявки, артикул, ГРН">${chips}
+    <select class="board-customer"><option>Заказчик: все</option></select><span class="sp"></span>
+    <label class="scan-mini">▮▮ <input placeholder="Скан ГРН — проект определится сам"></label></div>${scanRes}`;
+
+function boardView() {
+  return `<div class="board-columns seven">
+    ${column("Не начата", 7, 14, "кому раньше в цех", c1)}
+    ${column("Набирается", 3, 44, "", c2)}
+    ${column("Ждёт поставки", 2, 3, "набрано всё, что есть", c3)}
+    ${column("К выдаче", 4, 7, "ничего ещё не выдано", c4)}
+    ${column("В цехе", 3, 6, "", c5)}
+    ${column("Возвращено", 1, "", "", c6)}
+    ${column("Закрыто", 3, "", "", c7, { ctx: 1 })}
+  </div>`;
+}
+
+function dovView() {
+  const dov = c2.slice(c2.indexOf('<article class="board-card extra"'));
+  const shop = c5.slice(c5.indexOf('<article class="board-card" id="card-shop2"'), c5.indexOf('<article class="board-card">', 10));
+  return `<div class="board-columns" style="--grid: 300px 300px; width: 640px">${column("Набирается", 3, 44, "", dov)}${column("В цехе", 3, 6, "", shop)}</div>`;
+}
+/* 6. Table */
+const st = { ns: ["wait", "Не начата"], pk: ["info", "Набирается"], sp: ["danger", "Ждёт поставки"], ki: ["ok", "К выдаче"], sh: ["blue", "В цехе"], rt: ["warn", "Возвращено"], cl: ["wait", "Закрыто"] };
+const P = (k, extra = "") => `<span class="pill ${st[k][0]}">${st[k][1]}</span>${extra}`;
+const rows = [
+  ["34К.ЗЭП.5", "ЭЛЕСТИМ", "КБ1", P("ns"), "0 из 14", "—", "05.12", "08.12", "—", "Набрать найденное · 12"],
+  ["117К.2", "Аэроприбор", "КБ1, КБ2", P("ns"), "0 из 16", "—", "09.12", "09.12", "—", "Набрать найденное · 16"],
+  ["663К.1", "НПК РТС", "КБ5, КБ6", P("pk"), "23 из 28", "—", "08.12", "08.12", "—", "Набрать найденное · 3"],
+  ["708К.1", "ЯНДЕКС.ИСП…", "41 КБ", P("pk"), "214 из 328", "—", "10.12", "09.12", "—", "Набрать найденное · 96"],
+  ["801К.1 · КБ2 · довыдача", "Вектор", "КБ2", P("pk", ' <span class="pill warn">довыдача</span>'), "0 из 2", "—", "10.12", "—", "—", "Набрать найденное · 2"],
+  ["663К.2", "НПК РТС", "КБ17", P("sp"), "13 из 14", "—", "07.12", "08.12", "<span class='eta ok'>11.12</span>", "Проверить приход…"],
+  ["521К.3", "Радиант", "КБ1, КБ2", P("sp"), "26 из 29", "—", "15.12", "14.12", "<span class='eta ok'>12.12</span> · <span class='eta no'>не известен</span>", "Проверить приход…"],
+  ["663К.1", "НПК РТС", "КБ2, КБ8", P("ki"), "28 из 28", "0 из 60", "08.12", "06.12", "—", "Выдать КБ2, КБ8…"],
+  ["789К.", "Закер…", "КБ1, КБ2", P("ki"), "28 из 28", "0 из 30", "12.12", "08.12", "—", "Выдать КБ1, КБ2…"],
+  ["503К.7", "…", "КБ1, КБ2", P("ki"), "28 из 28", "0 из 80", "13.12", "08.12", "—", "Выдать КБ1, КБ2…"],
+  ["663К.1", "НПК РТС", "КБ3", P("sh", ' <span class="pill wait">выдано частично</span>'), "14 из 14", "20 из 60", "08.12", "06.12", "—", "Выдать ещё…"],
+  ["801К.1", "Вектор", "КБ2", P("sh", ' <span class="pill warn">довыдача: 2 поз.</span>'), "14 из 14", "30 из 30", "10.12", "02.12", "—", "Комплект вернулся…"],
+  ["35К.М.35", "Меридиан", "КБ1–КБ4", P("sh", ' <span class="pill ok">всё сдано</span>'), "14 из 14", "40 из 40", "12.12", "04.12", "—", "Комплект вернулся…"],
+  ["503К.6", "…", "КБ16", P("rt"), "14 из 14", "возврат 06.12", "09.12", "—", "—", "Разнести…"],
+  ["115К.4", "Профатилов А.Л.", "КБ1–КБ3", P("cl"), "14 из 14", "30 из 30", "04.12", "—", "—", "Открыть"],
+];
+function tableView() {
+  return `<div class="legend-st"><span>Статус — один и тот же чип на доске и в таблице:</span>${Object.values(st).map(([c, t]) => `<span class="pill ${c}">${t}</span>`).join("")}<span class="muted">Позиции — артикулы КБ, партии не считаются.</span></div>
+  <div class="tbl-wrap"><table class="grid"><thead><tr><th>Проект</th><th>Заказчик</th><th>КБ</th><th>Статус</th><th class="num">Набрано, поз. на КБ</th><th class="num">Выдано, шт</th><th class="num">Срок</th><th class="num">Цех с</th><th>Ожидается</th><th></th></tr></thead><tbody>
+  ${rows.map((r) => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td class="num">${r[4]}</td><td class="num">${r[5]}</td><td class="num ${r[6] === "05.12" || r[6] === "07.12" ? "danger" : ""}">${r[6]}</td><td class="num">${r[7]}</td><td>${r[8]}</td><td class="acts"><button class="${/^(Набрать|Выдать|Разн)/.test(r[9]) ? "primary" : "secondary"} small">${r[9]}</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+
+/* page */
+const view = S === "table" ? "table" : "board";
+document.getElementById("app").innerHTML = `
+  <header class="page-head"><h1>Комплектация и выдача</h1><div class="seg-tabs"><button class="${view === "board" ? "on" : ""}">Доска</button><button class="${view === "table" ? "on" : ""}">Таблица</button></div><div class="page-actions"><button class="secondary">Архив</button><button class="secondary">Заявка по расчёту</button><button class="primary">+ Заявка</button></div></header>
+  ${S === "dov" ? "" : tools}${S === "dov" ? dovView() : view === "table" ? tableView() : boardView()}`;
+
+/* ---------- windows ---------- */
+const portionLines = () => {
+  const f = (x) => String(x).replace(".", ",");
+  const line = (loc, name, grn, norm, unit, off) => { const sum = +(norm * 40).toFixed(2);
+    return `<tr><td class="loc">${loc}</td><td><b>${name}</b></td><td>${off ? '<span class="pill wait">есть, не заведено</span>' : grn}</td><td class="num">${f(norm)} ${unit}</td><td class="num">${f(sum)}</td><td class="num"><b>${f(sum)} ${unit}</b>${off ? "<small>без списания</small>" : ""}</td></tr>`; };
+  return line("1·А·2", "Розетка SMA-KFD 50 Ом", "FRX.26.000037", 1, "шт") + line("1·А·4", "Вилка SMA-M угловая на RG316", "FRX.26.000040", 1, "шт") + line("2·Б·1", "Кабель RG316 50 Ом", "FRX.26.000029", 0.3, "м") + line("3·А·5", "Наконечник НШВИ 0,5-8", "FRX.26.000012", 2, "шт") + line("—", "Трубка термоусаживаемая 3/1,5", "", 0.03, "м", 1);
+};
+function winMore(done) {
+  return `<div class="win-head"><h2>Выдать ещё · 663К.1 · КБ3</h2><span class="cust">ООО "НПК РТС"</span>${due("срок 08.12", "soon")}<span class="muted">КБ3 · <b style="color:var(--foreground)">60 шт</b></span><span class="sp"></span><button class="secondary">Закрыть</button></div>
+  ${done ? `<div class="notice ok">✓ Выдано в цех: КБ3 — 40 шт · Иванов С. · списано 5 поз. &nbsp;<span class="lnk">Печать заявки</span></div>` : `<div class="notice">Заявку уже изменили — данные обновлены <span class="muted">· 08.12 14:32</span></div>`}
+  <div class="facts"><span>Цех начинает <b>06.12 · Резка · Иванов</b></span><span>Уже в цехе <b>${done ? "60" : "20"} из 60</b> · 05.12</span><span>Сдано <b>12</b></span></div>
+  <table class="grid portion"><thead><tr><th>КБ</th><th class="num">Всего</th><th class="num">Уже в цехе</th><th class="num">Набрано на</th><th class="num">Выдать сейчас</th><th class="num">Останется на складе</th></tr></thead><tbody>
+   <tr><td><b>КБ3</b></td><td class="num">60 шт</td><td class="num">${done ? "<b>60</b>" : "<b>20</b><small>05.12 · Иванов</small>"}</td><td class="num">${done ? "0" : "40"}</td><td class="num nowqty">${done ? "<b>40</b> шт — выдано" : `<input class="qty big" value="40"> шт<div class="presets"><button>10</button><button>20</button><button class="on">все 40</button></div>`}</td><td class="num">0</td></tr></tbody></table>
+  <div class="row-fields"><label class="field">Получил<select><option>Иванов С. — резка</option></select></label></div>
+  <section class="sec"><div class="sec-head"><h3>Спишется со склада</h3><span class="muted">— норма × изделия, по местам хранения</span></div>
+   <table class="grid"><thead><tr><th>Место</th><th>Позиция</th><th>ГРН</th><th class="num">На 1 шт</th><th class="num">КБ3 × 40</th><th class="num">Итого</th></tr></thead><tbody>${portionLines()}</tbody></table></section>
+  <div class="win-foot"><div class="sum"><span>В цех: <b>КБ3 — 40 шт</b></span></div><span class="sp"></span><button class="secondary">Печать заявки</button>${done ? '<button class="primary">Готово</button>' : '<button class="primary">Выдать КБ3 40 шт</button>'}</div>`;
+}
+function winReturn() {
+  const r = (name, lots, iss, unit, ret) => `<tr><td><b>${name}</b><small>${lots}</small></td><td class="num">${iss} ${unit}</td><td class="num"><input class="qty" value="${ret || ""}" placeholder="—"> ${unit}</td><td class="num"><input class="qty" value="" placeholder="—"> ${unit}</td><td class="num"><span class="calc ${ret ? "" : "dim"}">${ret ? (Number(iss.replace(",", ".")) - Number(ret.replace(",", "."))).toString().replace(".", ",") : iss} ${unit}</span></td></tr>`;
+  return `<div class="win-head"><h2>Комплект вернулся · 35К.М.35 · КБ1–КБ4</h2><span class="cust">ООО "Меридиан"</span>${due("срок 12.12")}<span class="muted">КБ1–КБ4 · <b style="color:var(--foreground)">40 шт</b></span><span class="sp"></span><button class="secondary">Закрыть окно</button></div>
+  <div class="row-fields" style="margin-top:0"><label class="field">Место возврата<select style="min-width:260px"><option>Стеллаж возврата · Р-1</option></select></label><span class="muted" style="font-size:12px;padding-bottom:8px">остаток встанет сюда; перенести на склад можно потом</span></div>
+  <div class="facts"><span>Выдано <b>4 × 10 шт</b> · 04.12 · Петров</span><span class="ok">Цех сдал <b>40 из 40</b></span></div>
+  <section class="sec"><div class="sec-head"><h3>Что вернулось</h3><span class="muted">— заполните только то, что вернулось; остальное считается израсходованным</span></div>
+  <table class="grid"><thead><tr><th>Позиция</th><th class="num">Выдано</th><th class="num">Вернули годное</th><th class="num">Брак</th><th class="num">Израсходовано в цехе</th></tr></thead><tbody>
+   ${r("Розетка U.FL на кабель 1,13", "2 партии · FRX.26.000051, FRX.26.000052", "40", "шт")}${r("Кабель 1,13 мм 50 Ом", "FRX.26.000044", "6", "м", "0,5")}${r("Трубка ТУТ 2/1 прозрачная", "FRX.26.000047", "0,8", "м")}${r("Наконечник НШВИ 0,5-8", "FRX.26.000012", "80", "шт")}
+  </tbody></table></section>
+  <div class="confirm"><h3>Проверьте перед проведением</h3>
+   <div><span>Списать в производство:</span><b>4 поз.</b><span class="muted">розетка U.FL 40 шт · кабель 5,5 м · трубка 0,8 м · наконечник 80 шт</span></div>
+   <div><span>Вернуть на склад:</span><b>1 поз.</b><span class="muted">кабель 0,5 м → Стеллаж возврата · Р-1</span></div>
+   <div><span>Брак:</span><b>0</b></div></div>
+  <div class="win-foot"><span class="sp"></span><button class="secondary">Назад</button><button class="primary">Провести: списать 4 поз., вернуть 1</button></div>`;
+}
+function winProject() {
+  const row = (loc, name, sub, who, grn, take, shelf) => `<tr><td class="chk"><input type="checkbox" checked></td><td class="loc">${loc}</td><td><b>${name}</b><small>${sub}</small></td><td>${who}</td><td>${grn}</td><td class="num">${take}</td><td class="num">${shelf}</td></tr>`;
+  return `<div class="win-head"><h2>663К.1</h2><span class="cust">ООО "НПК РТС"</span>${due("срок 08.12", "soon")}<span class="sp"></span><button class="secondary">Закрыть</button></div>
+  <div class="facts"><span>КБ <b>6</b></span><span>Набрано <b>23 из 28</b> поз. <span class="muted">(КБ5, КБ6)</span></span><span class="ok">Найдено на складе <b>3</b></span><span class="warn">Похожее / не хватает <b>1</b></span><span class="danger">Нет на складе <b>1</b></span><span>Цех начинает <b>08.12 · Резка</b></span></div>
+  <section class="sec s-ok"><div class="sec-head"><h3>Найдено на складе</h3><span class="cnt">3 поз.</span><span class="muted">— по местам хранения, отмечено всё</span></div>
+   <table class="grid"><thead><tr><th class="chk"><input type="checkbox" checked></th><th>Место</th><th>Позиция</th><th>Кому</th><th>ГРН</th><th class="num">Возьмём</th><th class="num">На полке</th></tr></thead><tbody>
+   ${row("1·А·2", "Розетка SMA-KFD 50 Ом на кабель RG316", "SMA-KFD-50 · тот же артикул", '<span class="kbq">КБ5 18</span>', "FRX.26.000037<small>ЦАР · пакет 3</small>", "18 шт", "18 шт")}
+   ${row("2·Б·2", "Кабель RG316 50 Ом", "RG316 · тот же артикул", '<span class="kbq">КБ5 4</span><span class="kbq">КБ6 45</span>', "FRX.26.000044<small>ЦАР</small>", "49 м", "60 м")}
+   ${row("3·А·5", "Наконечник НШВИ 0,5-8", "НШВИ-0,5-8 · тот же артикул", '<span class="kbq">КБ6 28</span>', "FRX.26.000012<small>ЖУК</small>", "28 шт", "200 шт")}
+   </tbody></table></section>
+  <section class="sec s-warn"><div class="sec-head"><h3>Похожее или не хватает</h3><span class="cnt">1 поз.</span><span class="muted">— проверить глазами</span></div>
+   <table class="grid"><thead><tr><th>Позиция</th><th>Нужно</th><th>Что есть</th><th class="num">На полке</th><th></th></tr></thead><tbody>
+   <tr><td><b>Вилка SMA-M угловая на RG316</b><small>SMA-M-90</small></td><td>КБ5 · 14 шт</td><td>Вилка SMA-M прямая на RG316<small>другая форма — подходит?</small></td><td class="num">20 шт</td><td class="acts"><button class="secondary small">Взять это</button><button class="secondary small">Не подходит</button></td></tr></tbody></table></section>
+  <section class="sec s-danger"><div class="sec-head"><h3>Нет на складе</h3><span class="cnt">1 поз.</span><span class="muted">— снабжение уведомлено 07.12</span></div>
+   <table class="grid"><thead><tr><th>Позиция</th><th>Нужно</th><th>Поставка</th></tr></thead><tbody><tr><td><b>Трубка термоусаживаемая 3/1,5 чёрная</b></td><td>КБ6 · 2 м</td><td><span class="eta no">срок не известен</span></td></tr></tbody></table></section>
+  <details class="fold"><summary>▸ Набрано · 23 поз. <span class="muted">— КБ5 12 из 14, КБ6 11 из 14</span></summary></details>
+  <details class="fold"><summary>▸ Спишется со склада <span class="muted">— норма × изделия, по местам хранения</span></summary></details>
+  <div class="win-foot"><span class="muted">Отмечено 3 из 3 поз.</span><span class="sp"></span><button class="secondary">Лист набора</button><button class="primary">Назначить отмеченные · 3</button></div>`;
+}
+const win = { more: () => winMore(false), "more-done": () => winMore(true), return: winReturn, project: winProject }[S];
+if (win) document.getElementById("modal").innerHTML = `<div class="overlay"></div><div class="win">${win()}</div>`;
+if (S === "more-done") document.body.insertAdjacentHTML("beforeend", `<div class="toast"><span class="ck">✓</span><span><b>Выдано в цех · 663К.1 · КБ3 — 40 шт</b><br><small>Иванов С. · списано 5 поз.</small></span></div>`);
+</script>
+</body>
+</html>

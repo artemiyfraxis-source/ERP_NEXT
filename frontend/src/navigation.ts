@@ -8,7 +8,7 @@ export type Section =
   | "cabinet" | "card"
   | "projects" | "techcards" | "tctemplates" | "references" | "production" | "myops" | "quality" | "registry"
   | "newrequest" | "myrequests" | "requests" | "procurement" | "purchasingrefs" | "primarydocs"
-  | "receiving" | "stock" | "issues" | "handout" | "intake"
+  | "receiving" | "stock" | "kitting" | "intake"
   | "prodplan" | "staff" | "access" | "notifications" | "operations" | "equipmentsetup" | "machines" | "manualjobs";
 
 export type NavCapabilities = { equipmentSetup?: boolean };
@@ -134,10 +134,9 @@ export const NAV: NavItem[] = [
   // Склад
   { id: "receiving", label: "Приёмка", sub: "входной контроль и оприходование", permission: "receiving", block: "stock" },
   { id: "stock", label: "Склад", sub: "остатки · внести · переместить · оборудование", permission: "warehouse", block: "stock" },
-  // Picking only reserves, handout writes off: two sections over one request (SUPPLYMAP, owner 02.09.2026), each with
-  // its own access key (NAV-SECTIONS) so picking and writing off can go to different people.
-  { id: "issues", label: "Запросы на комплектацию", sub: "заявки под КБ · набрать комплект", permission: "fulfillment", block: "stock" },
-  { id: "handout", label: "Выдача со списанием", sub: "передать в цех · списать со склада", permission: "handout", block: "stock" },
+  // One section «Комплектация и выдача» (owner 08.12.2026): picking and handing out are one board. Every action keeps its own
+  // key: picking (reserve) is `fulfillment`, handing out and returns (write-off) are `handout` (NAV-SECTIONS).
+  { id: "kitting", label: "Комплектация и выдача", sub: "набрать · выдать в цех · принять возврат", anyPermission: ["fulfillment", "handout"], block: "stock" },
   // «Приёмка с производства» (владелец 14.10, 29.10): всё, что в работе, — принять, упаковать, отгрузить; экран «Отгрузка»
   // убран, `?section=shipping` ведёт сюда (SECTION_ALIASES). «Отгрузка» (менеджер) и «Отгрузка — склад» (кладовщик) — два
   // ключа матрицы, одна карточка: список читает любой из них.
@@ -171,7 +170,7 @@ export const MOVED_TAB_NAMES: Readonly<Record<string, Readonly<Record<string, st
 };
 
 /** Sections that are gone, and where their old links land: «Отгрузка» merged into «Приёмка с производства» (owner 29.10). */
-export const SECTION_ALIASES: Readonly<Record<string, Section>> = { labeldesigner: "machines", shipping: "intake", equipment: "stock", shipdata: "intake" };
+export const SECTION_ALIASES: Readonly<Record<string, Section>> = { labeldesigner: "machines", issues: "kitting", handout: "kitting", shipping: "intake", equipment: "stock", shipdata: "intake" };
 
 /** Параметры адреса, которые несёт старая ссылка: «Данные отправок» влились в доску — `?section=shipdata` открывает её
  *  с чипом «Только с пробелами» (владелец 27.11). */

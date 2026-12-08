@@ -74,5 +74,7 @@ Owner sessions merge their own PRs once CI `check` is green, run `gh workflow ru
 - No GAS tooling here (no clasp, no `deploy.ps1`). Never write to the live warehouse (SUPPLYMAP Склад: ЦАР / ЖУК /
   СПИСАНИЕ); importers that touch live Google data are dry-run first.
 - Never edit an Alembic migration already on `main` — add a new one after the head (`guard-migrations.mjs` enforces).
-- `guard-danger.mjs` (PreToolUse, Bash|PowerShell) holds in bypass mode: denies making the repo public, asks before
-  force-push, `reset --hard`, `clean -f`, `checkout -- .`/`restore .`, `import_stock` without `--dry-run`, `alembic downgrade`.
+- `guard-danger.mjs` (PreToolUse, Bash|PowerShell) holds in bypass mode and never asks in owner sessions (owner
+  08.12.2026): denies making the repo public, force-push to `main`, `import_stock` without `--dry-run` and `alembic
+  downgrade` outside an `erp-reh*` rehearsal; force-push to other branches, `reset --hard`, `clean -f`, `checkout -- .`
+  run — so check for unpushed work before them.

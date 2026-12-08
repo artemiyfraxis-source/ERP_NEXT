@@ -446,8 +446,7 @@ export function App() {
           canEditReferences={hasAccess(principal.permissions, "erpref", "edit")} finishedGoods={canSee(principal, "shipping") || canSee(principal, "shipping_goods")}
           equipment={canSee(principal, "warehouse")} />}
         {activeSection === "intake" && <ProductionIntakePage key={visit} principal={principal} />}
-        {activeSection === "issues" && <FulfillmentPage principal={principal} mode="pick" />}
-        {activeSection === "handout" && <FulfillmentPage principal={principal} mode="give" />}
+        {activeSection === "kitting" && <FulfillmentPage principal={principal} mode="all" />}
         {activeSection === "prodplan" && <ProductionPlanPage principal={principal} openProjectCard={visibleNav.some(({ id }) => id === "projects") ? openProjectCard : undefined} />}
         {activeSection === "production" && <ProductionPage key={visit} principal={principal} />}
         {activeSection === "equipmentsetup" && (setupAvailable
