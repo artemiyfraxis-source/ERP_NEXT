@@ -118,8 +118,6 @@ export interface DataTableProps<T> {
   /** Счётчики чипов — по строкам, прошедшим поиск и фильтры колонок (без самого чипа), как issFilterRender_ в
       SUPPLYMAP. По умолчанию — по всем строкам. */
   presetCountsFollowSearch?: boolean;
-  /** «Все» стоит после остальных чипов, а не перед ними. */
-  allLast?: boolean;
   groupBy?: (row: T) => string;
   /** Подпись заголовка группы (по умолчанию — её имя); например, заказ и поставщик. */
   /** Третий аргумент — все строки после поиска и фильтров, до разбиения на страницы. */
@@ -461,7 +459,6 @@ export function DataTable<T>({
   presets = [],
   defaultPreset = "",
   presetCountsFollowSearch = false,
-  allLast = false,
   groupBy,
   groupLabel,
   groupNote,
@@ -1714,13 +1711,12 @@ export function DataTable<T>({
       )}
       {presets.length > 0 && (
         <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
-          {!allLast && <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>}
+          <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>
           {presets.map((item, index) => (
             <button type="button" key={item.label} className={`calendar-chip${preset === item.label ? " active" : ""}`} aria-pressed={preset === item.label} onClick={() => setPreset(preset === item.label ? "" : item.label)}>
               {item.label} · {presetCounts[index]}
             </button>
           ))}
-          {allLast && <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>}
         </div>
       )}
       {selectable && selectedRows.length > 0 && (

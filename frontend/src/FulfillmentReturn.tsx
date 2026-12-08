@@ -46,7 +46,7 @@ function spread(position: Position, entry: Entry, place: string) {
     const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
     // Место строке — только когда годное кладём в партию без своей ячейки: «переместить» двигает всю партию, а не выданную часть.
     const home = String(line.lot?.storage_location ?? "").trim();
-    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && !home && place.trim() ? place.trim() : null };
+    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && line.lot && !home && place.trim() ? place.trim() : null };
   });
 }
 
@@ -145,5 +145,126 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
     </> : <ReturnPanel key={`${request.id}:${request.version}`} request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
+  </Shell>;
+}
+
+// ---- «Вернуть на склад…» ---------------------------------------------------------------------------------------------------
+/* Выдача уже списала материал: здесь только возврат лишнего на склад (владелец 08.12.2026). Суммы прибавляются к прежним
+   возвратам строки; статус заявки не меняется. */
+
+const amount = (value: string | number | null | undefined) => Number(value) || 0;
+const returnedOf = (line: FulfillmentLine) => round(amount(line.returned_good) + amount(line.defective_returned) + amount(line.defective_missing));
+const homeOf = (line: FulfillmentLine) => String(line.lot?.storage_location ?? "").trim();
+
+interface StockPosition extends Position { already: number }
+
+/** Позиции окна: выдано и «уже вернули» — суммы по строкам; без выданного возвращать нечего. */
+function stockPositionsOf(request: FulfillmentRequest): StockPosition[] {
+  return positionsOf(request).filter((item) => item.issued > 0)
+    .map((item) => ({ ...item, already: round(item.lines.reduce((sum, line) => sum + returnedOf(line), 0)) }));
+}
+
+/** Сумма по позиции раскладывается по строкам: каждая берёт не больше своего остатка (выдано минус уже возвращённое). */
+function spreadNow(position: StockPosition, entry: Entry, place: string) {
+  let good = num(entry.good), defectReturned = num(entry.defectReturned), defectMissing = num(entry.defectMissing);
+  return position.lines.map((line) => {
+    let room = Math.max(0, round(Number(line.issued) - returnedOf(line)));
+    const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
+    const g = take(good); good = round(good - g);
+    const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
+    const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
+    const homeless = g > 0 && Boolean(line.lot) && !homeOf(line); // без партии («есть, не заведено») места нет — сервер его не примет
+    return { homeless, any: g + dr + dm > 0, payload: { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: homeless && place.trim() ? place.trim() : null } };
+  });
+}
+
+/** Форма «Вернуть на склад» одной КБ: что возвращается сейчас, с учётом уже возвращённого. */
+export function ReturnToStockPanel({ request, busy, run, onCancel }: {
+  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void;
+}) {
+  const positions = useMemo(() => stockPositionsOf(request), [request]);
+  const [place, setPlace] = useState("");
+  const [entries, setEntries] = useState<Record<string, Entry>>({});
+  const entryOf = (key: string) => entries[key] ?? EMPTY;
+  const set = (key: string, field: keyof Entry, value: string) => setEntries((current) => ({ ...current, [key]: { ...entryOf(key), ...current[key], [field]: value } }));
+
+  const rows = positions.map((position) => {
+    const entry = entryOf(position.key);
+    const good = num(entry.good), dr = num(entry.defectReturned), dm = num(entry.defectMissing);
+    const room = Math.max(0, round(position.issued - position.already));
+    const spreadLines = spreadNow(position, entry, place);
+    return { position, good, dr, dm, room, over: round(good + dr + dm) > room + 0.0001, homeless: spreadLines.some((item) => item.homeless) };
+  });
+  const back = rows.filter((row) => row.good > 0);
+  const defects = rows.filter((row) => row.dr + row.dm > 0);
+  const over = rows.some((row) => row.over);
+  const needPlace = rows.some((row) => row.homeless);
+  const placeTooLong = place.trim().length > PLACE_MAX;
+  const nothingEntered = back.length === 0 && defects.length === 0;
+  const ready = !over && !nothingEntered && !placeTooLong && (!needPlace || place.trim().length > 0);
+  const phrase = (list: typeof rows) => list.map((row) => `${row.position.name || row.position.article} ${show(row.good)} ${row.position.unit}`).join(" · ");
+
+  const post = async () => {
+    const lines = positions.flatMap((position) => spreadNow(position, entryOf(position.key), place)).filter((item) => item.any).map((item) => item.payload);
+    await fulfillmentApi.returnToStock(request.id, request.version, lines);
+    return { message: `Возвращено на склад: ${kbName(request)} · ${back.length} поз.${defects.length ? `, брак ${defects.length} поз.` : ""}` };
+  };
+
+  return <div className="return-form fb-return">
+    <h3>Что возвращается на склад <span className="muted">— впишите только то, что возвращается сейчас</span></h3>
+    <div className="table-wrap"><table className="grid wide fb-return-grid" aria-label="Что возвращается на склад"><thead><tr>
+      <th>Позиция</th><th className="num">Выдано</th><th className="num">Уже вернули</th><th className="num">Вернуть годное</th><th className="num">Брак возвращён</th><th className="num">Брак не возвращён</th></tr></thead>
+    <tbody>
+      {rows.map(({ position, over: bad, room }) => {
+        const entry = entryOf(position.key);
+        const grn = lotNames(position.lines);
+        const field = (label: string, key: keyof Entry) => <td className="num"><input aria-label={`${label} ${position.name}`} type="number" min="0" max={room} step="any" inputMode="decimal" aria-invalid={bad}
+          disabled={room <= 0} value={entry[key]} placeholder="—" onChange={(event) => set(position.key, key, event.target.value)} /> {position.unit}</td>;
+        return <tr key={position.key} className={bad ? "is-bad" : undefined}>
+          <td className="text"><strong>{position.name || position.article}</strong>
+            <small>{position.article ? `${position.article} · ` : ""}{grn.length > 1 ? `${grn.length} партии · ` : ""}{grn.join(", ") || "без партии"}</small></td>
+          <td className="num">{show(position.issued)} {position.unit}</td>
+          <td className="num">{show(position.already)} {position.unit}</td>
+          {field("Вернуть годное", "good")}{field("Брак возвращён", "defectReturned")}{field("Брак не возвращён", "defectMissing")}
+        </tr>;
+      })}
+    </tbody></table></div>
+    {rows.some((row) => row.over) && <div className="warning-inline" role="alert">Больше, чем осталось вернуть: {rows.filter((row) => row.over).map((row) => `${row.position.name || row.position.article} — не больше ${show(row.room)} ${row.position.unit}`).join("; ")}.</div>}
+    {needPlace && <label className="fb-return-place">Место на складе
+      <input aria-label="Место на складе" value={place} maxLength={PLACE_MAX} placeholder="напр. Р-1" onChange={(event) => setPlace(event.target.value)} /></label>}
+    <div className="fb-return-sum" role="group" aria-label="Проверьте перед возвратом">
+      <strong>Проверьте перед возвратом</strong>
+      <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back)}</span>}</div>
+      <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
+    </div>
+    {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место на складе: у партии нет своей ячейки.</div>}
+    <div className="fulfillment-actions">
+      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Назад</button>}
+      <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>Вернуть на склад</button>
+    </div>
+  </div>;
+}
+
+/** Окно «Вернуть на склад…» на одной КБ (вкладки КБ, если их несколько на карточке); итог остаётся в окне. */
+export function ReturnToStockWindow({ requests, close, done, stale }: PortionWindowProps) {
+  const { request, pick } = useActive(requests);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  if (!request) return null;
+  const run = async (operation: () => Promise<{ message: string }>) => {
+    setBusy(true); setError("");
+    try { const done_ = await operation(); setResult(done_.message); done(done_.message); }
+    catch (reason) { setError(actionFailure(reason, "Не удалось вернуть на склад")); stale(); }
+    finally { setBusy(false); }
+  };
+  return <Shell label={`Вернуть на склад · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
+    title={<>Вернуть на склад · {request.project || String(request.purpose ?? "").split(" · ")[0]} · {kbName(request)}</>}>
+    <KbTabs requests={requests} active={request.id} pick={pick} />
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
+    {result ? <>
+      <ResultBanner text={result} />
+      <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
+    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
   </Shell>;
 }
