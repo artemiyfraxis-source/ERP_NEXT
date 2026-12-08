@@ -319,6 +319,9 @@ def _enqueue(uow, link, principal: Principal, purpose: str, writes, summary: str
     elif purpose == "settings":
         # ERP's own edit of the open job's length / order / product: the run follows it (machine_runs.follow).
         runs.follow(uow.session, link.equipment_id, {item.key: item.value for item in writes})
+        if quantity is not None:
+            # A «Тираж» from the settings starts a batch outside the job: a lost re-send stops counting it.
+            runs.freeze_lost(uow.session, link.equipment_id, now)
     changes = "; ".join(f"{item['label']} {item['before'] or '—'} → {item['after'] or '—'}"
                         for item in row.payload["fields"])
     _journal(uow, link.equipment_id, "write_queued", principal.actor, now, f"{summary}: {changes}",
@@ -430,6 +433,7 @@ def reset_counters(inventory: str, payload: CountersPayload, principal: Writer, 
         except rules.MachineWriteInvalid as error:
             raise HTTPException(422, str(error)) from error
         _closed(uow, expired, principal.actor, now)
+        runs.freeze_lost(session, link.equipment_id, now)  # the count of a lost re-send stays known after the reset
         _journal(uow, link.equipment_id, "write_queued", principal.actor, now, row.summary, command_id=str(row.id))
         uow.commit()
         return commands.command_view(row)
@@ -503,8 +507,12 @@ WIRE_RECIPE_KEYS = tuple(key for key in WIRE_KEYS if key != "length_mm") + tuple
 
 def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_text: str,
                    now: datetime | None = None) -> dict:
-    """ETK nominal of the job + this machine's corrections → what «Передать на станок» writes. The same job written
-    again after part of it was cut asks only for the rest (`planned` − `done`)."""
+    """ETK nominal of the job + this machine's corrections → what «Передать на станок» writes. The job written again
+    after part of it was cut asks only for the rest (`planned` − `done`): `done` is what the queue shows as «сделано» —
+    every run of the job on this machine (production/machine_runs.cut_by_job), the open one, closed ones (a job
+    interrupted at 20 of 50 asks 30) and a lost re-send; a finished job asks 0 and every write path refuses it
+    (`refuse_when_done`). A count the machine cannot tell (counter reset or unread under a run) — 0: the whole job,
+    the operator corrects «Тираж» by hand, as before."""
     length = _length(length_text)
     group = _group(session, group_id)
     nominal = group_nominal(group.recipe or {})
@@ -514,7 +522,7 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
                          nominal.partial_back, _conductor(_wires(session), nominal.wire))
     rows, missing, blocking = _plan_rows(session, link, nominal, length, JOB_RECIPE_KEYS)
     planned = _quantity(session, group.id, length)
-    done = runs.done_before(session, link.equipment_id, runs.cutting(group.id, length, "", None), now) if now else 0
+    done = _cut(session, link, group, length, now) if now else 0
     quantity = max(planned - done, 0)
     job = {"total_set": quantity, "order_quantity": quantity, "order_number": latin(group.number),
            "product": latin(f"{nominal.wire} L{_shown(length)}")}
@@ -523,6 +531,11 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
             "quantity": quantity, "planned": planned, "done": done, "rows": rows, "job": job, "missing": missing,
             "blocking": blocking,
             "marking": marking_plan(group_laser_mark(group.recipe or {}), length, latin)}
+
+
+def _cut(session, link: rules.MachineLinkRow, group: CuttingGroupRow, length: Decimal, now: datetime) -> int:
+    counts = runs.cut_by_job(session, link.equipment_id, group.created_at, now)
+    return counts.get((str(group.id), runs.length_key(length)), 0) or 0
 
 
 def _expected_source(plan: dict) -> dict:
@@ -610,7 +623,7 @@ def transfer_preview(inventory: str, _principal: Reader, factory: Factory, now: 
 
 def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dict]:
     """The cutting jobs of the machine's site and those without a site (all sites while БД.ОБ does not name it), each with the pieces this
-    machine already cut of it (`done`, display only — the plan still asks `planned − done_before`)."""
+    machine already cut of it (`done`; the plan of the job asks `planned − done` from the same count, `_cut`)."""
     site = machine_site(session, link.inventory_number)
     query = select(CuttingGroupRow).where(CuttingGroupRow.state.in_(GROUP_STATES))
     if site:
