@@ -69,8 +69,9 @@ def presets():
             zones=[Rect(x=1, y=1, width=width - 2, height=13)],
             blank_zones=[Rect(x=0, y=15, width=width, height=height - 15)]).model_dump()))
     result.append(("ОБ.101", "92,5×20", Geometry(width_mm=92.5, height_mm=20,
-        zones=[Rect(x=1, y=1, width=38.25, height=18), Rect(x=53.25, y=1, width=38.25, height=18)],
-        blank_zones=[Rect(x=40.25, y=0, width=12, height=20)], peel=True).model_dump()))
+        # The right zone ends at 88 mm: the Godex driver prints only to 92,5 − 4,32 = 88,18 mm (36 + 15 dots at 300 dpi).
+        zones=[Rect(x=1, y=1, width=36.5, height=18), Rect(x=51.5, y=1, width=36.5, height=18)],
+        blank_zones=[Rect(x=37.5, y=0, width=14, height=20)], peel=True).model_dump()))
     return result
 
 

@@ -419,6 +419,29 @@ def test_the_card_of_a_godex_shows_its_queue_profiles_and_print_journal(machines
     assert card["connection"]["pc"] == "SK-20250818JOKI" and card["connection"]["extra"] == [["Принтер", "Godex EZ2350i"]]
 
 
+def test_the_godex_state_uses_the_print_blockers_rule_for_a_live_printer(machines_api):
+    """The card strip said «Готов» while the print blocker said «Принтер не на связи»: both use `printer_online`."""
+    sessions, clock, admin, _, ob101 = machines_api
+    now = clock.now
+    with sessions.begin() as session:
+        _agent(session, "godex-pc", "SK-JOKI", "2.9.2", now)
+        session.add(PrinterRow(machine_id="godex-pc", name="Godex EZ2350i", driver="Godex", port="USB001",
+                               kind="gdi_png", present=True, last_seen=now))
+        session.flush()
+        session.add(MarkingBindingRow(equipment_id=ob101, version=1, machine_id="godex-pc", printer="Godex EZ2350i"))
+    card = admin.get(CARD + "ОБ.101").json()
+    assert card["state"] == {"text": "Готов", "tone": "ok"} and card["marking"]["present"] is True
+    with sessions.begin() as session:
+        session.get(ScanAgentRow, "godex-pc").legacy = True
+    card = admin.get(CARD + "ОБ.101").json()
+    assert card["state"]["text"] == "Принтер не на связи" and card["marking"]["present"] is False
+    with sessions.begin() as session:
+        session.get(ScanAgentRow, "godex-pc").legacy = False
+        session.get(PrinterRow, ("godex-pc", "Godex EZ2350i")).kind = "tspl"
+    card = admin.get(CARD + "ОБ.101").json()
+    assert card["state"]["text"] == "Принтер не на связи" and card["marking"]["present"] is False
+
+
 def test_the_screen_shows_ticked_machines_and_every_agent_linked_one(machines_api):
     """Owner 19.11: «просто галочку для вытягивания» — a БД.ОБ machine is on «Оборудование» when its checkbox
     «Показывать в «Оборудовании»» is on, or when an ERP agent reaches it (whatever the checkbox). СИ never. Every tile

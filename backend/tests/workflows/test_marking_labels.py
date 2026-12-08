@@ -491,10 +491,11 @@ def test_new_profile_geometry_overrides_the_copy_and_is_validated(marking):
     principal = app.dependency_overrides[authenticated_principal]()
     app.dependency_overrides[authenticated_principal] = lambda: replace(principal, permissions={**principal.permissions, "erpref": "edit"})
     path = f"{BASE}/machines/{equipment_id}/profiles"
-    raw = {key: value for key, value in presets()[0][2].items() if key != "peel"}
-    response = client.post(path, json={"name": "10×60", "copy_from": payload["profile_id"], "geometry": raw})
+    # 30 mm wide: the Godex queue of the fixture prints 30 − 4,32 mm, the 10 mm ОБ.102 presets would not fit it.
+    raw = {key: value for key, value in {**presets()[0][2], "width_mm": 30, "zones": [{"x": 1, "y": 1, "width": 20, "height": 13}], "blank_zones": [{"x": 0, "y": 15, "width": 30, "height": 45}]}.items() if key != "peel"}
+    response = client.post(path, json={"name": "30×60", "copy_from": payload["profile_id"], "geometry": raw})
     assert response.status_code == 200, response.text
-    assert response.json()["geometry"]["width_mm"] == 10 and response.json()["geometry"]["peel"] is True and response.json()["calibrated"] is False
+    assert response.json()["geometry"]["width_mm"] == 30 and response.json()["geometry"]["peel"] is True and response.json()["calibrated"] is False
     bad = {**raw, "zones": [{"x": 1, "y": 1, "width": 50, "height": 13}]}
     assert client.post(path, json={"name": "Кривой", "geometry": bad}).status_code == 422
 
