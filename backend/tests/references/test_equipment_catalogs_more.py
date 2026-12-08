@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.modules.references.domain import EQUIPMENT_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.equipment_catalogs import CATALOG_TABLES, CATALOG_TYPES
 from app.modules.references.equipment_identity import SqlAlchemyEquipmentRepository
-from app.modules.references.infrastructure import EquipmentUnitRow, SqlAlchemyTechOperationRepository
+from app.modules.references.infrastructure import EquipmentUnitRow, ReferenceRecordRow, SqlAlchemyTechOperationRepository
 
 from tests.equipment_setup.test_unit_ids_migration import _unit
 from tests.references.test_api import references_api
@@ -178,6 +178,8 @@ def test_confirmed_role_moves_units_and_new_units_join_the_catalog(cutover_db):
     path, config, ids = cutover_db
     command.upgrade(config, "0216_equipment_screen_group")
     engine = create_engine(f"sqlite:///{path}")
+    # The repository looks ids up in the record registry (0251); 0217 needs the production instrument set to get there.
+    ReferenceRecordRow.__table__.create(engine)
     event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
     with Session(engine) as session, session.begin():
         repo = SqlAlchemyTechOperationRepository(session)
