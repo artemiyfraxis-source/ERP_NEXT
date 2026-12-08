@@ -119,6 +119,23 @@ it("the return window: empty inputs, «Израсходовано в цехе» 
   await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["returned", "complete-return"]));
   expect(posts[0].body).toMatchObject({ return_location: "Р-1" });
   expect((posts[1].body as { lines: Array<{ returned_good: string }> }).lines.map((item) => item.returned_good)).toEqual(["0", "0.5"]);
+  // Партии уже в ячейке 1F4: разбор не двигает их на место возврата (перемещение двигает всю партию, а не выданную часть).
+  expect((posts[1].body as { lines: Array<{ storage_location: string | null }> }).lines.map((item) => item.storage_location)).toEqual([null, null]);
+});
+
+it("the return window: the place goes only to a line with good back into a lot without a cell; an empty form says «всё израсходовано»", async () => {
+  const homeless = { ...lot, id: "lot-2", storage_location: "" };
+  const shipped = kit("35К.М.35", "КБ1", "КБ Возвращена", [line("1", { article: "R", name: "Розетка", reserved: "0", issued: "10", lot: homeless }), line("2", { article: "C", name: "Кабель", unit: "м", reserved: "0", issued: "6", lot: homeless })], { return_location: "Р-1" });
+  serve([shipped]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Разнести…" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByRole("button", { name: "Провести: всё израсходовано (2 поз.)" })).toBeEnabled();
+  expect(within(dialog).getByLabelText("Место возврата")).toHaveAttribute("maxLength", "16");
+  fireEvent.change(within(dialog).getByLabelText("Годное Розетка"), { target: { value: "3" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Провести: списать 2 поз., вернуть 1" }));
+  await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["complete-return"]));
+  expect((posts[0].body as { lines: Array<{ storage_location: string | null }> }).lines.map((item) => item.storage_location)).toEqual(["Р-1", null]);
 });
 
 it("the return window: «Принять, разобрать позже» only marks the kit returned with the place — no write-off yet", async () => {

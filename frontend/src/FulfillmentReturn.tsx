@@ -9,6 +9,7 @@ import "./fulfillmentBoard.css";
    позицию, поля пустые, «Израсходовано в цехе» считает экран, сверху — «Место возврата», перед «Провести» — итог. Запросы к серверу
    те же, что были: «вернулся» (место) и «разбор возврата» построчно; позиция из нескольких партий раскладывается по строкам. */
 
+const PLACE_MAX = 16; // ячейка склада в разборе возврата — до 16 символов (api ReturnLinePayload)
 const num = (value: string) => { const n = Number(String(value).replace(",", ".")); return Number.isFinite(n) && n > 0 ? n : 0; };
 const round = (value: number) => Math.round(value * 1000) / 1000;
 const show = (value: number) => String(round(value)).replace(".", ",");
@@ -42,7 +43,9 @@ function spread(position: Position, entry: Entry, place: string) {
     const g = take(good); good = round(good - g);
     const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
     const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
-    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: place.trim() || null };
+    // Место строке — только когда годное кладём в партию без своей ячейки: «переместить» двигает всю партию, а не выданную часть.
+    const home = String(line.lot?.storage_location ?? "").trim();
+    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && !home && place.trim() ? place.trim() : null };
   });
 }
 
@@ -67,7 +70,9 @@ export function ReturnPanel({ request, busy, run, onCancel }: {
   const defects = rows.filter((row) => row.dr + row.dm > 0);
   const over = rows.some((row) => row.over);
   const needPlace = request.status === "КБ Выдана" || back.length > 0;
-  const ready = !over && (!needPlace || place.trim().length > 0);
+  const placeTooLong = place.trim().length > PLACE_MAX;
+  const nothingEntered = back.length === 0 && defects.length === 0;
+  const ready = !over && !placeTooLong && (!needPlace || place.trim().length > 0);
   const phrase = (list: typeof rows, pick: (row: (typeof rows)[number]) => number) => list.map((row) => `${row.position.name || row.position.article} ${show(pick(row))} ${row.position.unit}`).join(" · ");
 
   const post = async () => {
@@ -81,8 +86,8 @@ export function ReturnPanel({ request, busy, run, onCancel }: {
 
   return <div className="return-form fb-return">
     <label className="fb-return-place">Место возврата
-      <input aria-label="Место возврата" value={place} placeholder="напр. стеллаж возврата Р-1" onChange={(event) => setPlace(event.target.value)} /></label>
-    <span className="muted fb-return-note">остаток встанет сюда; перенести на склад можно потом</span>
+      <input aria-label="Место возврата" value={place} maxLength={PLACE_MAX} placeholder="напр. Р-1" onChange={(event) => setPlace(event.target.value)} /></label>
+    <span className="muted fb-return-note">где лежит вернувшийся комплект; годное вернётся в ячейку своей партии</span>
     <h3>Что вернулось <span className="muted">— заполните только то, что вернулось; остальное считается израсходованным</span></h3>
     <div className="table-wrap"><table className="grid wide fb-return-grid" aria-label="Что вернулось"><thead><tr>
       <th>Позиция</th><th className="num">Выдано</th><th className="num">Вернули годное</th><th className="num">Брак возвращён</th><th className="num">Брак не возвращён</th><th className="num">Израсходовано в цехе</th></tr></thead>
@@ -104,15 +109,15 @@ export function ReturnPanel({ request, busy, run, onCancel }: {
     <div className="fb-return-sum" role="group" aria-label="Проверьте перед проведением">
       <strong>Проверьте перед проведением</strong>
       <div>Списать в производство: <b>{spent.length} поз.</b>{spent.length > 0 && <span className="muted"> {phrase(spent, (row) => row.consumed)}</span>}</div>
-      <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back, (row) => row.good)}{place.trim() ? ` → ${place.trim()}` : ""}</span>}</div>
+      <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back, (row) => row.good)}</span>}</div>
       <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
     </div>
     {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место возврата.</div>}
     <div className="fulfillment-actions">
       {onCancel && <button type="button" className="secondary" onClick={onCancel}>Назад</button>}
-      {request.status === "КБ Выдана" && <button type="button" className="secondary" disabled={busy || !place.trim()}
+      {request.status === "КБ Выдана" && <button type="button" className="secondary" disabled={busy || !place.trim() || placeTooLong}
         onClick={() => run(async () => { await fulfillmentApi.returned(request.id, request.version, place.trim()); return { message: `Возврат принят: ${kbName(request)} — разобрать можно позже в «Возвращено»` }; })}>Принять, разобрать позже</button>}
-      <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>Провести: списать {spent.length} поз., вернуть {back.length}</button>
+      <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>{nothingEntered ? `Провести: всё израсходовано (${spent.length} поз.)` : `Провести: списать ${spent.length} поз., вернуть ${back.length}`}</button>
     </div>
   </div>;
 }

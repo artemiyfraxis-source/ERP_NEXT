@@ -264,7 +264,7 @@ it("records good return and both defect quantities for every issued line", async
       returned_good: "2",
       defective_returned: "1",
       defective_missing: "0.5",
-      storage_location: "2A1",
+      storage_location: null, // партия уже в 1F4: «Место возврата» — место комплекта, всю партию оно не двигает
     }],
   }));
 });
