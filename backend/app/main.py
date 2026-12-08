@@ -1,6 +1,7 @@
 """Fraxis ERP Next modular monolith entrypoint."""
 
 from datetime import datetime
+import math
 import os
 from pathlib import Path
 from typing import Annotated
@@ -113,11 +114,19 @@ app = FastAPI(
 )
 
 
+def _plain_json(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return math.isfinite(value)  # inf/nan are not valid JSON: JSONResponse would fail
+    return isinstance(value, (int, str))
+
+
 def _validation_item(item: dict) -> dict:
     out = {key: item[key] for key in ("type", "loc", "msg") if key in item}
     ctx = item.get("ctx")
     if isinstance(ctx, dict) and ctx:
-        out["ctx"] = {str(key): value if isinstance(value, (int, float, str)) and not isinstance(value, bool) else str(value)
+        out["ctx"] = {str(key): value if _plain_json(value) else str(value)
                       for key, value in ctx.items()}
     return out
 

@@ -40,4 +40,51 @@ describe("PageWindow", () => {
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it("чужой слой над окном: первый Esc закрывает слой, второй — окно", () => {
+    const close = vi.fn();
+    render(<PageWindow label="Карточка" close={close}>a</PageWindow>);
+    const layer = document.createElement("div");
+    layer.className = "dialog-overlay";
+    document.body.appendChild(layer);
+    const onEsc = (event: KeyboardEvent) => { if (event.key === "Escape") layer.remove(); };
+    document.addEventListener("keydown", onEsc);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(layer.isConnected).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(close).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", onEsc);
+  });
+
+  it("слой с data-esc-layer и role=menu не даёт окну закрыться", () => {
+    const close = vi.fn();
+    render(<PageWindow label="Карточка" close={close}>a</PageWindow>);
+    for (const attrs of [{ "data-esc-layer": "" }, { role: "menu" }]) {
+      const layer = document.createElement("div");
+      Object.entries(attrs).forEach(([key, value]) => layer.setAttribute(key, value));
+      document.body.appendChild(layer);
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(close).not.toHaveBeenCalled();
+      layer.remove();
+    }
+  });
+
+  it("ввод через IME не закрывает окно", () => {
+    const close = vi.fn();
+    render(<PageWindow label="Карточка" close={close}>a</PageWindow>);
+    fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("вложенная пара: верхнее — последнее в документе, а не по порядку эффектов", () => {
+    const lower = vi.fn(); const upper = vi.fn();
+    const tree = (open: boolean) => <PageWindow label="Нижнее" close={lower}>
+      {open && <PageWindow label="Вложенное" close={upper}>b</PageWindow>}</PageWindow>;
+    const view = render(tree(false));
+    view.rerender(tree(true)); // вложенное открыли позже нижнего
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(upper).toHaveBeenCalledTimes(1);
+    expect(lower).not.toHaveBeenCalled();
+  });
 });

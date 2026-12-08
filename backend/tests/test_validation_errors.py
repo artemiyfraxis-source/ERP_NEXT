@@ -1,9 +1,11 @@
 """422 keeps the limits (`ctx`) so screens can say «не меньше 0», and never echoes the rejected input (password, 21.10)."""
+from decimal import Decimal
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
-from app.main import validation_error_without_input
+from app.main import _validation_item, validation_error_without_input
 from fastapi.exceptions import RequestValidationError
 
 
@@ -12,6 +14,7 @@ class Body(BaseModel):
     coefficient: float = Field(gt=0)
     character: str = Field(max_length=5)
     password: str = ""
+    amount: Decimal = Field(default=Decimal("1"), gt=Decimal("0"))
 
 
 def _client() -> TestClient:
@@ -41,3 +44,14 @@ def test_ctx_values_are_plain():
     for item in response.json()["detail"]:
         for value in item.get("ctx", {}).values():
             assert isinstance(value, (int, float, str))
+
+
+def test_decimal_limit_becomes_string():
+    response = _client().post("/x", json={"good_quantity": 1, "coefficient": 1, "character": "a", "amount": "-1"})
+    item = response.json()["detail"][0]
+    assert item["ctx"] == {"gt": "0"}
+
+
+def test_non_finite_float_limit_becomes_string():
+    item = _validation_item({"type": "x", "loc": ["body"], "msg": "m", "ctx": {"le": float("inf"), "gt": float("nan"), "ge": 2.5}})
+    assert item["ctx"] == {"le": "inf", "gt": "nan", "ge": 2.5}
