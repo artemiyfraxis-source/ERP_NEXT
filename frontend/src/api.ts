@@ -923,7 +923,23 @@ export interface FulfillmentRequest {
   /** Сдано цехом (null — производство не прочитано) и «сдано больше, чем выдано» ещё без подтверждения. */
   ready_pieces?: number | null;
   over_reported?: number | null;
+  /** Исполнитель производственного задания по КБ (если заявка его несёт) — получатель по умолчанию в окнах выдачи. */
+  executor?: FulfillmentReceiver | null;
+  /** Каждая выдача заявки в цех: кто получил, когда и сколько штук (portion — частичная). */
+  handouts?: FulfillmentHandout[];
   lines: FulfillmentLine[];
+}
+
+/** Кто получил выданное: `staff_id` пуст, если сотрудника нет в справочнике. */
+export interface FulfillmentReceiver { staff_id?: string | null; name: string }
+
+export interface FulfillmentHandout {
+  seq: number;
+  kind: "whole" | "picked" | "portion" | "extra";
+  pieces: number | null;
+  issued_at: string;
+  issued_by: string;
+  receiver: { staff_id: string | null; name: string };
 }
 
 /** Что заберёт «Выдать на N шт»: по строке — количество, ГРН и партия (округляет сервер). */
@@ -4276,24 +4292,24 @@ export const fulfillmentApi = {
     }),
   /** «Выдать комплект» / «Выдать выбранные»: one transaction for every kit given, all or nothing. A «Укомплектован»
       kit is sent to the handout point on the way (the place the server offers). */
-  issueBatch: (requests: Array<{ id: string; version: number }>) =>
+  issueBatch: (requests: Array<{ id: string; version: number }>, receivedBy: FulfillmentReceiver) =>
     api<{ requests: FulfillmentRequest[]; message: string }>("/api/issues/issue-batch", {
       method: "POST",
-      body: JSON.stringify({ requests }),
+      body: JSON.stringify({ requests, received_by: receivedBy }),
     }),
   /** «Выдать набранное» (owner 17.11.2026): the picked lines of a kit still being picked are issued, the rest moves
       into a new «Довыдача» (`extra`) unchanged. */
-  issuePicked: (requestId: string, version: number) =>
+  issuePicked: (requestId: string, version: number, receivedBy: FulfillmentReceiver) =>
     api<{ request: FulfillmentRequest; extra: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-picked`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, received_by: receivedBy }),
     }),
   /** «Выдать на N шт…»: что спишется на N изделий (предпросмотр, ничего не пишет). */
   portionPreview: (requestId: string, pieces: number) =>
     api<FulfillmentPortionPreview>(`/api/issues/${requestId}/portion-preview?pieces=${pieces}`),
-  issuePortion: (requestId: string, version: number, pieces: number) =>
+  issuePortion: (requestId: string, version: number, pieces: number, receivedBy: FulfillmentReceiver) =>
     api<{ request: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-portion`, {
-      method: "POST", body: JSON.stringify({ version, pieces }),
+      method: "POST", body: JSON.stringify({ version, pieces, received_by: receivedBy }),
     }),
   /** «Сдано больше, чем выдано»: КБ уменьшается на `pieces`, лишний резерв возвращается на склад. */
   confirmOverReport: (requestId: string, version: number, pieces: number) =>

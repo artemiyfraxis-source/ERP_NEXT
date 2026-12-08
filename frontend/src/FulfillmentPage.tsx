@@ -9,6 +9,7 @@ import {
   type FulfillmentLine,
   type FulfillmentLot,
   type FulfillmentPlaces,
+  type FulfillmentReceiver,
   type FulfillmentRequest,
   type Principal,
 } from "./api";
@@ -16,6 +17,7 @@ import { canAct, hasFullAccess, urlParam } from "./navigation";
 import { DataTable, matchesWords, type DataColumn } from "./DataTable";
 import { openPrintSheet } from "./print";
 import { PageWindow } from "./PageWindow";
+import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
 import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
@@ -409,7 +411,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       {portionWin?.kind === "close" && portionRequests.length > 0 && <CloseRemainderWindow {...portionProps} />}
       {portionWin?.kind === "over" && portionRequests.length > 0 && <OverReportWindow {...portionProps} />}
       {issuing && <IssuePickedWindow request={issuing} place={issuing.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === issuing.id} close={() => setIssuingId(null)}
-        onIssue={() => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version)); }} />}
+        onIssue={(to) => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version, to)); }} />}
     </section>
   );
 }
@@ -528,8 +530,8 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
       requests={requests}
       busy={Boolean(busyId)}
       onCancel={() => setChoosing(false)}
-      onIssue={(chosen) => void cardProps.mutate(`project:${project}`, async () => {
-        const result = await fulfillmentApi.issueBatch(chosen.map((request) => ({ id: request.id, version: request.version })));
+      onIssue={(chosen, to) => void cardProps.mutate(`project:${project}`, async () => {
+        const result = await fulfillmentApi.issueBatch(chosen.map((request) => ({ id: request.id, version: request.version })), to);
         setChoosing(false);
         return result;
       })}
@@ -606,11 +608,12 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
   requests: FulfillmentRequest[];
   busy: boolean;
   onCancel: () => void;
-  onIssue: (chosen: FulfillmentRequest[]) => void;
+  onIssue: (chosen: FulfillmentRequest[], receiver: FulfillmentReceiver) => void;
 }) {
   const ordered = [...requests].sort((a, b) => kbOf(a).localeCompare(kbOf(b), "ru", { numeric: true }));
   const [picked, setPicked] = useState(() => new Set(ordered.filter(issuable).map((request) => request.id)));
   const chosen = ordered.filter((request) => picked.has(request.id) && issuable(request));
+  const receiver = useReceiverChoice(chosen);
   const writeOff = new Map<string, { article: string; name: string; grn: string; place: string; qty: number; unit: string }>();
   let offBook = 0;
   for (const request of chosen) {
@@ -652,7 +655,8 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
       </tbody></table></div>}
     </details>
     <div className="fulfillment-actions">
-      <button className="primary" disabled={busy || !chosen.length} onClick={() => onIssue(chosen)}>{chosen.length ? `Выдать выбранные (${chosen.length})` : "Выдать выбранные"}</button>
+      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
+      <button className="primary" disabled={busy || !chosen.length || !receiver.receiver} onClick={() => receiver.receiver && onIssue(chosen, receiver.receiver)}>{chosen.length ? `Выдать выбранные (${chosen.length})` : "Выдать выбранные"}</button>
       <button className="secondary" onClick={onCancel}>Отмена</button>
     </div>
   </div>;
@@ -667,6 +671,7 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
   const [sending, setSending] = useState(false);
   const [adding, setAdding] = useState(false);
   const [issuingPicked, setIssuingPicked] = useState(false);
+  const [issuingWhole, setIssuingWhole] = useState(false);
   const [printError, setPrintError] = useState("");
   const closed = ["КБ Выдана", "КБ Возвращена", "Готово", "Отменена"].includes(request.status);
   const hasIssuedLines = request.lines.some((line) => Number(line.issued) > 0);
@@ -723,7 +728,7 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
           <span className="handout-offer">Место выдачи: <b>{offered}</b> <button className="link-button table-link" disabled={busy} onClick={() => setSending(true)}>Другое место</button></span>
           <button className="primary" disabled={busy} onClick={() => void mutate(request.id, () => fulfillmentApi.ready(request.id, request.version, offered))}>Отправить на выдачу</button>
         </>}
-        {canHandout && showGive && issuable(request) && <button className="primary" disabled={busy} onClick={() => move("КБ Выдана", `${request.status === "Укомплектован" ? `Комплект уйдёт на выдачу (место: ${offered}) и сразу будет выдан. ` : ""}Количество спишется со склада (резерв → списано), заявка станет выданной. Отменить это можно только возвратом.`, () => fulfillmentApi.issueBatch([{ id: request.id, version: request.version }]))}>Выдать комплект</button>}
+        {canHandout && showGive && issuable(request) && <button className="primary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingWhole(true)}>Выдать комплект…</button>}
         {canHandout && showGive && partlyIssuable(request) && <button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingPicked(true)}>Выдать набранное…</button>}
         {canHandout && showGive && request.status === "КБ Выдана" && <><label>Место возврата<input value={returnLocation} onChange={(event) => setReturnLocation(event.target.value)} /></label><button className="secondary" disabled={busy || !returnLocation.trim()} onClick={() => void mutate(request.id, () => fulfillmentApi.returned(request.id, request.version, returnLocation))}>Комплект вернулся</button><button className="secondary" disabled={busy} onClick={() => move("Готово", "Заявка закроется и уйдёт в архив.", () => fulfillmentApi.close(request.id, request.version))}>Готово</button></>}
         {canEdit && request.status === "Готов к выдаче" && <button className="secondary" disabled={busy} title="Снять комплект с выдачи — это не возврат материала из цеха" onClick={() => move(returnTarget(request), `Комплект снимут с выдачи${request.handout_location ? ` (${request.handout_location})` : ""} и вернут в комплектацию. Это не возврат материала («КБ Возвращена»): со склада ничего не списано и ничего не двигается, резерв остаётся на партиях. Отменить заявку можно будет после этого.`, () => fulfillmentApi.returnToKitting(request.id, request.version))}>Вернуть в комплектацию</button>}
@@ -738,7 +743,9 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
       {sending && <HandoutPlaceForm request={request} places={places} offered={offered} busy={busy} mutate={mutate} onCancel={() => setSending(false)} />}
       {adding && <ExtraIssueForm request={request} busy={busy} mutate={mutate} onClose={() => setAdding(false)} />}
       {issuingPicked && <IssuePickedWindow request={request} place={offered} busy={busy} close={() => setIssuingPicked(false)}
-        onIssue={() => { setIssuingPicked(false); void mutate(request.id, () => fulfillmentApi.issuePicked(request.id, request.version)); }} />}
+        onIssue={(to) => { setIssuingPicked(false); void mutate(request.id, () => fulfillmentApi.issuePicked(request.id, request.version, to)); }} />}
+      {issuingWhole && <IssueWholeWindow request={request} place={offered} busy={busy} close={() => setIssuingWhole(false)}
+        onIssue={(to) => { setIssuingWhole(false); void mutate(request.id, () => fulfillmentApi.issueBatch([{ id: request.id, version: request.version }], to)); }} />}
       {printError && <div className="error-banner" role="alert">{printError}</div>}
       {canHandout && showGive && request.status === "КБ Возвращена" && <ReturnForm request={request} busy={busy} mutate={mutate} />}
     </article>
@@ -797,8 +804,9 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
   place: string;
   busy: boolean;
   close: () => void;
-  onIssue: () => void;
+  onIssue: (receiver: FulfillmentReceiver) => void;
 }) {
+  const receiver = useReceiverChoice([request]);
   const given = request.lines.filter(coveredLine);
   const moved = request.lines.filter((line) => !coveredLine(line));
   const writtenOff = given.filter((line) => !isOffBook(line)).length;
@@ -824,8 +832,32 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
           <td className="num">{line.requirement}</td><td>{line.unit}</td><td>{state(line)}</td>
         </tr>)}
       </tbody></table></div>
+      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
       <div className="fulfillment-actions">
-        <button type="button" className="primary" disabled={busy} onClick={onIssue}>Выдать набранное ({given.length} поз.)</button>
+        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать набранное ({given.length} поз.)</button>
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+      </div>
+    </div>
+  </PageWindow>;
+}
+
+/* «Выдать комплект…» на карточке одной КБ: кто получил и что спишется; заявка становится «КБ Выдана». */
+function IssueWholeWindow({ request, place, busy, close, onIssue }: {
+  request: FulfillmentRequest;
+  place: string;
+  busy: boolean;
+  close: () => void;
+  onIssue: (receiver: FulfillmentReceiver) => void;
+}) {
+  const receiver = useReceiverChoice([request]);
+  return <PageWindow label={`Выдать комплект · ${request.number}`} close={close} width={560}>
+    <div className="panel issue-picked">
+      <header className="page-head"><h2>Выдать комплект · {request.number}</h2>
+        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <p className="muted">{request.status === "Укомплектован" ? `Комплект уйдёт на выдачу (место: ${place}) и сразу будет выдан. ` : ""}Количество спишется со склада, заявка станет «КБ Выдана». Отменить можно только возвратом.</p>
+      <ReceiverSelect users={receiver.users} value={receiver.value} onChange={receiver.setValue} />
+      <div className="fulfillment-actions">
+        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать комплект</button>
         <button type="button" className="secondary" onClick={close}>Отмена</button>
       </div>
     </div>

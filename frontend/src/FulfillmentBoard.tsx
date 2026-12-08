@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { FulfillmentRequest } from "./api";
+import type { FulfillmentHandout, FulfillmentRequest } from "./api";
 import { formatDay, formatDayMonth } from "./format";
 import { issuable } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
@@ -16,6 +16,21 @@ import "./fulfillmentBoard.css";
    productionIntake.css («Приёмка с производства»), свои — fulfillmentBoard.css. */
 
 const DEFAULT_PLACE = "Зона выдачи";
+const NO_RECEIVER = "получатель не записан";
+
+/** «выдана 05.12 · Иванов», частичная — «выдана 05.12 · 4 шт · Иванов». */
+const handoutText = (handout: FulfillmentHandout) =>
+  ["выдана " + formatDayMonth(handout.issued_at), handout.kind === "portion" && handout.pieces != null ? `${handout.pieces} шт` : "", handout.receiver.name || NO_RECEIVER]
+    .filter(Boolean).join(" · ");
+
+/** Выдачи заявки в цех, по строке на каждую; без записей — «получатель не записан». */
+function Handouts({ request, kb }: { request: FulfillmentRequest; kb?: string }) {
+  const list = request.handouts ?? [];
+  return <div className="fb-handouts" data-handouts={request.id}>
+    {list.length === 0 ? <span className="none">{kb ? `${kb} · ` : ""}{request.at_issued ? `выдана ${formatDayMonth(request.at_issued)} · ` : ""}{NO_RECEIVER}</span>
+      : list.map((handout) => <span key={handout.seq}>{kb ? `${kb} · ` : ""}{handoutText(handout)}</span>)}
+  </div>;
+}
 const ROWS_SHOWN = 6;
 /** Подгруппы колонки «Набирается» экрана выдачи; «Не начата» свёрнута, пока владелец не раскроет. */
 const GIVE_GROUPS: Array<{ id: string; title: string }> = [
@@ -54,7 +69,7 @@ const Row = ({ kb, value, pills }: { kb: string; value?: ReactNode; pills?: Reac
   <tr><td className="kb">{kb}</td><td className="n">{value}</td><td className="st">{pills}</td></tr>;
 
 /** КБ с количеством: «КБ3  60 шт  [шкала]  выдано 20 из 60, сдано 12». Тёмная часть шкалы — выдано, светлая — набрано и ждёт выдачи. */
-function PieceRows({ rows, picked }: { rows: PieceRow[]; picked?: boolean }) {
+function PieceRows({ rows, picked, shop }: { rows: PieceRow[]; picked?: boolean; shop?: boolean }) {
   const pct = (value: number, total: number) => `${total ? Math.min(100, (value / total) * 100) : 0}%`;
   return <div className="fb-pieces">{rows.slice(0, ROWS_SHOWN).map((row) => <div className="fb-piece" key={row.request.id} data-kb={row.kb}>
     <span className="kb">{row.kb}</span><span className="fb-piece-q">{row.total} шт</span>
@@ -62,15 +77,16 @@ function PieceRows({ rows, picked }: { rows: PieceRow[]; picked?: boolean }) {
       <span className="fb-bar-done" style={{ width: pct(row.issued, row.total) }} /><span className="fb-bar-ready" style={{ width: pct(row.covered - row.issued, row.total) }} /></div>
     <span className="fb-piece-t">{row.issued > 0 || !picked ? <>выдано <b>{row.issued}</b> из {row.total}</> : <>набрано на <b>{row.covered}</b> из {row.total}</>}
       {row.delivered !== null && <>, сдано <b>{row.delivered}</b></>}</span>
+    {shop && <div className="fb-piece-t"><Handouts request={row.request} /></div>}
   </div>)}{rows.length > ROWS_SHOWN && <div className="kb-more">ещё {rows.length - ROWS_SHOWN} КБ</div>}</div>;
 }
 
 /** КБ карточки: у кого есть количество — со шкалой штук, остальные — прежней строкой `legacy`. */
-function KbBlock({ card, legacy, picked }: { card: BoardCard; legacy: (request: FulfillmentRequest) => ReactNode; picked?: boolean }) {
+function KbBlock({ card, legacy, picked, shop }: { card: BoardCard; legacy: (request: FulfillmentRequest) => ReactNode; picked?: boolean; shop?: boolean }) {
   const pieces = card.requests.map(pieceRow).filter((row): row is PieceRow => row !== null);
   const plain = card.requests.filter((request) => request.kb_quantity == null);
   return <>
-    {pieces.length > 0 && <PieceRows rows={pieces} picked={picked} />}
+    {pieces.length > 0 && <PieceRows rows={pieces} picked={picked} shop={shop} />}
     {plain.length > 0 && <Rows more={Math.max(0, plain.length - ROWS_SHOWN)}>{plain.slice(0, ROWS_SHOWN).map(legacy)}</Rows>}
   </>;
 }
@@ -190,8 +206,8 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     case "inShop": {
       const byPieces = card.requests.filter(portionable);
       return <>
-        <KbBlock card={card} legacy={(request) => <Row key={request.id} kb={kbName(request)}
-          value={request.at_issued ? `выдана ${formatDayMonth(request.at_issued)}` : "выдана"}
+        <KbBlock card={card} shop legacy={(request) => <Row key={request.id} kb={kbName(request)}
+          value={<Handouts request={request} />}
           pills={request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />} />
         {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
         {ctx.canHandout && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card, { tab: firstTab })}>Комплект вернулся…</Act>}
