@@ -286,6 +286,8 @@
 .qci-note { font-size: 13px; color: var(--muted-foreground); }
 .qci-vna { min-width: 300px; gap: 6px; }
 .qci-vna-actions, .qci-passport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qci-vna-actions .link-button, .qci-passport .link-button { padding: 0; font-size: 13px; text-decoration: none; }
+.qci-vna-actions .link-button:hover, .qci-passport .link-button:hover { text-decoration: underline; }
 .qci-checks { table-layout: fixed; width: 100%; }
 .qci-checks th:nth-child(1) { width: 36px; }
 .qci-checks th:nth-child(2) { width: 150px; }
