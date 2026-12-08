@@ -287,3 +287,17 @@ def test_migration_stops_on_a_journal_row_outside_the_registry_and_changes_nothi
     assert "reference_records" not in tables
     assert _journal_rows(path) == journal
     assert _record_fk(path) == {"record_id": ("tech_operation_records", "id", "SET NULL")}
+
+
+def test_the_migration_registers_the_same_bases_as_the_app():
+    """0251 holds a literal copy of the registered bases: a new base must widen the CHECK in a migration too."""
+    import importlib.util
+    from pathlib import Path
+
+    from app.modules.references.infrastructure import REGISTRY_TABS
+
+    path = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0251_reference_record_registry.py"
+    spec = importlib.util.spec_from_file_location("migration_0251", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert tuple(module.REGISTRY_TABS) == tuple(REGISTRY_TABS)

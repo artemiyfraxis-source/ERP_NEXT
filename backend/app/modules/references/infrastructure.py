@@ -373,9 +373,11 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
     tables writes the new row first (the registry follows it), then drops the old copy — that one no longer owns the id
     and leaves the registry as it is."""
     kinds = (TechOperationRecordRow, _ReferenceRecordRow)
+    # Read the deleted set once: a mirror reload deletes thousands of rows, and each read builds a new set.
+    deleted = session.deleted
     touched = [row for row in session.new if isinstance(row, kinds)]
-    touched += [row for row in session.deleted if isinstance(row, kinds)]
-    touched += [row for row in session.dirty if isinstance(row, kinds) and row not in session.deleted
+    touched += [row for row in deleted if isinstance(row, kinds)]
+    touched += [row for row in session.dirty if isinstance(row, kinds) and row not in deleted
                 and _changed(row, "tab", "material_archived")]
     if not touched:
         return
@@ -387,7 +389,7 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
                 select(ReferenceRecordRow).where(ReferenceRecordRow.id.in_(ids[start:start + 500]))))
         claims: dict[UUID, set[str]] = {}
         for row in touched:
-            tab = None if row in session.deleted else _registered_tab(row)
+            tab = None if row in deleted else _registered_tab(row)
             if tab is not None:
                 claims.setdefault(row.id, set()).add(tab)
         for identifier, tabs in claims.items():
@@ -400,7 +402,7 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
                 owner.tab = tab
         for row in touched:
             owner = owners.get(row.id)
-            if row.id not in claims and owner is not None and owner not in session.deleted \
+            if row.id not in claims and owner is not None and owner not in deleted \
                     and type(row) is _registry_owner(owner.tab):
                 session.delete(owner)
 
