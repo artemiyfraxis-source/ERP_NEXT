@@ -278,6 +278,33 @@ def test_a_lost_re_send_seen_on_another_wire_only_while_cutting_asks_the_operato
     assert _count(admin) == (6, False, 0)
 
 
+def test_a_run_frozen_without_a_count_is_handed_in_after_it_is_closed_with_one(machines_api):
+    """Frozen with no count, the hand-in shows it unknown; a hand-in made, then «Завершить» with 6 typed later: «Сдать группу» offers those 6
+    (the moment is the close, not the earlier freeze)."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    machine.held["32"] = 15000
+    machine.report(_counter(START + 8, state=103))
+    run = admin.get(RUN).json()["run"]
+    assert (run["lost"], run["frozen_count"]) == (True, None)
+    [unknown] = _hand_in(admin, group_id)
+    assert unknown["unknown"] is True
+    clock.now += timedelta(seconds=5)
+    with sessions.begin() as session:
+        member = session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id)).first()
+        session.add(ProductionOutputRow(
+            id=uuid4(), task_id=member.task_id, operation_id=member.operation_id, operator_id=uuid4(),
+            started_at=clock.now, finished_at=clock.now, pause_seconds=0, good_quantity=Decimal(1),
+            defect_quantity=Decimal(0), output_box_id=uuid4()))
+    clock.now += timedelta(seconds=5)
+    closed = _post(admin, RUN + "/close", {"run_id": run["id"], "counted": 6})
+    assert closed.status_code == 200, closed.text
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["unknown"]) == (6, False)
+
+
 def test_the_hand_in_prefill_counts_like_the_queue(machines_api):
     """A lost re-send frozen by «Новый тираж»: «Сдать группу» pre-fills the same 5 the queue shows as «сделано»."""
     sessions, clock, admin, ob019, _ = machines_api
