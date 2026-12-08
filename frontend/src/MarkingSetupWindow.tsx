@@ -207,7 +207,7 @@ function ProfileSetup({ profile, machine, canEdit, online, sampleText, onSaved, 
           <input id="ms-lines" className="num tnum" type="number" name="setup-lines" autoComplete="off" min={1} max={3} step={1} disabled={disabled}
             value={Number.isFinite(geometry.max_lines) ? geometry.max_lines : ""} onChange={(event) => patch({ max_lines: event.target.valueAsNumber })} /></div>
         <div className="ms-f"><span className="ms-label" id="ms-align">Выравнивание</span>
-          <div className="seg" role="group" aria-labelledby="ms-align">{([["left", "Слева"], ["center", "По центру"], ["right", "Справа"]] as const).map(([value, label]) =>
+          <div className="seg-tabs" role="group" aria-labelledby="ms-align">{([["left", "Слева"], ["center", "По центру"], ["right", "Справа"]] as const).map(([value, label]) =>
             <button key={value} type="button" className={geometry.alignment === value ? "on" : ""} aria-pressed={geometry.alignment === value} disabled={disabled}
               onClick={() => patch({ alignment: value })}>{label}</button>)}</div></div>
         {flag && <div className="ms-f"><label htmlFor="ms-halves">Текст на половинах</label>
@@ -222,7 +222,6 @@ function ProfileSetup({ profile, machine, canEdit, online, sampleText, onSaved, 
       <ExpertForm geometry={geometry} name={name} onName={setName} onChange={change} disabled={disabled} /></details>
     {calibrating && <RulerCalibration profile={profile} online={online && canPrint} blocked={dirty} onSaved={onSaved} onReload={onReload} onClose={() => setCalibrating(false)} />}
     <div className="ms-actions">
-      <span className="ms-sum">{sample.trim() ? <>Пробная: <b>«{sample.length > 48 ? `${sample.slice(0, 47)}…` : sample}»</b></> : "Пробная: введите текст"}</span>
       <span className="ms-sp" />
       {dirty && canEdit && <button type="button" className="secondary" disabled={busy} onClick={() => { setGeometry(profile.geometry); setName(profile.name); setError(""); }}>Отменить изменения</button>}
       {canPrint && <button type="button" className="secondary" disabled={printDisabled} onClick={() => void trial()}>

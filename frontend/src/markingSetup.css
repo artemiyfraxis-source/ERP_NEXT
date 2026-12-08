@@ -18,7 +18,7 @@
 .ms-prof-sub { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted-foreground); }
 .ms-prof-sub.warn { color: var(--tone-warn); }
 .ms-printer { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin-top: 20px; padding: 12px 6px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.45; }
-.ms-printer .link { padding: 0; }
+.ms-printer .link { padding: 0; border: 0; background: none; color: var(--primary); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .ms-bind { width: 100%; display: flex; flex-direction: column; gap: 6px; }
 .ms-bind select { width: 100%; }
 .ms-main { padding: 16px 20px; min-width: 0; }
@@ -82,7 +82,7 @@
 .ms-calc { font-size: 13.5px; line-height: 1.55; }
 .ms-calc p { color: inherit; margin: 0 0 6px; }
 
-.ms-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ms-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ms-actions button { min-height: 40px; }
 .ms-sp { flex: 1; }
 .ms-sum { font-size: 14px; }
@@ -96,3 +96,9 @@
   .ms-steps { grid-template-columns: 1fr; }
   .ms-step { border-right: 0; border-bottom: 1px solid var(--border); }
 }
+
+/* Ссылки-кнопки окна наладки и сегмент выравнивания в одну строку. */
+.marking-setup-window .link, .ms-cal-head .link { padding: 0; border: 0; background: none; color: var(--primary); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ms-f .seg-tabs { display: inline-flex; flex-wrap: nowrap; }
+.ms-f .seg-tabs button { white-space: nowrap; padding-inline: 10px; }
+.ms-fields { grid-template-columns: auto auto auto minmax(0, 1fr); }
