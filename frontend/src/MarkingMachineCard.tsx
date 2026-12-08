@@ -223,7 +223,9 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const running = inWork && !stalled;
   const spooledJobs = batchJobs.filter((item) => item.status === "spooled").length;
   const printedCount = batch ? (batch.progress_label ? batch.printed ?? 0 : spooledJobs) : 0;
-  const failureReasons = [...new Set(failedJobs.map((item) => item.message).filter(Boolean))];
+  // Operator words on the face; the printer's own text of the same reasons in the tooltip, for the setter.
+  const failureReasons = [...new Set(failedJobs.map((item) => item.message).filter(Boolean))].map((text) => ({ text,
+    raw: [...new Set(failedJobs.filter((item) => item.message === text).map((item) => item.message_raw).filter((raw) => raw && raw !== text))].join(String.fromCharCode(10)) }));
   const currentJob = batchJobs.find((item) => item.status === "taken") ?? batchJobs.find((item) => item.status === "pending");
 
   // Одно правило для полосы состояния и для блокировки печати (прежде «Готов» сверху и «Принтер не на связи» внизу).
@@ -471,7 +473,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
           </div>}
           {batch && failedJobs.length > 0 && <div className="marking-failed warning-inline" role="alert">
             <strong>Не напечатано этикеток: {formatNumber(failedJobs.length)}</strong>
-            {failureReasons.map((text) => <span key={text}>{text}</span>)}
+            {failureReasons.map((reason) => <span key={reason.text} title={reason.raw || undefined}>{reason.text}</span>)}
             <span className="machine-muted">{failedJobs.slice(0, 3).map((item) => `№${item.sequence}${item.text ? ` «${item.text}»` : ""}`).join(", ")}</span>
           </div>}
 

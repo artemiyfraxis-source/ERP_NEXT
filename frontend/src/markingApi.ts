@@ -104,8 +104,9 @@ export const markingApi = {
   preview: (body: MarkingRequest, signal?: AbortSignal) => post<MarkingPreview>("/preview", body, false, signal),
   enqueue: (body: MarkingBatchRequest) => post<MarkingBatch>("/batches", body),
   batch: (id: string, signal?: AbortSignal) => api<MarkingBatch>(`${root}/batches/${encodeURIComponent(id)}`, { signal }),
-  profile: (profile: MarkingProfile, geometry: MarkingGeometry, calibrated: boolean, name = profile.name) => api<MarkingProfile>(`${root}/profiles/${encodeURIComponent(profile.id)}`, {
-    method: "PUT", body: JSON.stringify({ version: profile.version, geometry, calibrated, name }),
+  /** `checked`: the ruler calibration just confirmed the label — the calibration date moves to now. */
+  profile: (profile: MarkingProfile, geometry: MarkingGeometry, calibrated: boolean, name = profile.name, checked = false) => api<MarkingProfile>(`${root}/profiles/${encodeURIComponent(profile.id)}`, {
+    method: "PUT", body: JSON.stringify({ version: profile.version, geometry, calibrated, name, ...(checked ? { calibration_checked: true } : {}) }),
   }),
   createProfile: (equipmentId: string, body: { name: string; copy_from?: string; geometry?: MarkingGeometry }) =>
     post<MarkingProfile>(`/machines/${encodeURIComponent(equipmentId)}/profiles`, body),

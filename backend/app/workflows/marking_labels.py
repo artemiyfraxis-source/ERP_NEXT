@@ -121,10 +121,9 @@ def audit(uow, actor, now, identifier, action, **details):
 
 
 def calibration_times(session, rows):
-    """Since when each profile is calibrated: the save that started its current calibrated run. Later saves keep
-    calibrated=true only while the raster is unchanged (save_profile), so that first confirmation still holds — an
-    ordinary save or a rename does not move it; an uncalibrating save clears it. None while uncalibrated or when no
-    save is journaled."""
+    """When each profile was last confirmed calibrated: the save that started its current calibrated run, moved by a
+    later ruler check («calibration_checked»); an ordinary save or a rename does not move it, an uncalibrating save
+    clears it. None while uncalibrated or when no save is journaled."""
     ids = [row.id for row in rows if row.calibrated]
     result = {}
     if not ids:
@@ -132,7 +131,10 @@ def calibration_times(session, rows):
     events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.marking_profile_saved",
         AuditEventRow.aggregate_id.in_(ids)).order_by(AuditEventRow.occurred_at))
     for event in events:
-        if (event.details or {}).get("calibrated"):
+        details = event.details or {}
+        if details.get("calibrated") and details.get("calibration_checked"):
+            result[event.aggregate_id] = event.occurred_at
+        elif details.get("calibrated"):
             result.setdefault(event.aggregate_id, event.occurred_at)
         else:
             result.pop(event.aggregate_id, None)
@@ -265,6 +267,8 @@ class ProfileInput(BaseModel):
     geometry: Geometry
     # The material name the operator picks («Флажок 100×20»); absent — unchanged.
     name: str | None = Field(default=None, max_length=200)
+    # «Калибровать по линейке» finished: a fresh confirmation moves the calibration date (a plain save does not).
+    calibration_checked: bool = False
 
 
 def profile_name(session, profile, requested):
@@ -381,8 +385,9 @@ def save_profile(profile_id: UUID, payload: ProfileInput, principal: ConfigUser,
                 raise ValueError(f"У этого станка уже есть профиль «{name}»") from error
             if changed.rowcount != 1:
                 raise ConcurrentProductionUpdate(STALE)
+            checked_now = {"calibration_checked": True} if calibrated and payload.calibration_checked else {}
             audit(uow, principal.actor, now, profile_id, "profile_saved", version=payload.version + 1, calibrated=calibrated,
-                  **renamed, **peel)
+                  **renamed, **peel, **checked_now)
             uow.session.refresh(profile)
             result = profile_view(profile, uow.session)
             uow.commit()
@@ -732,7 +737,7 @@ def batch_view(batch, session, now=None):
             "serial": rows[job.sequence - 1].get("serial") if job.sequence <= len(rows) else None,
             "print_state": states[job.id],
             "status_label": PRINT_STATE_LABELS[states[job.id]] if states[job.id] else STATUS_LABELS[job.status],
-            "message": operator_print_error(job_message(job)), "message_raw": job_message(job),
+            "message": job_words(job), "message_raw": job_message(job, raw=True),
             "spool_job_id": (job.receipt or {}).get("spool_job_id")} for job in jobs]}
 
 
@@ -742,13 +747,15 @@ OUT_OF_BOUNDS_ADVICE = "уменьшите зону текста в «Налад
 UNKNOWN_PRINT_ERROR = "Принтер не напечатал — подробности в журнале"
 # The one table of agent/driver errors in operator words; the ОБ.101 card and the print window both show its result.
 PRINT_ERROR_RULES = (
+    (r"delivery unknown|\b(StartDoc|StartPage|EndPage|EndDoc) failed\b|\bPrint cancelled\b",
+     "Неизвестно, напечаталась ли этикетка — посмотрите на принтер и укажите результат"),
     (r"\bprinter\b.{0,20}\bnot found\b|\bno such printer\b|\bprinter\b.{0,20}\b(offline|not available|unavailable)\b",
      "Принтер не найден или выключен — проверьте питание и кабель"),
     (r"\bpaper\b.{0,10}\b(out|empty|end)\b|\bout of (paper|labels|media)\b|\bno (paper|media)\b|\bmedia (out|empty)\b|\blabels? (empty|ran out)\b",
      "В принтере закончились этикетки — вставьте рулон"),
     (r"\bpeel(er|ing)?\b|\bsensor\b|\bgap\b", "Этикетка не отделилась или датчик не сработал — проверьте рулон и режим отделения"),
     (r"\b(cover|lid)\b.{0,10}\bopen|\bhead\b.{0,5}\bopen", "Крышка принтера открыта — закройте её"),
-    (r"\bdriver\b", "Драйвер принтера не найден на этом ПК — обратитесь к настройщику"),
+    (r"\bdriver\b", "Драйвер принтера не принял размер этикетки или настройки печати — проверьте размер в профиле и носитель в драйвере"),
     (r"\btime.?out\b|\btimed out\b", "Принтер не ответил вовремя — проверьте связь и повторите"),
 )
 
@@ -775,15 +782,34 @@ def operator_print_error(raw):
     return UNKNOWN_PRINT_ERROR
 
 
-def job_message(job):
+def job_message(job, raw=False):
+    """The job's failure text: the agent's or driver's own words with `raw`, else the late agent answer mapped."""
     receipt = job.receipt or {}
     if job.status == "unknown" and receipt.get("outcome") in ("spooled", "failed"):
         # The agent answered after its lease ran out: the operator decides, the agent's word is a hint.
-        late = STATUS_LABELS[receipt["outcome"]] + (f": {operator_print_error(receipt['message'])}" if receipt.get("message") else "")
+        said = receipt.get("message") or ""
+        late = STATUS_LABELS[receipt["outcome"]] + (f": {said if raw else operator_print_error(said)}" if said else "")
         return f"{job.error or ''} Агент сообщил позже — {late}".strip()
     if job.status == "spooled" and receipt.get("print_state") in ("error", "cancelled") and receipt.get("print_message"):
         return receipt["print_message"]
     return job.error or receipt.get("message", "")
+
+
+UNKNOWN_OUTCOME = "Неизвестно, напечаталась ли этикетка — посмотрите на принтер и укажите результат"
+
+
+def job_words(job):
+    """What the operator reads in the batch table and on the card: the reason he wrote himself as written; an
+    outcome the agent could not learn never as «не напечатал» (the label may be out — a reprint would duplicate it)."""
+    receipt = job.receipt or {}
+    if job.status == "failed" and receipt.get("outcome") != "failed":
+        # Not the agent's own failure: the reason the operator wrote at «Указать результат» (or the system's Russian
+        # text) — shown as written, whatever the language.
+        return job.error or receipt.get("message", "")
+    shown = operator_print_error(job_message(job))
+    if job.status == "unknown" and shown in ("", UNKNOWN_PRINT_ERROR):
+        return UNKNOWN_OUTCOME
+    return shown
 
 
 def batch_access(batch, principal, uow):

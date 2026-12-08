@@ -366,7 +366,7 @@ function RulerCalibration({ profile, online, blocked, onSaved, onReload, onClose
       onSaved(current);
       setLeft(""); setTop("");
     }
-    try { current = await markingApi.profile(current, current.geometry, true, current.name); }
+    try { current = await markingApi.profile(current, current.geometry, true, current.name, true); }
     catch (problem) {
       await onReload();
       throw new Error(`Смещение записано, калибровка не подтверждена — ${failureText(problem, "нет ответа сервера")}. Проверьте этикетку и нажмите ещё раз`);
