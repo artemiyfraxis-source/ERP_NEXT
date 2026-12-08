@@ -192,7 +192,8 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     if (choice && options.some((item) => item.value === choice)) return choice;
     if (incoming) return incomingTask ? `task:${incomingTask.id}` : incomingInQueue ? `row:${incomingKey}` : INSTRUCTION;
     const mine = setup.open_tasks.find((item) => item.mine && item.can_confirm) ?? setup.open_tasks.find((item) => item.can_confirm);
-    return mine ? `task:${mine.id}` : options.find((item) => item.row)?.value ?? MANUAL;
+    // No job chosen by anyone: «Без задания» — never a queue row the press may not be on (the row order is by project).
+    return mine ? `task:${mine.id}` : MANUAL;
   })();
   const option = options.find((item) => item.value === chosen);
   const task = option?.task ?? null;
@@ -258,8 +259,11 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
   const candidates = useMemo(() => referenceCandidates(setup?.references ?? [], contactNow, wiresNow, applicatorNow),
     [setup, contactNow, wiresNow, applicatorNow]);
-  const reference = candidates.length === 1 ? candidates[0] : candidates.find((item) => item.id === picked) ?? null;
-  const choose = candidates.length > 1 && !reference;
+  // A single candidate is taken by itself only when the wire is known; with no wire any эталон of the terminal fits,
+  // so the наладчик picks one (an эталон of another wire would give a false «вне допуска»).
+  const auto = candidates.length === 1 && wiresNow.length > 0;
+  const reference = auto ? candidates[0] : candidates.find((item) => item.id === picked) ?? null;
+  const choose = candidates.length > (auto ? 1 : 0) && !reference;
   function requiredOf(key: string): { value: string; from: string } {
     const fromEtk = key === "contact" ? required?.terminal : key === "wire" ? required?.wire
       : key === "applicator" ? required?.applicator : key === "crimp_height_mm" ? required?.crimpHeight : "";
@@ -369,7 +373,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
 
   const pick = (value: Choice) => { setChoice(value); setValues({}); setResult(null); setReason(null); setConfirming(false); };
   const showPress = Boolean(live);
-  const plc = live ? { set: live.counters.batch_set, done: live.counters.batch_done } : null;
+  const plc = live && fresh ? { set: live.counters.batch_set, done: live.counters.batch_done } : null;
   const cell = (item: PressRow) => {
     const own = draftOf(item), need = requiredOf(item.id).value;
     const wrong = pressValue(item.id)?.fits === false && !own.value;
@@ -431,7 +435,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       <Ob099Queue options={options} choice={chosen} onPick={pick} disabled={busy} plc={plc} reasonField={reasonField}
         empty={queue && !queueRows.length && !setup.open_tasks.length
           ? "Заданий на пресс нет: в запущенных заданиях нет операций опрессовки для этого пресса." : ""} />
-      {candidates.length > 1 && <label className="machine-pick"><span>{choose ? "Несколько эталонов — выберите" : "Эталон"}</span>
+      {(candidates.length > 1 || (candidates.length === 1 && !auto)) && <label className="machine-pick"><span>{choose ? (candidates.length > 1 ? "Несколько эталонов — выберите" : "Провод не известен — выберите эталон") : "Эталон"}</span>
         <select name="press_reference" value={reference?.id ?? ""} disabled={busy} onChange={(event) => { setPicked(event.target.value); setConfirming(false); }}>
           <option value="">не брать эталон</option>
           {candidates.map((item) => <option key={item.id} value={item.id}>{referenceLabel(item)}</option>)}

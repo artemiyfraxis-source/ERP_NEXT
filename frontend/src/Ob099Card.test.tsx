@@ -88,7 +88,7 @@ it("puts the press state, link time and next step in one strip, counters and bla
   expect(screen.getByRole("list", { name: "Предупреждения пресса" }).textContent).toContain("Ресурс ножа отсечки отходов исчерпан");
   const line = screen.getByLabelText("Счётчики и ресурс");
   expect(within(line).getByText("156 из 700")).toBeTruthy();
-  expect(within(line).getByText("156")).toBeTruthy();
+  expect(within(line).getByText("156 из 1 400")).toBeTruthy();  // «Всего» with the press total set
   expect(within(line).getByText("100,0 %").className).toContain("tone-danger");
   expect(within(line).getByText("3,4 %")).toBeTruthy();
   expect(within(line).getByText("выключен — брак не будет замечен").className).toContain("tone-warn");
@@ -215,7 +215,11 @@ it("a queue row without a setup task is the instruction mode with the reason fil
     crimp: { height_mm: 2.5, tolerance_mm: 0.05, height_min_mm: 0.5, height_max_mm: 6, cfm_on: true, work_mode: true } });
   const fetch = serve({ ...SETUP, open_tasks: [], parameters: [SETUP.parameters[1]] }, press, [ROW]);
   render(<Ob099CardView card={press} canWrite />);
-  expect(((await screen.findByRole("radio", { name: /РЗ-0035/ })) as HTMLInputElement).checked).toBe(true);
+  const radio = (await screen.findByRole("radio", { name: /РЗ-0035/ })) as HTMLInputElement;
+  expect(radio.checked).toBe(false);  // nothing chosen by anyone → «Без задания», never a queue row by itself
+  expect((screen.getByRole("radio", { name: /Без задания/ }) as HTMLInputElement).checked).toBe(true);
+  fireEvent.click(radio);
+  expect(radio.checked).toBe(true);
   expect((screen.getByRole("textbox", { name: "Причина" }) as HTMLInputElement).value).toBe("по заданию РЗ-0035 · операция ЭТК 4");
   const button = await screen.findByRole("button", { name: "Записать наладку" });
   await waitFor(() => expect(button).not.toBeDisabled());
