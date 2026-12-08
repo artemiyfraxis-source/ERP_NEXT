@@ -97,12 +97,12 @@ it("sends an item to rework with a reason and records a reject prefilled from a 
 
   fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
   const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
-  expect(within(reject).getByRole("combobox")).toHaveValue("5.8.1");
-  expect(within(reject).getByText(/Причина \(СТО ФРАК-003-2026\)/)).toBeInTheDocument();
-  expect(within(reject).getByLabelText("Описание")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
+  expect(within(reject).getByText("5.8.1 КСВН вне нормы")).toBeInTheDocument();
+  expect(within(reject).getByText(/Дефект по СТО ФРАК-003-2026/)).toBeInTheDocument();
+  expect(within(reject).getByLabelText("Где дефект 1: FRX.831К.КБ1.3")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
   fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", {
-    version: 2, decision: "reject", defect_character: "5.8.1 КСВН вне нормы", defect_description: "КСВН 2,31 при 9 400 МГц > 1,99" }));
+    version: 2, decision: "reject", defects: [{ code: "5.8.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }] }));
 });
 
 it("shows why an item cannot be checked yet and offers no actions to a viewer", async () => {

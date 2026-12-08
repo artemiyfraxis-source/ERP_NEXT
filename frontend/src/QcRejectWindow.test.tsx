@@ -1,0 +1,61 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { QcRejectWindow } from "./QcRejectWindow";
+import { qualityApi, type QcBatchAcceptDefect, type QcItemCard } from "./qualityApi";
+
+const planDefects: QcItemCard["defects"] = [
+  { code: "5.8.1", section: "5.8", designation: "СТО ФРАК-003-2026", defect: "КСВН вне нормы", criterion: "КСВН выше нормы", class: "Критический" },
+];
+const catalogue: QcBatchAcceptDefect[] = [
+  { code: "5.8.1", name: "КСВН вне нормы", class: "Критический", action: "Переделать", decision: "rework", quick: true },
+  { code: "5.2.3", name: "Порез диэлектрика", class: "Значительный", action: "Брак, изолятор", decision: "reject", quick: true },
+  { code: "4.13.1", name: "Обрыв, КЗ", class: "Критический", action: "Переделать", decision: "rework", quick: false },
+];
+const sto = { designation: "СТО ФРАК-003-2026", revision: "1", title: "" };
+const NUMBER = "FRX.831К.КБ1.3";
+
+const show = (prefill?: { code: string; description: string }) => {
+  vi.spyOn(qualityApi, "defectCatalogue").mockResolvedValue({ defects: catalogue });
+  const submit = vi.fn(); const close = vi.fn();
+  render(<QcRejectWindow serialId="s3" number={NUMBER} defects={planDefects} sto={sto} prefill={prefill} busy={false} error="" close={close} submit={submit} />);
+  return { submit, close };
+};
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+it("records an STO defect and an own one with a required place for each", async () => {
+  const { submit } = show();
+  const record = screen.getByRole("button", { name: "Записать брак" });
+  expect(record).toBeDisabled();
+  fireEvent.click(await screen.findByRole("button", { name: /5\.2\.3/ }));
+  expect(record).toBeDisabled();   // без «где и что именно»
+  fireEvent.change(screen.getByLabelText(`Где дефект 1: ${NUMBER}`), { target: { value: "конец А" } });
+  expect(screen.getByText("Значительный")).toBeInTheDocument();
+  expect(record).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "+ ещё дефект" }));
+  fireEvent.click(screen.getByRole("button", { name: "Другая причина…" }));
+  fireEvent.change(screen.getByLabelText("Своя причина дефекта"), { target: { value: "Нет заглушки" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
+  expect(record).toBeDisabled();   // у второго дефекта места ещё нет
+  fireEvent.change(screen.getByLabelText(`Где дефект 2: ${NUMBER}`), { target: { value: "разъём Х2" } });
+  fireEvent.click(record);
+  expect(submit).toHaveBeenCalledWith([{ code: "5.2.3", location: "конец А" }, { code: null, name: "Нет заглушки", location: "разъём Х2" }]);
+});
+
+it("prefills the failed VSWR defect with the measured value as its place and offers all STO defects", async () => {
+  const { submit } = show({ code: "5.8.1", description: "КСВН 2,31 при 9 400 МГц > 1,99" });
+  expect(screen.getByLabelText(`Где дефект 1: ${NUMBER}`)).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
+  const list = await screen.findByLabelText("Все дефекты СТО по операциям задания");
+  await waitFor(() => expect(document.querySelectorAll("#qcr-sto option")).toHaveLength(3));
+  fireEvent.change(list, { target: { value: "4.13.1 Обрыв, КЗ" } });   // заменяет первый дефект, место остаётся
+  expect(within(screen.getByRole("list")).getByText("4.13.1 Обрыв, КЗ")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Записать брак" }));
+  expect(submit).toHaveBeenCalledWith([{ code: "4.13.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }]);
+});
+
+it("works from the plan defects while the catalogue has not arrived", () => {
+  vi.spyOn(qualityApi, "defectCatalogue").mockRejectedValue(new Error("offline"));
+  render(<QcRejectWindow serialId="s3" number={NUMBER} defects={planDefects} sto={sto} busy={false} error="" close={vi.fn()} submit={vi.fn()} />);
+  expect(screen.getByRole("button", { name: "Записать брак" })).toBeDisabled();
+  expect(document.querySelectorAll("#qcr-sto option")).toHaveLength(1);
+});

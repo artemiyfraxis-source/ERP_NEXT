@@ -8,6 +8,9 @@ export type QcDisposition = "Доработка" | "Списание" | "Исп�
 
 export interface QcTaskRef { id: string; number: string; project: string; item: string; name: string; quantity: number; version?: number }
 
+/** Дефект последней попытки изделия (брак / доработка): код СТО (null — свой текст), название, класс, где и что именно. */
+export interface QcItemDefect { code: string | null; name: string; class: string | null; location: string }
+
 export interface QcBoardItem {
   serial_id: string;
   position: number;
@@ -26,6 +29,7 @@ export interface QcBoardItem {
   defect_number: string | null;
   defect_character: string;
   defect_description: string;
+  defects?: QcItemDefect[];
   decided_at: string | null;
   inspector: string;
   disposition: QcDisposition | null;
@@ -202,6 +206,7 @@ export interface QcBatchAcceptSifted {
   serial_id: string; decision: "rework" | "reject";
   defects: Array<{ code: string | null; name?: string; location: string }>;
 }
+export interface QcDecisionDefect { code: string | null; name?: string; location: string }
 export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; defect_numbers: string[]; passport: string }
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
@@ -215,8 +220,10 @@ export const qualityApi = {
   item: (serialId: string) => api<QcItemCard>(`/api/production/qc/items/${serialId}`),
   check: (serialId: string, position: number, body: { version: number; result: "ok" | "fail" | null; value?: string; instrument_id?: string | null }) =>
     api<{ version: number; attempt: number }>(`/api/production/qc/items/${serialId}/checks/${position}`, json(body)),
-  decide: (serialId: string, body: { version: number; decision: "accept" | "rework" | "reject"; reason?: string; defect_character?: string; defect_description?: string }) =>
+  decide: (serialId: string, body: { version: number; decision: "accept" | "rework" | "reject"; reason?: string; defect_character?: string; defect_description?: string; defects?: QcDecisionDefect[] }) =>
     api<{ state: string; state_name: string; defect_number: string | null; attempt: number; passport?: string }>(`/api/production/qc/items/${serialId}/decision`, json(body)),
+  /** Дефекты СТО для окна «Брак» изделия (как в «Принять партию»: быстрые кнопки, 4.13 всегда). */
+  defectCatalogue: (serialId: string) => api<{ defects: QcBatchAcceptDefect[] }>(`/api/production/qc/items/${serialId}/defect-catalogue`),
   /** «Печать паспорта» — на принтер паспортов ОТК; ключ повтора — одно задание на нажатие. */
   printPassport: (taskId: string, position: number, key: string) =>
     api<{ job: PassportPrintJob }>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport/print`, json({ idempotency_key: key })),

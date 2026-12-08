@@ -303,10 +303,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
         </>}
       </>}
     </div>
-    {rejecting && card && <QcRejectWindow number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
+    {rejecting && card && <QcRejectWindow serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
       close={() => { if (!busy) setRejecting(false); }}
-      submit={(character, description) => void write(() => qualityApi.decide(serialId, {
-        version: card.item.version, decision: "reject", defect_character: character, defect_description: description,
+      submit={(rejected) => void write(() => qualityApi.decide(serialId, {
+        version: card.item.version, decision: "reject", defects: rejected,
       }), () => setRejecting(false))} />}
     {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={instruments}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
