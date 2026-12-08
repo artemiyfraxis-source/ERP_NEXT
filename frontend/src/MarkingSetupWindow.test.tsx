@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MarkingSetupWindow } from "./MarkingSetupWindow";
+import { calibratedLabel, MarkingSetupWindow } from "./MarkingSetupWindow";
 import { markingApi, type MarkingCatalog, type MarkingGeometry, type MarkingProfile } from "./markingApi";
 import { axisCorrection, correctionWords, printableProblem, withMovedZone, withResizedZone } from "./markingLabelCanvas";
 import { setRightsPrincipal } from "./rights";
@@ -153,4 +153,11 @@ it("switches to another label of the machine and keeps the numeric form folded",
   fireEvent.click(screen.getByRole("button", { name: /60 × 15 мм/ }));
   expect(await screen.findByRole("heading", { name: /60 × 15 мм · этикетка/ })).toBeInTheDocument();
   expect(zones()).toHaveLength(1);
+});
+
+it("shows the calibration day: DD.MM this year, with the year otherwise, bare without a journal entry", () => {
+  const today = new Date(2026, 11, 8);
+  expect(calibratedLabel("2026-12-08T10:15:00+03:00", today)).toBe("откалибрована 08.12");
+  expect(calibratedLabel("2025-03-02T10:15:00+03:00", today)).toBe("откалибрована 02.03.2025");
+  expect(calibratedLabel(null, today)).toBe("откалибрована");
 });
