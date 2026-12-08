@@ -359,7 +359,7 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
             raise ProductionValidationError("Оборудование указано для чужой строки")
         if machine_id is not None:
             bindings = machine_bindings(group, members, machine_id, bindings, uow)
-        cursor, warnings = requested_start, []
+        cursor, by_text = requested_start, {}
         for member in members:
             task = uow.production.get(member.task_id)
             _, plan = assign_task(AssignProductionCommand(task_id=task.id, expected_version=task.version,
@@ -367,7 +367,11 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
                 actor=actor, now=now, machine_bindings=bindings.get(member.operation_id)), uow)
             cursor = plan.finish
             # Only the machine warnings («нет станка … — назначено без станка»); planning notes stay on the rows.
-            warnings += [f"{task.item}: {text}" for text in plan.warnings if text.endswith(NO_MACHINE)]
+            for text in plan.warnings:
+                if text.endswith(NO_MACHINE):
+                    by_text.setdefault(text, []).append(task.item)
+        # One line per distinct text: «КБ9, КБ12, КБ15: Операция ЭТК №1: …», not the same sentence three times.
+        warnings = [f"{', '.join(dict.fromkeys(items))}: {text}" for text, items in by_text.items()]
         audit(group, "assigned", uow, actor, now, operators=[str(i) for i in operator_ids],
               **({"machine_id": str(machine_id)} if machine_id is not None else {}),
               **({"warnings": warnings} if warnings else {}))

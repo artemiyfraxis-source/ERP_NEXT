@@ -246,7 +246,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "На простое" : "В работе"} · время {clock(workedSeconds(session, now))}
       {group.downtime && <> · {group.downtime.reason_name}{group.downtime.comment ? ` · ${group.downtime.comment}` : ""}</>}</div>}
     {group.partial_view && <div className="warning-inline">Показаны только назначенные вам КБ. Этикетки — для показанных КБ.</div>}
-    {assignWarnings.length > 0 && <div className="warning-inline" role="status">{assignWarnings.join("; ")}</div>}
+    {assignWarnings.map((warning) => <div key={warning} className="warning-inline" role="status">{warning}</div>)}
     {error && !["submit", "downtime"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
     {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
     {view === "submit" && <GroupSubmit group={group} busy={disabled} error={error} close={() => setView("")}

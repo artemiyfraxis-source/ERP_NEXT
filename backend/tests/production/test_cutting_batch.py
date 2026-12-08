@@ -393,7 +393,8 @@ def test_no_active_unit_of_the_etk_models_on_the_site_assigns_with_a_warning(pro
     """РЗ-0035 Cat5e: the ETK names ОБ.094 and ОБ.095, the group's site has no unit of either — the group is assigned
     without a machine and the answer warns; with a unit on the site the master still has to choose it (409)."""
     client, operator = production_api
-    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False, lead=1))])
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False, lead=1)),
+                    issue("КБ3", harness(marks=False, tubes=False))])
     group = groups(client)[0]
     elsewhere = "ЖУК" if group["site"] != "ЖУК" else "ЦАР"
     sessions = with_resources(real_check(group["site"])(elsewhere))  # both alternatives stand on the other site
@@ -402,9 +403,9 @@ def test_no_active_unit_of_the_etk_models_on_the_site_assigns_with_a_warning(pro
     response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
         "version": group["version"], "operator_ids": [str(operator)]})
     assert response.status_code == 200, response.text
-    assert response.json()["warnings"] == [
-        f"{item}: Операция ЭТК №{position}: на площадке {group['site']} нет действующего станка из ЭТК — назначено без станка"
-        for item, position in (("КБ1", 1), ("КБ2", 2))]  # КБ2's cut is the second ETK operation (lead=1)
+    assert response.json()["warnings"] == [  # one line per text; КБ2's cut is the second ETK operation (lead=1)
+        f"{items}: Операция ЭТК №{position}: на площадке {group['site']} нет действующего станка из ЭТК — назначено без станка"
+        for items, position in (("КБ1, КБ3", 1), ("КБ2", 2))]
     assert {row["state"] for row in response.json()["group"]["rows"]} == {"assigned"}
     with sessions() as db:
         from app.modules.production.resource_assignment_infrastructure import (ResourceAllocationMachineRow,
