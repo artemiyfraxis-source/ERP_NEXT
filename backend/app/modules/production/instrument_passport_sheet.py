@@ -353,13 +353,37 @@ def _acm_serial(measurement: Characterization) -> str:
     return ""
 
 
-def _sweep(measurement: Characterization) -> str:
-    """«1601 точка · ПЧ 1 кГц» — the points of the file; the IF bandwidth only when the file header names it."""
+_CHECK_ID = re.compile(r"(?:^|;\s*)check=([0-9a-fA-F-]{32,36})(?:;|$)")
+_PROFILE_IF = re.compile(r"ПЧ (\d+(?:[.,]\d+)?) Гц")
+_PROFILE_POWER = re.compile(r"(?<![\w.,])([-−]?\d+(?:[.,]\d+)?) дБм")
+
+
+def calibration_check_id(measurement: Characterization | None) -> str:
+    """The calibration journal row a bench file was measured under: «…; calibration=<ISO>; check=<id>; …» (15.1)."""
+    for comment in measurement.comments if measurement is not None else ():
+        if match := _CHECK_ID.search(comment):
+            return match[1]
+    return ""
+
+
+def _profile_number(pattern: re.Pattern, text: str) -> float | None:
+    match = pattern.search(text or "")
+    return float(match[1].replace(",", ".").replace("−", "-")) if match else None
+
+
+def _sweep(measurement: Characterization, calibration_profile: str = "") -> str:
+    """«1601 точка · ПЧ 1 кГц · −5 дБм»: the points of the file; the IF bandwidth from the file header, else from the
+    calibration journal row the file names (its profile «…, ПЧ 1000 Гц, -5 дБм» — the session profile cannot change
+    after the calibration without a new one); the power only from that row. Nothing found — not printed."""
     count = len(measurement.points("S11"))
     parts = [f"{count} {_plural(count, 'точка', 'точки', 'точек')}"]
     header = vna_header("\n".join("! " + comment for comment in measurement.comments).encode())
-    if bandwidth := header.get("if_bandwidth_hz"):
+    bandwidth = header.get("if_bandwidth_hz") or _profile_number(_PROFILE_IF, calibration_profile)
+    if bandwidth:
         parts.append(f"ПЧ {number(bandwidth / 1000)} кГц" if bandwidth >= 1000 else f"ПЧ {number(bandwidth)} Гц")
+    power = _profile_number(_PROFILE_POWER, calibration_profile)
+    if power is not None:
+        parts.append(f"{number(power).replace('-', '−')} дБм")
     return " · ".join(parts)
 
 
@@ -377,7 +401,7 @@ def _uncertainty_text(projection: PublicPassport) -> str:
     return "; ".join(parts)
 
 
-def condition_rows(measurement: Characterization, projection: PublicPassport, registry=()):
+def condition_rows(measurement: Characterization, projection: PublicPassport, registry=(), calibration_profile: str = ""):
     from .instrument_norms import resolve_vna
 
     model, vna = resolve_vna((projection.measurement.instrument, *measurement.comments, measurement.file_name), registry)
@@ -397,7 +421,7 @@ def condition_rows(measurement: Characterization, projection: PublicPassport, re
         (("ВАЦ", _cell(vna_text)), ("Поверка ВАЦ", _cell(f"до {due:%d.%m.%Y}" if due else "", "не указана"))),
         (("Калибровка", _cell(calibration, "не указана")), ("Время калибровки", _cell(_calibrated_at(measurement),
                                                                                      "не указано"))),
-        (("Развёртка", Cell(_sweep(measurement))), ("Температура воздуха", Cell("____ °C"))),
+        (("Развёртка", Cell(_sweep(measurement, calibration_profile))), ("Температура воздуха", Cell("____ °C"))),
         (("Неопределённость U", _cell(_uncertainty_text(projection), "не указана")),),
     ]
     if method := split_method_line(projection):
@@ -406,7 +430,8 @@ def condition_rows(measurement: Characterization, projection: PublicPassport, re
 
 
 def sheet(item: MeasurementInstrument, rf: RfDetails, measurement: Characterization | None, projection: PublicPassport,
-          *, generated: datetime, card_url: str = "", registry=(), matings_now: int | None = None) -> Sheet:
+          *, generated: datetime, card_url: str = "", registry=(), matings_now: int | None = None,
+          calibration_profile: str = "") -> Sheet:
     norm = projection.norm_check.norm if projection.norm_check else norm_for(item.name, item.doc_designation or "", rf)
     day = measurement.measured_on if measurement else generated.date()
     common = dict(number=f"Паспорт {item.inventory_number}", dated=f"от {day:%d.%m.%Y}",
@@ -422,7 +447,7 @@ def sheet(item: MeasurementInstrument, rf: RfDetails, measurement: Characterizat
     count = len(measurement.points("S11"))
     return Sheet(measured=True, band_heads=heads, band_rows=rows, worst_cell=cell,
                  sweep_note=f"{number(start)}–{number(stop)} ГГц · {count} {_plural(count, 'точка', 'точки', 'точек')}",
-                 condition_rows=condition_rows(measurement, projection, registry),
+                 condition_rows=condition_rows(measurement, projection, registry, calibration_profile),
                  verdict=verdict(projection, vswr, loss, matings_now), worst_vswr=vswr, worst_loss=loss,
                  signer=short_person(measurement.operator), signed_on=f"{measurement.measured_on:%d.%m.%Y}", **common)
 
