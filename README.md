@@ -83,7 +83,7 @@ npm run dev
 - [docs/development.md](docs/development.md) — переменные окружения, Google, PostgreSQL-тесты, база данных.
 - [deploy/README.md](deploy/README.md) — сервер, обновление, копии и восстановление.
 - [.claude/team/RULES.md](.claude/team/RULES.md) — общие правила двух разработчиков.
-- [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md) — правила для ИИ-агентов.
+- [CLAUDE.md](CLAUDE.md) — правила для ИИ-агентов.
 
 ## Как вносятся изменения
 

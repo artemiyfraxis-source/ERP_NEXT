@@ -273,7 +273,7 @@ PortalApp.html:5817-5831 `openCreate`, `openExcel`, `openCalc`) — решено
   прежний `POST /api/requests/import` (теперь передаёт и `category`).
 - Чтение Google — порт `CalcSpreadsheetReader` (`application.py`) и адаптер `google_sheets.py`: Sheets API v4
   `spreadsheets.get` (названия листов, имя файла) + `values:batchGet` (`'ЗКП'!A:T`, `'ЗКЗ'!B2`) от имени
-  сервисного аккаунта, ключ — `ERP_GOOGLE_SERVICE_ACCOUNT_JSON` (JSON или путь; README). GAS читал от имени
+  сервисного аккаунта, ключ — `ERP_GOOGLE_SERVICE_ACCOUNT_JSON` (JSON или путь; `docs/development.md`). GAS читал от имени
   владельца веб-аппа; здесь таблицу расчёта нужно открыть «Читателем» на e-mail сервисного аккаунта —
   403/404 от Google превращаются в русскую ошибку с этим e-mail. Нет ключа → `503` с подсказкой. Google SDK
   в lock-файле нет, новых пакетов не добавлено: OAuth2 JWT-bearer подписывается RS256 (PKCS#1 v1.5,

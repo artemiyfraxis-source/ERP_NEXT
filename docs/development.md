@@ -31,7 +31,7 @@
   аккаунта, чтение таблиц SUPPLYMAP (`--sheet <ID>` — ещё любая, например расчёт).
   В GitHub она же — Actions → google-access → Run workflow.
 - Локальный preview (`.claude/launch.json`) берёт ключ из переменных окружения Windows пользователя (путь к
-  файлу ключа), как `$env:` выше.
+  файлу ключа), как `$env:` в [requests-notes](architecture/requests-notes.md).
 
 `npm run check` запускает архитектурные Node-тесты (границы модулей; соседняя папка SUPPLYMAP не нужна, CI
 гоняет их так же), весь backend через локальный `backend/.venv`, UI-тесты и production-сборку React. Переменная `ERP_PYTHON`
