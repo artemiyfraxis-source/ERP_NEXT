@@ -57,17 +57,16 @@ def edit_rights():
     app.dependency_overrides[authenticated_principal] = lambda: replace(principal, permissions={**principal.permissions, "erpref": "edit"})
 
 
-def test_saving_a_profile_with_an_unprintable_zone_is_a_422_and_a_printable_one_is_saved(marking):
-    client, factory, payload, *_ = marking
+def test_saving_or_creating_an_unprintable_layout_is_allowed_so_it_can_be_fixed_and_its_preview_is_refused(marking):
+    client, _factory, payload, _task, _card, equipment_id, _ = marking
     edit_rights()
     path = BASE + "/profiles/" + payload["profile_id"]
     response = client.put(path, json={"version": 1, "calibrated": True, "geometry": label(second_x=64.7).model_dump()})
-    assert response.status_code == 422, response.text
-    assert "выходит за правый край печати: до 98,7 мм, принтер печатает до 95,7 мм" in response.json()["detail"]
-    with factory() as uow:
-        assert uow.session.get(MarkingProfileRow, UUID(payload["profile_id"])).version == 1
-    response = client.put(path, json={"version": 1, "calibrated": True, "geometry": label(second_x=60.7, width=30).model_dump()})
     assert response.status_code == 200, response.text
+    created = client.post(f"{BASE}/machines/{equipment_id}/profiles", json={"name": "100×20 б", "geometry": label(second_x=64.7).model_dump()})
+    assert created.status_code == 200, created.text
+    preview = client.post(BASE + "/preview", json={**payload, "profile_version": response.json()["version"]})
+    assert preview.status_code == 422 and "выходит за правый край печати: до 98,7 мм, принтер печатает до 95,7 мм" in preview.json()["detail"]
 
 
 def test_a_preview_of_a_stored_unprintable_profile_is_refused_before_anything_is_queued(marking):
@@ -78,15 +77,6 @@ def test_a_preview_of_a_stored_unprintable_profile_is_refused_before_anything_is
     response = client.post(BASE + "/preview", json=payload)
     assert response.status_code == 422, response.text
     assert "«Текст 2» выходит за правый край печати" in response.json()["detail"]
-
-
-def test_creating_a_profile_with_an_unprintable_zone_is_refused(marking):
-    client, _factory, _payload, _task, _card, equipment_id, _ = marking
-    edit_rights()
-    response = client.post(f"{BASE}/machines/{equipment_id}/profiles", json={"name": "100×20", "geometry": label(second_x=64.7).model_dump()})
-    assert response.status_code == 422 and "правый край печати" in response.json()["detail"]
-    ok = client.post(f"{BASE}/machines/{equipment_id}/profiles", json={"name": "100×20", "geometry": label(second_x=60.7, width=30).model_dump()})
-    assert ok.status_code == 200, ok.text
 
 
 def test_a_queue_with_another_driver_is_not_judged_by_the_godex_margins(marking):

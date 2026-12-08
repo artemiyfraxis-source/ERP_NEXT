@@ -312,7 +312,8 @@ def create_profile(equipment_id: UUID, payload: NewProfileInput, principal: Conf
             zones = geometry["zones"]
             if len(zones) == 2 and zones[0]["x"] >= zones[1]["x"]:
                 raise ValueError("Текст 1 — левая половина флажка: его зона должна начинаться левее зоны «Текст 2»")
-            check_printable_area_on(uow.session, equipment_id, geometry)
+            # The printable edge is judged where a raster is made (preview, queue, trial), not on save: a stored layout
+            # that is beyond it can still be renamed and fixed (ОБ.102 wrap labels, review of #1237).
             if any(other.name.casefold() == name.casefold() for other in own):
                 raise ConcurrentProductionUpdate(f"У этого станка уже есть профиль «{name}»")
             row = MarkingProfileRow(id=uuid4(), equipment_id=equipment_id, inventory_number=inventory, name=name,
@@ -341,7 +342,6 @@ def save_profile(profile_id: UUID, payload: ProfileInput, principal: ConfigUser,
             zones = payload.geometry.zones
             if len(zones) == 2 and zones[0].x >= zones[1].x:
                 raise ValueError("Текст 1 — левая половина флажка: его зона должна начинаться левее зоны «Текст 2»")
-            check_printable_area_on(uow.session, profile.equipment_id, payload.geometry)
             geometry = payload.geometry.model_dump()
             calibrated = payload.calibrated and raster_geometry(geometry) == raster_geometry(profile.geometry)
             name = profile_name(uow.session, profile, payload.name)

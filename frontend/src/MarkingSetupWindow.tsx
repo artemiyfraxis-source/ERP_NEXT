@@ -226,7 +226,7 @@ function ProfileSetup({ profile, machine, canEdit, online, sampleText, onSaved, 
       {dirty && canEdit && <button type="button" className="secondary" disabled={busy} onClick={() => { setGeometry(profile.geometry); setName(profile.name); setError(""); }}>Отменить изменения</button>}
       {canPrint && <button type="button" className="secondary" disabled={printDisabled} onClick={() => void trial()}>
         {sample.trim() ? `Пробная: «${sample.length > 24 ? `${sample.slice(0, 23)}…` : sample}»` : "Пробная"}</button>}
-      {canEdit && <button type="button" className="secondary" disabled={busy || !dirty || !valid || !clean || Boolean(problem)} onClick={() => void save()}>Сохранить</button>}
+      {canEdit && <button type="button" className="secondary" disabled={busy || !dirty || !valid || !clean} onClick={() => void save()}>Сохранить</button>}
       {canEdit && <button type="button" className="primary" disabled={busy || calibrating || !machine.binding} onClick={() => setCalibrating(true)}>Калибровать по линейке…</button>}
     </div>
     {dirty && <p className="muted ms-hint">Сохраните или отмените изменения перед пробной печатью, калибровкой и закрытием.</p>}
@@ -351,14 +351,23 @@ function RulerCalibration({ profile, online, blocked, onSaved, onReload, onClose
     if (x.next !== geometry.offset_x_mm || y.next !== geometry.offset_y_mm) {
       // A changed offset changes the raster, so the server drops the flag: confirm it in a second save on the new version.
       current = await markingApi.profile(current, { ...geometry, offset_x_mm: x.next, offset_y_mm: y.next }, false, current.name);
+      // Each save is kept on screen at once: a failed confirmation must not leave the old version and offset here
+      // (a retry would 409 or add the correction twice).
+      onSaved(current);
     }
-    current = await markingApi.profile(current, current.geometry, true, current.name);
+    try { current = await markingApi.profile(current, current.geometry, true, current.name); }
+    catch (problem) {
+      await onReload();
+      throw new Error(`Смещение записано, калибровка не подтверждена — ${failureText(problem, "нет ответа сервера")}. Проверьте этикетку и нажмите ещё раз`);
+    }
     onSaved(current);
     await onReload();
     setLeft(""); setTop("");
-    await trialPrint(current);
+    const saved = `Смещение записано: по ширине ${mm1(current.geometry.offset_x_mm)} мм, по подаче ${mm1(current.geometry.offset_y_mm)} мм`;
+    try { await trialPrint(current); }
+    catch (problem) { setNotice(`${saved}, калибровка сохранена`); throw new Error(`Проверочная не поставлена в очередь — ${failureText(problem, "нет ответа сервера")}`); }
     setPrintedAt(clockNow());
-    setNotice(`Смещение записано: по ширине ${mm1(current.geometry.offset_x_mm)} мм, по подаче ${mm1(current.geometry.offset_y_mm)} мм. Проверочная поставлена в очередь — измерьте её ещё раз`);
+    setNotice(`${saved}. Проверочная поставлена в очередь — измерьте её ещё раз`);
   }, "Калибровка не сохранена");
 
   return <section className="ms-cal" aria-label="Калибровка по линейке">

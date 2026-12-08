@@ -56,14 +56,14 @@ it("hatches the strip the printer cannot reach at the right edge", async () => {
   expect(parseFloat(strip.style.width)).toBeCloseTo(4.32, 2);
 });
 
-it("warns before saving about a zone beyond the printable width and blocks «Сохранить»", async () => {
+it("warns about a zone beyond the printable width but still lets the layout be saved to fix it", async () => {
   vi.mocked(markingApi.machines).mockResolvedValue({ ...catalog, machines: [{ ...catalog.machines[0], profiles: [{ ...profile, geometry: wide }] }] });
   open();
   await screen.findAllByTestId("text-zone");
   expect(screen.getByRole("alert")).toHaveTextContent("Текстовая зона «Текст 2» выходит за правый край печати: до 98,7 мм, принтер печатает до 95,7 мм");
   expect(zones()[1].className).toContain("bad");
   fireEvent.change(screen.getByLabelText("Строк не более"), { target: { value: "2" } });
-  expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled();
 });
 
 it("moves a zone with the arrow keys by 0,1 mm and keeps it inside the printable area", async () => {
