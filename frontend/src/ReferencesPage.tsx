@@ -46,6 +46,7 @@ import {
   type TechOperationTab,
 } from "./api";
 import { preloadReferenceBase } from "./referencePreload";
+import { dropJunkColumns } from "./junkColumns";
 import { LUG_SORT_HINT, lugFamily, lugRows, mergeLugColumns } from "./lugList";
 
 /* «База данных» (owner, 29.09.2026): one section with sheet-like tabs instead of «Справочник» + «Шаблоны техкарт».
@@ -585,7 +586,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   // колонки остаются в «Колонках» и в выгрузке, но скрыты.
   // «Наконечники»: «Сечение, мм²» и «AWG» от–до одной колонкой за артикулами (lugList.ts).
   const techColumns = contactTab ? mergeTerminalColumns(sheetColumns, fieldColumns)
-    : lugTab ? mergeLugColumns(sheetColumns, fieldColumns) : sheetColumns;
+    : lugTab ? dropJunkColumns(mergeLugColumns(sheetColumns, fieldColumns), tech.records, { storageKey: "db:lug:article-v2",
+      keep: fieldColumns.filter((field) => ["производитель", "termanufacturer"].includes(headerKey(field))) }) : sheetColumns;
   // Быстрые отборы «Без …» — по полям, без которых запись не годится генератору или закупке (как «Без D1–D3» у кабелей).
   const fieldOf = (...keys: string[]) => fieldColumns.find((field) => keys.some((key) => headerKey(field).startsWith(key)));
   const emptyIn = (field: string) => (record: TechOperationRecord) => !String(record.fields[field] ?? "").trim();
@@ -639,7 +641,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const editingRecord = editing?.id ? (isEquipmentTab(techTab) ? equipmentFamily : tech.records).find((record) => record.id === editing.id) : null;
 
   return <SearchSeedContext.Provider value={seed}><section className="page references-page">
-    <header className="page-head"><h1>База данных</h1>{!stockLog && current && count(current) !== null && <span className="page-count">{count(current)}</span>}
+    <header className="page-head"><h1>База данных</h1>{!stockLog && current && !isEquipmentTab(current.id) && count(current) !== null && <span className="page-count">{count(current)}</span>}
       {preloading && <span className="page-count" role="status">Загрузка базы…</span>}
       <div className="page-actions">
         {!stockLog && <ReferenceRoundtrip tab={tab} principal={principal} onApplied={() => { if (techTab) void loadTech(techTab); if (tab === "ob_measuring") setInstrumentRevision((value) => value + 1); if (tab === "cov" || tab === "heat_shrink") { setCoveringRevision((value) => value + 1); setCoveringCounts({}); } if (cables !== null) void loadCables(); referencesApi.maps().then(applyMaps).catch(() => undefined); loadBases(); }} />}

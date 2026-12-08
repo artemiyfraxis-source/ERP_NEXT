@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { dropJunkColumns } from "./junkColumns";
 import { DataTable, type CellValue, type DataCellEdit, type DataColumn, type DataPreset } from "./DataTable";
 import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
@@ -325,6 +326,9 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     edit: canEdit ? ownCellEdit(field, (row: CoveringRow) => records.get(row.id)) : undefined,
     remove: removal.removeOf(field),
   }));
+  // Столбцы листа, пустые у всей вкладки («Цена», «Вид», «Диаметр», «Фасовка»…), в списке и в «Колонках» не нужны; у каждой
+  // вкладки (Оболочки, Термоусадка) они свои. Свои столбцы владельца остаются.
+  const shownExtraColumns = dropJunkColumns(extraColumns, data.rows, { storageKey: `db:${tab}:catalog-v1` });
   const sharedColumnAliases: Record<string, string[]> = {};
   for (const column of parsedColumns) {
     for (const field of RAW_FIELDS[column.key] ?? []) (sharedColumnAliases[field] ??= []).push(column.key);
@@ -348,14 +352,14 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       renderAll
       label={label}
       rows={order.rows}
-      columns={[...parsedColumns, ...extraColumns]}
+      columns={[...parsedColumns, ...shownExtraColumns]}
       rowKey={(row) => row.id}
       rowLabel={(row) => row.name}
       groupBy={order.block}
       groupLabel={(block) => groupOf(block) === "other" && tab === "heat_shrink" ? "Раздел не определён" : block.includes(":") ? kindTitle(block) : data.titles[groupOf(block)]}
       blocks
       blockSection={(block) => block.includes(":") ? data.titles[groupOf(block)] : undefined}
-      blockColumns={(block) => [...groupKeys(groupOf(block), data.rows, tab), ...extraColumns.map((column) => column.key)]}
+      blockColumns={(block) => [...groupKeys(groupOf(block), data.rows, tab), ...shownExtraColumns.map((column) => column.key)]}
       presets={presetsFor(data.rows)}
       onEdited={changed}
       storageKey={`db:${tab}:catalog-v1`}
