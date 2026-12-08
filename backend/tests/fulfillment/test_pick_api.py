@@ -15,6 +15,7 @@ from app.main import app
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.application import LaunchProductionCommand, launch_production
+from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
 from app.modules.production.domain import PlanResult, ProductionOperation
 from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
 from app.modules.warehouse.domain import StockLot
@@ -22,6 +23,7 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
+from tests.workflows.test_kit_arrival import purchase
 
 NOW = datetime(2026, 12, 8, 10, 0)
 KEEPER = Actor(name="Кладовщик", department="Склад")
@@ -150,6 +152,33 @@ def test_list_carries_workshop_start_and_executor_per_kb(env):
     # Without starts=1 production is not read for «когда в цех»: the fields are absent.
     plain = client.get("/api/issues").json()["requests"]
     assert all("workshop_start" not in item and "executor" not in item for item in plain)
+
+
+def test_list_carries_arrival_of_a_missing_position_from_procurement(env):
+    client, _factory, sessions = env
+    saved = getattr(app.state, "procurement_uow_factory", None)
+    app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
+    try:
+        with SqlAlchemyProcurementUnitOfWork(sessions) as uow:
+            uow.procurement.add(purchase(project=PROJECT, article=ARTICLE, expected=date(2026, 12, 15), order="ЗК-7"))
+            uow.commit()
+        request = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), ("OTHER-1", "Втулка", "2"))
+        other = kit(client, "КБ2", (ARTICLE, "Контакт", "10"), project="999К.1")
+
+        by_id = {item["id"]: item for item in client.get("/api/issues", params={"starts": 1}).json()["requests"]}
+
+        lines = {line["article"]: line for line in by_id[request["id"]]["lines"]}
+        assert lines[ARTICLE]["arrival"] == {"date": "2026-12-15", "kind": "expected", "source": "ЗК-7"}
+        assert lines["OTHER-1"]["arrival"] is None
+        assert by_id[other["id"]]["lines"][0]["arrival"] is None
+        # Without starts=1 procurement is not read: the field is absent.
+        plain = client.get("/api/issues").json()["requests"]
+        assert all("arrival" not in line for item in plain for line in item["lines"])
+    finally:
+        if saved is None:
+            del app.state.procurement_uow_factory
+        else:
+            app.state.procurement_uow_factory = saved
 
 
 def test_list_without_production_has_null_start(env):
