@@ -43,6 +43,11 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
 - **One coherent slice per PR.** A worker commit does not end an authorized batch; main continues through integration
   and verification. Release authority remains the user's task scope, not a grant from a skill.
 
+## Coordinator (owner, 08.12.2026)
+- With several sessions, one is the coordinator (`erp-coordinator` skill): it reviews, fixes, merges, releases and
+  decides disputed questions. Other owner sessions stop at «PR ready» or «stuck: <question>» and message it — not the
+  owner; the coordinator escalates only what needs the owner himself.
+
 ## Claude ⇄ Codex (tag team)
 - Roles (owner, 11.11.2026): Claude ($20 plan) directs — decisions, briefs, reading diffs, commits, releases;
   Codex CLI ($200 plan) does the volume — searches, implementation, tests, first-pass review. Routing and exact
