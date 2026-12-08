@@ -172,6 +172,7 @@ it("«Ждёт поставки»: подпись прихода — ожида�
   expect(arrivalLabel({ date: "2026-12-15", kind: "expected", source }, NOW)).toEqual({ text: "приход ~15.12", late: false, title: "Ожидаемая поставка по ЗК-7" });
   expect(arrivalLabel({ date: "2026-12-20", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план ~20.12", late: false, title: "Ожидаемая поставка" });
   expect(arrivalLabel({ date: "2026-12-05", kind: "expected", source }, NOW)).toMatchObject({ text: "приход просрочен 05.12", late: true });
+  expect(arrivalLabel({ date: "2026-12-05", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план просрочен 05.12", late: true });
   expect(arrivalLabel({ date: "2026-12-07", kind: "expected", source }, NOW)).toMatchObject({ late: false });
   expect(arrivalLabel(null, NOW)).toEqual({ text: "срок не известен", late: false, title: "" });
   expect(arrivalLabel(undefined, NOW).text).toBe("срок не известен");

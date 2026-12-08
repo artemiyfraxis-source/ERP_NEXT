@@ -268,7 +268,8 @@ export function arrivalLabel(arrival: FulfillmentArrival | null | undefined, now
   const day = dayOf(arrival?.date);
   if (!arrival || !day) return { text: "срок не известен", late: false, title: "" };
   const title = arrival.source ? `Ожидаемая поставка по ${arrival.source}` : "Ожидаемая поставка";
-  if (day < todayOf(now)) return { text: `приход просрочен ${formatDayMonth(day)}`, late: true, title };
+  // Плановая дата — «нужно к», не обещание поставщика: прошла — «план просрочен», а не «приход просрочен».
+  if (day < todayOf(now)) return { text: `${arrival.kind === "planned" ? "план" : "приход"} просрочен ${formatDayMonth(day)}`, late: true, title };
   return { text: `${arrival.kind === "planned" ? "план" : "приход"} ~${formatDayMonth(day)}`, late: false, title };
 }
 
