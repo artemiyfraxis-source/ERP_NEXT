@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
+import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 /* «Выдать на N шт», «Закрыть остаток», «Сдано больше, чем выдано»: доска «Выдача со списанием» и три окна. «Сегодня» — 7.12.2026. */
 
@@ -29,6 +30,7 @@ function serve(requests: FulfillmentRequest[]) {
   failWith = null;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     const method = init?.method ?? "GET";
     calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === "/api/issues") return json({ requests, next_cursor: null });
@@ -85,9 +87,12 @@ it("portion window: presets and max, preview per line, the button posts the piec
   expect(within(table).getByText("FRX.26.0000002")).toBeInTheDocument();
   expect(within(table).getByText("2")).toBeInTheDocument(); // norm on 1 pc: 120 / 60
   expect(calls.some((call) => call.path.includes("portion-preview?pieces=20"))).toBe(true);
+  // «Получил» обязателен: пока никто не выбран, кнопка выключена.
+  expect(within(dialog).getByRole("button", { name: "Выдать на 20 шт" })).toBeDisabled();
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 20 шт" }));
   await waitFor(() => expect(posts()).toHaveLength(1));
-  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20 } });
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20, received_by: { staff_id: "staff-1", name: "Иванов С." } } });
   expect(await screen.findByText("Готово: сделано")).toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
 });
@@ -111,6 +116,7 @@ it("portion window: a stale version (409) stays in the window as an error and th
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));

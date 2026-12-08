@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { FulfillmentPage, partlyIssuable } from "./FulfillmentPage";
 import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
+import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 /* «Выдать набранное…» (owner 17.11.2026): a kit still being picked hands out what is picked, the rest goes to «Довыдача». */
 
@@ -45,6 +46,7 @@ function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body:
   const requests = [kb1, ...kits];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST" && path.endsWith("/issue-picked")) {
       bodies.push({ path, body: JSON.parse(String(init.body)) });
       return json({
@@ -98,11 +100,23 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
   ]);
   expect(within(dialog).getByText(/без списания \(«есть, не заведено»\): 1/)).toBeInTheDocument();
 
+  // Без исполнителя задания получатель не выбран, и кнопка выключена, пока его не укажут.
+  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeDisabled();
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" }));
 
-  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6 } }]));
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { staff_id: "staff-2", name: "Петров А." } } }]));
   expect(await screen.findByText("Выдано позиций: 2 (КБ7 (REQ.26.0000100)). Остальное (2 поз.) — в довыдаче REQ.26.0000101.")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("«Получил» defaults to the production task's executor", async () => {
+  mockApi([{ ...kit, executor: { staff_id: "staff-1", name: "Иванов С." } }], []);
+  await openKit();
+  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  const dialog = screen.getByRole("dialog");
+  await waitFor(() => expect(within(dialog).getByLabelText("Получил")).toHaveValue("staff-1"));
+  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
 });
 
 it("«Отмена» closes the window without a call", async () => {
