@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useMemo, useState } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentRequest } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
@@ -139,7 +140,7 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
   return <Shell label={`${title} · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
     title={<>{title} · {request.project || String(request.purpose ?? "").split(" · ")[0]} · {kbName(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
@@ -260,7 +261,7 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
   return <Shell label={`Вернуть на склад · ${kbName(request)}`} width={1080} close={close} meta={<WinMeta request={request} />}
     title={<>Вернуть на склад · {request.project || String(request.purpose ?? "").split(" · ")[0]} · {kbName(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>

@@ -61,14 +61,17 @@ def test_no_row_of_revision_4_is_lost_or_duplicated():
 
 
 def test_003_rows_equal_the_revision_4_rows_except_the_code():
-    # В 003 переписаны только ссылки внутри критерия: «см. 4.4.5» → «см. 5.5», библиография [2], [3] → [1], [2].
-    retargeted = {"5.6.1": [("[2], [3]", "[1], [2]")], "5.6.10": [("см. 4.4.5", "см. 5.5")]}
+    # В 003 переписаны только ссылки внутри критерия: «см. 4.4.5» → «см. 5.5», библиография [2], [3] → [1], [2];
+    # и исправлены индексы S-параметров, сбитые при переносе из PDF (5.8.1, 5.8.2; 08.12.2026).
+    retargeted = {"5.6.1": [("criterion", "[2], [3]", "[1], [2]")], "5.6.10": [("criterion", "см. 4.4.5", "см. 5.5")],
+                  "5.8.1": [("criterion", "(S , S ) выше КД/11 22 ДИ", "(S11, S22) выше КД/ДИ")],
+                  "5.8.2": [("criterion", "(S ) 21 сборки", "(S21) сборки"), ("method", "ВАЦ (S ) 21", "ВАЦ (S21)")]}
     for old, new in code_map.items():
         moved = {key: value for key, value in d003[new].items() if key not in ("code", "old_code")}
         expected = {key: value for key, value in r4[old].items() if key != "code"}
-        for before, after in retargeted.get(new, []):
-            assert before in expected["criterion"], new
-            expected["criterion"] = expected["criterion"].replace(before, after)
+        for field, before, after in retargeted.get(new, []):
+            assert before in expected[field], new
+            expected[field] = expected[field].replace(before, after)
         assert moved == expected, new
     for code, row in d001.items():
         assert row == r4[code], code

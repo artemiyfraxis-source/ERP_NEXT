@@ -753,6 +753,7 @@ export interface FulfillmentPositionCandidates {
   more: number;
 }
 
+export interface FulfillmentArrival { date: string; kind: "expected" | "planned"; source: string | null }
 export interface FulfillmentLine {
   links?: string[];
   id: string;
@@ -767,6 +768,8 @@ export interface FulfillmentLine {
   defective_returned: string;
   defective_missing: string;
   consumed: string;
+  /** «Ждёт поставки» (доска, `starts=1`): когда придёт недостающая позиция по закупке; null — закупки не нашли. */
+  arrival?: FulfillmentArrival | null;
   lot: null | {
     id: string;
     warehouse: string;

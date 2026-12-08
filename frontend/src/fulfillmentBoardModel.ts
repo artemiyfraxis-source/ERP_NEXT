@@ -1,4 +1,5 @@
-import type { FulfillmentLine, FulfillmentRequest } from "./api";
+import type { FulfillmentArrival, FulfillmentLine, FulfillmentRequest } from "./api";
+import { formatDayMonth } from "./format";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
 import { positionStats } from "./fulfillmentShared";
@@ -206,14 +207,32 @@ export function kbList(names: string[], limit = 3) {
   return names.length <= limit ? names.join(", ") : `${names.length} КБ`;
 }
 
+/** Из двух приходов — ближайший; ожидаемая дата поставщика важнее плановой. */
+function earlierArrival(a: FulfillmentArrival | null, b: FulfillmentArrival | null) {
+  if (!a || !b) return a ?? b;
+  if (a.kind !== b.kind) return a.kind === "expected" ? a : b;
+  return b.date < a.date ? b : a;
+}
+
+/** Подпись прихода в «Ждёт поставки»: «приход ~ДД.ММ», «план ~ДД.ММ», «приход просрочен ДД.ММ»; нет даты — «срок не известен». */
+export function arrivalLabel(arrival: FulfillmentArrival | null | undefined, now: Date) {
+  const day = dayOf(arrival?.date);
+  if (!arrival || !day) return { text: "срок не известен", late: false, title: "" };
+  const title = arrival.source ? `Ожидаемая поставка по ${arrival.source}` : "Ожидаемая поставка";
+  // Плановая дата — «нужно к», не обещание поставщика: прошла — «план просрочен», а не «приход просрочен».
+  if (day < todayOf(now)) return { text: `${arrival.kind === "planned" ? "план" : "приход"} просрочен ${formatDayMonth(day)}`, late: true, title };
+  return { text: `${arrival.kind === "planned" ? "план" : "приход"} ~${formatDayMonth(day)}`, late: false, title };
+}
+
 /** Нужное и единица для строки блока «Нет на складе». */
 export function absentPositions(requests: FulfillmentRequest[]) {
-  const groups = new Map<string, { name: string; qty: number; unit: string }>();
+  const groups = new Map<string, { name: string; qty: number; unit: string; arrival: FulfillmentArrival | null }>();
   for (const request of requests) {
     for (const line of openLines(request)) {
       if (absentMark(line) === null) continue;
       const key = `${line.article}|${line.name}|${line.unit}`;
-      const item = groups.get(key) ?? { name: line.name || line.article, qty: 0, unit: line.unit };
+      const item = groups.get(key) ?? { name: line.name || line.article, qty: 0, unit: line.unit, arrival: null };
+      item.arrival = earlierArrival(item.arrival, line.arrival ?? null);
       item.qty = Math.round((item.qty + Number(line.requirement) - (Number(line.reserved) || 0)) * 1000) / 1000;
       groups.set(key, item);
     }

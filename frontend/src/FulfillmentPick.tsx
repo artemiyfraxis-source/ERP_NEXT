@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ApiError, failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundBrief, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
@@ -113,7 +114,7 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
     </form>
     {result && <div className="fb-scan-res" role="status"><span>{result.message}</span>
       {result.scan_id && <button type="button" className="link-button" disabled={busy} onClick={() => void undo()}>отменить</button>}</div>}
-    {error && <div className="fb-scan-err" role="alert">{error}</div>}
+    {error && <div className="fb-scan-err" role="alert"><FulfillmentErrorText text={error} /></div>}
   </div>;
 }
 
