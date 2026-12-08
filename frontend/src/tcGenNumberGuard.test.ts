@@ -140,11 +140,11 @@ describe("контакты состава вне операций", () => {
     const opened = initState(D);
     expect(makeGen(D, opened).bomLists().terms.map((c) => c.art)).toEqual(["SXH-001T-P0.6"]);
     expect(opened.endpoints.map((ep) => [ep.side, ep.termId, ep.method])).toEqual([["A", "t", "crimp"], ["B", "t", "crimp"]]);
-    // 8 контактов при неизвестном числе проводов — «Сложная сборка», как у состава с типом «Контакт».
-    expect(opened.tab).toBe("complex");
+    // Вкладка — как до 08.12: «Клемма» не переводит состав на «Сложную сборку».
+    expect(opened.tab).toBe("inter");
     const S = inter(D);
     const check = makeGen(D, typeLength(S, "150")).validate();
-    expect(check.unusedContacts).toEqual([]);
+    expect(check.unusedKit).toEqual([]);
     expect((check.cfg.ops as Array<{ type: string }>).map((op) => op.type)).toContain("prsTerm");
   });
 
@@ -154,14 +154,23 @@ describe("контакты состава вне операций", () => {
     const bare: GenState = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, termId: "", termAuto: false })) };
     const check = makeGen(D, bare).validate();
     expect(check.error).toBe("");
-    expect(check.unusedContacts).toEqual(["SXH-001T-P0.6 × 8"]);
+    expect(check.unusedKit).toEqual(["SXH-001T-P0.6 × 8 — контакт"]);
+  });
+
+  it("«Сложная сборка» without a chosen cable: the kit wire is named — an ETK without a cut needs «Создать без них»", () => {
+    const D = data(kit713);
+    const S: GenState = { ...initState(D), tab: "complex", wires: [{ idx: 0, compId: "", length: 0, qty: 1 }] };
+    const check = makeGen(D, S).validate();
+    expect(check.error).toBe("");
+    expect((check.cfg.ops as Array<{ type: string }>).some((op) => /^cutWire/.test(op.type))).toBe(false);
+    expect(check.unusedKit).toEqual(["НВ4 0,5 × 1,2 — провод"]);
   });
 
   it("contacts used on one side only are not reported", () => {
     const D = data(kit713);
     const S = typeLength(inter(D), "150");
     const oneSide: GenState = { ...S, endpoints: S.endpoints.map((ep) => (ep.side === "B" ? { ...ep, termId: "", termAuto: false } : ep)) };
-    expect(makeGen(D, oneSide).validate().unusedContacts).toEqual([]);
+    expect(makeGen(D, oneSide).validate().unusedKit).toEqual([]);
   });
 
   it("«Клеммник» is a connector, not a crimp contact", () => {

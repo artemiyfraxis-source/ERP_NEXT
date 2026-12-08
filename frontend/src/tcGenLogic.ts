@@ -728,6 +728,8 @@ export const DIODE_RE_ = /tvs|диод|\d[.,]\d\s*ke\d|\bsmbj\d/i;
 /** Тип строки состава — обжимной контакт: «Терминал», «Контакт», «Клемма» (расчёт пишет контакт JST SXH «Клеммой», обход
  *  08.12: поле «Терминал» предлагало только «— нет —»). «Клеммник» и «клеммная колодка» сюда не попадают — это разъёмы. */
 export const TERMINAL_TYPES_ = ["терминал", "terminal", "контакт", "клемма"];
+/** Типы, по которым генератор считает провода и выбирает вкладку состава (как до 08.12). */
+const TERMINAL_COUNT_TYPES_ = ["терминал", "terminal", "контакт"];
 export const LUG_RE_ = /^\s*(?:нки|нви|нвки|ншви|нши|рпи|тмл)(?![а-яa-z])/i;
 /** Наконечник по артикулу/наименованию; название из справочника («наконечник втулочный») — запасной ход. */
 /** Оплётка по артикулу/наименованию/названию: «XP-3», «XS-5», «Оплетка XS-3»; в названии — ещё слово «оплётка». */
@@ -2133,15 +2135,17 @@ export function makeGen(D: GenData, S: GenState) {
     const totals = activeWires_().map((w) => getLengthAdjustment_(w.idx).total);
     const mixed = totals.length > 1 && totals.some((t) => t !== totals[0]);
     const dl = S.drawingLength;
+    // Длина реза на экране — с русской запятой («160,5 мм», обход 08.12).
+    const ru = (n: number) => String(n).replace(".", ",");
     if (dl > 0 && adj.parts.length > 0 && adj.total !== 0) {
       const cut = Math.round((dl + adj.total) * 100) / 100;
       const sign = adj.total >= 0 ? "+" : "−";
       return { sharedLength: cut, tone: "ok" as const,
-        formula: `${dl} ${sign} ${Math.abs(adj.total)} мм [${adj.parts.join(", ")}]` + (mixed ? " · у проводов разные концы — каждый режется по своим" : ""),
-        value: `${cut} мм` };
+        formula: `${ru(dl)} ${sign} ${ru(Math.abs(adj.total))} мм [${adj.parts.join(", ")}]` + (mixed ? " · у проводов разные концы — каждый режется по своим" : ""),
+        value: `${ru(cut)} мм` };
     }
     if (dl > 0 && adj.noData) {
-      return { sharedLength: dl, tone: "warn" as const, formula: "⚠ L+/L− не найдены в БД.ТЕР — длина реза = длине по чертежу", value: `${dl} мм` };
+      return { sharedLength: dl, tone: "warn" as const, formula: "⚠ L+/L− не найдены в БД.ТЕР — длина реза = длине по чертежу", value: `${ru(dl)} мм` };
     }
     return { sharedLength: dl, tone: "none" as const, formula: "", value: "" };
   }
@@ -2348,7 +2352,8 @@ export function makeGen(D: GenData, S: GenState) {
     if (conns > 2) return true;
     if (comps().some((c) => isLugComp_(c) || /^\s*гс\s*\d/i.test(`${c.art || ""} ${c.name || ""}`) ||
       DIODE_RE_.test(txt(c)) || SEAL_RE_.test(txt(c)))) return true;
-    const terms = getByTypes(TERMINAL_TYPES_).reduce((n, c) => n + qty(c), 0);
+    // Выбор вкладки — по прежним типам: «Клемма» в поле «Терминал», но не меняет, какой вкладкой открывается состав.
+    const terms = getByTypes(TERMINAL_COUNT_TYPES_).reduce((n, c) => n + qty(c), 0);
     const solder = S.endpoints.some((e) => e.method === "solder");
     // Двойной обжим в контакте — один терминал на два конца.
     const ends = activeWires_().reduce((n, w) => n + (Number(w.qty) || 1) * (wireCores_(w) || 1), 0) * 2
@@ -5016,23 +5021,28 @@ export function makeGen(D: GenData, S: GenState) {
     }
     return null;
   }
-  /** Обжимные контакты состава (Терминал / Контакт / Клемма), которых нет ни в одной операции сборки: «SXH-001T-P0.6 × 8».
-   *  Гильзы сростков сюда не входят — у них своё предупреждение. Коакс и доработка не проверяются. */
-  function unusedKitContacts_(cfg: Record<string, unknown>): string[] {
+  /** Обжимные контакты (Терминал / Контакт / Клемма) и провода состава, которых нет ни в одной операции сборки:
+   *  «SXH-001T-P0.6 × 8 — контакт», «НВ4 0,5 × 1,2 — провод» (обход 08.12: ЭТК 713К.4 выдавалась без опрессовки, а на
+   *  «Сложной сборке» без выбранного кабеля — без резки). Гильзы сростков сюда не входят — у них своё предупреждение.
+   *  Коакс и доработка не проверяются. */
+  function unusedKitRows_(cfg: Record<string, unknown>): string[] {
     if (S.tab !== "inter" && S.tab !== "complex") return [];
-    const used = new Set<string>();
-    const take = (art: unknown) => { if (art) used.add(normalizeArt_(String(art))); };
+    const terms = new Set<string>(), wires = new Set<string>();
+    const take = (into: Set<string>, art: unknown) => { if (art) into.add(normalizeArt_(String(art))); };
     ((cfg.ops as Array<Record<string, unknown>>) || []).filter((op) => op.templateId).forEach((op) => {
-      take(op.termArt);
-      [op.ep, op.epB].forEach((ep) => take((ep as { termArt?: string } | undefined)?.termArt));
-      ((op.sleeves as Array<{ art?: string }>) || []).forEach((s) => take(s.art));
+      take(terms, op.termArt);
+      [op.ep, op.epB].forEach((ep) => take(terms, (ep as { termArt?: string } | undefined)?.termArt));
+      ((op.sleeves as Array<{ art?: string }>) || []).forEach((x) => take(terms, x.art));
+      ((op.wires as Array<{ art?: string; name?: string }>) || []).forEach((w) => { take(wires, w.art); take(wires, w.name); });
     });
+    const unused = (c: Comp, used: Set<string>) => !isZeroQty_(c.qty) && !used.has(normalizeArt_(c.art || c.name)) && !used.has(normalizeArt_(c.name || ""));
+    const line = (c: Comp, kind: string) => `${c.art || c.name}${String(c.qty ?? "").trim() ? ` × ${String(c.qty).replace(".", ",")}` : ""} — ${kind}`;
     const sleeves = new Set(spliceSleeveComps_().map((c) => c.id));
-    return bomLists().terms.filter((c) => !sleeves.has(c.id) && !isZeroQty_(c.qty)
-      && !used.has(normalizeArt_(c.art || c.name)) && !used.has(normalizeArt_(c.name || "")))
-      .map((c) => `${c.art || c.name}${String(c.qty ?? "").trim() ? ` × ${String(c.qty).replace(".", ",")}` : ""}`);
+    const termRows = bomLists().terms.filter((c) => !sleeves.has(c.id) && unused(c, terms));
+    return [...termRows.map((c) => line(c, isLugComp_(c) ? "наконечник" : "контакт")),
+      ...wireComps_().filter((c) => !termRows.includes(c) && unused(c, wires)).map((c) => line(c, "провод"))];
   }
-  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedContacts?: string[] } {
+  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedKit?: string[] } {
     const problems = topologyProblems_();
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
     const numberProblem = numberFieldProblem_();
@@ -5080,7 +5090,7 @@ export function makeGen(D: GenData, S: GenState) {
         return { cfg, error: `Укажите длину кабеля ${noLength + 1} — поле «Длина по чертежу» в строке кабеля, блок «Кабели».`, field: `Длина кабеля ${noLength + 1}`, warnings: [] };
     }
     const finalCfg = { ...cfg, ops };
-    return { cfg: finalCfg, error: "", unusedContacts: unusedKitContacts_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
+    return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
       markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_()) };
   }
 
@@ -5105,7 +5115,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (wires.length !== 1 || cableCoresFromName_(`${wires[0].name || ""} ${wires[0].art || ""}`) > 1 || (cableRecOf_(wires[0])?.cores || 0) > 1) return 0;
       const conns = bomLists().conns.filter((c) => !/корпус|housing/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
       if (!conns.length || conns.some((c) => detectSolderConn_(c.art || c.name, c.title))) return 0;
-      const terms = getByTypes(TERMINAL_TYPES_).reduce((n, c) => n + qtyNum(c), 0);
+      const terms = getByTypes(TERMINAL_COUNT_TYPES_).reduce((n, c) => n + qtyNum(c), 0);
       const sides = conns.reduce((n, c) => n + (qtyNum(c) || 1), 0) >= 2 ? 2 : 1;
       const n = terms / sides;
       return terms > 0 && Number.isInteger(n) ? n : 0;
