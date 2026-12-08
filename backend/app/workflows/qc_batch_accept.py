@@ -100,6 +100,16 @@ def _quick(coax: bool, continuity: bool, codes: set[str]) -> list[str]:
     return [code for code in chosen if code in codes][:QUICK_MAX]
 
 
+def catalogue_view(catalogue: Sequence[Mapping[str, str]], quick: set[str]) -> list[dict[str, Any]]:
+    """Дефекты СТО для окон выбора: решение по умолчанию и признак быстрой кнопки."""
+    return [{"code": row["code"], "name": row["defect"], "class": row["class"], "action": row["action"],
+             "decision": default_decision(row["action"]), "quick": row["code"] in quick} for row in catalogue]
+
+
+def quick_codes(plan: Mapping[str, Any], coax: bool, continuity: bool) -> set[str]:
+    return set(_quick(coax, continuity, {row["code"] for row in defect_catalogue(plan)}))
+
+
 def _control_text(plan: Mapping[str, Any], context: Mapping[str, Any], otk: OtkState) -> str:
     """«КСВН ≤ 1,70 в 1–6 000 МГц — 1 из 10 · ОТК 1 шт. на партию · внешний осмотр, прозвонка»; не известно — ""."""
     parts = []
@@ -200,8 +210,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         "not_handed": not_handed(serials, queue),
         "columns": columns,
         "items": items,
-        "defects": [{"code": row["code"], "name": row["defect"], "class": row["class"], "action": row["action"],
-                     "decision": default_decision(row["action"]), "quick": row["code"] in quick} for row in catalogue],
+        "defects": catalogue_view(catalogue, quick),
     }
 
 
@@ -227,24 +236,31 @@ class BatchAcceptInput(BaseModel):
     items: list[UUID] | None = Field(default=None, max_length=5000)
 
 
+def catalogued_defects(entries: Sequence[BatchDefectInput], catalogue: Mapping[str, Mapping[str, str]]) -> tuple[ReviewDefect, ...]:
+    """Дефекты с кодом СТО — название и класс из СТО задания (кода нет в списке — 422); без кода — свой текст."""
+    defects = []
+    for position, defect in enumerate(entries, 1):
+        code = str(defect.code or "").strip() or None
+        if code is not None:
+            row = catalogue.get(code)
+            if row is None:
+                raise HTTPException(status_code=422, detail=f"Дефекта {code} нет в СТО задания — выберите из списка")
+            name, defect_class = row["defect"], row["class"] or None
+        else:
+            name, defect_class = defect.name, None
+        defects.append(ReviewDefect(position=position, code=code, name=name, defect_class=defect_class,
+                                    location=defect.location))
+    return tuple(defects)
+
+
+def catalogue_by_code(plan: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    return {row["code"]: row for row in defect_catalogue(plan)}
+
+
 def _sifted(payload: BatchAcceptInput, catalogue: Mapping[str, Mapping[str, str]]) -> tuple[SiftedItem, ...]:
-    """Отсеянные с дефектами: код — название и класс из СТО задания (кода нет в списке — 422); без кода — свой текст."""
-    found = []
-    for entry in payload.sifted:
-        defects = []
-        for position, defect in enumerate(entry.defects, 1):
-            code = str(defect.code or "").strip() or None
-            if code is not None:
-                row = catalogue.get(code)
-                if row is None:
-                    raise HTTPException(status_code=422, detail=f"Дефекта {code} нет в СТО задания — выберите из списка")
-                name, defect_class = row["defect"], row["class"] or None
-            else:
-                name, defect_class = defect.name, None
-            defects.append(ReviewDefect(position=position, code=code, name=name, defect_class=defect_class,
-                                        location=defect.location))
-        found.append(SiftedItem(serial_id=entry.serial_id, decision=entry.decision, defects=tuple(defects)))
-    return tuple(found)
+    """Отсеянные с дефектами (см. `catalogued_defects`)."""
+    return tuple(SiftedItem(serial_id=entry.serial_id, decision=entry.decision,
+                            defects=catalogued_defects(entry.defects, catalogue)) for entry in payload.sifted)
 
 
 def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
@@ -256,7 +272,7 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
     включено «сразу»."""
     task, plan, context, _serials, _reviews, _boxes, _measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
-    sifted = _sifted(payload, {row["code"]: row for row in defect_catalogue(plan)})
+    sifted = _sifted(payload, catalogue_by_code(plan))
     result = _execution(lambda: accept_batch(AcceptBatchCommand(
         task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,

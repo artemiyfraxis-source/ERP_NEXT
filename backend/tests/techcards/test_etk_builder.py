@@ -516,6 +516,21 @@ def test_coax_cut_with_stripping_keeps_only_the_chosen_rotary_machine():
     assert _equipment(_coax_cut_strip(BIG, ["A"], "CUT_COAX+1strip")) == [("1", "BZW-50X", "ОБ.095")]
 
 
+def test_a_cable_cut_on_the_rotor_keeps_the_machine_chosen_by_cable_dia():
+    # 08.12: any cable cut with stripping on CUT_COAX+…strip (LAN Cat5e, 663К.2) — the generator picks the machine by Ø.
+    card = next(card for card in CARDS if card.code == "CUT_COAX+2strip")
+
+    def cut(machine: dict | None) -> dict:
+        op = {"type": "cutWireStrip", "opKey": "cutWire", "templateId": card.source_id, "wireIdxs": [0],
+              "strip": {"a": True, "lenA": "30", "b": True, "lenB": "30"}, **({"machine": machine} if machine else {})}
+        config = {"partQty": 1, "wires": [{"name": "ParLan U/UTP Cat5e 4x2x0,60", "qty": 1, "length": 1000}], "ops": [op]}
+        return build_etk(config, CARDS)["operations"][0]
+
+    assert [model for _, model, _ in _equipment(cut(None))] == ["BZW-886+Q2", "BZW-50X"]  # Ø unknown — both stay
+    assert _equipment(cut(BIG)) == [("1", "BZW-50X", "ОБ.095")]
+    assert cut(SMALL)["fields"]["machine"] == SMALL
+
+
 def test_coax_cut_with_stripping_carries_both_ends_for_the_sketch():
     both = _coax_cut_strip(SMALL, ["A", "B"])
     assert both["fields"]["coax"]["connector"] == "MMCX-male" and both["fields"]["coax"]["l3"] == "10"

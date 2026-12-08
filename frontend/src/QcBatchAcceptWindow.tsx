@@ -3,18 +3,13 @@ import { ApiError, failureText } from "./api";
 import { formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { scanKey } from "./VswrSection";
-import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptDefect, type QcBatchAcceptResult } from "./qualityApi";
+import { clsTone, defectLabel, QcDefectPicker, type DefectDecision as Decision, type DefectRow } from "./QcDefectPicker";
+import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptResult } from "./qualityApi";
 
-const MAX_DEFECTS = 10;
-type Decision = "rework" | "reject";
-interface DefectRow { code: string | null; name: string; cls: string; location: string }
 interface Sifted { decision: Decision; defects: DefectRow[] }
 
 /** Ключ сравнения номеров: двойники латиницы/кириллицы (scanKey) и «KB» латиницей = «КБ» (В и Б сведены к одной букве с обеих сторон). */
 const numberKey = (text: string) => scanKey(text).replace(/В/g, "Б");
-const defectLabel = (defect: Pick<DefectRow, "code" | "name">) => (defect.code ? `${defect.code} ${defect.name}` : defect.name);
-const fromCatalogue = (defect: QcBatchAcceptDefect): DefectRow => ({ code: defect.code, name: defect.name, cls: defect.class, location: "" });
-const clsTone = (cls: string) => (/критич/i.test(cls) ? "tone-danger" : "tone-warn");
 
 /** «Принять партию» (владелец 07.12.2026): все сданные в ОТК изделия КБ принимаются одним действием, кроме отсеянных —
  *  у отсеянного дефект по СТО (или своя причина), место дефекта и решение «доработка / брак». */
@@ -25,9 +20,6 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   const [active, setActive] = useState("");
   const [scan, setScan] = useState("");
   const [scanError, setScanError] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [custom, setCustom] = useState<string | null>(null);
-  const [stoText, setStoText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
@@ -60,7 +52,6 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   const items = card?.items ?? [];
   const byNumber = useMemo(() => new Map(items.map((item) => [numberKey(item.number), item])), [items]);
   const catalogue = card?.defects ?? [];
-  const quick = catalogue.filter((defect) => defect.quick);
 
   const siftedItems = items.filter((item) => sifted[item.serial_id]);
   const rework = siftedItems.filter((item) => sifted[item.serial_id].decision === "rework").length;
@@ -70,7 +61,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
 
   function sift(serialId: string) {
     setSifted((prev) => (prev[serialId] ? prev : { ...prev, [serialId]: { decision: "rework", defects: [] } }));
-    setActive(serialId); setAdding(false); setCustom(null);
+    setActive(serialId);
   }
   function unsift(serialId: string) {
     setSifted((prev) => { const { [serialId]: _, ...rest } = prev; return rest; });
@@ -86,30 +77,6 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   }
   function patch(serialId: string, change: (value: Sifted) => Sifted) {
     setSifted((prev) => (prev[serialId] ? { ...prev, [serialId]: change(prev[serialId]) } : prev));
-  }
-  /** Дефект в активное изделие: «+ ещё дефект» добавляет, иначе заменяет первый (место дефекта остаётся). */
-  function pickDefect(defect: DefectRow, decision: Decision | null) {
-    if (!activeItem) return;
-    const id = activeItem.serial_id;
-    patch(id, (row) => {
-      if (adding && row.defects.length < MAX_DEFECTS) return { ...row, defects: [...row.defects, defect] };
-      if (!row.defects.length) return { decision: decision ?? row.decision, defects: [defect] };
-      return { decision: decision ?? row.decision, defects: [{ ...defect, location: row.defects[0].location }, ...row.defects.slice(1)] };
-    });
-    setAdding(false); setCustom(null);
-  }
-  function pickCatalogue(defect: QcBatchAcceptDefect) { pickDefect(fromCatalogue(defect), defect.decision); }
-  function pickFromSelect(text: string) {
-    const found = catalogue.find((defect) => `${defect.code} ${defect.name}` === text);
-    if (found) { pickCatalogue(found); setStoText(""); } else setStoText(text);
-  }
-  function addCustom() {
-    const name = (custom ?? "").trim();
-    if (!name) return;
-    pickDefect({ code: null, name: name.slice(0, 255), cls: "", location: "" }, null);
-  }
-  function removeDefect(serialId: string, index: number) {
-    patch(serialId, (row) => ({ ...row, defects: row.defects.filter((_, at) => at !== index) }));
   }
   function setLocation(serialId: string, index: number, location: string) {
     patch(serialId, (row) => ({ ...row, defects: row.defects.map((defect, at) => (at === index ? { ...defect, location } : defect)) }));
@@ -181,38 +148,9 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
           </div>
           {scanError && <p className="error-banner qca-msg" role="alert">{scanError}</p>}
           {activeItem
-            ? <div className="qca-chips" aria-label={`Дефекты ${activeItem.number}`}>
-              <b>Дефект изделия {activeItem.number} — выберите или найдите в СТО:</b>
-              <div className="chips">
-                {quick.map((defect) => <button key={defect.code} type="button" className={`chip${sifted[activeItem.serial_id].defects.some((d) => d.code === defect.code) ? " on" : ""}`}
-                  aria-pressed={sifted[activeItem.serial_id].defects.some((d) => d.code === defect.code)} onClick={() => pickCatalogue(defect)}>
-                  <i>{defect.code}</i>{defect.name}</button>)}
-                <label className="chip more">
-                  <span className="visually-hidden-text">Все дефекты СТО по операциям задания</span>
-                  <input list="qca-sto" placeholder="Все дефекты СТО по операциям задания…" value={stoText} onChange={(event) => pickFromSelect(event.target.value)} />
-                  <datalist id="qca-sto">{catalogue.map((defect) => <option key={defect.code} value={`${defect.code} ${defect.name}`} />)}</datalist>
-                </label>
-                <button type="button" className="chip more" onClick={() => setCustom(custom == null ? "" : null)}>Другая причина…</button>
-                <button type="button" className={`chip more${adding ? " on" : ""}`} aria-pressed={adding} disabled={sifted[activeItem.serial_id].defects.length === 0 || sifted[activeItem.serial_id].defects.length >= MAX_DEFECTS}
-                  onClick={() => setAdding(!adding)}>+ ещё дефект</button>
-              </div>
-              {custom != null && <div className="qca-custom">
-                <label><span className="visually-hidden-text">Своя причина дефекта</span>
-                  <input value={custom} maxLength={255} placeholder="Что не так — своими словами" autoFocus onChange={(event) => setCustom(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addCustom(); } }} /></label>
-                <button type="button" className="secondary small" disabled={!custom.trim()} onClick={addCustom}>Добавить</button>
-              </div>}
-              {sifted[activeItem.serial_id].defects.length > 0 && <ul className="qca-dlist">
-                {sifted[activeItem.serial_id].defects.map((defect, index) => <li key={index}>
-                  <span className="qca-dname" title={defectLabel(defect)}>{defectLabel(defect)}</span>
-                  {index > 0 && <label><span className="visually-hidden-text">{`Где дефект ${index + 1}: ${activeItem.number}`}</span>
-                    <input className={defect.location.trim() ? "" : "bad"} value={defect.location} maxLength={500} placeholder="где и что именно"
-                      onChange={(event) => setLocation(activeItem.serial_id, index, event.target.value)} /></label>}
-                  <button type="button" className="secondary small" aria-label={`Убрать дефект ${defectLabel(defect)}`}
-                    onClick={() => removeDefect(activeItem.serial_id, index)}>✕</button>
-                </li>)}
-              </ul>}
-            </div>
+            ? <QcDefectPicker key={activeItem.serial_id} catalogue={catalogue} value={sifted[activeItem.serial_id].defects}
+              subject={activeItem.number} title={`Дефект изделия ${activeItem.number} — выберите или найдите в СТО:`} listId="qca-sto" firstLocation={false}
+              onChange={(next, decision) => patch(activeItem.serial_id, (row) => ({ decision: decision ?? row.decision, defects: next }))} />
             : siftedItems.length > 0 && <p className="muted qca-note">Выберите отсеянное изделие в списке, чтобы указать дефект.</p>}
           <div className="qca-table qcp-table"><table aria-label="Изделия партии">
             <thead><tr>
@@ -228,8 +166,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
                 const rest = row ? row.defects.length - 1 : 0;
                 return <tr key={item.serial_id} className={[row ? (row.decision === "reject" ? "bad" : "rw") : "", active === item.serial_id && row ? "act" : ""].filter(Boolean).join(" ") || undefined}
                   tabIndex={row ? 0 : undefined} aria-label={row ? `Изделие ${item.number}` : undefined}
-                  onClick={() => { if (row) { setActive(item.serial_id); setAdding(false); setCustom(null); } }}
-                  onKeyDown={(event) => { if (row && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setActive(item.serial_id); setAdding(false); setCustom(null); } }}>
+                  onClick={() => { if (row) { setActive(item.serial_id); } }}
+                  onKeyDown={(event) => { if (row && event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); setActive(item.serial_id); } }}>
                   <td><input type="checkbox" checked={!!row} disabled={item.blocked != null} title={item.blocked ?? undefined}
                     aria-label={`Отсеять ${item.number}`} onClick={(event) => event.stopPropagation()}
                     onChange={() => (row ? unsift(item.serial_id) : sift(item.serial_id))} /></td>

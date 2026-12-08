@@ -331,7 +331,6 @@ export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
     {/* The list stays mounted under an opened series: its search and scroll are there on «← Все серии». */}
     <div hidden={Boolean(open)}>
       <DataTable
-        renderAll
         label="Разъёмы"
         rows={series}
         columns={SERIES_COLUMNS}

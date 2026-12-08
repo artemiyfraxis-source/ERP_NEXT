@@ -54,7 +54,7 @@ export function decisionRows(groups: QcBoardGroup[]): DecisionRow[] {
     } else if (group.kind === "items") {
       for (const item of group.items.filter((entry) => entry.state === "rejected")) {
         rows.push({ key: `${group.key}:${item.serial_id}`, source: "ОТК", number: item.factory_number || item.short, project, kb, amount: "1 изделие",
-          character: item.defect_character, description: item.defect_description || item.reason, who: item.inspector, at: item.decided_at, group, item });
+          character: item.defect_character + (item.defects && item.defects.length > 1 ? ` +${item.defects.length - 1}` : ""), description: item.defect_description || item.reason, who: item.inspector, at: item.decided_at, group, item });
       }
     }
   }
