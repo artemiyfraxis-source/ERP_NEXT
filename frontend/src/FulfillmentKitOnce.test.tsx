@@ -107,7 +107,7 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
   ]);
 
   window.localStorage.removeItem("erp.fulfillment.view");  // the board: the card opens the project in a window
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть 719К.2" }));
 
   const tabs = screen.getByRole("tablist", { name: "Заявки проекта" });
@@ -116,7 +116,7 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
   expect(screen.getByText(/КБ: 2 · отменено: 1/)).toBeInTheDocument();
 });
 
-it("«Выдача со списанием» opens on the board: a kit to hand out, one in the shop and one returned each in its own column; the table keeps the stage chips", async () => {
+it("the merged screen opens on the board: a kit to hand out, one in the shop and one returned each in its own column; the table keeps the stage chips", async () => {
   serve([
     kit("k1", "REQ.26.0000001", "Ручная 1", "Укомплектован"),
     kit("k2", "REQ.26.0000002", "Ручная 2", "КБ Выдана", { lines: [issuedLine] }),
@@ -124,13 +124,13 @@ it("«Выдача со списанием» opens on the board: a kit to hand o
   ]);
   window.localStorage.removeItem("erp.fulfillment.view");
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: "Открыть REQ.26.0000001" })).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "В цехе" })).getByRole("button", { name: "Открыть REQ.26.0000002" })).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Возвращено" })).getByRole("button", { name: "Открыть REQ.26.0000003" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
-  expect(await screen.findByRole("button", { name: "Укомплектован · 1" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "К выдаче · 1" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Все · 3" })).toBeInTheDocument();
 });
 

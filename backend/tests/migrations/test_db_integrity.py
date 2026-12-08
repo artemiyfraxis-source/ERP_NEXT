@@ -254,6 +254,11 @@ def test_rows_a_migration_declares_moved_are_no_loss_only_when_they_all_arrive(t
 def test_0252_declares_the_lug_rows_moved():
     assert MIGRATIONS["0252_lug_records"].moved == (("tech_operation_records", ("lug_records",)),)
 
+
+def test_0253_declares_the_ter_rows_moved():
+    assert MIGRATIONS["0253_terminal_records"].moved == (("tech_operation_records", ("terminal_records",)),)
+
+
 def test_equipment_catalog_ownership_detects_lost_payload(database):
     command.upgrade(_config(database), "head")
     before = _snapshot(database)

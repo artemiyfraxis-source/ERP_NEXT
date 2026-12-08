@@ -225,6 +225,28 @@ def test_bench_file_names_the_registry_vna_kit_and_calibration_time():
     assert short_person("Васильев Артемий") == "Васильев А." and short_person("Иван") == "Иван"
 
 
+def test_sweep_names_if_bandwidth_and_power_of_the_calibration_journal_row():
+    """Render 04.12.2026: «Развёртка 1601 точка · ПЧ 1 кГц · −5 дБм» — the IF bandwidth and the power come from the
+    calibration row the file names («check=<id>»); without one only the points are printed, nothing assumed."""
+    from app.modules.production.instrument_passport_sheet import calibration_check_id
+
+    check = "0f8e7a5c-1b2d-4c3e-9f00-1234567890ab"
+    header = ("! VNA serial=22090017; ACM serial=26140008\n"
+              f"! Operator=Васильев Артемий; tool=ERP bench session 1; calibration=2026-12-04T07:08:00+00:00; check={check}; "
+              "load_check=None\n! Raw=ERP command 1; captured=2026-12-04T11:40:00+00:00\n")
+    data = characterization(measured_file(header=header, name="Замер ВАЦ S50180, АКМ, 04.12.2026, СИ.034.s2p"))
+    assert calibration_check_id(data) == check
+    profile = "ОТК — переход; 1 МГц – 18 ГГц, 1601 т., ПЧ 1000 Гц, -5 дБм"
+    text = _pdf_text(passport_pdf(instrument(), rf(), data, generated=datetime(2026, 12, 4, 14, 51),
+                                  calibration_profile=profile))
+    assert "Развёртка 2 точки · ПЧ 1 кГц · −5 дБм" in text
+    assert "(k = 2)" not in text    # the maker's error limit, no coverage factor stated (СТО ФРАК-002 п. 4.4)
+    bare = _pdf_text(passport_pdf(instrument(), rf(), data, generated=datetime(2026, 12, 4, 14, 51)))
+    assert "Развёртка 2 точки" in bare and "дБм" not in bare and "ПЧ" not in bare
+    old = characterization(measured_file(header=header.replace(f"check={check}; ", "check=; ")))
+    assert calibration_check_id(old) == "" and calibration_check_id(None) == ""
+
+
 def test_chart_scales_follow_the_data_and_the_norm():
     measured = characterization(measured_file())   # VSWR 1,02–1,04, |S21| 0,98–0,99
     norm = norm_for("", "", rf())                    # /55: 1,05 + 0,005·F from 0,5 GHz; loss 0,03·√F
