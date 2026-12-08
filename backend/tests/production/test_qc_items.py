@@ -17,7 +17,7 @@ from app.modules.production.infrastructure import (
     ProductionQcReviewRow,
     ProductionSerialRow,
 )
-from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_checklist, number_text
+from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_checklist, checklist_points, is_executor_control, number_text
 from app.modules.production.traceability import BoxStatus, ProductionBox
 from tests.production.test_api import production_api  # noqa: F401
 from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _both, _instrument, _launch
@@ -170,6 +170,9 @@ def test_a_handed_box_opens_its_items_and_the_board_keeps_the_rest_out(productio
     assert card["machine"]["link"].startswith("?section=machines&tab=vna&otk_serial=")
     # Карточка задания: все изделия плиткой — сданные «Ждёт ОТК», третье ещё не сдано; норма, ход замеров, номера.
     task_card = client.get(f"/api/production/qc/tasks/{task['id']}").json()
+    assert card["nav"] == {"prev": None, "next": {"serial_id": waiting[1]["serial_id"], "short": waiting[1]["short"]},
+                           "index": 1, "total": 3, "next_waiting": {"serial_id": waiting[1]["serial_id"], "short": waiting[1]["short"]}}
+    assert card["executor_points"] == [] and all(isinstance(check["points"], list) and check["points"] for check in card["checks"])
     assert [(item["position"], item["state"], item["in_qc"], item["in_sample"]) for item in task_card["items"]] == [
         (1, "waiting", True, True), (2, "waiting", True, True), (3, "idle", False, True)]
     assert task_card["items_mode"] is True and task_card["norm"]["vswr_max"] == 1.35 and task_card["without_numbers"] == 0
@@ -397,3 +400,48 @@ def test_checklist_criterion_lists_a_repeated_operation_step_once():
     row = next(item for item in build_checklist(ChecklistFacts(checks=(visual,))) if item.kind == "visual")
     assert row.criterion == "Проверить пайку под лупой; Флюса нет"
     assert "3" in row.source and "7" in row.source
+
+
+def test_executor_controls_leave_the_otk_points_and_are_listed_apart():
+    # 831К-подобные шаги ЭТК: контроль исполнителя (пробные образцы, «исполнителем — 100 %», «через каждые 50 шт.», первая
+    # сборка партии) ОТК не повторяет; шаг с «;» внутри остаётся одним пунктом.
+    executor = ["Проверить с лупой пробные образцы: рез ровный",
+                "Проверить каждое паяное соединение (исполнителем — 100 %): галтель вогнутая",
+                "Контролировать исполнителем длину через каждые 50 шт., после замены бухты",
+                "Измерить штангенциркулем гильзу — на первой сборке партии и далее через каждые 50–100 шт.",
+                "Проверить длину L пробных образцов (тестовый рез) линейкой"]
+    assert all(is_executor_control(text) for text in executor)
+    assert not is_executor_control("Проверить диэлектрик кабеля: оплавления и вспучивания нет.")
+    # «Пробник» (прозвонка) — проверка ОТК, не пробный образец исполнителя.
+    assert not is_executor_control("Прозвонить цепи пробником: обрыва и КЗ нет")
+    assert not is_executor_control("Проверить пробником мультиметра каждую цепь")
+    visual = {"kind": "visual", "title": "Внешний осмотр", "method": "", "tools": ["Лупа 4×"], "items": [
+        {"operation": "1. Резка", "text": executor[0], "tolerance": ""},
+        {"operation": "3. Пайка", "text": "Диэлектрик без порезов; экран без бахромы", "tolerance": ""},
+        {"operation": "7. Пайка", "text": "Диэлектрик без порезов; экран без бахромы", "tolerance": ""},
+        {"operation": "3. Пайка", "text": executor[1], "tolerance": ""},
+        {"operation": "8. Пайка", "text": "Гильза не проворачивается от руки", "tolerance": ""}]}
+    dimensions = {"kind": "dimensions", "title": "Размеры", "method": "", "tools": ["Рулетка"], "items": [
+        {"operation": "1. Резка", "text": executor[2], "tolerance": "по КД"},
+        {"operation": "5. Обжим", "text": executor[3], "tolerance": "HEX 5,41 мм"},
+        {"operation": "1. Резка", "text": executor[4], "tolerance": "±5 мм"},
+        {"operation": "1. Резка", "text": "Длина отрезка", "tolerance": "500 ± 5 мм"}]}
+    facts = ChecklistFacts(checks=(visual, dimensions), length_mm=500)
+    rows = build_checklist(facts)
+    # Один шаг — один пункт (по «;» не режется), повтор двух концов — один раз; в критерии нет контроля исполнителя.
+    assert rows[0].criterion == "Диэлектрик без порезов; экран без бахромы; Гильза не проворачивается от руки"
+    assert rows[1].criterion == "Длина отрезка 500 ± 5 мм"
+    assert rows[0].source.startswith("ЭТК оп. 3, 7, 8") and "оп. 1" not in rows[0].source
+    points = checklist_points(facts)
+    assert points.by_kind["visual"] == ["Диэлектрик без порезов; экран без бахромы", "Гильза не проворачивается от руки"]
+    assert points.by_kind["dimensions"] == ["Длина отрезка 500 ± 5 мм"]
+    assert points.executor == [executor[0], executor[1], f"{executor[2]} по КД", f"{executor[3]} HEX 5,41 мм",
+                               f"{executor[4]} ±5 мм"]
+
+
+def test_a_check_with_only_executor_steps_falls_back_to_the_default_points():
+    visual = {"kind": "visual", "title": "Внешний осмотр", "method": "", "tools": [],
+              "items": [{"operation": "2. Пайка", "text": "Проверить пробные образцы", "tolerance": ""}]}
+    facts = ChecklistFacts(checks=(visual,))
+    assert checklist_points(facts).by_kind["visual"] == ["без типовых дефектов операций по СТО"]
+    assert checklist_points(facts).executor == ["Проверить пробные образцы"]
