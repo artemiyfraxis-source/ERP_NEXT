@@ -18,7 +18,7 @@ const COAX: RegistryGroup = {
   tasks: [{ id: "t1", number: "ПЗ-000123", quantity: 3, cancelled: false }], quantity: 3, items: 3,
   counts: counts({ "В работе": 2, "Принято ОТК": 1 }), numbered: 3, measured: 1, passed: 1, passports: 1,
   controls: ["vswr"], date_from: "2026-11-30", date_to: "2026-12-01", last: "2026-12-01T10:00:00+00:00", cancelled: false,
-  no_serials: false, unnumbered: 0, no_qc: 0, goods: null,
+  no_serials: false, unnumbered: 0, archive: 0, no_qc: 0, goods: null,
 };
 const HARNESS: RegistryGroup = {
   ...COAX, key: "713К.4␟КБ2", project: "713К.4", item: "КБ2", name: "Жгут питания", controls: ["visual", "continuity"],
@@ -28,7 +28,7 @@ const HARNESS: RegistryGroup = {
 
 const ITEM: RegistryItem = {
   serial_id: "s1", factory_number: "FRX.591К.3.КБ1.1", position: 1, project: "591К.3", item: "КБ1", name: COAX.name,
-  task_id: "t1", task_number: "ПЗ-000123", task_cancelled: false, etk_revision: 4, status: "Принято ОТК", stored_status: "Принято ОТК", derived: false, no_qc: false, date: "2026-12-01",
+  task_id: "t1", task_number: "ПЗ-000123", task_cancelled: false, archive: false, etk_revision: 4, status: "Принято ОТК", stored_status: "Принято ОТК", derived: false, no_qc: false, date: "2026-12-01",
   checks: { visual: { result: "ok", value: "", checked_by: "Иванова А. А.", checked_at: "2026-12-01T09:00:00+03:00" } },
   vswr: { max_vswr: 1.27, max_vswr_mhz: 2400, norm: 1.3, verdict: "pass", verdict_name: "Годно", loss_db: 0.62, loss_norm_db: 2.4,
     loss_verdict: "pass", loss_verdict_name: "Годно", measured_at: "2026-12-01T09:00:00+03:00" },
@@ -68,8 +68,8 @@ function serve(calls: string[] = []) {
     if (path.startsWith("/api/production/registry/kb")) {
       const coax = path.includes("item=КБ1");
       const card: KbCard = coax
-        ? { ...COAX, shown: 1, plan_error: "", plan: COAX_PLAN, columns: ["visual", "vswr", "passport"], rows: [ITEM] }
-        : { ...HARNESS, shown: 2, plan_error: "", plan: HARNESS_PLAN, columns: ["visual", "continuity"],
+        ? { ...COAX, shown: 1, offset: 0, limit: 200, plan_error: "", plan: COAX_PLAN, columns: ["visual", "vswr", "passport"], rows: [ITEM] }
+        : { ...HARNESS, shown: 2, offset: 0, limit: 200, plan_error: "", plan: HARNESS_PLAN, columns: ["visual", "continuity"],
           rows: [{ ...ITEM, serial_id: "s9", factory_number: "FRX.713К.4.КБ2.1", item: "КБ2", vswr: null, passport: null,
             checks: { visual: ITEM.checks.visual, continuity: { result: "fail", value: "обрыв цепи 3", checked_by: "Иванова А. А.", checked_at: null } } }] };
       return json(card);
@@ -196,7 +196,7 @@ it("shows the КБ without a plan when the ETK plan could not be built", async (
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path.startsWith("/api/production/registry/kb")) {
-      return json({ ...COAX, shown: 3, plan: null, plan_error: "план ОТК задания ПЗ-000123 не собран: справочник недоступен",
+      return json({ ...COAX, shown: 3, offset: 0, limit: 200, plan: null, plan_error: "план ОТК задания ПЗ-000123 не собран: справочник недоступен",
         columns: ["vswr"], rows: [ITEM] } satisfies KbCard);
     }
     return json(page([COAX]));
@@ -250,7 +250,7 @@ it("shows Брак and Доработка columns once some КБ has such items"
 it("opens the card of a КБ without serials with the warehouse figures instead of items", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input).startsWith("/api/production/registry/kb")) {
-      return json({ ...BARE, shown: 0, plan: null, plan_error: "", columns: [], rows: [] } satisfies KbCard);
+      return json({ ...BARE, shown: 0, offset: 0, limit: 200, plan: null, plan_error: "", columns: [], rows: [] } satisfies KbCard);
     }
     return json(page([BARE]));
   });
@@ -266,11 +266,79 @@ it("opens the card of a КБ without serials with the warehouse figures instead 
 it("marks a shipped item without a QC decision", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input).startsWith("/api/production/registry/kb")) {
-      return json({ ...COAX, shown: 1, plan: null, plan_error: "", columns: [], rows: [{ ...ITEM, status: "Отгружено", stored_status: "В работе", derived: true, no_qc: true, qc: null }] } satisfies KbCard);
+      return json({ ...COAX, shown: 1, offset: 0, limit: 200, plan: null, plan_error: "", columns: [], rows: [{ ...ITEM, status: "Отгружено", stored_status: "В работе", derived: true, no_qc: true, qc: null }] } satisfies KbCard);
     }
     return json(page([COAX]));
   });
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   expect(await screen.findByText("Отгружено · без ОТК")).toBeInTheDocument();
+});
+
+const ARCHIVE_ROW: RegistryItem = {
+  ...ITEM, serial_id: "a1", factory_number: "FRX.591К.3.КБ1.9", position: 9, task_id: "", task_number: "", archive: true, etk_revision: null,
+  status: "Отгружено", stored_status: "Отгружено", derived: true, no_qc: true, checks: {}, vswr: null, qc: null, passport: null, box: null,
+};
+
+it("tags a КБ whose numbers were assigned in ERP after shipment, and marks «без номеров» only without any", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(page([{ ...COAX, archive: 1200, numbered: 1203 }, BARE])));
+  render(<ProductionRegistry />);
+  const row = (await screen.findByText("Кабель ВЧ RG-316, SMA–SMA")).closest("tr")!;
+  const tag = within(row).getByText(/номера в ERP: 1\s?200/);
+  expect(tag).toHaveAttribute("title", "Номера присвоены в ERP после отгрузки, на изделиях не нанесены");
+  expect(row).not.toHaveTextContent("без номеров");
+  expect(screen.getByText("Шлейф без номеров").closest("tr")).toHaveTextContent("без номеров");
+});
+
+it("shows an archive row with its number and status, «присвоен в ERP» instead of a task, and does not open the QC window", async () => {
+  const calls = serve();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = decodeURIComponent(String(input));
+    calls.push(path);
+    if (path.startsWith("/api/production/registry/kb")) {
+      return json({ ...COAX, archive: 1, shown: 2, offset: 0, limit: 200, plan: COAX_PLAN, plan_error: "", columns: ["visual", "vswr", "passport"], rows: [ITEM, ARCHIVE_ROW] } satisfies KbCard);
+    }
+    return json(page([{ ...COAX, archive: 1 }]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const items = await screen.findByRole("region", { name: "Изделия КБ КБ1" });
+  const row = within(items).getByText("FRX.591К.3.КБ1.9").closest("tr")!;
+  expect(row).toHaveTextContent("присвоен в ERP");
+  expect(row).toHaveClass("reg-archive");
+  expect(row).not.toHaveAttribute("title");
+  fireEvent.click(row);
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(calls.filter((path) => path.includes("/qc/"))).toHaveLength(0);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  // Обычная строка того же КБ по-прежнему открывает ОТК.
+  expect(within(items).getByText("FRX.591К.3.КБ1.1").closest("tr")).toHaveAttribute("title", expect.stringContaining("Карточка ОТК изделия"));
+});
+
+it("pages a big КБ card: shows «Показано … из …», appends the next page and caches by offset", async () => {
+  const calls: string[] = [];
+  const many = (from: number, n: number) => Array.from({ length: n }, (_, index) => ({ ...ITEM, serial_id: `p${from + index}`, factory_number: `FRX.591К.3.КБ1.${from + index}`, position: from + index }));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = decodeURIComponent(String(input));
+    calls.push(path);
+    if (path.startsWith("/api/production/registry/kb")) {
+      const offset = Number(new URL(path, "http://x").searchParams.get("offset") ?? 0);
+      return json({ ...COAX, items: 350000, shown: 350000, offset, limit: 200, plan: COAX_PLAN, plan_error: "", columns: ["visual"], rows: many(offset + 1, 200) } satisfies KbCard);
+    }
+    return json(page([{ ...COAX, items: 350000 }]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  expect(await screen.findByText(/Показано 200 из 350\s?000/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Показать ещё 200" }));
+  expect(await screen.findByText(/Показано 400 из 350\s?000/)).toBeInTheDocument();
+  expect(screen.getByText(/текущая страница|текущую страницу/)).toBeInTheDocument();
+  // Окно «Карточка» берёт обе страницы из кэша: первая — тот же запрос, вторая — новый запрос со смещением 200.
+  fireEvent.click(screen.getByRole("button", { name: "Карточка КБ 591К.3 · КБ1" }));
+  await screen.findByRole("dialog", { name: "КБ КБ1 · 591К.3" });
+  const kb = calls.filter((path) => path.startsWith("/api/production/registry/kb"));
+  expect(kb).toHaveLength(2);
+  expect(kb[0]).toContain("limit=200");
+  expect(kb[0]).not.toContain("offset=");
+  expect(kb[1]).toContain("offset=200");
 });
