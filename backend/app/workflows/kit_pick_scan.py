@@ -6,26 +6,34 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
-from app.modules.fulfillment.application import kit_key
+from app.modules.fulfillment.application import (
+    free_for_project,
+    kit_key,
+    kit_lot_refusal,
+    project_reserve_by_lot,
+)
 from app.modules.fulfillment.domain import project_of
 from app.modules.fulfillment.pick_scan import (
     PickLotCommand,
     PickScanRefused,
     PickScanResult,
+    _item,
     choose_position,
     pick_lot,
     project_requests,
+    same_lot_unit,
+    unit_mismatch,
 )
 from app.modules.procurement.domain import project_key
 from app.modules.production.plan import kit_stage_key
-from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.warehouse.scan import lot_matches, parse_scan
 from app.shared.identity import Actor
 
-from .kit_start import kit_starts
+from .kit_start import kit_starts_many
 
 
 def scanned_lots(uow, code: str) -> list[StockLot]:
@@ -47,25 +55,44 @@ def scanned_lots(uow, code: str) -> list[StockLot]:
     return with_stock
 
 
+def _single_lot(lots: list[StockLot], refusal: Callable[[StockLot], str | None]) -> StockLot:
+    """Выдаваемая партия скана: не выдаваемые пакеты (удержание, карантин, срок, чужое давальческое) пропускаются;
+    не осталось ни одного — отказ с причиной первого, несколько выдаваемых пакетов — нужен скан этикетки пакета."""
+    reasons = [(lot, refusal(lot)) for lot in lots]
+    usable = [lot for lot, reason in reasons if reason is None]
+    if not usable:
+        lot, reason = reasons[0]
+        code = f"{lot.grn} {lot.package}".strip()
+        raise PickScanRefused(f"{code}: {reason} — подберите вручную")
+    if len(usable) > 1:
+        packages = ", ".join(lot.package or "—" for lot in usable)
+        raise PickScanRefused(
+            f"У ГРН {usable[0].grn} несколько пакетов ({packages}) — отсканируй этикетку пакета или подбери вручную"
+        )
+    return usable[0]
+
+
+def _issuable(on_date: date) -> Callable[[StockLot], str | None]:
+    """Партия выдаётся хоть какому-то проекту (без проверки владельца давальческого — её делает выбор проекта)."""
+    def refusal(lot: StockLot) -> str | None:
+        try:
+            lot.assert_issuable(on_date=on_date)
+        except WarehouseValidationError as error:
+            return str(error)
+        return None
+    return refusal
+
+
 def pick_scan(
     project: str, code: str, actor: Actor, now: datetime, uow_factory: Callable[[], object],
     versions: Mapping[UUID, int] | None = None,
 ) -> PickScanResult:
-    """Скан → партия → резерв под ждущую позицию проекта (`pick_lot`). ГРН без пакета, у которого несколько пакетов
-    с остатком, — отказ: нужен скан этикетки пакета."""
+    """Скан в окне проекта → партия → резерв под ждущую позицию проекта (`pick_lot`). `versions` — заявки этого проекта,
+    которые показывало окно (чужие не сверяются)."""
     with uow_factory() as uow:
-        lot = _single_lot(scanned_lots(uow, code))
+        lot = _single_lot(scanned_lots(uow, code), lambda lot: kit_lot_refusal(lot, project, uow, now.date()))
     return pick_lot(PickLotCommand(project=project, lot_id=lot.id, actor=actor, now=now, versions=versions),
                     uow_factory)
-
-
-def _single_lot(lots: list[StockLot]) -> StockLot:
-    if len(lots) > 1:
-        packages = ", ".join(lot.package or "—" for lot in lots)
-        raise PickScanRefused(
-            f"У ГРН {lots[0].grn} несколько пакетов ({packages}) — отсканируй этикетку пакета или подбери вручную"
-        )
-    return lots[0]
 
 
 def _project_order(project: str) -> tuple:
@@ -76,47 +103,58 @@ def _project_order(project: str) -> tuple:
     )
 
 
-def scan_project(lot: StockLot, requests, production_factory: Callable[[], object] | None) -> str:
-    """Проект для скана без выбранного проекта: среди проектов, где партию точно ждёт открытая позиция, — тот, чья
-    ждущая КБ раньше всех уходит в цех (самое раннее `planned_start` живого задания); КБ без плана — в конце, при
-    равенстве — по номеру проекта. Нигде не ждут — отказ «подберите вручную»."""
+def scan_project(uow, lot: StockLot, requests, production_factory: Callable[[], object] | None, on_date: date) -> str:
+    """Проект для скана без выбранного проекта, среди проектов, где партию точно ждёт открытая позиция в той же единице
+    и которым партия выдаётся и хоть что-то из неё свободно:
+    1) проект, который держит или владеет партией («Со склада» или резерв техкарты на ней, давальческое — его);
+    2) чья ждущая КБ раньше всех уходит в цех (самое раннее `planned_start` живого задания; без плана — в конце);
+    3) номер проекта.
+    Нигде не ждут — отказ «подберите вручную» (ждут только в другой единице — отказ про единицу)."""
     by_project: dict[str, list] = {}
     for request in requests:
         project = project_of(request.purpose).strip()
         if project:
             by_project.setdefault(project_key(project), []).append(request)
-    ranked: list[tuple] = []
-    for key, group in by_project.items():
+    candidates: list[tuple[str, list, tuple[str, str], bool]] = []
+    mismatch: str | None = None
+    for group in by_project.values():
         project = project_of(group[0].purpose).strip()
         ordered = project_requests(group, project)
         item = choose_position(lot, ordered)
         if item is None:
+            mismatch = mismatch or unit_mismatch(lot, ordered)
             continue
+        if kit_lot_refusal(lot, project, uow, on_date) is not None:
+            continue
+        held = project_reserve_by_lot(uow, [lot], project)
+        if free_for_project(lot, held) <= 0:
+            continue
+        owns = lot.grn_category == "CSM" and lot.grn_contract_version is not None  # прошёл проверку владельца
         wanted = (item[0].strip().casefold(), item[1].strip().casefold())
-        starts = kit_starts(production_factory, project)
+        candidates.append((project, ordered, wanted, owns or held.get(lot.id, 0) > 0))
+    if not candidates:
+        raise PickScanRefused(mismatch or "Нет позиции под эту партию ни в одном наборе — подберите вручную")
+    starts = kit_starts_many(production_factory, [project for project, *_rest in candidates])
+    ranked: list[tuple] = []
+    for project, ordered, wanted, holds in candidates:
         planned = [
             start.planned_start for request in ordered
-            if any(line.waiting and (str(line.article or "").strip().casefold(), str(line.name or "").strip().casefold())
-                   == wanted for line in request.lines)
+            if any(line.waiting and _item(line) == wanted and same_lot_unit(lot, line) for line in request.lines)
             and (found := kit_key(request.purpose)) is not None
             and (start := starts.get(kit_stage_key(*found))) is not None and start.planned_start is not None
         ]
         earliest = min(planned) if planned else None
-        ranked.append(((earliest is None, earliest or datetime.min, _project_order(project)), project))
-    if not ranked:
-        raise PickScanRefused("Нет позиции под эту партию ни в одном наборе — подберите вручную")
+        ranked.append(((not holds, earliest is None, earliest or datetime.min, _project_order(project)), project))
     return min(ranked, key=lambda pair: pair[0])[1]
 
 
 def pick_scan_any(
     code: str, actor: Actor, now: datetime, uow_factory: Callable[[], object],
-    production_factory: Callable[[], object] | None, versions: Mapping[UUID, int] | None = None,
+    production_factory: Callable[[], object] | None,
 ) -> tuple[str, PickScanResult]:
-    """Скан ГРН с доски без выбранного проекта: партия → проект (`scan_project`) → резерв, как в проектном скане."""
+    """Скан ГРН с доски без выбранного проекта: партия → проект (`scan_project`) → резерв по текущим версиям заявок —
+    скан действует на физическую партию, а не на прежний вид доски."""
     with uow_factory() as uow:
-        lot = _single_lot(scanned_lots(uow, code))
-        requests = list(uow.fulfillment.open_requests())
-    project = scan_project(lot, requests, production_factory)
-    return project, pick_lot(
-        PickLotCommand(project=project, lot_id=lot.id, actor=actor, now=now, versions=versions), uow_factory,
-    )
+        lot = _single_lot(scanned_lots(uow, code), _issuable(now.date()))
+        project = scan_project(uow, lot, list(uow.fulfillment.open_requests()), production_factory, now.date())
+    return project, pick_lot(PickLotCommand(project=project, lot_id=lot.id, actor=actor, now=now), uow_factory)

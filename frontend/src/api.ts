@@ -947,10 +947,16 @@ export interface FulfillmentFound {
 /** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
 export interface FulfillmentScanResult {
   message: string; lot_id: string; grn: string; package: string; article: string; name?: string; request_id?: string; line_id?: string;
-  /** Проект, куда встала партия: приходит от скана с доски (без выбранного проекта), нужен для «отменить скан». */
+  /** Проект, куда встала партия — для «отменить скан». */
   project?: string; kb: string; reserved: string | number;
   remaining: string | number; waiting_kb: string | null; waiting_kb_need: string | number | null; unit: string;
+  /** Привязки скана (с тем, что взято из «Со склада» и резерва техкарты) — отправляются назад без изменений. */
   bindings: unknown[]; versions: Record<string, number>;
+}
+/** «На складе найдено» по проектам доски: счётчики групп и найденные строки (карточка считает свои). */
+export interface FulfillmentFoundBrief {
+  counts: FulfillmentFound["counts"];
+  found: Array<{ line_id: string; request_id: string }>;
 }
 
 export interface FulfillmentReceiver { staff_id?: string | null; name: string }
@@ -4249,12 +4255,13 @@ export const warehouseApi = {
 export const fulfillmentApi = {
   // portalIssueList reads the whole sheet; the API pages by 100, so the screens walk every page (real projects give
   // hundreds of requests — the first page alone lost the rest).
-  list: async () => {
+  // `starts` (доски набора и выдачи): заявки несут «когда в цех» и исполнителя — сервер читает производство только тогда.
+  list: async ({ starts = false }: { starts?: boolean } = {}) => {
     type Page = { requests: FulfillmentRequest[]; next_cursor: string | null; places?: FulfillmentPlaces };
-    const first = await api<Page>("/api/issues");
+    const first = await api<Page>(starts ? "/api/issues?starts=1" : "/api/issues");
     const requests = [...first.requests];
     for (let cursor = first.next_cursor; cursor;) {
-      const page: Page = await api<Page>(`/api/issues?after=${encodeURIComponent(cursor)}`);
+      const page: Page = await api<Page>(`/api/issues?${starts ? "starts=1&" : ""}after=${encodeURIComponent(cursor)}`);
       requests.push(...page.requests);
       cursor = page.next_cursor;
     }
@@ -4296,17 +4303,20 @@ export const fulfillmentApi = {
     }),
   /** «На складе найдено»: позиции проекта по группам (найдено / похожее / нет / набрано) с партиями на полке. */
   found: (project: string) => api<FulfillmentFound>(`/api/issues/projects/${encodeURIComponent(project)}/found`),
+  /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
+  foundMany: (projects: string[], signal?: AbortSignal) =>
+    api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?projects=${encodeURIComponent(projects.join(","))}`, { signal }),
   /** «Скан ГРН»: партия по коду этикетки встаёт в резерв позиции проекта, которой подходит. */
   scanGrn: (project: string, code: string, versions?: Record<string, number>) =>
     api<FulfillmentScanResult>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn`, { method: "POST", body: JSON.stringify({ code, versions }) }),
-  /** «Скан ГРН» с доски: сервер сам выбирает проект, где партию ждут; `project` в ответе — для отмены. */
-  scanGrnAny: (code: string, versions?: Record<string, number>) =>
-    api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code, versions }) }),
+  /** «Скан ГРН» с доски: сервер сам выбирает проект и берёт текущие версии заявок; `project` в ответе — для отмены. */
+  scanGrnAny: (code: string) =>
+    api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code }) }),
   undoScan: (project: string, bindings: unknown[], versions: Record<string, number>) =>
     api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ bindings, versions }) }),
   /** «Набрать найденное» / «Назначить отмеченные»: резерв найденных позиций; без line_ids — всех найденных проекта. */
   bindFound: (project: string, lineIds?: string[], versions?: Record<string, number>) =>
-    api<{ reserved_positions: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/bind-found`, {
+    api<{ reserved_positions: number; partial_positions?: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/bind-found`, {
       method: "POST", body: JSON.stringify({ line_ids: lineIds, versions }),
     }),
   printSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/print`),

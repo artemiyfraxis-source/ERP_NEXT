@@ -497,7 +497,7 @@ it("opens native production fulfillment at the issues route", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/auth/me") return json(as("foreman", { fulfillment: "view" }));
-    if (path === "/api/issues") return json({ requests: [], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [], next_cursor: null });
     throw new Error(`Unexpected request: ${path}`);
   });
 
@@ -836,7 +836,7 @@ it("NAV-1: handout is its own route and shows only requests waiting for the shop
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/auth/me") return json(as("foreman", { handout: "view" }));
-    if (path === "/api/issues") return json({ requests: [
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       { ...base, id: "i1", number: "FRX-ISS-1", status: "Новая" },
       // The handout screen opens on «Укомплектован» + «КБ Возвращена» (owner, 10.10.2026).
       { ...base, id: "i2", number: "FRX-ISS-2", status: "Укомплектован" },

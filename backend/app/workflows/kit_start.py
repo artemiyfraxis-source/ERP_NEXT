@@ -61,36 +61,36 @@ def earliest_starts(tasks: Iterable[ProductionTask], names: Mapping[UUID, str]) 
     return result
 
 
-def kit_starts(production_factory: Callable[[], object] | None, project: str) -> dict[str, KitStart]:
-    """Одно чтение на проект через фабрику производства (`production_read_uow_factory`); без фабрики или проекта —
-    пусто."""
-    if not callable(production_factory) or not str(project or "").strip():
+def kit_starts_many(production_factory: Callable[[], object] | None, projects: Iterable[str]) -> dict[str, KitStart]:
+    """Одно чтение производства на все проекты (`production_read_uow_factory`): задания по проектам, ФИО исполнителей
+    одним запросом. Без фабрики или проектов — пусто."""
+    wanted = list(dict.fromkeys(str(project or "").strip() for project in projects if str(project or "").strip()))
+    if not callable(production_factory) or not wanted:
         return {}
     with production_factory() as uow:
-        tasks = uow.production.for_project(project)
+        tasks = [task for project in wanted for task in uow.production.for_project(project)]
         executors = {
             found[1] for task in tasks
-            if task.status is ProductionStatus.RUNNING and (found := task_start(task)) is not None
+            if task.status is ProductionStatus.RUNNING and (found := task_start(task)) is not None and found[1]
         }
-        names: dict[UUID, str] = {}
-        for operator_id in executors:
-            operator = uow.operators.get(operator_id)
-            if operator is not None:
-                names[operator_id] = operator.name
+        names = uow.operators.names(executors) if executors else {}
         return earliest_starts(tasks, names)
+
+
+def kit_starts(production_factory: Callable[[], object] | None, project: str) -> dict[str, KitStart]:
+    """Один проект (`kit_starts_many`)."""
+    return kit_starts_many(production_factory, [project])
 
 
 def starts_for_requests(
     requests: Iterable[FulfillmentRequest], production_factory: Callable[[], object] | None,
 ) -> dict[UUID, KitStart | None]:
-    """Заявка → когда её КБ уходит в цех; одно чтение `kit_starts` на проект страницы, не на заявку. Заявка без проекта
-    или КБ, КБ без живых заданий, нет фабрики производства — None."""
+    """Заявка → когда её КБ уходит в цех; одно чтение производства на всю страницу (`kit_starts_many`). Заявка без
+    проекта или КБ, КБ без живых заданий, нет фабрики производства — None."""
     keys: dict[UUID, str | None] = {}
     for request in requests:
         key = kit_key(request.purpose)
         keys[request.id] = kit_stage_key(*key) if key else None
     projects = sorted({key.split("|", 1)[0] for key in keys.values() if key})
-    starts: dict[str, KitStart] = {}
-    for project in projects:
-        starts.update(kit_starts(production_factory, project))
+    starts = kit_starts_many(production_factory, projects)
     return {request_id: starts.get(key) if key else None for request_id, key in keys.items()}

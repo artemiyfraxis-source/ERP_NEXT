@@ -234,7 +234,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     setError("");
     try {
       const [requestResult, lotResult] = await Promise.all([
-        fulfillmentApi.list(),
+        fulfillmentApi.list({ starts: mode === "pick" || mode === "give" }),
         canEdit ? fulfillmentApi.lots() : Promise.resolve({ lots: [] }),
       ]);
       setRequests(requestResult.requests);

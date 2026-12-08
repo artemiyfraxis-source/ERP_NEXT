@@ -134,7 +134,7 @@ def test_list_carries_workshop_start_and_executor_per_kb(env):
     task = _launch(sessions, "КБ1", datetime(2026, 12, 10, 8), anna)
     unplanned = _launch(sessions, "КБ2", None)
 
-    response = client.get("/api/issues")
+    response = client.get("/api/issues", params={"starts": 1})
 
     assert response.status_code == 200, response.text
     by_id = {item["id"]: item for item in response.json()["requests"]}
@@ -147,6 +147,9 @@ def test_list_carries_workshop_start_and_executor_per_kb(env):
     }
     assert by_id[second["id"]]["executor"] is None
     assert (by_id[third["id"]]["workshop_start"], by_id[third["id"]]["executor"]) == (None, None)
+    # Without starts=1 production is not read for «когда в цех»: the fields are absent.
+    plain = client.get("/api/issues").json()["requests"]
+    assert all("workshop_start" not in item and "executor" not in item for item in plain)
 
 
 def test_list_without_production_has_null_start(env):
@@ -154,7 +157,7 @@ def test_list_without_production_has_null_start(env):
     kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
     app.state.production_read_uow_factory = None
 
-    result = client.get("/api/issues").json()["requests"][0]
+    result = client.get("/api/issues", params={"starts": 1}).json()["requests"][0]
 
     assert (result["workshop_start"], result["executor"]) == (None, None)
 
@@ -212,7 +215,8 @@ def test_scan_reserves_and_returns_bindings_the_client_can_send_back(env):
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["message"] == "FRX.26.0000011 → КБ1, КБ2: зарезервировано 50 шт."
+    assert body["message"] == "FRX.26.0000011 → 728К.2 КБ1, КБ2: 50 шт"
+    assert body["project"] == PROJECT
     assert (body["lot_id"], body["grn"], body["package"], body["article"], body["kb"]) == (
         str(item.id), "FRX.26.0000011", "", ARTICLE, "КБ1",
     )
@@ -220,7 +224,10 @@ def test_scan_reserves_and_returns_bindings_the_client_can_send_back(env):
         "50", "0", "", "0", "шт",
     )
     assert [binding["kb"] for binding in body["bindings"]] == ["КБ1", "КБ2"]
-    assert set(body["bindings"][0]) == {"request_id", "number", "kb", "line_id", "lot_id", "grn", "quantity", "off_book"}
+    assert set(body["bindings"][0]) == {
+        "request_id", "number", "kb", "line_id", "lot_id", "grn", "quantity", "off_book", "taken",
+    }
+    assert body["bindings"][0]["taken"] == []
     assert body["versions"] == {first["id"]: first["version"] + 1, second["id"]: second["version"] + 1}
     assert reserved_on(factory, item.id) == Decimal("50")
 
@@ -234,7 +241,7 @@ def test_scan_of_a_short_lot_says_what_still_waits(env):
     body = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000012"}).json()
 
     assert (body["reserved"], body["remaining"], body["waiting_kb"], body["waiting_kb_need"]) == ("40", "12", "КБ5", "12")
-    assert body["message"].endswith("КБ5 ждёт ещё 12 шт.")
+    assert body["message"] == "FRX.26.0000012 → 728К.2 КБ1, КБ5: 40 шт; КБ5 ждёт ещё 12"
 
 
 @pytest.mark.parametrize(("code", "text"), [
@@ -362,7 +369,7 @@ def test_bind_found_reserves_every_found_position_in_one_go(env):
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["reserved_positions"] == 3
+    assert (body["reserved_positions"], body["partial_positions"]) == (3, 0)
     assert {request["id"] for request in body["requests"]} == {first["id"], second["id"]}
     assert all(request["version"] == 2 and "workshop_start" in request for request in body["requests"])
     assert (reserved_on(factory, contact.id), reserved_on(factory, pin.id)) == (Decimal("30"), Decimal("15"))
@@ -419,7 +426,7 @@ def test_bind_found_with_nothing_found_is_422(env):
     client, _factory, _sessions = env
     kit(client, "КБ1", ("NONE-1", "Нечто", "5"))
 
-    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={})
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={"versions": _board(client)})
 
     assert response.status_code == 422
     assert "набирать нечего" in response.json()["detail"]

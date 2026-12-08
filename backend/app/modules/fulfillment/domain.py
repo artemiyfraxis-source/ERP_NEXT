@@ -1532,3 +1532,20 @@ class KitReserve:
             consumed_by=", ".join(numbers),
             version=self.version + 1,
         )
+
+    def give_back(self, quantity: Decimal, request_number: str) -> KitReserve:
+        """The kit line that took `quantity` over (`consume`) lets it go — «отменить скан»: the techcard holds it
+        again. Only what that request consumed comes back, and never onto a released reserve."""
+        amount = _positive(quantity, "Возврат в резерв техкарты")
+        if self.released_at is not None:
+            raise FulfillmentValidationError("Резерв техкарты уже снят — вернуть в него нельзя")
+        if amount > self.consumed or request_number not in self.consumed_by.split(", "):
+            raise FulfillmentValidationError("Заявка не брала столько из резерва техкарты")
+        consumed = self.consumed - amount
+        return replace(
+            self,
+            quantity=self.quantity + amount,
+            consumed=consumed,
+            consumed_by=self.consumed_by if consumed > 0 else "",
+            version=self.version + 1,
+        )

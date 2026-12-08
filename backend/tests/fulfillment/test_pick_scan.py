@@ -1,5 +1,5 @@
 """Набор по скану ГРН на доске комплектов: партия → ждущая позиция проекта с тем же артикулом, КБ по порядку, резерв
-через `bind_project_lots`; нехватка, отказ, кириллица/латиница, поиск по хвосту и отмена через `unbind_lot`."""
+через `bind_project_lots`; нехватка, отказ, кириллица/латиница, поиск по хвосту и отмена одной транзакцией."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -89,7 +89,7 @@ def test_scan_reserves_the_waiting_position_kb_in_order(env):
     assert (result.kb, str(result.request_id)) == ("КБ1", first["id"])
     assert [binding.kb for binding in result.bindings] == ["КБ1", "КБ2"]
     assert (result.reserved, result.remaining, result.waiting_kb) == (Decimal("50"), Decimal("0"), "")
-    assert result.message == "FRX.26.0000001 → КБ1, КБ2: зарезервировано 50 шт."
+    assert result.message == "FRX.26.0000001 → 728К.2 КБ1, КБ2: 50 шт"
     assert reserved_on(factory, item.id) == Decimal("50")
     assert [line.reserved for line in lines_of(factory, second["id"])] == [Decimal("20")]
 
@@ -104,7 +104,7 @@ def test_short_lot_reserves_what_it_has_and_says_what_still_waits(env):
 
     assert (result.reserved, result.remaining) == (Decimal("40"), Decimal("12"))
     assert (result.waiting_kb, result.waiting_kb_need, result.unit) == ("КБ5", Decimal("12"), "шт")
-    assert result.message == "FRX.26.0000002 → КБ1, КБ5: зарезервировано 40 шт. КБ5 ждёт ещё 12 шт."
+    assert result.message == "FRX.26.0000002 → 728К.2 КБ1, КБ5: 40 шт; КБ5 ждёт ещё 12"
     assert reserved_on(factory, item.id) == Decimal("40")
 
 
@@ -117,7 +117,7 @@ def test_short_lot_names_the_project_total_when_several_kb_wait(env):
     result = pick_scan(PROJECT, "FRX.26.0000009", KEEPER, NOW, factory)
 
     assert (result.waiting_kb, result.waiting_kb_need, result.remaining) == ("КБ1", Decimal("5"), Decimal("25"))
-    assert result.message.endswith("КБ1 ждёт ещё 5 шт, всего по проекту не хватает 25 шт.")
+    assert result.message == "FRX.26.0000009 → 728К.2 КБ1: 5 шт; КБ1 ждёт ещё 5, всего не хватает 25"
 
 
 def test_scan_without_a_waiting_position_is_refused_with_manual_pick(env):
@@ -176,7 +176,7 @@ def test_grn_with_several_packages_needs_the_package_label(env):
     result = pick_scan(PROJECT, "FRX.26.0000007 2", KEEPER, NOW, factory)
 
     assert result.lot_id == second.id and result.remaining == Decimal("5")
-    assert result.message.startswith("FRX.26.0000007 2 → КБ1")
+    assert result.message.startswith("FRX.26.0000007 2 → 728К.2 КБ1")
 
 
 @pytest.mark.parametrize(("code", "text"), [
@@ -196,7 +196,7 @@ def test_undo_releases_every_binding_of_the_scan(env):
     item = lot(factory, "FRX.26.0000008", "40")
     result = pick_scan(PROJECT, "FRX.26.0000008", KEEPER, NOW, factory)
 
-    undone = undo_pick(UndoPickCommand(result.bindings, result.versions, KEEPER, NOW), factory)
+    undone = undo_pick(UndoPickCommand(PROJECT, result.bindings, result.versions, KEEPER, NOW), factory)
 
     assert {str(request.id) for request in undone} == {first["id"], second["id"]}
     assert reserved_on(factory, item.id) == Decimal("0")
@@ -212,4 +212,4 @@ def test_undo_refuses_after_the_request_changed(env):
     stale = {request_id: version - 1 for request_id, version in result.versions.items()}
 
     with pytest.raises(ConcurrentFulfillmentUpdate):
-        undo_pick(UndoPickCommand(result.bindings, stale, KEEPER, NOW), factory)
+        undo_pick(UndoPickCommand(PROJECT, result.bindings, stale, KEEPER, NOW), factory)

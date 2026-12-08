@@ -16,7 +16,7 @@ from app.modules.production.application import LaunchProductionCommand, launch_p
 from app.modules.production.domain import PlanResult, ProductionOperation, ProductionStatus, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
 from app.shared.persistence import create_schema
-from app.workflows.kit_start import earliest_starts, kit_starts, task_start
+from app.workflows.kit_start import earliest_starts, kit_starts, kit_starts_many, task_start
 from tests.factories import Actor
 
 NOW = datetime(2026, 12, 8, 9, 0)
@@ -102,9 +102,9 @@ def _user(sessions, name: str):
     return user_id
 
 
-def _launch(sessions, item: str, key: str, start: datetime | None, operator=None, *, cancel=False):
+def _launch(sessions, item: str, key: str, start: datetime | None, operator=None, *, cancel=False, project="180К.11"):
     task = launch_production(LaunchProductionCommand(
-        idempotency_key=key, project="180К.11", item=item, name="Жгут", quantity=5,
+        idempotency_key=key, project=project, item=item, name="Жгут", quantity=5,
         fulfillment_request_id=None, deadline=date(2026, 12, 20), operations=(_operation(1),), actor=MASTER, now=NOW,
     ), SqlAlchemyProductionUnitOfWork(sessions))
     if start is None and not cancel:
@@ -135,3 +135,20 @@ def test_kit_starts_reads_one_project_with_executor_names(sessions):
     assert result["180К.11|КБ2"].planned_start is None
     assert kit_starts(lambda: SqlAlchemyProductionReadUnitOfWork(sessions), "999К.1") == {}
     assert kit_starts(None, "180К.11") == {}
+
+
+def test_kit_starts_many_reads_every_project_in_one_go_with_names_in_one_query(sessions):
+    anna, boris = _user(sessions, "Анна Монтажник"), _user(sessions, "Борис Монтажник")
+    _launch(sessions, "КБ1", "a", datetime(2026, 12, 11, 8), anna)
+    _launch(sessions, "КБ3", "b", datetime(2026, 12, 10, 8), boris, project="900К.1")
+    opened = []
+
+    def factory():
+        opened.append(1)
+        return SqlAlchemyProductionReadUnitOfWork(sessions)
+
+    result = kit_starts_many(factory, ["180К.11", "900К.1", "999К.1", ""])
+
+    assert len(opened) == 1
+    assert (result["180К.11|КБ1"].executor_name, result["900К.1|КБ3"].executor_name) == ("Анна Монтажник", "Борис Монтажник")
+    assert kit_starts_many(factory, []) == {} and len(opened) == 1

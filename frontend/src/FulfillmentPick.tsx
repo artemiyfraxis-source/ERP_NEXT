@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ApiError, failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
+import { ApiError, failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundBrief, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
 import "./fulfillmentBoard.css";
 
@@ -16,69 +16,98 @@ export const qty = (value: string | number | null | undefined) => {
 };
 
 export type FoundCounts = FulfillmentFound["counts"];
+export type BoardFound = Record<string, FulfillmentFoundBrief>;
 
-/** «На складе найдено»: счётчики по видимым проектам, один запрос на проект; после обновления заявок (`stamp`) читаются заново. */
-export function useFoundCounts(projects: string[], enabled: boolean, stamp: unknown) {
-  const [counts, setCounts] = useState<Record<string, FoundCounts>>({});
-  const state = useRef<{ stamp: unknown; done: Set<string> }>({ stamp, done: new Set() });
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+/** Подпись заявок для «найдено»: меняется, только когда меняется набор заявок или их версии (не при новом массиве). */
+export const requestsStamp = (requests: FulfillmentRequest[]) =>
+  requests.map((request) => `${request.id}:${request.version}`).sort().join(",");
+
+/** «На складе найдено» по проектам доски: ОДИН запрос на все проекты (склад читается один раз); перечитывается, когда
+    меняется набор проектов или заявки/их версии (`stamp` — после перезагрузки доски), а не при каждом новом массиве
+    заявок. Устаревший ответ отменяется (AbortController) и не перезаписывает свежий. */
+export function useBoardFound(projects: string[], enabled: boolean, stamp: string) {
+  const [found, setFound] = useState<BoardFound>({});
   const key = projects.join("\n");
   useEffect(() => {
-    if (!enabled) return;
-    if (state.current.stamp !== stamp) state.current = { stamp, done: new Set() };
-    const todo = projects.filter((project) => !state.current.done.has(project));
-    todo.forEach((project) => state.current.done.add(project));
-    void (async () => {
-      for (let at = 0; at < todo.length; at += 4) {
-        await Promise.all(todo.slice(at, at + 4).map((project) => fulfillmentApi.found(project)
-          .then((result) => { if (mounted.current && result?.counts) setCounts((current) => ({ ...current, [project]: result.counts })); })
-          .catch(() => undefined)));
-      }
-    })();
+    if (!enabled || projects.length === 0) { setFound({}); return; }
+    const controller = new AbortController();
+    fulfillmentApi.foundMany(projects, controller.signal)
+      .then((result) => { if (!controller.signal.aborted && result?.projects) setFound(result.projects); })
+      .catch(() => undefined);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, stamp, enabled]);
-  return counts;
+  return found;
 }
 
-/** Поле «Скан ГРН»: код с этикетки → резерв; строка результата с «отменить», ошибка красным под полем. */
+/** Найденные строки карточки: только строки её заявок. */
+export function cardFound(found: BoardFound, project: string, requests: FulfillmentRequest[]) {
+  const ids = new Set(requests.map((request) => request.id));
+  return (found[project]?.found ?? []).filter((item) => ids.has(item.request_id));
+}
+
+/** Поле «Скан ГРН»: код с этикетки → резерв; строка результата с «отменить», ошибка красным под полем. Поле не
+    блокируется и держит фокус: Enter во время запроса ставит код в очередь (текст остаётся в поле) и уходит, как только
+    пришёл ответ; после каждого ответа фокус возвращается в поле, а текст выделен — следующий скан его заменит. */
 export function ScanGrnField({ project, requests, onChanged, compact = false }: {
-  /** Пусто — скан с доски: проект выбирает сервер. */
+  /** Пусто — скан с доски: проект и текущие версии берёт сервер. */
   project?: string; requests: FulfillmentRequest[]; onChanged: () => void | Promise<void>; compact?: boolean;
 }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<FulfillmentScanResult | null>(null);
   const [error, setError] = useState("");
-  async function scan(event: FormEvent) {
-    event.preventDefault();
-    const value = code.trim();
-    if (!value || busy) return;
-    setBusy(true); setError("");
+  const input = useRef<HTMLInputElement>(null);
+  const busyRef = useRef(false);
+  const queued = useRef(false);
+  const codeRef = useRef("");
+  codeRef.current = code;
+  const refocus = () => { input.current?.focus(); input.current?.select(); };
+  async function run(value: string) {
+    busyRef.current = true; setBusy(true); setError("");
     try {
-      const done = project ? await fulfillmentApi.scanGrn(project, value, versionsOf(requests)) : await fulfillmentApi.scanGrnAny(value, versionsOf(requests));
-      setResult(done); setCode("");
+      // Окно проекта сверяет версии своих заявок; доска — нет: скан действует на партию, а не на прежний вид доски.
+      const done = project ? await fulfillmentApi.scanGrn(project, value, versionsOf(requests)) : await fulfillmentApi.scanGrnAny(value);
+      setResult(done);
+      if (codeRef.current.trim() === value) setCode("");
       await onChanged();
     } catch (reason) {
       setResult(null); setError(failureText(reason, "Не удалось поставить ГРН в резерв"));
       if (reason instanceof ApiError && reason.status === 409) await onChanged();
-    } finally { setBusy(false); }
+    } finally {
+      busyRef.current = false; setBusy(false);
+      const next = queued.current ? codeRef.current.trim() : "";
+      queued.current = false;
+      if (next && next !== value) void run(next);
+      else refocus();
+    }
+  }
+  function scan(event: FormEvent) {
+    event.preventDefault();
+    const value = code.trim();
+    if (!value) return;
+    if (busyRef.current) { queued.current = true; return; }
+    void run(value);
   }
   async function undo() {
-    if (!result || busy) return;
-    setBusy(true); setError("");
+    if (!result || busyRef.current) return;
+    busyRef.current = true; setBusy(true); setError("");
     try {
       await fulfillmentApi.undoScan(result.project || project || "", result.bindings, result.versions);
       setResult(null);
       await onChanged();
     } catch (reason) {
       setError(failureText(reason, "Не удалось отменить"));
-    } finally { setBusy(false); }
+      // 409 — скан уже не отменить целиком: строка «отменить» уходит, доска перечитывается.
+      if (reason instanceof ApiError && reason.status === 409) { setResult(null); await onChanged(); }
+    } finally { busyRef.current = false; setBusy(false); refocus(); }
   }
   return <div className={`fb-scan${compact ? " is-compact" : ""}`}>
-    <form className="fb-scan-form" onSubmit={(event) => void scan(event)}>
+    <form className="fb-scan-form" onSubmit={scan}>
       <label><span className="fb-scan-lbl">Скан ГРН</span>
-        <input value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off" disabled={busy} /></label>
+        {/* Поле сканера: пистолет печатает сюда без клика, поэтому фокус сразу в нём. */}
+        <input ref={input} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off"
+          autoFocus aria-busy={busy} /></label>
     </form>
     {result && <div className="fb-scan-res" role="status"><span>{result.message}</span>
       <button type="button" className="link-button" disabled={busy} onClick={() => void undo()}>отменить</button></div>}
@@ -119,7 +148,8 @@ function Section({ tone, title, count, hint, action, children }: {
   </section>;
 }
 
-/** Разделы окна проекта: найдено / похожее или не хватает / нет на складе / набрано / спишется. Отметки только у позиций с партиями. */
+/** Разделы окна проекта: найдено / похожее или не хватает / нет на складе / набрано / спишется. Отметки — только у «найдено»:
+    похожее кладовщик подбирает сам в общей таблице позиций ниже. */
 export function PickSections({ requests, found, busy, canEdit, onBind }: {
   requests: FulfillmentRequest[]; found: FulfillmentFound; busy: boolean; canEdit: boolean; onBind: (lineIds: string[]) => void;
 }) {
@@ -142,7 +172,7 @@ export function PickSections({ requests, found, busy, canEdit, onBind }: {
     .filter((line) => line.lot && Number(line.reserved) > 0)
     .map((line) => ({ id: line.id, place: line.lot!.storage_location, name: line.name, grn: line.lot!.grn, kb: kbName(request), qty: line.reserved, unit: line.unit })))
     .sort((a, b) => a.place.localeCompare(b.place, "ru", { numeric: true }) || kbSort(a.kb, b.kb)), [requests]);
-  const selected = [...groups.found, ...groups.similar].filter((position) => checked.has(position.line_id)).map((position) => position.line_id);
+  const selected = groups.found.filter((position) => checked.has(position.line_id)).map((position) => position.line_id);
   const checkTable = (list: FulfillmentFoundPosition[], rows: (position: FulfillmentFoundPosition) => React.ReactNode, head: React.ReactNode) => {
     const all = list.length > 0 && list.every((position) => checked.has(position.line_id));
     return <table className="grid fb-grid"><thead><tr>
@@ -162,8 +192,9 @@ export function PickSections({ requests, found, busy, canEdit, onBind }: {
     </Section>
     <Section tone="warn" title="Похожее или не хватает" count={groups.similar.length} hint="проверить глазами">
       {groups.similar.length === 0 ? <div className="fb-sec-empty muted">Нет позиций для проверки.</div>
-        : checkTable(groups.similar, (position) => <><Name position={position} /><Need position={position} /><td>{lotText(position)}<small>{placeOf(position)}</small></td>
-          <td className="num">{qty(shelf(position))} {position.unit}</td></>, <><th>Позиция</th><th>Нужно</th><th>Что есть</th><th className="num">На полке</th></>)}
+        : <table className="grid fb-grid"><thead><tr><th>Позиция</th><th>Нужно</th><th>Что есть</th><th className="num">На полке</th></tr></thead>
+          <tbody>{groups.similar.map((position) => <tr key={position.line_id}><Name position={position} /><Need position={position} />
+            <td>{lotText(position)}<small>{placeOf(position)}</small></td><td className="num">{qty(shelf(position))} {position.unit}</td></tr>)}</tbody></table>}
     </Section>
     <Section tone="danger" title="Нет на складе" count={groups.absent.length} hint="снабжение уведомлено">
       {groups.absent.length === 0 ? <div className="fb-sec-empty muted">Всё нужное есть на складе.</div>

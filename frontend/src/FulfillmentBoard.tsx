@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
 import { formatDay, formatDayMonth } from "./format";
@@ -8,7 +8,7 @@ import {
   absentPositions, buildBoard, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, isOverdue, kbList, kbName, kbRow, lastAbsentDay,
   overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
-import { ScanGrnField, useFoundCounts, versionsOf, type FoundCounts } from "./FulfillmentPick";
+import { cardFound, requestsStamp, ScanGrnField, useBoardFound, versionsOf, type BoardFound } from "./FulfillmentPick";
 import "./productionIntake.css";
 import "./fulfillmentBoard.css";
 
@@ -53,8 +53,8 @@ export interface BoardActions {
 }
 interface Ctx extends BoardActions {
   mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean;
-  /** «На складе найдено» по проектам и «Набрать найденное» (резерв найденных позиций проекта). */
-  found: Record<string, FoundCounts>; bindFound: (card: BoardCard) => void;
+  /** «На складе найдено» по проектам доски и «Набрать найденное» (резерв найденных строк карточки). */
+  found: BoardFound; bindFound: (card: BoardCard) => void;
 }
 
 function Bar({ done, absent, total }: { done: number; absent: number; total: number }) {
@@ -119,14 +119,17 @@ function PickRows({ card }: { card: BoardCard }) {
     pills={<>{row.waiting > 0 && <Pill tone="warn">ждут ГРН {row.waiting}</Pill>}{row.absent > 0 && <Pill tone="danger">нет {row.absent}</Pill>}</>} />)}</Rows>;
 }
 
-/** «цех с 08.12» и «на складе найдено 12 из 14 поз.» с кнопкой «Набрать найденное · 12» у карточки набора. */
+/** «цех с 08.12» и «на складе найдено 12 из 14 поз.» с кнопкой «Набрать найденное · 12» у карточки набора. Считаются
+    строки ЭТОЙ карточки: у проекта, разнесённого по колонкам, каждая карточка показывает и набирает только свои КБ. */
 function FoundLine({ card, ctx, more = false }: { card: BoardCard; ctx: Ctx; more?: boolean }) {
   const start = workshopStartOf(card.requests);
-  const counts = ctx.found[card.project];
+  const known = Boolean(ctx.found[card.project]);
+  const found = known ? cardFound(ctx.found, card.project, card.requests).length : 0;
+  const total = card.requests.reduce((sum, request) => sum + (request.lines ?? []).length, 0);
   return <>
     {start && <div className="fb-start">цех с <b>{formatDayMonth(start)}</b></div>}
-    {counts && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? counts.found : `${counts.found} из ${counts.total}`}</b> поз.</div>}
-    {ctx.canEdit && counts && counts.found > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.bindFound(card)}>Набрать найденное · {counts.found}</Act>}
+    {known && ctx.canEdit && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? found : `${found} из ${total}`}</b> поз.</div>}
+    {ctx.canEdit && found > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.bindFound(card)}>Набрать найденное · {found}</Act>}
   </>;
 }
 
@@ -345,23 +348,38 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
     [matched, mode, now]);
   const board = useMemo(() => buildBoard(mode, late ? matched.filter((request) => isOverdue(request, now)) : matched, now), [mode, matched, late, now]);
   const filtered = Boolean(query.trim() || late);
-  // Проекты карточек набора: по ним читается «найдено на складе» (по запросу на проект, не на карточку) и выбирается проект для «Скан ГРН».
-  const pickProjects = useMemo(() => mode !== "pick" ? [] : [...new Set(["notStarted", "picking", "waiting"].flatMap((id) => board[id as ColumnId].map((card) => card.project)).filter(Boolean))].slice(0, 80), [board, mode]);
-  const found = useFoundCounts(pickProjects, mode === "pick" && loaded, requests);
+  // Проекты карточек набора: «найдено на складе» читается одним запросом на все (склад — один раз) и только когда
+  // меняется набор проектов или заявки/их версии — после загрузки или перезагрузки доски, не на каждый новый массив.
+  const pickCards = useMemo(() => mode !== "pick" ? [] : (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => board[id]), [board, mode]);
+  const pickProjects = useMemo(() => [...new Set(pickCards.map((card) => card.project).filter(Boolean))].sort().slice(0, 200), [pickCards]);
+  const stamp = useMemo(() => requestsStamp(pickCards.flatMap((card) => card.requests)), [pickCards]);
+  const found = useBoardFound(pickProjects, mode === "pick" && loaded && canEdit, stamp);
   const [bindError, setBindError] = useState("");
   const [bindBusy, setBindBusy] = useState(false);
   const [bindNote, setBindNote] = useState("");
+  // Строка итога «Набрать найденное» живёт до следующего действия или перезагрузки доски (свою перезагрузку пропускаем).
+  const ownReload = useRef(false);
+  useEffect(() => {
+    if (ownReload.current) { ownReload.current = false; return; }
+    setBindNote(""); setBindError("");
+  }, [stamp]);
+  async function reloadOwn() { ownReload.current = true; await reload?.(); }
   async function bindFound(card: BoardCard) {
     if (bindBusy || !card.project) return;
-    setBindBusy(true); setBindError(""); setBindNote("");
+    // Только строки этой карточки и версии только их заявок: остальные КБ проекта эта кнопка не трогает.
+    const lines = cardFound(found, card.project, card.requests);
+    if (lines.length === 0) return;
+    const ids = new Set(lines.map((item) => item.request_id));
+    ownReload.current = false; setBindBusy(true); setBindError(""); setBindNote("");
     try {
-      const done = await fulfillmentApi.bindFound(card.project, undefined, versionsOf(card.requests));
-      setBindNote(`${card.title}: назначено поз. ${done.reserved_positions}`);
-      await reload?.();
+      const done = await fulfillmentApi.bindFound(card.project, lines.map((item) => item.line_id), versionsOf(card.requests.filter((request) => ids.has(request.id))));
+      await reloadOwn();
+      const partial = done.partial_positions ? `, частично ${done.partial_positions}` : "";
+      setBindNote(`${card.title}: назначено поз. ${done.reserved_positions}${partial}`);
     } catch (reason) {
       // 409 — заявку изменили: причина и перечитанная доска; 422 «нечего набирать» — строка рядом с кнопкой.
+      if (reason instanceof ApiError && reason.status === 409) await reloadOwn();
       setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
-      if (reason instanceof ApiError && reason.status === 409) await reload?.();
     } finally { setBindBusy(false); }
   }
   const ctx: Ctx = { ...actions, mode, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
@@ -374,7 +392,7 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       <button type="button" className={`board-chip${late ? " on" : ""}`} aria-pressed={late} onClick={() => setLate(!late)}>Просрочено {overdue}</button>
       {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setLate(false); }}>Сбросить</button>}
       {mode === "pick" && canEdit && <div className="fb-scan-bar">
-        <ScanGrnField requests={requests} onChanged={async () => { await reload?.(); }} compact />
+        <ScanGrnField requests={requests} onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} compact />
       </div>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
