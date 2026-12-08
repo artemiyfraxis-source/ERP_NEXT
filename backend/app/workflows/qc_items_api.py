@@ -24,7 +24,7 @@ from app.modules.production.api import _box_result, _execution, production_uow_f
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, number_text
+from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
     DecideItemCommand,
@@ -168,15 +168,32 @@ def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdic
 
 
 def _checklist(plan: dict, context: dict, serial: SerialUnit):
+    return build_checklist(_facts(plan, context, serial))
+
+
+def _facts(plan: dict, context: dict, serial: SerialUnit) -> ChecklistFacts:
     document = context["document"]
     coax = coax_config(document)
     vswr = dict(plan["vswr"] or {}, basis=context.get("basis"), source=context.get("source")) if plan["vswr"] else None
-    return build_checklist(ChecklistFacts(
+    return ChecklistFacts(
         checks=plan["checks"], coax=context["coax"], vswr=vswr, position=serial.position, marks=_marks(document),
         factory_number=serial.factory_number if _serial_on_item(document) else None, passport=bool((context.get("control") or {}).get("passport")),
         length_mm=(coax.get("finishedLength") or coax.get("cableLength")) if coax else None,
         otk_sample=context["otk"].in_sample(serial.position) if context.get("otk") is not None else True,
-    ))
+    )
+
+
+def _nav(serials: list[SerialUnit], current: SerialUnit, waiting: list[SerialUnit], project: str) -> dict[str, Any]:
+    """Соседи изделия в задании по позиции для «‹ КБ1.2 · 3 из 4 · КБ1.4 ›» и ближайшее ждущее ОТК (после «Годно»):
+    список изделий задания карточка уже загрузила — лишних запросов нет."""
+    ordered = sorted(serials, key=lambda unit: unit.position)
+    index = next((at for at, unit in enumerate(ordered) if unit.id == current.id), 0)
+    link = lambda unit: None if unit is None else {"serial_id": str(unit.id), "short": short_number(unit, project)}  # noqa: E731
+    others = sorted((unit for unit in waiting if unit.id != current.id), key=lambda unit: unit.position)
+    following = next((unit for unit in others if unit.position > current.position), others[0] if others else None)
+    return {"prev": link(ordered[index - 1]) if index > 0 else None,
+            "next": link(ordered[index + 1]) if index + 1 < len(ordered) else None,
+            "index": index + 1, "total": len(ordered), "next_waiting": link(following)}
 
 
 # --- Ответы -----------------------------------------------------------------------------------------------------------
@@ -548,7 +565,8 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     with factory() as uow:
         reviews = list(uow.qc_reviews.for_serial(serial.id))
         boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
-        queue = task_queue(boxes, uow.serials.list_for_task(task.id), uow.qc_reviews.for_task(task.id))
+        task_serials = list(uow.serials.list_for_task(task.id))
+        queue = task_queue(boxes, task_serials, uow.qc_reviews.for_task(task.id))
         measurements = list(uow.vswr.list_for_serial(serial.id))
         registry = {item.id: item for item in uow.instruments.list()}
     latest = latest_reviews(reviews).get(serial.id)
@@ -575,14 +593,20 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     missing = serial.id in vswr_withheld([serial], {serial.id: latest} if latest is not None else {}, measurements, required)
     item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
                 otk_control=otk.as_json(), vswr_missing=missing)
+    fresh = checklist_points(_facts(plan, context, serial))
+    judged_note = _judged_note(vswr, plan, task)
     return {
+        "nav": _nav(task_serials, serial, list(queue.waiting), task.project),
+        "executor_points": fresh.executor,
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "passport_available": passport_ready(serial, latest, bool(measurements), missing),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
-            "criterion": check.criterion + (_judged_note(vswr, plan, task) if check.kind == "vswr" else ""),
+            "criterion": check.criterion + (judged_note if check.kind == "vswr" else ""),
+            # Пункты ОТК: свежие из ЭТК (kind есть и в записанной попытке); у записанных раньше — по «; » из сохранённого критерия.
+            "points": _check_points(check, fresh.by_kind, judged_note),
             "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
             "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
             "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),
@@ -604,6 +628,15 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         "machine": {"vna": bool(context["coax"]), "analyser_id": analyser,
                     "link": f"?section=machines&tab=vna&otk_serial={serial.factory_number or serial.serial_number}"},
     }
+
+
+def _check_points(check, fresh: Mapping[str, list[str]], judged_note: str) -> list[str]:
+    """Пункты проверки для окна: свежие из ЭТК только пока критерий записанной попытки с ними совпадает (иначе ЭТК
+    поменялась — верим записанному), у записанных раньше — сохранённый критерий, разрезанный по «; »."""
+    points = fresh.get(check.kind)
+    if points and "; ".join(points) == check.criterion:
+        return list(points) + ([judged_note.removeprefix("; ")] if check.kind == "vswr" and judged_note else [])
+    return list(dict.fromkeys(part.strip() for part in check.criterion.split("; ") if part.strip()))
 
 
 class CheckInput(BaseModel):
