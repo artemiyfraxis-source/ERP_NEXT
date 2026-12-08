@@ -327,14 +327,15 @@ def public_passport_pdf(passport: PublicPassport, *, generated: datetime, public
 def passport_pdf(item: MeasurementInstrument, rf: RfDetails, measurement: Characterization | None,
                  *, generated: datetime, card_url: str = "", registry=(), repeats=(),
                  matings_since: int | None = None, concession=None, control: ControlDue | None = None,
-                 matings_now: int | None = None) -> bytes:
+                 matings_now: int | None = None, calibration_profile: str = "") -> bytes:
     """The owner-approved sheet of 04.12.2026 (`instrument_passport_sheet`). `control` — the card's next control with
-    the round counter value (`MatingRepository.control_limit`); `matings_now` — the counter today («сейчас N»)."""
+    the round counter value (`MatingRepository.control_limit`); `matings_now` — the counter today («сейчас N»);
+    `calibration_profile` — the profile text of the calibration journal row the file names (IF bandwidth, power)."""
     from .instrument_passport_sheet import render, sheet
 
     projection = public_passport(item, rf, measurement, registry=registry, repeats=repeats, today=generated.date(),
                                  matings_since=matings_since, concession=concession, control=control)
     data = sheet(item, rf, measurement, projection, generated=generated, card_url=card_url, registry=registry,
-                 matings_now=matings_now)
+                 matings_now=matings_now, calibration_profile=calibration_profile)
     norm = projection.norm_check.norm if projection.norm_check else None
     return render(data, measurement, norm, created=generated)

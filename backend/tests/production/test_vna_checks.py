@@ -173,6 +173,29 @@ def test_database_refuses_a_verdict_that_disagrees_with_numbers(production_api):
         session.flush()
 
 
+def test_passport_reads_the_sweep_profile_of_the_passed_calibration_row_only(production_api):
+    from app.modules.production.vna_check_infrastructure import VnaCheckRepository
+
+    client, _ = production_api
+    vna = UUID(create_vna(client))
+    now = datetime(2026, 12, 4, 7, 8, tzinfo=UTC)
+    profile = "ОТК — переход; 1 МГц – 18 ГГц, 1601 т., ПЧ 1000 Гц, -5 дБм"
+    base = dict(instrument_id=vna, performed_at=now, recorded_at=now, payload_hash="0" * 64, operator="", actor="x",
+                calibration_id="", acm_serial="", profile=profile, reference="", note="", kind="session")
+    passed, failed = uuid4(), uuid4()
+    factory = app.state.production_uow_factory().session_factory
+    with factory() as session:
+        session.add(VnaCheckRow(id=passed, source=f"s-{uuid4()}", passed=True, **base))
+        session.add(VnaCheckRow(id=failed, source=f"s-{uuid4()}", passed=False, confidence_passed=False,
+                                confidence_tx_dev_db=0.5, **base))
+        session.flush()
+        repository = VnaCheckRepository(session)
+        assert repository.calibration_profile(str(passed)) == profile
+        assert repository.calibration_profile(str(failed)) == ""     # a failed calibration measured nothing
+        assert repository.calibration_profile(str(uuid4())) == ""
+        assert repository.calibration_profile("") == "" and repository.calibration_profile("not-an-id") == ""
+
+
 def test_migration_creates_the_journal_with_constraints(tmp_path):
     path = tmp_path / "checks.db"
     config = _config(path)
