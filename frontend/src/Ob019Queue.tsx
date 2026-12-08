@@ -3,7 +3,8 @@ import type { TransferChoice } from "./machineControlApi";
 
 /** «1 Что режем» → «Очередь станка» (макет владельца 08.12.2026): строки групп резки из ЭТК на площадке станка —
  *  группа · проект, провод, длина, зачистка начала / конца, маркировка словами, «сделано X из N шт» с полосой.
- *  Выбор строки только показывает её значения ниже; на станок ничего не уходит до «Записать в станок». */
+ *  Выбор строки только показывает её значения ниже; на станок ничего не уходит до «Записать в станок». Выполненное задание
+ *  («12 из 12») не выбирается — «сделано»; сервер такое задание тоже не записывает. */
 
 const mm = (value: number) => formatNumber(value, { digits: 2, minDigits: 0 });
 const whole = (text: string) => {
@@ -54,18 +55,21 @@ export function Ob019Queue({ choices, choice, onPick, disabled, only }: {
       const done = typeof item.done === "number" ? item.done : null;
       const share = done !== null && total ? Math.min(100, Math.round((done / total) * 100)) : 0;
       const on = item.key === choice;
-      return <label key={item.key} className={`qr${on ? " on" : ""}${disabled ? " is-disabled" : ""}`}>
-        <input type="radio" name="ob019-queue" className="qr-radio" checked={on} disabled={disabled} onChange={() => onPick(item.key)}
+      const finished = done !== null && total !== null && total > 0 && done >= total;
+      const off = disabled || finished;
+      return <label key={item.key} className={`qr${on ? " on" : ""}${off ? " is-disabled" : ""}`}>
+        <input type="radio" name="ob019-queue" className="qr-radio" checked={on} disabled={off} onChange={() => { if (!off) onPick(item.key); }}
           // A checked radio fires no change: a click on the picked row is the way to retry its plan.
-          onClick={() => { if (on) onPick(item.key); }}
-          aria-label={`${item.number} · ${item.project} · ${item.wire} · ${lengthText(item.length_mm)}`} />
+          onClick={() => { if (on && !off) onPick(item.key); }}
+          aria-label={`${item.number} · ${item.project} · ${item.wire} · ${lengthText(item.length_mm)}${finished ? " · сделано" : ""}`} />
         <span className="t">{item.number} · {item.project}</span>
         <span>{item.wire}</span>
         <span className="num tnum">{lengthText(item.length_mm)}</span>
         <span className="num tnum">{stripText(item)}</span>
         <span className="machine-muted">{markingText(item)}</span>
         <span className="done">
-          <span><b className="tnum">{done === null ? EMPTY : formatNumber(done)}</b> <span className="machine-muted">из {item.quantity} шт</span></span>
+          <span><b className="tnum">{done === null ? EMPTY : formatNumber(done)}</b> <span className="machine-muted">из {item.quantity} шт</span>
+            {finished && <span className="tone-ok"> · сделано</span>}</span>
           <span className="qbar" role="progressbar" aria-label="Сделано по группе" aria-valuemin={0} aria-valuemax={total ?? 0} aria-valuenow={done ?? 0}>
             <i style={{ width: `${share}%` }} /></span>
         </span>
