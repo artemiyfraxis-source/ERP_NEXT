@@ -9,6 +9,9 @@ The files contain counts and hashes, not customer/stock payloads. Database URLs 
 Verification covers every pre-existing table, complete material payloads and UUIDs, stock journal
 targets, metadata copies, and frozen archive membership. An application edit after cutover is
 expected to fail this before/after comparison: take evidence before reopening the database.
+
+Retired after 0260 (live «Материалы» rows in `consumable_records`; a move to a material catalog deletes its source
+row instead of archiving it): run it only for the 0181/0183 cutover window on a database below 0260.
 """
 
 from __future__ import annotations

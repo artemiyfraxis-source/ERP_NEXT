@@ -294,6 +294,21 @@ def test_migration_stops_on_a_live_row_with_another_group_or_status_and_changes_
     assert _dump(path, "tech_operation_records") == tech
 
 
+def test_migration_stops_on_a_live_row_with_an_equipment_model_and_changes_nothing(tmp_path, monkeypatch):
+    """The CHECK of 0171 already keeps a model off a non-БД.ОБ row; the guard still refuses one that got past it."""
+    path, config, ids = _seeded(tmp_path, monkeypatch)
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA ignore_check_constraints = ON")
+        connection.execute("UPDATE tech_operation_records SET equipment_model_id = ? WHERE id = ?",
+                           (uuid4().hex, ids["live"][0]))
+    tech = _dump(path, "tech_operation_records")
+    with pytest.raises(RuntimeError, match=rf"0260_consumable_records остановлена, ничего не изменено: у 1 живых строк "
+                                           rf"«Материалы» есть модель .* — {ids['live'][0]}"):
+        command.upgrade(config, AFTER)
+    assert TABLE not in _table_names(path)
+    assert _dump(path, "tech_operation_records") == tech
+
+
 def test_migration_stops_on_a_live_row_outside_the_registry_and_changes_nothing(tmp_path, monkeypatch):
     path, config, ids = _seeded(tmp_path, monkeypatch, stray=True)
     tech = _dump(path, "tech_operation_records")
