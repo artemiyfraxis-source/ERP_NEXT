@@ -33,7 +33,18 @@ export function isJunkColumn<T>(column: DataColumn<T>, rows: T[]): boolean {
 }
 
 /** Список без пустых и одинаковых столбцов. `keep` — ключи, которые остаются всегда; свой столбец («+ Столбец») тоже. */
+// A column once shown in a list stays for the page's life: a fill-down that makes it «одинаковый» must not hide it under
+// the hand that is editing it. Keyed by the list's view key.
+const shownOnce = new Map<string, Set<string>>();
+
 export function dropJunkColumns<T>(columns: DataColumn<T>[], rows: T[], options: { storageKey?: string; keep?: Iterable<string> } = {}): DataColumn<T>[] {
   const keep = new Set(options.keep ?? []);
-  return columns.filter((column) => keep.has(column.key) || column.remove || turnedOn(column, options.storageKey) || !isJunkColumn(column, rows));
+  const seen = options.storageKey ? shownOnce.get(options.storageKey) ?? new Set<string>() : new Set<string>();
+  const shown = columns.filter((column) => keep.has(column.key) || column.remove || seen.has(column.key)
+    || turnedOn(column, options.storageKey) || !isJunkColumn(column, rows));
+  if (options.storageKey && rows.length) {
+    for (const column of shown) seen.add(column.key);
+    shownOnce.set(options.storageKey, seen);
+  }
+  return shown;
 }

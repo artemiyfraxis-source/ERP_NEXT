@@ -5,7 +5,7 @@ import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { coaxShieldKind_ } from "./tcGenLogic";
 import { SortHint, compareNames, compareNumbers, firstNumber } from "./refSort";
-import { vswrBandsLabel } from "./coaxCableCard";
+import { vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 import "./coaxConnectors.css";
 
 /* «База данных → Коаксиальные разъёмы» (owner 13.10.2026): БД.КОАКС — разъёмы базы и 311 разъёмов gsm-repiteri.ru —
@@ -232,7 +232,12 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
     // Частота, КСВ и волновое сопротивление из карточки — одной группой.
     { key: "ghz", title: "Частота, ГГц", hint: "Рабочая частота до, ГГц — из карточки разъёма", numeric: true, value: text("Частота до, ГГц"),
       render: (record) => pick(record.fields, "Частота до, ГГц") ? `до ${pick(record.fields, "Частота до, ГГц")}` : "—", edit: cardCell("Частота до, ГГц") },
-    { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ") },
+    // «КСВН по полосам» не столбец списка (1,3 % разъёмов), но ошибка в его ступенях видна здесь, рядом с КСВ.
+    { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ"),
+      render: (record) => {
+        const problem = vswrBandsProblem(pick(record.fields, BANDS)), value = text("КСВ")(record);
+        return <>{value || "—"}{problem && <span className="tone-warn" role="note" title={problem}> · ступени КСВН по полосам с ошибкой</span>}</>;
+      } },
     { key: "ohm", title: "Ом", hint: "Волновое сопротивление, Ом", value: text("Волновое сопротивление, Ом"), numeric: true, edit: cell("Волновое сопротивление, Ом") },
     { key: "mfr", title: "Производитель", value: (record) => coaxMaker(record.fields), render: (record) => coaxMaker(record.fields) || "—", wrap: true, maxWidth: 120, edit: cell("Производитель") },
     // Свой столбец владельца («+ Столбец») — в конец данных, перед поставкой.
