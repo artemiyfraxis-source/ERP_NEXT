@@ -352,8 +352,9 @@ function RulerCalibration({ profile, online, blocked, onSaved, onReload, onClose
       // A changed offset changes the raster, so the server drops the flag: confirm it in a second save on the new version.
       current = await markingApi.profile(current, { ...geometry, offset_x_mm: x.next, offset_y_mm: y.next }, false, current.name);
       // Each save is kept on screen at once: a failed confirmation must not leave the old version and offset here
-      // (a retry would 409 or add the correction twice).
+      // (a retry would 409 or add the correction twice). The measurement belongs to the old label: measure the next one.
       onSaved(current);
+      setLeft(""); setTop("");
     }
     try { current = await markingApi.profile(current, current.geometry, true, current.name); }
     catch (problem) {
