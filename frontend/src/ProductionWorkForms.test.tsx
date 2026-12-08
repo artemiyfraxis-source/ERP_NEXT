@@ -202,6 +202,8 @@ it.each([
   ["0", "0", "Годные и брак вместе должны быть больше 0"],
   ["40", "0", "Во взятых коробках 37 шт, а сдаёте 40"],
   ["35", "6", "Во взятых коробках 37 шт, а сдаёте 41"],
+  ["1000001", "0", "Не больше 1 000 000 шт за одну сдачу"],
+  ["5", "2 000 000", "Не больше 1 000 000 шт за одну сдачу"],
 ])("годные %s и брак %s отклоняются в окне до запроса", async (good, defect, text) => {
   const { calls } = shop({ limit: "37" });
   render(<ProductionPage principal={fitter} mine />);
@@ -222,6 +224,31 @@ it("больше остатка по этапу — отказ; больше с�
   expect(share.warn).toBe("Больше вашей доли: вам осталось 10 шт");
   expect(handInCheck("1 000", "0", {}).block).toBe("");
   expect(handInCheck("", "0", {}).block).toBe("Введите годные");
+  expect(handInCheck("1 000 000", "0", {}).block).toBe("");
+  expect(handInCheck("1e21", "0", {}).block).toBe("Годные — целое число штук, 0 или больше");
+});
+
+it("409 при живой сессии: окно остаётся, причина — внутри окна", async () => {
+  shop({ post: (path) => path.endsWith("/submit") ? json({ detail: "Конкурентное изменение, обновите данные" }, 409) : null });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Конкурентное изменение, обновите данные");
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Сдать" })).toBeEnabled());
+  expect(screen.getByRole("dialog", { name: "Сдать работу" })).toBe(dialog);
+});
+
+it("пока спрашиваем «Отменить начало?», старый отказ по числам скрыт", async () => {
+  shop();
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "12,5" } });
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Годные — целое число штук");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало" }));
+  expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Нет, вернуться" }));
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Годные — целое число штук");
 });
 
 it("отказ сервера (422) показан внутри окна, а не на странице за ним", async () => {
@@ -299,4 +326,47 @@ it("исправление возвращённой коробки — в окн
   expect(requests).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   expect(screen.queryByRole("dialog", { name: "Исправить коробку" })).not.toBeInTheDocument();
+});
+
+it("409 на «Записать исправление»: окно остаётся с причиной, числа — свежие, повтор идёт с новой версией коробки", async () => {
+  let version = 4;
+  let outputsRead = 0;
+  const returned = () => ({
+    id: "74000000-0000-0000-0000-000000000002", number: "000002-6", code: "614К.1·КБ1·22.09·ОП01·2", version,
+    task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
+    quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
+    created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+  });
+  const posts: Call[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/production/my") return json({ tasks: [task] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned()] });
+    if (path.endsWith("/outputs")) {
+      outputsRead += 1;
+      return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000001", good_quantity: version === 4 ? "30" : "29", defect_quantity: "0",
+        finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null }] });
+    }
+    if (init?.method === "POST") {
+      posts.push({ path, body: JSON.parse(String(init.body)) });
+      if (posts.length === 1) { version = 5; return json({ detail: "Коробку изменили, пока вы правили — обновите данные" }, 409); }
+      return json({ box: { ...returned(), status: "Сдана" } });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исправить" }));
+  const dialog = await screen.findByRole("dialog", { name: "Исправить коробку" });
+  const good = within(dialog).getByLabelText("Годные в коробке 000002-6");
+  await waitFor(() => expect(good).toHaveValue("30"));
+  fireEvent.change(good, { target: { value: "28" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Коробку изменили, пока вы правили");
+  await waitFor(() => expect(outputsRead).toBe(2));
+  await waitFor(() => expect(good).toHaveValue("29"));
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Коробку изменили, пока вы правили");
+  fireEvent.change(good, { target: { value: "28" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].body?.version).toBe(5);
 });

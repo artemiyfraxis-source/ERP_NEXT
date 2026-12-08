@@ -12,7 +12,8 @@
 .mw-alert.error-banner { margin-bottom: 0; }
 .mw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .mw-actions .danger-link { margin-left: auto; padding: 0; }
-.mw-why { font-size: 12px; color: var(--muted-foreground); }
+.mw-why { font-size: 14px; color: var(--muted-foreground); }
+.mw-correct > .mw-alert { margin-top: 12px; }
 .mw-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .mw-confirm > span { flex: 1 1 100%; font-weight: 600; }
 .mw-confirm .danger { color: var(--fg-red-2); }

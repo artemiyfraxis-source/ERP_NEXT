@@ -64,6 +64,8 @@ export function goodPrefill(remaining: string | undefined, inputLimit: string | 
 }
 
 const pcs = (value: number) => String(value).replace(".", ",");
+/** Больше миллиона штук за одну сдачу не бывает (как у ручной выработки на сервере) — и число не уйдёт как «1e+21». */
+const MAX_PIECES = 1_000_000;
 
 /** Целые штуки ≥ 0 из поля («12», «1 000»); пусто — `empty`, иначе null, если это не целое неотрицательное число. */
 function wholePieces(text: string, empty: number | null): number | null {
@@ -80,6 +82,7 @@ export function handInCheck(good: string, defect: string, { limit = null, left =
   if (goodValue === null) return { block: "Годные — целое число штук, 0 или больше", warn: "" };
   const defectValue = wholePieces(defect, 0);
   if (defectValue === null) return { block: "Брак — целое число штук, 0 или больше", warn: "" };
+  if (goodValue > MAX_PIECES || defectValue > MAX_PIECES) return { block: "Не больше 1 000 000 шт за одну сдачу", warn: "" };
   const sum = goodValue + defectValue;
   if (sum <= 0) return { block: "Годные и брак вместе должны быть больше 0", warn: "" };
   if (limit !== null && sum > limit) return { block: `Во взятых коробках ${pcs(limit)} шт, а сдаёте ${pcs(sum)} (годные + брак)`, warn: "" };
@@ -106,7 +109,8 @@ function handInLimits(session: ProductionWorkSession, operation: ProductionOpera
 }
 
 /** Ошибка действия — в самой форме: окно не закрывается, а баннер страницы за затемнением оператор не видит. 409
- *  (сессию закончили в другом месте) уходит и на страницу — она перечитается, и окно сдачи этой сессии закроется. */
+ *  (данные поменялись) — и в окне, и на странице: страница перечитается; если сессии больше нет, окно закроется, а
+ *  причина останется на странице. */
 function useFormError(mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>) {
   const [error, setError] = useState("");
   const run = (key: string, operation: () => Promise<unknown>) => mutate(key, async () => {
@@ -114,8 +118,8 @@ function useFormError(mutate: (key: string, operation: () => Promise<unknown>) =
     try {
       return await operation();
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) throw reason;
       setError(reason instanceof Error ? reason.message : "Не сохранилось — попробуйте ещё раз");
+      if (reason instanceof ApiError && reason.status === 409) throw reason;
       return undefined;
     }
   });
@@ -178,8 +182,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
       {fillable ? <button type="button" className="secondary" disabled={busy} onClick={() => edit(setGood)(String(fillable))}>Вписать {pcs(fillable)} шт</button> : null}
     </div>}
     {withDefect && <><label className="defect-text">Характер брака<input aria-label="Характер брака" maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} /></label></>}
-    {(error || (check.block && good.trim())) && <div className="error-banner mw-alert" role="alert">{error || check.block}</div>}
-    {!error && check.warn && <div className="warning-inline mw-alert" role="status">{check.warn}</div>}
+    {/* Пока спрашиваем «Отменить начало?», старый отказ по числам не мешает; ошибка самой отмены — видна. */}
+    {(error || (check.block && good.trim() && !confirmCancel)) && <div className="error-banner mw-alert" role="alert">{error || check.block}</div>}
+    {!error && !confirmCancel && check.warn && <div className="warning-inline mw-alert" role="status">{check.warn}</div>}
     {confirmCancel
       ? <div className="mw-confirm" role="group" aria-label="Отменить начало" data-esc-layer=""
           onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setConfirmCancel(false); } }}>
@@ -239,7 +244,7 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
     </div>}
     {/* Исправление — окном, как «Сдать работу» (владелец 14.10: формы правки — окнами), с «Отмена» и своим отказом. */}
     {!readOnly && correctingBox && <PageWindow label="Исправить коробку" width={560} close={() => { if (!busy) setCorrecting(""); }}>
-      <BoxCorrection key={`${correctingBox.id}:${correctingBox.version}`} box={correctingBox} stage={stageOf(tasks, correctingBox)} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf}
+      <BoxCorrection key={correctingBox.id} box={correctingBox} stage={stageOf(tasks, correctingBox)} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf}
         onCancel={() => setCorrecting("")} onDone={(number, box) => { setCorrecting(""); onCorrected(number, box); }} />
     </PageWindow>}
   </>;
@@ -289,13 +294,15 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, onBehalfOf 
     setOutputId(output?.id ?? "");
     setGood(shown(output?.good_quantity));
     setDefect(shown(output?.defect_quantity ?? "0"));
-    setError("");
   }
+  // Коробку изменили (409 → страница перечиталась, версия новая): записи и числа — свежие, причина отказа остаётся в окне.
   useEffect(() => {
+    let live = true;
     productionApi.boxOutputs(box.id)
-      .then((result) => { setOutputs(result.outputs); pick(result.outputs[0]); })
-      .catch((reason) => setLoadError(reason instanceof Error ? reason.message : "Записи коробки не загружены"));
-  }, [box.id]); // eslint-disable-line react-hooks/exhaustive-deps
+      .then((result) => { if (!live) return; setOutputs(result.outputs); pick(result.outputs.find((output) => output.id === outputId) ?? result.outputs[0]); })
+      .catch((reason) => { if (live) setLoadError(reason instanceof Error ? reason.message : "Записи коробки не загружены"); });
+    return () => { live = false; };
+  }, [box.id, box.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const selected = outputs.find((output) => output.id === outputId);
   const check = handInCheck(good, defect, {});
   const defectValue = wholePieces(defect, 0);
@@ -308,7 +315,7 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, onBehalfOf 
     <div className="manual-stock-head"><div><h2>Исправить коробку {boxTitle(box)}</h2><small>{box.item} · {stage}{selected ? ` · было: ${shown(selected.good_quantity)} годных, ${shown(selected.defect_quantity)} брак` : ""}</small></div></div>
     {box.return_reason && <p className="warning-inline mw-alert" role="status">Вернули: {box.return_reason}</p>}
     <div className="execution-actions mo-submit">
-      {outputs.length > 1 && <label className="defect-text">Запись выработки<select aria-label="Запись выработки" value={outputId} onChange={(event) => pick(outputs.find((output) => output.id === event.target.value))}>
+      {outputs.length > 1 && <label className="defect-text">Запись выработки<select aria-label="Запись выработки" value={outputId} onChange={(event) => { pick(outputs.find((output) => output.id === event.target.value)); setError(""); }}>
         {outputs.map((output) => <option key={output.id} value={output.id}>{formatMoment(output.finished_at)} · {shown(output.good_quantity)} годных · {shown(output.defect_quantity)} брак</option>)}
       </select></label>}
       <label>Годные<input className="mw-num" aria-label={`Годные в коробке ${box.number}`} type="text" inputMode="numeric" autoComplete="off" value={good} onChange={(event) => edit(setGood)(event.target.value)} /></label>
