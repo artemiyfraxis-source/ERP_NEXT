@@ -58,6 +58,7 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
     inserted: dict[str, int] = {}
     with engine.begin() as connection:
         checks = _check_values(connection, metadata)
+        _shared_record_tab(connection, metadata, checks)
         inventory_era = _inventory_era(metadata)
         catalogs = {"equipment_units", "equipment_machines", "equipment_measuring_units", "equipment_support_units",
                     "equipment_applicators", "equipment_dies", "equipment_tools", "equipment_instrument_bindings"}
@@ -82,6 +83,12 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
             values = [_row(table, index, parents, lots, checks, engine.dialect.name) for index in range(count)]
             if _registered_base(table):
                 _register(connection, metadata, values, checks[(table.name, "tab")])
+            elif table.name == "tech_operation_records" and "reference_records" in metadata.tables:
+                _adopt_registry(connection, metadata, values)
+            elif table.name == "tech_operation_records" and "op" in _literals(connection, table.name, "ck_tech_operation_records_tab"):
+                for index, value in enumerate(values):  # before the registry too: every second record is a БД.ОП operation
+                    if index % 2:
+                        value["tab"] = "op"
             if table.name == "tech_operation_records" and units is not None and not cutover:
                 # At additive 0177 all equipment still lives here; the cutover must have valid source units.
                 for index, value in enumerate(values):
@@ -106,6 +113,64 @@ def _register(connection, metadata, values, tab):
         value["id"] = uuid.uuid4() if connection.dialect.name == "postgresql" else uuid.uuid4().hex
         value["tab"] = tab
     connection.execute(registry.insert(), [{"id": value["id"], "tab": tab} for value in values])
+
+
+def _literals(connection, table: str, name: str) -> list[str]:
+    """The quoted values of the CHECK `name` of `table` (`tab IN ('ter', …)` on SQLite, `= ANY (ARRAY['ter'::…` on
+    PostgreSQL), in order."""
+    for check in inspect(connection).get_check_constraints(table):
+        if check.get("name") == name:
+            return re.findall(r"'([^']*)'", str(check.get("sqltext", "")))
+    return []
+
+
+def _shared_record_tab(connection, metadata, checks) -> None:
+    """Registry era (0251+): seeded `tech_operation_records` rows look like live records. Their base is not one that has
+    a table of its own since (0252 «Наконечники», 0253 «Терминалы», … — PostgreSQL refuses it there by CHECK
+    `ck_tech_operation_records_not_<tab>`; nor the frozen БД.ОБ archive): the first such base of the registry. The
+    generic registry rows are under that same base — the shared table adopts their ids (`_adopt_registry`), so no
+    registry row is left without its record. Every other row is a БД.ОП operation (`_adopt_registry`), the only rows
+    `equipment_operation_links` may point at (ON DELETE CASCADE: a moved base must have none)."""
+    if "tech_operation_records" not in metadata.tables or "reference_records" not in metadata.tables:
+        return
+    own = {checks.get((table.name, "tab")) for table in metadata.tables.values() if _registered_base(table)}
+    registered = _literals(connection, "reference_records", "ck_reference_records_tab")
+    tab = checks.get(("tech_operation_records", "tab"))
+    if tab in own or tab not in registered:
+        allowed = _literals(connection, "tech_operation_records", "ck_tech_operation_records_tab")
+        tab = next((value for value in allowed if value in registered and value not in own),
+                   "op" if "op" in allowed else tab)
+        checks[("tech_operation_records", "tab")] = tab
+    checks[("reference_records", "tab")] = tab
+
+
+def _adopt_registry(connection, metadata, values) -> None:
+    """Every other seeded shared-table record is a БД.ОП operation. The records of a registered base take the ids of the
+    registry rows no table owns yet (re-filed under the record's base), any more get registry rows of their own — the
+    migrations that move a base check that the two id sets agree."""
+    registry = metadata.tables["reference_records"]
+    tabs = set(_literals(connection, "reference_records", "ck_reference_records_tab"))
+    owned = set()
+    for table in metadata.tables.values():
+        if _registered_base(table):
+            owned |= set(connection.execute(select(table.c.id)).scalars())
+    free = [(identifier, tab) for identifier, tab in connection.execute(
+        select(registry.c.id, registry.c.tab).order_by(registry.c.id)) if identifier not in owned]
+    new = []
+    for index, value in enumerate(values):
+        if index % 2 and "op" in tabs:
+            value["tab"] = "op"
+        if value.get("tab") not in tabs or value.get("material_archived"):
+            continue
+        if free:
+            identifier, tab = free.pop(0)
+            value["id"] = identifier
+            if tab != value["tab"]:
+                connection.execute(registry.update().where(registry.c.id == identifier).values(tab=value["tab"]))
+        else:
+            new.append({"id": value["id"], "tab": value["tab"]})
+    if new:
+        connection.execute(registry.insert(), new)
 
 
 def _seed_catalog_units(connection, metadata, rows, inserted):
@@ -190,7 +255,13 @@ def _parent_values(connection: Connection, table: Table) -> dict[str, list[Any]]
         if parent is table or _cyclic_key(table.name, parent.name):
             continue  # self reference (a correction of an earlier row) or a cyclic key: left NULL
         referred = [element.column for element in key.elements]
-        rows = connection.execute(select(*referred).order_by(*referred)).all()
+        statement = select(*referred).order_by(*referred)
+        rows = None
+        if table.name == "equipment_operation_links" and parent.name == "tech_operation_records":
+            # a БД.ОП cell → its operation record, as in real data (none seeded as `op` at the additive 0177 era: any)
+            rows = connection.execute(statement.where(parent.c.tab == "op")).all() or None
+        if rows is None:
+            rows = connection.execute(statement).all()
         for position, element in enumerate(key.elements):
             values[element.parent.name] = [row[position] for row in rows]
     return values
@@ -304,6 +375,10 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     # record_id is filled from its parent (or NULL where the historical CHECK requires it).
     **{("reference_stock_links", name): None for name in ("equipment_unit_id", "heat_shrink_id", "covering_id")},
     ("tech_operation_records", "ter_kind"): "contact",
+    # A live record of a base other than the legacy «Материалы» has no material group or status (0183 left them empty,
+    # server default ''); the migrations that move a base to its own table (0252, 0253) refuse rows that have them.
+    ("tech_operation_records", "material_group"): "",
+    ("tech_operation_records", "classification_status"): "",
     # The last state seen and its time are set together (0211); the CHECK leaves the state empty, so the time too.
     ("production_machine_snapshots", "last_state_at"): None,
     # 0222: a serial gets its factory number only at label print (all three set together or none).

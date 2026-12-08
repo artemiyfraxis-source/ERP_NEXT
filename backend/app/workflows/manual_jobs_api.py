@@ -305,7 +305,7 @@ def options(principal: Reader, factory: Factory, now: Now) -> dict:
         machines.sort(key=lambda item: (item["inventory"], item["name"]))
         wires = sorted(_wires(session), key=str.casefold)
         contacts: dict[str, dict] = {}
-        # «Терминалы» and «Наконечники» (a table of its own since 0252), live records only; a contact wins over a lug.
+        # «Терминалы» and «Наконечники» (tables of their own since 0253 / 0252), live records only; a contact wins over a lug.
         records = _record_union()
         for fields in session.scalars(select(records.c.fields).where(records.c.tab.in_([tab.value for tab in TERMINAL_TABS]))
                                       .order_by(records.c.tab.desc(), records.c.sort_key, records.c.id)):

@@ -60,7 +60,8 @@ def test_a_move_crosses_the_tables_with_the_same_id_and_journal(sessions, lot, s
     link = _link(sessions, lot, record)
 
     _save(sessions, replace(record, tab=TechOperationTab(target)))
-    assert _tables(sessions, record.id) == ((False, True) if target == "lug" else (True, False))
+    # «Терминалы» have a table of their own too since 0253 (test_terminal_records.py): neither shared nor lug_records
+    assert _tables(sessions, record.id) == ((False, True) if target == "lug" else (False, False))
     assert _registry(sessions) == {record.id: target} == _live(sessions)
     assert _journal(sessions, link) == (record.id, start)
 
@@ -91,7 +92,7 @@ def test_a_mirror_reload_puts_lug_rows_into_their_table(sessions):
             uow.commit()
 
     load(lug, ter)
-    assert _tables(sessions, lug.id) == (False, True) and _tables(sessions, ter.id) == (True, False)
+    assert _tables(sessions, lug.id) == (False, True) and _tables(sessions, ter.id) == (False, False)  # ter: own table, 0253
     edited = replace(lug, fields={**lug.fields, "terManufacturer": "КВТ"}, edited_in_erp=True)
     _save(sessions, edited)
     load(replace(lug, id=uuid4()), replace(ter, id=uuid4()), preserve_erp_edits=True)  # the ERP edit survives

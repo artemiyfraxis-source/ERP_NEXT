@@ -181,9 +181,9 @@ def test_an_orm_writer_past_the_repository_is_registered_too(sessions):
         session.commit()
     assert _registry(sessions) == {identifier: "coax"}
     with sessions() as session:
-        session.get(TechOperationRecordRow, identifier).tab = "ter"
+        session.get(TechOperationRecordRow, identifier).tab = "prov"  # a base still in the shared table
         session.commit()
-    assert _registry(sessions) == {identifier: "ter"}
+    assert _registry(sessions) == {identifier: "prov"}
     with sessions() as session:
         session.delete(session.get(TechOperationRecordRow, identifier))
         session.commit()
