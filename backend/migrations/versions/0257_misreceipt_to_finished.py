@@ -22,7 +22,7 @@ import sqlalchemy as sa
 
 
 revision: str = "0257_misreceipt_to_finished"
-down_revision: str | None = "0254_coax_connector_records"
+down_revision: str | None = "0256_dia_records"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 DESTRUCTIVE = False
