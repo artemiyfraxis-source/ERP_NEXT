@@ -142,6 +142,12 @@ BY_SUPPLIER_CLOSED = frozenset(
 )
 # «Со склада» is set and taken off while the line is with its buyer, before the supplier request is formed.
 STOCK_COVER_STAGES = frozenset({ProcurementStatus.IN_WORK, ProcurementStatus.READY})
+
+
+def stock_cover_open(status: ProcurementStatus, paid_at: datetime | None) -> bool:
+    """A line whose «Со склада» may still change: before the supplier request, or «Готово» closed by the cover
+    (unpaid). A cancelled, ordered or bought line — no."""
+    return status in STOCK_COVER_STAGES or (status is ProcurementStatus.DONE and paid_at is None)
 # «Есть на складе, без ГРН»: the warehouse is optional ("" — not said).
 STOCK_COVER_WAREHOUSES = ("ЦАР", "ЖУК")
 # The buyer's desk before the supplier request (owner, 05.10): the facts are edited inline in both stages and the
@@ -1080,7 +1086,7 @@ class ProcurementLine:
     def _require_cover_open(self, refused: str) -> bool:
         """A cover changes before the supplier request or on a line it closed («Готово», unpaid). → closed by it."""
         closed_by_cover = self.status is ProcurementStatus.DONE and self.paid_at is None
-        if self.status not in STOCK_COVER_STAGES and not closed_by_cover:
+        if not stock_cover_open(self.status, self.paid_at):
             raise ProcurementValidationError(f"Заказ поставщику уже сформирован — {refused}")
         return closed_by_cover
 
@@ -1940,5 +1946,22 @@ class StockCover:
             quantity=self.quantity - amount,
             consumed=self.consumed + amount,
             consumed_by=", ".join(numbers),
+            version=self.version + 1,
+        )
+
+    def give_back(self, quantity: Decimal, request_number: str) -> StockCover:
+        """The kit line that took `quantity` over (`consume`) lets it go — «отменить скан» on the kitting board: the
+        procurement line holds it again. Only what that request consumed comes back, never onto a released cover."""
+        amount = _stock_quantity(quantity)
+        if self.released_at is not None:
+            raise ProcurementValidationError("«Со склада» уже снято — вернуть в него нельзя")
+        if amount > self.consumed or request_number not in self.consumed_by.split(", "):
+            raise ProcurementValidationError("Заявка не брала столько из «Со склада»")
+        consumed = self.consumed - amount
+        return replace(
+            self,
+            quantity=self.quantity + amount,
+            consumed=consumed,
+            consumed_by=self.consumed_by if consumed > 0 else "",
             version=self.version + 1,
         )
