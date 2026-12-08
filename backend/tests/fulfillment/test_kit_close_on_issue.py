@@ -467,3 +467,37 @@ def test_return_to_stock_after_a_legacy_settled_return_adds_on_top_and_stays_cap
     assert _lot_state(factory, lots)["FRX.26.0000001"][1] == before["FRX.26.0000001"][1] - 4
     with pytest.raises(FulfillmentValidationError, match="вернуть ещё"):
         _return(factory, after, _line(line.id, good="1"))
+
+
+@pytest.mark.parametrize("sqlstate", ["40P01", "40001"])
+def test_a_deadlock_or_serialization_abort_reads_as_409_repeat(sqlstate):
+    """PostgreSQL aborts one of two concurrent writers (a return against a portion issue on one lot): 409, not 500."""
+    from fastapi import HTTPException
+    from sqlalchemy.exc import OperationalError
+
+    from app.modules.fulfillment.api import _run
+
+    class _PgError(Exception):
+        pass
+
+    orig = _PgError("deadlock detected")
+    orig.sqlstate = sqlstate
+
+    def aborted():
+        raise OperationalError("UPDATE warehouse_lots …", {}, orig)
+
+    with pytest.raises(HTTPException) as caught:
+        _run(aborted)
+    assert caught.value.status_code == 409 and "повторите" in caught.value.detail
+
+
+def test_other_operational_errors_still_surface():
+    from sqlalchemy.exc import OperationalError
+
+    from app.modules.fulfillment.api import _run
+
+    def broken():
+        raise OperationalError("SELECT 1", {}, Exception("server closed the connection"))
+
+    with pytest.raises(OperationalError):
+        _run(broken)

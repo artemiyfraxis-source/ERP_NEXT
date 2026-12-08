@@ -74,3 +74,59 @@ def test_the_app_wires_the_reader_into_every_fulfillment_unit_of_work():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     assert build_fulfillment_uow_factory(engine)().line_use_factory is production_line_use
     engine.dispose()
+
+
+def test_production_reads_a_line_fresh_under_its_lock_after_a_concurrent_return():
+    """Review 08.12 (PostgreSQL lock order): production's transaction may have loaded a line before «Вернуть на склад»
+    committed on it; `source()` must read the locked row anew, not the identity map's copy."""
+    from sqlalchemy import update
+
+    from app.modules.fulfillment.infrastructure import FulfillmentLineRow
+    from app.modules.production.infrastructure import SqlAlchemyMaterialRepository
+
+    engine, sessions, _factory, _master, _operator, task, line_id, _now = stage_three_setup(fulfillment=True)  # 10 м
+    request_id = task.fulfillment_request_id
+    production = sessions()
+    materials = SqlAlchemyMaterialRepository(production)
+    assert materials.source(request_id, line_id).available == Decimal("10")
+    # the transaction keeps the loaded line (as any object it still references), so the identity map holds the old copy
+    kept = production.get(FulfillmentLineRow, line_id)
+    with sessions() as other:  # a «Вернуть на склад» committing meanwhile
+        other.execute(update(FulfillmentLineRow).where(FulfillmentLineRow.id == line_id).values(returned_good=Decimal("4")))
+        other.commit()
+    assert materials.source(request_id, line_id).available == Decimal("6")
+    assert materials.list_sources(request_id)[0].available == Decimal("6")
+    assert kept.returned_good == Decimal("4")
+    production.close()
+    engine.dispose()
+
+
+def test_the_legacy_settle_of_an_issued_kit_has_the_same_cap_as_return_to_stock():
+    """Until the bulk close, a legacy «КБ Выдана» is settled the old way («Комплект вернулся…» → «Разнести…»); what
+    production holds cannot come back there either (review 08.12)."""
+    from app.modules.fulfillment.application import CompleteReturnCommand, MarkReturnedCommand, complete_return, mark_returned
+
+    engine, sessions, factory, _master, operator, task, line_id, now = stage_three_setup(fulfillment=True)  # 10 м issued
+    request_id = task.fulfillment_request_id
+    _set_kit(sessions, request_id, line_id, status=FulfillmentStatus.ISSUED)
+    fulfillment = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions, line_use_factory=production_line_use)  # noqa: E731
+    start_work(StartWorkCommand(
+        task_id=task.id, operation_id=task.operations[0].id, box_numbers=(), actor=operator, now=now,
+        materials=(MaterialInput(line_id, Decimal("8")),),
+    ), factory())
+    with fulfillment() as uow:
+        version = uow.fulfillment.get(request_id).version
+    back = mark_returned(MarkReturnedCommand(
+        request_id=request_id, expected_version=version, actor=STORE, now=now, return_location="Стеллаж возврата",
+    ), fulfillment())
+    with pytest.raises(FulfillmentValidationError, match="не больше 2 м"):
+        complete_return(CompleteReturnCommand(
+            request_id=request_id, expected_version=back.version, actor=STORE, now=now,
+            lines=(ReturnDisposition(line_id, Decimal("0"), Decimal("3"), Decimal("0")),),
+        ), fulfillment())
+    done = complete_return(CompleteReturnCommand(
+        request_id=request_id, expected_version=back.version, actor=STORE, now=now,
+        lines=(ReturnDisposition(line_id, Decimal("0"), Decimal("2"), Decimal("0")),),
+    ), fulfillment())
+    assert done.status is FulfillmentStatus.DONE and done.lines[0].defective_returned == Decimal("2")
+    engine.dispose()

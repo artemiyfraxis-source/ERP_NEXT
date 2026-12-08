@@ -2171,37 +2171,43 @@ class SqlAlchemyMaterialRepository:
         return FulfillmentStatus(value) if value is not None else None
 
     def list_sources(self, request_id: UUID) -> list[MaterialSource]:
+        # populate_existing: one session per transaction — lines loaded earlier in it (e.g. by a previous `source()`)
+        # must show what a concurrent «Вернуть на склад» committed since, not the identity map's stale copy.
         rows = self.session.scalars(select(FulfillmentLineRow).where(
             FulfillmentLineRow.request_id == request_id,
             FulfillmentLineRow.issued > 0,
-        ).order_by(FulfillmentLineRow.position))
-        result = []
-        for row in rows:
-            consumed = self.session.scalar(select(func.coalesce(func.sum(ProductionMaterialConsumptionRow.quantity), 0)).where(
-                ProductionMaterialConsumptionRow.fulfillment_line_id == row.id,
-            ))
-            reserved = self.session.scalar(select(func.coalesce(func.sum(ProductionWorkMaterialInputRow.quantity), 0)).join(
-                ProductionWorkSessionRow,
-                ProductionWorkSessionRow.id == ProductionWorkMaterialInputRow.session_id,
-            ).where(
-                ProductionWorkMaterialInputRow.fulfillment_line_id == row.id,
-                ProductionWorkSessionRow.status.in_((WorkStatus.ACTIVE.value, WorkStatus.PAUSED.value)),
-            ))
-            result.append(MaterialSource(
-                fulfillment_line_id=row.id, article=row.article, name=row.name, unit=row.unit,
-                grn=row.lot_grn or "", package=row.lot_package or "",
-                # Возвращённое на склад и записанное браком/недостачей цех уже не спишет: net-остаток выдачи.
-                issued=row.issued - row.returned_good - row.defective_returned - row.defective_missing,
-                consumed=Decimal(consumed or 0), reserved=Decimal(reserved or 0),
-            ))
-        return result
+        ).order_by(FulfillmentLineRow.position).execution_options(populate_existing=True))
+        return [self._source_of(row) for row in rows]
+
+    def _source_of(self, row: FulfillmentLineRow) -> MaterialSource:
+        consumed = self.session.scalar(select(func.coalesce(func.sum(ProductionMaterialConsumptionRow.quantity), 0)).where(
+            ProductionMaterialConsumptionRow.fulfillment_line_id == row.id,
+        ))
+        reserved = self.session.scalar(select(func.coalesce(func.sum(ProductionWorkMaterialInputRow.quantity), 0)).join(
+            ProductionWorkSessionRow,
+            ProductionWorkSessionRow.id == ProductionWorkMaterialInputRow.session_id,
+        ).where(
+            ProductionWorkMaterialInputRow.fulfillment_line_id == row.id,
+            ProductionWorkSessionRow.status.in_((WorkStatus.ACTIVE.value, WorkStatus.PAUSED.value)),
+        ))
+        return MaterialSource(
+            fulfillment_line_id=row.id, article=row.article, name=row.name, unit=row.unit,
+            grn=row.lot_grn or "", package=row.lot_package or "",
+            # Возвращённое на склад и записанное браком/недостачей цех уже не спишет: net-остаток выдачи.
+            issued=row.issued - row.returned_good - row.defective_returned - row.defective_missing,
+            consumed=Decimal(consumed or 0), reserved=Decimal(reserved or 0),
+        )
 
     def source(self, request_id: UUID, line_id: UUID) -> MaterialSource | None:
-        self.session.scalar(select(FulfillmentLineRow.id).where(
+        """The issued line under its row lock (the same lock «Вернуть на склад» takes), read fresh from that locked row:
+        `populate_existing` overwrites a copy this transaction loaded before the lock was granted."""
+        row = self.session.scalar(select(FulfillmentLineRow).where(
             FulfillmentLineRow.request_id == request_id,
             FulfillmentLineRow.id == line_id,
-        ).with_for_update())
-        return next((item for item in self.list_sources(request_id) if item.fulfillment_line_id == line_id), None)
+        ).with_for_update().execution_options(populate_existing=True))
+        if row is None or row.issued <= 0:
+            return None
+        return self._source_of(row)
 
     def used(self, line_ids: Sequence[UUID]) -> dict[UUID, Decimal]:
         """Issued line → what production took from it: consumed (posted reports) + held (material of ACTIVE / PAUSED

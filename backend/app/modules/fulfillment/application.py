@@ -2087,9 +2087,12 @@ def mark_returned(command: MarkReturnedCommand, uow: UnitOfWork) -> FulfillmentR
 
 def complete_return(command: CompleteReturnCommand, uow: UnitOfWork) -> FulfillmentRequest:
     with uow:
-        request = _versioned(command.request_id, command.expected_version, uow)
         if len({line.line_id for line in command.lines}) != len(command.lines):
             raise FulfillmentValidationError("Позиция возврата указана дважды")
+        # The legacy «Разнести…» of a «КБ Выдана» row has the same cap as «Вернуть на склад»: what production used or
+        # holds cannot come back — lines locked first (production's order), then read.
+        uow.fulfillment.lock_lines(command.request_id, [line.line_id for line in command.lines])
+        request = _versioned(command.request_id, command.expected_version, uow)
         by_id = {line.line_id: line for line in command.lines}
         updated = request.complete_return({
             line.line_id: (
@@ -2100,6 +2103,7 @@ def complete_return(command: CompleteReturnCommand, uow: UnitOfWork) -> Fulfillm
             for line in command.lines
         }).stamped(command.now)
         original_by_id = {line.id: line for line in request.lines}
+        _refuse_return_of_used(command.lines, original_by_id, uow)
         for disposition in command.lines:
             original = original_by_id[disposition.line_id]
             if original.off_book:  # no lot to put anything back on; «годное» > 0 is refused by settle_return

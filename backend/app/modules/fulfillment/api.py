@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.warehouse.domain import WarehouseValidationError
@@ -348,6 +348,9 @@ def _conflict_detail(error: Exception) -> str:
     return "Конкурентное изменение: обновите данные"
 
 
+RETRYABLE_SQLSTATES = frozenset({"40P01", "40001"})  # deadlock_detected, serialization_failure
+
+
 def _run(operation) -> dict:
     try:
         request = operation()
@@ -361,6 +364,12 @@ def _run(operation) -> dict:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
+    except OperationalError as error:
+        # PostgreSQL aborted one of two concurrent writers (deadlock 40P01, serialization 40001), e.g. «Вернуть на склад»
+        # against a portion issue on the same lot: nothing was written — the user repeats the action.
+        if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
+            raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами — повторите действие") from error
+        raise
     return {"request": _result(request)}
 
 
