@@ -4,6 +4,7 @@ import base64
 from datetime import datetime, timedelta
 import hashlib
 import json
+import re
 from types import SimpleNamespace
 from typing import Annotated, Callable, Literal
 from uuid import UUID, uuid4
@@ -32,7 +33,7 @@ from app.modules.warehouse.label_jobs import (
     pending_marking_by_printer, reprint_tree,
 )
 from app.modules.warehouse.marking_profiles import MarkingBatchRow, MarkingBindingRow, MarkingProfileRow
-from app.modules.warehouse.marking_render import Geometry, halves, render
+from app.modules.warehouse.marking_render import DPI, Geometry, dots, halves, render
 from app.modules.warehouse.printer_commands import (
     MIN_AGENT_VERSION, CommandBusy, agent_executes_commands, command_view, expire_commands, latest_command, marking_printers,
     request_clear,
@@ -187,6 +188,50 @@ def machines(_principal: ReadUser, factory: Factory, now: Now):
         uow.commit()
         return {"machines": list(grouped.values()), "printers": printers}
 
+# The Godex driver's hard margins at 300 dpi (agent CheckInk): 36 dots on the left are compensated by the agent, 15 dots
+# on the right are physical, so the printable width is the label width less 36 + 15 dots (~4,32 mm).
+DRIVER_MARGIN_DOTS = 36 + 15
+
+
+def _mm_text(value: float) -> str:
+    return f"{round(value, 1):.1f}".replace(".", ",")
+
+
+def printable_width_mm(geometry) -> float:
+    """Width of the printable area of the Godex raster, mm, along the label's width."""
+    return geometry.width_mm - DRIVER_MARGIN_DOTS * 25.4 / DPI
+
+
+def printable_area_problem(geometry) -> str | None:
+    """Russian refusal for the first text zone whose right edge is beyond the printer's printable width, else None.
+    Checked on the label axes: only a raster that is not turned (rotation 0 along the height) maps them one to one."""
+    geometry = geometry if isinstance(geometry, Geometry) else Geometry.model_validate(geometry)
+    if (geometry.rotation + (90 if geometry.feed_direction == "width" else 0)) % 360:
+        return None
+    limit = dots(geometry.width_mm) - DRIVER_MARGIN_DOTS
+    for index, zone in enumerate(geometry.zones):
+        if dots(zone.x + zone.width) > limit:
+            return (f"Текстовая зона «Текст {index + 1}» выходит за правый край печати: до {_mm_text(zone.x + zone.width)} мм, "
+                    f"принтер печатает до {_mm_text(printable_width_mm(geometry))} мм — уменьшите ширину или сдвиньте")
+    return None
+
+
+def check_printable_area(geometry) -> None:
+    problem = printable_area_problem(geometry)
+    if problem:
+        raise ValueError(problem)
+
+
+def check_printable_area_on(session, equipment_id, geometry) -> None:
+    """The margins above are the Godex/Seagull driver's (the agent's margin_compensation «none», chosen by the driver name):
+    a TSC-style queue shifts the raster instead and has other bounds. A machine without a known printer is not judged."""
+    if equipment_id is None:
+        return
+    driver = session.scalar(select(PrinterRow.driver).join(MarkingBindingRow, (MarkingBindingRow.machine_id == PrinterRow.machine_id)
+                            & (MarkingBindingRow.printer == PrinterRow.name)).where(MarkingBindingRow.equipment_id == equipment_id))
+    if driver and re.search(r"godex|seagull", driver, re.IGNORECASE):
+        check_printable_area(geometry)
+
 
 class ProfileInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -267,6 +312,7 @@ def create_profile(equipment_id: UUID, payload: NewProfileInput, principal: Conf
             zones = geometry["zones"]
             if len(zones) == 2 and zones[0]["x"] >= zones[1]["x"]:
                 raise ValueError("Текст 1 — левая половина флажка: его зона должна начинаться левее зоны «Текст 2»")
+            check_printable_area_on(uow.session, equipment_id, geometry)
             if any(other.name.casefold() == name.casefold() for other in own):
                 raise ConcurrentProductionUpdate(f"У этого станка уже есть профиль «{name}»")
             row = MarkingProfileRow(id=uuid4(), equipment_id=equipment_id, inventory_number=inventory, name=name,
@@ -295,6 +341,7 @@ def save_profile(profile_id: UUID, payload: ProfileInput, principal: ConfigUser,
             zones = payload.geometry.zones
             if len(zones) == 2 and zones[0].x >= zones[1].x:
                 raise ValueError("Текст 1 — левая половина флажка: его зона должна начинаться левее зоны «Текст 2»")
+            check_printable_area_on(uow.session, profile.equipment_id, payload.geometry)
             geometry = payload.geometry.model_dump()
             calibrated = payload.calibrated and raster_geometry(geometry) == raster_geometry(profile.geometry)
             name = profile_name(uow.session, profile, payload.name)
@@ -561,6 +608,8 @@ def profile_target(session, profile_id, version, now, *, calibration=False, onli
         raise ConcurrentProductionUpdate(STALE)
     if not profile.equipment_id:
         raise ConcurrentProductionUpdate("Профиль не связан с оборудованием")
+    # Before anything is queued: the agent would refuse the ink beyond the driver's right margin, label by label.
+    check_printable_area_on(session, profile.equipment_id, profile.geometry)
     if not calibration and not profile.calibrated:
         raise ConcurrentProductionUpdate("Профиль не откалиброван")
     binding = session.scalar(_locked(select(MarkingBindingRow).where(MarkingBindingRow.equipment_id == profile.equipment_id), lock))
