@@ -4,6 +4,7 @@ error for the engineer and says when the PLC last answered."""
 
 from dataclasses import replace
 from datetime import timedelta
+from uuid import UUID
 
 from fastapi.testclient import TestClient
 
@@ -57,9 +58,9 @@ def test_a_choice_says_how_many_this_machine_already_cut_of_the_job(machines_api
     assert _post(admin, RUN + "/close", {"run_id": run["id"]}).status_code == 200
     choices = _choices(admin)
     assert (choices[("ГР-0007", "325")]["done"], choices[("ГР-0007", "150")]["done"]) == (12, 0)
-    # The plan still asks only for the rest of the open run of the same job (none now): planning is unchanged.
+    # The plan counts the same: the job is done, nothing is asked of the machine any more.
     plan = admin.get(CARD + "/transfer", params={"group_id": str(group_id), "length_mm": "325"}).json()
-    assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 0, 12)
+    assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 12, 0)
 
 
 def test_a_reset_counter_makes_the_count_unknown(machines_api):
@@ -169,7 +170,106 @@ def test_another_job_freezes_the_count_of_a_void_continuation(machines_api):
     choices = _choices(admin)
     assert (choices[("ГР-0007", "325")]["done"], choices[("ГР-0008", "325")]["done"]) == (5, 3)
     plan = admin.get(CARD + "/transfer", params={"group_id": str(group_id), "length_mm": "325"}).json()
-    assert plan["done"] == 0  # not on the machine any more: the next transfer of ГР-0007 is a new job
+    # The next transfer of ГР-0007 is a new run, but its five pieces were cut: it asks only for the rest.
+    assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 5, 7)
+
+
+def _plan(admin, group_id):
+    return admin.get(CARD + "/transfer", params={"group_id": str(group_id), "length_mm": "325"}).json()
+
+
+def test_a_finished_job_is_refused_on_every_path_and_an_interrupted_one_asks_only_the_rest(machines_api):
+    """The server, not only the screen, refuses to write a job the machine already cut: «Сделано» and the plan come
+    from the same count (machine_runs.cut_by_job). A job closed at 5 of 12 is written again as 7, not 12."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    body = {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102}
+    machine.written(_post(admin, RUN, body).json()["id"])
+    machine.report(_counter(START + 5, state=102))
+    first = admin.get(RUN).json()["run"]["id"]
+    assert _post(admin, RUN + "/close", {"run_id": first}).status_code == 200  # interrupted at 5 of 12
+    machine.report(_counter(START + 9, state=102))  # four pieces of something else from the pult
+    plan = _plan(admin, group_id)
+    assert (plan["planned"], plan["done"], plan["quantity"], plan["job"]["total_set"]) == (12, 5, 7, 7)
+    resumed = _post(admin, RUN, body)
+    assert resumed.status_code == 200, resumed.text
+    words = machine.written(resumed.json()["id"])
+    assert words["22"] | words["23"] << 16 == START + 9 + 7
+    run = admin.get(RUN).json()["run"]
+    machine.report(_counter(START + 16, state=107, alarm=5))
+    assert _post(admin, RUN + "/close", {"run_id": run["id"]}).status_code == 200
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 12
+    plan = _plan(admin, group_id)
+    assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 12, 0)
+    expected = "По станку уже сделано 12 из 12 — завершите задание"
+    for path, extra in ((RUN, {}), (RUN, {"values": {"total_set": "12"}}),
+                        (RUN, {"values": {"total_set": "12", "strip_front_mm": "5"}}), (CARD + "/transfer", {})):
+        sent = {**body, "confirm_state": 107, **extra}
+        if path != RUN:
+            sent.pop("kind")
+        answer = _post(admin, path, sent)
+        assert (answer.status_code, answer.json()["detail"]) == (422, expected), (path, extra, answer.text)
+    with sessions() as session:
+        assert session.query(commands.MachineWriteRow).filter(commands.MachineWriteRow.purpose == "transfer").count() == 2
+
+
+def _lost_continuation(sessions, admin, clock, machine, group_id):
+    """ГР-0007: 5 pieces cut, its re-send turned void — the run holds the counter start, nothing closes it."""
+    body = {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102}
+    machine.written(_post(admin, RUN, body).json()["id"])
+    machine.report(_counter(START + 5, state=102))
+    second = _post(admin, RUN, body).json()["id"]
+    clock.now += timedelta(seconds=1)
+    machine.written(second, fresh=False)
+    clock.now += runs.PENDING_WAIT
+    assert admin.get(CARD + "/control").status_code == 200  # the successor turns void
+    machine.report(_counter(START + 5, state=102))
+    with sessions() as session:
+        assert runs.lost_continuation(session.get(commands.MachineWriteRow, UUID(second)))
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5
+
+
+def test_new_batch_freezes_a_lost_continuation(machines_api):
+    """«Новый тираж» after a lost re-send: pieces cut afterwards from the pult are not the job's."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    reset = admin.post(RUN + "/reset", headers=_csrf(admin), json={"expected_active_run_id": None, "confirm_state": 102})
+    assert reset.status_code == 200, reset.text
+    machine.written(reset.json()["id"])
+    machine.report(_counter(START + 20, state=102))  # 15 pieces of another wire from the pult
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5
+    assert _plan(admin, group_id)["quantity"] == 7
+
+
+def test_a_total_written_from_the_settings_freezes_a_lost_continuation(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    sent = _post(admin, CARD + "/write", {"values": {"total_set": "15"}, "confirm_state": 102})
+    assert sent.status_code == 200, sent.text
+    machine.written(sent.json()["id"])
+    machine.report(_counter(START + 20, state=107, alarm=5))
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5
+    assert _plan(admin, group_id)["quantity"] == 7
+
+
+def test_a_counter_reset_freezes_a_lost_continuation(machines_api):
+    """«Обнулить» (or «Новый тираж» with it): the count stays known, the next load does not write the full job."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    TestClient(app).post(NEXT, headers=machine.bridge, json={**AGENT, "runner_version": "1.5.2"})
+    reset = admin.post(CARD + "/counters/reset", headers=_csrf(admin),
+                       json={"confirm_state": 102, "seen_total": START + 5, "seen_batch": 4})
+    assert reset.status_code == 200, reset.text
+    machine.report({**_counter(0, state=102), "645": 0})  # the runner zeroed the counters
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5
+    assert _plan(admin, group_id)["quantity"] == 7
 
 
 # --- 2. batch corrections ---

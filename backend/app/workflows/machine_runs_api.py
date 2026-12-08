@@ -194,6 +194,8 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
             plan = confirmed_transfer_plan(session, link, payload.group_id, payload.length_mm,
                                            payload.expected_source, now)
             if payload.values:
+                # A finished job is refused here too: a «Тираж» typed over it would cut the batch twice.
+                refuse_when_done(plan)
                 # A size missing in the ETK comes with the values the first time (a re-send of the open run of this job,
                 # e.g. «Тираж» changed, keeps what is on the machine); the ETK marking goes with them as without (a
                 # blocked marking refuses the whole job, nothing is written). A marking value typed wins.
@@ -300,6 +302,8 @@ def reset_run(inventory: str, payload: ResetPayload, principal: Writer, factory:
         except rules.MachineWriteInvalid as error:
             raise HTTPException(422, str(error)) from error
         _closed(uow, expired, principal.actor, now)
+        # A lost re-send (not open, so not closed below) stops counting: the new batch's pieces are not its job's.
+        runs.freeze_lost(session, link.equipment_id, now)
         if runs.is_open(previous):
             words, link_ok, _problem = _live(session, link.equipment_id, now)
             closed = runs.close(previous, words, link_ok, now, principal.actor.name, "Новый тираж")

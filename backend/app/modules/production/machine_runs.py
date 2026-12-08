@@ -288,6 +288,24 @@ def _lost_done(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool)
     return None if seen["reset"] else seen["done"]
 
 
+def _freeze(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool, now: datetime) -> None:
+    _set(row, {**(info(row) or {}), "frozen_count": _lost_done(row, words, link_ok), "frozen_at": queue.moment(now)})
+
+
+def freeze_lost(session: Session, equipment_id: UUID, now: datetime) -> bool:
+    """The machine's counter or batch is taken over outside the job («Новый тираж», a «Тираж» written from the settings,
+    «Обнулить» the counter): a lost continuation of the newest run stops counting live — its pieces so far are frozen,
+    so pieces cut afterwards never grow its job's «сделано» (and the next plan of the job), and a counter reset never
+    makes the count unknown. Call before the counter can move. → True when a run was frozen."""
+    row = current(session, equipment_id, for_update=True)
+    if not lost_continuation(row):
+        return False
+    snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
+    _freeze(row, rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok", now)
+    session.flush()
+    return True
+
+
 def supersede(session: Session, equipment_id: UUID, new: dict, now: datetime, actor_name: str) -> dict:
     """Before a new run is queued: the open run of the same job lends its counter start; an open run of another job
     is closed with its count. A lost continuation of the same job (`lost_continuation`) lends its start the same way;
@@ -304,7 +322,7 @@ def supersede(session: Session, equipment_id: UUID, new: dict, now: datetime, ac
         if same_job(old, new) and done is not None:
             _set(row, {**old, "continued": True})
             return {**new, "counter_start": old["counter_start"], "continues": str(row.id), **carried(old)}
-        _set(row, {**old, "frozen_count": done, "frozen_at": queue.moment(now)})
+        _freeze(row, words, link_ok, now)
         return new
     if not is_open(row):
         return new
@@ -355,8 +373,9 @@ def tag(row: queue.MachineWriteRow, run: dict) -> None:
 
 
 def done_before(session: Session, equipment_id: UUID, new: dict, now: datetime) -> int:
-    """Pieces the open run of this same job has already made (a re-transfer writes only the rest); 0 — none. A lost
-    continuation of the same job counts too: its re-transfer failed, the pieces cut before it were still cut."""
+    """Pieces the open run of this same job has already made (a manual job written again asks only the rest); 0 — none.
+    A lost continuation of the same job counts too: its re-transfer failed, the pieces cut before it were still cut.
+    A cutting job's plan counts every run of the job instead (`cut_by_job`)."""
     row = current(session, equipment_id)
     if not same_job(info(row) or {}, new):
         return 0
