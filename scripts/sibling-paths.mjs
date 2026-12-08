@@ -1,6 +1,6 @@
-// Sibling repos (SUPPLYMAP, ERP_RECOVERED) sit next to the MAIN checkout. A Desktop worktree lives
-// under .claude/worktrees/<name>, so "../SUPPLYMAP" from it points nowhere. Resolve through git's
-// common dir, which is the same for the main checkout and every worktree. Env vars still override.
+// The MAIN checkout, also from a worktree under .claude/worktrees/<name> (where "../" points elsewhere). Resolved
+// through git's common dir, which is the same for the main checkout and every worktree. Used by the SessionStart
+// hooks (cloud-siblings, coordinator-hello).
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
@@ -15,4 +15,3 @@ try {
 } catch {}
 
 export const mainCheckout = main;
-export const supplymapRoot = process.env.SUPPLYMAP_SOURCE_REPOSITORY || join(main, "..", "SUPPLYMAP");

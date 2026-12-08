@@ -116,6 +116,33 @@ const item015 = (extra) => ({ id: "i15", version: 3, target: { ...si015, ...chai
   verdict: { code: "pass", worst_vswr: 1.142, worst_mhz: 3120, norm_vswr: 1.298, uncertainty: 0.025, reason: null, final: true },
   refusal: null, recorded_at: at("14:21"), recorded_to: "карточка СИ.015", label_instrument_id: "si-015",
   label_status: "queued", label_message: "Этикетка напечатана", ...extra });
+// 08.12.2026 (ревью #1260): старый «на границе» (до 04.12.2026) по состоянию серии — плитки КБ, выбор изделия, журнал, паспорта.
+const legacyLatest = (id, repeat, vswr) => ({ id, verdict: "border", max_vswr: vswr, max_vswr_mhz: 4890, repeat_of: repeat ? "m0" : null,
+  measured_at: "2026-12-01T10:00:00+03:00", awaits_confirmation: false });
+const legacySerial = (position, latest) => ({ position, serial_id: `sr${position}`, serial_number: `ПЗ-0001-000${position}`,
+  factory_number: `FRX.591К.3.КБ1.${position}`, status: "В работе", attempts: latest ? 1 : 0, in_sample: true, latest });
+const legacyOverview = {
+  task: { id: "t1", number: "ПЗ-0001", name: "Кабель коаксиальный КБ1", quantity: 4, project: "591К.3", item: "КБ1" },
+  etk: { item_index: "591К.3.КБ1", revision: 2, current_revision: 2 },
+  norm: { status: "ok", reason: "", vswr_max: 2.0, band_mhz: [1, 6000], length_m: 1, cable: "RG-58 C/U",
+    ends: [{ side: "A", article: "SMA-C58P" }, { side: "B", article: "SMA-C58P" }], loss: { status: "ok", loss_max_db: 2.3 } },
+  control: { mode: "all", every: null }, required: { total: 4, measured: 3 },
+  serials: [legacySerial(1, { id: "m1", verdict: "pass", max_vswr: 1.31, max_vswr_mhz: 3200, repeat_of: null, measured_at: at("10:00") }),
+    legacySerial(2, legacyLatest("m2", true, 2.02)), legacySerial(3, legacyLatest("m3", false, 2.01)), legacySerial(4, null)],
+};
+const historyRow = (id, serial, factory, attempt, verdict, vswr, time) => ({ id, measured_at: `2026-12-0${time}T09:00:00Z`, factory_number: factory,
+  serial_number: serial, product: "Кабель коаксиальный", item: "КБ1", project: "591К.3", task_number: "ПЗ-0001", position: 1, attempt, verdict,
+  max_vswr: vswr, max_vswr_mhz: 4890, norm_vswr_max: 2.0, operator: "Артемий" });
+const legacyHistory = { truncated: false, rows: [
+  historyRow("a2", "A", "FRX.591К.3.КБ1.1", 2, "pass", 1.31, 5), historyRow("c2", "C", "FRX.591К.3.КБ1.2", 2, "border", 2.02, 3),
+  historyRow("a1", "A", "FRX.591К.3.КБ1.1", 1, "border", 2.03, 2), historyRow("b1", "B", "FRX.591К.3.КБ1.3", 1, "border", 2.01, 2),
+  historyRow("c1", "C", "FRX.591К.3.КБ1.2", 1, "border", 2.03, 1)] };
+const passportItem = (n, status, reason, pdf) => ({ factory_number: `FRX.591К.3.КБ1.${n}`, status, reason, issued_at: pdf ? "2026-12-01T10:00:00+03:00" : null,
+  version: pdf ? 1 : null, measured_on: "2026-12-01", public_url: "", pdf_url: pdf ? `/api/production/vswr/tasks/t1/serials/${n}/passport.pdf` : "" });
+const legacyPassports = { project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 1, kbs: [{ item: "КБ1", name: "Кабель коаксиальный",
+  items: [passportItem(1, "issued", "", true), passportItem(2, "border", "на границе — требуется перемер"),
+    passportItem(3, "border", "на границе — требуется перемер"), passportItem(4, "unmeasured", "не измерено")] }] };
+
 const scenarios = {
   ready: { device, calibration: cal015, due: due015, session: session015({}) },
   pick: { device, calibration: cal015, due: due015, session: session015({}) },
@@ -157,6 +184,8 @@ const scenarios = {
     left: [{ instrument_id: "si-008", reversed: false }, { instrument_id: "si-041", reversed: true }],
     right: [{ instrument_id: "si-042", reversed: false }, { instrument_id: "si-009", reversed: true }] })] }) },
   kb: { device, calibration: validCal, due, session: null },
+  legacy: { device, calibration: validCal, due, session: session({}) },
+  journal: { device, calibration: validCal, due, session: null },
   // «Закрыть без ВАЦ» (04.12.2026): a stopped session waits for a switched-off VNA; the admin may close it without the VNA.
   stopped: { device: { ...device, vna_online: false, serial: null, s2vna_ready: null, warmup_min: null, temperatures: null, acm: null,
       refusal: { code: "vna_not_connected", message: "ВАЦ не подключён. Последний раз виден 19.11 15:02 МСК на ОТК-121. Включите ВАЦ, подключите USB и запустите S2VNA." } },
@@ -212,15 +241,20 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   let scenario = "idle";
   await page.route("**/api/production/vna-bench/**", (route) => {
     const url = new URL(route.request().url());
-    const kbScenario = scenario === "kb" || scenario.startsWith("held");
+    const kbScenario = scenario === "kb" || scenario === "legacy" || scenario.startsWith("held");
     const render = ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario);
     const sent = route.request().postDataJSON?.() ?? null;
     const body = url.pathname.endsWith("/resolve") ? { candidates: [render ? si015 : kbScenario ? kb : target] } : url.pathname.endsWith("/plan")
       ? (render ? (sent?.target?.left === undefined && sent?.target?.right === undefined ? { ...plan015, fixture_suggestion: suggestion015 } : plan015)
-        : scenario === "pair" ? pairPlan : scenario.startsWith("held") ? kbPlan : plan)
-      : url.pathname.endsWith("/screens") ? { screens } : scenarios[scenario];
+        : scenario === "pair" ? pairPlan : scenario.startsWith("held") || scenario === "legacy" ? kbPlan : plan)
+      : url.pathname.endsWith("/screens") ? { screens } : url.pathname.endsWith("/history") ? legacyHistory : scenarios[scenario];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
+  const fulfil = (route, body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/production/vswr/tasks/**", (route) => scenario === "legacy" ? fulfil(route, legacyOverview) : route.continue());
+  await page.route("**/api/production/passports**", (route) => scenario !== "passports" ? route.continue()
+    : new URL(route.request().url()).pathname.endsWith("/project") ? fulfil(route, legacyPassports)
+      : fulfil(route, { projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 1, issued: 1, last_date: "2026-12-01" }] }));
   const renderFixtures = [["si-094", "СИ.094", "Переход SMA розетка – BNC вилка"], ["si-095", "СИ.095", "Переход SMA розетка – BNC вилка"]]
     .map(([id, inventory_number, name]) => ({ id, inventory_number, name, files: [{ id: `${id}-f`, kind: "Прочее", file_name: `${inventory_number}.s2p`, size: 1, uploaded_at: "2026-11-16T10:00:00+03:00", uploaded_by_name: "ОТК" }] }));
   await page.route("**/api/production/instruments", (route) => route.request().method() === "GET" && (scenario.startsWith("fixture-") || ["ready", "pick", "run", "pass", "fail", "menu"].includes(scenario))
@@ -228,6 +262,14 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
   const names = (process.env.VNA_SCENARIOS || "idle,steps,border,checks,kb,screens,screen-edit").split(",");
   for (const name of names) {
     scenario = name;
+    if (name === "passports") {
+      await page.goto(`${BASE}/?section=quality&tab=passports`, { waitUntil: "networkidle" });
+      await page.getByText("591К.3").first().click();
+      await page.getByRole("dialog", { name: "Паспорта — проект 591К.3" }).waitFor();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}.png`) });
+      continue;
+    }
     await page.goto(`${BASE}/?section=quality&tab=vna`, { waitUntil: "networkidle" });
     await page.locator(".analyser-card .vna-bench").first().waitFor({ timeout: 15000 }).catch(async (error) => { await page.screenshot({ path: path.join(OUT, `vna-bench-${name}-${vp.tag}-fail.png`) }); throw error; });
     if (name === "series") await page.getByRole("table", { name: "Подключения" }).waitFor();
@@ -243,6 +285,15 @@ for (const vp of [{ tag: "16", width: 1536, height: 864 }, { tag: "27", width: 2
       await page.getByLabel("СИ или КБ — скан или номер").fill(name === "kb" ? "ПЗ-0001/3" : "СИ.035");
       await page.getByRole("button", { name: "Найти" }).click();
       await (name === "kb" ? page.getByRole("button", { name: "Открыть сеанс для КБ" }) : page.getByText("На границе допуска")).waitFor();
+    }
+    if (name === "legacy") {
+      await page.getByLabel("Скан этикетки или номер").fill("ПЗ-0001/3");
+      await page.getByRole("button", { name: "Найти" }).click();
+      await page.getByRole("region", { name: "Изделия КБ1" }).waitFor();
+    }
+    if (name === "journal") {
+      await page.getByRole("button", { name: "Журнал замеров" }).click();
+      await page.getByRole("table", { name: "Замеры прибора" }).waitFor();
     }
     if (name.startsWith("held")) {
       await page.getByLabel("Скан этикетки или номер").fill("ПЗ-0001/3");

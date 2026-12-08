@@ -71,7 +71,7 @@ FIELDS: dict[str, dict[str, str]] = {
         "received": "Дата приёмки",
     },
     "instrument": {
-        "connector_line": "Разъёмы / краткое название",
+        "connector_line": "Разъёмы",
         "range_line": "Частотный диапазон",
         "table_bands": "Таблица: диапазоны, ГГц",
         "table_vswr": "Таблица: КСВН по диапазонам",
@@ -93,16 +93,16 @@ FIELDS: dict[str, dict[str, str]] = {
         "table_bands_long": "Таблица (полная): частоты",
         "table_vswr_long": "Таблица (полная): КСВН",
         "table_loss_long": "Таблица (полная): вносимые потери",
-        "info_1": "Строка под разъёмами 1 (зав. №, изготовитель, ресурс, поверка — по порядку)",
-        "info_2": "Строка под разъёмами 2",
-        "info_3": "Строка под разъёмами 3",
+        "info_1": "Строка 1 под разъёмами",  # зав. №, изготовитель, ресурс, поверка — по порядку, без пустых
+        "info_2": "Строка 2 под разъёмами",
+        "info_3": "Строка 3 под разъёмами",
         "resource_line": "Ресурс сочленений и температура",
-        "dates_line": "Изм. и контроль одной строкой",
+        "dates_line": "Контроль (нижняя строка)",
         "concession_line": "Допущен с отклонением (до … ГГц, КСВН, потери)",
         "verdict_line": "Заключение по замеру (Годен, Годен до … ГГц, Не годен, Не измерен)",
         "verdict_badge": "Заключение заглавными (КОНТРОЛЬ ПРОСРОЧЕН, если просрочен) — для белого на чёрном",
         "verdict_stamp": "Строка печати ОТК (ГОДЕН или ДО … ГГц)",
-        "type_model_line": "Вид изделия и модель одной строкой",
+        "type_model_line": "Наименование (вид и модель)",
         "result_line": "Заключение и частотный диапазон одной строкой",
         "table_band_head": "Сетка: «Частота до, ГГц»",
         "table_vswr_head": "Сетка: «КСВН ≤»",
@@ -179,6 +179,8 @@ class Element(BaseModel):
     # QR: the light field around the symbol inside the box, in modules — 4 by the standard; 2 lets a short ГРН's code
     # fill a small box (the 58 × 30 design: a 21-module code beside a white margin and a wordmark above).
     quiet_modules: int = Field(default=4, ge=2, le=4)
+    # The designer's «глаз» (04.12.2026 render): kept in the template, not printed — hidden instead of deleted.
+    hidden: bool = False
 
     @field_validator("id")
     @classmethod
@@ -231,6 +233,8 @@ class LabelTemplate(BaseModel):
             if element.id in seen:
                 raise ValueError(f"id «{element.id}» повторяется")
             seen.add(element.id)
+        if all(element.hidden for element in self.elements):
+            raise ValueError("все элементы скрыты — этикетка напечатается пустой")
         return self
 
 
@@ -239,7 +243,7 @@ _NAMES = {
     "w_mm": "ширина", "h_mm": "высота", "font_mm": "высота букв", "bold": "жирный", "align": "выравнивание",
     "max_lines": "строк", "fit": "вписывание", "mono": "моноширинный", "invert": "белым по чёрному",
     "caption": "подпись", "caption_mm": "колонка подписи", "sub": "строка под текстом печати",
-    "ring": "текст по кругу", "quiet_modules": "свободное поле QR, модулей",
+    "ring": "текст по кругу", "quiet_modules": "свободное поле QR, модулей", "hidden": "скрыт",
 }
 
 

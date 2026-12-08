@@ -6,6 +6,8 @@ from uuid import UUID
 
 from .resource_claims import ResourceConflict, ResourceKey, ResourceKind
 
+# The end of the warning «Операция ЭТК №N: на площадке … нет действующего станка … — назначено без станка».
+NO_MACHINE = "назначено без станка"
 
 @dataclass(frozen=True)
 class MachineBinding:
@@ -51,8 +53,10 @@ class PhysicalAllocation:
 
 
 class AllocationResolver(Protocol):
-    def validate(self, task, allocation: PhysicalAllocation) -> None:
-        """Check the pinned ETK, exact physical catalog and site in the same transaction."""
+    def validate(self, task, allocation: PhysicalAllocation, *, allow_missing: bool = False) -> tuple[str, ...] | None:
+        """Check the pinned ETK, exact physical catalog and site in the same transaction. `allow_missing` (only a caller
+        that shows warnings): a machine position without a unit passes when the site has none of its models, and the
+        warning is returned."""
         ...
 
     def assert_legacy_available(self, resource, window, *, excluding=()) -> None:

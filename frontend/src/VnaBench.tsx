@@ -9,6 +9,7 @@ import { VnaMethodWindow } from "./VnaMethod";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { ViewSwitch, VnaScreensEditor, lossTitle, screenFor, useActiveScreens } from "./VnaScreensEditor";
 import { PageWindow } from "./PageWindow";
+import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import { benchItem, benchMainAction, benchSteps, benchTargetKey, calibrationDone, kitDefaultFixtures, kitMainAction, type KitFixtures, type KitReversed } from "./vnaBenchWorkflow";
 import {
   CALIBRATION_REFUSALS,
@@ -82,15 +83,9 @@ const STATUS: Record<VnaBenchStatus, { label: string; tone: string }> = {
   refused: { label: "Отказ", tone: "warning" },
 };
 
-/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен; «на границе» — только у замеров до 04.12.2026. */
-const VERDICT_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "На границе", not_assessed: "Не оценивается" };
-
-export const VERDICTS: Record<VnaBenchVerdict["code"], { label: string; tone: string }> = {
-  pass: { label: "Соответствует", tone: "success" },
-  border: { label: "На границе допуска", tone: "warning" },
-  fail: { label: "Не соответствует", tone: "danger" },
-  not_assessed: { label: "Не оценивается", tone: "" },
-};
+/** Вердикт половин пары СИ словами пульта: у СИ старый «на границе» лежит в пределах нормы ± U — «Годен», как в карточке
+ *  СИ (#1198). Старые серии КБ — слова `vswrLegacyBorder` по состоянию серии. */
+const HALF_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "Годен", not_assessed: "Не оценивается" };
 
 /** Мощность стенда — та же, что в профиле сеанса на сервере (vna_bench.adapter_profile; СТО ред. 2 п. 4.2). */
 export const BENCH_POWER_DBM = -5;
@@ -914,10 +909,6 @@ function FixtureChain({ side, options, value, onChange, disabled }: {
   </div>;
 }
 
-const VERDICT_BIG: Record<VnaBenchVerdict["code"], { word: string; tone: string }> = {
-  pass: { word: "ГОДЕН", tone: "ok" }, fail: { word: "НЕ ГОДЕН", tone: "danger" }, border: { word: "НА ГРАНИЦЕ", tone: "warn" },
-  not_assessed: { word: "НЕ ОЦЕНИВАЕТСЯ", tone: "neutral" },
-};
 
 /** Норма объекта одной строкой (один раз на экране): «норма КСВН ≤ 1,298, 1–4 000 МГц (IEC 61169-8)». */
 function normLine(plan: VnaBenchPlan | null): ReactNode {
@@ -1293,11 +1284,12 @@ function ObjectPanel({ linkedNumber, state, session, calibrationValid, canEdit, 
       <span className="machine-muted">{plan ? `${plan.traces.length ? `${plan.traces.map((trace) => trace.label.replace(/^(КСВН|Модуль) /, "")).join(", ")} · ` : ""}${formatNumber(plan.points, { digits: 0 })} точек` : ""}</span></div>;
     if (!item) return <div className="vna-outcome-card" role="status"><strong className="vna-outcome-wait">Ждёт замера</strong>
       <span className="machine-muted">Итог и график — после замера.</span>
-      {serialLatest && <p className="num">Прошлый замер: <b>{VERDICT_WORDS[serialLatest.verdict as VnaBenchVerdict["code"]] ?? "измерено"}</b>
+      {serialLatest && <p className="num">Прошлый замер: <b>{latestVerdict(serialLatest).word}</b>
         {serialLatest.max_vswr != null ? `, КСВН ${vswr(serialLatest.max_vswr)}` : ""}
         {serialLatest.max_vswr_mhz != null ? ` на ${formatNumber(serialLatest.max_vswr_mhz, { digits: 0 })} МГц` : ""}
         {serialLatest.measured_at ? ` · ${formatMoment(serialLatest.measured_at)}` : ""}</p>}</div>;
-    const big = verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" } : verdict ? VERDICT_BIG[verdict.code] : null;
+    const big = verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
+      : verdict ? verdictBig(verdict, item.target.kind === "instrument") : null;
     return <div className="vna-outcome-card" data-tone={big?.tone ?? (item.refusal ? "danger" : undefined)}>
       <strong className="vna-verdict-word" role="status">{big?.word ?? (item.refusal ? "ЗАМЕР НЕ ВЫПОЛНЕН" : "Ждёт результата")}</strong>
       {verdict?.worst_vswr != null && <p className="vna-outcome-numbers num"><b>КСВН {vswr(verdict.worst_vswr)}</b>
@@ -1619,10 +1611,10 @@ function PairHalves({ item }: { item: VnaBenchItem }) {
   const series = item.verdict?.pair_series ?? item.plan?.pair_series;
   return <div className="vna-bench-halves" role="group" aria-label="Половины пары">
     {halves.map((half) => {
-      const tone = { pass: "tone-ok", border: "tone-warn", fail: "tone-danger", not_assessed: "muted-text" }[half.verdict];
+      const tone = { pass: "tone-ok", border: "tone-ok", fail: "tone-danger", not_assessed: "muted-text" }[half.verdict];
       return <p key={half.number} className="num">
         <strong>{half.number}</strong>{" "}
-        <span className={tone}>{VERDICT_WORDS[half.verdict]}</span>
+        <span className={tone}>{HALF_WORDS[half.verdict]}</span>
         {half.worst_vswr !== null && <> · КСВН {vswr(half.worst_vswr)}{half.worst_mhz !== null ? ` · ${formatNumber(half.worst_mhz, { digits: 0 })} МГц` : ""}</>}
       </p>;
     })}

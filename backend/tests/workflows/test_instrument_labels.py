@@ -308,3 +308,48 @@ def test_agent_announces_qr_link_configuration(production_api, monkeypatch):
     monkeypatch.setenv("ERP_PASSPORT_SECRET", "test-only-passport-key-do-not-deploy-123456789")
     assert client.get(f"{BASE}/label-agent").json()["qr_link_enabled"] is True
     assert client.get(f"{BASE}/label-agent").json()["qr_warning"] == ""
+
+
+def test_designer_samples_offer_the_card_printed_last_and_one_without_measurements(production_api):
+    client, _ = production_api
+    item, sessions = setup(client)
+    assert client.post(f"{BASE}/{item['id']}/label", json={"copies": 1}).status_code == 200
+    warehouse = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)  # noqa: E731
+    listing = instrument_labels._instrument_samples(warehouse, "")
+    assert [(row["id"], row["group"], row["number"]) for row in listing if row["group"] == "recent"] == [
+        (item["id"], "recent", "СИ.034")]
+    assert any(row["group"] == "check" and "без замеров" in row["note"] for row in listing)
+    assert instrument_labels._instrument_samples(warehouse, "PPM") == []
+    content = instrument_labels._instrument_sample(warehouse, item["id"])
+    assert content.kind == "instrument" and content.value("inventory_number") == "СИ.034"
+    with pytest.raises(KeyError):
+        instrument_labels._instrument_sample(warehouse, "x")
+
+
+def test_a_real_СИ_sample_takes_production_rights_and_its_test_print_is_ОТК_only_and_journalled(production_api, monkeypatch):
+    client, _ = production_api
+    item, sessions = setup(client)
+    monkeypatch.setattr(app.state, "warehouse_uow_factory", lambda: SqlAlchemyWarehouseUnitOfWork(sessions), raising=False)
+    url = "/api/stock/labels/templates/instrument/58x30"
+    _as({"warehouse": "edit"})  # the storekeeper: the warehouse only
+    template = client.get("/api/stock/labels/templates/instrument")
+    assert client.get("/api/stock/labels/templates/instrument/samples").status_code == 403
+    body = {"template": template.json()["formats"]["58x30"]["template"], "sample": item["id"]}
+    assert client.post(f"{url}/preview", json=body).status_code == 403
+    refused = client.post(f"{url}/test", json={"sample": item["id"]})
+    assert refused.status_code == 403 and "раздел" in refused.json()["detail"]
+    assert client.post(f"{url}/test", json={}).status_code == 200, "the built-in sample stays the warehouse's"
+    _as({"warehouse": "edit", "production": "view"})  # sees the cards, is not ОТК
+    samples = client.get("/api/stock/labels/templates/instrument/samples")
+    assert samples.status_code == 200 and samples.json()["test_print"] is False  # the designer starts on the built-in
+    assert client.post(f"{url}/preview", json=body).status_code == 200
+    assert client.post(f"{url}/test", json={"sample": item["id"]}).status_code == 403
+    _as({"warehouse": "edit", "quality": "edit", "production": "view"})
+    assert client.get("/api/stock/labels/templates/instrument/samples").json()["test_print"] is True
+    done = client.post(f"{url}/test", json={"sample": item["id"]})
+    assert done.status_code == 200, done.text
+    with sessions() as session:
+        [event] = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.instrument_label_test_printed")).all()
+    assert event.aggregate_id == UUID(item["id"]) and event.details["number"] == "СИ.034"
+    assert event.details["job_id"] == done.json()["job_id"]

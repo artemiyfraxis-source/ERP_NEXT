@@ -5,8 +5,8 @@ description: Mandatory rules and procedure for creating or changing ANY ERP_NEXT
 
 # ERP_NEXT screens — rules of this production
 
-The owner runs a cable-assembly shop. His yardstick is Google SUPPLYMAP: «твоя задача делать лучше, а не
-хуже». **Google SUPPLYMAP is the reference for behaviour and block order only**, not for the look: do not copy
+The owner runs a cable-assembly shop. His yardstick is the legacy Google sheets he ran before: «твоя задача делать лучше, а не
+хуже». **The old Google screens were a reference for behaviour and block order only**, not for the look: do not copy
 Google's visuals (owner, 2026-09-30: «не тяни дизайн из гугла … придерживайся общего стиля … можно лучше»).
 Visuals follow the ERP's own style (section 5) and should read better than the sheet. Every screen is judged by a fitter, a master, a technologist or a buyer who must read it at a glance
 on a 27" monitor (2560 px), a 16" laptop (~1536×864 CSS px — owner, 04.10: «на 16 дюймах склад не читаемый») or a
@@ -30,7 +30,7 @@ measured-value corrections).
   (`tcGenLogic.ts` `OP_CATEGORY_MAP`, `TechcardsPage.tsx` `RECORD_CATEGORIES`): send the Russian name from the API
   or extend that one map — never add another copy. `workflows/techcards_all.py` still writes «БЕЗ КОДА»; treat it
   as an empty code, never display it.
-- Domain words exactly as in SUPPLYMAP: КБ, ЭТК, ТК, ГРН, партия, комплектация, выдача, отгрузка, статусы
+- Domain words exactly as the shop uses them: КБ, ЭТК, ТК, ГРН, партия, комплектация, выдача, отгрузка, статусы
   проекта `Новый→ТК готова→КБ набрана→В работе→ОТК→Готово к отгрузке→На отгрузке→Отгружено` (12.10; the list
   comes from the API's `stages`), блокеры ХОЛД/СТОП/ОЖИД ИНФ/ОЖИД
   КОМПЛ/ПАУЗА. A button says what it does, verb first («Назначить на 01.10», «Выдать ЭТК»), and keeps the same
@@ -63,6 +63,11 @@ ISO `2026-10-01`. When adding a date display, extract a shared helper instead of
   `docs/migration/RUNLOG.md`. Their look is the ERP's own (tokens, cards, `DataTable`), not Google's.
 - Tablet: touch targets ≥40 px (`pointer: coarse`), sidebar behind «☰», nothing scrolls sideways except a
   wide table inside its own wrapper.
+- Anything that opens a record to view or edit it (cards, forms, «Правка», calendars) is a modal window
+  (`PageWindow.tsx`), never a side panel or an inline block (owner 14.10). Exception: «Запросы КП» → «Внести КП»
+  stays an inline list (owner 23.10). Edit windows hold just the fields and «Сохранить».
+- One value per cell, every field in its own column, no grey second value line; one row per position with its action
+  in that row; no expand-to-see rows; a value shared by many rows shown once at its level (owner 17.11).
 
 ## 4. States
 
@@ -97,11 +102,13 @@ the same order.
 ## 7. Procedure — every screen change
 
 0. **Renders before code (owner, 04.12.2026).** A redesign or a new screen starts with an HTML mockup on the ERP
-   tokens, shot with Playwright at 1536 px for every state, saved under `docs/design/<topic>-<date>/` and sent to
-   the owner as file links. Code starts only after his approval and follows the render. Never ASCII sketches in chat.
-   Small fixes (one label, one column) skip this step. Memory: `design-renders-first`.
-1. **Reference.** The owner's screenshot, or the Google screen from SUPPLYMAP code (`*.html` in SUPPLYMAP
-   root; its harness `SUPPLYMAP/_local/tooling/harness/shoot.mjs` renders the portal with a mocked backend).
+   tokens, shot with Playwright at 1536 px for every state, saved under `docs/design/<topic>-<date>/`. Never ASCII
+   sketches in chat. The owner gets GitHub links, never local paths: a README embedding the PNGs, HTML via
+   raw.githack.com pinned to the commit SHA ([[owner-cant-open-artifacts]]). Never park on approval (owner 08.12):
+   run `design-critique` on the renders, decide, build; wait only where he said «жду моего да». When he names a model
+   screen («как приёмка»), copy its structure (sections, one board per flow, where actions live), not only its style.
+   Small fixes (one label, one column) skip this step.
+1. **Reference.** The owner's screenshot or the existing ERP screen (the legacy Google system's code is never a reference).
    Take from it the behaviour and block order, not the look. Write down in 3–5 lines what it does right and
    what we do better.
 2. **Demo up (cloud/Linux):** `bash scripts/demo/run-demo.sh` → API + built frontend on
@@ -109,11 +116,12 @@ the same order.
    After a frontend edit: `cd frontend && npx vite build`, the API serves the new build.
 3. **Shots before:** `node scripts/demo/shoot.mjs <section> ["name=?section=…&project=…"]` → PNGs at 27" and
    tablet in `/tmp/erp-shots` plus a lint of visible text (English ids, raw codes, «без кода», stuck
-   loading, sideways scroll). Copy the ones you show to `/mnt/project-files/erp/<topic>/before-*.png`.
+   loading, sideways scroll). Commit the ones you show under `docs/screens/<topic>-<MMDD>/` (never `git add -f` under `.claude/plans/`).
 4. **Change**, then **shots after**. LOOK at every PNG (Read tool): exit 0 proves nothing. Run the
    `design-critique` skill on the after-shots against the reference and fix every critical/moderate finding.
    Every lint finding is fixed or justified in the reply.
    Then `ui-guidelines-audit` on the changed `.tsx`/`.css` (focus, keyboard, labels, tabular numbers) — fix or justify.
-5. `npm run check`, `erp-verifier`, merge. Reply to the owner with before/after links, 2–5 Russian lines.
+5. Push; report «PR #N ready» to the coordinator (CI `check` is the gate; it merges). Reply to the owner with
+   before/after links, 2–5 Russian lines.
 
-Hub: [[erp-next-hub]] · memory note `erp-screens-rules`.
+Hub: [[erp-next-hub]].

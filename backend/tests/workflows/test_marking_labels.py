@@ -700,3 +700,109 @@ def test_a_trial_reason_fits_the_stored_reason_and_says_its_real_limit(marking):
     shown = preview(marking, {**payload, "limit": 1, "remaining": True})
     fits = client.post(BASE + "/batches", json={**trial, "reason": "а" * 983, "manifest_hash": shown["manifest_hash"]})
     assert fits.status_code == 200 and len(fits.json()["reason"]) == 1000, fits.text
+
+
+def test_print_errors_reach_the_operator_in_words_and_calibration_date_follows_the_save(marking):
+    from app.workflows.marking_labels import UNKNOWN_PRINT_ERROR, operator_print_error
+    raw = 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"'
+    assert operator_print_error(raw) == "Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите зону текста в «Наладке»"
+    assert operator_print_error("Raster ink outside printable bounds") == "Надпись выходит за край печати — уменьшите зону текста в «Наладке»"
+    assert operator_print_error("Printer not found: Godex") == "Принтер не найден или выключен — проверьте питание и кабель"
+    assert operator_print_error("Paper out") == "В принтере закончились этикетки — вставьте рулон"
+    assert operator_print_error("Peel sensor failed") .startswith("Этикетка не отделилась")
+    assert operator_print_error("Driver substituted physical media or printable bounds").startswith("Драйвер принтера не принял размер")
+    assert operator_print_error("Request timed out").startswith("Принтер не ответил")
+    assert operator_print_error('Исключение при вызове "Print" с "5" аргументами: "Принтер занят"') == "Принтер занят"
+    assert operator_print_error("0xC0000142 spooler") == UNKNOWN_PRINT_ERROR
+    assert operator_print_error("") == ""
+
+    client, *_ , = marking[:1]
+    path = BASE + "/profiles/" + marking[2]["profile_id"]
+    principal = app.dependency_overrides[authenticated_principal]()
+    app.dependency_overrides[authenticated_principal] = lambda: replace(principal, permissions={**principal.permissions, "erpref": "edit"})
+    row = [item for machine in client.get(BASE + "/machines").json()["machines"] for item in machine["profiles"] if item["id"] == marking[2]["profile_id"]][0]
+    assert row["calibrated"] is True and row["calibrated_at"] is None  # seeded calibrated, nothing journaled
+    saved = client.put(path, json={"version": 1, "calibrated": True, "geometry": presets()[-1][2], "name": "Новое имя"}).json()
+    assert saved["calibrated"] is True and saved["calibrated_at"] is None  # calibrated before the journal: date unknown
+    again = client.put(path, json={"version": 2, "calibrated": True, "geometry": presets()[-1][2], "name": "Ещё имя",
+                                   "calibration_checked": True}).json()
+    assert again["calibrated_at"]  # the ruler check dates it
+    renamed = client.put(path, json={"version": 3, "calibrated": True, "geometry": presets()[-1][2], "name": "Третье имя"}).json()
+    assert renamed["calibrated_at"] == again["calibrated_at"]  # a rename keeps the date
+    dirty = client.put(path, json={"version": 4, "calibrated": True, "geometry": {**presets()[-1][2], "offset_x_mm": 0.1}}).json()
+    assert dirty["calibrated"] is False and dirty["calibrated_at"] is None
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("Win32 error 1801: printer name is invalid", "Принтер не напечатал — подробности в журнале"),
+    ("Error: recovery failed", "Принтер не напечатал — подробности в журнале"),
+    ("Label out of bounds", "Надпись выходит за край печати — уменьшите зону текста в «Наладке»"),
+    ("Paper out", "В принтере закончились этикетки — вставьте рулон"),
+    ("Printer is offline", "Принтер не найден или выключен — проверьте питание и кабель"),
+    ("Print head open", "Крышка принтера открыта — закройте её"),
+    ("Открыл крышку, этикетка помялась", "Открыл крышку, этикетка помялась"),
+])
+def test_print_error_rules_match_whole_words_and_keep_russian_text(raw, shown):
+    """«invalid» is not a lid, «out of bounds» is not out of paper, and the operator's own Russian reason is not rewritten."""
+    from app.workflows.marking_labels import operator_print_error
+    assert operator_print_error(raw) == shown
+
+
+def test_an_unknown_outcome_never_reads_as_not_printed_and_the_operators_reason_is_kept():
+    """A label the agent could not confirm may be out: «не напечатал» would push a reprint and a duplicate serial."""
+    from types import SimpleNamespace
+
+    from app.workflows.marking_labels import UNKNOWN_OUTCOME, job_message, job_words
+    wrapped = 'Исключение при вызове "Print" с "5" аргументами: "EndDoc failed; delivery unknown"'
+    assert job_words(SimpleNamespace(status="unknown", error=wrapped, receipt={})) == UNKNOWN_OUTCOME
+    assert job_words(SimpleNamespace(status="unknown", error="StartPage failed", receipt={})) == UNKNOWN_OUTCOME
+    assert job_words(SimpleNamespace(status="unknown", error="0xC0000142 spooler", receipt={})) == UNKNOWN_OUTCOME
+    resolved = SimpleNamespace(status="failed", error="label jammed, cut by hand", receipt={"outcome": "unknown"})
+    assert job_words(resolved) == "label jammed, cut by hand"
+    late = SimpleNamespace(status="unknown", error="Агент не ответил вовремя", receipt={"outcome": "failed", "message": "Paper out"})
+    assert "закончились этикетки" in job_words(late) and "Paper out" in job_message(late, raw=True)
+
+
+def test_a_ruler_check_moves_the_calibration_date_a_plain_save_does_not():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from app.workflows.marking_labels import calibration_times
+    first, plain, checked = datetime(2026, 12, 1, 9), datetime(2026, 12, 5, 9), datetime(2026, 12, 8, 9)
+    events = [SimpleNamespace(aggregate_id="p", occurred_at=first, details={"calibrated": True}),
+              SimpleNamespace(aggregate_id="p", occurred_at=plain, details={"calibrated": True}),
+              SimpleNamespace(aggregate_id="p", occurred_at=checked, details={"calibrated": True, "calibration_checked": True})]
+    session = SimpleNamespace(scalars=lambda _query: iter(events))
+    row = SimpleNamespace(id="p", calibrated=True)
+    assert calibration_times(session, [row])["p"] == checked
+    assert "p" not in calibration_times(SimpleNamespace(scalars=lambda _q: iter(events[:2])), [row])  # predates the journal
+    run = [SimpleNamespace(aggregate_id="p", occurred_at=first, details={"calibrated": False}), *events[:2]]
+    assert calibration_times(SimpleNamespace(scalars=lambda _q: iter(run)), [row])["p"] == first
+
+
+def test_the_batch_shows_an_undelivered_label_as_unknown_with_the_printers_text_in_message_raw(marking):
+    """The API wiring of the operator words: `message` for the face, `message_raw` the agent's own text."""
+    from app.workflows.marking_labels import UNKNOWN_OUTCOME
+    client, factory, *_ = marking
+    batch, _, _ = enqueue(marking)
+    token = uuid4()
+    job = claim_marking(factory(), machine_id="godex-pc", token_id=token, now=NOW)
+    raw = 'Исключение при вызове "Print" с "5" аргументами: "EndDoc failed; delivery unknown"'
+    report_marking(factory(), UUID(job["id"]), machine_id="godex-pc", token_id=token, attempt=job["attempt"],
+                   outcome="unknown", message=raw, spool_job_id=None, now=NOW)
+    shown = next(item for item in client.get(BASE + "/batches/" + batch["id"]).json()["jobs"] if item["id"] == job["id"])
+    assert shown["message"] == UNKNOWN_OUTCOME and shown["message_raw"] == raw
+
+
+def test_a_job_resolved_as_printed_shows_no_message_and_an_overruled_late_failure_keeps_the_reason():
+    from types import SimpleNamespace
+
+    from app.workflows.marking_labels import job_words
+    unknown = {"outcome": "unknown", "message": "EndDoc failed; delivery unknown"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=unknown)) == ""
+    late_failed = {"outcome": "failed", "message": "Driver rejected DEVMODE"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=late_failed)) == ""
+    assert job_words(SimpleNamespace(status="failed", error="paper jam, cut by hand", receipt=late_failed)) == "paper jam, cut by hand"
+    assert job_words(SimpleNamespace(status="failed", error="Driver rejected DEVMODE", receipt=late_failed)).startswith("Драйвер принтера")
+    errored = {"outcome": "spooled", "print_state": "error", "print_message": "Paper out"}
+    assert job_words(SimpleNamespace(status="spooled", error=None, receipt=errored)).startswith("В принтере закончились")

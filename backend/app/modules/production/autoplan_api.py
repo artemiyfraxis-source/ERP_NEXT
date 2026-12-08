@@ -184,7 +184,7 @@ def apply(
             "applied": applied.operations,
             "tasks": [{"id": str(task.id), "number": task.number, "version": task.version} for task in applied.tasks],
             "created": [{"id": str(task.id), "number": task.number} for task in applied.created],
-            "warnings": factory_number_warnings(uow_factory, applied.created),
+            "warnings": [*applied.warnings, *factory_number_warnings(uow_factory, applied.created)],
             # Окна долей до применения — тело для «Отменить» на доске (/board/restore).
             "before": [{
                 "task_id": str(item.task_id), "task_version": item.task_version, "operation_id": str(item.operation_id),

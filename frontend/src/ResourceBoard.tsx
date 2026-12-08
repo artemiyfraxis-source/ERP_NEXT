@@ -354,6 +354,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         // Шаг снимается только после успеха; версии заданий в более старых шагах — на новые (отмена тоже поднимает версию).
         setUndoStack((old) => rebaseSteps(old.filter((item) => item !== step), step, result.tasks));
         setToast({ text: `Отменено: ${step.label}` });
+        if (result.warnings?.length) setNote({ refused: [], warnings: result.warnings });
       } catch (reason) {
         if (reason instanceof ApiError && reason.status === 409) { setToast({ text: "Доска изменилась, отменить нельзя — обновите", stale: true }); setUndoStack([]); return {}; }
         throw reason;

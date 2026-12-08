@@ -1,6 +1,6 @@
 ---
 name: erp-dense-ui
-description: Style rules for ERP_NEXT's dense operator screens — planning boards, registers, warehouse and kitting tables, Gantt-like load charts. Use with erp-screens when building or polishing a data-heavy screen («плотная таблица», «как в гугле», «план», «загрузка цеха», «реестр»), and as the yardstick when critiquing one.
+description: Style rules for dense ERP_NEXT operator screens (boards, registers, warehouse/kitting tables, load charts). Use with erp-screens on «плотная таблица», «как в гугле», «реестр».
 argument-hint: "[build|review|polish] <screen>"
 ---
 

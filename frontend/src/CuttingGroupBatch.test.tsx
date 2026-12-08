@@ -123,6 +123,30 @@ it("assign window without a machine model: no machine select, the current operat
   expect(body).not.toHaveProperty("machine_id");
 });
 
+it("a group assigned without a machine shows the line on every load (read from the allocations)", () => {
+  const warning = "КБ9, КБ12: назначено без станка (в ЭТК — ОБ.094, ОБ.095)";
+  render(<CuttingGroupCard group={{ ...group, session: null, machine_warnings: [warning] }} readOnly={false} master renderInstruction={() => null} />);
+  expect(screen.getByText(warning)).toHaveClass("warning-inline");
+});
+
+it("no unit of the ETK's machines on the site: assigned without a machine, the card shows the group's warning", async () => {
+  const fresh = { ...group, session: null };
+  const warning = "КБ9: назначено без станка (в ЭТК — ОБ.094, ОБ.095)";
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("assign-options")
+    ? json({ operators: [{ id: "operator", name: "Макарова Полина" }], machines: [], default_machine_id: null, machines_error: null })
+    : json({ group: { ...fresh, machine_warnings: [warning] }, warnings: [] }));
+  render(<CuttingGroupCard group={fresh} readOnly={false} master renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Назначить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Назначить группу" });
+  expect(await within(dialog).findByText("Станок: в БД.ОБ нет единиц этой модели на площадке — без станка")).toBeTruthy();
+  fireEvent.change(within(dialog).getByLabelText("Дата"), { target: { value: "2026-12-08" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Назначить на 08.12" }));
+  expect(await screen.findByText(warning)).toBeTruthy();
+  expect(screen.queryByRole("dialog", { name: "Назначить группу" })).toBeNull();
+  const body = JSON.parse(String(fetch.mock.calls.find(([url]) => String(url).endsWith("/assign"))![1]?.body));
+  expect(body).not.toHaveProperty("machine_id");
+});
+
 it("assign window says why the machines of a КБ are unknown instead of an empty list", async () => {
   const fresh = { ...group, session: null };
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ operators: [{ id: "a", name: "Агеев" }], machines: [],

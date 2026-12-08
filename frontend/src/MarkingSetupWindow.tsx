@@ -16,6 +16,16 @@ const TRIAL_TEXT = "АБВ 123";
 const pct = (value: number, total: number) => `${Math.round((value / total) * 1e6) / 1e4}%`;
 const clockNow = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
+/** «откалибрована 08.12» — день подтверждения калибровки (с годом, если он не текущий). */
+export function calibratedLabel(at: string | null | undefined, today = new Date()): string {
+  // The server sends the journal time with its zone: the day is the operator's local one, not the UTC prefix.
+  const moment = at ? new Date(at) : null;
+  if (!moment || Number.isNaN(moment.getTime())) return "откалибрована";
+  const two = (value: number) => String(value).padStart(2, "0");
+  const year = moment.getFullYear();
+  return `откалибрована ${two(moment.getDate())}.${two(moment.getMonth() + 1)}${year === today.getFullYear() ? "" : `.${year}`}`;
+}
+
 export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, canWrite, pendingSetup, close, sampleText }: {
   equipmentId: string; inventory: string; title: string; canEdit: boolean; canWrite: boolean; pendingSetup: boolean; close: () => void;
   /** The first real label text of the job at the machine, for «Пробная: …»; absent — «АБВ 123». */
@@ -88,7 +98,7 @@ export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, can
           <div className="ms-profiles">{machine.profiles.map((item) => <button key={item.id} type="button" className={`ms-prof${item.id === profileId ? " on" : ""}`}
             aria-pressed={item.id === profileId} disabled={locked && item.id !== profileId} onClick={() => setProfileId(item.id)}>
             <span className="ms-prof-title tnum">{formatSize(item.geometry)} мм</span>
-            <span className={`ms-prof-sub${item.calibrated ? "" : " warn"}`}>{item.geometry.zones.length === 2 ? "флажок" : "этикетка"} · {item.calibrated ? "откалибрована" : "нужна калибровка"}</span>
+            <span className={`ms-prof-sub${item.calibrated ? "" : " warn"}`}>{item.geometry.zones.length === 2 ? "флажок" : "этикетка"} · {item.calibrated ? calibratedLabel(item.calibrated_at) : "нужна калибровка"}</span>
           </button>)}
           {!machine.profiles.length && <p className="muted">Этикеток у станка ещё нет.</p>}</div>
           {canEdit && <NewProfile key={machine.equipment_id} machine={machine} sources={sourceProfiles(catalog, allProfiles)} locked={locked} buttonLabel="+ Новая этикетка…"
@@ -190,7 +200,7 @@ function ProfileSetup({ profile, machine, canEdit, online, sampleText, onSaved, 
 
   return <div className="ms-profile" aria-label="Раскладка этикетки">
     <div className="ms-row"><h3 className="tnum">{formatSize(geometry)} мм · {flag ? "флажок" : "этикетка"}</h3>
-      <span className={`ms-chip ${profile.calibrated && !rasterDirty ? "ok" : "warn"}`}>{profile.calibrated && !rasterDirty ? "откалибрована" : "нужна калибровка"}</span></div>
+      <span className={`ms-chip ${profile.calibrated && !rasterDirty ? "ok" : "warn"}`}>{profile.calibrated && !rasterDirty ? calibratedLabel(profile.calibrated_at) : "нужна калибровка"}</span></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <p className="success-banner" role="status">{notice}</p>}
     {problem && <p className="warning-inline" role="alert">{problem}</p>}
@@ -356,7 +366,7 @@ function RulerCalibration({ profile, online, blocked, onSaved, onReload, onClose
       onSaved(current);
       setLeft(""); setTop("");
     }
-    try { current = await markingApi.profile(current, current.geometry, true, current.name); }
+    try { current = await markingApi.profile(current, current.geometry, true, current.name, true); }
     catch (problem) {
       await onReload();
       throw new Error(`Смещение записано, калибровка не подтверждена — ${failureText(problem, "нет ответа сервера")}. Проверьте этикетку и нажмите ещё раз`);

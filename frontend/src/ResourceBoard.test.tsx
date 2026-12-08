@@ -249,6 +249,16 @@ describe("доска «Ресурсное планирование»", () => {
     expect(screen.queryByRole("button", { name: "Отменить" })).toBeNull();
   });
 
+  it("«Отменить» вернул долю без станка — предупреждение сервера видно строкой доски", async () => {
+    mount();
+    await openFuture();
+    const warning = "ПЗ-0009: Операция ЭТК №1: на площадке ЖУК нет действующего станка ОБ.094 из ЭТК — назначено без станка";
+    answers["POST /api/production/board/restore"] = () => json({ tasks: [], before: [], warnings: [warning] });
+    fireEvent.drop(row("Петров Пётр"), dt({ [DRAG_PF]: "tc-9:2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отменить" }));
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+  });
+
   it("устаревшая доска при назначении: «Доска изменилась — обновите»", async () => {
     answers["POST /api/production/board/assign"] = () => json({ detail: "stale" }, 409);
     mount();

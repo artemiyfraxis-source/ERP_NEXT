@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.modules.production.instrument_norms import (assess, assess_loss, item_spec, loss_uncertainty_for, norm_by_id, norm_for, norms_data,
+from app.modules.production.instrument_norms import (assess, assess_loss, catalog, item_spec, loss_uncertainty_for, norm_by_id, norm_for, norms_data,
                                                      resolve_vna, uncertainty_for, vna_model)
 from app.modules.production.rf_interfaces import RfDetails, RfInterface
 from tests.production.test_instrument_application import summary
@@ -130,6 +130,17 @@ def test_item_spec_tag_over_datasheet_and_mil_default():
     stock = item_spec("Переходник S-322", "S-322", pair("SMA", "SMA", norm="mil-55339-55"))
     assert (stock.temp_min_c, stock.temp_max_c, stock.mating_resource) == (-65, 165, 500)
     assert stock.temp_source == stock.mating_source == "норма серии: MIL-PRF-55339/55"
+
+
+def test_adp1a_7mm_tract_covers_type_iii_with_its_5000_and_maker_temperature():
+    """РЭ ADP1A табл. 2.5 — тракт 7,0/3,04, N и тип III: ресурс 5000, −60…+85 °C (решение 08.12.2026)."""
+    entry = catalog()["adp1a-n"]
+    assert set(entry.port_pairs) == {("N", "N"), ("N", "тип III"), ("тип III", "тип III")}
+    for ports in (("тип III", "N"), ("тип III", "тип III"), ("N", "N")):
+        spec = item_spec("Переход ADP1A", "", pair(*ports, norm="adp1a-n"))
+        assert (spec.mating_resource, spec.temp_min_c, spec.temp_max_c) == (5000, -60, 85)
+        assert norm_for("Переход ADP1A", "", pair(*ports, norm="adp1a-n")).limit(18) == pytest.approx(1.08)
+    assert item_spec("ADP1A-NM-35F", "", pair("N", "3.5mm", norm="adp1a-n-35")).mating_resource == 3000  # табл. 2.7
 
 
 def test_series_norm_fills_no_name_adapters_owner_0412():

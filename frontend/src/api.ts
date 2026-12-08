@@ -1725,6 +1725,8 @@ export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "u
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
+  /** Статус `border` (старый «на границе», до 04.12.2026): разрешён ли новый замер или перемер ждёт решения контролёра. */
+  border_state?: "open" | "awaiting_controller" | null;
   /** Можно перевыпустить: у пользователя право ОТК на правку, последняя версия архива — по нынешнему замеру. */
   reissuable?: boolean;
 }
@@ -4628,7 +4630,7 @@ export const productionApi = {
     body: JSON.stringify(payload),
   }),
   autoplanApply: (payload: AutoplanRequest & { items: Array<{ task_id: string; operation_id: string; operator_id: string; machine_bindings?: ProductionMachineBinding[] }>; fingerprint: string }) =>
-    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }>; before?: BoardWindowBefore[] }>("/api/production/autoplan/apply", {
+    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }>; before?: BoardWindowBefore[]; warnings?: string[] }>("/api/production/autoplan/apply", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -4765,7 +4767,7 @@ export const productionApi = {
     }),
   cuttingGroupAssignOptions: (groupId: string) => api<CuttingAssignOptions>(`/api/production/cutting-groups/${groupId}/assign-options`),
   assignCuttingGroup: (groupId: string, body: { version: number; operator_ids: string[]; requested_start?: string | null; machine_id?: string | null }) =>
-    api<{ group: CuttingGroup }>(`/api/production/cutting-groups/${groupId}/assign`, { method: "POST", body: JSON.stringify(body) }),
+    api<{ group: CuttingGroup; warnings?: string[] }>(`/api/production/cutting-groups/${groupId}/assign`, { method: "POST", body: JSON.stringify(body) }),
   cuttingDowntime: (groupId: string, version: number, action: "start" | "stop", payload: { reason?: string; comment?: string }, work: WorkCall) =>
     api<CuttingWorkResult>(`/api/production/cutting-groups/${groupId}/downtime/${action}${behalfQuery(work.onBehalfOf)}`, {
       method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ version, ...payload }),
