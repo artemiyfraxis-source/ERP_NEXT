@@ -377,12 +377,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         const result = await referencesApi.instruments().catch(() => null);
         if (live && result) setInstrumentCount((current) => current ?? { count: result.count, quantity: Number(result.quantity) });
       }
-      if (live) setPreloading(false);
-    });
+    }).finally(() => { if (live) setPreloading(false); });
     // A write forgets the visit's reads: once per burst of writes the other tabs' lists are read again in the background,
     // so they stay instant (the open tab reloads itself as before and shares the same reads).
     let timer: number | undefined;
-    const stopWatching = onVisitCleared(() => {
+    // Only the base's own writes (references, techcards) — a write on another screen's API does not re-read the base.
+    const stopWatching = onVisitCleared((path) => {
+      if (!/^\/api\/(references|techcards)\//.test(path)) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => { if (live) void preloadReferenceBase({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }); }, REPRELOAD_MS);
     });

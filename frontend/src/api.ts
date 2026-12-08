@@ -3147,9 +3147,10 @@ let openVisits = 0;
 export function visitPeek<T>(path: string): T | undefined {
   return openVisits > 0 ? visitValues.get(path) as T | undefined : undefined;
 }
-const visitClearedListeners = new Set<() => void>();
-/** Called after a write finished and the visit's reads were forgotten (the screen may read its lists again). */
-export function onVisitCleared(listener: () => void): () => void {
+const visitClearedListeners = new Set<(path: string) => void>();
+/** Called after a write finished and the visit's reads were forgotten, with the write's path (the screen may read its
+ *  lists again). */
+export function onVisitCleared(listener: (path: string) => void): () => void {
   visitClearedListeners.add(listener);
   return () => { visitClearedListeners.delete(listener); };
 }
@@ -3238,7 +3239,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     if (timer !== undefined) clearTimeout(timer);
     if (outer && onAbort) outer.removeEventListener("abort", onAbort);
     // a read shared while the write ran may hold the old state
-    if (!reading) { forgetVisitReads(); for (const listener of [...visitClearedListeners]) listener(); }
+    if (!reading) { forgetVisitReads(); for (const listener of [...visitClearedListeners]) listener(path); }
   }
 }
 
