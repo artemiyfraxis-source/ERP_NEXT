@@ -209,8 +209,8 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
             <td>{item.skipped.length > 0 && <span className="stage-skipped">пропущены: {item.skipped.join(", ")}</span>}
               {item.note && <span className="muted">{item.note}</span>}</td>
           </tr>)}</tbody></table>}
-        {preview.direction === "none" && !preview.error && <div className="page-sub">
-          {reopening ? `Этапы КБ остаются как есть, проект «${preview.terminal}» вернётся в работу.` : preview.message || "Без изменений."}</div>}
+        {/* У закрытого проекта «Без изменений» неправда: что он вернётся в работу, говорит предупреждение сервера. */}
+        {preview.direction === "none" && !preview.error && !reopening && <div className="page-sub">{preview.message || "Без изменений."}</div>}
         {warnings.length > 0 && <div className="warning-inline stage-dialog-warn" role="status"><ul>{warnings.map((text) => <li key={text}>{text}</li>)}</ul></div>}
         {worked.length > 0 && <div className="warning-inline stage-dialog-warn" role="alert" aria-label="Задания с выполненной работой">
           <b>Будут отменены задания с выполненной работой:</b>

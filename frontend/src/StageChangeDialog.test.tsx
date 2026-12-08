@@ -308,9 +308,10 @@ describe("StageChangeDialog — возврат отменённого проек
   it("a cancelled project goes back to work although the КБ stages do not change", async () => {
     const apply = vi.fn(async () => {});
     render(<StageChangeDialog project="621К.2" current="Отменён" value="авто" apply={apply} onClose={vi.fn()}
-      loadPreview={async () => preview({ direction: "none", terminal: "Отменён", message: "Этап и так по факту", kbs: [], warnings: [] })} />);
+      loadPreview={async () => preview({ direction: "none", terminal: "Отменён", message: "Этап и так по факту", kbs: [], warnings: ["Проект закрыт («Отменён») — смена этапа вернёт его в работу."] })} />);
     const back = await screen.findByRole("button", { name: "Вернуть в работу" });
-    expect(screen.getByText("Этапы КБ остаются как есть, проект «Отменён» вернётся в работу.")).toBeInTheDocument();
+    expect(screen.getByText("Проект закрыт («Отменён») — смена этапа вернёт его в работу.")).toBeInTheDocument();
+    expect(screen.queryByText("Этап и так по факту")).toBeNull();
     expect(back).toBeEnabled();
     fireEvent.click(back);
     await waitFor(() => expect(apply).toHaveBeenCalledWith("", "", false, false));
