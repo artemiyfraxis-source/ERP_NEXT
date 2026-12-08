@@ -56,10 +56,9 @@ class _KeepKb:
 KEEP_KB = _KeepKb()
 
 # «Вернуть на склад» (owner 08.12.2026: «мы выдали и всё» — a return is a rare action, not a stage) is taken from a kit
-# closed by its issue, a partly issued one, and a legacy «КБ Выдана» row; the status never changes.
-RETURN_TO_STOCK_FROM = frozenset({
-    FulfillmentStatus.DONE, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
-})
+# closed by its issue and a partly issued one; the status never changes. A legacy «КБ Выдана» row keeps its old
+# «Принять возврат» → «Завершить возврат» path: allowing both would return the same pieces twice.
+RETURN_TO_STOCK_FROM = frozenset({FulfillmentStatus.DONE, FulfillmentStatus.PARTLY_ISSUED})
 
 # Statuses a portion «выдать на N шт» is issued from (owner 07.12.2026): picked or still being picked, or partly out.
 PORTION_FROM = frozenset({
@@ -1026,9 +1025,18 @@ class FulfillmentRequest:
             kind=FulfillmentKind.EXTRA,
         )
 
+    def _refuse_legacy_return_after_return_to_stock(self) -> None:
+        """The legacy return settles every line from scratch (`settle_return` sets, not adds): a line that already has a
+        return from «Вернуть на склад» would go back to stock twice."""
+        if any(line.returned_good + line.defective_returned + line.defective_missing > 0 for line in self.lines):
+            raise FulfillmentValidationError(
+                f"По заявке {self.number} уже оформлен возврат на склад — дальше только «Вернуть на склад»"
+            )
+
     def mark_returned(self, return_location: str) -> FulfillmentRequest:
         if self.status is not FulfillmentStatus.ISSUED:
             raise FulfillmentValidationError("Вернуть можно только выданный комплект")
+        self._refuse_legacy_return_after_return_to_stock()
         location = str(return_location or "").strip()
         if not location:
             raise FulfillmentValidationError("Укажите место возврата комплекта")
@@ -1045,6 +1053,7 @@ class FulfillmentRequest:
     ) -> FulfillmentRequest:
         if self.status is not FulfillmentStatus.RETURNED:
             raise FulfillmentValidationError("Возврат ещё не принят на склад")
+        self._refuse_legacy_return_after_return_to_stock()
         expected = {line.id for line in self.lines}
         if set(dispositions) != expected:
             raise FulfillmentValidationError("Укажите результат возврата по каждой позиции")
@@ -1060,7 +1069,7 @@ class FulfillmentRequest:
         dispositions: dict[UUID, tuple[Decimal, Decimal, Decimal]],
     ) -> FulfillmentRequest:
         """«Вернуть на склад» (owner 08.12.2026): a rare action — a defect, a cancellation, a wrong issue — on a kit
-        closed by its issue («Готово»), a partly issued one or a legacy «КБ Выдана». `dispositions` — line id → (good,
+        closed by its issue («Готово») or a partly issued one (`RETURN_TO_STOCK_FROM`). `dispositions` — line id → (good,
         defect back, defect missing) entered now; they ADD to earlier returns (`FulfillmentLine.add_return`); only the
         lines sent change. The status stays; the reserve of what a partial issue has not handed out stays too (only
         issued lines are returned). Nothing entered → refused."""

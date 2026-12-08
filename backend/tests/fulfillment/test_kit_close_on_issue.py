@@ -14,6 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.modules.fulfillment.application import (
     BindLotCommand,
+    OffBookCommand,
     ConfirmOverReportCommand,
     CreateFulfillmentCommand,
     IssueCommand,
@@ -31,6 +32,7 @@ from app.modules.fulfillment.application import (
     issue_portion,
     mark_ready,
     return_to_stock,
+    set_off_book,
 )
 from app.modules.fulfillment.domain import (
     FulfillmentRequest,
@@ -40,7 +42,9 @@ from app.modules.fulfillment.domain import (
     Receiver,
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+from app.modules.warehouse.application import lot_destinations
 from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
@@ -283,16 +287,11 @@ def test_a_return_on_a_partly_issued_kit_keeps_the_remainders_reserve_and_the_st
         _return(factory, after, _line(next(iter(reserved_before)), good="1"))
 
 
-def test_a_legacy_issued_row_takes_the_return_and_stays_issued(shop):
-    _, factory, lots = shop
-    legacy = _set_status(factory, _whole(factory, _kit(factory, lots)).id, FulfillmentStatus.ISSUED)
-    after = _return(factory, legacy, _line(legacy.lines[0].id, good="1"))
-    assert after.status is FulfillmentStatus.ISSUED and after.lines[0].returned_good == Decimal("1")
-
-
 @pytest.mark.parametrize("status", [
     FulfillmentStatus.NEW, FulfillmentStatus.COMPLETE, FulfillmentStatus.READY, FulfillmentStatus.RETURNED,
     FulfillmentStatus.CANCELLED,
+    # a legacy «КБ Выдана» keeps its old «Принять возврат» → «Завершить возврат»: both paths would return twice
+    FulfillmentStatus.ISSUED,
 ])
 def test_return_to_stock_is_refused_outside_issued_statuses(shop, status):
     _, factory, lots = shop
@@ -351,3 +350,98 @@ def test_api_legacy_return_and_close_still_work_on_old_issued_rows(shop):
     closed = client.post(f"/api/issues/{other.id}/close", json={"version": other.version})
     assert closed.status_code == 200, closed.text
     assert closed.json()["request"]["status"] == "Готово"
+
+
+# ── review fixes 08.12: legacy double return, production use, journal purpose, off-book place ───────────────────────
+
+
+def test_legacy_return_is_refused_once_a_line_was_returned_to_stock(shop):
+    client, factory, lots = shop
+    done = _whole(factory, _kit(factory, lots))
+    _return(factory, done, _line(done.lines[0].id, good="1"))
+    journal = _journal(factory)
+
+    legacy = _set_status(factory, done.id, FulfillmentStatus.ISSUED)
+    marked = client.post(f"/api/issues/{done.id}/returned", json={
+        "version": legacy.version, "return_location": "Стеллаж возврата"})
+    assert marked.status_code == 422 and "уже оформлен возврат" in marked.json()["detail"]
+
+    returned = _set_status(factory, done.id, FulfillmentStatus.RETURNED)
+    settled = client.post(f"/api/issues/{done.id}/complete-return", json={"version": returned.version, "lines": [
+        {"line_id": str(line.id), "returned_good": "1"} for line in returned.lines]})
+    assert settled.status_code == 422 and "уже оформлен возврат" in settled.json()["detail"]
+    assert _journal(factory) == journal  # nothing went back twice
+
+
+class _Use:
+    """A `LineUseReader` standing in for production: line id → consumed + held."""
+
+    def __init__(self, used: dict):
+        self.used_by_line, self.asked = used, []
+
+    def used(self, line_ids):
+        self.asked.append(tuple(line_ids))
+        return {line_id: quantity for line_id, quantity in self.used_by_line.items() if line_id in line_ids}
+
+
+def _with_use(factory, use: _Use):
+    sessions = factory().session_factory
+    return lambda: SqlAlchemyFulfillmentUnitOfWork(sessions, line_use_factory=lambda session: use)  # noqa: E731
+
+
+def test_what_production_used_cannot_be_returned(shop):
+    _, factory, lots = shop
+    done = _whole(factory, _kit(factory, lots, need="20", kb=4))  # 5 on …01, 15 on …02
+    line = next(item for item in done.lines if item.lot.grn == "FRX.26.0000002")
+    other = next(item for item in done.lines if item.lot.grn == "FRX.26.0000001")
+    use = _Use({line.id: Decimal("8")})  # 15 issued, the shop took 8
+    wired = _with_use(factory, use)
+    state, journal = _lot_state(factory, lots), _journal(factory)
+
+    with pytest.raises(FulfillmentValidationError, match="не больше 7 шт: остальное цех уже израсходовал"):
+        _return(wired, done, _line(line.id, good="5", back="3"))
+    assert _lot_state(factory, lots) == state and _journal(factory) == journal
+
+    after = _return(wired, done, _line(line.id, good="5", back="1", missing="1"), _line(other.id, good="2"))
+    assert {item.id: item.returned_good for item in after.lines} == {line.id: Decimal("5"), other.id: Decimal("2")}
+    # the reader is asked for the lines returned now, in the return's transaction
+    assert set(use.asked[-1]) == {line.id, other.id}
+    with pytest.raises(FulfillmentValidationError, match="не больше 0 шт"):
+        _return(wired, after, _line(line.id, back="1"))
+
+
+def test_lot_destinations_net_a_return_to_stock_against_the_issue(shop):
+    _, factory, lots = shop
+    done = _whole(factory, _kit(factory, lots))
+    line = next(item for item in done.lines if item.lot.grn == "FRX.26.0000002")  # 7 issued
+    _return(factory, done, _line(line.id, good="3"))
+
+    sessions = factory().session_factory
+    [destination] = lot_destinations(lots["FRX.26.0000002"].id, SqlAlchemyWarehouseUnitOfWork(sessions))
+    assert destination.name == done.number
+    assert (destination.written_off, destination.returned, destination.outstanding) == (
+        Decimal("7"), Decimal("3"), Decimal("4"))
+    returns = [row for row in _journal(factory) if row[0] == "return"]
+    assert len(returns) == 1
+    with factory() as uow:
+        purposes = set(uow.session.scalars(select(WriteOffEntryRow.purpose).where(WriteOffEntryRow.kind == "return")))
+    assert purposes == {done.number}
+
+
+def test_a_storage_place_on_an_off_book_line_is_refused(shop):
+    _, factory, lots = shop
+    request = _kit(factory, lots, need="27")  # 5 + 20 on lots, 2 waiting
+    waiting = next(line for line in request.lines if line.waiting)
+    request = set_off_book(OffBookCommand(
+        request_id=request.id, expected_version=request.version, line_id=waiting.id, actor=ACTOR, now=NOW,
+    ), factory())
+    done = _whole(factory, request)
+    off_book = next(line for line in done.lines if line.off_book)
+    state = _lot_state(factory, lots)
+
+    with pytest.raises(FulfillmentValidationError, match="место хранения не задать"):
+        _return(factory, done, _line(off_book.id, back="1", place="2A1"))
+    assert _stored(factory, done.id).version == done.version and _lot_state(factory, lots) == state
+
+    after = _return(factory, done, _line(off_book.id, back="1"))  # a defect of an off-book line is still recorded
+    assert next(line for line in after.lines if line.id == off_book.id).defective_returned == Decimal("1")

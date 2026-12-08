@@ -1308,7 +1308,7 @@ def close_remainder_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Закрыть остаток» of a «Выдана частично» kit (production stopped): the reserve not handed out goes back to its
-    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «КБ Выдана». Stale version → 409."""
+    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «Готово». Stale version → 409."""
     holder: dict = {}
 
     def operation() -> FulfillmentRequest:
@@ -1418,9 +1418,9 @@ def return_to_stock_route(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    """«Вернуть на склад» (owner 08.12.2026) from «Готово», «Выдана частично» or a legacy «КБ Выдана»: one step, the
-    entered quantities add to earlier returns per line, good goes back into its lot, the status stays. More than
-    issued → 422, nothing written; stale version → 409."""
+    """«Вернуть на склад» (owner 08.12.2026) from «Готово» or «Выдана частично» (a legacy «КБ Выдана» keeps its old
+    return path): one step, the entered quantities add to earlier returns per line, good goes back into its lot, the
+    status stays. More than issued, or than production has not used yet → 422, nothing written; stale version → 409."""
     return _run(lambda: return_to_stock(ReturnToStockCommand(
         request_id=request_id,
         expected_version=payload.version,

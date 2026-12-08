@@ -2203,6 +2203,31 @@ class SqlAlchemyMaterialRepository:
         ).with_for_update())
         return next((item for item in self.list_sources(request_id) if item.fulfillment_line_id == line_id), None)
 
+    def used(self, line_ids: Sequence[UUID]) -> dict[UUID, Decimal]:
+        """Issued line → what production took from it: consumed (posted reports) + held (material of ACTIVE / PAUSED
+        work sessions) — the two `MaterialSource.available` subtracts. Lines never touched are missing. Read by
+        fulfillment's «Вернуть на склад» through `app.workflows.kit_consumed`, in that write transaction."""
+        ids = tuple(dict.fromkeys(line_ids))
+        if not ids:
+            return {}
+        result: dict[UUID, Decimal] = {}
+        consumed = self.session.execute(select(
+            ProductionMaterialConsumptionRow.fulfillment_line_id, func.sum(ProductionMaterialConsumptionRow.quantity),
+        ).where(
+            ProductionMaterialConsumptionRow.fulfillment_line_id.in_(ids),
+        ).group_by(ProductionMaterialConsumptionRow.fulfillment_line_id)).all()
+        held = self.session.execute(select(
+            ProductionWorkMaterialInputRow.fulfillment_line_id, func.sum(ProductionWorkMaterialInputRow.quantity),
+        ).join(
+            ProductionWorkSessionRow, ProductionWorkSessionRow.id == ProductionWorkMaterialInputRow.session_id,
+        ).where(
+            ProductionWorkMaterialInputRow.fulfillment_line_id.in_(ids),
+            ProductionWorkSessionRow.status.in_((WorkStatus.ACTIVE.value, WorkStatus.PAUSED.value)),
+        ).group_by(ProductionWorkMaterialInputRow.fulfillment_line_id)).all()
+        for line_id, quantity in (*consumed, *held):
+            result[line_id] = result.get(line_id, Decimal("0")) + Decimal(quantity or 0)
+        return result
+
     def add_consumption(self, item: MaterialConsumption) -> None:
         self.session.add(ProductionMaterialConsumptionRow(**item.__dict__))
 

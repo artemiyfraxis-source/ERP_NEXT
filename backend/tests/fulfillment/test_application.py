@@ -79,6 +79,9 @@ class Fulfillments:
     def add(self, request):
         self.items[request.id] = request
 
+    def lock_lines(self, request_id, line_ids):
+        pass
+
 
 class Lots:
     def __init__(self, *lots):

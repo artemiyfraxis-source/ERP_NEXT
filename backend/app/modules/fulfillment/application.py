@@ -75,6 +75,16 @@ class FulfillmentRepository(Protocol):
     def open_requests(self) -> Sequence[FulfillmentRequest]: ...
     # Read model for the ETK (`app.workflows.etk_lots`): (project_key, item_index, article, name, grn, package, request number).
     def issued_lots(self, kits: Sequence[tuple[str, str]]) -> Sequence[tuple[str, str, str, str, str, str, str]]: ...
+    # «Вернуть на склад»: row locks on the lines being returned (production locks the same rows to take material).
+    def lock_lines(self, request_id: UUID, line_ids: Sequence[UUID]) -> None: ...
+
+
+class LineUseReader(Protocol):
+    """What production already took from issued lines, in the caller's transaction: line id → consumed (posted
+    reports) + held (material of active and paused work sessions). Lines production never touched may be missing.
+    Implemented in `app.workflows.kit_consumed` — fulfillment does not import production."""
+
+    def used(self, line_ids: Sequence[UUID]) -> dict[UUID, Decimal]: ...
 
 
 class WarehouseRepository(Protocol):
@@ -2128,29 +2138,68 @@ def return_writeoff_reason(request_number: str) -> str:
     return f"Возврат {str(request_number).strip()}"
 
 
+def _refuse_return_of_used(
+    dispositions: Sequence[ReturnDisposition],
+    original_by_id: dict[UUID, FulfillmentLine],
+    uow: UnitOfWork,
+) -> None:
+    """What the shop already reported (consumed) or holds in a running work session cannot come back: per line, the
+    return entered now (good + defect back + defect missing) ≤ issued − returned before − used by production. The
+    reader runs in this transaction after `lock_lines`. No reader wired (a unit of work without production) → 0."""
+    reader: LineUseReader | None = getattr(uow, "line_use", None)
+    if reader is None:
+        return
+    wanted = [item for item in dispositions
+              if Decimal(item.returned_good) + Decimal(item.defective_returned) + Decimal(item.defective_missing) > 0]
+    if not wanted:
+        return
+    used = reader.used([item.line_id for item in wanted])
+    for item in wanted:
+        line = original_by_id[item.line_id]
+        taken = Decimal(used.get(item.line_id) or 0)
+        if taken <= 0:
+            continue
+        settled = line.returned_good + line.defective_returned + line.defective_missing
+        room = max(line.issued - settled - taken, Decimal("0"))
+        entered = Decimal(item.returned_good) + Decimal(item.defective_returned) + Decimal(item.defective_missing)
+        if entered > room:
+            raise FulfillmentValidationError(
+                f"«{line.name}»: вернуть можно не больше {_display_number(room)} {line.unit}: остальное цех уже "
+                "израсходовал или держит в работе"
+            )
+
+
 def return_to_stock(command: ReturnToStockCommand, uow: UnitOfWork) -> FulfillmentRequest:
     """«Вернуть на склад» (owner 08.12.2026) in one transaction, one step: the request adds the entered quantities to
     each sent line (`FulfillmentRequest.return_to_stock`, status unchanged), the good quantity goes back into the
     line's own lot (`return_writeoff`, the same stock scope as `complete_return`) with one «Возврат» row of the
     СПИСАНИЕ journal per line, and `storage_location`, when given, moves that lot — exactly as `complete_return`
-    does. Defects are recorded only. A version that moved on → 409; a refusal writes nothing."""
+    does. Defects are recorded only. What production already used or holds of a line cannot come back
+    (`_refuse_return_of_used`, under the lines' row locks). A version that moved on → 409; a refusal writes nothing."""
     with uow:
-        request = _versioned(command.request_id, command.expected_version, uow)
         if len({line.line_id for line in command.lines}) != len(command.lines):
             raise FulfillmentValidationError("Позиция возврата указана дважды")
+        # Lock first, then read: production reports material against these rows under the same lock.
+        uow.fulfillment.lock_lines(command.request_id, [line.line_id for line in command.lines])
+        request = _versioned(command.request_id, command.expected_version, uow)
         updated = request.return_to_stock({
             line.line_id: (line.returned_good, line.defective_returned, line.defective_missing)
             for line in command.lines
         })
-        project = project_of(request.purpose)
         original_by_id = {line.id: line for line in request.lines}
+        _refuse_return_of_used(command.lines, original_by_id, uow)
+        project = project_of(request.purpose)
         lots: dict[UUID, StockLot] = {}
         returned: list[tuple[FulfillmentLine, Decimal]] = []
         for disposition in command.lines:
             original = original_by_id[disposition.line_id]
-            if original.off_book:  # no lot to put anything back on; «годное» > 0 is refused by add_return
-                continue
             place = str(disposition.storage_location or "").strip()
+            if original.off_book:  # no lot to put anything back on; «годное» > 0 is refused by add_return
+                if place:
+                    raise FulfillmentValidationError(
+                        f"«{original.name}» выдана как «есть, не заведено» — у неё нет партии, место хранения не задать"
+                    )
+                continue
             good = Decimal(disposition.returned_good)
             if good <= 0 and not place:
                 continue
@@ -2174,7 +2223,8 @@ def return_to_stock(command: ReturnToStockCommand, uow: UnitOfWork) -> Fulfillme
                 quantity=good,
                 name=line.name,
                 reason=return_writeoff_reason(request.number),
-                purpose="",
+                # the request number, like the issue row's basis: the lot's «Откуда» nets the return against the issue
+                purpose=request.number,
                 author=command.actor.name,
                 actor_id=command.actor.id,
                 actor_name=command.actor.name,
