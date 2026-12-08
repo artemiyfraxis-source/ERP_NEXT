@@ -414,6 +414,7 @@ export function ProductionRegistry() {
         emptyText={loading ? "Загрузка…" : page && !page.total && !filtered
           ? "Изделий пока нет — они появляются при запуске задания" : "По отбору изделий нет — измените поиск, проект, статус или период"}
         onSearch={(q) => apply({ q })}
+        searchedQuery={filters.q}
         searchLabel="Поиск"
         searchPlaceholder="Заводской № FRX…, проект, КБ или задание"
         phoneCards={false}
