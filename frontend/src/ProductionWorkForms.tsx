@@ -7,7 +7,7 @@ import { AutoTextarea } from "./AutoTextarea";
 import { StatusChip } from "./StatusChip";
 import { BoxLabelPanel, BoxName, boxTitle } from "./BoxLabel";
 import { feedsText, isFirst, previousStage, taskItemLabel } from "./productionGraph";
-import { stepKey } from "./ProductionQueue";
+import { stepKey } from "./productionShared";
 
 // ЭТК операции для монтажника: выданная карта проекта и изделия, только чтение, открыта на этой операции — в окне поверх
 // списка (владелец 16.10: раскрытая в списке ЭТК сдвигала карточки; правило «правка и карточки — окнами»).

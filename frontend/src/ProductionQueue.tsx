@@ -10,7 +10,7 @@ import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { DowntimeControl } from "./DowntimeControl";
 import { requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
-import { hours } from "./ProductionPage";
+import { hours, stepKey } from "./productionShared";
 import { parseDate } from "./ProductionTaskCard";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
 
@@ -175,12 +175,6 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], master = false, 
       <div className="my-queue">{renderQueue(finished, finishedGroups)}</div>
     </details>}
   </div>;
-}
-
-// Ключ повтора действия по сессии: двойной клик по той же кнопке в том же состоянии — один и тот же ключ, сервер не
-// делает действие второй раз; после паузы и продолжения состояние другое — и ключ новый.
-export function stepKey(session: ProductionWorkSession, action: string): string {
-  return `${session.id}:${action}:${session.pause_seconds}:${session.pause_started_at ?? ""}`;
 }
 
 /** Выполнена ли карточка «Моих заданий»: операция выполнена или свою долю монтажник закончил. */

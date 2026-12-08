@@ -8,7 +8,7 @@ import { DowntimeControl } from "./DowntimeControl";
 import { JobPanel } from "./JobPlan";
 import { StatusChip } from "./StatusChip";
 import { deadlineChips, feedsText, isNetwork, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
-import { hours } from "./ProductionPage";
+import { hours } from "./productionShared";
 
 // Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
 export function ownSite(operators: ProductionOperator[], site: string, task: ProductionTask | null) {

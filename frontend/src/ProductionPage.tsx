@@ -217,8 +217,3 @@ function duration(seconds: number) {
   const minutes = Math.ceil((seconds % 3600) / 60);
   return hours ? `${hours} ч ${minutes} мин` : `${minutes} мин`;
 }
-
-export function hours(seconds: number) {
-  const value = (Number(seconds) || 0) / 3600;
-  return `${(value < 10 ? value.toFixed(1) : String(Math.round(value))).replace(".", ",")} ч`;
-}
