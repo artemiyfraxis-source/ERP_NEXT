@@ -18,7 +18,7 @@ from app.modules.references.coax_connectors import (
 )
 from app.modules.references.domain import TechOperationRecord, TechOperationTab
 from app.modules.references.importers import COAX_CARD_COLUMNS
-from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow
+from app.modules.references.infrastructure import CoaxConnectorRecordRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.technology import sync_schema_fields
 from app.shared import bulk_import
 from app.shared.bulk_import import ImportRateLimiter
@@ -193,7 +193,7 @@ def coax_api(refs_api, monkeypatch):  # noqa: F811
 
 def _coax(sessions) -> dict[tuple[str, str], dict]:
     with sessions() as session:
-        rows = session.scalars(select(TechOperationRecordRow).where(TechOperationRecordRow.tab == "coax")).all()
+        rows = session.scalars(select(CoaxConnectorRecordRow)).all()  # a table of their own (0254)
         return {pair_key(row.fields.get("coaxArticle"), row.fields.get("coaxWire")): dict(row.fields) for row in rows}
 
 
