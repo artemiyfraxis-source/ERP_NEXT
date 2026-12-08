@@ -753,7 +753,8 @@ export interface FulfillmentPositionCandidates {
   more: number;
 }
 
-export interface FulfillmentArrival { date: string; kind: "expected" | "planned"; source: string | null }
+/** `overdue` — дата уже в прошлом (по Москве), а будущих нет: «срок прошёл», не ожидание. */
+export interface FulfillmentArrival { date: string; kind: "expected" | "planned"; source: string | null; overdue?: boolean }
 export interface FulfillmentLine {
   links?: string[];
   id: string;
@@ -929,6 +930,8 @@ export interface FulfillmentRequest {
   /** Исполнитель производственного задания по КБ (если заявка его несёт) — получатель по умолчанию в окнах выдачи. */
   executor?: FulfillmentReceiver | null;
   /** Когда цех начинает по этой КБ: плановый старт первого задания (null — задание без даты или без задания). */
+  /** Заказчик проекта из плана производства (доска, `starts=1`); пусто — проекта нет в плане. */
+  customer?: string;
   workshop_start?: { planned_start: string | null; task_id: string; task_number: string } | null;
   /** Каждая выдача заявки в цех: кто получил, когда и сколько штук (portion — частичная). */
   handouts?: FulfillmentHandout[];

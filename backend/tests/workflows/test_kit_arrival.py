@@ -66,8 +66,11 @@ def erp():
     engine.dispose()
 
 
+TODAY = date(2026, 12, 8)
+
+
 def arrival_of(factory, req, line) -> KitArrival | None:
-    return arrivals_for_requests([req], factory)[line.id]
+    return arrivals_for_requests([req], factory, TODAY)[line.id]
 
 
 def test_match_by_project_and_article_ignoring_case_and_spaces(erp):
@@ -126,7 +129,7 @@ def test_other_project_and_other_article_are_ignored(erp):
     assert arrival_of(factory, request(line), line) is None
 
 
-def test_only_missing_positions_of_waiting_requests_get_an_arrival(erp):
+def test_only_marked_missing_positions_of_waiting_requests_get_an_arrival(erp):
     factory, store = erp
     store(purchase(expected=date(2026, 12, 15)))
     absent, covered = need(absent=True), replace(need(), reserved=Decimal("10"))
@@ -136,8 +139,8 @@ def test_only_missing_positions_of_waiting_requests_get_an_arrival(erp):
 
     result = arrivals_for_requests([waiting, issued], factory)
 
-    assert result[absent.id] is not None and result[short.id] is not None
-    assert covered.id not in result
+    assert result[absent.id] is not None
+    assert short.id not in result and covered.id not in result
     assert all(line.id not in result for line in issued.lines)
 
 
@@ -145,3 +148,58 @@ def test_no_procurement_factory_gives_none_and_no_project_is_skipped():
     line = need(absent=True)
     assert arrivals_for_requests([request(line)], None) == {line.id: None}
     assert arrivals_for_requests([request(need(absent=True), purpose="Ручная заявка")], None) == {}
+
+
+def test_nearest_future_date_beats_an_earlier_overdue_one(erp):
+    factory, store = erp
+    store(purchase(expected=date(2026, 10, 21), order="ЗК-OLD"), purchase(expected=date(2026, 12, 20), order="ЗК-NEW"),
+          purchase(expected=date(2026, 12, 12), order="ЗК-NEAR"))
+    line = need(absent=True)
+
+    assert arrival_of(factory, request(line), line) == KitArrival(date(2026, 12, 12), "expected", "ЗК-NEAR")
+
+
+def test_today_counts_as_not_in_the_past(erp):
+    factory, store = erp
+    store(purchase(expected=TODAY, order="ЗК-1"))
+    line = need(absent=True)
+
+    assert arrival_of(factory, request(line), line) == KitArrival(TODAY, "expected", "ЗК-1")
+
+
+def test_only_overdue_dates_give_the_latest_one_marked_overdue(erp):
+    factory, store = erp
+    store(purchase(expected=date(2026, 10, 1), order="ЗК-A"), purchase(expected=date(2026, 10, 21), order="ЗК-B"),
+          purchase(expected=None, planned=date(2026, 11, 30), order="ЗК-PLAN"))
+    line = need(absent=True)
+
+    assert arrival_of(factory, request(line), line) == KitArrival(date(2026, 10, 21), "expected", "ЗК-B", overdue=True)
+
+
+def test_future_planned_date_beats_overdue_expected(erp):
+    factory, store = erp
+    store(purchase(expected=date(2026, 10, 21), order="ЗК-A"), purchase(expected=None, planned=date(2026, 12, 15), order="ЗК-P"))
+    line = need(absent=True)
+
+    assert arrival_of(factory, request(line), line) == KitArrival(date(2026, 12, 15), "planned", "ЗК-P")
+
+
+def test_line_not_marked_missing_is_ignored_even_with_an_earlier_date(erp):
+    factory, store = erp
+    store(purchase(expected=date(2026, 12, 20), order="ЗК-1"), purchase(article="OTHER", expected=date(2026, 12, 9), order="ЗК-2"))
+    marked, unmarked = need(absent=True), need("OTHER")
+    req = request(marked, unmarked)
+
+    result = arrivals_for_requests([req], factory, TODAY)
+
+    assert result[marked.id] == KitArrival(date(2026, 12, 20), "expected", "ЗК-1")
+    assert unmarked.id not in result
+
+
+def test_default_today_is_the_moscow_date(erp, monkeypatch):
+    factory, store = erp
+    store(purchase(expected=date(2026, 12, 7), order="ЗК-1"))
+    line = need(absent=True)
+    monkeypatch.setattr("app.workflows.kit_arrival.shop_today", lambda: date(2026, 12, 8))
+
+    assert arrivals_for_requests([request(line)], factory)[line.id].overdue is True

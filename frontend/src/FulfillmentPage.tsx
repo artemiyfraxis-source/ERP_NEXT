@@ -21,10 +21,10 @@ import { PageWindow } from "./PageWindow";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
-import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
+import { CustomerFilter, FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
 import { CloseRemainderWindow, OverReportWindow, PortionIssueWindow } from "./FulfillmentPortion";
 import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentReturn";
-import { columnOf, COLUMNS, extraPositions, kbName, kbRow, openExtraFor, portionMax, returnable, type ColumnId } from "./fulfillmentBoardModel";
+import { columnOf, COLUMNS, customerMatches, customerOptions, extraPositions, kbName, kbRow, openExtraFor, portionMax, returnable, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { PickSections, ScanGrnField, useFound, versionsOf } from "./FulfillmentPick";
 import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
@@ -195,6 +195,14 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const [project, setProject] = useState<string | null>(null);
   const [view, setView] = useState(savedView);
   const [query] = useState(() => urlParam("q"));  // from «Поиск по ERP» (28.10.2026): its word opens the board searched
+  // Фильтр «Заказчик» общий у доски и таблицы; живёт в адресе (`&customer=`), перезагрузка его не теряет.
+  const [customer, setCustomerState] = useState(() => urlParam("customer"));
+  function setCustomer(next: string) {
+    setCustomerState(next);
+    const url = new URL(window.location.href);
+    if (next) url.searchParams.set("customer", next); else url.searchParams.delete("customer");
+    window.history.replaceState(window.history.state, "", url);
+  }
   const [win, setWin] = useState<Win | null>(null);
   const [issuingId, setIssuingId] = useState<string | null>(null);
   const [portionWin, setPortionWin] = useState<{ kind: "issue" | "close" | "over"; ids: string[] } | null>(null);
@@ -222,7 +230,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     ? ARCHIVE.includes(request.status)
     : mode === "all" ? columnOf(request, nowDay) !== null
     : stages ? stages.includes(request.status) : true;
-  const shown = requests.filter(inScreen);
+  const customerList = useMemo(() => customerOptions(requests.filter(inScreen), customer), [requests, customer, archive, mode]);
+  const visible = useMemo(() => mode ? requests.filter((request) => customerMatches(request, customer)) : requests, [requests, customer, mode]);
+  const shown = visible.filter(inScreen);
 
   async function reload() {
     setError("");
@@ -324,8 +334,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const boardCount = useMemo(() => {
     if (!mode) return 0;
     const now = new Date();
-    return requests.filter((request) => columnOf(request, now)).length;
-  }, [mode, requests]);
+    return visible.filter((request) => columnOf(request, now)).length;
+  }, [mode, visible]);
   const emptyText = archive ? "В архиве пусто." : screen?.empty ?? "Заявок на выдачу нет. Они появятся из состава производственного комплекта.";
 
   /* Board actions. A card is a project in a column: its buttons either act on the requests of the card in one go
@@ -399,7 +409,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       {fromCalc && <CalcRequestForm onClose={() => setFromCalc(false)} onCreated={async () => { setFromCalc(false); await reload(); }} />}
       {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async () => { setCreating(false); await reload(); }} />}
       {project && <ProjectPanel project={project} requests={activeOf(project)} cancelled={cancelledOf(project)} onClose={() => setProject(null)} busyId={busy} {...cardProps} />}
-      {!project && boardOn && mode && <FulfillmentBoard requests={requests} loaded={loaded} busy={Boolean(busy)} canEdit={canEdit} canHandout={canHandout}
+      {!project && boardOn && mode && <FulfillmentBoard requests={visible} customers={customerList} customer={customer} onCustomer={setCustomer} loaded={loaded} busy={Boolean(busy)} canEdit={canEdit} canHandout={canHandout}
         initialQuery={query} reload={reload} {...boardActions} />}
       {!project && !boardOn && <DataTable
         key={archive ? "archive" : "active"}
@@ -413,6 +423,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         emptyText={loaded ? emptyText : "Загружаю…"}
         exportName="komplektaciya"
         toolbar={<>
+          {mode && <CustomerFilter customers={customerList} value={customer} onChange={setCustomer} />}
           <label className="check-inline"><input type="checkbox" checked={byProject} onChange={(event) => setByProject(event.target.checked)} /> По проектам</label>
         </>}
         renderDetail={(request) => <FulfillmentCard key={`${request.id}:${request.version}`} request={request} busy={busy === request.id} {...cardProps} />}

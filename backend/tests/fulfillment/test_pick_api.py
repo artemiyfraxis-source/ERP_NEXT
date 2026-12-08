@@ -17,6 +17,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.application import LaunchProductionCommand, launch_production
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
 from app.modules.production.domain import PlanResult, ProductionOperation
+from app.modules.production.plan import PlanProjectSnapshot
 from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.shared.clock import moscow_now
@@ -164,11 +165,17 @@ def test_list_carries_arrival_of_a_missing_position_from_procurement(env):
             uow.commit()
         request = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), ("OTHER-1", "Втулка", "2"))
         other = kit(client, "КБ2", (ARTICLE, "Контакт", "10"), project="999К.1")
+        for item in (request, other):  # arrival only for positions marked «нет на складе»
+            for line in item["lines"]:
+                if line["article"] == ARTICLE or item is request:
+                    marked = client.post(f"/api/issues/{item['id']}/lines/{line['id']}/absent", json={"version": item["version"]})
+                    assert marked.status_code == 200, marked.text
+                    item["version"] += 1
 
         by_id = {item["id"]: item for item in client.get("/api/issues", params={"starts": 1}).json()["requests"]}
 
         lines = {line["article"]: line for line in by_id[request["id"]]["lines"]}
-        assert lines[ARTICLE]["arrival"] == {"date": "2026-12-15", "kind": "expected", "source": "ЗК-7"}
+        assert lines[ARTICLE]["arrival"] == {"date": "2026-12-15", "kind": "expected", "source": "ЗК-7", "overdue": False}
         assert lines["OTHER-1"]["arrival"] is None
         assert by_id[other["id"]]["lines"][0]["arrival"] is None
         # Without starts=1 procurement is not read: the field is absent.
@@ -179,6 +186,53 @@ def test_list_carries_arrival_of_a_missing_position_from_procurement(env):
             del app.state.procurement_uow_factory
         else:
             app.state.procurement_uow_factory = saved
+
+
+def test_list_marks_an_overdue_arrival_when_no_future_date_is_left(env):
+    client, _factory, sessions = env
+    saved = getattr(app.state, "procurement_uow_factory", None)
+    app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
+    try:
+        with SqlAlchemyProcurementUnitOfWork(sessions) as uow:
+            uow.procurement.add(purchase(project=PROJECT, article=ARTICLE, expected=date(2026, 10, 21), order="ЗК-1"))
+            uow.commit()
+        request = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+        marked = client.post(f"/api/issues/{request['id']}/lines/{request['lines'][0]['id']}/absent", json={"version": request["version"]})
+        assert marked.status_code == 200, marked.text
+
+        line = client.get("/api/issues", params={"starts": 1}).json()["requests"][0]["lines"][0]
+
+        assert line["arrival"] == {"date": "2026-10-21", "kind": "expected", "source": "ЗК-1", "overdue": True}
+    finally:
+        if saved is None:
+            del app.state.procurement_uow_factory
+        else:
+            app.state.procurement_uow_factory = saved
+
+
+def _plan_customer(sessions, project: str, customer: str) -> None:
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        uow.plan_projects.replace((PlanProjectSnapshot(project=project, customer=customer, imported_at=NOW),))
+        uow.commit()
+
+
+def test_list_carries_customer_of_the_project_from_the_plan(env):
+    client, _factory, sessions = env
+    first = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    other = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), project="999К.1")
+    manual = client.post("/api/issues", headers={"Idempotency-Key": f"t-{uuid4()}"}, json={
+        "purpose": "Ручная заявка", "deadline": "2026-12-20",
+        "lines": [{"article": ARTICLE, "name": "Контакт", "unit": "шт", "requirement": "1"}],
+    }).json()["request"]
+    _plan_customer(sessions, "728 К.2", "  ООО  Ромашка ")
+
+    by_id = {item["id"]: item for item in client.get("/api/issues", params={"starts": 1}).json()["requests"]}
+
+    assert by_id[first["id"]]["customer"] == "ООО Ромашка"
+    assert by_id[other["id"]]["customer"] == ""
+    assert by_id[manual["id"]]["customer"] == ""
+    # Without starts=1 the plan is not read: the field is absent.
+    assert all("customer" not in item for item in client.get("/api/issues").json()["requests"])
 
 
 def test_list_without_production_has_null_start(env):

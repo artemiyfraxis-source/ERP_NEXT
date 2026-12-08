@@ -1342,3 +1342,63 @@ it("shows lots other projects hold in full greyed with who holds them, not to pi
   expect(screen.getByRole("checkbox", { name: "ГРН FRX.26.0000009 в резерве" })).toBeDisabled();
   expect(screen.getByText("в резерве: 591К.4 КБ2")).toBeInTheDocument();
 });
+
+function customerRequests() {
+  return [
+    { ...request, id: "c1", number: "FRX-ISS-26-0011", purpose: "708К.4 · КБ1 · Жгут", project: "708К.4", customer: "ООО Ромашка" },
+    { ...request, id: "c2", number: "FRX-ISS-26-0012", purpose: "709К.1 · КБ1 · Жгут", project: "709К.1", customer: "АО Альфа" },
+    { ...request, id: "c3", number: "FRX-ISS-26-0013", purpose: "710К.1 · КБ1 · Жгут", project: "710К.1", customer: "" },
+  ];
+}
+
+function mockCustomers() {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: customerRequests(), next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+}
+
+it("«Заказчик» фильтрует таблицу, пишется в адрес и не теряется после перезагрузки", async () => {
+  window.history.replaceState({}, "", "/");
+  mockCustomers();
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  const select = await screen.findByLabelText("Заказчик");
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Все заказчики", "АО Альфа", "ООО Ромашка", "Без заказчика"]);
+  expect(await screen.findByText("FRX-ISS-26-0011")).toBeInTheDocument();
+
+  fireEvent.change(select, { target: { value: "АО Альфа" } });
+  expect(screen.queryByText("FRX-ISS-26-0011")).not.toBeInTheDocument();
+  expect(screen.getByText("FRX-ISS-26-0012")).toBeInTheDocument();
+  expect(new URL(window.location.href).searchParams.get("customer")).toBe("АО Альфа");
+
+  cleanup();
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await screen.findByText("FRX-ISS-26-0012")).toBeInTheDocument();
+  expect(screen.queryByText("FRX-ISS-26-0013")).not.toBeInTheDocument();
+  expect((screen.getByLabelText("Заказчик") as HTMLSelectElement).value).toBe("АО Альфа");
+
+  fireEvent.change(screen.getByLabelText("Заказчик"), { target: { value: "Без заказчика" } });
+  expect(screen.getByText("FRX-ISS-26-0013")).toBeInTheDocument();
+  expect(screen.queryByText("FRX-ISS-26-0012")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Заказчик"), { target: { value: "" } });
+  expect(new URL(window.location.href).searchParams.has("customer")).toBe(false);
+  window.history.replaceState({}, "", "/");
+});
+
+it("«Заказчик» на доске отбирает карточки всех колонок и сбрасывается кнопкой «Сбросить»", async () => {
+  window.localStorage.setItem("erp.fulfillment.view", "tiles");
+  window.history.replaceState({}, "", "/?customer=%D0%9E%D0%9E%D0%9E%20%D0%A0%D0%BE%D0%BC%D0%B0%D1%88%D0%BA%D0%B0");
+  mockCustomers();
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await screen.findByRole("button", { name: "Открыть 708К.4" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть 709К.1" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть 710К.1" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+  expect(await screen.findByRole("button", { name: "Открыть 709К.1" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Открыть 710К.1" })).toBeInTheDocument();
+  window.history.replaceState({}, "", "/");
+});
