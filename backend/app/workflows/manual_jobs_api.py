@@ -56,7 +56,7 @@ from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRep
 from app.modules.production.machine_writes import moment
 from app.modules.references.domain import TERMINAL_TABS
 from app.modules.references.equipment import INV_KEY, NAME_KEYS, field
-from app.modules.references.infrastructure import EquipmentMachineRow, TechOperationRecordRow
+from app.modules.references.infrastructure import EquipmentMachineRow, _record_union
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, require_section, warehouse_edit_principal
@@ -305,11 +305,13 @@ def options(principal: Reader, factory: Factory, now: Now) -> dict:
         machines.sort(key=lambda item: (item["inventory"], item["name"]))
         wires = sorted(_wires(session), key=str.casefold)
         contacts: dict[str, dict] = {}
-        for row in session.scalars(select(TechOperationRecordRow).where(TechOperationRecordRow.tab.in_(
-                [tab.value for tab in TERMINAL_TABS]), TechOperationRecordRow.material_archived.is_(False))):
-            label = " ".join(field(row.fields or {}, "terArticle").split())
+        # «Терминалы» and «Наконечники» (a table of its own since 0252), live records only; a contact wins over a lug.
+        records = _record_union()
+        for fields in session.scalars(select(records.c.fields).where(records.c.tab.in_([tab.value for tab in TERMINAL_TABS]))
+                                      .order_by(records.c.tab.desc(), records.c.sort_key, records.c.id)):
+            label = " ".join(field(fields or {}, "terArticle").split())
             if label and wire_key(label) not in contacts:
-                contacts[wire_key(label)] = {"label": label, "maker": field(row.fields or {}, "terManufacturer")}
+                contacts[wire_key(label)] = {"label": label, "maker": field(fields or {}, "terManufacturer")}
         latest: dict[tuple, SetupReferenceRow] = {}
         for row in session.scalars(select(SetupReferenceRow)):
             key = (row.unit_id, row.wire_key, row.contact_key)

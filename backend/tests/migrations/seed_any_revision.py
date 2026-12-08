@@ -80,6 +80,8 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
             if not count:
                 continue
             values = [_row(table, index, parents, lots, checks, engine.dialect.name) for index in range(count)]
+            if _registered_base(table):
+                _register(connection, metadata, values, checks[(table.name, "tab")])
             if table.name == "tech_operation_records" and units is not None and not cutover:
                 # At additive 0177 all equipment still lives here; the cutover must have valid source units.
                 for index, value in enumerate(values):
@@ -88,6 +90,22 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
     return inserted
+
+
+def _registered_base(table: Table) -> bool:
+    """A base with a table of its own (0252 `lug_records`, …): FK (id, tab) → the id registry `reference_records`."""
+    return any(key.referred_table.name == "reference_records" and {element.parent.name for element in key.elements}
+               == {"id", "tab"} for key in table.foreign_key_constraints)
+
+
+def _register(connection, metadata, values, tab):
+    """Each seeded row of a base's own table gets a new id registered under its base (the registry rows the generic
+    fill made are under the first base of its CHECK, not this one)."""
+    registry = metadata.tables["reference_records"]
+    for value in values:
+        value["id"] = uuid.uuid4() if connection.dialect.name == "postgresql" else uuid.uuid4().hex
+        value["tab"] = tab
+    connection.execute(registry.insert(), [{"id": value["id"], "tab": tab} for value in values])
 
 
 def _seed_catalog_units(connection, metadata, rows, inserted):
