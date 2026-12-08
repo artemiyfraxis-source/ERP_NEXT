@@ -55,6 +55,9 @@ function server(state: Partial<MachineRunState> = {}) {
     }
     if (url.endsWith("/control")) return json(CONTROL);
     if (url.endsWith("/run")) return json(run);
+    if (url.includes("/transfer?")) return json({ group_id: "g1", number: "ГР-0007", wire: "ПВАМ 0,35", length_mm: "325,00", quantity: 12, rows: [],
+      job: { total_set: 12, order_quantity: 12, order_number: "GR-0007", product: "" }, missing: [], blocking: [],
+      expected_source: { group_id: "g1", version: 1, length_mm: "325", plan_hash: "a".repeat(64) }, expected_active_run_id: null });
     if (url.endsWith("/transfer")) return json({ choices: [{ key: "g1:325", group_id: "g1", number: "ГР-0007", project: "708К.",
       wire: "ПВАМ 0,35", length_mm: "325", quantity: "12" }] });
     return json(WINDOW);
@@ -64,14 +67,12 @@ function server(state: Partial<MachineRunState> = {}) {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-it("pult open: the run block does not repeat the status banner; the empty «Задание» shows the last known job greyed", async () => {
+it("pult open: no empty run block, no second banner; the queue and the last values stay", async () => {
   const text = "Открыт пульт станка на ПК — закройте его, чтобы ERP могла управлять станком";
   server({ link_ok: false, problem: text });
   const last = live(102, "Готов, ждёт пуска");
   render(<Ob019SettingsPanel inventory="ОБ.019" old live={{ ...last, job: { ...last.job, order_number: "GR-0007", product: "PVAM 0,35 L325,00" } }} />);
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getAllByRole("option")[0]).toHaveTextContent("последнее: GR-0007 · PVAM 0,35 L325,00"));
-  expect(pick).toHaveClass("is-last");
+  expect(await screen.findByRole("radio", { name: /ГР-0007/ })).toBeEnabled();
   // No job on the machine, none picked: no empty «Выполнение задания» panel, no second banner.
   expect(screen.queryByRole("region", { name: "Выполнение задания" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
@@ -88,9 +89,7 @@ it("while a job preview loads the run block reports calculation, never a write",
     return base(input, init);
   });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getByRole("option", { name: /ГР-0007/ })).toBeInTheDocument());
-  fireEvent.change(pick, { target: { value: "g1:325" } });
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   const block = await screen.findByRole("region", { name: "Выполнение задания" }, { timeout: 3000 });
   expect(await within(block).findByText("Расчёт параметров…", {}, { timeout: 3000 })).toBeInTheDocument();
   expect(screen.queryByText(/Значения задания уходят на станок сразу при выборе/)).toBeNull();
@@ -100,10 +99,12 @@ it("while a job preview loads the run block reports calculation, never a write",
 it("transfers a manual job only after confirming its values and expected active run", async () => {
   const posts = server({ manual: MANUAL });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getByRole("option", { name: /Р-000003/ })).toBeInTheDocument());
   await waitFor(() => expect(screen.getByLabelText("Длина провода")).toHaveValue("325,00"));
-  fireEvent.change(pick, { target: { value: "manual:m1" } });
+  fireEvent.click(screen.getByRole("tab", { name: "Провод вручную" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Продолжить работу Р-000003" }));
+  const bar = screen.getByLabelText("Запись в станок");
+  await waitFor(() => expect(bar).toHaveTextContent("Работа Р-000003 будет передана"));
+  fireEvent.click(within(bar).getByRole("button", { name: "Записать в станок…" }));
   const dialog = await screen.findByRole("dialog", { name: "Загрузить в станок" }, { timeout: 3000 });
   expect(within(dialog).getByText(/Р-000003 · ПВАМ 0,35 · 100 мм · 5 шт/)).toBeVisible();
   expect(posts).toEqual([]);
@@ -117,9 +118,9 @@ it("transfers a manual job only after confirming its values and expected active 
 it("does not offer new manual jobs; existing work can still be completed", async () => {
   server({ manual: MANUAL });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getByRole("option", { name: /Р-000003/ })).toBeInTheDocument());
-  expect(within(pick).queryByRole("option", { name: /Новая ручная работа/ })).toBeNull();
+  fireEvent.click(await screen.findByRole("tab", { name: "Провод вручную" }));
+  expect(await screen.findByRole("button", { name: "Продолжить работу Р-000003" })).toBeVisible();
+  expect(screen.queryByText(/Новая ручная работа/)).toBeNull();
 });
 
 it("a verified job says ✓ on the machine; the run block keeps only «Завершить» (Стоп and Пуск are the command row's)", async () => {
@@ -190,19 +191,18 @@ it("voids a run whose counter moved while it was written: a refusal, no «Пус
   expect(within(now).queryByRole("button")).toBeNull();
 });
 
-it("writes a manual job again only for the rest and says how much is done", async () => {
+it("writes the open manual job again only for the rest: «Тираж» goes as pieces left, with the active run", async () => {
   const posts = server({ manual: { ...MANUAL, quantity_planned: 10 },
     run: makeRun("running", { kind: "manual", job_id: "m1", group_id: null, label: "Р-000003", quantity: 10, done: 4, state: 102 }) });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getByRole("option", { name: /Р-000003/ })).toBeInTheDocument());
-  await waitFor(() => expect(screen.getByLabelText("Длина провода")).toHaveValue("325,00"));
-  fireEvent.change(pick, { target: { value: "manual:m1" } });
-  // The server writes only the rest (production/machine_runs.py done_before); the card says how much is done.
+  await waitFor(() => expect(screen.getByLabelText("Тираж")).toHaveValue("10"));
+  fireEvent.change(screen.getByLabelText("Тираж"), { target: { value: "12" } });
+  fireEvent.keyDown(screen.getByLabelText("Тираж"), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("button", { name: "Записать в станок…" }));
+  // The server writes only the rest (production/machine_runs.py done_before): 12 for the job, 4 done → 8 more.
   const dialog = await screen.findByRole("dialog", { name: "Загрузить в станок" }, { timeout: 3000 });
-  expect(within(dialog).getByText("Уже сделано 4 из 10 — на станок уходит остаток")).toBeVisible();
   expect(posts).toEqual([]);
   fireEvent.click(within(dialog).getByRole("button", { name: "Подтвердить загрузку" }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0].body).toEqual({ kind: "manual", job_id: "m1", expected_active_run_id: "w1", confirm_state: 102 });
+  expect(posts[0].body).toEqual({ kind: "manual", job_id: "m1", values: { total_set: "8" }, expected_active_run_id: "w1", confirm_state: 102 });
 });
