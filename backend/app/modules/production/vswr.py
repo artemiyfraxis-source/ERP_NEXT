@@ -30,6 +30,7 @@ from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
 from .traceability import SerialStatus
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
+from .vna_profiles import stand_limit_note
 
 if TYPE_CHECKING:
     from .quality import QualityUnitOfWork
@@ -492,6 +493,9 @@ class RecordVswrCommand:
     loss_norm_db: Decimal | None = None
     # Why a pass by the rule is only advisory (`CONFIRMATION_KEY`); "" — an ordinary measurement.
     confirmation_required: str = ""
+    # Owner 03.12.2026 (70К.26.20): the stand's top, МГц, when the norm band goes above it — the bench only (the VNA's
+    # confirmed band, `vna_profiles.STAND_TOP_GHZ`). The band is judged up to it; the record keeps the note.
+    stand_top_mhz: Decimal | None = None
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -715,6 +719,13 @@ def record_vswr(
                 raise ProductionValidationError("Укажите полосу замера: в норме ЭТК её нет")
             band = (command.band_from_mhz, command.band_to_mhz)
         low, high = validate_band(*band)
+        norm_top, stand_note = high, ""
+        if command.stand_top_mhz is not None:
+            # The one narrowing of the norm band: the stand's top (03.12.2026), stated in the record and the passport.
+            top = Decimal(str(command.stand_top_mhz)).quantize(Decimal("0.001"))
+            if not low < top < high:
+                raise ProductionValidationError("Предел стенда должен лежать внутри полосы нормы")
+            high, stand_note = top, stand_limit_note(float(top))
         results, complete, verdict, manual, reason, max_vswr, max_mhz, traces = _evaluate(
             parsed, norm, mapping, low, high, command, end_traces,
         )
@@ -733,6 +744,8 @@ def record_vswr(
                 uow.vswr.list_for_serial(serial.id) if command.continue_series else (),
                 allowance - command.extra_uncertainty if allowance is not None else None)
             reason = "; ".join(filter(None, (rule_reason, reason)))   # e.g. a band not measured (изм. 1 к ред. 2)
+        if stand_note and stand_note.lower() not in reason.lower():
+            reason = "; ".join(filter(None, (reason, stand_note)))
         # Затухание — своё решение рядом с КСВН (0226); готовность изделия — худшее из двух (`outcome`).
         loss = loss_result(parsed, command.loss_norm_db, low, high)
         primary_name = next((item["trace_name"] for item in results if item["max_vswr"] == float(max_vswr)), None)
@@ -753,6 +766,8 @@ def record_vswr(
             file_meta["capture_warnings"] = [item["reason"] for item in results if not item["complete"]]
         if command.confirmation_required.strip():
             file_meta[CONFIRMATION_KEY] = command.confirmation_required.strip()
+        if stand_note:
+            file_meta.update(stand_top_mhz=float(high), norm_band_to_mhz=float(norm_top), stand_note=stand_note)
         attempt = uow.vswr.next_attempt(serial.id)
         measurement = VswrMeasurement(
             id=uuid4(), serial_id=serial.id, attempt=attempt,

@@ -104,6 +104,22 @@ def test_partial_capture_keeps_the_required_band_and_cannot_pass(setup):
                 capture_settings={"s_parameter": "S11"}, capture_verified=True)
 
 
+def test_a_band_above_the_stand_top_is_judged_up_to_it_and_says_so(setup):
+    """Owner 03.12.2026 (70К.26.20): the norm to 3000 МГц, the stand to 2500 — judged on 1000–2500, the record says the
+    rest is not checked; the norm keeps its own band. Without the stand top the same sweep is incomplete."""
+    points = [(1000, 1.1), (2000, 1.2), (2500, 1.25)]
+    measured = _record(setup, 1, points, stand_top_mhz=Decimal("2500"))
+    assert measured.verdict is VswrVerdict.PASS and measured.complete
+    assert (measured.band_from_mhz, measured.band_to_mhz) == (Decimal("1000.000"), Decimal("2500.000"))
+    assert measured.norm["bandMhz"] == [1000, 3000]
+    assert "Выше 2,5 ГГц не проверяется — предел стенда" in measured.verdict_reason
+    assert measured.file_meta["stand_top_mhz"] == 2500 and measured.file_meta["norm_band_to_mhz"] == 3000
+    assert _record(setup, 2, points).verdict is VswrVerdict.FAIL   # no stand top: the norm band is not covered
+    for top in ("1000", "3000", "3500"):
+        with pytest.raises(ProductionValidationError, match="внутри полосы нормы"):
+            _record(setup, 3, points, stand_top_mhz=Decimal(top))
+
+
 def test_undefined_norm_needs_a_manual_verdict_with_reason(setup):
     points = [(1000, 1.1), (3000, 1.5)]
     band = dict(band_from_mhz=Decimal("1000"), band_to_mhz=Decimal("2000"))

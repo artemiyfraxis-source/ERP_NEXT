@@ -764,6 +764,10 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
             value += f", норма ≤ {number(norm_max)}"
         if not border:
             value += allowance_text(worst, norm_max, allowance)
+        # Owner 03.12.2026 (70К.26.20): a band above the stand's top was measured up to it — the passport says so.
+        stand_note = str((measurement.get("file_meta") or {}).get("stand_note") or "")
+        if stand_note:
+            value += "; " + stand_note[:1].lower() + stand_note[1:]
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
