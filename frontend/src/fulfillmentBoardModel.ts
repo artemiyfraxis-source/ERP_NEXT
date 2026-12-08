@@ -2,36 +2,19 @@ import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
 import { positionStats } from "./fulfillmentShared";
-import { openLines, partlyIssuable, PICKED_STAGES, projectOf, stageLabel, TO_PICK_STAGES } from "./FulfillmentPage";
+import { openLines, PICKED_STAGES, projectOf, stageLabel, TO_PICK_STAGES } from "./FulfillmentPage";
 
 /* Доски «Запросы на комплектацию» и «Выдача со списанием»: чистая логика. Заявка создаётся на КБ; карточка доски — проект
    в одной колонке (заявки проекта, попавшие в колонку), заявка без проекта — отдельная карточка. Колонка заявки выводится
    из статуса и строк; ничего не хранится — перезагрузка списка перестраивает доску. */
 
-/** «pick» и «give» — прежние два экрана; «all» — одна «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08). */
-export type BoardMode = "pick" | "give" | "all";
-export type ColumnId = "notStarted" | "picking" | "waiting" | "picked" | "toIssue" | "inShop" | "returned" | "closed";
+export type ColumnId = "notStarted" | "picking" | "waiting" | "toIssue" | "inShop" | "returned" | "closed";
 export interface ColumnInfo { id: ColumnId; title: string; hint: string; empty: string; context?: boolean }
 
-export const COLUMNS: Record<BoardMode, ColumnInfo[]> = {
-  pick: [
-    { id: "notStarted", title: "Не начата", hint: "сначала — кому раньше в цех", empty: "Новых заявок, где ничего не набрано, нет." },
-    { id: "picking", title: "Набирается", hint: "что-то набрано, что-то ещё нет", empty: "Заявок в наборе нет." },
-    { id: "waiting", title: "Ждёт поставки", hint: "набрано всё, что есть на складе", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
-    { id: "picked", title: "Укомплектован", hint: "набрано полностью — на выдачу", empty: "Укомплектованных заявок нет." },
-  ],
-  give: [
-    { id: "picking", title: "Набирается", hint: "ещё не готово к выдаче", empty: "Заявок в наборе нет.", context: true },
-    { id: "toIssue", title: "К выдаче", hint: "укомплектованные комплекты", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
-    { id: "inShop", title: "В цехе", hint: "выдано, возврат не оформлен", empty: "Здесь будут выданные в цех комплекты." },
-    { id: "returned", title: "Возвращено", hint: "остатки ждут разноски на склад", empty: "Здесь будут возвраты из цеха, которые надо разнести." },
-    { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
-  ],
-  all: [],
-};
-
-COLUMNS.all = [
-  COLUMNS.pick[0], COLUMNS.pick[1],
+/** Колонки одной доски «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08). */
+export const COLUMNS: ColumnInfo[] = [
+  { id: "notStarted", title: "Не начата", hint: "сначала — кому раньше в цех", empty: "Новых заявок, где ничего не набрано, нет." },
+  { id: "picking", title: "Набирается", hint: "что-то набрано, что-то ещё нет", empty: "Заявок в наборе нет." },
   { id: "waiting", title: "Ждёт поставки", hint: "набрано всё, что есть", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
   { id: "toIssue", title: "К выдаче", hint: "ничего ещё не выдано", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
   { id: "inShop", title: "В цехе", hint: "выдано, возврат не оформлен", empty: "Здесь будут выданные в цех комплекты." },
@@ -88,56 +71,23 @@ export function dueTone(deadline: string | null | undefined, now: Date): DueTone
   return diff < 0 ? "late" : diff <= 2 ? "soon" : "";
 }
 
-export type DeadlineGroup = "overdue" | "near" | "later";
-export const DEADLINE_GROUPS: Array<{ id: DeadlineGroup; title: string }> = [
-  { id: "overdue", title: "Просрочено" }, { id: "near", title: "Ближайшие 3 дня" }, { id: "later", title: "Позже" },
-];
-/** Группа колонки «Не начата»: просрочено, ближайшие 3 дня (включая сегодня), позже; без срока — «Позже». */
-export function deadlineGroup(deadline: string | null | undefined, now: Date): DeadlineGroup {
-  const day = dayOf(deadline);
-  if (!day) return "later";
-  const diff = daysBetween(todayOf(now), day);
-  return diff < 0 ? "overdue" : diff <= 3 ? "near" : "later";
-}
-
 export const isOverdue = (request: FulfillmentRequest, now: Date) => !HANDED.includes(request.status) && dueTone(request.deadline, now) === "late";
 
 // ---- колонки ------------------------------------------------------------------------------------------------------------
 
-/** Подгруппа внутри колонки: заявки разных подгрупп одного проекта — разные карточки. */
-export type Bucket = "" | "handout" | "part" | "soon" | "idle";
-
-/** Колонка и подгруппа заявки на доске; `null` — на доске этого экрана её нет (архив, отменена, старше 30 дней). */
-export function columnOf(mode: BoardMode, request: FulfillmentRequest, now: Date): { column: ColumnId; bucket: Bucket } | null {
+/** Колонка заявки на доске; `null` — на доске её нет (архив, отменена, старше 30 дней). */
+export function columnOf(request: FulfillmentRequest, now: Date): { column: ColumnId } | null {
   const status = request.status;
-  if (mode === "all") {
-    if (TO_PICK_STAGES.includes(status)) {
-      if (waitingForSupply(request)) return { column: "waiting", bucket: "" };
-      return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking", bucket: "" };
-    }
-    if (PICKED_STAGES.includes(status)) return { column: "toIssue", bucket: "" };
-    return columnOf("give", request, now);
-  }
-  if (mode === "pick") {
-    // «Выдана частично»: часть штук в цехе, остальное добирается — на экране набора она в наборе.
-    if (status === PARTLY) return { column: "picking", bucket: "" };
-    if (TO_PICK_STAGES.includes(status)) {
-      if (waitingForSupply(request)) return { column: "waiting", bucket: "" };
-      return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking", bucket: "" };
-    }
-    if (PICKED_STAGES.includes(status)) return { column: "picked", bucket: status === AT_HANDOUT ? "handout" : "" };
-    return null;
-  }
   if (TO_PICK_STAGES.includes(status)) {
-    if (partlyIssuable(request)) return { column: "picking", bucket: "part" };
-    return { column: "picking", bucket: status === "Новая" && !touched(request) ? "idle" : "soon" };
+    if (waitingForSupply(request)) return { column: "waiting" };
+    return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking" };
   }
-  if (PICKED_STAGES.includes(status)) return { column: "toIssue", bucket: "" };
-  if (status === "КБ Выдана" || status === PARTLY) return { column: "inShop", bucket: "" };
-  if (status === "КБ Возвращена") return { column: "returned", bucket: "" };
+  if (PICKED_STAGES.includes(status)) return { column: "toIssue" };
+  if (status === "КБ Выдана" || status === PARTLY) return { column: "inShop" };
+  if (status === "КБ Возвращена") return { column: "returned" };
   if (status === "Готово") {
     const closed = dayOf(request.at_closed);
-    return closed && daysBetween(closed, todayOf(now)) <= CLOSED_DAYS ? { column: "closed", bucket: "" } : null;
+    return closed && daysBetween(closed, todayOf(now)) <= CLOSED_DAYS ? { column: "closed" } : null;
   }
   return null;
 }
@@ -145,7 +95,6 @@ export function columnOf(mode: BoardMode, request: FulfillmentRequest, now: Date
 export interface BoardCard {
   id: string;
   column: ColumnId;
-  bucket: Bucket;
   /** Название проекта; пусто — заявка без проекта. */
   project: string;
   /** Заголовок: проект или номер заявки. */
@@ -158,20 +107,20 @@ export interface BoardCard {
 const byKb = (a: FulfillmentRequest, b: FulfillmentRequest) => kbName(a).localeCompare(kbName(b), "ru", { numeric: true }) || a.number.localeCompare(b.number, "ru", { numeric: true });
 
 /** Доска: карточки по колонкам экрана; в колонке — срок раньше выше, без срока — внизу. */
-export function buildBoard(mode: BoardMode, requests: FulfillmentRequest[], now: Date): Record<ColumnId, BoardCard[]> {
+export function buildBoard(requests: FulfillmentRequest[], now: Date): Record<ColumnId, BoardCard[]> {
   const out = {} as Record<ColumnId, BoardCard[]>;
-  for (const info of COLUMNS[mode]) out[info.id] = [];
+  for (const info of COLUMNS) out[info.id] = [];
   const cards = new Map<string, BoardCard>();
   for (const request of requests) {
-    const place = columnOf(mode, request, now);
+    const place = columnOf(request, now);
     if (!place) continue;
     const project = projectOf(request);
     // «Довыдача» на одном экране — отдельная карточка «<проект> · <КБ> · довыдача», даже в одной колонке с комплектом.
-    const extra = mode === "all" && request.kind === "extra";
-    const id = `${place.column}:${place.bucket}:${extra ? `x:${request.id}` : project ? `p:${project}` : `r:${request.id}`}`;
+    const extra = request.kind === "extra";
+    const id = `${place.column}:${extra ? `x:${request.id}` : project ? `p:${project}` : `r:${request.id}`}`;
     let card = cards.get(id);
     if (!card) {
-      card = { id, column: place.column, bucket: place.bucket, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || request.number, requests: [], deadline: "" };
+      card = { id, column: place.column, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || request.number, requests: [], deadline: "" };
       cards.set(id, card);
       out[place.column].push(card);
     }
@@ -299,7 +248,7 @@ export const extraPositions = (extra: FulfillmentRequest) => positionStats(extra
 /** Цех уже должен начинать, а комплект ещё не в цехе. */
 export function workshopWaits(request: FulfillmentRequest, now: Date) {
   const start = dayOf(request.workshop_start?.planned_start);
-  const column = columnOf("all", request, now)?.column;
+  const column = columnOf(request, now)?.column;
   return Boolean(start) && start <= todayOf(now) && (column === "notStarted" || column === "picking" || column === "waiting" || column === "toIssue");
 }
 
@@ -313,7 +262,7 @@ export function chipTest(id: ChipId, now: Date): (request: FulfillmentRequest) =
   switch (id) {
     case "late": return (request) => isOverdue(request, now);
     case "workshop": return (request) => workshopWaits(request, now);
-    case "supply": return (request) => columnOf("all", request, now)?.column === "waiting";
+    case "supply": return (request) => columnOf(request, now)?.column === "waiting";
     case "partly": return (request) => request.status === PARTLY;
     case "extra": return (request) => request.kind === "extra" && !EXTRA_DONE.includes(request.status);
   }

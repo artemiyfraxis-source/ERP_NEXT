@@ -83,7 +83,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.removeIte
 
 it("board: one batched «найдено» for all projects, «цех с», per-card counts; «Набрать найденное · N» sends this card's lines and only their versions", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   const card = (await screen.findByRole("button", { name: "Открыть 663К.1" })).closest("article") as HTMLElement;
   expect(within(card).getByText("08.12")).toBeInTheDocument();
   expect(await within(card).findByText("2 из 4", { exact: false })).toBeInTheDocument();
@@ -102,7 +102,7 @@ it("board: one batched «найдено» for all projects, «цех с», per-c
 
 it("board: a reload with the same requests and versions does not re-read «найдено»", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   await waitFor(() => expect(batches()).toHaveLength(1));
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
@@ -115,7 +115,7 @@ it("board: a reload with the same requests and versions does not re-read «на�
 
 it("board «Скан ГРН»: posts only the code, keeps focus, shows the result line, undoes it and shows the Russian error inline", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
   expect(input).toHaveFocus();
@@ -146,7 +146,7 @@ function typeScan(input: HTMLInputElement, text: string) {
 
 it("«Скан ГРН» never disables the field: Enter queues the code and clears the field at once — two fast scans never glue", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки") as HTMLInputElement;
   let release = () => {};
@@ -170,7 +170,7 @@ it("«Скан ГРН» never disables the field: Enter queues the code and clea
 
 it("undo refused with 409: the undo line goes away, the board reloads and the reason stays", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
   fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
@@ -186,7 +186,7 @@ it("undo refused with 409: the undo line goes away, the board reloads and the re
 
 it("without the right to edit: no «найдено» read, no scan field, no button", async () => {
   serve();
-  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "view" } }} mode="pick" />);
+  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "view" } }} mode="all" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   expect(screen.queryByPlaceholderText("Сканируйте ГРН с этикетки")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Набрать найденное/ })).not.toBeInTheDocument();
@@ -195,7 +195,7 @@ it("without the right to edit: no «найдено» read, no scan field, no but
 
 it("project window: sections, checkboxes only on found rows, «Назначить отмеченные» sends the line ids; a scan field is there too", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть 663К.1" }));
   const dialog = await screen.findByRole("dialog", { name: "663К.1" });
   const sectionFound = await within(dialog).findByRole("region", { name: "Найдено на складе" });
@@ -217,7 +217,7 @@ it("project window: sections, checkboxes only on found rows, «Назначит�
 
 it("project window «Скан ГРН» sends the versions of that project's requests", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть 663К.1" }));
   const dialog = await screen.findByRole("dialog", { name: "663К.1" });
   const input = within(dialog).getByPlaceholderText("Сканируйте ГРН с этикетки");
@@ -231,7 +231,7 @@ it("project window «Скан ГРН» sends the versions of that project's requ
 
 it.each([[409, "Заявка изменилась, обновите доску"], [422, "Нечего набирать: найденных позиций нет"]])("board «Набрать найденное»: %i shows the Russian detail inline", async (status, detail) => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   const card = (await screen.findByRole("button", { name: "Открыть 663К.1" })).closest("article") as HTMLElement;
   const button = await within(card).findByRole("button", { name: "Набрать найденное · 2" });
   bindStatus = status;
@@ -242,7 +242,7 @@ it.each([[409, "Заявка изменилась, обновите доску"]
 it("a project split over two columns: each card counts and binds only its own КБ", async () => {
   serve();
   requests = [requests[0], { ...requests[1], status: "Недоукомплектован" }];
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   const cards = (await screen.findAllByRole("button", { name: "Открыть 663К.1" })).map((button) => button.closest("article") as HTMLElement);
   expect(cards).toHaveLength(2);
   const [fresh, started] = cards;
@@ -260,7 +260,7 @@ it("a «Набирается» card with nothing more found hides the «на с�
   spy.mockImplementation(async (input, init) => String(input).startsWith("/api/issues/found?")
     ? (asked += 1, json({ projects: { "663К.1": { counts: found.counts, found: [] } } })) : base(input, init));
   requests = [{ ...requests[0], status: "Недоукомплектован" }, requests[1]];
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findAllByRole("button", { name: "Открыть 663К.1" });
   await waitFor(() => expect(asked).toBeGreaterThan(0));
   expect(screen.queryByText(/найдено ещё/)).not.toBeInTheDocument();
