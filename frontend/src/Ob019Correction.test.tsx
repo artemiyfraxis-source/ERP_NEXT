@@ -64,7 +64,7 @@ it("sends every measured row in one batch, strips before length, with the machin
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({ url: "/api/production/machines/card/ОБ.019/corrections", body: { items: [
     { parameter: "strip_front_mm", case: "machine", measured: "4,6", seen: "5,00" },
-    { parameter: "length_mm", case: "machine", measured: "298,5", seen: "300,00" }] } });
+    { parameter: "length_mm", case: "machine", measured: "298,5", seen: "300,00", seen_correction: "0,40" }] } });
   expect(await screen.findByText("Поправка длины: отправлено…")).toBeInTheDocument();
   expect(await screen.findByText(/Зачистка начала: поправка \+0,40 мм/)).toHaveTextContent("Зачистка начала 5,40 мм ждёт записи в станок");
   expect(saved).toHaveBeenCalledWith("strip_front_mm");
@@ -86,6 +86,73 @@ it("shows the length correction read back from the machine and stays final when 
   // Without a command of ours in this render the old correction is only the legacy hint.
   expect(screen.getByText("Длина провода: старая поправка ERP +5,00 мм — больше не применяется")).toBeInTheDocument();
   expect(screen.getByText("поправка длины станка сейчас -1,25 мм")).toBeInTheDocument();
+});
+
+it("a strip equal to the machine with a stored offset still goes: the offset returns to 0", async () => {
+  const posts = server({ items: [{ offset: "0,00", etk: [], written: "5,40", measured: "5,40" }] });
+  const control = { ...CONTROL, offsets: CONTROL.offsets.map((item) => item.key === "strip_front_mm" ? { ...item, offset: "0,40" } : item) };
+  const plan = { group_id: "g1", number: "ГР-1", wire: "ПВАМ 0,35", length_mm: "300,00", quantity: 1, rows: [
+    { key: "strip_front_mm", label: "Зачистка начала", unit: "мм", nominal: "5,00", source: "ЭТК", offset: "0,40", value: "5,40", live: "5,40" }],
+    job: { total_set: 1, order_quantity: 1, order_number: "", product: "" }, missing: [], blocking: [] };
+  render(<Ob019Correction inventory="ОБ.019" control={control} plan={plan} machine={{ ...MACHINE, strip_front_mm: 5.4 }} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Зачистка начала"), { target: { value: "5,4" } });
+  expect(screen.getByText("совпадает; поправка станка +0,40 будет снята, следующая запись 5,00")).toBeInTheDocument();
+  // The end strip equal with no stored offset: nothing to change, not sent.
+  fireEvent.change(trial("Зачистка конца"), { target: { value: "5" } });
+  expect(screen.getByText("совпадает — без поправки")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toEqual({ items: [{ parameter: "strip_front_mm", case: "machine", measured: "5,4", seen: "5,40" }] });
+});
+
+it("a length pulse done: the input is free again and the machine's new correction is read back; it stays final when the journal forgets it", async () => {
+  server({ items: [{ offset: null, etk: [], written: "300,00", measured: "298,5", command: LENGTH_COMMAND }] });
+  const saved = vi.fn(async () => "");
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={saved} />);
+  fireEvent.change(trial("Длина"), { target: { value: "298,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  expect(await screen.findByText("Поправка длины: отправлено…")).toBeInTheDocument();
+  expect(trial("Длина")).toBeDisabled();
+  const done: MachineCommand = { ...LENGTH_COMMAND, status: "done", status_text: "Записано", length_correction_before: "0,40",
+    length_correction_after: "-1,25", finished_at: "2026-11-23T10:00:05+03:00" };
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [done], length_correction: { value: "-1,25", register: "D54", legacy_offset: "0,00" } }}
+    plan={null} machine={MACHINE} linkUp onSaved={saved} />);
+  expect(screen.getByText(/Поправка длины: выполнено/)).toHaveTextContent("Поправка станка: -1,25 мм");
+  expect(trial("Длина")).toHaveValue("");
+  expect(trial("Длина")).toBeEnabled();
+  // The bounded machine journal may omit the command after later writes: its known outcome stays final.
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [], length_correction: { value: "-1,25", register: "D54", legacy_offset: "0,00" } }}
+    plan={null} machine={MACHINE} linkUp onSaved={saved} />);
+  expect(screen.queryByText("Поправка длины: отправлено…")).toBeNull();
+  expect(screen.getByText(/Поправка длины: выполнено/)).toBeInTheDocument();
+  expect(trial("Длина")).toBeEnabled();
+});
+
+it("a length pulse refused by the machine keeps the measurement for the repeat", async () => {
+  server({ items: [{ offset: null, etk: [], written: "300,00", measured: "298,5", command: LENGTH_COMMAND }] });
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "298,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await screen.findByText("Поправка длины: отправлено…");
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [{ ...LENGTH_COMMAND, status: "failed", status_text: "Отказ", error: "Станок не готов" }] }}
+    plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  expect(screen.getByText("Поправка длины: отказ: Станок не готов")).toHaveClass("tone-danger");
+  expect(trial("Длина")).toHaveValue("298,5");
+  expect(trial("Длина")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled();
+});
+
+it("a length pulse with an unknown result spends the measurement: the same one sent again could correct twice", async () => {
+  server({ items: [{ offset: null, etk: [], written: "300,00", measured: "298,5", command: LENGTH_COMMAND }] });
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "298,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await screen.findByText("Поправка длины: отправлено…");
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, commands: [{ ...LENGTH_COMMAND, status: "unknown", status_text: "Результат неизвестен" }] }}
+    plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  expect(screen.getByText("Поправка длины: результат неизвестен — проверьте поправку станка, отрежьте 1 шт и перемерьте")).toHaveClass("tone-warn");
+  expect(trial("Длина")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Записать поправку" })).toBeDisabled();
 });
 
 it("measurements need a live machine: the row says so and nothing is sent", () => {

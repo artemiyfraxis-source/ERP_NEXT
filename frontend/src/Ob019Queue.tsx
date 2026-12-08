@@ -11,9 +11,13 @@ const whole = (text: string) => {
   return Number.isFinite(value) ? value : null;
 };
 
-/** «5 / 8 мм»; неизвестный размер — тире. */
+/** «5 / 6,5 мм»; неизвестный размер — тире. Сервер отдаёт размер строкой («5», «6.5»), запятая тоже принимается. */
 export function stripText(item: Pick<TransferChoice, "strip_front_mm" | "strip_back_mm">): string {
-  const part = (value: number | null | undefined) => (typeof value === "number" ? mm(value) : EMPTY);
+  const part = (value: string | number | null | undefined) => {
+    if (value === null || value === undefined || String(value).trim() === "") return EMPTY;
+    const size = whole(String(value));
+    return size === null ? EMPTY : mm(size);
+  };
   if (item.strip_front_mm === undefined && item.strip_back_mm === undefined) return EMPTY;
   return `${part(item.strip_front_mm)} / ${part(item.strip_back_mm)} мм`;
 }
