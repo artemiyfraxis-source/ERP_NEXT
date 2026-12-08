@@ -160,7 +160,7 @@ def test_same_request_twice_writes_once_and_other_body_with_the_key_is_refused(s
 
 
 @pytest.mark.parametrize("case,error,text", [
-    ("reserved", MisreceiptRefused, "в резерве комплектации"),
+    ("reserved", MisreceiptRefused, "в резерве"),
     ("article", MisreceiptRefused, "Партии разных артикулов"),
     ("unit", MisreceiptRefused, "количество не переносится"),
     ("over_lot", MisreceiptRefused, "остаток 100"),

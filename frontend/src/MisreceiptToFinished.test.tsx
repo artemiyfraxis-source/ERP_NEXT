@@ -73,9 +73,9 @@ describe("окно «В готовую продукцию»", () => {
     expect(screen.getByText(/КБ1 ждёт ещё 350\sшт — уменьшите количество/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Перевести 850\sшт в ГП/ })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("Перевести PPM.26.000149"));
-    convertAnswer = json({ detail: "Партия PPM.26.000148: 5 шт в резерве комплектации — сначала снимите резерв" }, 422);
+    convertAnswer = json({ detail: "Партия PPM.26.000148: 5 шт в резерве (комплектация или «Со склада») — сначала снимите резерв" }, 422);
     fireEvent.click(screen.getByRole("button", { name: /Перевести 300\sшт в ГП/ }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("в резерве комплектации");
+    expect(await screen.findByRole("alert")).toHaveTextContent("в резерве");
   });
 
   it("отменяет прежний перевод только с причиной", async () => {
