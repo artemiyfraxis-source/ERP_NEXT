@@ -49,6 +49,8 @@ SOURCE_OTHER = "tab NOT IN ('ter', 'lug')"
 SHOWN = 20
 
 
+NOT_LUG = "ck_tech_operation_records_not_lug"
+
 def _card_checks(dialect: str, table: str, other: str) -> dict[str, str]:
     """Literal copy of app.modules.references.infrastructure.terminal_card_checks at this revision."""
     def value(key: str) -> str:
@@ -171,9 +173,6 @@ def upgrade() -> None:
         *(sa.CheckConstraint(sql, name=name) for name, sql in cards.items() if dialect == "sqlite"),
     )
     op.create_index(f"ix_{TABLE}_sort", TABLE, ["sort_key", "id"])
-    if dialect == "postgresql":
-        # 0251 set ALL IMMEDIATE in this same upgrade transaction: the registry key is checked at COMMIT again.
-        bind.exec_driver_sql(f"SET CONSTRAINTS {FK} DEFERRED")
     target = _table(bind, TABLE)
     _copy(bind, target, source, lug)
     copied = _ids(bind, target.c.id)
@@ -182,6 +181,9 @@ def upgrade() -> None:
                            f"{tech_before}; лишние {_shown(copied - moving) or 'нет'}, нет {_shown(moving - copied) or 'нет'}")
     outside = _outside(bind, TABLE, cards)
     if dialect == "postgresql":
+        # The copy left deferred registry-key checks pending; PostgreSQL refuses ALTER TABLE on a table with pending
+        # trigger events, so run them now (a copied row without its registry row fails here, before anything else).
+        bind.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
         for name, sql in cards.items():
             op.execute(sa.text(f"ALTER TABLE {TABLE} ADD CONSTRAINT {name} CHECK ({sql})" + (" NOT VALID" if outside else "")))
 
@@ -189,6 +191,9 @@ def upgrade() -> None:
     tech_after = _count(bind, source, lug)
     if tech_after:
         raise RuntimeError(f"{revision}: в {SOURCE} осталось {tech_after} строк «Наконечников»")
+    if dialect == "postgresql":
+        # Constraints, not rollbacks: no «Наконечник» can go back into the shared table (SQLite: the ORM hook guards it).
+        op.execute(sa.text(f"ALTER TABLE {SOURCE} ADD CONSTRAINT {NOT_LUG} CHECK (tab <> '{TAB}')"))
     registry_after = _count(bind, registry, registry.c.tab == TAB)
     print(f"{revision}: lug rows {SOURCE} {tech_before} -> {tech_after}, {TABLE} 0 -> {len(copied)} (same ids); "
           f"{REGISTRY} lug {len(registered)} -> {registry_after}; {JOURNAL} rows with record_tab lug {links}; "
@@ -208,6 +213,9 @@ def downgrade() -> None:
         raise RuntimeError(f"{revision} не откатывается: id из {TABLE} уже есть в {SOURCE} — {_shown(clash)}")
     tech_before = _count(bind, source, lug)
 
+    if dialect == "postgresql":
+        bind.exec_driver_sql("SET CONSTRAINTS ALL IMMEDIATE")
+        op.execute(sa.text(f"ALTER TABLE {SOURCE} DROP CONSTRAINT IF EXISTS {NOT_LUG}"))
     outside = _outside(bind, TABLE, _card_checks(dialect, TABLE, ""))
     source_cards = _card_checks(dialect, SOURCE, SOURCE_OTHER)
     if dialect == "postgresql" and outside:
