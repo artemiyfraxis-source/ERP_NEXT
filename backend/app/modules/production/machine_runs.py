@@ -319,7 +319,8 @@ def view(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> di
             "closed_why": run.get("closed_why", ""), "machine_count": run.get("machine_count"),
             "closed_reset": bool(run.get("reset")), "closed_unread": bool(run.get("unread")),
             "created_by": row.created_by_name,
-            "created_at": queue.moment(row.created_at), **seen}
+            # The run starts with its write (a continued run with the first write of the job: its counter start).
+            "created_at": queue.moment(row.created_at), "started_at": queue.moment(row.created_at), **seen}
 
 
 def tag(row: queue.MachineWriteRow, run: dict) -> None:
@@ -335,6 +336,31 @@ def done_before(session: Session, equipment_id: UUID, new: dict, now: datetime) 
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     seen = progress(row, rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok")
     return seen["done"] or 0 if seen["stage"] not in ("reset", "nolink") else 0
+
+
+def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datetime) -> dict[tuple[str, str], int | None]:
+    """Pieces each cutting job (group, cut length) has made on this machine: the counts of its closed runs and of the
+    open one, written since `since`. A failed or void run counts nothing; a run closed as «Передано на станок ещё раз»
+    lends its start to the next one, which counts both. None — a run whose count is unknown (counter reset or
+    unread, no fresh data)."""
+    snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
+    words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
+    counts: dict[tuple[str, str], int | None] = {}
+    for row in session.scalars(select(queue.MachineWriteRow).where(
+            queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
+            queue.MachineWriteRow.created_at >= since)):
+        run = info(row)
+        if run is None or run["kind"] != "cutting" or row.status in FAILED or run.get("check") in VOID_CHECKS                 or run.get("continued"):
+            continue
+        if run.get("closed_at"):
+            count = run.get("machine_count")
+        else:
+            seen = progress(row, words, link_ok)
+            count = 0 if seen["stage"] == "writing" and seen["done"] is None else seen["done"]
+        key = (str(run.get("group_id")), length_key(run.get("length_mm")))
+        before = counts.get(key, 0)
+        counts[key] = None if before is None or count is None else before + count
+    return counts
 
 
 NO_JOB = "Нет подготовленного тиража — выберите провод или задание и подтвердите загрузку на станок"
