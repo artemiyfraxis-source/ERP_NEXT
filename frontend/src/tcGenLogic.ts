@@ -3693,12 +3693,12 @@ export function makeGen(D: GenData, S: GenState) {
     }
     return bundle(active.flatMap((w) => Array.from({ length: cable(w) ? Math.max(1, Math.round(Number(w.qty) || 1)) : unitCount_(w) }, () => dia(w))));
   }
-  /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
   /** Резка с разделкой на роторе без станка: Ø кабеля нет в БД.ПРОВ — в ЭТК остаются оба станка карты. */
   function rotaryMachineWarnings_(): string[] {
     return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_COAX\+/.test(op.tmplHint || "") && !op.machine)
       .map((op) => `${op.label}: Ø кабеля неизвестен — станок резки выберет мастер`);
   }
+  /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
   function kdMarkDiaWarnings_(): string[] {
     if (!S.mark) return [];
     const big = KD_MARK_TUBE_SIZES_MM[KD_MARK_TUBE_SIZES_MM.length - 1];
