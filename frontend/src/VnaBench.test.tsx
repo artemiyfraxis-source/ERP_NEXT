@@ -597,7 +597,8 @@ it("asks a legacy adapter series on the border (before 04.12.2026) for connectio
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   const next = vi.spyOn(vnaBenchApi, "nextConnection").mockResolvedValue(state({ session: session({ steps: allPassed, items: [border] }) }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText("НА ГРАНИЦЕ")).toBeInTheDocument();
+  // Незаконченная старая серия СИ: следующее подключение — «НУЖЕН НОВЫЙ ЗАМЕР» (`vswrLegacyBorder`), не «НА ГРАНИЦЕ».
+  expect(await screen.findByText("НУЖЕН НОВЫЙ ЗАМЕР")).toBeInTheDocument();
   expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
   expect(screen.getByText("Подключение 2 из 3 — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: /норма не более 1,06/ })).toBeInTheDocument();

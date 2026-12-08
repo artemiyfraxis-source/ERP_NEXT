@@ -962,3 +962,28 @@ def test_a_re_measure_after_a_held_pass_is_judged_afresh(production_api):  # noq
         _confirm_held(task)
     item = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
     assert item["status"] == "ready"
+
+
+def test_the_passport_register_names_what_a_legacy_border_series_waits_for(production_api):  # noqa: F811
+    """Ревью #1260: реестр паспортов не называет действие, которое сервер запретит. Открытая старая серия «на границе» —
+    `border_state: open` («нужен новый замер»); перемер тоже на границе (`repeat_of`) — `awaiting_controller`: новый
+    замер сервер не примет, решает контролёр."""
+    client, _ = production_api
+    _as({"quality": "edit", "production": "edit"})
+    task = _launch(client, _card({"coaxVswrNorm": NORM}), key="border-register", quantity=2)
+    vna = _planar(client)
+    _legacy_border(_peak(client, task, vna, 1.36))
+    origin = _legacy_border(_peak(client, task, vna, 1.36, position=2))
+    remeasure = _peak(client, task, vna, 1.3226, position=2)
+    assert remeasure["repeat_of"] == origin["id"]
+    _legacy_border(remeasure, "Перемер тоже на границе допуска")
+    refused = client.post("/api/production/vswr", json=_body(
+        task, vna, _both([(1000, 1.1), (1800, 1.3), (3000, 1.2)]), position=2, name="again.s2p"))
+    assert refused.status_code == 422 and "контролёр" in refused.text   # the server forbids a new measurement there
+    _as({"quality": "view"})
+    items = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"]
+    first, second = sorted(items, key=lambda item: item["factory_number"])
+    assert (first["status"], first["border_state"]) == ("border", "open")
+    assert first["reason"] == "старый замер «на границе» (до 04.12.2026) — нужен новый замер"
+    assert (second["status"], second["border_state"]) == ("border", "awaiting_controller")
+    assert second["reason"].endswith("ждёт решения контролёра") and "нужен" not in second["reason"]
