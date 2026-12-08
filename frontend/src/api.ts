@@ -4750,7 +4750,7 @@ export const productionApi = {
     }),
   cuttingGroupAssignOptions: (groupId: string) => api<CuttingAssignOptions>(`/api/production/cutting-groups/${groupId}/assign-options`),
   assignCuttingGroup: (groupId: string, body: { version: number; operator_ids: string[]; requested_start?: string | null; machine_id?: string | null }) =>
-    api<{ group: CuttingGroup }>(`/api/production/cutting-groups/${groupId}/assign`, { method: "POST", body: JSON.stringify(body) }),
+    api<{ group: CuttingGroup; warnings?: string[] }>(`/api/production/cutting-groups/${groupId}/assign`, { method: "POST", body: JSON.stringify(body) }),
   cuttingDowntime: (groupId: string, version: number, action: "start" | "stop", payload: { reason?: string; comment?: string }, work: WorkCall) =>
     api<CuttingWorkResult>(`/api/production/cutting-groups/${groupId}/downtime/${action}${behalfQuery(work.onBehalfOf)}`, {
       method: "POST", headers: replayHeaders(work.key), body: JSON.stringify({ version, ...payload }),

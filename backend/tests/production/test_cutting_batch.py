@@ -376,6 +376,54 @@ def test_assign_options_say_why_the_machines_of_a_kb_are_unknown(production_api)
     assert options["machines_error"] == "КБ2: Модели оборудования из ЭТК нет среди единиц БД.ОБ"
 
 
+def real_check(site):
+    """Alternatives with the real `validate` of the БД.ОБ context; the task's site is `site`."""
+    from app.workflows.production_resource_context import SqlAlchemyProductionResourceContext
+
+    class RealCheck(Alternatives):
+        validate = SqlAlchemyProductionResourceContext.validate
+
+        def site(self, task, operator_ids, machine_sites=()):
+            return site
+
+    return RealCheck
+
+
+def test_no_active_unit_of_the_etk_models_on_the_site_assigns_with_a_warning(production_api):
+    """РЗ-0035 Cat5e: the ETK names ОБ.094 and ОБ.095, the group's site has no unit of either — the group is assigned
+    without a machine and the answer warns; with a unit on the site the master still has to choose it (409)."""
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False, lead=1))])
+    group = groups(client)[0]
+    elsewhere = "ЖУК" if group["site"] != "ЖУК" else "ЦАР"
+    sessions = with_resources(real_check(group["site"])(elsewhere))  # both alternatives stand on the other site
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options").json()
+    assert options["machines"] == [] and options["machines_error"] is None
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)]})
+    assert response.status_code == 200, response.text
+    assert response.json()["warnings"] == [
+        f"{item}: Операция ЭТК №{position}: на площадке {group['site']} нет действующего станка из ЭТК — назначено без станка"
+        for item, position in (("КБ1", 1), ("КБ2", 2))]  # КБ2's cut is the second ETK operation (lead=1)
+    assert {row["state"] for row in response.json()["group"]["rows"]} == {"assigned"}
+    with sessions() as db:
+        from app.modules.production.resource_assignment_infrastructure import (ResourceAllocationMachineRow,
+                                                                               ResourceAllocationMemberRow)
+        assert db.scalars(select(ResourceAllocationMemberRow).where(ResourceAllocationMemberRow.current.is_(True))).all()
+        assert not db.scalars(select(ResourceAllocationMachineRow)).all()
+
+
+def test_a_unit_of_the_etk_models_on_the_site_must_still_be_chosen(production_api):
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    with_resources(real_check(group["site"])(group["site"]))
+    refused = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)]})
+    assert refused.status_code == 409, refused.text
+    assert "Явно выберите физический станок" in refused.json()["detail"]
+
+
 def test_a_resource_conflict_reaches_the_master_with_its_own_text(production_api):
     from app.modules.production.resource_claims import ResourceConflict
 

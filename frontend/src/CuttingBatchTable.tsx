@@ -89,7 +89,7 @@ const short = (value: string) => { const [, month, day] = value.split("-"); retu
 
 /** «Назначить…» (master): operator, date, one machine for the whole group. */
 export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
-  group: CuttingGroup; summary: string; close: () => void; onAssigned: (group: CuttingGroup) => void;
+  group: CuttingGroup; summary: string; close: () => void; onAssigned: (group: CuttingGroup, warnings: string[]) => void;
 }) {
   const [options, setOptions] = useState<CuttingAssignOptions | null>(null);
   const [operator, setOperator] = useState("");
@@ -122,7 +122,7 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
     try {
       const answer = await productionApi.assignCuttingGroup(group.id, { version: group.version, operator_ids: [operator],
         requested_start: `${date}T08:00:00+03:00`, ...(needMachine && machine ? { machine_id: machine } : {}) });
-      onAssigned(answer.group); close();
+      onAssigned(answer.group, answer.warnings ?? []); close();
     } catch (reason) { setError(failureText(reason, "Группа не назначена")); setBusy(false); }
   }
   const chip = (value: Date, label: string) => <button type="button" className={`cutting-chip${date === iso(value) ? " on" : ""}`}

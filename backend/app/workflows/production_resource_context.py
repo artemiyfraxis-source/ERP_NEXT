@@ -22,6 +22,7 @@ from app.modules.production.domain import EtkOperation, ProductionValidationErro
 from app.modules.production.infrastructure import ProductionTaskRow, ProductionWorkSessionRow, SqlAlchemyOperatorRepository, SqlAlchemyProductionRepository
 from app.modules.production.launchable import route_from_document
 from app.modules.production.machine_load import inventory_prefix
+from app.modules.production.resource_assignments import NO_MACHINE
 from app.modules.production.resource_claims import ResourceConflict, ResourceKey, ResourceKind, ResourceWindow
 from app.modules.production.resource_assignment_infrastructure import ResourceAllocationMemberRow, ResourceSessionMemberRow, SqlAlchemyProductionResources
 from app.shared.clock import MOSCOW
@@ -272,12 +273,17 @@ class SqlAlchemyProductionResourceContext:
         return next(iter(sites))
 
     def validate(self, task, allocation):
+        """Warnings of a valid allocation. A machine position left without a unit is refused while the task's site has
+        an operational unit of one of its models; when it has none (РЗ-0035 Cat5e: the ETK names ОБ.094/ОБ.095, the
+        site has neither), the work is assigned without a machine and a warning says so (owner 29.10: warn, don't
+        refuse, while the shop tests the ERP)."""
         operation = task.operation(allocation.operation_id)
         requirements = {position: models for position, models in self.requirements(task, operation).items() if models}
         selected = {item.etk_position: item.machine_id for item in allocation.machines}
-        if selected.keys() != requirements.keys():
+        if not selected.keys() <= requirements.keys():
             raise ResourceConflict("Явно выберите физический станок каждой машинной операции ЭТК")
-        machines = {str(item.id): item for item in self.catalog()}
+        catalog = self.catalog()
+        machines = {str(item.id): item for item in catalog}
         site = self.site(task, allocation.operator_ids, {machines[item].site for item in selected.values() if item in machines})
         for position, identifier in selected.items():
             machine = machines.get(identifier)
@@ -287,6 +293,15 @@ class SqlAlchemyProductionResourceContext:
                 raise ResourceConflict("Обеспечивающее оборудование не бывает станком операции")
             if machine.site != site or machine.model_id not in requirements[position]:
                 raise ResourceConflict("Станок не соответствует операции ЭТК или площадке")
+        warnings = []
+        for position in sorted(requirements.keys() - selected.keys()):
+            models = requirements[position]
+            if any(self.matches(unit, model, site) for unit in catalog for model in models):
+                raise ResourceConflict("Явно выберите физический станок каждой машинной операции ЭТК")
+            families = ", ".join(sorted(filter(None, (self.family_label(model, catalog) for model in models))))
+            warnings.append(f"Операция ЭТК №{position}: на площадке {site} нет действующего станка"
+                            f"{' ' + families if families else ''} из ЭТК — {NO_MACHINE}")
+        return tuple(warnings)
 
     def _task(self, task_id):
         return SqlAlchemyProductionRepository(self.session).get(task_id)

@@ -84,6 +84,11 @@ class SqlAlchemyProductionResources:
         self.claims = SqlAlchemyResourceClaims(session)
         self.tasks = {}
         self.sessions = {}
+        self.warnings = []  # warnings of the allocations validated in this unit of work; the caller takes them
+
+    def take_warnings(self) -> tuple[str, ...]:
+        taken, self.warnings = tuple(dict.fromkeys(self.warnings)), []
+        return taken
 
     def acquire(self):
         self.claims.acquire()
@@ -196,7 +201,7 @@ class SqlAlchemyProductionResources:
         operation = task.operation(allocation.operation_id)
         if not set(allocation.operator_ids).issubset(operation.operator_ids):
             raise ResourceConflict("Сотрудники не назначены на операцию")
-        self.resolver.validate(task, allocation)
+        self.warnings.extend(self.resolver.validate(task, allocation) or ())
         from .infrastructure import ProductionWorkSessionRow
         legacy_work = self.session.scalar(select(ProductionWorkSessionRow.id).where(
             ProductionWorkSessionRow.operation_id == operation.id,

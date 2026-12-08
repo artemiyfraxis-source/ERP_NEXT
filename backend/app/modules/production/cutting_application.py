@@ -341,6 +341,10 @@ def machine_bindings(group, members, machine_id, explicit, uow):
 
 
 def assign_group(group_id, version, operator_ids, requested_start, bindings, actor, now, uow, *, machine_id=None):
+    """(group, warnings): «КБ9: … нет действующего станка … — назначено без станка» when the site has no unit of the
+    ETK's machine models (owner 29.10: warn, don't refuse, while the shop tests)."""
+    from .resource_assignments import NO_MACHINE
+
     with uow:
         group = locked_group(group_id, version, uow, actor, now)
         if group.state != "open":
@@ -355,18 +359,21 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
             raise ProductionValidationError("Оборудование указано для чужой строки")
         if machine_id is not None:
             bindings = machine_bindings(group, members, machine_id, bindings, uow)
-        cursor = requested_start
+        cursor, warnings = requested_start, []
         for member in members:
             task = uow.production.get(member.task_id)
             _, plan = assign_task(AssignProductionCommand(task_id=task.id, expected_version=task.version,
                 operation_id=member.operation_id, operator_ids=tuple(operator_ids), requested_start=cursor,
                 actor=actor, now=now, machine_bindings=bindings.get(member.operation_id)), uow)
             cursor = plan.finish
+            # Only the machine warnings («нет станка … — назначено без станка»); planning notes stay on the rows.
+            warnings += [f"{task.item}: {text}" for text in plan.warnings if text.endswith(NO_MACHINE)]
         audit(group, "assigned", uow, actor, now, operators=[str(i) for i in operator_ids],
-              **({"machine_id": str(machine_id)} if machine_id is not None else {}))
+              **({"machine_id": str(machine_id)} if machine_id is not None else {}),
+              **({"warnings": warnings} if warnings else {}))
         result = describe_group(group, uow)
         uow.commit()
-        return result
+        return result, warnings
 
 
 def assign_options(group, uow):
