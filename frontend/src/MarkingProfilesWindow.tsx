@@ -9,7 +9,7 @@ import { MarkingBatchProgress } from "./MarkingPrintWindow";
 import "./marking.css";
 
 /** Cloned PCs share one hostname: the IP and a short machine number tell them apart. */
-function workplaceName(printer: { pc: string; machine_id: string; ip?: string }) {
+export function workplaceName(printer: { pc: string; machine_id: string; ip?: string }) {
   const details = [printer.ip, `№ ${printer.machine_id.slice(0, 8)}`].filter(Boolean).join(", ");
   return `${printer.pc || "ПК без имени"} (${details})`;
 }
@@ -96,7 +96,7 @@ export function MarkingProfilesWindow({ equipmentIds, canEdit, close }: { equipm
 const mm = (value: number) => String(Math.round(value * 100) / 100).replace(".", ",");
 const round2 = (value: number) => Math.round(value * 100) / 100;
 /** This window's profiles (with unsaved-to-catalog edits applied) first, then every other machine's. */
-function sourceProfiles(catalog: MarkingCatalog, all: MarkingProfile[]): MarkingProfile[] {
+export function sourceProfiles(catalog: MarkingCatalog, all: MarkingProfile[]): MarkingProfile[] {
   const own = catalog.machines.flatMap((item) => item.profiles);
   const ids = new Set(own.map((item) => item.id));
   return [...own, ...all.filter((item) => !ids.has(item.id))];
@@ -114,7 +114,7 @@ function scaledGeometry(source: MarkingGeometry, width: number, height: number):
   return { ...source, width_mm: width, height_mm: height, zones: source.zones.map(fit), blank_zones: source.blank_zones.map(fit) };
 }
 
-function NewProfile({ machine, sources, locked, onCreated }: { machine: MarkingMachine; sources: MarkingProfile[]; locked: boolean; onCreated: (profile: MarkingProfile) => void }) {
+export function NewProfile({ machine, sources, locked, onCreated, buttonLabel = "Новый профиль…" }: { machine: MarkingMachine; sources: MarkingProfile[]; locked: boolean; onCreated: (profile: MarkingProfile) => void; buttonLabel?: string }) {
   const [open, setOpen] = useState(false);
   const [width, setWidth] = useState("");
   const [height, setHeight] = useState("");
@@ -146,7 +146,7 @@ function NewProfile({ machine, sources, locked, onCreated }: { machine: MarkingM
     } catch (problem) { setError(failureText(problem, "Профиль не создан")); }
     finally { setBusy(false); }
   }
-  if (!open) return <div className="marking-binding"><button type="button" className="secondary" disabled={locked} onClick={start}>Новый профиль…</button></div>;
+  if (!open) return <div className="marking-binding"><button type="button" className="secondary" disabled={locked} onClick={start}>{buttonLabel}</button></div>;
   return <fieldset className="form-grid marking-new-profile" disabled={busy}>
     <legend>Новый профиль станка {machine.inventory_number}</legend>
     <label>Название<input name="new-profile-name" autoComplete="off" value={shownName} onChange={(event) => { setName(event.target.value); setNamed(true); }} maxLength={80} /></label>
@@ -334,7 +334,7 @@ function CalibrationProgress({ id }: { id: string }) {
 }
 
 /** «Очистить принтер»: the agent removes ERP marking jobs from the Windows queue and empties the Godex buffer. */
-function PrinterClear({ equipmentId, initial, online, pending }: { equipmentId: string; initial: MarkingPrinterCommand | null; online: boolean; pending: number }) {
+export function PrinterClear({ equipmentId, initial, online, pending }: { equipmentId: string; initial: MarkingPrinterCommand | null; online: boolean; pending: number }) {
   const canAct = useCanAct("production");
   const [command, setCommand] = useState(initial);
   const [reason, setReason] = useState<string | null>(null);

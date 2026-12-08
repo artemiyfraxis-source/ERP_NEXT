@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
-import { MarkingMachineCard, copiesProblem, manualCount, parseManualLines } from "./MarkingMachineCard";
+import { MarkingMachineCard } from "./MarkingMachineCard";
+import { analyseRow, operatorPrintError, seriesHint, splitPasted } from "./markingCardSeries";
 import { markingApi, markingProblem, type MarkingBatch, type MarkingCatalog, type MarkingMachineState, type MarkingPreview, type MarkingSourceProgress } from "./markingApi";
 import { markingOutsideApi } from "./markingOutsideApi";
 
@@ -89,7 +90,7 @@ it("stale incoming marking source never falls back to an available group", async
 it("Back during trial-label validation never queues a print after the card is closed", async () => {
   const enqueue = vi.spyOn(markingApi, "enqueue");
   const view = render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} incoming={incoming} />);
-  const trial = await screen.findByRole("button", { name: "Пробная (1 этикетка)" });
+  const trial = await screen.findByRole("button", { name: "Пробная · 1" });
   await waitFor(() => expect(trial).toBeEnabled());
   let finish!: (result: MarkingPreview) => void;
   vi.mocked(markingApi.preview).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -99,16 +100,47 @@ it("Back during trial-label validation never queues a print after the card is cl
   expect(enqueue).not.toHaveBeenCalled();
 });
 
-it("parses own text: one line — one label, «× N» copies, blank lines dropped; {№} counts each number", () => {
-  const lines = parseManualLines("X1-{№}\n\n  ПИТАНИЕ +24В × 4 \nGND", 2);
-  expect(lines).toEqual([{ text: "X1-{№}", quantity: 2 }, { text: "ПИТАНИЕ +24В", quantity: 4 }, { text: "GND", quantity: 2 }]);
-  expect(manualCount(lines, 1, 3)).toBe(2 * 3 + 4 + 2);
+it("expands the last number of a text to «по №», keeping leading zeros, each × copies", () => {
+  const plain = analyseRow({ text: "Жгут FRX.663К.2.КБ4.1", last: "4", copies: "1" });
+  expect(plain.texts).toEqual(["Жгут FRX.663К.2.КБ4.1", "Жгут FRX.663К.2.КБ4.2", "Жгут FRX.663К.2.КБ4.3", "Жгут FRX.663К.2.КБ4.4"]);
+  expect(seriesHint(plain)).toBe("КБ4.1, КБ4.2 … КБ4.4 — номер меняется сам");
+  const zeros = analyseRow({ text: "Разъём X01", last: "12", copies: "2" });
+  expect(zeros.texts[0]).toBe("Разъём X01");
+  expect(zeros.texts[11]).toBe("Разъём X12");
+  expect(zeros.count).toBe(24);
+  expect(analyseRow({ text: "A99", last: "101", copies: "1" }).texts).toEqual(["A99", "A100", "A101"]);
+  expect(analyseRow({ text: "К3 мм", last: "5", copies: "1" }).texts).toEqual(["К3 мм", "К4 мм", "К5 мм"]);
+  expect(analyseRow({ text: "ПИТАНИЕ +24В", last: "", copies: "4" })).toMatchObject({ texts: ["ПИТАНИЕ +24В"], count: 4, error: "", range: null });
+  expect(analyseRow({ text: "   ", last: "5", copies: "1" }).count).toBe(0);
+});
+
+it("refuses «по №» smaller than the first number, a text without a number and wrong copies, with a row message", () => {
+  expect(analyseRow({ text: "A5", last: "3", copies: "1" }).error).toBe("«по №» меньше первого номера (5)");
+  expect(analyseRow({ text: "ПИТАНИЕ", last: "3", copies: "1" }).error).toBe("В надписи нет числа — «по №» не нужен");
+  expect(analyseRow({ text: "A1", last: "x", copies: "1" }).error).toBe("«по №» — целое число");
+  expect(analyseRow({ text: "A1", last: "", copies: "0" }).error).toMatch(/не меньше 1/);
+  expect(analyseRow({ text: "A1", last: "", copies: "501" }).error).toMatch(/не больше 500/);
+  expect(analyseRow({ text: "A1", last: "", copies: "" }).error).toMatch(/Копий/);
+  // A long series is not expanded: the card checks the total.
+  expect(analyseRow({ text: "A1", last: "600", copies: "1" })).toMatchObject({ texts: [], count: 600, error: "" });
+});
+
+it("splits pasted lines: tab-separated copies from Excel, «× N» suffix, blank lines dropped", () => {
+  expect(splitPasted("A\t2\r\n\r\nB × 3\nC")).toEqual([{ text: "A", copies: "2" }, { text: "B", copies: "3" }, { text: "C", copies: "1" }]);
+});
+
+it("maps agent print errors to operator words", () => {
+  const raw = 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"';
+  expect(operatorPrintError(raw)).toBe("Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите текстовую зону в «Наладке»");
+  expect(operatorPrintError('Исключение при вызове "Print" с "5" аргументами: "Принтер открыт крышкой"')).toBe("Принтер открыт крышкой");
+  expect(operatorPrintError("")).toBe("");
 });
 
 it("opens on the jobs with what is left, prints the chosen group in the print window of this printer", async () => {
   render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
   expect(await screen.findByText("Готов")).toBeVisible();
-  expect(screen.getByText(/сегодня напечатано 312/)).toBeVisible();
+  expect(screen.getByText(/сегодня 312 этикеток/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Журнал" })).not.toBeInTheDocument();
   const tabs = screen.getByRole("tablist", { name: "Что печатаем" });
   await waitFor(() => expect(within(tabs).getByRole("tab", { name: /Из заданий\s*1/ })).toHaveAttribute("aria-selected", "true"));
   const button = screen.getByRole("button", { name: "Печатать…" });
@@ -118,26 +150,25 @@ it("opens on the jobs with what is left, prints the chosen group in the print wi
   expect(markingApi.progress).toHaveBeenCalledWith({ group_id: "g1" }, expect.anything());
   // The pult is on the card: preview of the remaining labels, no second window.
   expect(markingApi.preview).toHaveBeenCalledWith({ profile_id: "flag", profile_version: 3, source: { group_id: "g1", version: 4 }, selected: [], remaining: true }, expect.anything());
-  expect(await screen.findByAltText("Этикетка: КБ1-2")).toBeVisible();
+  expect(await screen.findByAltText("Этикетка: КБ1-1")).toBeVisible();
+  expect(screen.getByRole("list", { name: "Следующие этикетки" })).toHaveTextContent("КБ1-2");
   expect(screen.queryByRole("dialog", { name: "Печать надписей" })).not.toBeInTheDocument();
 });
 
-it("keeps «Наладка» a window behind its button: never opens by itself, even when setup is pending", async () => {
+it("keeps «Наладка» one window behind its button: never opens by itself; a pending ETK setup shows inside it", async () => {
   render(<MarkingMachineCard row={{ ...ROW, pending_setup: 2 }} canWrite close={() => undefined} />);
   await screen.findByText("Готов");
-  expect(screen.queryByRole("dialog", { name: "Наладка принтера" })).not.toBeInTheDocument();
-  expect(screen.queryByText("Размер этикетки")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /^Наладка/ })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Причина")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Наладка · ждёт" }));
-  const setup = await screen.findByRole("dialog", { name: "Наладка принтера" });
-  expect(await within(setup).findByText("Размер этикетки")).toBeVisible();
-  expect(within(setup).getByRole("button", { name: "Профили и принтер" })).toBeVisible();
-  expect(within(setup).getByText("Причина")).toBeVisible();
-  fireEvent.click(within(setup).getByRole("button", { name: "Закрыть" }));
-  expect(screen.queryByRole("dialog", { name: "Наладка принтера" })).not.toBeInTheDocument();
+  const setup = await screen.findByRole("dialog", { name: /^Наладка/ });
+  expect(await within(setup).findByRole("region", { name: "Запрос на наладку из ЭТК" })).toBeVisible();
+  expect(within(setup).queryByRole("button", { name: "Профили и принтер" })).not.toBeInTheDocument();
+  fireEvent.click(within(setup).getAllByRole("button", { name: "Закрыть" })[0]);
+  expect(screen.queryByRole("dialog", { name: /^Наладка/ })).not.toBeInTheDocument();
 });
 
-it("prints own text: count on the button, preview of the first labels, trial of one label", async () => {
+it("prints own text: series expanded to plain lines, count on the button, big preview with pager, trial of one label", async () => {
   const preview: MarkingPreview = { manifest_hash: "h".repeat(64), profile_id: "flag", profile_version: 3, binding_version: 1, source_snapshot: {},
     labels: [label("ПИТАНИЕ +24В", 4), label("X1-1"), label("X1-2")], total: 6, width_mm: 30, height_mm: 12, orientation: "portrait", dpi: 203 };
   const batch: MarkingBatch = { id: "b1", status: "pending", status_label: "В очереди", total: 6, reprint_of: null, jobs: [] };
@@ -147,26 +178,71 @@ it("prints own text: count on the button, preview of the first labels, trial of 
   render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
   await screen.findByText("Готов");
   fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
-  fireEvent.click(screen.getByRole("button", { name: "Вставить список" }));
-  fireEvent.change(screen.getByLabelText("Список надписей"), { target: { value: "ПИТАНИЕ +24В × 4\nX1-{№}" } });
-  fireEvent.click(screen.getByRole("button", { name: "Добавить из списка" }));
-  fireEvent.change(await screen.findByLabelText("{№} с"), { target: { value: "1" } });
-  fireEvent.change(screen.getByLabelText("по"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "ПИТАНИЕ +24В" } });
+  fireEvent.change(screen.getByLabelText("Копий в строке 1"), { target: { value: "4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить строку" }));
+  fireEvent.change(screen.getByLabelText("Надпись 2"), { target: { value: "X1-1" } });
+  fireEvent.change(screen.getByLabelText("по № в строке 2"), { target: { value: "2" } });
+  expect(screen.getByText("X1-1, X1-2 — номер меняется сам")).toBeVisible();
+  expect(screen.getByLabelText("Итого в строке 2")).toHaveTextContent("2");
   fireEvent.click(screen.getByRole("button", { name: "По № провода" }));
   expect(screen.getByRole("button", { name: "По № провода" })).toHaveAttribute("aria-pressed", "true");
-  expect(await screen.findByAltText("Этикетка: X1-2")).toBeVisible();
+  expect(await screen.findByAltText("Этикетка: ПИТАНИЕ +24В")).toBeVisible();
+  expect(screen.getByText("6 этикеток")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Следующая этикетка" }));
+  expect(screen.getByRole("list", { name: "Следующие этикетки" })).toHaveTextContent("X1-2");
   const print = await screen.findByRole("button", { name: "Печатать 6 этикеток" });
   await waitFor(() => expect(print).toBeEnabled());
   fireEvent.click(print);
   await waitFor(() => expect(markingApi.manualEnqueue).toHaveBeenCalledTimes(1));
-  expect(vi.mocked(markingApi.manualEnqueue).mock.calls[0][0]).toMatchObject({
-    profile_id: "flag", profile_version: 3, order: "number", numbering: { first: 1, last: 2 }, manifest_hash: "h".repeat(64),
-    lines: [{ text: "ПИТАНИЕ +24В", quantity: 4 }, { text: "X1-{№}", quantity: 1 }],
-  });
-  expect(await screen.findByText("Поставлено в очередь: 6 этикеток")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Пробная" }));
+  const sent = vi.mocked(markingApi.manualEnqueue).mock.calls[0][0];
+  expect(sent).toMatchObject({ profile_id: "flag", profile_version: 3, order: "number", numbering: null, manifest_hash: "h".repeat(64),
+    lines: [{ text: "ПИТАНИЕ +24В", quantity: 4 }, { text: "X1-1", quantity: 1 }, { text: "X1-2", quantity: 1 }] });
+  expect(JSON.stringify(sent)).not.toContain("{№");
+  expect(await screen.findByText(/Поставлено в очередь \d\d:\d\d · 6 этикеток/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   await waitFor(() => expect(markingApi.manualEnqueue).toHaveBeenCalledTimes(2));
   expect(vi.mocked(markingApi.manualEnqueue).mock.calls[1][0]).toMatchObject({ trial: true });
+});
+
+it("keeps leading zeros of a series in the request and pastes several lines into rows; Enter in the last row adds a row", async () => {
+  const spy = vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("z", 24));
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  await screen.findByText("Готов");
+  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "Разъём X01" } });
+  fireEvent.change(screen.getByLabelText("по № в строке 1"), { target: { value: "12" } });
+  fireEvent.change(screen.getByLabelText("Копий в строке 1"), { target: { value: "2" } });
+  expect(screen.getByLabelText("Итого в строке 1")).toHaveTextContent("24");
+  expect(screen.getByText("X01, X02 … X12 — номер меняется сам")).toBeVisible();
+  await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+  const request = spy.mock.calls[0][0];
+  expect(request.lines).toHaveLength(12);
+  expect(request.lines[0]).toEqual({ text: "Разъём X01", quantity: 2 });
+  expect(request.lines[11]).toEqual({ text: "Разъём X12", quantity: 2 });
+  fireEvent.keyDown(screen.getByLabelText("Надпись 1"), { key: "Enter" });
+  expect(screen.getByLabelText("Надпись 2")).toHaveValue("");
+  fireEvent.paste(screen.getByLabelText("Надпись 2"), { clipboardData: { getData: () => "ПИТАНИЕ\t3\nGND × 2\nPE" } });
+  expect(screen.getByLabelText("Надпись 2")).toHaveValue("ПИТАНИЕ");
+  expect(screen.getByLabelText("Копий в строке 2")).toHaveValue(3);
+  expect(screen.getByLabelText("Надпись 3")).toHaveValue("GND");
+  expect(screen.getByLabelText("Копий в строке 3")).toHaveValue(2);
+  expect(screen.getByLabelText("Надпись 4")).toHaveValue("PE");
+  expect(screen.queryByRole("button", { name: "Вставить список" })).not.toBeInTheDocument();
+});
+
+it("shows an inline row error for «по №» below the first number and blocks printing", async () => {
+  const spy = vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("e"));
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  await screen.findByText("Готов");
+  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "КБ5" } });
+  fireEvent.change(screen.getByLabelText("по № в строке 1"), { target: { value: "3" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("«по №» меньше первого номера (5)");
+  expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(spy).not.toHaveBeenCalled();
 });
 
 it("says why it cannot print when the printer is offline", async () => {
@@ -175,7 +251,7 @@ it("says why it cannot print when the printer is offline", async () => {
   fireEvent.click(await screen.findByRole("tab", { name: "Свой текст" }));
   expect(await screen.findByText(/Принтер не на связи — проверьте питание, кабель и агент/)).toBeVisible();
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
 });
 
 const shownPreview = (hash: string, total = 1): MarkingPreview => ({ manifest_hash: hash.repeat(64).slice(0, 64), profile_id: "flag", profile_version: 3,
@@ -219,25 +295,9 @@ it("disables printing until the current preview is ready", async () => {
   await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
   expect(markingApi.manualEnqueue).not.toHaveBeenCalled();
-  expect(screen.getByText("Обновляем предпросмотр…", { selector: "#marking-text-blocker" })).toBeVisible();
+  expect(screen.getByText("Обновляем предпросмотр…", { selector: ".marking-bar-notes span" })).toBeVisible();
   await act(async () => { release(shownPreview("a")); });
   await waitFor(() => expect(screen.getByRole("button", { name: "Печатать 1 этикетку" })).toBeEnabled());
-});
-
-it("rejects « × 0» and copies over the cap with a Russian message instead of silently printing one", async () => {
-  expect(parseManualLines("A × 0", 1)).toEqual([{ text: "A", quantity: 0 }]);
-  expect(copiesProblem(parseManualLines("A × 0", 1), "1")).toMatch(/не меньше 1/);
-  expect(copiesProblem(parseManualLines("A", 1), "0")).toMatch(/не меньше 1/);
-  expect(copiesProblem(parseManualLines("A", 501), "501")).toMatch(/не больше 500/);
-  expect(copiesProblem(parseManualLines("A × 4", 1), "1")).toBe("");
-  const spy = vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("a"));
-  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
-  await screen.findByText("Готов");
-  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Надпись 1" }), { target: { value: "ПИТАНИЕ × 0" } });
-  expect(await screen.findByRole("alert", { name: "" })).toHaveTextContent(/× 0 не печатает/);
-  await new Promise((resolve) => setTimeout(resolve, 700));
-  expect(spy).not.toHaveBeenCalled();
 });
 
 it("turns a Pydantic 422 into readable Russian", () => {
@@ -246,44 +306,6 @@ it("turns a Pydantic 422 into readable Russian", () => {
   const order = new ApiError("HTTP 422", 422, [{ loc: ["body", "numbering"], type: "value_error", msg: "Value error, Номера: «с» не больше «по»" }]);
   expect(markingProblem(order, "?")).toBe("Номера: «с» не больше «по»");
   expect(markingProblem(new ApiError("За один раз — не более 500 этикеток", 422, "За один раз — не более 500 этикеток"), "?")).toBe("За один раз — не более 500 этикеток");
-});
-
-it("imports a list once, preserves literal suffixes and recalculates each edited row", async () => {
-  const spy = vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("i", 5));
-  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
-  await screen.findByText("Готов");
-  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
-  fireEvent.click(screen.getByRole("button", { name: "Вставить список" }));
-  fireEvent.change(screen.getByLabelText("Список надписей"), { target: { value: "\nКАБЕЛЬ 2 × 4 × 2\r\nX1-{№:3} * 3\n" } });
-  fireEvent.click(screen.getByRole("button", { name: "Добавить из списка" }));
-  const literal = screen.getByRole("textbox", { name: "Надпись 1" });
-  expect(literal).toHaveValue("КАБЕЛЬ 2 × 4");
-  fireEvent.blur(literal);
-  fireEvent.blur(literal);
-  expect(literal).toHaveValue("КАБЕЛЬ 2 × 4");
-  fireEvent.change(screen.getByLabelText("по"), { target: { value: "2" } });
-  expect(screen.getByLabelText("Итого в строке 1")).toHaveTextContent("2");
-  expect(screen.getByLabelText("Итого в строке 2")).toHaveTextContent("6");
-  expect(screen.getByText("{№:3} → 1…2")).toBeVisible();
-  await waitFor(() => expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ lines: [
-    { text: "КАБЕЛЬ 2 × 4", quantity: 2 }, { text: "X1-{№:3}", quantity: 3 },
-  ] }), expect.anything()));
-  fireEvent.change(screen.getByLabelText("Копий в строке 1"), { target: { value: "5" } });
-  expect(screen.getByLabelText("Итого в строке 1")).toHaveTextContent("5");
-  fireEvent.click(screen.getByRole("button", { name: "Удалить строку 2" }));
-  await waitFor(() => expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ lines: [{ text: "КАБЕЛЬ 2 × 4", quantity: 5 }], numbering: null }), expect.anything()));
-  fireEvent.click(screen.getByRole("button", { name: "Добавить строку" }));
-  expect(screen.getByRole("textbox", { name: "Надпись 2" })).toHaveValue("");
-  fireEvent.change(literal, { target: { value: "НОВЫЙ КАБЕЛЬ 2 × 4" } });
-  fireEvent.blur(literal);
-  expect(screen.getByLabelText("Копий в строке 1")).toHaveValue(5);
-  await waitFor(() => expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ lines: [{ text: "НОВЫЙ КАБЕЛЬ 2 × 4", quantity: 5 }] }), expect.anything()));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить строку 2" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить строку 1" }));
-  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "GND × 4" } });
-  fireEvent.blur(screen.getByLabelText("Надпись 1"));
-  expect(screen.getByLabelText("Надпись 1")).toHaveValue("GND");
-  expect(screen.getByLabelText("Копий в строке 1")).toHaveValue(4);
 });
 
 it.each(["", "0", "1.5", "501"])("rejects invalid per-row copies %j before preview or printing", async (copies) => {
@@ -295,21 +317,23 @@ it.each(["", "0", "1.5", "501"])("rejects invalid per-row copies %j before previ
   fireEvent.change(screen.getByLabelText("Копий в строке 1"), { target: { value: copies } });
   expect(screen.getByRole("alert")).toHaveTextContent(/Копий/);
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
   await new Promise((resolve) => setTimeout(resolve, 600));
   expect(spy).not.toHaveBeenCalled();
 });
 
-it("blocks oversized and invalid numbered ranges without showing NaN totals", async () => {
+it("blocks an oversized series without NaN totals, and shows the total error once", async () => {
   const spy = vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("r"));
   render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
   await screen.findByText("Готов");
   fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
-  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "X1-{№}" } });
-  fireEvent.change(screen.getByLabelText("по"), { target: { value: "501" } });
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "X1" } });
+  fireEvent.change(screen.getByLabelText("по № в строке 1"), { target: { value: "501" } });
   expect(screen.getByRole("alert")).toHaveTextContent("За один раз — не более 500 этикеток");
-  fireEvent.change(screen.getByLabelText("по"), { target: { value: "0" } });
-  expect(screen.getByRole("alert")).toHaveTextContent("Номера: «с» не больше «по»");
+  fireEvent.change(screen.getByLabelText("по № в строке 1"), { target: { value: "500" } });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Копий в строке 1"), { target: { value: "2" } });
+  expect(screen.getByRole("alert")).toHaveTextContent("За один раз — не более 500 этикеток");
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
   expect(document.body).not.toHaveTextContent("NaN");
   await new Promise((resolve) => setTimeout(resolve, 600));
@@ -324,12 +348,13 @@ it("shows calibration state in the picker and blocks an uncalibrated profile", a
   render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
   await screen.findByText("Готов");
   fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
-  expect(screen.getByRole("option", { name: "Флажок 30×12 · нужна калибровка" })).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText("Профиль этикетки"), { target: { value: "flag" } });
+  expect(screen.getByRole("option", { name: "30 × 12 мм · нужна калибровка" })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Этикетка"), { target: { value: "flag" } });
+  expect(screen.getByText("нужна калибровка", { selector: ".marking-chip" })).toBeVisible();
   fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "A" } });
   expect(screen.getByText("Профиль не откалиброван — «Наладка» → «Профили и принтер»")).toBeVisible();
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
 });
 
 it("uses server raster dimensions for preview and waits for the new profile's preview", async () => {
@@ -341,7 +366,7 @@ it("uses server raster dimensions for preview and waits for the new profile's pr
   fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
   fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "A" } });
   await screen.findByAltText("Этикетка: A");
-  fireEvent.change(screen.getByLabelText("Профиль этикетки"), { target: { value: "small" } });
+  fireEvent.change(screen.getByLabelText("Этикетка"), { target: { value: "small" } });
   expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
   const image = await screen.findByAltText("Этикетка: A");
   expect(image).toHaveAttribute("width", String(Math.round(9 * 203 / 25.4)));
@@ -376,7 +401,7 @@ it("closing own-text during trial validation cannot enqueue after unmount", asyn
   fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
   fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "A" } });
   await screen.findByAltText("Этикетка: A");
-  fireEvent.click(screen.getByRole("button", { name: "Пробная" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ trial: true }));
   view.unmount();
   await act(async () => { release(shownPreview("t")); });
@@ -393,9 +418,10 @@ it("disables own-text printing when polled printer presence changes, despite an 
   await waitFor(() => expect(print).toBeEnabled());
   vi.mocked(markingApi.machineState).mockResolvedValue({ ...structuredClone(STATE), marking: { ...STATE.marking!, present: false } });
   fireEvent(document, new Event("visibilitychange"));
-  expect(await screen.findByText("Принтер не найден — проверьте питание и кабель принтера")).toBeVisible();
+  expect(await screen.findByText(/Принтер не на связи — проверьте питание, кабель и агент/)).toBeVisible();
+  expect(screen.queryByText("Готов")).not.toBeInTheDocument();
   expect(print).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
   vi.mocked(markingApi.machineState).mockResolvedValue(structuredClone(STATE));
   fireEvent(document, new Event("visibilitychange"));
   await waitFor(() => expect(print).toBeEnabled());
@@ -419,19 +445,18 @@ it("takes the label size and the wire Ø from the ETK: picks the matching profil
   vi.spyOn(markingApi, "progress").mockResolvedValue(structuredClone(ETK_PROGRESS));
   vi.mocked(markingApi.preview).mockResolvedValue(jobPreview("p", 12, { profile_id: "small", profile_version: 5, etk_size: { width_mm: 25, height_mm: 9 } }));
   await pickGroup();
-  expect(screen.getByRole("cell", { name: "25 × 9" })).toBeVisible();
-  await waitFor(() => expect(screen.getByLabelText("Профиль этикетки")).toHaveValue("small"));
-  expect(await screen.findByText("9 × 25 мм · из ЭТК")).toBeVisible();
+  await waitFor(() => expect(screen.getByLabelText("Этикетка")).toHaveValue("small"));
+  expect(await screen.findByText("из ЭТК", { selector: ".marking-chip" })).toBeVisible();
   expect(screen.getByText("Ø провода 1,6 мм · из ЭТК")).toBeVisible();
   await waitFor(() => expect(markingApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({ profile_id: "small", profile_version: 5, remaining: true }), expect.anything()));
   expect(screen.queryByLabelText(/причина/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("radio", { name: "по изделию" }));
+  fireEvent.click(screen.getByRole("button", { name: "Через КБ по проводу" }));
   await waitFor(() => expect(markingApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({ interleave: true }), expect.anything()));
 });
 
 it("says when the ETK has no label size or wire Ø, and asks no reason", async () => {
   await pickGroup();
-  expect(await screen.findByText("30 × 12 мм · размер в ЭТК не указан")).toBeVisible();
+  expect(await screen.findByText("размер в ЭТК не указан", { selector: ".marking-chip" })).toBeVisible();
   expect(screen.getByText("Ø провода в ЭТК не указан")).toBeVisible();
   await waitFor(() => expect(screen.getByRole("button", { name: "Печатать 40 этикеток" })).toBeEnabled());
 });
@@ -446,7 +471,7 @@ it("prints the task with the hash of the preview on screen; the trial is one rea
   // The trial gets its own one-label preview; then the remaining count and the preview come again from the server.
   vi.mocked(markingApi.progress).mockResolvedValue({ printed: 1, remaining: 39, remaining_labels: 39 });
   vi.mocked(markingApi.preview).mockResolvedValue(jobPreview("s", 39)).mockResolvedValueOnce(jobPreview("t", 1));
-  fireEvent.click(screen.getByRole("button", { name: "Пробная (1 этикетка)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   await waitFor(() => expect(markingApi.enqueue).toHaveBeenCalledTimes(1));
   expect(markingApi.preview).toHaveBeenCalledWith({ profile_id: "flag", profile_version: 3, source: { group_id: "g1", version: 4 },
     selected: [], remaining: true, limit: 1 });
@@ -471,10 +496,10 @@ it("needs a reason when the profile is not the ETK size, and sends it with the b
   vi.spyOn(markingApi, "batch").mockResolvedValue({ id: "b1", status: "spooled", status_label: "", total: 12, reprint_of: null, jobs: [] });
   await pickGroup();
   const reason = await screen.findByLabelText(/Профиль 30 × 12 мм, в ЭТК 25 × 9 мм — причина/);
-  expect(screen.getByText("30 × 12 мм · в ЭТК 25 × 9 мм")).toHaveClass("tone-warn");
+  expect(screen.getByText("в ЭТК 25 × 9 мм", { selector: ".marking-chip" })).toHaveClass("is-warn");
   const print = screen.getByRole("button", { name: "Печатать 12 этикеток" });
   expect(print).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная (1 этикетка)" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
   expect(screen.getByText("Укажите причину — размер этикетки не как в ЭТК")).toBeVisible();
   fireEvent.change(reason, { target: { value: " нет ленты 25×9 " } });
   expect(print).toBeEnabled();
@@ -529,7 +554,7 @@ it("sends the reason only to the batch, never to the preview, and shows the serv
     "Размер этикетки не как в ЭТК — укажите причину"));
   await pickGroup();
   fireEvent.change(await screen.findByLabelText(/— причина/), { target: { value: "нет ленты" } });
-  fireEvent.click(screen.getByRole("button", { name: "Пробная (1 этикетка)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   expect(await screen.findByText("Размер этикетки не как в ЭТК — укажите причину")).toBeVisible();
   for (const [body] of vi.mocked(markingApi.preview).mock.calls) expect(body).not.toHaveProperty("reason");
   expect(vi.mocked(markingApi.enqueue).mock.calls[0][0]).toMatchObject({ limit: 1, reason: "нет ленты" });
@@ -541,7 +566,7 @@ it("takes the wire Ø from the КБ rows when the task has no common list; no ET
   vi.mocked(markingApi.preview).mockResolvedValue(jobPreview("n", 12, { etk_size: null, profile_matches: true }));
   await pickGroup();
   expect(await screen.findByText("Ø провода 1,6; 2,1 мм · из ЭТК")).toBeVisible();
-  expect(await screen.findByText("30 × 12 мм · размер в ЭТК не указан")).toBeVisible();
+  expect(await screen.findByText("размер в ЭТК не указан", { selector: ".marking-chip" })).toBeVisible();
   expect(screen.queryByLabelText(/— причина/)).not.toBeInTheDocument();
 });
 
@@ -551,16 +576,16 @@ it("shows the server's refusal when everything left is already queued", async ()
   await pickGroup();
   expect(await screen.findByText("Все выбранные надписи уже напечатаны или стоят в очереди печати")).toBeVisible();
   expect(screen.getByRole("button", { name: "Печатать 40 этикеток" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Пробная (1 этикетка)" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeDisabled();
 });
 
 it("does not enqueue a trial whose fresh first label differs from the preview on screen: refreshes it and asks again", async () => {
   vi.spyOn(markingApi, "enqueue");
   await pickGroup();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Пробная (1 этикетка)" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeEnabled());
   const shown = vi.mocked(markingApi.preview).mock.calls.length;
   vi.mocked(markingApi.preview).mockResolvedValueOnce(jobPreview("t", 1, { labels: [label("КБ1-3")] }));
-  fireEvent.click(screen.getByRole("button", { name: "Пробная (1 этикетка)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   expect(await screen.findByText("Предпросмотр изменился — проверьте и нажмите ещё раз")).toBeVisible();
   expect(markingApi.enqueue).not.toHaveBeenCalled();
   // The trial preview plus a fresh on-screen preview.
@@ -570,9 +595,9 @@ it("does not enqueue a trial whose fresh first label differs from the preview on
 it("does not enqueue a trial when the fresh preview says the profile no longer matches the ETK", async () => {
   vi.spyOn(markingApi, "enqueue");
   await pickGroup();
-  await waitFor(() => expect(screen.getByRole("button", { name: "Пробная (1 этикетка)" })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeEnabled());
   vi.mocked(markingApi.preview).mockResolvedValueOnce(jobPreview("t", 1, { etk_size: { width_mm: 25, height_mm: 9 }, profile_matches: false }));
-  fireEvent.click(screen.getByRole("button", { name: "Пробная (1 этикетка)" }));
+  fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
   expect(await screen.findByText("Предпросмотр изменился — проверьте и нажмите ещё раз")).toBeVisible();
   expect(markingApi.enqueue).not.toHaveBeenCalled();
 });
@@ -599,9 +624,9 @@ it("after a 409 reloads the jobs (new version), the remaining count and the prev
 
 it("refreshes the task preview on «Обновить предпросмотр»", async () => {
   await pickGroup();
+  await screen.findByAltText("Этикетка: КБ1-1");
   const refresh = await screen.findByRole("button", { name: "Обновить предпросмотр" });
   await waitFor(() => expect(refresh).toBeEnabled());
-  await screen.findByAltText("Этикетка: КБ1-2");
   const calls = vi.mocked(markingApi.preview).mock.calls.length;
   fireEvent.click(refresh);
   await waitFor(() => expect(vi.mocked(markingApi.preview).mock.calls.length).toBe(calls + 1));
@@ -613,7 +638,7 @@ it("clears the reason when the profile changes", async () => {
   await pickGroup();
   fireEvent.change(await screen.findByLabelText(/— причина/), { target: { value: "нет ленты" } });
   expect(screen.getByLabelText(/— причина/)).toHaveValue("нет ленты");
-  fireEvent.change(screen.getByLabelText("Профиль этикетки"), { target: { value: "small" } });
+  fireEvent.change(screen.getByLabelText("Этикетка"), { target: { value: "small" } });
   await waitFor(() => expect(markingApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({ profile_id: "small" }), expect.anything()));
   expect(await screen.findByLabelText(/— причина/)).toHaveValue("");
 });
@@ -624,8 +649,8 @@ it("drops the result of the last enqueue when the tab, the job or the profile ch
   vi.spyOn(markingApi, "batch").mockResolvedValue({ id: "b1", status: "spooled", status_label: "", total: 1, reprint_of: null, jobs: [] });
   await pickGroup();
   const trial = async () => {
-    await waitFor(() => expect(screen.getByRole("button", { name: "Пробная (1 этикетка)" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("button", { name: "Пробная (1 этикетка)" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Пробная · 1" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Пробная · 1" }));
     expect(await screen.findByText(/Пробная этикетка поставлена в очередь/)).toBeVisible();
   };
   await trial();
@@ -633,6 +658,79 @@ it("drops the result of the last enqueue when the tab, the job or the profile ch
   expect(screen.queryByText(/Пробная этикетка поставлена в очередь/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: /Из заданий/ }));
   await trial();
-  fireEvent.change(screen.getByLabelText("Профиль этикетки"), { target: { value: "small" } });
+  fireEvent.change(screen.getByLabelText("Этикетка"), { target: { value: "small" } });
   await waitFor(() => expect(screen.queryByText(/Пробная этикетка поставлена в очередь/)).not.toBeInTheDocument());
+});
+
+it("strip and print blocker follow one rule: a printer the catalog calls offline is never «Готов»", async () => {
+  vi.spyOn(markingApi, "machines").mockResolvedValue({ ...structuredClone(CATALOG), printers: [{ ...CATALOG.printers[0], online: false }] });
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  const strip = await screen.findByRole("status", { name: "Состояние принтера" });
+  await waitFor(() => expect(strip).toHaveTextContent("Принтер не на связи"));
+  expect(strip).not.toHaveTextContent("Готов");
+  expect(strip).toHaveClass("is-danger");
+  fireEvent.click(await screen.findByRole("radio", { name: "708К. · гр.3" }));
+  expect(await screen.findByText(/Принтер не на связи — проверьте питание, кабель и агент/)).toBeVisible();
+  expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
+});
+
+it("says «Нет связи с ПК принтера» in the strip when the agent link is down", async () => {
+  vi.mocked(markingApi.machineState).mockResolvedValue({ ...structuredClone(STATE), state: { text: "Нет связи с ПК", tone: "danger" },
+    connection: { ...STATE.connection, link: { code: "stale", text: "Нет связи с ПК", tone: "danger" } } });
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  expect(await screen.findByText("Нет связи с ПК принтера", { selector: ".machine-status-title" })).toBeVisible();
+  expect(screen.getByRole("status", { name: "Состояние принтера" })).toHaveClass("is-danger");
+});
+
+const failedBatch = (pending: boolean): MarkingBatch => ({ id: "b1", status: "failed", status_label: "Ошибка печати", total: 3, reprint_of: null, pending: pending ? 1 : 0,
+  jobs: [
+    { id: "j1", sequence: 1, status: "spooled", status_label: "Передано", message: "", text: "A1" },
+    { id: "j2", sequence: 2, status: "failed", status_label: "Ошибка", text: "Жгут КБ4.2",
+      message: 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"' },
+    { id: "j3", sequence: 3, status: pending ? "pending" : "cancelled", status_label: pending ? "В очереди" : "Отменена", message: "", text: "A3" },
+  ] });
+
+it("a batch with a failed label and one waiting label shows the cause in operator words and unblocks after «Отменить оставшиеся»", async () => {
+  sessionStorage.setItem("marking-card:local:unit:batch", "b1");
+  let current = failedBatch(true);
+  vi.spyOn(markingApi, "batch").mockImplementation(() => Promise.resolve(structuredClone(current)));
+  const cancel = vi.spyOn(markingApi, "cancelRest").mockImplementation(() => { current = failedBatch(false); return Promise.resolve({ ...current, withdrawn: 1 }); });
+  vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("f"));
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  const failed = await screen.findByText(/Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите текстовую зону в «Наладке»/);
+  expect(failed).toBeVisible();
+  expect(failed.closest(".marking-failed")).not.toHaveTextContent("Исключение при вызове");
+  expect(failed.closest(".marking-failed")).not.toHaveTextContent("Raster");
+  expect(screen.getByText("Печать остановилась")).toBeVisible();
+  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "A" } });
+  await screen.findByAltText("Этикетка: A");
+  expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
+  expect(screen.getByText(/Партия остановилась из-за ошибки печати — отмените оставшиеся \(1\)/, { selector: ".marking-bar-notes span" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Отменить оставшиеся 1…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отменить 1 эт." }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledWith("b1", "Остановлена оператором"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Печатать 1 этикетку" })).toBeEnabled());
+  expect(screen.queryByText("Печать остановилась")).not.toBeInTheDocument();
+});
+
+it("a batch that is really printing shows «Печатает N из M», a progress block and the cancel action, and blocks a second batch", async () => {
+  sessionStorage.setItem("marking-card:local:unit:batch", "b1");
+  const printing: MarkingBatch = { id: "b1", status: "pending", status_label: "Печатается", total: 120, reprint_of: null, pending: 82, printed: 37, progress_label: "Напечатано 37 из 120",
+    jobs: [{ id: "j1", sequence: 38, status: "taken", status_label: "Печатается", message: "", text: "663К.2.КБ4.2" },
+      { id: "j2", sequence: 39, status: "pending", status_label: "В очереди", message: "", text: "663К.2.КБ4.2" }] };
+  vi.spyOn(markingApi, "batch").mockResolvedValue(printing);
+  vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("g"));
+  render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
+  const strip = await screen.findByRole("status", { name: "Состояние принтера" });
+  await waitFor(() => expect(strip).toHaveTextContent("Печатает 37 из 120"));
+  expect(strip).not.toHaveClass("is-danger");
+  expect(screen.getByRole("group", { name: "Ход печати" })).toHaveTextContent("37 из 120");
+  expect(screen.getByRole("button", { name: "Отменить оставшиеся 82…" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /пауз/i })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Свой текст" }));
+  fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "A" } });
+  await screen.findByAltText("Этикетка: A");
+  expect(screen.getByRole("button", { name: /^Печатать/ })).toBeDisabled();
+  expect(screen.getByText("Идёт печать — дождитесь конца текущей партии")).toBeVisible();
 });
