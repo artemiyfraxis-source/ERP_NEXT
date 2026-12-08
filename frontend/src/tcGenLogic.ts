@@ -273,6 +273,12 @@ export const COAX_MACHINES: Record<CoaxMachineKey, { model: string; inventory: s
 };
 /** Наибольший Ø оболочки кабеля для малого станка, мм — из карточки CUT_COAX+2strip («кабель Ø до 5,5 мм»). */
 export const COAX_SMALL_MACHINE_MAX_MM = 5.5;
+/** Роторный станок по наружному Ø кабеля, мм — для любой резки с разделкой на роторе (карточки CUT_COAX+1strip / +2strip):
+ *  малый — «кабель Ø до 5,5 мм» (5,5 включительно), большой — «свыше 5,5 мм»; "" — Ø неизвестен, станок выберет мастер
+ *  (в ЭТК остаются оба). */
+export function rotaryMachineByDia(odMm: number): CoaxMachineKey | "" {
+  return odMm > 0 ? (odMm <= COAX_SMALL_MACHINE_MAX_MM ? "small" : "big") : "";
+}
 export type OpTimes = { tmpl: string; tPrep: string; tOp: string; tMachine: string };
 
 /** Ответвление провода (владелец 12.10: «с одного контакта в два вывести»): на контакт `pin` разъёма `from` пришёл провод `main`,
@@ -2452,8 +2458,7 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Станок по Ø кабеля: тонкий (до 5,5 мм, как в карточке CUT_COAX+2strip) — малый, толще или Ø неизвестен — большой. */
   function coaxMachineAuto_(): CoaxMachineKey {
-    const dia = coaxCableOuterMm_();
-    return dia > 0 && dia <= COAX_SMALL_MACHINE_MAX_MM ? "small" : "big";
+    return rotaryMachineByDia(coaxCableOuterMm_()) || "big";
   }
   const coaxMachine_ = (): CoaxMachineKey => S.coax.machine || coaxMachineAuto_();
   /** Операции сборки с концами FAKRA / HFM по документам изготовителя (Rosenberger MA_59V059 прямой герметичный, MA_59V065
@@ -3244,7 +3249,8 @@ export function makeGen(D: GenData, S: GenState) {
       // А и В). Конец в сростке или хвосте станок не обжимает. Партия обжимает концы на всех разъёмах своего терминала.
       const rotor = S.rotor;
       const termOf = (e: Endpoint | null) => (e ? e.termId : "");
-      type Group = { pieces: Piece[]; a: string; b: string; crimpA: Endpoint[]; crimpB: Endpoint[]; tin: boolean; rot: boolean; tail: boolean; mark?: WireMarkRow };
+      type Group = { pieces: Piece[]; a: string; b: string; crimpA: Endpoint[]; crimpB: Endpoint[]; tin: boolean; rot: boolean; tail: boolean; mark?: WireMarkRow;
+        machine?: CoaxMachineKey };
       const groups: Record<string, Group> = {};
       // Лазер ОБ.019 (владелец 20.11): у жил с разными надписями — своя партия резки (станок печатает одну пару надписей на
       // партию). Кабель в оболочке режется целиком — у его жил надписи разные, лазерной метки у него нет.
@@ -3268,12 +3274,15 @@ export function makeGen(D: GenData, S: GenState) {
         const crimpB = piece.ends && epCrimpAtCut_(piece.ends.B) ? piece.ends.B! : null;
         const tin = (!!crimpA || !!crimpB) && tinAtCut.has(w.idx);
         const rot = rotor && isJacketedCable_(w);
+        // Ротор: станок по наружному Ø кабеля из БД.ПРОВ (как у коаксиала); Ø неизвестен — без выбора, в ЭТК оба станка.
+        const machine = rot ? rotaryMachineByDia(cableRecOf_(getCompById(w.compId))?.od || 0) : "";
         const tail = !!piece.tail && !crimpA && !crimpB;
         // Резку с обжимом и хвосты режет BZW — лазера там нет, партии по надписям не делятся.
         const mark = !crimpA && !crimpB && !tail ? markOf(piece) : undefined;
         const sig = `${s.a}|${s.b}|${crimpA ? "A" : ""}${crimpB ? "B" : ""}${tin ? "T" : ""}|${termOf(crimpA)}/${termOf(crimpB)}|${rot ? "R" : ""}${tail ? "|L" : ""}`
-          + (mark ? `|M${laserPrintedKey(S.wireMarks, mark)}` : "");
-        const g = groups[sig] || (groups[sig] = { pieces: [], a: s.a, b: s.b, crimpA: [], crimpB: [], tin, rot, tail, ...(mark ? { mark } : {}) });
+          + (mark ? `|M${laserPrintedKey(S.wireMarks, mark)}` : "") + (machine ? `|S${machine}` : "");
+        const g = groups[sig] || (groups[sig] = { pieces: [], a: s.a, b: s.b, crimpA: [], crimpB: [], tin, rot, tail, ...(mark ? { mark } : {}),
+          ...(machine ? { machine } : {}) });
         g.pieces.push(piece);
         if (crimpA && !g.crimpA.includes(crimpA)) g.crimpA.push(crimpA);
         if (crimpB && !g.crimpB.includes(crimpB)) g.crimpB.push(crimpB);
@@ -3320,7 +3329,8 @@ export function makeGen(D: GenData, S: GenState) {
           // Ротор — только оболочка: её длина в названии (жилы зачищает своя операция у разъёма).
           const sizes = g.rot ? `: ${jacketCoreText_({ a: g.a, b: g.b }, { a: "", b: "" })}` : "";
           ops.push({ type: "cutWireStrip", opKey: key, label: cutLabel(ws, `Резка с разделкой${g.rot ? " на роторе" : ""} (${n} ст.${sizes})`),
-            ...own, tmplHint: `${g.rot ? "CUT_COAX" : "CUT_WIRE"}+${n}strip`, strip, ...laser });
+            ...own, tmplHint: `${g.rot ? "CUT_COAX" : "CUT_WIRE"}+${n}strip`, strip, ...laser,
+            ...(g.rot && g.machine ? { machine: COAX_MACHINES[g.machine].model } : {}) });
         }
       });
       if (solderEnds > 0 && (bomTut_() || tutSegs.some((s) => s.len))) {
@@ -3684,6 +3694,11 @@ export function makeGen(D: GenData, S: GenState) {
     return bundle(active.flatMap((w) => Array.from({ length: cable(w) ? Math.max(1, Math.round(Number(w.qty) || 1)) : unitCount_(w) }, () => dia(w))));
   }
   /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
+  /** Резка с разделкой на роторе без станка: Ø кабеля нет в БД.ПРОВ — в ЭТК остаются оба станка карты. */
+  function rotaryMachineWarnings_(): string[] {
+    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_COAX\+/.test(op.tmplHint || "") && !op.machine)
+      .map((op) => `${op.label}: Ø кабеля неизвестен — станок резки выберет мастер`);
+  }
   function kdMarkDiaWarnings_(): string[] {
     if (!S.mark) return [];
     const big = KD_MARK_TUBE_SIZES_MM[KD_MARK_TUBE_SIZES_MM.length - 1];
@@ -4735,6 +4750,9 @@ export function makeGen(D: GenData, S: GenState) {
         op.wires = activeWires.map((w, pos) => ({ w, pos })).filter((x) => set.has(x.w.idx)).map((x) => own(x.w, wires[x.pos]));
         if (spec.strip) op.strip = spec.strip;
         if (spec.laserMark && (spec.type === "cutWire" || spec.type === "cutWireStrip")) op.laserMark = spec.laserMark;
+        // Резка с разделкой на роторе: станок по Ø кабеля (etk_builder оставляет в карте только его).
+        const machine = spec.type === "cutWireStrip" && spec.machine ? Object.values(COAX_MACHINES).find((m) => m.model === spec.machine) : null;
+        if (machine) op.machine = { model: machine.model, inventory: machine.inventory, name: machine.name };
       }
       if (["cutTut", "insTut", "heatTut", "endCap", "foldCore", "stripCable"].includes(spec.type)) {
         op.tutArt = spec.tutArt || ""; op.tutName = spec.tutName || ""; op.tutCount = spec.tutCount || 0;
@@ -4963,7 +4981,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (S.advancedLength && (cfg.wires as Array<{ length: number }>).some((w) => !w.length)) return { cfg, error: "Укажите длину для каждого кабеля.", warnings: [] };
     }
     return { cfg: { ...cfg, ops }, error: "", warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_()) };
   }
 
   return {
@@ -4978,7 +4996,7 @@ export function makeGen(D: GenData, S: GenState) {
     wireMarkList_, wireMarkTubeOptions_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
-    kdMarkTubeMm_, kdMarkDiaWarnings_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
+    kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
       const conn = getCompById(e.connId);
       return { name: (e.label || "").trim() || endKey_(e), art: conn ? conn.art || conn.name || "" : "" };
     })), asmLenFromName_, calcCutLengths_, freeEnds_,
