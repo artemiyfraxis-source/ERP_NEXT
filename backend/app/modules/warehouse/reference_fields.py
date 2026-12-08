@@ -211,7 +211,15 @@ def _bulk_edit(
         original.setdefault(lot.id, lot)
         before = current.get(lot.id, lot)
         try:
-            after = before.edit_row(row_edit_values(edit.fields or {}))
+            values = row_edit_values(edit.fields or {})
+            if values.get("item_type") and values["item_type"] != before.item_type.strip():
+                # The same rule as «Правка строки» (coordinator 08.12.2026): a new type comes from the dictionary.
+                listed = listed_item_type(uow, values["item_type"])
+                if listed is None:
+                    raise WarehouseValidationError(
+                        f"Тип «{values['item_type']}» не из справочника. Тип — из справочника типов склада (Ещё → Типы).")
+                values["item_type"] = listed
+            after = before.edit_row(values)
         except WarehouseValidationError as error:
             errors.append(BulkRowError(lot.warehouse, lot.grn, lot.package, str(error)))
             continue

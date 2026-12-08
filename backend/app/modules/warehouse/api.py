@@ -7,7 +7,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -66,7 +66,7 @@ from .application import (
     warehouse_totals,
     write_off,
 )
-from .domain import LOT_DETAIL_LIMITS, LOT_ROW_FIELDS, StockLot, WarehouseReceipt, WarehouseValidationError
+from .domain import LOT_DETAIL_LIMITS, LOT_ROW_FIELDS, LOT_ROW_QUANTITIES, StockLot, WarehouseReceipt, WarehouseValidationError
 from .grn import GrnCategory, GrnContext, GrnConflict, GrnCapacityExceeded
 from .item_types import ITEM_TYPE_MAX_LENGTH, ITEM_TYPES_MAX
 from .journal import warehouse_journal
@@ -124,19 +124,10 @@ class EditIdentityPayload(BaseModel):
     series: str = Field(default="", max_length=255)
 
 
-def _blank_is_none(value):
-    # SUPPLYMAP Stock05.gs:1058: an empty number input means «don't touch», never zero.
-    return None if isinstance(value, str) and not value.strip() else value
-
-
-EditQuantity = Annotated[
-    Annotated[Decimal, Field(max_digits=18, decimal_places=6)] | None, BeforeValidator(_blank_is_none)
-]
-
-
 class EditRowPayload(BaseModel):
     """Manual edit of a stock row (SK-7). A field left out (or null) is not touched; "" clears a text field.
-    ГРН, ПАКЕТ and СКЛАД are the row key and are refused, not ignored."""
+    ГРН, ПАКЕТ and СКЛАД are the row key and are refused, not ignored. ПРИХОД, СПИСАНО and РЕЗЕРВ are named here
+    only to be refused with a clear message (`edit_lot_row`): any value but null / blank is refused."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -158,17 +149,17 @@ class EditRowPayload(BaseModel):
     storage_conditions: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["storage_conditions"])
     datasheet: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["datasheet"])
     certificate: str | None = Field(default=None, max_length=LOT_DETAIL_LIMITS["certificate"])
-    inbound: EditQuantity = None
-    written_off: EditQuantity = None
-    reserved: EditQuantity = None
+    inbound: object = None
+    written_off: object = None
+    reserved: object = None
 
     def changes(self) -> dict[str, object]:
         """The fields to set, typed for `StockLot.edit_row`."""
         changes: dict[str, object] = {}
         for field_name in LOT_ROW_FIELDS:
             value = getattr(self, field_name)
-            if value is None:
-                continue
+            if value is None or (field_name in LOT_ROW_QUANTITIES and isinstance(value, str) and not value.strip()):
+                continue  # SUPPLYMAP Stock05.gs:1058: an empty number input means «don't touch»
             if field_name == "unit_mass_g":
                 value = edited_unit_mass(value)
             elif field_name == "expiry_date":
@@ -392,28 +383,6 @@ def record_quality_decision(
     return _run(lambda: decide_quality(DecideQualityCommand(
         lot_id=lot_id, expected_version=payload.version, expected_quality_version=payload.quality_version,
         state=payload.state, basis=payload.basis, actor=principal.actor, now=now), uow_factory()))
-
-
-def _kitting_reserve(request: Request, lot_id: UUID) -> Decimal:
-    """Reserve kitting lines hold on the lot, read through the kitting unit of work (no import of that
-    module here). A kitting bind or unbind after this read bumps the lot version, so the edit then fails
-    with 409 instead of trusting a stale number."""
-    factory = getattr(request.app.state, "fulfillment_uow_factory", None)
-    if not callable(factory):
-        return Decimal("0")
-    with factory() as uow:
-        return uow.fulfillment.reserved_on_lot(lot_id)
-
-
-def _procurement_reserve(request: Request, lot_id: UUID) -> Decimal:
-    """Reserve «Со склада» of procurement lines on the lot, read through the procurement unit of work the same
-    way as `_kitting_reserve` (a cover or release after this read bumps the lot version → 409)."""
-    factory = getattr(request.app.state, "procurement_uow_factory", None)
-    if not callable(factory):
-        return Decimal("0")
-    with factory() as uow:
-        covers = getattr(uow, "stock_covers", None)
-        return covers.reserved_on_lot(lot_id) if covers is not None else Decimal("0")
 
 
 def _reserve_holders(request: Request, lots: list[StockLot]) -> dict[UUID, list[dict]]:
@@ -980,7 +949,6 @@ def edit_identity(
 def edit_row(
     lot_id: UUID,
     payload: EditRowPayload,
-    request: Request,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
@@ -996,10 +964,6 @@ def edit_row(
                 changes=changes,
                 actor=principal.actor,
                 now=now,
-                kitting_reserve=_kitting_reserve(request, lot_id) if "reserved" in changes else Decimal("0"),
-                procurement_reserve=(
-                    _procurement_reserve(request, lot_id) if "reserved" in changes else Decimal("0")
-                ),
             ),
             uow_factory(),
         )

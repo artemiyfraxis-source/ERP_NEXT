@@ -25,6 +25,7 @@ from app.shared.warehouse_location import (
 )
 
 from .domain import (
+    LOT_ROW_QUANTITIES,
     WAREHOUSES,
     StockLot,
     WarehouseReceipt,
@@ -178,16 +179,13 @@ class EditLotIdentityCommand:
 @dataclass(frozen=True)
 class EditLotRowCommand:
     """Manual edit of a stock row (SK-7). `changes` holds only the fields to set, already typed for
-    `StockLot.edit_row`; `kitting_reserve` is the reserve kitting lines hold on the lot."""
+    `StockLot.edit_row`; quantities are not among them (see `edit_lot_row`)."""
 
     lot_id: UUID
     expected_version: int
     changes: dict[str, object]
     actor: Actor
     now: datetime
-    kitting_reserve: Decimal = Decimal("0")
-    # «Со склада»: the reserve procurement lines hold on the lot.
-    procurement_reserve: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True)
@@ -1391,23 +1389,46 @@ def edit_lot_identity(command: EditLotIdentityCommand, uow: UnitOfWork) -> Stock
 
 
 LotRowChange = tuple[str, str, str, str]  # field, sheet column, было, стало
+ROW_EDIT_QUANTITY_REFUSAL = (
+    "Количество правкой строки не меняется: ПРИХОД, СПИСАНО и РЕЗЕРВ меняются только операциями — "
+    "приход, списание, возврат; резерв — через комплектацию."
+)
+ROW_EDIT_TYPE_HINT = "Тип — из справочника типов склада (Ещё → Типы)"
+
+
+def _row_item_type(current: StockLot, raw: object, uow: UnitOfWork) -> str:
+    """The type a row edit sets: unchanged or empty passes as sent; a new type must be one the form offers — the
+    dictionary, then the canonical types already on the stock (`reference_fields.listed_item_type`, the same rule as
+    «Приход на склад») — and is spelled as that list spells it. A legacy off-list type left as it is stays.
+    Runs inside the caller's open unit of work."""
+    text = str(raw if raw is not None else "").strip()
+    if not text or text == current.item_type.strip():
+        return text
+    from .reference_fields import listed_item_type  # reference_fields imports this module
+
+    listed = listed_item_type(uow, text)
+    if listed is None:
+        raise WarehouseValidationError(f"Тип «{text}» не из справочника. {ROW_EDIT_TYPE_HINT}.")
+    return listed
 
 
 def edit_lot_row(command: EditLotRowCommand, uow: UnitOfWork) -> tuple[StockLot, list[LotRowChange]]:
-    """SUPPLYMAP stock05EditRow_: set the given fields, recount БАЛАНС, journal «было → стало» per field.
-    Nothing changed → the lot as it was and no audit event («Изменений нет.»)."""
+    """SUPPLYMAP stock05EditRow_: set the given fields, journal «было → стало» per field.
+    Nothing changed → the lot as it was and no audit event («Изменений нет.»).
+
+    Quantities are refused (warehouse audit, owner 23.11.2026; supersedes the hand edit of 23.10.2026): ПРИХОД,
+    СПИСАНО and РЕЗЕРВ move only by operations, each with its own trace."""
+    if set(command.changes) & set(LOT_ROW_QUANTITIES):
+        raise WarehouseValidationError(ROW_EDIT_QUANTITY_REFUSAL)
     with uow:
         current = _versioned(command.lot_id, command.expected_version, uow)
-        updated = current.edit_row(
-            command.changes,
-            kitting_reserve=command.kitting_reserve,
-            procurement_reserve=command.procurement_reserve,
-        )
+        values = dict(command.changes)
+        if "item_type" in values:
+            values["item_type"] = _row_item_type(current, values["item_type"], uow)
+        updated = current.edit_row(values)
         changes = lot_row_changes(current, updated)
         if not changes:
             return current, []
-        # Quantities are edited by hand again (owner 23.10.2026: the «only by movements» rule is cut out); the journal
-        # keeps «было → стало» for every field, quantities included.
         details = {
             "grn": updated.grn,
             "package": updated.package,
