@@ -653,11 +653,12 @@ def _goods_matches(entry: dict[str, Any], words: tuple[str, ...], wanted_project
     return all(word in text for word in words)
 
 
-def _owner(with_items, entry: dict[str, Any] | None) -> tuple[str, str] | None:
-    """Группа, к которой идут архивные изделия и штуки склада без номеров КБ — одно правило для списка и карточки:
-    первое (по проекту и КБ) написание КБ, у которого изделия заданий прошли отбор; ни одного — своя группа строки
-    склада (как у КБ без заданий: количество — заказ склада, заданий нет)."""
-    raws = sorted(with_items)
+def _owner(spellings, entry: dict[str, Any] | None) -> tuple[str, str] | None:
+    """Группа, к которой идут архивные изделия и штуки склада без номеров КБ — одно правило для списка и карточки, от
+    отбора не зависит: первое (по проекту и КБ) написание КБ, у которого есть изделия заданий (`spellings` — группы
+    заданий с изделиями, `_tasks`); ни одного — своя группа строки склада. Отбор решает только, видна ли эта группа и
+    что из неё проходит: изделия её заданий не прошли, а архив прошёл — она показывается как группа одного архива."""
+    raws = sorted(spellings)
     if raws:
         return raws[0]
     return (entry["row"].project, entry["row"].item_index) if entry is not None else None
@@ -671,11 +672,9 @@ def _serial_where(rows, search: _Search, matched: list[UUID] | None) -> list[Any
     return [or_(*found) if found else false()]
 
 
-def _archive_match(found: _Archive, search: _Search, wanted_project: str) -> str:
+def _archive_match(found: _Archive, search: _Search) -> str:
     """Какие архивные изделия КБ проходят поиск по словам: «all» — слова есть в КБ, «numbers» — только те, чей номер
     содержит набранное, «none» — никакие."""
-    if wanted_project and _fold(found.entry["row"].project) != wanted_project:
-        return "none"
     if _goods_matches(found.entry, search.words, ""):
         return "all"
     return "numbers" if search.patterns else "none"
@@ -768,17 +767,19 @@ def production_registry(
             for name, part in by_status.items():
                 counts[name] = counts.get(name, 0) + part.items
         # Архив и штуки склада без номеров — к одной группе КБ (`_owner`), чтобы два написания проекта не удвоили их.
-        raws_with_items: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        for raw in stats_of:
-            raws_with_items[kit_stage_key(*raw)].append(raw)
+        spellings: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for task in tasks.values():
+            spellings[kit_stage_key(task["project"], task["item"])].add((task["project"], task["item"]))
         extra_of: dict[tuple[str, str], dict[str, int]] = {}
         archive_of: dict[tuple[str, str], dict[str, tuple[int, datetime | None]]] = {}
         archive_only: set[tuple[str, str]] = set()
-        matches = {key: _archive_match(found, search, wanted_project) for key, found in archives.items()
-                   if found.total and hit is None}
+        owners = {key: _owner(spellings.get(key, ()), found.entry) for key, found in archives.items()}
+        owners = {key: owner for key, owner in owners.items() if not wanted_project or _fold(owner[0]) == wanted_project}
+        matches = {key: _archive_match(archives[key], search) for key in owners if archives[key].total and hit is None}
         by_number = _number_parts(session, [archives[key] for key, match in matches.items() if match == "numbers"],
                                   search, date_from, date_to)
-        for key, found in archives.items():
+        for key, owner in owners.items():
+            found = archives[key]
             parts: dict[str, tuple[int, datetime | None]] = {}
             if found.total and hit is not None:
                 parts = found.parts(date_from, date_to) if hit.key == key else {}
@@ -786,11 +787,9 @@ def production_registry(
                 parts = found.parts(date_from, date_to)
             elif matches.get(key) == "numbers":
                 parts = by_number.get(found.entry["row"].id, {})
-            with_items = raws_with_items.get(key, [])
-            if not with_items and not parts:
+            if owner not in stats_of and not parts:   # группа владельца под отбором не видна
                 continue
-            owner = _owner(with_items, found.entry)
-            if not with_items:
+            if owner not in stats_of:
                 archive_only.add(owner)
             if parts:
                 archive_of[owner] = parts
@@ -1026,7 +1025,7 @@ def _archive_page(session, found: _Archive, *, status: str, date_from: date | No
             return 0, []
         row = session.scalars(select(archive).where(archive.id == item.id)).first()
         return 1, ([_archive_row(row, found, name, derived)] if offset == 0 and row is not None else [])
-    match = _archive_match(found, search, "")
+    match = _archive_match(found, search)
     if match == "none":
         return 0, []
     if match == "numbers":
@@ -1111,19 +1110,9 @@ def production_registry_kb(
                                                     if kit_stage_key(task["project"], task["item"]) == key})
         cuts = {cut: bounds for cut, bounds in cuts.items() if cut[0] in own}
         search = _search(uow, q, cancelled=cancelled)
-        whole_owner = _owner(by_raw, entry)
-        if not search.narrows and not date_from and not date_to:
-            owner = whole_owner
-        else:   # владелец под отбором — первое написание КБ, у которого изделия прошли отбор (как в списке)
-            with_items = []
-            for spelling, spelled in by_raw.items():
-                rows = _ranked({}, cancelled=cancelled, project=spelling[0], item=spelling[1])
-                where = _serial_filters(rows, search, spelling, spelled, date_from, date_to)
-                if session.scalar(select(rows.c.serial_id).where(*where).limit(1)) is not None:
-                    with_items.append(spelling)
-            owner = _owner(with_items, entry)
-        found = _archives(session, goods, served, {key} if by_raw else set(), keys={key}).get(key) \
-            if entry is not None and raw in (whole_owner, owner) else None
+        owner = _owner(by_raw, entry)   # от отбора не зависит — как в списке
+        found = (_archives(session, goods, served, {key} if by_raw else set(), keys={key}).get(key)
+                 if entry is not None and raw == owner else None)
         if not own and (found is None or not found.total):
             if entry is not None and not by_raw and ((entry["row"].accepted or 0) > 0 or (entry["row"].sent or 0) > 0):
                 return {**_no_serial_group(entry), "shown": 0, "plan": None, "plan_error": "", "columns": [], "rows": [],

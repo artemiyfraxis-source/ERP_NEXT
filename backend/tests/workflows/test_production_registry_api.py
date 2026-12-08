@@ -428,13 +428,47 @@ def test_archive_and_unnumbered_pieces_go_to_the_same_spelling_in_list_and_card(
     cyrillic = next(entry for entry in body["groups"] if entry["project"] == "591К.3")
     assert latin["archive"] == 4 and latin["unnumbered"] == 3 and cyrillic["archive"] == 0 and cyrillic["unnumbered"] == 0
     assert _card_rows(client, "591K.3", "КБ1")["shown"] == 3 + 4 and _card_rows(client, "591К.3", "КБ1")["shown"] == 2
-    # Период, в который попали только изделия кириллического написания (и архив): архив — у кириллического.
+    # Владелец от отбора не зависит: период, в который попали только изделия кириллического написания, оставляет
+    # архив у латинского — оно видно группой одного архива (заданий нет, количество — заказ склада).
     found = client.get("/api/production/registry", params={"date_from": "2026-10-01"}).json()
-    assert [(entry["project"], entry["archive"], entry["items"]) for entry in found["groups"]] == [("591К.3", 4, 6)]
-    assert found["groups"][0]["unnumbered"] == 3
-    card = _card_rows(client, "591К.3", "КБ1", date_from="2026-10-01")
-    assert card["shown"] == 6 and [row["position"] for row in card["rows"] if row["archive"]] == [101, 102, 103, 104]
-    assert _card_rows(client, "591K.3", "КБ1", date_from="2026-10-01")["shown"] == 0
+    assert sorted((entry["project"], entry["archive"], entry["items"], entry["unnumbered"]) for entry in found["groups"]) == [
+        ("591K.3", 4, 4, 3), ("591К.3", 0, 2, 0)]
+    alone = next(entry for entry in found["groups"] if entry["project"] == "591K.3")
+    assert alone["tasks"] == [] and alone["quantity"] == 5   # заказ строки склада
+    card = _card_rows(client, "591K.3", "КБ1", date_from="2026-10-01")
+    assert card["shown"] == 4 and [row["position"] for row in card["rows"]] == [101, 102, 103, 104]
+    assert _card_rows(client, "591К.3", "КБ1", date_from="2026-10-01")["shown"] == 2
+    # Точный архивный номер: в списке — КБ (архив у латинского), в карточке латинского — это изделие, у кириллического — нет.
+    exact = client.get("/api/production/registry", params={"q": "FRX.591К.3.КБ1.102"}).json()
+    assert {(entry["project"], entry["archive"]) for entry in exact["groups"]} == {("591K.3", 4), ("591К.3", 0)}
+    card = _card_rows(client, "591K.3", "КБ1", q="FRX.591К.3.КБ1.102")
+    assert card["shown"] == 1 and [row["position"] for row in card["rows"]] == [102]
+    assert _card_rows(client, "591К.3", "КБ1", q="FRX.591К.3.КБ1.102")["shown"] == 0
+
+
+def test_a_first_spelling_without_items_does_not_own_the_archive(production_api):  # noqa: F811
+    from sqlalchemy import text
+
+    client, _ = production_api
+    task, _passport, _pdf, _instrument = _measured(client)
+    _as({"production": "edit", "quality": "edit"})
+    launched = client.post("/api/production/tasks", headers={"Idempotency-Key": "registry-empty-spelling"},
+                           json={"techcard_id": task["techcard_id"], "quantity": 1})
+    assert launched.status_code == 200, launched.text
+    empty = launched.json()["task"]
+    with app.state.production_uow_factory() as uow:   # « КБ1» с пробелом — та же КБ, по порядку раньше «КБ1»; изделий нет
+        uow.session.execute(text("DELETE FROM production_serials WHERE task_id = :id"), {"id": UUID(empty["id"]).hex})
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(empty["id"])).values(item=" КБ1"))
+        uow.commit()
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    good = _goods(project, "КБ1", accepted=5, packed=5, sent=5)
+    _archive(project, "КБ1", good, 2, first=101)
+
+    body = client.get("/api/production/registry").json()
+    assert [(entry["item"], entry["archive"], entry["items"]) for entry in body["groups"]] == [("КБ1", 2, 5)]
+    assert _card_rows(client, project, "КБ1")["shown"] == 5
+    assert client.get("/api/production/registry/kb", params={"project": project, "item": " КБ1"}).status_code == 404
 
 
 def test_a_period_that_matches_only_the_archive_shows_the_kb_like_an_archive_only_group(production_api):  # noqa: F811
