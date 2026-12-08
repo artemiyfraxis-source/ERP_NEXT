@@ -1,0 +1,78 @@
+"""Когда КБ уходит в цех — для доски набора комплектов: самое раннее плановое начало среди живых заданий КБ
+(«Запущено»; отменённые и выполненные не считаются), номер этого задания и исполнитель первой доли. Ключ — тот же
+`kit_stage_key(проект, КБ)`, что у выдачи частями (`kit_pieces`) и приёмки ГП. Только чтение; модули друг друга не
+импортируют — их склеивает этот workflow."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from app.modules.production.domain import ProductionStatus, ProductionTask
+from app.modules.production.plan import kit_stage_key
+
+
+@dataclass(frozen=True)
+class KitStart:
+    key: str  # kit_stage_key: «180К.11|КБ1»
+    item_index: str  # «КБ1»
+    planned_start: datetime | None  # None — у живых заданий КБ ещё нет плана
+    task_id: UUID
+    task_number: str
+    executor_id: UUID | None
+    executor_name: str  # "" — нет исполнителя или его нет в справочнике
+
+
+def task_start(task: ProductionTask) -> tuple[datetime, UUID] | None:
+    """Самая ранняя плановая доля задания: (начало, исполнитель); None — задание не расписано по людям."""
+    shares = [
+        (share.planned_start, index, share.operator_id)
+        for index, share in enumerate(share for operation in task.operations for share in operation.shares)
+        if share.planned_start is not None
+    ]
+    if not shares:
+        return None
+    start, _index, operator_id = min(shares, key=lambda item: (item[0], item[1]))
+    return start, operator_id
+
+
+def earliest_starts(tasks: Iterable[ProductionTask], names: Mapping[UUID, str]) -> dict[str, KitStart]:
+    """КБ → самое раннее плановое начало среди её живых заданий. КБ, у живых заданий которой плана нет, остаётся с
+    `planned_start=None` и первым из них (в порядке чтения — старые первыми)."""
+    result: dict[str, KitStart] = {}
+    for task in tasks:
+        if task.status is not ProductionStatus.RUNNING:
+            continue
+        key = kit_stage_key(task.project, task.item)
+        found = task_start(task)
+        start, executor = found if found else (None, None)
+        current = result.get(key)
+        if current is not None and (start is None or (current.planned_start is not None and current.planned_start <= start)):
+            continue
+        result[key] = KitStart(
+            key=key, item_index=str(task.item or "").strip().upper(), planned_start=start,
+            task_id=task.id, task_number=task.number,
+            executor_id=executor, executor_name=names.get(executor, "") if executor else "",
+        )
+    return result
+
+
+def kit_starts(production_factory: Callable[[], object] | None, project: str) -> dict[str, KitStart]:
+    """Одно чтение на проект через фабрику производства (`production_read_uow_factory`); без фабрики или проекта —
+    пусто."""
+    if not callable(production_factory) or not str(project or "").strip():
+        return {}
+    with production_factory() as uow:
+        tasks = uow.production.for_project(project)
+        executors = {
+            found[1] for task in tasks
+            if task.status is ProductionStatus.RUNNING and (found := task_start(task)) is not None
+        }
+        names: dict[UUID, str] = {}
+        for operator_id in executors:
+            operator = uow.operators.get(operator_id)
+            if operator is not None:
+                names[operator_id] = operator.name
+        return earliest_starts(tasks, names)
