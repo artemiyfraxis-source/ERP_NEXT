@@ -39,34 +39,31 @@
 
 Модуль начинается с четырёх слоёв: `domain` — правила и машина состояний, `application` — сценарии и транзакции,
 `infrastructure` — БД и адаптеры, `api` — схемы и router. Крупные модули делят слои на файлы по темам
-(`production` — 116 файлов `.py`, у `purchasing` — `api_*.py`). Межмодульные сценарии и порты — в `app/workflows`,
-общие слои (БД, аудит, outbox, события) — в `app/shared`. Доменные модули не импортируют router или ORM-модели
-соседей: импорты между модулями проверяет `backend/tests/test_architecture_imports.py`; `app/workflows` он пока
-не проверяет.
+(`production` — 116 файлов `.py`). Доменные модули не импортируют router или ORM-модели соседей — это проверяет
+`backend/tests/test_architecture_imports.py`, кроме `app/workflows`.
 
 ## Модули и их документы
 
-Модуль — папка `backend/app/modules/<папка>`, его правила — один файл в `docs/architecture/`. Новый агент читает
-этот индекс и файл своего модуля, а не всё подряд; команды и переменные модуля — в `<модуль>-notes.md` рядом
-(ссылка в шапке файла). «Строк» — строки `.py` в папке на 08.12.2026.
+Новый агент читает этот индекс и файл своего модуля; команды и переменные модуля — в `<модуль>-notes.md` рядом.
+Строки — `.py` в `backend/app/modules/<папка>` на 08.12.2026.
 
-| Папка | Что ведёт | Документ | Строк |
+| Папка | Что ведёт | Документ | Тыс. строк |
 |---|---|---|---:|
-| `identity` | сотрудники, уровни доступа, вход по паролю и PIN | [identity](docs/architecture/identity.md) | 7,5 тыс. |
-| `requests` | заявки, импорт из расчёта, передача в закупку | [requests](docs/architecture/requests.md) | 3,0 тыс. |
-| `procurement` | строка закупки: запрос поставщику, КП, счёт, оплата | [procurement](docs/architecture/procurement.md) | 13,4 тыс. |
-| `purchasing` | гибрид закупок второго разработчика (запросы КП, счета, УПД) | раздела нет | 15,4 тыс. |
-| `receiving` | входной контроль, ГРН, ВК, дозавоз, возврат поставщику, УПД | [receiving](docs/architecture/receiving.md) | 4,0 тыс. |
-| `warehouse` | партии `склад + ГРН + пакет`, места, баланс, списание, импорт остатков | [warehouse](docs/architecture/warehouse.md) | 17,2 тыс. |
-| `fulfillment` | резерв, комплектация и выдача в цех | [fulfillment](docs/architecture/fulfillment.md) | 6,8 тыс. |
-| `production` | задания, сессии и коробки, план, станки, ОТК, СИ | [production](docs/architecture/production.md) | 46,1 тыс. |
-| `equipment_setup` | правила наладки оборудования | в [production](docs/architecture/production.md) | 2,6 тыс. |
-| `shipping` | готовая продукция и отгрузка | [shipping](docs/architecture/shipping.md) | 8,1 тыс. |
-| `references` | справочники «Технологии», техоперации, коаксиал | [references](docs/architecture/references.md) | 15,2 тыс. |
-| `techcards` | проекты-наборы, генератор ТК, ЭТК, библиотека шаблонов | [techcards](docs/architecture/techcards.md) | 30,1 тыс. |
-| `operations` | журнал аудита, фоновые задания, уведомления | [operations](docs/architecture/operations.md) | 1,4 тыс. |
-| `app/workflows` | межмодульные сценарии и порты; тест границ их пока не проверяет | у модуля сценария | 55,9 тыс. |
-| `app/shared` | общие слои: БД, аудит, outbox, события, PDF | — | 6,1 тыс. |
+| `identity` | сотрудники, уровни доступа, вход по паролю и PIN | [identity](docs/architecture/identity.md) | 7,5 |
+| `requests` | заявки, импорт из расчёта, передача в закупку | [requests](docs/architecture/requests.md) | 3,0 |
+| `procurement` | строка закупки: запрос поставщику, КП, счёт, оплата | [procurement](docs/architecture/procurement.md) | 13,4 |
+| `purchasing` | гибрид закупок второго разработчика (запросы КП, счета, УПД) | раздела нет | 15,4 |
+| `receiving` | входной контроль, ГРН, ВК, дозавоз, возврат поставщику, УПД | [receiving](docs/architecture/receiving.md) | 4,0 |
+| `warehouse` | партии `склад + ГРН + пакет`, места, баланс, списание, импорт остатков | [warehouse](docs/architecture/warehouse.md) | 17,2 |
+| `fulfillment` | резерв, комплектация и выдача в цех | [fulfillment](docs/architecture/fulfillment.md) | 6,8 |
+| `production` | задания, сессии и коробки, план, станки, ОТК, СИ | [production](docs/architecture/production.md) | 46,1 |
+| `equipment_setup` | правила наладки оборудования | в [production](docs/architecture/production.md) | 2,6 |
+| `shipping` | готовая продукция и отгрузка | [shipping](docs/architecture/shipping.md) | 8,1 |
+| `references` | справочники «Технологии», техоперации, коаксиал | [references](docs/architecture/references.md) | 15,2 |
+| `techcards` | проекты-наборы, генератор ТК, ЭТК, библиотека шаблонов | [techcards](docs/architecture/techcards.md) | 30,1 |
+| `operations` | журнал аудита, фоновые задания, уведомления | [operations](docs/architecture/operations.md) | 1,4 |
+| `app/workflows` | межмодульные сценарии и порты; тест границ их пока не проверяет | у модуля сценария | 55,9 |
+| `app/shared` | общие слои: БД, аудит, outbox, события, PDF | — | 6,1 |
 
 Экраны портала: [portal-navigation](docs/architecture/portal-navigation.md). Целевая модель «один проект — один
 трек»: [project-track](docs/architecture/project-track.md). История переноса из SUPPLYMAP:
@@ -82,23 +79,9 @@
 SUPPLYMAP, проверки дрейфа и скриптов `sync:*` больше нет: ни `npm run check`, ни CI, ни демо не требуют
 соседней папки SUPPLYMAP. Правила решают код, данные ERP и слова владельца.
 
-
 ## Где что читать
 
-- Правила работы: `CLAUDE.md` (агенты), [.claude/team/RULES.md](.claude/team/RULES.md) (оба разработчика).
-- Запуск, проверки, переменные окружения: [README.md](README.md), [docs/development.md](docs/development.md).
-- Сервер, обновление, копии и восстановление: [deploy/README.md](deploy/README.md).
+Правила: `CLAUDE.md`, [RULES.md](.claude/team/RULES.md). Запуск и переменные: [README.md](README.md),
+[docs/development.md](docs/development.md). Сервер и копии: [deploy/README.md](deploy/README.md).
 
-Бывшие разделы этого файла — ссылки «ARCHITECTURE.md «…»» в коде и истории ведут сюда (файлы в `docs/architecture/`):
-
-| Раздел | Файл |
-|---|---|
-| Направление: один проект — один трек | `project-track.md` |
-| Порядок переноса (список этапов) | `docs/migration/transfer-order.md` |
-| «Один шаблон на код операции», «Длины резки из расчёта» | `techcards.md` |
-| Контракт заявок, Импорт позиций из расчёта (RQ-5) | `requests.md` |
-| Первый контур закупки и его подразделы | `procurement.md` |
-| Приёмка и склад (SK-…), Импорт живых остатков (WH-IMPORT) | `warehouse.md` |
-| Таймер «Ожидание» → «Карантин», Историческая приёмка, Дозавоз `-Д`, Новый ВК `-ВN`, Возврат поставщику, Реквизиты УПД | `receiving.md` |
-| Комплектация и выдача; Производственные задания; Готовая продукция и отгрузка | `fulfillment.md`; `production.md`; `shipping.md` |
-| Справочники; Аудит, задания и уведомления; Навигация портала; Identity | `references.md`; `operations.md`; `portal-navigation.md`; `identity.md` |
+Бывшие разделы этого файла (ссылки «ARCHITECTURE.md «…»» в коде и истории) → файлы: [docs/architecture/README.md](docs/architecture/README.md).
