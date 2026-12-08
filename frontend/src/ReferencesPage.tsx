@@ -370,12 +370,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           referencesApi.techOperations("ob", "", 5000, true).catch(() => null),
           referencesApi.coverings("heat_shrink").catch(() => null), referencesApi.coverings("cov").catch(() => null)]);
         if (!live) return;
-        if (family) { setEquipmentFamily((current) => current.length ? current : family.records); setEquipmentReady(true); }
-        setCoveringCounts((current) => ({ ...(shrink ? { heat_shrink: shrink.rows.length } : {}), ...(shell ? { cov: shell.rows.length } : {}), ...current }));
+        if (Array.isArray(family?.records)) { setEquipmentFamily((current) => current.length ? current : family.records); setEquipmentReady(true); }
+        // A list that did not come whole (a failed or partial answer) leaves its chip to the tab's own count.
+        setCoveringCounts((current) => ({ ...(Array.isArray(shrink?.rows) ? { heat_shrink: shrink.rows.length } : {}), ...(Array.isArray(shell?.rows) ? { cov: shell.rows.length } : {}), ...current }));
       }
       if (canRefs || canMeasuring) {
         const result = await referencesApi.instruments().catch(() => null);
-        if (live && result) setInstrumentCount((current) => current ?? { count: result.count, quantity: Number(result.quantity) });
+        if (live && result && typeof result.count === "number") setInstrumentCount((current) => current ?? { count: result.count, quantity: Number(result.quantity) });
       }
     }).finally(() => { if (live) setPreloading(false); });
     // A write forgets the visit's reads: once per burst of writes the other tabs' lists are read again in the background,
