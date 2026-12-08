@@ -249,6 +249,10 @@ it("blocking marking in the ETK is shown and the job is not sent at all (not wit
   fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   expect(await screen.findByText(/Маркировка из ЭТК не записывается: Серийные номера на лазер/)).toBeInTheDocument();
   expect(await screen.findByText("Задание не передано: маркировка из ЭТК с ошибкой — исправьте ЭТК")).toBeInTheDocument();
+  // Picking alone never posts: what blocks the job is the closed write with its reason.
+  const bar = screen.getByLabelText("Запись в станок");
+  expect(within(bar).getByRole("button", { name: "Записать в станок…" })).toBeDisabled();
+  expect(within(bar).getByText("Маркировка из ЭТК с ошибкой — исправьте ЭТК")).toBeInTheDocument();
   expect(posts).toEqual([]);
 });
 
@@ -260,6 +264,7 @@ it("a job missing a size and with a blocked marking is not held for the size: no
   fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   expect(await screen.findByText("Задание не передано: маркировка из ЭТК с ошибкой — исправьте ЭТК")).toBeInTheDocument();
   expect(screen.queryByText(/задание уйдёт на станок, когда все размеры заданы/)).toBeNull();
+  expect(within(screen.getByLabelText("Запись в станок")).getByRole("button", { name: "Записать в станок…" })).toBeDisabled();
   expect(posts).toEqual([]);
 });
 
