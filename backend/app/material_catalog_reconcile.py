@@ -26,7 +26,7 @@ PAYLOAD = ("id", "display_text", "normalized_search", "source_sheet", "sort_key"
            "mirror_key", "edited_in_erp", "equipment_model_id")
 TARGETS = {"record_id": "tech_operation_records", "equipment_unit_id": "equipment_units",
            "heat_shrink_id": "heat_shrink_records", "covering_id": "covering_records"}
-# 0259: the live «Материалы» rows left the shared table for their own; it stores no model, group or status — a live row
+# 0260: the live «Материалы» rows left the shared table for their own; it stores no model, group or status — a live row
 # is always unclassified, so it reads as one.
 LIVE_MATERIALS = "consumable_records"
 LIVE_FIXED = {"equipment_model_id": None, "material_group": "other", "classification_status": "unknown"}
@@ -46,7 +46,7 @@ def _rows(connection, name):
 
 
 def _live_materials(connection, names):
-    """The live «Материалы» rows of their own table (0259+), shaped like the shared-table rows they were."""
+    """The live «Материалы» rows of their own table (0260+), shaped like the shared-table rows they were."""
     if LIVE_MATERIALS not in names:
         return []
     return [{**row, **LIVE_FIXED, "material_archived": False} for row in _rows(connection, LIVE_MATERIALS)]

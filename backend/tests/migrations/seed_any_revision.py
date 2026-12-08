@@ -90,7 +90,7 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                     if index % 2:
                         value["tab"] = "op"
             if table.name == "tech_operation_records" and "material_group" in table.c:
-                for value in values:  # a live «Материалы» row is unclassified since 0183; 0259 moves only such rows
+                for value in values:  # a live «Материалы» row is unclassified since 0183; 0260 moves only such rows
                     if value.get("tab") == "mat" and not value.get("material_archived"):
                         value.update(material_group="other", classification_status="unknown")
             if table.name == "tech_operation_records" and units is not None and not cutover:
@@ -130,7 +130,7 @@ def _literals(connection, table: str, name: str) -> list[str]:
 
 def _shared_record_tab(connection, metadata, checks) -> None:
     """Registry era (0251+): seeded `tech_operation_records` rows look like live records. Their base is not one that has
-    a table of its own since (0252 «Наконечники», 0253 «Терминалы», …, 0259 live «Материалы» — PostgreSQL refuses it
+    a table of its own since (0252 «Наконечники», 0253 «Терминалы», …, 0260 live «Материалы» — PostgreSQL refuses it
     there by CHECK `ck_tech_operation_records_not_<tab>` / `…_live_mat_moved`; nor the frozen БД.ОБ archive): the first
     such base of the registry. The
     generic registry rows are under that same base — the shared table adopts their ids (`_adopt_registry`), so no

@@ -1,7 +1,7 @@
-"""«Материалы» (БД.МАТ) — живые строки в своей таблице (0259): `consumable_records`. Живая запись живёт только там,
+"""«Материалы» (БД.МАТ) — живые строки в своей таблице (0260): `consumable_records`. Живая запись живёт только там,
 репозиторий читает и пишет её там с той же формой (группа «other», статус «unknown»), перенос в «Термоусадку» /
 «Оболочки» и обратно сохраняет id, запись реестра и журнал, перезагрузка зеркала кладёт строки туда же. Архив 0183
-(`material_archived`) остаётся замороженным в общей таблице, вне реестра и вне списков — как и до 0259. Миграция: копия
+(`material_archived`) остаётся замороженным в общей таблице, вне реестра и вне списков — как и до 0260. Миграция: копия
 живых строк с теми же id, архив не трогается, отказ без изменений на чужой группе / статусе / модели и на расхождении с
 реестром, откат с группой «other» и статусом «unknown»."""
 
@@ -55,7 +55,7 @@ def test_live_materials_have_their_own_table():
     assert {column.name for column in ConsumableRecordRow.__table__.columns} == {
         "id", "tab", "display_text", "normalized_search", "source_sheet", "sort_key", "fields", "mirror_key",
         "edited_in_erp"}
-    # After 0259 the shared table keeps only БД.ОП, the «Материалы» archive and the frozen БД.ОБ archive.
+    # After 0260 the shared table keeps only БД.ОП, the «Материалы» archive and the frozen БД.ОБ archive.
     assert not {"op", "ob"} & set(RECORD_ROWS)
 
 
@@ -175,14 +175,14 @@ def test_a_live_material_write_queues_the_etk_refresh(sessions):
 # --- the migration ---
 
 BEFORE = "0256_dia_records"
-AFTER = "0259_consumable_records"
+AFTER = "0260_consumable_records"
 COLUMNS = "id, tab, display_text, normalized_search, source_sheet, sort_key, fields, mirror_key, edited_in_erp"
 LIVE = 3
 
 
 def _migration():
-    path = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0259_consumable_records.py"
-    spec = importlib.util.spec_from_file_location("migration_0259", path)
+    path = Path(__file__).resolve().parents[2] / "migrations" / "versions" / "0260_consumable_records.py"
+    spec = importlib.util.spec_from_file_location("migration_0260", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -285,7 +285,7 @@ def test_migration_moves_the_live_materials_keeps_the_archive_and_rolls_back(tmp
 def test_migration_stops_on_a_live_row_with_another_group_or_status_and_changes_nothing(tmp_path, monkeypatch, odd):
     path, config, ids = _seeded(tmp_path, monkeypatch, odd=odd)
     tech = _dump(path, "tech_operation_records")
-    with pytest.raises(RuntimeError, match=rf"0259_consumable_records остановлена, ничего не изменено: у 1 живых строк "
+    with pytest.raises(RuntimeError, match=rf"0260_consumable_records остановлена, ничего не изменено: у 1 живых строк "
                                            rf"«Материалы» есть модель .* — {ids['extra'][0]}"):
         command.upgrade(config, AFTER)
     with sqlite3.connect(path) as connection:
@@ -336,9 +336,9 @@ def test_the_migration_keeps_live_materials_out_of_the_shared_table_on_postgresq
     assert "DROP CONSTRAINT IF EXISTS {LIVE_MAT_MOVED}" in downgrade
 
 
-def test_rows_seeded_at_0256_go_through_0259_and_back(tmp_path, monkeypatch):
+def test_rows_seeded_at_0256_go_through_0260_and_back(tmp_path, monkeypatch):
     """The CI migrations job: seed head-1, upgrade, downgrade, upgrade (tests.migrations.seed_any_revision); live
-    materials added by hand move, archived ones stay; seeded at 0259 the shared table holds no live «Материалы» row."""
+    materials added by hand move, archived ones stay; seeded at 0260 the shared table holds no live «Материалы» row."""
     from sqlalchemy import create_engine
     from tests.migrations.seed_any_revision import seed
 
@@ -367,7 +367,7 @@ def test_rows_seeded_at_0256_go_through_0259_and_back(tmp_path, monkeypatch):
         assert connection.execute(f"SELECT count(*) FROM tech_operation_records {live}").fetchone() == (0,)
     assert _rows(path, "tech_operation_records", "WHERE material_archived = 1") == archived
 
-    fresh = tmp_path / "seeded-0259.db"
+    fresh = tmp_path / "seeded-0260.db"
     command.upgrade(_config(fresh), AFTER)
     engine = create_engine(f"sqlite+pysqlite:///{fresh.as_posix()}")
     try:

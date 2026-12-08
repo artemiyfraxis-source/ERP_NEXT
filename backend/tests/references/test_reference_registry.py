@@ -143,7 +143,7 @@ def test_a_material_that_becomes_heat_shrink_leaves_the_registry_with_its_journa
     _save(sessions, replace(record, fields={"Наименование": "ТУТ 8/4", "Группа": "ТУТ"}))
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         assert uow.tech_operations.get(record.id).tab == TechOperationTab.HEAT_SHRINK
-    assert _registry(sessions) == {}  # its id is the heat shrink table's now; the live row left (0259: deleted)
+    assert _registry(sessions) == {}  # its id is the heat shrink table's now; the live row left (0260: deleted)
     with sessions() as session:
         assert session.get(ConsumableRecordRow, record.id) is None
         assert session.get(TechOperationRecordRow, record.id) is None
@@ -177,7 +177,7 @@ def test_a_mirror_reload_keeps_the_registry_equal_to_the_live_records(sessions, 
 def test_an_orm_writer_past_the_repository_is_registered_too(sessions):
     identifier = uuid4()
     with sessions() as session:
-        # БД.ОП: the one registered base still in the shared table («Материалы» have their own since 0259)
+        # БД.ОП: the one registered base still in the shared table («Материалы» have their own since 0260)
         session.add(TechOperationRecordRow(id=identifier, tab="op", display_text="SMA", normalized_search="sma",
                                            source_sheet="", sort_key="SMA", fields={}))
         session.commit()

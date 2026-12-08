@@ -46,7 +46,7 @@ def test_the_two_diameter_bases_have_their_own_tables():
     assert "wire_gauges" not in TABLES.values()
     # After 0256 the shared table keeps only БД.ОП, БД.МАТ and the frozen БД.ОБ archive.
     assert {tab.value for tab in TechOperationTab} - set(RECORD_ROWS) >= {"op", "ob"}
-    assert not {"op", "ob"} & set(RECORD_ROWS)  # «Материалы»: live rows own a table since 0259, the archive stays
+    assert not {"op", "ob"} & set(RECORD_ROWS)  # «Материалы»: live rows own a table since 0260, the archive stays
 
 
 @pytest.mark.parametrize("tab", list(ROWS))
