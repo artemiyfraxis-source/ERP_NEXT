@@ -203,7 +203,7 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
     closed = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version})
     assert closed.status_code == 200, closed.text
     body = closed.json()
-    assert (body["request"]["status"], body["request"]["kb_quantity"], body["request"]["pieces_left"]) == ("КБ Выдана", 1, 0)
+    assert (body["request"]["status"], body["request"]["kb_quantity"], body["request"]["pieces_left"]) == ("Готово", 1, 0)
     assert [(item["grn"], item["quantity"]) for item in body["released"]] == [
         ("FRX.26.0000002", "7"), ("FRX.26.0000001", "2"),
     ]
@@ -213,7 +213,7 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
 
     seen.clear()
     listed = _listed(client)
-    assert (listed["ready_pieces"], listed["over_reported"]) == (None, None)  # «КБ Выдана» takes no confirmation
+    assert (listed["ready_pieces"], listed["over_reported"]) == (None, None)  # «Готово» takes no confirmation
     assert seen == []  # production is not read for it
     done = client.post(f"/api/issues/{request.id}/close", json={"version": body["request"]["version"]})
-    assert done.status_code == 200 and done.json()["request"]["status"] == "Готово"
+    assert done.status_code == 422  # already closed by «Закрыть остаток»: nothing left to close

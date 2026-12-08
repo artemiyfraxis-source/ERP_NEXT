@@ -2,6 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -10,7 +11,7 @@ from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.application import AssignProductionCommand, LaunchProductionCommand, assign_production, launch_production
-from app.modules.production.domain import ProductionOperation
+from app.modules.production.domain import ProductionOperation, ProductionValidationError
 from app.modules.production.execution import HandoffBoxCommand, StartWorkCommand, SubmitWorkCommand, handoff_box, start_work, submit_work
 from app.modules.production.infrastructure import ProductionMaterialConsumptionRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.quality import InspectBoxCommand, inspect_box
@@ -185,4 +186,49 @@ def test_each_box_handed_over_is_its_own_acceptance_act_with_its_own_grn():
     assert [(act.grn, act.quantity, act.move_id is not None) for act in acts] == [
         ("FRX.26.000001", Decimal("4"), True), ("FRX.26.000002", Decimal("3"), True),
     ]
+    engine.dispose()
+
+
+def _set_kit(sessions, request_id, line_id, *, status=None, returned=None):
+    with sessions() as session:
+        if status is not None:
+            session.get(FulfillmentRequestRow, request_id).status = status.value
+        if returned is not None:
+            line = session.get(FulfillmentLineRow, line_id)
+            line.returned_good, line.defective_returned, line.defective_missing = (Decimal(x) for x in returned)
+        session.commit()
+
+
+def _start(task, operator, now, line_id, quantity, factory):
+    return start_work(StartWorkCommand(
+        task_id=task.id, operation_id=task.operations[0].id, box_numbers=(), actor=operator, now=now,
+        materials=(MaterialInput(line_id, Decimal(quantity)),),
+    ), factory())
+
+
+def test_done_kit_still_lets_the_shop_report_materials():
+    engine, sessions, factory, _master, operator, task, line_id, now = stage_three_setup(fulfillment=True)
+    _set_kit(sessions, task.fulfillment_request_id, line_id, status=FulfillmentStatus.DONE)
+    _start(task, operator, now, line_id, "3", factory)
+    with factory() as uow:
+        assert uow.materials.source(task.fulfillment_request_id, line_id).reserved == Decimal("3")
+    engine.dispose()
+
+
+def test_returned_material_cannot_be_reported():
+    engine, sessions, factory, _master, operator, task, line_id, now = stage_three_setup(fulfillment=True)
+    _set_kit(sessions, task.fulfillment_request_id, line_id, status=FulfillmentStatus.DONE, returned=("4", "1", "1"))
+    with factory() as uow:
+        assert uow.materials.source(task.fulfillment_request_id, line_id).available == Decimal("4")
+    with pytest.raises(ProductionValidationError, match="Недостаточно доступного остатка"):
+        _start(task, operator, now, line_id, "5", factory)
+    _start(task, operator, now, line_id, "4", factory)
+    engine.dispose()
+
+
+def test_not_yet_issued_kit_is_still_refused():
+    engine, sessions, factory, _master, operator, task, line_id, now = stage_three_setup(fulfillment=True)
+    _set_kit(sessions, task.fulfillment_request_id, line_id, status=FulfillmentStatus.READY)
+    with pytest.raises(ProductionValidationError, match="ещё не выдан"):
+        _start(task, operator, now, line_id, "1", factory)
     engine.dispose()

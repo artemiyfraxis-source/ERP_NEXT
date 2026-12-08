@@ -265,7 +265,7 @@ def test_the_picked_lines_are_issued_and_the_rest_moves_to_an_extra_request(shop
     assert response.status_code == 200, response.text
     body = response.json()
     issued, extra = body["request"], body["extra"]
-    assert issued["status"] == "КБ Выдана" and issued["kind"] == "main"
+    assert issued["status"] == "Готово" and issued["kind"] == "main"
     assert [(line["name"], line["issued"], line["off_book"]) for line in issued["lines"]] == [
         ("Разъём", "2", False), ("Клемма", "4", True), ("Провод", "6", False),
     ]
@@ -284,7 +284,7 @@ def test_the_picked_lines_are_issued_and_the_rest_moves_to_an_extra_request(shop
     assert writeoffs == [("Провод", Decimal("6")), ("Разъём", Decimal("2"))]
     # Both requests are listed; the КБ has one live main kit (now issued) and its extra.
     listed = {request["number"]: request for request in client.get("/api/issues").json()["requests"]}
-    assert listed[kit["number"]]["status"] == "КБ Выдана" and listed[extra["number"]]["kind"] == "extra"
+    assert listed[kit["number"]]["status"] == "Готово" and listed[extra["number"]]["kind"] == "extra"
     assert len(listed[kit["number"]]["lines"]) == 3 and len(listed[extra["number"]]["lines"]) == 3
 
 

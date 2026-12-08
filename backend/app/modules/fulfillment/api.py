@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.warehouse.domain import WarehouseValidationError
@@ -52,6 +52,7 @@ from .application import (
     OffBookCommand,
     ProjectBinding,
     ReturnDisposition,
+    ReturnToStockCommand,
     UnitOfWork,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
@@ -85,6 +86,7 @@ from .application import (
     mark_ready,
     mark_returned,
     return_to_kitting,
+    return_to_stock,
     unbind_lot,
 )
 from .domain import (
@@ -346,6 +348,9 @@ def _conflict_detail(error: Exception) -> str:
     return "Конкурентное изменение: обновите данные"
 
 
+RETRYABLE_SQLSTATES = frozenset({"40P01", "40001"})  # deadlock_detected, serialization_failure
+
+
 def _run(operation) -> dict:
     try:
         request = operation()
@@ -359,6 +364,12 @@ def _run(operation) -> dict:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
+    except OperationalError as error:
+        # PostgreSQL aborted one of two concurrent writers (deadlock 40P01, serialization 40001), e.g. «Вернуть на склад»
+        # against a portion issue on the same lot: nothing was written — the user repeats the action.
+        if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
+            raise HTTPException(status_code=409, detail="Заявку или её партии меняли одновременно с вами — повторите действие") from error
+        raise
     return {"request": _result(request)}
 
 
@@ -1320,7 +1331,7 @@ def close_remainder_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Закрыть остаток» of a «Выдана частично» kit (production stopped): the reserve not handed out goes back to its
-    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «КБ Выдана». Stale version → 409."""
+    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «Готово». Stale version → 409."""
     holder: dict = {}
 
     def operation() -> FulfillmentRequest:
@@ -1408,6 +1419,32 @@ def complete_return_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: complete_return(CompleteReturnCommand(
+        request_id=request_id,
+        expected_version=payload.version,
+        actor=principal.actor,
+        now=now,
+        lines=tuple(ReturnDisposition(
+            line_id=line.line_id,
+            returned_good=line.returned_good,
+            defective_returned=line.defective_returned,
+            defective_missing=line.defective_missing,
+            storage_location=line.storage_location,
+        ) for line in payload.lines),
+    ), uow_factory()))
+
+
+@router.post("/{request_id}/return-to-stock")
+def return_to_stock_route(
+    request_id: UUID,
+    payload: CompleteReturnPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Вернуть на склад» (owner 08.12.2026) from «Готово» or «Выдана частично» (a legacy «КБ Выдана» keeps its old
+    return path): one step, the entered quantities add to earlier returns per line, good goes back into its lot, the
+    status stays. More than issued, or than production has not used yet → 422, nothing written; stale version → 409."""
+    return _run(lambda: return_to_stock(ReturnToStockCommand(
         request_id=request_id,
         expected_version=payload.version,
         actor=principal.actor,

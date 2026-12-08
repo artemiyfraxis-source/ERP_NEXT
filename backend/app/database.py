@@ -37,6 +37,7 @@ from .workflows.stage_names import install_stage_name_loader
 from .workflows import etk_refresh  # noqa: F401 — registers the refresh-request trigger on every session
 from .workflows.kitset_names import KitsetNameQueue
 from .workflows.kit_pieces import delivered_pieces_reader
+from .workflows.kit_consumed import production_line_use
 from .workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
 from .workflows.project_registry import InternalAwareProjectRegistry, PlanSnapshotProjectRegistry
 from .workflows.receiving_stock import WarehouseStockBalanceLookup
@@ -142,7 +143,8 @@ def build_warehouse_uow_factory(engine: Engine) -> Callable[[], WarehouseUnitOfW
 
 def build_fulfillment_uow_factory(engine: Engine) -> Callable[[], FulfillmentUnitOfWork]:
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    return lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)
+    # «Вернуть на склад» reads what production used of a line in the same transaction (workflows.kit_consumed).
+    return lambda: SqlAlchemyFulfillmentUnitOfWork(sessions, line_use_factory=production_line_use)
 
 
 def build_production_uow_factory(engine: Engine, *, resources_enabled: bool = False) -> Callable[[], ProductionUnitOfWork]:

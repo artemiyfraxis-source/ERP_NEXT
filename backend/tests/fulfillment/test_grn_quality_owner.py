@@ -132,11 +132,8 @@ def test_csm_same_article_two_owners_cannot_cross_projects_and_return_keeps_iden
         {"id": request["id"], "version": request["version"]}], **RECEIVED})
     assert issued.status_code == 200, issued.text
     request = issued.json()["requests"][0]
-    returned = client.post(f"/api/issues/{request['id']}/returned",
-                          json={"version": request["version"], "return_location": "Возвраты"})
-    assert returned.status_code == 200, returned.text
-    request = returned.json()["request"]
-    settled = client.post(f"/api/issues/{request['id']}/complete-return", json={"version": request["version"],
+    assert request["status"] == "Готово"  # a full issue closes the kit; the return is one step
+    settled = client.post(f"/api/issues/{request['id']}/return-to-stock", json={"version": request["version"],
         "lines": [{"line_id": request["lines"][0]["id"], "returned_good": "1", "defective_returned": "0",
                    "defective_missing": "0", "storage_location": "2A2"}]})
     assert settled.status_code == 200, settled.text

@@ -101,7 +101,8 @@ def test_complete_kit_requires_handout_place_and_is_issued_whole():
     ready = complete.mark_ready("Полка выдачи 2")
     issued = ready.mark_issued()
 
-    assert issued.status is FulfillmentStatus.ISSUED
+    # a full issue closes the kit (owner 08.12.2026): «Готово», not «КБ Выдана»
+    assert issued.status is FulfillmentStatus.DONE
     assert all(item.reserved == 0 for item in issued.lines)
     assert [item.issued for item in issued.lines] == [Decimal("3"), Decimal("2")]
 
@@ -118,7 +119,11 @@ def test_incomplete_or_issued_request_cannot_bypass_gates():
 
 def test_return_records_good_defects_and_consumed_without_exceeding_issued():
     original = request(line("5"))
-    issued = original.bind_line(original.lines[0].id, lot(), Decimal("5")).mark_complete().mark_ready("Полка 1").mark_issued()
+    # a legacy «КБ Выдана» row (issued before a full issue closed the kit): the old two-step return still works
+    issued = replace(
+        original.bind_line(original.lines[0].id, lot(), Decimal("5")).mark_complete().mark_ready("Полка 1").mark_issued(),
+        status=FulfillmentStatus.ISSUED,
+    )
     with pytest.raises(FulfillmentValidationError, match="место возврата"):
         issued.mark_returned("")
     returned = issued.mark_returned("Стеллаж возврата")
@@ -210,8 +215,8 @@ def test_stage_dates_are_set_once_on_the_first_hit():
     complete = bound.mark_complete().stamped(t2)
     assert complete.at_work == t1  # «Укомплектован» by the bind at t1; the stamp is not moved
     ready = complete.mark_ready("1A1").stamped(t3)
-    issued = ready.mark_issued().stamped(t4)
-    closed = issued.close_issued().stamped(t4)
+    # the full issue closes the kit: ВЫДАНА and ЗАКРЫТА at the same instant
+    closed = ready.mark_issued().stamped(t4)
 
     assert (closed.at_work, closed.at_picked, closed.at_issued, closed.at_closed) == (t1, t3, t4, t4)
     assert closed.at_returned is None

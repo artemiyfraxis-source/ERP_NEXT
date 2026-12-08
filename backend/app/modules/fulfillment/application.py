@@ -75,6 +75,16 @@ class FulfillmentRepository(Protocol):
     def open_requests(self) -> Sequence[FulfillmentRequest]: ...
     # Read model for the ETK (`app.workflows.etk_lots`): (project_key, item_index, article, name, grn, package, request number).
     def issued_lots(self, kits: Sequence[tuple[str, str]]) -> Sequence[tuple[str, str, str, str, str, str, str]]: ...
+    # «Вернуть на склад»: row locks on the lines being returned (production locks the same rows to take material).
+    def lock_lines(self, request_id: UUID, line_ids: Sequence[UUID]) -> None: ...
+
+
+class LineUseReader(Protocol):
+    """What production already took from issued lines, in the caller's transaction: line id → consumed (posted
+    reports) + held (material of active and paused work sessions). Lines production never touched may be missing.
+    Implemented in `app.workflows.kit_consumed` — fulfillment does not import production."""
+
+    def used(self, line_ids: Sequence[UUID]) -> dict[UUID, Decimal]: ...
 
 
 class WarehouseRepository(Protocol):
@@ -812,6 +822,19 @@ def _audit(
             details=details,
         )
     )
+
+
+def _audit_closed_on_issue(
+    before: FulfillmentRequest,
+    after: FulfillmentRequest,
+    actor: Actor,
+    now: datetime,
+    uow: UnitOfWork,
+) -> None:
+    """A full issue closes the kit (owner 08.12.2026): «Готово» set by the issue gets the same journal entry as the
+    old «Закрыть» button (`close_issued`), marked as closed by the issue."""
+    if before.status is not FulfillmentStatus.DONE and after.status is FulfillmentStatus.DONE:
+        _audit(after, "fulfillment.closed", actor, now, {"on_issue": True}, uow)
 
 
 def _audit_auto_complete(
@@ -1683,7 +1706,8 @@ def _hand_out(
     receiver: Receiver,
     kind: HandoutKind | None = None,
 ) -> FulfillmentRequest:
-    """«Готов к выдаче» → «КБ Выдана» inside the caller's unit of work (no commit): reserve → списано on every lot,
+    """«Готов к выдаче» → «Готово» (a full issue closes the kit, owner 08.12.2026) inside the caller's unit of work (no
+    commit): reserve → списано on every lot,
     one СПИСАНИЕ row per position, and the handout record with its receiver. `lots` holds each lot as posted so far in
     this transaction — two kits of one batch on the same lot write off one after the other, never from the same stale
     balance. `kind` — the handout kind; None: «Довыдача» for an extra request, the whole kit otherwise."""
@@ -1732,6 +1756,7 @@ def _hand_out(
         "lines": len(updated.lines), **({"off_book": off_book} if off_book else {}),
         "received_by": _receiver_details(receiver),
     }, uow)
+    _audit_closed_on_issue(request, updated, actor, now, uow)
     return updated
 
 
@@ -1958,6 +1983,7 @@ def issue_portion(command: IssuePortionCommand, uow: UnitOfWork) -> FulfillmentR
             "lines": [_take_brief(take) for take in takes],
             "received_by": _receiver_details(command.received_by),
         }, uow)
+        _audit_closed_on_issue(request, updated, command.actor, command.now, uow)
         uow.commit()
         return updated
 
@@ -1997,6 +2023,7 @@ def confirm_over_report(command: ConfirmOverReportCommand, uow: UnitOfWork) -> O
             "status": updated.status.value,
         }, uow)
         _audit_auto_complete(request, updated, command.actor, command.now, uow)
+        _audit_closed_on_issue(request, updated, command.actor, command.now, uow)
         uow.commit()
         return OverReportResult(request=updated, cut=cut)
 
@@ -2027,8 +2054,8 @@ def _cut_brief(cut: OverReportCut) -> dict:
 
 def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> OverReportResult:
     """«Закрыть остаток» (owner 07.12.2026): a partly issued КБ whose production stopped becomes the pieces issued —
-    every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «КБ Выдана» and the
-    usual return / close follows. Issued lines and write-offs are untouched. A version that moved on → 409."""
+    every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «Готово» (a return is
+    «Вернуть на склад»). Issued lines and write-offs are untouched. A version that moved on → 409."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
         updated, cut = request.close_remainder()
@@ -2041,6 +2068,7 @@ def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> Ov
             **_cut_brief(cut),
             "status": updated.status.value,
         }, uow)
+        _audit_closed_on_issue(request, updated, command.actor, command.now, uow)
         uow.commit()
         return OverReportResult(request=updated, cut=cut)
 
@@ -2059,9 +2087,12 @@ def mark_returned(command: MarkReturnedCommand, uow: UnitOfWork) -> FulfillmentR
 
 def complete_return(command: CompleteReturnCommand, uow: UnitOfWork) -> FulfillmentRequest:
     with uow:
-        request = _versioned(command.request_id, command.expected_version, uow)
         if len({line.line_id for line in command.lines}) != len(command.lines):
             raise FulfillmentValidationError("Позиция возврата указана дважды")
+        # The legacy «Разнести…» of a «КБ Выдана» row has the same cap as «Вернуть на склад»: what production used or
+        # holds cannot come back — lines locked first (production's order), then read.
+        uow.fulfillment.lock_lines(command.request_id, [line.line_id for line in command.lines])
+        request = _versioned(command.request_id, command.expected_version, uow)
         by_id = {line.line_id: line for line in command.lines}
         updated = request.complete_return({
             line.line_id: (
@@ -2072,6 +2103,7 @@ def complete_return(command: CompleteReturnCommand, uow: UnitOfWork) -> Fulfillm
             for line in command.lines
         }).stamped(command.now)
         original_by_id = {line.id: line for line in request.lines}
+        _refuse_return_of_used(command.lines, original_by_id, uow)
         for disposition in command.lines:
             original = original_by_id[disposition.line_id]
             if original.off_book:  # no lot to put anything back on; «годное» > 0 is refused by settle_return
@@ -2093,6 +2125,132 @@ def complete_return(command: CompleteReturnCommand, uow: UnitOfWork) -> Fulfillm
             "returned_good": str(sum((line.returned_good for line in command.lines), Decimal("0"))),
             "defective_returned": str(sum((line.defective_returned for line in command.lines), Decimal("0"))),
             "defective_missing": str(sum((line.defective_missing for line in command.lines), Decimal("0"))),
+        }, uow)
+        uow.commit()
+        return updated
+
+
+@dataclass(frozen=True)
+class ReturnToStockCommand(VersionedFulfillmentCommand):
+    """«Вернуть на склад»: per issued line, what comes back now (added to earlier returns)."""
+
+    lines: tuple[ReturnDisposition, ...]
+
+
+def return_writeoff_reason(request_number: str) -> str:
+    """ОСНОВАНИЕ of a return row: «Возврат » + the request number (a return row's basis starts with «Возврат»)."""
+    return f"Возврат {str(request_number).strip()}"
+
+
+def _refuse_return_of_used(
+    dispositions: Sequence[ReturnDisposition],
+    original_by_id: dict[UUID, FulfillmentLine],
+    uow: UnitOfWork,
+) -> None:
+    """What the shop already reported (consumed) or holds in a running work session cannot come back: per line, the
+    return entered now (good + defect back + defect missing) ≤ issued − returned before − used by production. The
+    reader runs in this transaction after `lock_lines`. No reader wired (a unit of work without production) → 0."""
+    reader: LineUseReader | None = getattr(uow, "line_use", None)
+    if reader is None:
+        return
+    wanted = [item for item in dispositions
+              if Decimal(item.returned_good) + Decimal(item.defective_returned) + Decimal(item.defective_missing) > 0]
+    if not wanted:
+        return
+    used = reader.used([item.line_id for item in wanted])
+    for item in wanted:
+        line = original_by_id[item.line_id]
+        taken = Decimal(used.get(item.line_id) or 0)
+        if taken <= 0:
+            continue
+        settled = line.returned_good + line.defective_returned + line.defective_missing
+        room = max(line.issued - settled - taken, Decimal("0"))
+        entered = Decimal(item.returned_good) + Decimal(item.defective_returned) + Decimal(item.defective_missing)
+        if entered > room:
+            raise FulfillmentValidationError(
+                f"«{line.name}»: вернуть можно не больше {_display_number(room)} {line.unit}: остальное цех уже "
+                "израсходовал или держит в работе"
+            )
+
+
+def return_to_stock(command: ReturnToStockCommand, uow: UnitOfWork) -> FulfillmentRequest:
+    """«Вернуть на склад» (owner 08.12.2026) in one transaction, one step: the request adds the entered quantities to
+    each sent line (`FulfillmentRequest.return_to_stock`, status unchanged), the good quantity goes back into the
+    line's own lot (`return_writeoff`, the same stock scope as `complete_return`) with one «Возврат» row of the
+    СПИСАНИЕ journal per line, and `storage_location`, when given, moves that lot — exactly as `complete_return`
+    does. Defects are recorded only. What production already used or holds of a line cannot come back
+    (`_refuse_return_of_used`, under the lines' row locks). A version that moved on → 409; a refusal writes nothing."""
+    with uow:
+        if len({line.line_id for line in command.lines}) != len(command.lines):
+            raise FulfillmentValidationError("Позиция возврата указана дважды")
+        # Lock first, then read: production reports material against these rows under the same lock.
+        uow.fulfillment.lock_lines(command.request_id, [line.line_id for line in command.lines])
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated = request.return_to_stock({
+            line.line_id: (line.returned_good, line.defective_returned, line.defective_missing)
+            for line in command.lines
+        })
+        original_by_id = {line.id: line for line in request.lines}
+        _refuse_return_of_used(command.lines, original_by_id, uow)
+        project = project_of(request.purpose)
+        lots: dict[UUID, StockLot] = {}
+        returned: list[tuple[FulfillmentLine, Decimal]] = []
+        for disposition in command.lines:
+            original = original_by_id[disposition.line_id]
+            place = str(disposition.storage_location or "").strip()
+            if original.off_book:  # no lot to put anything back on; «годное» > 0 is refused by add_return
+                if place:
+                    raise FulfillmentValidationError(
+                        f"«{original.name}» выдана как «есть, не заведено» — у неё нет партии, место хранения не задать"
+                    )
+                continue
+            good = Decimal(disposition.returned_good)
+            if good <= 0 and not place:
+                continue
+            if original.lot is None:
+                raise FulfillmentValidationError(f"«{original.name}»: у позиции не сохранена выданная партия")
+            lot = lots.get(original.lot.lot_id) or uow.warehouse.get(original.lot.lot_id)
+            if lot is None:
+                raise KeyError(f"Warehouse lot not found: {original.lot.lot_id}")
+            if good > 0:
+                lot = lot.return_writeoff(good, **_stock_scope(lot, project, uow))
+                returned.append((original, good))
+            if place:
+                lot = lot.move(place)
+            lots[lot.id] = lot
+            uow.warehouse.add(lot)
+        for line, good in returned:
+            lot = lots[line.lot.lot_id]
+            uow.writeoffs.add(WriteOffEntry.for_lot(
+                lot,
+                kind="return",
+                quantity=good,
+                name=line.name,
+                reason=return_writeoff_reason(request.number),
+                # the request number, like the issue row's basis: the lot's «Откуда» nets the return against the issue
+                purpose=request.number,
+                author=command.actor.name,
+                actor_id=command.actor.id,
+                actor_name=command.actor.name,
+                occurred_at=command.now,
+                remaining_after=lot.balance,
+                source_key=f"fulfillment-return:{line.id}:v{request.version}",
+            ))
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.returned_to_stock", command.actor, command.now, {
+            "returned_good": _display_number(sum((Decimal(line.returned_good) for line in command.lines), Decimal("0"))),
+            "defective_returned": _display_number(
+                sum((Decimal(line.defective_returned) for line in command.lines), Decimal("0"))),
+            "defective_missing": _display_number(
+                sum((Decimal(line.defective_missing) for line in command.lines), Decimal("0"))),
+            "lines": [
+                {"line_id": str(line.line_id), "name": original_by_id[line.line_id].name,
+                 "returned_good": _display_number(Decimal(line.returned_good)),
+                 "defective_returned": _display_number(Decimal(line.defective_returned)),
+                 "defective_missing": _display_number(Decimal(line.defective_missing))}
+                for line in command.lines
+            ],
+            "status": updated.status.value,
         }, uow)
         uow.commit()
         return updated

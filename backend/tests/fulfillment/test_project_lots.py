@@ -344,13 +344,11 @@ def test_off_book_line_mark_unmark_and_return_refuses_good_back(api):
         f"/api/issues/{request['id']}/ready", json={"version": request["version"], "handout_location": "Полка 1"},
     ).json()["request"]
     request = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"], **RECEIVED}).json()["request"]
-    request = client.post(
-        f"/api/issues/{request['id']}/returned", json={"version": request["version"], "return_location": "Возврат"},
-    ).json()["request"]
-    good_back = client.post(f"/api/issues/{request['id']}/complete-return", json={
+    assert request["status"] == "Готово"  # a full issue closes the kit; the return is one step
+    good_back = client.post(f"/api/issues/{request['id']}/return-to-stock", json={
         "version": request["version"], "lines": [{"line_id": request["lines"][0]["id"], "returned_good": "1"}],
     })
-    defect_only = client.post(f"/api/issues/{request['id']}/complete-return", json={
+    defect_only = client.post(f"/api/issues/{request['id']}/return-to-stock", json={
         "version": request["version"], "lines": [{"line_id": request["lines"][0]["id"], "defective_returned": "1"}],
     })
 
