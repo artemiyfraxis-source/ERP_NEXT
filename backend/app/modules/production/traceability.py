@@ -11,6 +11,7 @@ from typing import Iterable, Sequence
 from uuid import UUID, uuid4
 
 from .domain import ProductionValidationError
+from .instrument_validity import is_expired
 
 
 BOX_NUMBER = re.compile(r"^(\d{6})-?(\d)$")
@@ -928,12 +929,7 @@ class MeasurementInstrument:
             raise ProductionValidationError(f"{label} {self.inventory_number} не используется")
         if not self.verification_number or not self.verification_number.strip() or self.verified_at is None or self.verification_due is None:
             raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} не подтверждена")
-        due = self.verification_due
-        if due.tzinfo is None and moment.tzinfo is not None:
-            due = due.replace(tzinfo=moment.tzinfo)
-        elif due.tzinfo is not None and moment.tzinfo is None:
-            due = due.replace(tzinfo=None)
-        if due < moment:
+        if is_expired(self.verification_due, moment):  # включительно по московской дате: instrument_validity
             raise ProductionValidationError(f"{evidence} {label} {self.inventory_number} истекла")
 
 

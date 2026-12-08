@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { failureText, referencesApi, type InstrumentCategory, type InstrumentKind, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
+import { failureText, referencesApi, type InstrumentCategory, type InstrumentKind, type MatingStatus, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
 import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, previousNumbers } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
+import type { Tone } from "./statusTone";
 
 /* «База данных · Средства измерений» — единственный реестр СИ (ОТК-1, 27.11.2026): вкладка «ОТК → Средства измерения»
    влита сюда. Добавление прибора и общей принадлежности, этикетки, цвет «Поверка до». Один плоский список: вида
@@ -15,17 +16,21 @@ const tableKey = "reference-instruments-v3";
 
 const isShared = (item: ProductionInstrument) => item.kind === "Принадлежность" && item.parent_id === null;
 
+/* Срок и статус считает сервер по московской дате («до» включительно): ни часы браузера, ни хранимый текст
+   статуса в этом не участвуют. */
+const dueWords = { expired: "Просрочена", soon: "До 30 дней" } as const;
+
 function DueDate({ item }: { item: ProductionInstrument }) {
   if (instrumentCategory(item) === "ВО" || !item.verification_due) return <>—</>;
-  const due = new Date(item.verification_due.slice(0, 10) + "T00:00:00Z");
-  const today = new Date();
-  const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-  const remaining = (due.getTime() - todayUtc) / 86_400_000;
-  const warning = remaining < 0 ? "Просрочена" : remaining <= 30 ? "До 30 дней" : "";
-  return <span title={[formatDay(item.verification_due), warning].filter(Boolean).join(" · ")} className={`instrument-due ${remaining < 0 ? "is-overdue" : warning ? "is-soon" : ""}`}>
+  const warning = item.validity === "expired" || item.validity === "soon" ? dueWords[item.validity] : "";
+  return <span title={[formatDay(item.verification_due), warning].filter(Boolean).join(" · ")} className={`instrument-due ${item.validity === "expired" ? "is-overdue" : warning ? "is-soon" : ""}`}>
     {formatDay(item.verification_due)}{warning && <> · <small>{warning}</small></>}
   </span>;
 }
+
+const shownStatus = (item: ProductionInstrument) => item.display_status ?? item.status;
+const statusTones: Record<string, Tone> = { "Просрочена": "danger", "До 30 дней": "warning" };
+const resourceWords: Partial<Record<MatingStatus, string>> = { exhausted: "Ресурс исчерпан", warning: "Ресурс почти исчерпан" };
 
 const columns: DataColumn<InstrumentRow>[] = ([
   // После перенумерации (04.12.2026) прежний номер — своим столбцом («ВО.012» | «СИ.045»), не второй строкой под новым.
@@ -41,13 +46,18 @@ const columns: DataColumn<InstrumentRow>[] = ([
   { key: "parentFull", title: "Прибор", value: (item) => item.parentLabel, hidden: true, export: true },
   { key: "doc_designation", title: "Обозн.", hint: "Обозначение для документов", value: (item) => item.doc_designation, width: 96, hidden: true, export: true },
   // Категория полностью (владелец 04.12.2026): сокращение — только приставка инвентарного номера.
-  { key: "category", title: "Категория", value: (item) => instrumentCategoryTitles[instrumentCategory(item)], filter: true, width: 236 },
+  { key: "category", title: "Категория", value: (item) => instrumentCategoryTitles[instrumentCategory(item)], filter: true, width: 132 },
   { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
   { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 132 },
-  { key: "status", title: "Статус", value: (item) => item.status, filter: true, width: 144,
-    render: (item) => <StatusChip status={item.status} title={item.status}>{item.status === "Поверка не подтверждена" ? "Не подтверждена" : item.status}</StatusChip> },
+  { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по московской дате, «до» включительно",
+    value: (item) => shownStatus(item), filter: true, width: 144,
+    render: (item) => <StatusChip status={shownStatus(item)} tone={statusTones[shownStatus(item)]} title={item.status}>{shownStatus(item) === "Поверка не подтверждена" ? "Не подтверждена" : shownStatus(item)}</StatusChip> },
+  { key: "mating_status", title: "Ресурс", hint: "Ресурс сочленений по худшей стороне: «Ресурс исчерпан» — заменить",
+    value: (item) => (item.mating_status ? resourceWords[item.mating_status] ?? "" : ""), filter: true, width: 148,
+    render: (item) => item.mating_status === "exhausted" || item.mating_status === "warning"
+      ? <StatusChip status={resourceWords[item.mating_status]} tone={item.mating_status === "exhausted" ? "danger" : "warning"} /> : <>—</> },
   { key: "files", title: "Файлы", value: (item) => item.files?.length
     ? `${item.files.length}${item.files.some((file) => file.kind === "Паспорт") ? " · паспорт" : ""}` : "—", width: 112 },
   { key: "manufacturer", title: "Производитель", value: (item) => item.manufacturer, filter: true, hidden: true, export: true },
@@ -61,10 +71,18 @@ const columns: DataColumn<InstrumentRow>[] = ([
 }));
 
 // Only offer a status that exists in the registry; unused instruments are not written-off instruments.
-const statusPresets = [
-  ["Действует", "В работе"], ["На поверке", "На поверке"], ["Списан", "Списаны"],
-  ["Не используется", "Не используется"], ["Поверка не подтверждена", "Поверка не подтверждена"],
-] as const;
+// «В работе» — действующие, не просроченные (в том числе «До 30 дней»); просроченные — своим пресетом.
+const working = new Set(["Действует", "До 30 дней"]);
+const statusPresets: [string, string, (item: ProductionInstrument) => boolean][] = [
+  ["В работе", "В работе", (item) => working.has(shownStatus(item))],
+  ["Просрочена", "Просрочены", (item) => shownStatus(item) === "Просрочена"],
+  ["До 30 дней", "До 30 дней", (item) => shownStatus(item) === "До 30 дней"],
+  ["На поверке", "На поверке", (item) => shownStatus(item) === "На поверке"],
+  ["Списан", "Списаны", (item) => shownStatus(item) === "Списан"],
+  ["Не используется", "Не используется", (item) => shownStatus(item) === "Не используется"],
+  ["Поверка не подтверждена", "Поверка не подтверждена", (item) => shownStatus(item) === "Поверка не подтверждена"],
+  ["exhausted", "Ресурс исчерпан", (item) => item.mating_status === "exhausted"],
+];
 
 type Opened = { record: ProductionInstrument | null; kind: InstrumentKind; parentId: string | null; category?: InstrumentCategory };
 
@@ -156,8 +174,8 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     filter: true, remove: removal.removeOf(name),
   }));
   const presets: DataPreset<InstrumentRow>[] = statusPresets
-    .filter(([status]) => instruments.some((row) => String(row.status) === status))
-    .map(([status, label]) => ({ label, test: (row) => String(row.status) === status }));
+    .filter(([, , test]) => instruments.some(test))
+    .map(([, label, test]) => ({ label, test }));
   // Этикетки печатает тот, кто ведёт реестр (право правки «ОТК»), как и раньше в ОТК.
   const labelActions = canEditIdentity ? {
     bulkActions: [{ label: "Печать выбранных этикеток", run: (items: InstrumentRow[]) => setLabels([...items]) }],
