@@ -782,7 +782,8 @@ def production_registry(
             found = archives[key]
             parts: dict[str, tuple[int, datetime | None]] = {}
             if found.total and hit is not None:
-                parts = found.parts(date_from, date_to) if hit.key == key else {}
+                # Номер изделия задания — архив КБ не показываем: в карточке тоже только это изделие.
+                parts = found.parts(date_from, date_to) if hit.key == key and hit.serial_id is None else {}
             elif matches.get(key) == "all":
                 parts = found.parts(date_from, date_to)
             elif matches.get(key) == "numbers":

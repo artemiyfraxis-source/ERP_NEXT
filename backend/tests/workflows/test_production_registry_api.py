@@ -369,7 +369,8 @@ def test_archive_items_follow_the_kb_serials_in_counts_card_order_and_search(pro
 
     # Поиск по номеру изделия задания и по архивному — только КБ1 (не КБ2), в карточке — одно изделие.
     number = passport["product"]["factory_number"]
-    assert [entry["item"] for entry in client.get("/api/production/registry", params={"q": number}).json()["groups"]] == ["КБ1"]
+    exact = client.get("/api/production/registry", params={"q": number}).json()["groups"]
+    assert [(entry["item"], entry["archive"]) for entry in exact] == [("КБ1", 0)]
     by_serial = _card_rows(client, project, "КБ1", q=number)
     assert by_serial["shown"] == 1 and by_serial["rows"][0]["factory_number"] == number
     assert by_serial["rows"][0]["archive"] is False
