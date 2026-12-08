@@ -28,6 +28,9 @@ from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
 from tests.workflows.test_project_supply import _line, _request
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 
 NOW = datetime(2026, 10, 5, 12, 0)
 
@@ -149,7 +152,7 @@ def test_supply_counts_partial_off_book_once_and_does_not_order_it_again(api, mo
         })
         assert ready.status_code == 200, ready.text
         request = ready.json()["request"]
-        handed = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"]})
+        handed = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"], **RECEIVED})
         assert handed.status_code == 200, handed.text
 
     response = client.get("/api/techcards/kitsets/728К.2/supply")
@@ -302,7 +305,7 @@ def test_off_book_for_the_whole_project_then_issue_writes_nothing_to_writeoffs(a
         f"/api/issues/{request['id']}/ready", json={"version": request["version"], "handout_location": "Полка 1"},
     ).json()["request"]
     sheet = client.get(f"/api/issues/{request['id']}/print").json()["sheet"]
-    issued = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"]})
+    issued = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"], **RECEIVED})
 
     assert issued.status_code == 200, issued.text
     off_book_line = item_lines(issued.json()["request"])[0]
@@ -340,7 +343,7 @@ def test_off_book_line_mark_unmark_and_return_refuses_good_back(api):
     request = client.post(
         f"/api/issues/{request['id']}/ready", json={"version": request["version"], "handout_location": "Полка 1"},
     ).json()["request"]
-    request = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"]}).json()["request"]
+    request = client.post(f"/api/issues/{request['id']}/issue", json={"version": request["version"], **RECEIVED}).json()["request"]
     request = client.post(
         f"/api/issues/{request['id']}/returned", json={"version": request["version"], "return_location": "Возврат"},
     ).json()["request"]

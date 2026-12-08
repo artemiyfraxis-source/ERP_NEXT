@@ -13,6 +13,7 @@ from app.modules.fulfillment.application import (
     ConcurrentFulfillmentUpdate,
     CreateFulfillmentCommand,
     MarkReadyCommand,
+    IssueCommand,
     VersionedFulfillmentCommand,
     bind_lot,
     complete_kit,
@@ -20,7 +21,7 @@ from app.modules.fulfillment.application import (
     issue_fulfillment,
     mark_ready,
 )
-from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentValidationError
+from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentValidationError, Receiver
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError, WriteOffEntry
 from app.modules.warehouse.infrastructure import WriteOffEntryRow
@@ -30,6 +31,7 @@ from tests.factories import Actor
 
 ACTOR = Actor(name="Кладовщик", department="Склад")
 NOW = datetime(2026, 9, 29, 11, 30)
+RECEIVER = Receiver.of("Мастер Иванов")
 
 
 def lot(grn: str, quantity: str) -> StockLot:
@@ -98,7 +100,7 @@ def ready_request(factory):
 def test_issue_writes_one_writeoff_row_per_position_with_the_lot_remainder(factory):
     ready, lot_a, lot_b = ready_request(factory)
 
-    issued = issue_fulfillment(VersionedFulfillmentCommand(ready.id, ready.version, ACTOR, NOW), factory())
+    issued = issue_fulfillment(IssueCommand(ready.id, ready.version, ACTOR, NOW, RECEIVER), factory())
 
     rows = journal(factory)
     assert [(row.grn, row.name, row.quantity, row.remaining_after) for row in rows] == [
@@ -126,12 +128,12 @@ def test_issue_writes_one_writeoff_row_per_position_with_the_lot_remainder(facto
 
 def test_a_repeated_issue_adds_no_writeoff_rows(factory):
     ready, _, _ = ready_request(factory)
-    issued = issue_fulfillment(VersionedFulfillmentCommand(ready.id, ready.version, ACTOR, NOW), factory())
+    issued = issue_fulfillment(IssueCommand(ready.id, ready.version, ACTOR, NOW, RECEIVER), factory())
 
     with pytest.raises(ConcurrentFulfillmentUpdate):
-        issue_fulfillment(VersionedFulfillmentCommand(ready.id, ready.version, ACTOR, NOW), factory())
+        issue_fulfillment(IssueCommand(ready.id, ready.version, ACTOR, NOW, RECEIVER), factory())
     with pytest.raises(FulfillmentValidationError):
-        issue_fulfillment(VersionedFulfillmentCommand(issued.id, issued.version, ACTOR, NOW), factory())
+        issue_fulfillment(IssueCommand(issued.id, issued.version, ACTOR, NOW, RECEIVER), factory())
 
     assert len(journal(factory)) == 3
 
