@@ -129,7 +129,7 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
       const items: CorrectionBody[] = toSend.map((row) => ({ parameter: row.key, case: "machine" as const,
         measured: measured[row.key].trim(), seen: mm(row.written!),
         // The PLC correction shown with the measurement: the server refuses a repeat over a changed one.
-        ...(row.length && lengthNow !== null ? { seen_correction: control.length_correction!.value } : {}) }));
+        ...(row.length && lengthNow !== null && control.length_correction?.value ? { seen_correction: control.length_correction.value } : {}) }));
       const answer = await machineControlApi.correctBatch(inventory, items);
       const out: { tone: "ok" | "danger"; text: string }[] = [];
       for (const [index, item] of items.entries()) {
