@@ -115,9 +115,9 @@ export interface TransferChoice {
   /** Маркировка из ЭТК: режим и текст (null — неизвестно). */
   marking_mode?: "none" | "edges" | "full" | null;
   marking_text?: string | null;
-  /** Зачистка начала и конца по ЭТК, мм (null — не задана). */
-  strip_front_mm?: number | null;
-  strip_back_mm?: number | null;
+  /** Зачистка начала и конца по ЭТК, мм, строкой как у сервера («5», «6.5»; null — не задана). */
+  strip_front_mm?: string | null;
+  strip_back_mm?: string | null;
 }
 
 /** Монтажный провод для «Провод вручную»: Ø жилы из базы проводов, есть ли записанная настройка на этом станке. */
@@ -196,6 +196,9 @@ export interface CorrectionBody {
   measured?: string;
   /** Значение станка, которое показал предпросмотр, мм: на станке уже другое — сервер откажет (409). */
   seen?: string;
+  /** Длина: поправка длины станка (D54), которую карточка показывала при замере; на станке уже другая — сервер откажет
+   *  (409): тот же замер не должен поправить длину дважды. */
+  seen_correction?: string;
   note?: string;
 }
 

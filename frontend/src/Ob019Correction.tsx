@@ -61,8 +61,11 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     if (polledLengthCommand && polledLengthCommand !== lengthCommand) setLengthCommand(polledLengthCommand);
   }, [polledLengthCommand, lengthCommand]);
   const correctionPending = !!correctionCommand && ["queued", "taken"].includes(correctionCommand.status);
+  // Applied («done») or maybe applied («unknown»: the answer was lost) — the measurement is spent either way: the PLC
+  // may already hold the new correction, and the same measurement sent again would correct the length twice.
+  const lengthUnknown = correctionCommand?.status === "unknown";
   useEffect(() => {
-    if (correctionCommand?.status === "done") setMeasured((current) => ({ ...current, length_mm: "" }));
+    if (correctionCommand?.status === "done" || correctionCommand?.status === "unknown") setMeasured((current) => ({ ...current, length_mm: "" }));
   }, [correctionCommand?.id, correctionCommand?.status]);
 
   const stored = (key: string) => control.offsets.find((item) => item.key === key);
@@ -80,7 +83,11 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     const planRow = plan?.rows.find((item) => item.key === key);
     const base = planRow ? (planRow.offset === null ? null : decimal(planRow.nominal))
       : written === null ? null : written - (decimal(stored(key)?.offset) ?? 0);
-    const equal = got !== null && written !== null && sameSize(got, written);
+    const storedOffset = length ? 0 : decimal(stored(key)?.offset) ?? 0;
+    const same = got !== null && written !== null && sameSize(got, written);
+    // The strip came out as the machine holds it: the right offset is 0 (offset = W − M). With a stored offset left
+    // from another wire the row still goes — the server takes the offset back to 0; with none there is nothing to send.
+    const equal = same && (length || Math.abs(storedOffset) < 0.005);
     let say: ReactNode = "";
     let mute = true;
     let problem = "";
@@ -91,6 +98,7 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     else if (got !== null && written !== null) {
       mute = equal;
       if (equal) say = "совпадает — без поправки";
+      else if (same) say = `совпадает; поправка станка ${signed(storedOffset)} будет снята${base === null ? "" : `, следующая запись ${mm(Math.max(base, 0))}`}`;
       else if (length) {
         const now = lengthNow ?? 0;
         say = <>Станок сам пересчитает поправку длины (сейчас <span className="tnum">{signed(now)}</span> мм); длина
@@ -119,7 +127,9 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     setResults([]);
     try {
       const items: CorrectionBody[] = toSend.map((row) => ({ parameter: row.key, case: "machine" as const,
-        measured: measured[row.key].trim(), seen: mm(row.written!) }));
+        measured: measured[row.key].trim(), seen: mm(row.written!),
+        // The PLC correction shown with the measurement: the server refuses a repeat over a changed one.
+        ...(row.length && lengthNow !== null ? { seen_correction: control.length_correction!.value } : {}) }));
       const answer = await machineControlApi.correctBatch(inventory, items);
       const out: { tone: "ok" | "danger"; text: string }[] = [];
       for (const [index, item] of items.entries()) {
@@ -215,8 +225,8 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     </div>
     {(results.length > 0 || lengthFeedback) && <div className="trial-foot">
       {results.map((item) => <span key={item.text} className={item.tone === "ok" ? "tone-ok" : "tone-danger"} role="status">{item.text}</span>)}
-      {lengthFeedback && <span className={`tone-${lengthFeedback.tone}`} role="status">
-        Поправка длины: {lengthFeedback.text}
+      {lengthFeedback && <span className={`tone-${lengthUnknown ? "warn" : lengthFeedback.tone}`} role="status">
+        Поправка длины: {lengthUnknown ? "результат неизвестен — проверьте поправку станка, отрежьте 1 шт и перемерьте" : lengthFeedback.text}
         {correctionCommand?.status === "done" && correctionCommand.length_correction_after != null
           && `. Поправка станка: ${correctionCommand.length_correction_after} мм`}
       </span>}
