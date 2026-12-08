@@ -53,9 +53,10 @@ class PhysicalAllocation:
 
 
 class AllocationResolver(Protocol):
-    def validate(self, task, allocation: PhysicalAllocation) -> tuple[str, ...] | None:
-        """Check the pinned ETK, exact physical catalog and site in the same transaction; the warnings of a valid
-        allocation (a machine position without a unit when the site has none of its models)."""
+    def validate(self, task, allocation: PhysicalAllocation, *, allow_missing: bool = False) -> tuple[str, ...] | None:
+        """Check the pinned ETK, exact physical catalog and site in the same transaction. `allow_missing` (only a caller
+        that shows warnings): a machine position without a unit passes when the site has none of its models, and the
+        warning is returned."""
         ...
 
     def assert_legacy_available(self, resource, window, *, excluding=()) -> None:

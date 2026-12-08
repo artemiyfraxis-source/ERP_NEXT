@@ -272,15 +272,16 @@ class SqlAlchemyProductionResourceContext:
             raise ResourceConflict(SITE_UNKNOWN)
         return next(iter(sites))
 
-    def validate(self, task, allocation):
-        """Warnings of a valid allocation. A machine position left without a unit is refused while the task's site has
-        an operational unit of one of its models; when it has none (РЗ-0035 Cat5e: the ETK names ОБ.094/ОБ.095, the
-        site has neither), the work is assigned without a machine and a warning says so (owner 29.10: warn, don't
-        refuse, while the shop tests the ERP)."""
+    def validate(self, task, allocation, *, allow_missing=False):
+        """Warnings of a valid allocation. Every machine position of the ETK needs its unit. Only a caller that shows
+        warnings passes `allow_missing`: then a position without a unit passes while the task's site has no operational
+        unit of any of its models (РЗ-0035 Cat5e: the ETK names ОБ.094/ОБ.095, the site has neither) and a warning says
+        «назначено без станка» (owner 29.10: warn, don't refuse, while the shop tests the ERP); a unit on the site
+        still has to be chosen."""
         operation = task.operation(allocation.operation_id)
         requirements = {position: models for position, models in self.requirements(task, operation).items() if models}
         selected = {item.etk_position: item.machine_id for item in allocation.machines}
-        if not selected.keys() <= requirements.keys():
+        if (not selected.keys() <= requirements.keys()) if allow_missing else selected.keys() != requirements.keys():
             raise ResourceConflict("Явно выберите физический станок каждой машинной операции ЭТК")
         catalog = self.catalog()
         machines = {str(item.id): item for item in catalog}

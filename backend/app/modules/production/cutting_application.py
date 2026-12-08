@@ -364,7 +364,7 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
             task = uow.production.get(member.task_id)
             _, plan = assign_task(AssignProductionCommand(task_id=task.id, expected_version=task.version,
                 operation_id=member.operation_id, operator_ids=tuple(operator_ids), requested_start=cursor,
-                actor=actor, now=now, machine_bindings=bindings.get(member.operation_id)), uow)
+                actor=actor, now=now, machine_bindings=bindings.get(member.operation_id), allow_missing_machine=True), uow)
             cursor = plan.finish
             # Only the machine warnings («нет станка … — назначено без станка»); planning notes stay on the rows.
             for text in plan.warnings:
@@ -449,6 +449,51 @@ def _bound_units(uow, operation_ids):
         ResourceAllocationMemberRow.operation_id.in_(tuple(operation_ids)), ResourceAllocationMemberRow.current.is_(True))
     return {str(value) for value in uow.session.scalars(select(ResourceAllocationMachineRow.machine_id).where(
         ResourceAllocationMachineRow.allocation_id.in_(allocations)))}
+
+
+def _without_machine(uow, operation_ids):
+    """PFs among these whose current allocation binds no machine (an assignment «без станка»)."""
+    from sqlalchemy import select
+
+    from .resource_assignment_infrastructure import ResourceAllocationMachineRow, ResourceAllocationMemberRow
+
+    if not operation_ids:
+        return set()
+    current = set(uow.session.execute(select(ResourceAllocationMemberRow.operation_id, ResourceAllocationMemberRow.allocation_id)
+        .where(ResourceAllocationMemberRow.operation_id.in_(tuple(operation_ids)), ResourceAllocationMemberRow.current.is_(True))))
+    bound = set(uow.session.scalars(select(ResourceAllocationMachineRow.allocation_id).where(
+        ResourceAllocationMachineRow.allocation_id.in_({allocation for _, allocation in current}))))
+    machined = {operation for operation, allocation in current if allocation in bound}
+    return {operation for operation, _ in current} - machined
+
+
+def _machine_warnings(active, uow):
+    """«КБ9, КБ12, КБ15: назначено без станка (в ЭТК — ОБ.094, ОБ.095)» — read from the allocations, not stored: an
+    assigned КБ whose current allocation has no machine while its ETK needs one (assigned with `allow_missing`, the site
+    had no unit of the ETK's models). Shown on the group card until a machine is bound."""
+    from .resource_assignments import NO_MACHINE
+    from .resource_claims import ResourceConflict
+
+    resolver = _resolver(uow)
+    assigned = [row for row in active if row["operator_ids"]]
+    if resolver is None or not assigned or getattr(uow, "session", None) is None:
+        return []
+    bare = {str(value) for value in _without_machine(uow, [UUID(row["operation_id"]) for row in assigned])}
+    by_text = {}
+    for row in assigned:
+        if row["operation_id"] not in bare:
+            continue
+        task = uow.production.get(UUID(row["task_id"]))
+        try:
+            models = set().union(*resolver.requirements(task, task.operation(UUID(row["operation_id"]))).values())
+        except (ResourceConflict, ValueError, KeyError):
+            continue  # an ETK that cannot be read is «machines_error» of the assign window, not this line
+        if not models:
+            continue  # the ETK needs no machine: nothing is missing
+        catalog = resolver.catalog()
+        families = ", ".join(sorted(filter(None, (resolver.family_label(model, catalog) for model in models))))
+        by_text.setdefault(NO_MACHINE + (f" (в ЭТК — {families})" if families else ""), []).append(row["item"])
+    return [f"{', '.join(dict.fromkeys(items))}: {text}" for text, items in by_text.items()]
 
 
 def split_group(group_id, version, member_ids, actor, now, uow, *, cancel=False):
@@ -1222,7 +1267,8 @@ def describe_group(group, uow):
             "membership_frozen": group.state == "frozen", "rows": rows,
             **common_assignment(active),
             "planned_start": min(starts) if starts else None, "planned_finish": max(finishes) if finishes else None,
-            "norm_seconds": sum(row["norm_seconds"] for row in active)}
+            "norm_seconds": sum(row["norm_seconds"] for row in active),
+            "machine_warnings": _machine_warnings(active, uow)}
     if group.recipe_version == BATCH_RECIPE_VERSION:
         view.update(_batch_view(group, members, rows, uow))
     return view

@@ -230,7 +230,7 @@ class Resolver:
     def site(self, task, operator_ids, machine_sites=()):
         return self.units[0].site
 
-    def validate(self, task, allocation):
+    def validate(self, task, allocation, *, allow_missing=False):
         pass
 
     def assert_legacy_available(self, resource, window, *, excluding=()):
@@ -412,6 +412,16 @@ def test_no_active_unit_of_the_etk_models_on_the_site_assigns_with_a_warning(pro
                                                                                ResourceAllocationMemberRow)
         assert db.scalars(select(ResourceAllocationMemberRow).where(ResourceAllocationMemberRow.current.is_(True))).all()
         assert not db.scalars(select(ResourceAllocationMachineRow)).all()
+    # The card's line is read from the allocations, not kept from the POST: it is there on every load and after a
+    # re-assign of the same operator (no new allocation, no new warning in that answer).
+    derived = ["КБ1, КБ2, КБ3: назначено без станка"]
+    assert response.json()["group"]["machine_warnings"] == derived
+    [listed] = [item for item in groups(client) if item["id"] == group["id"]]
+    assert listed["machine_warnings"] == derived
+    again = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": listed["version"], "operator_ids": [str(operator)]})
+    assert again.status_code == 200, again.text
+    assert again.json()["group"]["machine_warnings"] == derived
 
 
 def test_a_unit_of_the_etk_models_on_the_site_must_still_be_chosen(production_api):
@@ -429,7 +439,7 @@ def test_a_resource_conflict_reaches_the_master_with_its_own_text(production_api
     from app.modules.production.resource_claims import ResourceConflict
 
     class Busy(Resolver):
-        def validate(self, task, allocation):
+        def validate(self, task, allocation, *, allow_missing=False):
             raise ResourceConflict("Станок ОБ.019 занят другим заданием")
 
     client, operator = production_api

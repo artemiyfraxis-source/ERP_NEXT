@@ -156,7 +156,9 @@ class SqlAlchemyProductionResources:
         self.session.flush()
         self.tasks.pop(task_id, None)
 
-    def ensure_assignment(self, task, operation_id, operator_ids, machines=None, *, crew=False):
+    def ensure_assignment(self, task, operation_id, operator_ids, machines=None, *, crew=False, allow_missing=False):
+        """`allow_missing` — the caller shows warnings: a machine position without a unit passes when the site has no
+        unit of its models («назначено без станка», `take_warnings`); otherwise it is refused as before."""
         from .cutting_infrastructure import SqlAlchemyCuttingRepository
         SqlAlchemyCuttingRepository(self.session).assert_standalone(operation_id)
         if not operator_ids:
@@ -172,7 +174,8 @@ class SqlAlchemyProductionResources:
                 return
             # Empty means positively validated manual work, never the first matching machine.
             machines = ()
-        self.configure(task, PhysicalAllocation(task.id, operation_id, tuple(operator_ids), tuple(machines), crew=crew))
+        self.configure(task, PhysicalAllocation(task.id, operation_id, tuple(operator_ids), tuple(machines), crew=crew),
+                       allow_missing=allow_missing)
 
     def _machines(self, allocation_id):
         """[{etk_position, machine_id: canonical unit UUID}] of an allocation, by ETK position."""
@@ -193,7 +196,7 @@ class SqlAlchemyProductionResources:
             ResourceSessionMemberRow.member_id == member_id, ResourceSessionMemberRow.closed.is_(False),
         )))
 
-    def configure(self, task, allocation: PhysicalAllocation):
+    def configure(self, task, allocation: PhysicalAllocation, *, allow_missing=False):
         """Explicit new allocation only. Completed allocations remain as execution provenance."""
         self.acquire()
         if task.id != allocation.task_id:
@@ -201,7 +204,10 @@ class SqlAlchemyProductionResources:
         operation = task.operation(allocation.operation_id)
         if not set(allocation.operator_ids).issubset(operation.operator_ids):
             raise ResourceConflict("Сотрудники не назначены на операцию")
-        self.warnings.extend(self.resolver.validate(task, allocation) or ())
+        if allow_missing:
+            self.warnings.extend(self.resolver.validate(task, allocation, allow_missing=True) or ())
+        else:
+            self.resolver.validate(task, allocation)
         from .infrastructure import ProductionWorkSessionRow
         legacy_work = self.session.scalar(select(ProductionWorkSessionRow.id).where(
             ProductionWorkSessionRow.operation_id == operation.id,

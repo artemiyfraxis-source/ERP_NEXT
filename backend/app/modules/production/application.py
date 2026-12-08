@@ -223,6 +223,9 @@ class AssignProductionCommand:
     now: datetime
     dry: bool = False
     machine_bindings: tuple[MachineBinding, ...] | None = None
+    # The caller shows plan warnings: a machine position may stay without a unit when the site has none of its
+    # models («назначено без станка»); otherwise refused (409) as before.
+    allow_missing_machine: bool = False
 
 
 @dataclass(frozen=True)
@@ -238,6 +241,7 @@ class AssignShareCommand:
     now: datetime
     remove: bool = False
     machine_bindings: tuple[MachineBinding, ...] | None = None
+    allow_missing_machine: bool = False  # as AssignProductionCommand
 
 
 @dataclass(frozen=True)
@@ -588,9 +592,10 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
     uow.production.add(updated)
     resources = getattr(uow, "resources", None)
     if resources is not None:
-        resources.ensure_assignment(updated, operation.id, command.operator_ids, command.machine_bindings, crew=True)
+        resources.ensure_assignment(updated, operation.id, command.operator_ids, command.machine_bindings, crew=True,
+                                    allow_missing=command.allow_missing_machine)
         # «нет станка модели из ЭТК на площадке — назначено без станка»: a warning, not a refusal (owner 29.10).
-        if taken := (resources.take_warnings() if hasattr(resources, "take_warnings") else ()):
+        if command.allow_missing_machine and (taken := resources.take_warnings()):
             plan = replace(plan, warnings=(*plan.warnings, *taken))
     _audit(updated, "production.assigned", command.actor, command.now, {
         "operation_id": str(operation.id),
@@ -720,8 +725,9 @@ def assign_share(command: AssignShareCommand, uow: UnitOfWork) -> tuple[Producti
         )
         resources = getattr(uow, "resources", None)
         if resources is not None:
-            resources.ensure_assignment(updated, operation.id, (command.operator_id,), command.machine_bindings)
-            if taken := (resources.take_warnings() if hasattr(resources, "take_warnings") else ()):
+            resources.ensure_assignment(updated, operation.id, (command.operator_id,), command.machine_bindings,
+                                        allow_missing=command.allow_missing_machine)
+            if command.allow_missing_machine and (taken := resources.take_warnings()):
                 plan = replace(plan, warnings=(*plan.warnings, *taken))
         elif command.machine_bindings is not None:
             raise ProductionValidationError("Назначение оборудования ещё не подключено")

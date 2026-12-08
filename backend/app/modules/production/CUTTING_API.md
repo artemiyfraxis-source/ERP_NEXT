@@ -283,8 +283,12 @@ Actions:
   assigned without machines; a machine position is left without a unit only when the site has no operational unit of
   any model the ETK allows there (РЗ-0035 Cat5e, 08.12; owner 29.10 «warn, don't refuse» while the shop tests) — the
   answer `{group, warnings}` then carries «КБ9: Операция ЭТК №1: на площадке ЦАР нет действующего станка ОБ.094,
-  ОБ.095 из ЭТК — назначено без станка» and the card shows it; with such a unit on the site it is still 409
-  «Явно выберите физический станок…». Explicit `machine_bindings` of a row win. Group start compares the SET of bound machines
+  ОБ.095 из ЭТК — назначено без станка»; with such a unit on the site it is still 409 «Явно выберите физический
+  станок…». The relaxation is opt-in (`ensure_assignment(allow_missing=True)`) for callers that show warnings: this
+  group assign, single assign/share, board assign/move/restore (`warnings`), autoplan apply (`warnings`);
+  auto-schedule and the queue's «Готово» keep the 409. Every group view carries `machine_warnings` — «КБ9, КБ12:
+  назначено без станка (в ЭТК — ОБ.094, ОБ.095)», read from the current allocations (no machine while the ETK needs
+  one), not stored — and the card shows them. Explicit `machine_bindings` of a row win. Group start compares the SET of bound machines
   of the bound КБ only. The screen asks for a machine only when the group names a machine model and options exist.
 
 Coax stays strict: a PF holding `coaxCut`/`coaxCutTut` always takes the strict recipe (v1/v2), whatever else it holds;

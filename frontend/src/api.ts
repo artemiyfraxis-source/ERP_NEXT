@@ -4613,7 +4613,7 @@ export const productionApi = {
     body: JSON.stringify(payload),
   }),
   autoplanApply: (payload: AutoplanRequest & { items: Array<{ task_id: string; operation_id: string; operator_id: string; machine_bindings?: ProductionMachineBinding[] }>; fingerprint: string }) =>
-    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }>; before?: BoardWindowBefore[] }>("/api/production/autoplan/apply", {
+    api<{ applied: number; tasks: Array<{ id: string; number: string; version: number }>; created: Array<{ id: string; number: string }>; before?: BoardWindowBefore[]; warnings?: string[] }>("/api/production/autoplan/apply", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
