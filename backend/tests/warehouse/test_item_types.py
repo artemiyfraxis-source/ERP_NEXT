@@ -153,6 +153,58 @@ def test_rename_without_rows_or_names(warehouse_api):  # noqa: F811
     assert blank.json()["detail"] == "Нужны оба названия: что меняем и на что."
 
 
+def test_rename_of_a_listed_type_renames_it_in_the_dictionary_too(warehouse_api):  # noqa: F811
+    """STK-18: «Расходники» → «Расходные материалы» leaves no «нет в справочнике» and no old name in the list."""
+    client, _ = warehouse_api
+    client.put("/api/stock/item-types", json={"types": ["Комплектующие", "Расходники", "Провод"]})
+    _put(_lot("OLD.26.0000001", "Расходники"), _lot("OLD.26.0000002", "Расходники", warehouse="ЖУК"))
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Расходники", "target": " Расходные материалы "})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["errors"] == []
+    assert response.json()["message"] == "Тип «Расходники» → «Расходные материалы»: строк 2."
+    body = client.get("/api/stock/item-types").json()
+    assert body["types"] == ["Комплектующие", "Расходные материалы", "Провод"]  # in the old one's place
+    assert body["counts"] == {"Комплектующие": 1, "Расходные материалы": 2}
+    assert body["choices"] == ["Комплектующие", "Расходные материалы", "Провод"]
+    saved = _audit("warehouse.item_types_saved")
+    assert [json.loads(details["types"]) for _, details in saved][-1] == ["Комплектующие", "Расходные материалы", "Провод"]
+
+
+def test_rename_into_a_listed_type_drops_the_old_name_from_the_dictionary(warehouse_api):  # noqa: F811
+    client, _ = warehouse_api
+    client.put("/api/stock/item-types", json={"types": ["Лента", "Изолента", "Кабель"]})
+    _put(_lot("OLD.26.0000001", "Изолента"))
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Изолента", "target": "лента"})
+
+    assert response.json()["errors"] == []
+    assert _types_of_lots()["OLD.26.0000001"] == ("Лента", 2)
+    assert client.get("/api/stock/item-types").json()["types"] == ["Лента", "Кабель"]
+
+
+def test_rename_of_a_listed_type_without_rows_still_renames_it_in_the_dictionary(warehouse_api):  # noqa: F811
+    client, _ = warehouse_api
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Лента", "target": "Лента изоляционная"})
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "Строк с типом «Лента» на складе нет."
+    types = client.get("/api/stock/item-types").json()["types"]
+    assert "Лента" not in types and types[ITEM_TYPES_CANON.index("Лента")] == "Лента изоляционная"
+
+
+def test_rename_of_a_type_outside_the_dictionary_leaves_the_dictionary(warehouse_api):  # noqa: F811
+    client, _ = warehouse_api  # «Комплектующие» is on the stock, not in the canonical list
+
+    response = client.post("/api/stock/item-types/rename", json={"source": "Комплектующие", "target": "Соединитель"})
+
+    assert response.json()["message"] == "Тип «Комплектующие» → «Соединитель»: строк 1."
+    assert client.get("/api/stock/item-types").json()["types"] == list(ITEM_TYPES_CANON)
+    assert _audit("warehouse.item_types_saved") == []
+
+
 def test_quick_entry_writes_the_canonical_type(warehouse_api):  # noqa: F811
     client, _ = warehouse_api
 

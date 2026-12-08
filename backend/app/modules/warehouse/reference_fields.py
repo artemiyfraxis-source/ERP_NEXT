@@ -18,7 +18,9 @@ from app.shared.identity import Actor
 
 from .application import UnitOfWork, edited_unit_mass
 from .domain import LOT_ROW_FIELDS, WAREHOUSES, StockLot, WarehouseValidationError, lot_row_changes
-from .item_types import ITEM_TYPES_CANON, canonical_item_type, merge_item_types, normalize_item_types, type_key
+from .item_types import (
+    ITEM_TYPE_MAX_LENGTH, ITEM_TYPES_CANON, canonical_item_type, merge_item_types, normalize_item_types, type_key,
+)
 
 
 ITEM_TYPES_AGGREGATE = uuid5(NAMESPACE_URL, "fraxis-erp:warehouse:item-types")
@@ -277,21 +279,50 @@ def import_reference_fields(
         return _bulk_edit(matched, apply, actor, now, "импорт таблицы", uow)
 
 
+def _rename_in_dictionary(old: str, new: str, actor: Actor, now: datetime, uow: UnitOfWork) -> bool:
+    """STK-18: a type of the dictionary renamed is renamed in the dictionary too — the new name takes the old one's
+    place (or the old one just leaves, when the new name is listed already), so the renamed rows are not «нет в
+    справочнике» and the old name is no longer offered. A type outside the dictionary leaves the dictionary as it is.
+    Journaled as a save of the list; True when the dictionary changed."""
+    types = _dictionary_types(uow)
+    target = canonical_item_type(new)
+    if type_key(old) == type_key(target) or not any(type_key(item) == type_key(old) for item in types):
+        return False
+    if len(" ".join(target.split())) > ITEM_TYPE_MAX_LENGTH:
+        raise WarehouseValidationError(f"Тип длиннее {ITEM_TYPE_MAX_LENGTH} символов.")
+    if any(type_key(item) == type_key(target) for item in types):
+        renamed = [item for item in types if type_key(item) != type_key(old)]
+    else:
+        renamed = normalize_item_types([target if type_key(item) == type_key(old) else item for item in types])
+    uow.item_types.replace(renamed)
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=ITEM_TYPES_AGGREGATE, event_type="warehouse.item_types_saved",
+        actor=actor, occurred_at=now,
+        details={"types": json.dumps(renamed, ensure_ascii=False), "count": str(len(renamed)),
+                 "reason": f"переименование типа «{old}» → «{target}»"},
+    ))
+    return True
+
+
 def rename_item_type(source: str, target: str, actor: Actor, now: datetime, uow: UnitOfWork) -> BulkEditResult:
     """stock05TypeRename_: every stock row (both warehouses, zero balance too) whose ТИП is exactly `source`
-    gets `target` — through the bulk edit, so the target goes to its canonical form and every row is journaled."""
+    gets `target` — through the bulk edit, so the target goes to its canonical form and every row is journaled.
+    A listed type is renamed in the dictionary first, in the same transaction, so the rows pass its check."""
     old, new = str(source or "").strip(), str(target or "").strip()
     if not old or not new:
         raise WarehouseValidationError("Нужны оба названия: что меняем и на что.")
     with uow:
+        dictionary_changed = _rename_in_dictionary(old, new, actor, now, uow)
         edits = [
             (lot, ReferenceEdit(grn=lot.grn, package=lot.package, warehouse=lot.warehouse, fields={"item_type": new}))
             for lot in uow.warehouse.every()
             if lot.item_type.strip() == old
         ]
-        if not edits:
-            return BulkEditResult(applied=True, found=0, rows=0, changes=(), missing=(), errors=())
-        return _bulk_edit(edits, True, actor, now, f"переименование типа «{old}» → «{new}»", uow)
+        result = (_bulk_edit(edits, True, actor, now, f"переименование типа «{old}» → «{new}»", uow) if edits
+                  else BulkEditResult(applied=True, found=0, rows=0, changes=(), missing=(), errors=()))
+        if dictionary_changed and not result.rows:
+            uow.commit()  # `_bulk_edit` commits only when a row changed
+        return result
 
 
 def export_rows(uow: UnitOfWork) -> list[dict[str, str]]:

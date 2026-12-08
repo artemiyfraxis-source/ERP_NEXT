@@ -245,6 +245,38 @@ def test_owner_registry_normalizes_legal_identity_and_returns_stable_owner(stand
     assert client.post("/api/stock/material-owners", json=body).status_code == 422
 
 
+@pytest.mark.parametrize(("typed", "stored"), [
+    ("7707083893", "ИНН:7707083893"), (" 7707 083 893 ", "ИНН:7707083893"), ("500100732259", "ИНН:500100732259"),
+])
+def test_owner_by_a_bare_inn_is_the_inn_key(stand, typed, stored):
+    """STK-05: a plain 10/12-digit ИНН typed into «ИНН / юридический идентификатор» needs no «ИНН:» prefix."""
+    client, _ = stand
+    response = client.post("/api/stock/material-owners", json={"display_name": "ООО «Заказчик-Тест»", "legal_identity": typed})
+    assert response.status_code == 200, response.text
+    assert response.json()["owner"]["legal_identity"] == stored
+    prefixed = client.post("/api/stock/material-owners", json={"display_name": "Другое имя", "legal_identity": stored})
+    assert prefixed.json()["owner"] == response.json()["owner"]
+
+
+@pytest.mark.parametrize(("typed", "detail"), [
+    ("7707083894", "Проверьте ИНН владельца"),  # a bare ИНН is checked like a prefixed one
+    ("77070838", "Укажите ИНН (10 или 12 цифр) или ключ вида ОГРН:1027700132195"),
+    ("Заказчик", "Укажите ИНН (10 или 12 цифр) или ключ вида ОГРН:1027700132195"),
+])
+def test_owner_identity_that_is_neither_inn_nor_a_key_is_refused(stand, typed, detail):
+    client, _ = stand
+    response = client.post("/api/stock/material-owners", json={"display_name": "Заказчик", "legal_identity": typed})
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+
+
+def test_owner_keys_other_than_inn_stay_as_typed(stand):
+    client, _ = stand
+    response = client.post("/api/stock/material-owners", json={"display_name": "Заказчик", "legal_identity": "огрн: 1027700132195"})
+    assert response.status_code == 200, response.text
+    assert response.json()["owner"]["legal_identity"] == "ОГРН:1027700132195"
+
+
 def test_nonfinite_quantity_is_a_row_error_not_server_error(stand):
     client, _ = stand
     payload = ('{"operation_id":"' + str(uuid4()) + '","items":[{"article":"A","quantity":1e999,'

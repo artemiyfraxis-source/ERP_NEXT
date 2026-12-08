@@ -6,7 +6,7 @@ import pytest
 
 from app.main import app
 from app.modules.warehouse.domain import StockLot
-from app.modules.warehouse.scan import lot_matches, parse_scan, place_matches
+from app.modules.warehouse.scan import keyboard_twin, lot_matches, parse_scan, place_matches
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
@@ -150,3 +150,20 @@ def test_parse_and_place_rules():
     assert parse_scan("A-01").place is None and parse_scan("A-01").grn is None
     assert place_matches("12C7", "12C7B") and not place_matches("12C7B", "12C7") and not place_matches("12C7", "12C70")
     assert not place_matches("12C7", "") and not place_matches("12C7", "A-01")
+
+
+@pytest.mark.parametrize(("typed", "twin"), [
+    ("ЗЗЬю26ю000005", "PPM.26.000005"),  # STK-09: a ГРН typed with the Russian layout on
+    ("ззью26ю000005", "PPM.26.000005"),
+    ("ЗЗЬю26ю0000", "PPM.26.0000"),  # a ГРН still being typed into the search box
+    ("ЗЗЬю", "PPM."),
+    ("К?Вю26ю0000003", "R&D.26.0000003"),
+    ("1Ф4", "1A4"),  # a place
+])
+def test_keyboard_twin_reads_a_code_typed_on_the_russian_layout(typed, twin):
+    assert keyboard_twin(typed) == twin
+
+
+@pytest.mark.parametrize("typed", ["PPM.26.000005", "разъём", "ЗЗЬ", "тут 6", "Разъём SMA", "1F4", "", "12С7"])
+def test_keyboard_twin_leaves_words_latin_codes_and_lookalike_places_alone(typed):
+    assert keyboard_twin(typed) is None

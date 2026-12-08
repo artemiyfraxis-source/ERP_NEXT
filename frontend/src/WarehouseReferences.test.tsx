@@ -37,10 +37,28 @@ it("saves the dictionary as lines and renames a stock type in every row", async 
 
   fireEvent.click(screen.getAllByRole("button", { name: "Переименовать" })[1]); // «ТуТ» sorts after «Кабель»
   fireEvent.change(screen.getByLabelText("Новый тип для «ТуТ»"), { target: { value: "Термоусадочная трубка" } });
-  fireEvent.click(screen.getByRole("button", { name: "Переименовать 3 строк" }));
+  fireEvent.click(screen.getByRole("button", { name: "Переименовать 3 строки" }));
   expect(await screen.findByText("Тип «ТуТ» → «Термоусадочная трубка»: строк 3.")).toBeInTheDocument();
   expect(sent[1]).toEqual(["/api/stock/item-types/rename", { source: "ТуТ", target: "Термоусадочная трубка" }]);
   await waitFor(() => expect(onChanged).toHaveBeenLastCalledWith(expect.anything(), true));
+});
+
+it("says which rows a rename skipped and why", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/stock/item-types") return json(dictionary);
+    if (path === "/api/stock/item-types/rename") {
+      return json({ message: "Тип «ТуТ» → «Трубка»: строк 0.", rows: 0, errors: [{ warehouse: "ЦАР", grn: "OLD.1", package: "П1", error: "Тип «Трубка» не из справочника." }] });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<ItemTypesPanel onClose={() => undefined} onChanged={() => undefined} />);
+  fireEvent.click((await screen.findAllByRole("button", { name: "Переименовать" }))[1]);
+  fireEvent.change(screen.getByLabelText("Новый тип для «ТуТ»"), { target: { value: "Трубка" } });
+  fireEvent.click(screen.getByRole("button", { name: "Переименовать 3 строки" }));
+
+  expect(await screen.findByText("Тип «ТуТ» → «Трубка»: строк 0. Не переименованы (1): OLD.1 / П1 — Тип «Трубка» не из справочника.")).toHaveClass("danger-text");
 });
 
 it("previews the imported table and writes it only on the second button", async () => {
@@ -61,14 +79,33 @@ it("previews the imported table and writes it only on the second button", async 
   fireEvent.change(screen.getByLabelText("Таблица склада"), { target: { value: "ГРН\tТип\nOLD.1\tтут\nНЕТ.1\tЛента" } });
   fireEvent.click(screen.getByRole("button", { name: "Проверить" }));
 
-  expect(await screen.findByText("Изменится полей: 1 в строках: 1. Проверь и подтверди.")).toBeInTheDocument();
+  expect(await screen.findByText("Изменится 1 поле в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
   expect(screen.getByText("Не найдены на складе (1): НЕТ.1")).toBeInTheDocument();
   expect(imports).toEqual([{ apply: false, edits: [{ grn: "OLD.1", item_type: "тут" }, { grn: "НЕТ.1", item_type: "Лента" }] }]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Записать 1 изменений" }));
-  expect(await screen.findByText("Записано: 1 полей в 1 строках. Каждая правка — в журнале склада.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Записать 1 изменение" }));
+  expect(await screen.findByText("Записано: 1 поле в 1 строке. Каждая правка — в журнале склада.")).toBeInTheDocument();
   expect(imports[1].apply).toBe(true);
   expect(onApplied).toHaveBeenCalled();
+});
+
+it("counts the changes of an import in Russian plurals (STK-13)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    const change = { warehouse: "ЦАР", grn: "OLD.1", package: "", name: "A-1", column: "Тип", was: "", now: "Лента" };
+    return json(body.apply
+      ? { applied: true, rows: 2, count: 5, changes: [], missing: [], missing_count: 0, errors: [] }
+      : { applied: false, rows: 1, count: 2, missing: [], missing_count: 0, errors: [], changes: [change, { ...change, column: "Наименование" }] });
+  });
+
+  render(<StockImportPanel onClose={() => undefined} onApplied={() => undefined} />);
+  fireEvent.change(screen.getByLabelText("Таблица склада"), { target: { value: "ГРН	Тип
+OLD.1	Лента" } });
+  fireEvent.click(screen.getByRole("button", { name: "Проверить" }));
+
+  expect(await screen.findByText("Изменится 2 поля в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Записать 2 изменения" }));
+  expect(await screen.findByText("Записано: 5 полей в 2 строках. Каждая правка — в журнале склада.")).toBeInTheDocument();
 });
 
 it("says why a table cannot be checked without asking the server", async () => {

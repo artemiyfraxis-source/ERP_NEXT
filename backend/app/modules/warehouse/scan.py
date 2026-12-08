@@ -69,6 +69,24 @@ def parse_scan(code: str) -> ScanCode:
     return ScanCode(" ".join(str(code or "").split()), grn, place)
 
 
+# The start of a ГРН as the search box sees it while it is typed: «PPM.», «PPM.26.00».
+_GRN_START = re.compile(r"(R&D|[A-Z]{3})\.(\d{1,2}(\.\d{0,7})?)?")
+
+
+def keyboard_twin(query: str) -> str | None:
+    """The stock search text as if typed on the Latin layout, when only that reading is a code (STK-09): «ЗЗЬю26ю000005»
+    → «PPM.26.000005», also a ГРН still being typed («ЗЗЬю26ю0») or a place («1Ф4» → «1A4»). None for anything that
+    already reads as a code, for words («разъём») and for text with Latin letters: the search then looks for the text
+    as typed OR for its twin, the same fallback `parse_scan` uses."""
+    text = _upper(query)
+    twin = text.translate(_RUSSIAN_KEYS)
+    if not text or twin == text or re.search(r"[A-Z]", text) or _grn(text) or _place(text):
+        return None
+    if _grn(twin) or _GRN_START.fullmatch(twin) or _place(twin):
+        return twin
+    return None
+
+
 def lot_matches(code: GrnCode, grn: str, package: str) -> bool:
     return fold_key(grn) == code.grn and (not code.package or fold_key(package) == code.package)
 
