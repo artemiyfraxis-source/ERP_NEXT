@@ -739,7 +739,6 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           {canRemove && <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
         </> : undefined}
       /> : <div className="eq-split"><div className="eq-list"><DataTable
-        renderAll
         key={tab}
         label={current?.label ?? "База"}
         rows={techRows}

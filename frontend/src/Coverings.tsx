@@ -345,7 +345,6 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <DataTable
-      renderAll
       label={label}
       rows={order.rows}
       columns={[...parsedColumns, ...extraColumns]}

@@ -188,7 +188,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
         rows={rows} {...labelActions}
         columns={[...baseColumns, ...ownColumns]}
         rowKey={(item) => item.id} rowLabel={(item) => item.inventory_number || item.name}
-        onRowClick={select} renderAll loading={loading} presets={presets}
+        onRowClick={select} loading={loading} presets={presets}
         searchLabel="Найти средство измерений" searchPlaceholder="Инв. №, наименование, заводской №…"
         searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel, ...previousNumbers(item)]}
         exportName="Средства измерений"
