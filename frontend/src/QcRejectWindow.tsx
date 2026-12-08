@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageWindow } from "./PageWindow";
-import type { QcBoardGroup, QcBoardItem, QcDisposition, QcItemCard } from "./qualityApi";
+import { defectLabel, QcDefectPicker, type DefectRow } from "./QcDefectPicker";
+import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcDecisionDefect, type QcDisposition, type QcItemCard } from "./qualityApi";
 
-const OTHER = "other";
 const DISPOSITIONS: QcDisposition[] = ["Доработка", "Списание", "Использовать как есть"];
 const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Доработка": "изделие — монтажнику, после доработки снова в ОТК, все проверки заново",
@@ -10,66 +10,71 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
 
-type DefectRow = { code: string; section: string; designation?: string };
+type PlanDefectRow = { code: string; section: string; designation?: string };
 
 /** Код типового дефекта «КСВН вне нормы»: строка плана раздела 5.8 (СТО-003; раньше 4.8.16 в СТО-001); плана нет — 5.8.1. */
-export const vswrDefectCode = (defects: DefectRow[]): string =>
+export const vswrDefectCode = (defects: PlanDefectRow[]): string =>
   (defects.find((row) => row.code === "5.8.1") ?? defects.find((row) => row.section === "5.8" || row.section.startsWith("5.8."))
     ?? defects.find((row) => row.code === "4.8.16"))?.code ?? "5.8.1";
 
 /** Обозначения СТО строк через «, »; у строк без обозначения (старый ответ) — запасное. */
-export const defectStandards = (defects: DefectRow[], fallback: string): string =>
+export const defectStandards = (defects: PlanDefectRow[], fallback: string): string =>
   [...new Set(defects.map((row) => row.designation || fallback))].join(", ") || fallback;
 
 /** Подпись группы разделов: «СТО ФРАК-003-2026, раздел 5.8» — когда в списке больше одного СТО, иначе «Раздел 5.8». */
-export const sectionLabel = (defects: DefectRow[], section: string, fallback: string): string => {
+export const sectionLabel = (defects: PlanDefectRow[], section: string, fallback: string): string => {
   const row = defects.find((item) => item.section === section);
   return new Set(defects.map((item) => item.designation || fallback)).size > 1 ? `${row?.designation || fallback}, раздел ${section}` : `Раздел ${section}`;
 };
 
-/** «Брак…» изделия (план ОТК v2 §2.4): причина — типовой дефект СТО (001 или 003), описание обязательно. */
-export function QcRejectWindow({ number, defects, sto, prefill, busy, error, close, submit }: {
+/** «Брак…» изделия (08.12.2026): те же дефекты, что в «Принять партию» — быстрые кнопки вида изделия, все дефекты СТО,
+ *  своя причина, до 10 дефектов; у каждого обязательно «где и что именно». */
+export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto, prefill, busy, error, close, submit }: {
+  /** «На доработку» — те же дефекты, что у брака; изделие уходит монтажнику. */
+  mode?: "reject" | "rework";
+  serialId: string;
   number: string;
   defects: QcItemCard["defects"];
   sto: QcItemCard["sto"];
-  /** Подставлено из замера «не годно»: код дефекта и описание. */
+  /** Подставлено из замера «не годно»: код дефекта и место (измеренное значение). */
   prefill?: { code: string; description: string };
   busy: boolean;
   error: string;
   close: () => void;
-  submit: (character: string, description: string) => void;
+  submit: (defects: QcDecisionDefect[]) => void;
 }) {
-  const known = prefill && defects.some((row) => row.code === prefill.code) ? prefill.code : prefill ? OTHER : "";
-  const [reason, setReason] = useState(known);
-  const [other, setOther] = useState(prefill && known === OTHER ? "КСВН выше нормы" : "");
-  const [description, setDescription] = useState(prefill?.description ?? "");
-  const sections = [...new Set(defects.map((row) => row.section))];
-  const picked = defects.find((row) => row.code === reason);
-  const character = reason === OTHER ? other.trim() : picked ? `${picked.code} ${picked.defect}` : "";
-  const ready = Boolean(character && description.trim());
-  return <PageWindow label={`Брак · ${number}`} width={760} close={close}>
-    <form className="panel qc-reject" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) submit(character, description.trim()); }}>
-      <div className="manual-stock-head"><h2>Брак · {number}</h2></div>
+  // Пока список с сервера (быстрые кнопки, 4.13) не пришёл — дефекты плана карточки изделия.
+  const [catalogue, setCatalogue] = useState<QcBatchAcceptDefect[]>(() => defects.map((row) => ({
+    code: row.code, name: row.defect, class: row.class, action: "", decision: "reject", quick: false })));
+  useEffect(() => {
+    let live = true;
+    try {
+      qualityApi.defectCatalogue(serialId).then((value) => { if (live && value.defects.length) setCatalogue(value.defects); }).catch(() => undefined);
+    } catch { /* список плана остаётся */ }
+    return () => { live = false; };
+  }, [serialId]);
+  const [value, setValue] = useState<DefectRow[]>(() => {
+    if (!prefill) return [];
+    const row = defects.find((item) => item.code === prefill.code);
+    return [row ? { code: row.code, name: row.defect, cls: row.class, location: prefill.description }
+      : { code: null, name: "КСВН выше нормы", cls: "", location: prefill.description }];
+  });
+  const ready = value.length > 0 && value.every((defect) => defect.name.trim() && defect.location.trim());
+  const rework = mode === "rework";
+  const heading = `${rework ? "На доработку" : "Брак"} · ${number}`;
+  return <PageWindow label={heading} width={760} close={close}>
+    <form className="panel qc-reject" onSubmit={(event) => {
+      event.preventDefault();
+      if (ready && !busy) submit(value.map((defect) => (defect.code
+        ? { code: defect.code, location: defect.location.trim() } : { code: null, name: defect.name, location: defect.location.trim() })));
+    }}>
+      <div className="manual-stock-head"><h2>{heading}</h2></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <label>Причина ({defectStandards(defects, sto.designation)})
-        <select name="reason" value={reason} disabled={busy} onChange={(event) => {
-          const row = defects.find((item) => item.code === event.target.value);
-          setReason(event.target.value);
-          if (row && !description.trim()) setDescription(row.criterion);
-        }}>
-          <option value="">— выберите типовой дефект —</option>
-          {sections.map((section) => <optgroup key={section} label={sectionLabel(defects, section, sto.designation)}>
-            {defects.filter((row) => row.section === section).map((row) =>
-              <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
-          </optgroup>)}
-          <option value={OTHER}>Другая причина…</option>
-        </select>
-      </label>
-      {reason === OTHER && <label>Характер брака<input name="character" autoComplete="off" disabled={busy} value={other} onChange={(event) => setOther(event.target.value)} /></label>}
-      <label>Описание<textarea name="description" disabled={busy} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+      <QcDefectPicker catalogue={catalogue} value={value} onChange={(next) => setValue(next)} subject={number} listId="qcr-sto" showClass={!rework}
+        title={`${rework ? "Что доработать: дефект" : "Дефект"} по ${defectStandards(defects, sto.designation)} — выберите или найдите в СТО:`} />
       <div className="form-actions">
         <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary small" disabled={busy || !ready}>{busy ? "Сохраняю…" : "Записать брак"}</button>
+        <button type="submit" className="primary small" disabled={busy || !ready}>{busy ? "Сохраняю…" : rework ? "Отправить на доработку" : "Записать брак"}</button>
       </div>
     </form>
   </PageWindow>;
@@ -88,7 +93,8 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
   const [act, setAct] = useState("");
   const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
   const subject = item ? (item.factory_number || `№ ${item.position}`) : [group.task?.project, group.task?.item?.split(".").pop()].filter(Boolean).join(" · ");
-  const what = item ? `${item.defect_character} — ${item.defect_description}`
+  const what = item ? (item.defects?.length ? item.defects.map((defect) => `${defectLabel(defect)} — ${defect.location}`).join("; ")
+    : `${item.defect_character} — ${item.defect_description}`)
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;
   const ready = Boolean(disposition && act.trim());

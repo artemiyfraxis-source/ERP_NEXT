@@ -129,7 +129,6 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   const [picked, setPicked] = useState<Record<number, string>>({});
   const [values, setValues] = useState<Record<number, string>>({});
   const [returning, setReturning] = useState(false);
-  const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
   const [notice, setNotice] = useState("");
@@ -150,7 +149,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   }
   // Другое изделие — чистая карточка: ни выбранных СИ, ни набранных значений, ни причины доработки прежнего.
   useEffect(() => {
-    setCard(null); setPicked({}); setValues({}); setReturning(false); setReason(""); setError(""); setNotice("");
+    setCard(null); setPicked({}); setValues({}); setReturning(false); setError(""); setNotice("");
     flowStarted.current = false;
   }, [serialId]);
   useEffect(() => { void load(); }, [serialId, refreshKey]);
@@ -333,14 +332,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             {entry.decided_at ? ` · ${formatMoment(entry.decided_at)} · ${entry.inspector}` : ""}{entry.reason ? ` · ${entry.reason}` : ""}
             {entry.defect_number ? ` · ${entry.defect_number} ${entry.defect_character}` : ""}{entry.disposition ? ` · решение: ${entry.disposition}` : ""}</li>)}</ul>
         </details>}
-        {returning ? <form className="qc-return-form qci-foot" onSubmit={(event) => { event.preventDefault();
-          if (reason.trim()) void write(() => qualityApi.decide(serialId, { version: card.item.version, decision: "rework", reason: reason.trim() }), () => { setReturning(false); setReason(""); }); }}>
-          <label>Что доработать<textarea name="reason" aria-label={`Причина доработки ${number}`} disabled={busy} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-          <div className="form-actions">
-            <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(false)}>Назад к проверке</button>
-            <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Вернуть на доработку</button>
-          </div>
-        </form> : <div className="form-actions qci-foot">
+        <div className="form-actions qci-foot">
           {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
             {/* Вне выборки «Годно» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
             {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0} onClick={() => void accept()}>Годно — следующее изделие</button>}
@@ -351,13 +343,18 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
           <span className="qci-spacer" />
           {passportShown && !(vswrCheck && !outside) && passportActions}
           {accepted && close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
-        </div>}
+        </div>
       </>}
     </div>
-    {rejecting && card && <QcRejectWindow number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
+    {returning && card && <QcRejectWindow mode="rework" serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
+      close={() => { if (!busy) setReturning(false); }}
+      submit={(found) => void write(() => qualityApi.decide(serialId, {
+        version: card.item.version, decision: "rework", defects: found,
+      }), () => setReturning(false))} />}
+    {rejecting && card && <QcRejectWindow serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
       close={() => { if (!busy) setRejecting(false); }}
-      submit={(character, description) => void write(() => qualityApi.decide(serialId, {
-        version: card.item.version, decision: "reject", defect_character: character, defect_description: description,
+      submit={(rejected) => void write(() => qualityApi.decide(serialId, {
+        version: card.item.version, decision: "reject", defects: rejected,
       }), () => setRejecting(false))} />}
     {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={instruments}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
