@@ -43,6 +43,11 @@ SQLAlchemy/Alembic backend, React/TypeScript (Vite) frontend, PostgreSQL in prod
 - **One coherent slice per PR.** A worker commit does not end an authorized batch; main continues through integration
   and verification. Release authority remains the user's task scope, not a grant from a skill.
 
+## Coordinator (owner, 08.12.2026)
+- With several sessions, one is the coordinator (`erp-coordinator` skill): it reviews, fixes, merges, releases and
+  decides disputed questions. Other owner sessions stop at «PR ready» or «stuck: <question>» and message it — not the
+  owner; the coordinator escalates only what needs the owner himself.
+
 ## Claude ⇄ Codex (tag team)
 - Roles (owner, 11.11.2026): Claude ($20 plan) directs — decisions, briefs, reading diffs, commits, releases;
   Codex CLI ($200 plan) does the volume — searches, implementation, tests, first-pass review. Routing and exact
@@ -74,5 +79,7 @@ Owner sessions merge their own PRs once CI `check` is green, run `gh workflow ru
 - No GAS tooling here (no clasp, no `deploy.ps1`). Never write to the live warehouse (SUPPLYMAP Склад: ЦАР / ЖУК /
   СПИСАНИЕ); importers that touch live Google data are dry-run first.
 - Never edit an Alembic migration already on `main` — add a new one after the head (`guard-migrations.mjs` enforces).
-- `guard-danger.mjs` (PreToolUse, Bash|PowerShell) holds in bypass mode: denies making the repo public, asks before
-  force-push, `reset --hard`, `clean -f`, `checkout -- .`/`restore .`, `import_stock` without `--dry-run`, `alembic downgrade`.
+- `guard-danger.mjs` (PreToolUse, Bash|PowerShell) holds in bypass mode and never asks in owner sessions (owner
+  08.12.2026): denies making the repo public, force-push to `main`, `import_stock` without `--dry-run` and `alembic
+  downgrade` outside an `erp-reh*` rehearsal; force-push to other branches, `reset --hard`, `clean -f`, `checkout -- .`
+  run — so check for unpushed work before them.

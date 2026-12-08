@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { failureText, fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
+import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
 import { kbName, overReportOf, portionMax } from "./fulfillmentBoardModel";
+import { actionFailure, positionKey, positionNeeds } from "./fulfillmentShared";
+import { formatDayMonth } from "./format";
 import { PageWindow } from "./PageWindow";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import "./fulfillmentBoard.css";
@@ -24,10 +26,10 @@ const number = (value: string | number, digits = 3) => Number(value).toLocaleStr
 const qty = (value: string | number, unit: string) => `${number(value)} ${unit}`;
 const lotText = (grn: string | null, pkg: string | null, offBook: boolean) => offBook && !grn ? "есть, не заведено" : `${grn ?? "—"}${pkg ? ` · ${pkg}` : ""}`;
 
-function Shell({ label, title, sub, close, width, children }: { label: string; title: ReactNode; sub?: ReactNode; close: () => void; width: number; children: ReactNode }) {
+export function Shell({ label, title, sub, meta, close, width, children }: { label: string; title: ReactNode; sub?: ReactNode; meta?: ReactNode; close: () => void; width: number; children: ReactNode }) {
   return <PageWindow label={label} close={close} width={width}>
     <div className="panel fb-portion">
-      <header className="page-head"><h2>{title}</h2>{sub && <span className="fb-portion-sub">{sub}</span>}
+      <header className="page-head"><h2>{title}</h2>{meta}{sub && <span className="fb-portion-sub">{sub}</span>}
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {children}
     </div>
@@ -35,7 +37,7 @@ function Shell({ label, title, sub, close, width, children }: { label: string; t
 }
 
 /** Вкладки КБ в окне, если на карточке их несколько. */
-function KbTabs({ requests, active, pick }: { requests: FulfillmentRequest[]; active: string; pick: (id: string) => void }) {
+export function KbTabs({ requests, active, pick }: { requests: FulfillmentRequest[]; active: string; pick: (id: string) => void }) {
   if (requests.length < 2) return null;
   return <div className="seg-tabs fb-kb-tabs" role="tablist" aria-label="КБ">
     {requests.map((request) => <button key={request.id} type="button" role="tab" aria-selected={request.id === active} className={request.id === active ? "on" : undefined}
@@ -44,7 +46,7 @@ function KbTabs({ requests, active, pick }: { requests: FulfillmentRequest[]; ac
 }
 
 /** Выбранная КБ окна: по id, а если её не стало в списке — первая оставшаяся. */
-function useActive(requests: FulfillmentRequest[]) {
+export function useActive(requests: FulfillmentRequest[]) {
   const [id, setId] = useState(requests[0]?.id ?? "");
   const request = requests.find((item) => item.id === id) ?? requests[0];
   return { request, pick: setId };
@@ -52,19 +54,20 @@ function useActive(requests: FulfillmentRequest[]) {
 
 const projectOfRequest = (request: FulfillmentRequest) => request.project || String(request.purpose ?? "").split(" · ")[0];
 
+/** «срок 08.12» и «КБ3 · 60 шт» в шапке окна: что за комплект и когда он нужен. */
+export function WinMeta({ request }: { request: FulfillmentRequest }) {
+  return <>
+    {request.deadline && <span className="fb-due" title="Срок заявки">срок {formatDayMonth(request.deadline)}</span>}
+    {request.kb_quantity != null && <span className="fb-portion-sub">{kbName(request)} · <b>{request.kb_quantity} шт</b></span>}
+  </>;
+}
+
+/** Итог действия внутри окна: окно остаётся открытым, под шапкой — что произошло (всплывающая строка страницы дублирует). */
+export function ResultBanner({ text }: { text: string }) {
+  return <div className="success-banner fb-result" role="status">✓ {text}</div>;
+}
+
 // ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
-
-/** Позиция комплекта — артикул + название + единица (как группирует сервер при выдаче частями). */
-export function positionKey(line: Pick<FulfillmentLine, "article" | "name" | "unit">): string {
-  return [line.article, line.name, line.unit].map((value) => String(value ?? "").trim().toLocaleLowerCase("ru")).join("|");
-}
-
-/** Потребность каждой позиции на всю КБ: сумма её строк (выданные части, партии, ожидание). */
-export function positionNeeds(lines: readonly FulfillmentLine[]): Map<string, number> {
-  const need = new Map<string, number>();
-  for (const line of lines) need.set(positionKey(line), (need.get(positionKey(line)) ?? 0) + Number(line.requirement));
-  return need;
-}
 
 export function PortionIssueWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
@@ -73,6 +76,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   const [preview, setPreview] = useState<FulfillmentPortionPreview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState("");
   const receiver = useReceiverChoice(request ? [request] : []);
   const pieces = /^\d+$/.test(text.trim()) ? Number(text) : 0;
   const valid = pieces >= 1 && pieces <= max;
@@ -81,14 +85,14 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
 
   // Другая КБ — число заново; после перечитывания списка введённое число и ошибка сервера остаются.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { setText(String(max)); setError(""); }, [id]);
+  useEffect(() => { setText(String(max)); setError(""); setResult(""); }, [id]);
   useEffect(() => {
     setPreview(null);
     if (!id || !valid) return;
     let alive = true;
     fulfillmentApi.portionPreview(id, pieces)
       .then((result) => { if (alive) { setPreview(result); setError(""); } })
-      .catch((reason) => { if (alive) setError(failureText(reason, "Не удалось посчитать, что спишется")); });
+      .catch((reason) => { if (alive) setError(actionFailure(reason, "Не удалось посчитать, что спишется")); });
     return () => { alive = false; };
   }, [id, version, pieces, valid]);
 
@@ -105,10 +109,11 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     setBusy(true);
     setError("");
     try {
-      const result = await fulfillmentApi.issuePortion(id, version, pieces, receiver.receiver);
-      done(result.message);
+      const issued = await fulfillmentApi.issuePortion(id, version, pieces, receiver.receiver);
+      setResult(issued.message);
+      done(issued.message);
     } catch (reason) {
-      setError(failureText(reason, "Не удалось выдать"));
+      setError(actionFailure(reason, "Не удалось выдать"));
       stale();
     } finally {
       setBusy(false);
@@ -116,9 +121,11 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   }
 
   return <Shell label={`Выдать на N шт · ${kbName(request)}`} width={960} close={close}
-    title={<>Выдать в цех · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}>
+    title={<>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {projectOfRequest(request)} · {kbName(request)}</>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
+    {result && <ResultBanner text={result} />}
     <div className="fb-portion-facts">
+      {request.workshop_start?.planned_start && <span>Цех начинает <b>{formatDayMonth(request.workshop_start.planned_start)}</b></span>}
       <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
       <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
     </div>
@@ -152,8 +159,10 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       })}
     </tbody></table></div>
     <div className="fulfillment-actions">
-      <button type="button" className="secondary" onClick={close}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
+      {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
+      </>}
     </div>
   </Shell>;
 }
@@ -162,6 +171,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
 
 export function CloseRemainderWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
+  const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   if (!request) return null;
@@ -174,10 +184,11 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     setBusy(true);
     setError("");
     try {
-      const result = await fulfillmentApi.closeRemainder(request!.id, request!.version);
-      done(result.message);
+      const closed = await fulfillmentApi.closeRemainder(request!.id, request!.version);
+      setResult(closed.message);
+      done(closed.message);
     } catch (reason) {
-      setError(failureText(reason, "Не удалось закрыть остаток"));
+      setError(actionFailure(reason, "Не удалось закрыть остаток"));
       stale();
     } finally {
       setBusy(false);
@@ -186,7 +197,8 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
 
   return <Shell label={`Закрыть остаток · ${kbName(request)}`} width={820} close={close}
     title={<>Закрыть остаток · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}
-    sub={<>Выдано <b>{issued}</b> из {total} шт</>}>
+    sub={<>Выдано <b>{issued}</b> из {total} шт</>} meta={<WinMeta request={request} />}>
+    {result && <ResultBanner text={result} />}
     <p className="muted">КБ станет {issued} шт — все выданы. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -202,8 +214,10 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     </tbody></table></div>
     {waiting > 0 && <p className="muted">Снимается потребность без партии: {waiting} поз.</p>}
     <div className="fulfillment-actions">
-      <button type="button" className="secondary" onClick={close}>Отмена</button>
-      <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Закрыть остаток</button>
+      {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Закрыть остаток</button>
+      </>}
     </div>
   </Shell>;
 }
@@ -212,6 +226,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
 
 export function OverReportWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
+  const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   if (!request) return null;
@@ -224,10 +239,11 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
     setBusy(true);
     setError("");
     try {
-      const result = await fulfillmentApi.confirmOverReport(request!.id, request!.version, pieces);
-      done(result.message);
+      const confirmed = await fulfillmentApi.confirmOverReport(request!.id, request!.version, pieces);
+      setResult(confirmed.message);
+      done(confirmed.message);
     } catch (reason) {
-      setError(failureText(reason, "Не удалось подтвердить"));
+      setError(actionFailure(reason, "Не удалось подтвердить"));
       stale();
     } finally {
       setBusy(false);
@@ -235,8 +251,9 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
   }
 
   return <Shell label={`Подтвердить сверх выданного · ${kbName(request)}`} width={560} close={close}
-    title={<>Сдано больше, чем выдано · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}>
+    title={<>Сдано больше, чем выдано · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
+    {result && <ResultBanner text={result} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <table className="grid fb-over-table" aria-label="Сдано и выдано"><tbody>
       <tr><th scope="row">Сдано цехом</th><td className="num">{delivered} шт</td></tr>
@@ -246,8 +263,12 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
     </tbody></table>
     <p className="muted">КБ уменьшится на {pieces} шт — станет {(request.kb_quantity ?? 0) - pieces}. Резерв, который больше не нужен, вернётся на склад; выданное и списанное остаётся.</p>
     <div className="fulfillment-actions">
-      <button type="button" className="secondary" onClick={close}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || pieces < 1} onClick={() => void run()}>Подтвердить {pieces} шт</button>
+      {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy || pieces < 1} onClick={() => void run()}>Подтвердить {pieces} шт</button>
+      </>}
     </div>
   </Shell>;
 }
+
+export { positionKey, positionNeeds };

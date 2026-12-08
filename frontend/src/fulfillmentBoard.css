@@ -104,3 +104,48 @@
 .fb-grid small { display: block; color: var(--muted-foreground); font-size: 12px; }
 .fb-grid .kbq { display: inline-block; margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (pointer: coarse) { .fb-scan input { min-height: 40px; } }
+
+/* «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08): семь колонок в 1536 без прокрутки вбок. */
+.board.fb[data-mode="all"] .board-columns.fb-columns { grid-template-columns: repeat(5, minmax(150px, 1fr)) minmax(124px, .8fr) minmax(112px, .7fr); gap: 8px; }
+.board.fb[data-mode="all"] .board-column-head h2 { font-size: 14px; }
+.board.fb[data-mode="all"] .fb-hint { font-size: 11px; }
+.board-chip b { font-variant-numeric: tabular-nums; }
+.fb-viewonly { align-self: center; padding: 2px 8px; border: 1px dashed var(--border); border-radius: 12px; font-size: 12px; color: var(--muted-foreground); }
+/* Итог действия: всплывающая строка вне потока (раскладку не сдвигает), поверх окон; внутри окна — строка под шапкой. */
+.fb-toast { position: fixed; top: 16px; right: 16px; z-index: 2000; max-width: min(460px, calc(100vw - 32px)); padding: 10px 14px; border-radius: 8px; background: #1f2d2a; color: #fff; font-size: 13px; box-shadow: 0 6px 24px rgba(0, 0, 0, .28); }
+.fb-toast span { color: #7fe0c4; margin-right: 4px; }
+.fb-result { margin: 8px 0; }
+.fb-window-head { align-items: center; justify-content: space-between; gap: 12px; }
+.fb-window-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; font-size: 16px; }
+.fb-window-title .muted { font-size: 13px; }
+.fb-portion .page-head .fb-due { align-self: center; }
+/* «Довыдача»: янтарная шкала у КБ в цехе, янтарная карточка набора, ссылка между ними. */
+.fb-bar-extra { background: var(--tone-warn); }
+.fb-extra-pill { display: inline-block; margin-left: 8px; padding: 0 8px; border-radius: 10px; background: color-mix(in srgb, var(--tone-warn) 16%, var(--card)); color: var(--tone-warn); font-weight: 600; font-size: 12px; white-space: nowrap; }
+.board-card.is-extra { border-left: 4px solid var(--tone-warn); }
+.fb-extra-why { font-size: 13px; color: var(--tone-warn); }
+.fb-extra-why .muted { font-weight: 400; }
+.fb-xlink { font-size: 12px; color: var(--muted-foreground); }
+.fb-xlink .link-button { padding: 0; font-size: 12px; text-align: left; }
+.fb-lack-eta { flex-basis: 100%; font-size: 12px; font-weight: 600; color: var(--tone-danger); }
+.fb-lack { flex-wrap: wrap; }
+/* Окно возврата: одна строка на позицию, итог перед «Провести». */
+.fb-return-place { display: inline-flex; flex-direction: column; gap: 3px; margin-right: 12px; font-size: 12px; color: var(--muted-foreground); }
+.fb-return-place input { min-width: 260px; font-size: 13px; }
+.fb-return h3 { margin: 14px 0 6px; font-size: 14px; }
+.fb-return-grid input { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.fb-return-grid td.num, .fb-return-grid th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.fb-return-grid small { display: block; color: var(--muted-foreground); }
+.fb-return-grid tr.is-bad { background: color-mix(in srgb, var(--tone-danger) 8%, var(--card)); }
+.fb-return-err { color: var(--tone-danger); }
+.fb-return-sum { display: grid; gap: 3px; margin: 12px 0; padding: 10px 12px; border: 2px solid var(--primary); border-radius: 8px; background: color-mix(in srgb, var(--primary) 6%, var(--card)); font-size: 13px; }
+.fb-return-sum .muted { margin-left: 6px; }
+@media (pointer: coarse) { .fb-return-grid input, .fb-return-place input { min-height: 40px; } }
+/* Узкие колонки: срок уходит строкой ниже названия, название не режется до «6…». */
+.board.fb[data-mode="all"] .board-card-head { flex-wrap: wrap; }
+.board.fb[data-mode="all"] .board-card-title { flex: 1 1 0; min-width: 0; } /* название и «⋯» всегда в первой строке, срок — второй */
+.board.fb[data-mode="all"] .board-card-head > :not(.board-card-title):not(.board-card-closed) { flex: none; }
+.board.fb[data-mode="all"] .board-card-head:has(.fb-due)::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+.board.fb[data-mode="all"] .board-card-head .fb-due { order: 3; }
+.board.fb[data-mode="all"] .fb-piece { grid-template-columns: auto auto minmax(24px, 1fr); }
+.board.fb[data-mode="all"] .board-count { white-space: nowrap; }

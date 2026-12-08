@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { ACCESS_LEVEL_LABELS, accessLevelLabel, type AccessMode, type Principal } from "./api";
 import {
-  ALIAS_PARAMS, BLOCKS, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, procurementMenuTab, runsTheSystem, sectionOfTab,
+  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, procurementMenuTab, runsTheSystem, sectionOfTab,
   openUpdCard, visibleBlocks, visibleNav,
 } from "./navigation";
 
@@ -86,7 +86,7 @@ const EVERYTHING = {
   "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "Задания", "ОТК", "Реестр изделий"],
   // «Мои заявки» and «Заявки» are no menu items (Витя's edits 2–3): the card and «Снабжение → Заявки» open them.
   "Снабжение": ["Оформить заявку", ...BUYER_MENU],
-  "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
+  "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
   "Менеджмент": ["Производственный план"],
   "Справочники": ["База данных", "Закупка"],
   "Администрирование": ["Сотрудники", "Доступы", "Системный журнал"],
@@ -134,7 +134,7 @@ it("gives the foreman the shop, the stock and the storekeeper's shipping, of the
   expect(layout(as("foreman", FOREMAN))).toEqual({
     "Производство": ["Ресурсное планирование", "Оборудование", "Задания", "ОТК", "Реестр изделий"],
     "Снабжение": ["Оформить заявку", ...READER_MENU],
-    "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
+    "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
     // ОТК (`quality`) входит в «Базу данных» ради одной вкладки — «Средства измерений» (ОТК-1).
     "Справочники": ["База данных", "Закупка"],
@@ -145,7 +145,7 @@ it("gives the technical lead projects, planning, the whole supply block and the 
   expect(layout(as("tech_lead", TECH_LEAD))).toEqual({
     "Производство": ["Проекты", "Ресурсное планирование", "Оборудование", "ОТК", "Реестр изделий"],
     "Снабжение": ["Оформить заявку", ...BUYER_MENU],
-    "Склад": ["Приёмка", "Склад", "Запросы на комплектацию", "Выдача со списанием", "Приёмка с производства"],
+    "Склад": ["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"],
     "Менеджмент": ["Производственный план"],
     "Справочники": ["База данных", "Закупка"],
   });
@@ -264,9 +264,13 @@ it("sends the old «ОТК → ВАЦ — рабочее место» link to th
   expect(manualJobsDestination(as("operator", { warehouse: "edit" }))).toBe("stock");
 });
 
-it("NAV-SECTIONS: picking and handout open by their own keys", () => {
-  expect(section(as("foreman", { fulfillment: "edit" }), "Склад")).toEqual(["Запросы на комплектацию"]);
-  expect(section(as("foreman", { handout: "edit" }), "Склад")).toEqual(["Выдача со списанием"]);
+it("one «Комплектация и выдача» section opens by either key; the old links land in it", () => {
+  expect(section(as("foreman", { fulfillment: "edit" }), "Склад")).toEqual(["Комплектация и выдача"]);
+  expect(section(as("foreman", { handout: "edit" }), "Склад")).toEqual(["Комплектация и выдача"]);
+  expect(section(as("foreman", { handout: "view" }), "Склад")).toEqual(["Комплектация и выдача"]);
+  expect(SECTION_ALIASES.issues).toBe("kitting");
+  expect(SECTION_ALIASES.handout).toBe("kitting");
+  expect(sectionOfTab("issues", null)).toBe("kitting");
 });
 
 it("hides a block with no section the principal may open", () => {
