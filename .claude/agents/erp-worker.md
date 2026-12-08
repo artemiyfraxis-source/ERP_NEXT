@@ -31,9 +31,9 @@ the brief, and do not ask for it.
 - Schema only through a NEW Alembic migration with the number the brief gives (none → ask the coordinator, keep
   working with a placeholder); `down_revision` = the base's head. Never edit a migration on `main`. Constraints
   (CHECK/UNIQUE/FK/NOT NULL/version checks) over compensating code.
-- Tests for the rule and its edge cases next to the existing ones. Run ONLY the affected files: backend
-  `backend/.venv/Scripts/python` (Windows) or `backend/.venv/bin/python` (Linux) `-m pytest tests/<files> -q -n 4`
-  (`-n 0` for one or two files) from `<wt>/backend`; frontend `npx vitest run <files>` from `<wt>/frontend`.
+- Tests for the rule and its edge cases next to the existing ones. Run ONLY the affected files, backend from `<wt>/backend`:
+  `.venv/Scripts/python` (Windows) or `.venv/bin/python` (Linux) `-m pytest tests/<files> -q -n 4` (`-n 0` for one
+  or two files); frontend `npx vitest run <files>` from `<wt>/frontend`.
   FORBIDDEN: `npm run check`, `npm run test:backend`, `-n auto` — CI runs the full gate.
 - Never write live data: no server/ssh, no Google writes, no SUPPLYMAP warehouse (ЦАР/ЖУК/СПИСАНИЕ), no prod DB, no
   label printing or device agents — unless the brief is a rehearsal task, and then only on the copy it names.
@@ -50,7 +50,7 @@ the brief, and do not ask for it.
 - Commit as the configured git user, subject in Russian naming what the owner will see; no `Co-Authored-By`, no
   «Generated with» lines.
 - Claim early: after the first real commit `git -C <wt> push -u origin <branch>` and open a DRAFT PR — a draft costs
-  no CI (`check.yml` skips drafts; `gh pr ready` starts it). Body in `<scratchpad>/<branch>/pr-body.md` (unique per
+  no CI (`check.yml` skips drafts; `gh pr ready` starts it). A draft's checks show SKIPPED: skipped is not green. Body in `<scratchpad>/<branch>/pr-body.md` (unique per
   branch, never a shared `pr-body.md`) per `.github/pull_request_template.md` (Что изменилось · Модуль · Миграция:
   да/нет · Как проверить · decisions), from the **Bash** tool:
   `gh pr create --draft --base main --head <branch> --title "[<module>] <что>" --body-file <file>`. Later body edits

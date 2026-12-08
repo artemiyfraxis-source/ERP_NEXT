@@ -23,8 +23,9 @@ auth·machine control) and, optionally, a worktree path that holds the PR head.
    on anything that plans; PR body per `.github/pull_request_template.md` (a migration PR carries the prod-copy
    rehearsal row counts).
 3. CI: `gh pr checks <N>` — every job of the run for that exact head SHA, listed by name and state; anything not
-   SUCCESS is a blocker (give the failing test and assertion from `gh run view <id> --log-failed`, tail only). A draft
-   PR has no run yet — say «CI: не запускался (черновик)».
+   SUCCESS is a blocker (give the failing test and assertion from `gh run view <id> --log-failed`, tail only).
+   Skipped is not green: a draft's run shows every job SKIPPED (and `gh pr checks` calls it successful) — say
+   «CI: черновик, не запускался».
 4. Verify each finding against the code before reporting it; drop what you cannot point to.
 
 ## Report (≤ 30 lines, Russian)

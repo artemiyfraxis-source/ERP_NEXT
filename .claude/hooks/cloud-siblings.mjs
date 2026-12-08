@@ -22,7 +22,8 @@ if (existsSync(join(brainRoot, ".git"))) {
 
 console.log(
   ok
-    ? `Owner's brain notes (read-only here): ${brainRoot}. Read its INDEX.md only when a task needs cross-project ` +
+    ? `Owner's brain notes (read-only here): ${brainRoot}. Read its _global/CLAUDE.md once at start (the owner's global ` +
+        "rules; locally ~/.claude/CLAUDE.md) and its INDEX.md only when a task needs cross-project " +
         "facts, then only the relevant notes; its sync hooks, apply-global and Obsidian MCP do not exist in the cloud. " +
         "Project facts go to .claude/knowledge/memory (index MEMORY.md)."
     : "⚙ Cloud: could not clone claude-brain (repo not attached to this session). Attach it with add_repo " +

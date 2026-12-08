@@ -89,6 +89,8 @@ function verifyPrompt(f) {
 }
 
 const want = args.dims && args.dims.length ? args.dims : DIMENSIONS.map(d => d.key)
+const unknown = want.filter(k => !DIMENSIONS.some(d => d.key === k))
+if (unknown.length) throw new Error('review-pr: unknown dims ' + unknown.join(', ') + ' (use bugs, domain, rules, tests)')
 const run = DIMENSIONS.filter(d => want.includes(d.key))
 
 // Barrier on purpose: findings of all dimensions are de-duplicated before the expensive verification.
@@ -101,21 +103,28 @@ const lost = run.filter(d => !reviews.some(r => r.key === d.key && r.review)).ma
 if (lost.length) log('dimensions NOT reviewed: ' + lost.join(', '))
 
 const raw = reviews.filter(r => r.review).flatMap(r => r.review.findings.map(f => ({ file: f.file, line: f.line || 0, severity: f.severity, summary: f.summary, failure_scenario: f.failure_scenario, dimension: r.key })))
-const seen = new Set()
+// Serious findings first, so a nit can never win a bucket over a real defect; and a finding is dropped as a duplicate
+// only when a DIFFERENT dimension already reported the same place (two findings of one reviewer are both kept).
+const rank = { important: 0, pre_existing: 1, nit: 2 }
+raw.sort((a, b) => rank[a.severity] - rank[b.severity])
+const seen = new Map()
 const unique = []
 for (const f of raw) {
   const k = f.file + ':' + (f.line ? Math.floor(f.line / 8) : cut(f.summary, 30))
-  if (seen.has(k)) continue
-  seen.add(k)
+  const dims = seen.get(k)
+  if (dims && !dims.has(f.dimension)) { dims.add(f.dimension); continue }
+  if (!dims) seen.set(k, new Set([f.dimension]))
   unique.push(f)
 }
 const serious = unique.filter(f => f.severity !== 'nit')
 const nits = unique.filter(f => f.severity === 'nit')
 log(raw.length + ' findings raised, ' + unique.length + ' after de-duplication, ' + serious.length + ' serious go to verification, ' + nits.length + ' nits pass through unverified')
 
-const checked = (await parallel(serious.map(f => () =>
+// Results are matched to findings by index: parallel() hands back copies, so object identity (c.f === f) never holds
+// and every checked finding used to be listed as unverified too.
+const checked = (await parallel(serious.map((f, i) => () =>
   agent(verifyPrompt(f), { label: 'verify:' + f.dimension + ':' + f.file, phase: 'Verify', schema: VERDICT, model: 'opus', effort: 'high' })
-    .then(v => ({ f, v }))
+    .then(v => ({ i, f, v }))
 ))).filter(Boolean)
 
 const short = (f, v) => ({ file: f.file, line: f.line, severity: v && v.severity ? v.severity : f.severity, dimension: f.dimension, summary: cut(f.summary, 500), failure_scenario: cut(f.failure_scenario, 700), note: v ? cut(v.note, 500) : '', fix: v ? cut(v.fix, 400) : '' })
@@ -126,7 +135,7 @@ return {
   dimensions: reviews.map(r => ({ key: r.key, raised: r.review ? r.review.findings.length : 0, summary: cut(r.review ? r.review.summary : '', 600) })),
   not_reviewed: lost,
   confirmed: checked.filter(c => c.v && c.v.real).map(c => short(c.f, c.v)),
-  unverified: serious.filter(f => !checked.some(c => c.f === f && c.v)).map(f => short(f, null)),
+  unverified: serious.filter((f, i) => !checked.some(c => c.i === i && c.v)).map(f => short(f, null)),
   refuted: checked.filter(c => c.v && !c.v.real).length,
   nits: nits.map(f => ({ file: f.file, line: f.line, summary: cut(f.summary, 300) })),
 }

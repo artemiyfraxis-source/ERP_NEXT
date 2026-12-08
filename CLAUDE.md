@@ -24,7 +24,7 @@ name. Announce rule: global CLAUDE.md. Workers: `erp-worker` agents, each in its
 - Think hard on domain invariants, migrations and anything that moves stock or money; go quick on wiring, copy and
   tests that mirror existing ones.
 - Screens (`frontend/src/*.tsx`, `styles.css`, or an owner screenshot with a UI complaint): load `erp-screens` first.
-- Gate: CI `check` on the exact PR head SHA, every job SUCCESS. Locally: affected tests (commands: `erp-worker`
+- Gate: CI `check` on the exact PR head SHA, every job SUCCESS — skipped is not green (drafts skip CI). Locally: affected tests (commands: `erp-worker`
   card); full `npm run check` only to reproduce a CI failure, one at a time. Instruction-only changes: skill/schema/
   link checks plus review.
 - Release authority remains the user's task scope, not a grant from a skill.

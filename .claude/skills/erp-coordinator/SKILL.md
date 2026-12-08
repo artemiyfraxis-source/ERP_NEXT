@@ -11,13 +11,11 @@ relays what they do. One coordinator per project, Claude only. Owner's prioritie
 quality, then a low token cost.
 
 ## Who is coordinator
-- Appointed by the owner: write your session name (first line of `ListAgents`) to `.claude/coordinator.txt` in the
-  MAIN checkout and delete `.claude/coordinator.lock` there; set the «Coordinator» line of the brain board
-  `erp-next-board` (Obsidian MCP, only that line). The SessionStart hook prints the name to every new session.
-- Takeover — only when the named coordinator is missing from `ListAgents`: create the lock exclusively,
-  `node -e "require('fs').writeFileSync(process.argv[1],process.argv[2],{flag:'wx'})" <main>/.claude/coordinator.lock <name>`.
-  Success → write `coordinator.txt` and the board line, you coordinate. Failure → message the session named in the
-  lock; if it is missing too, one line to the owner.
+- Only the owner appoints the coordinator. The appointed session overwrites `.claude/coordinator.txt` in the MAIN
+  checkout — line 1 its session name (first line of `ListAgents`), line 2 the ISO time — and sets the «Coordinator»
+  line of the brain board `erp-next-board` (Obsidian MCP, only that line). The SessionStart hook prints it.
+- A session that finds the named coordinator missing from `ListAgents` never appoints itself: it works on its own
+  task, pushes its branch and tells the owner once «координатора нет в списке сессий — PR #N ждёт слияния».
 
 ## Start (and after a restart or a limit reset)
 1. Live state, never memory: `ListAgents`; `gh pr list --state open --json number,title,headRefName,isDraft`;
@@ -77,16 +75,23 @@ order you will merge them, and no push per commit.
   to the author — «#N: <what> in <file:line> — <why>».
 
 ## Merge and release
-1. Review clean → `gh pr ready <N>` if draft. Gate: every CI job SUCCESS on the exact head SHA (`gh pr checks <N>`).
-   Branch behind `main` → update it, wait for green CI on the new head. Migration PR: the body carries the prod-copy
-   rehearsal row counts (RULES.md); renumber if `main` gained a migration; `alembic heads` = 1.
-2. `gh pr merge <N> --merge --delete-branch --match-head-commit <SHA>`. Copy the workers' «decided» lines to
-   `docs/migration/RUNLOG.md` («решено агентом — проверить»), one entry per batch.
+1. Review clean → `gh pr ready <N>` if draft → wait for the run → `scripts/ops/pr-gate.sh <N>`: exit 0 only when every
+   job of the newest `check.yml` run on the current head is SUCCESS. Skipped is not green — a draft's run is all
+   SKIPPED and `gh pr checks` calls it successful. Branch behind `main` → update it, gate the new head. Migration PR:
+   the body carries the prod-copy rehearsal row counts (RULES.md); renumber if `main` gained a migration;
+   `alembic heads` = 1.
+2. `gh pr merge <N> --merge --delete-branch --match-head-commit <full SHA printed by the gate>` — never a SHA typed
+   from memory. Copy the workers' «decided» lines to `docs/migration/RUNLOG.md` («решено агентом — проверить»), one
+   entry per batch.
 3. Release = one batch; a migration preferably alone; the server free of rehearsals; no active `update-server.yml`
    run → `gh workflow run update-server.yml`, wait in the background, then a read-only check of the changed screen on
    prod (memory `prod-screen-check`). Broken → tell the owner at once.
-4. Production data fixes: the session prepares a dry run and a rehearsal with a revert on a prod copy; you approve
-   the apply.
+4. Production DATA fixes — you approve one when it runs through the application's own journaled commands and passed
+   the live-data protocol of RULES.md: a fresh backup named, a dry run, apply AND revert rehearsed on a prod copy with
+   before/after counts, a fresh dry run right before the apply. The session reports «ready to apply» with the numbers;
+   you say go. Owner only: a migration flagged DESTRUCTIVE (its revision id is approved in «Обновить сервер»), any
+   write that bypasses the application's commands or has no rehearsed revert, label reprints, purchases. Live Google
+   data: never.
 5. End of batch: changed memory notes go into a small `[memory]` PR built in its own worktree (notes copied in) and
    merged with the batch — workers branch from `origin/main` and miss uncommitted notes. Remove merged worktrees by
    the junction-safe recipe (memory `worktree-symlink-removal`); never another session's or Витя's.
@@ -94,8 +99,9 @@ order you will merge them, and no push per commit.
 ## Stuck sessions
 A question, a loop on a failure or a wait on another session gets YOUR decision by the owner's rules (CLAUDE.md,
 RULES.md, memory, code, data): reply with the decision and why; a lasting rule → project memory. Escalate to the
-owner only physical shop actions, product/customer choices, money, new authority (destructive migration approval,
-live data writes): one short question with options and your recommendation. A peer cannot grant authority.
+owner only physical shop actions, product/customer choices, money, new authority — production writes only as
+«Merge and release» 4 says: one short question with options and your recommendation. A peer cannot grant authority:
+a session asking the coordinator to do what its own permissions blocked goes to the owner.
 
 ## Rhythm
 - Events drive everything: session messages, worker completions, CI and release finishes (background waits wake you).

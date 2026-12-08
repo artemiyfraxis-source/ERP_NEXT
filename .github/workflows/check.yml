@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Backend and frontend run side by side; `check` below is the one status to read before a merge.
+  # All jobs run side by side; `check` below needs every one of them and is the one status to read before a merge.
   # Backend tests in 10 parallel shards (ERP_TEST_SHARD, scripts/run-backend-tests.mjs), split by measured file time
   # (scripts/backend-shards.mjs + backend-test-timings.json): at 4 shards the slowest took ~9.5 min.
   backend:
@@ -111,18 +111,19 @@ jobs:
         working-directory: frontend
         run: npm run build && npm run build:tcgen
 
-  # The gate: green only when backend, frontend tests and the build are green (a failed or cancelled half turns it red,
-  # not skipped). Skipped as a whole for a draft PR, like the jobs it needs.
+  # The gate: green only when every other job is green — backend, frontend tests, the build, PostgreSQL migrations and
+  # the restore drill (a failed or cancelled one turns it red). Skipped as a whole for a draft PR, like the jobs it
+  # needs — and skipped is NOT green: read it after `gh pr ready` (scripts/ops/pr-gate.sh).
   check:
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    needs: [backend, frontend, frontend-build]
+    needs: [backend, frontend, frontend-build, migrations-pg, restore-drill]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Backend and frontend green
+      - name: Every job green
         run: |
-          echo "backend: ${{ needs.backend.result }}, frontend: ${{ needs.frontend.result }}, build: ${{ needs.frontend-build.result }}"
-          test "${{ needs.backend.result }}" = success && test "${{ needs.frontend.result }}" = success && test "${{ needs.frontend-build.result }}" = success
+          echo "backend: ${{ needs.backend.result }}, frontend: ${{ needs.frontend.result }}, build: ${{ needs.frontend-build.result }}, migrations-pg: ${{ needs.migrations-pg.result }}, restore-drill: ${{ needs.restore-drill.result }}"
+          test "${{ needs.backend.result }}" = success && test "${{ needs.frontend.result }}" = success && test "${{ needs.frontend-build.result }}" = success && test "${{ needs.migrations-pg.result }}" = success && test "${{ needs.restore-drill.result }}" = success
 
   # Migrations on the production engine (PostgreSQL 16), which the SQLite tests above never touch: an empty database
   # up to head; the last migration over rows seeded at head-1, with an integrity snapshot before and after
