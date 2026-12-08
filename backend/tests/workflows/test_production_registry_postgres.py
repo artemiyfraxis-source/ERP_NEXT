@@ -303,3 +303,15 @@ def test_card_status_filter_and_cancelled_card(api):
     assert {row["status"] for row in cancelled["rows"]} >= {"Задание отменено"}
     bare = api.card("КБ7", project=BARE_PROJECT)
     assert bare["no_serials"] is True and bare["rows"] == [] and bare["goods"]["sent"] == 1500
+
+
+def test_search_by_part_of_a_factory_number(api):
+    """Часть номера (strpos по номерам изделий и архива): «кб3.1» — архивные 1 и 10 КБ3, «КБ1.1» — изделие 1 КБ1."""
+    archived = api.listing(q="кб3.1")
+    assert [(group["item"], group["archive"]) for group in archived["groups"]] == [("КБ3", 2)]
+    card = api.card("КБ3", q="kb3.1")
+    assert card["shown"] == 2 and [row["position"] for row in card["rows"]] == [1, 10]
+    serial = api.listing(q="КБ1.1")
+    assert [(group["item"], group["items"]) for group in serial["groups"]] == [("КБ1", 1)]
+    assert [row["factory_number"] for row in api.card("КБ1", q="КБ1.1")["rows"]] == ["FRX.831К.1.КБ1.1"]
+    assert api.listing(q="КБ9.9")["total"] == 0

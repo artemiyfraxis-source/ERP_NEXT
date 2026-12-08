@@ -81,9 +81,12 @@ def test_registry_lists_pages_and_finds_a_350k_order(tmp_path, monkeypatch):
     serial_page, serial_page_time = _timed(lambda: card("901К.1", "901К.1.КБ1", offset=45_000, limit=200))
     found, search_time = _timed(lambda: listing(q="frx.900k.1.кб1.0123456"))
     serial_found, serial_search_time = _timed(lambda: listing(q=f"{prefix}31234"))
+    part, part_time = _timed(lambda: listing(q="кб1.12345"))   # часть номера: LIKE по номерам изделий и архива
+    part_card, part_card_time = _timed(lambda: card("900К.1", "КБ1", q="кб1.12345"))
     print(f"\nregistry 350 000 archive + 50 000 serials: list {list_time:.2f} s (peak {peak / 2**20:.1f} MiB), "
           f"archive card page {page_time * 1000:.0f} ms, serial card page {serial_page_time * 1000:.0f} ms, "
-          f"archive number search {search_time * 1000:.0f} ms, serial number search {serial_search_time * 1000:.0f} ms")
+          f"archive number search {search_time * 1000:.0f} ms, serial number search {serial_search_time * 1000:.0f} ms, "
+          f"part of a number: list {part_time * 1000:.0f} ms, archive card {part_card_time * 1000:.0f} ms")
 
     archived = next(group for group in body["groups"] if group["project"] == "900К.1")
     assert archived["archive"] == ARCHIVE_PIECES and archived["numbered"] == ARCHIVE_PIECES and not archived["no_serials"]
@@ -98,5 +101,9 @@ def test_registry_lists_pages_and_finds_a_350k_order(tmp_path, monkeypatch):
     assert serial_page["shown"] == SERIALS and [row["position"] for row in serial_page["rows"]] == list(range(45_001, 45_201))
     assert [group["project"] for group in found["groups"]] == ["900К.1"]
     assert [group["project"] for group in serial_found["groups"]] == ["901К.1"]
-    assert list_time < 2 and page_time < 1 and serial_page_time < 1 and search_time < 0.5 and serial_search_time < 0.5
+    # «КБ1.12345»: архив — 12345 и 123450–123459, изделия задания — 12345 (их всего 50 000).
+    assert {group["project"]: group["items"] for group in part["groups"]} == {"900К.1": 11, "901К.1": 1}
+    assert part_card["shown"] == 11 and [row["position"] for row in part_card["rows"]][:2] == [12_345, 123_450]
+    assert part_time < 1 and part_card_time < 1
+    assert list_time < 2 and page_time < 1 and serial_page_time < 1 and search_time < 0.5 and serial_search_time < 1   # serial search sums a 50k group: 0.3 s idle, ~0.7 s on a loaded PC
     assert peak < 32 * 2**20   # строки изделий в Python не читаются
