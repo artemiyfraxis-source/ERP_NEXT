@@ -126,7 +126,6 @@
 .qc-history table { margin-top: 4px; font-size: 13px; }
 .qc-history ul { margin: 4px 0; padding-left: 16px; font-size: 13px; }
 .qc-problems { display: block; text-align: right; }
-.qc-return-form { display: flex; flex-direction: column; gap: 8px; }
 
 .qc-reject { display: flex; flex-direction: column; gap: 12px; }
 .qc-reject label { display: flex; flex-direction: column; gap: 4px; }
@@ -314,6 +313,4 @@
 /* Подвал окна не уходит под прокрутку (в карточке задания — обычный ряд кнопок). */
 .qci:not(.qc-item-embedded) .qci-foot { position: sticky; bottom: 0; z-index: 2; margin: 0 -18px -18px; padding: 12px 18px; background: var(--card);
   border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; align-items: center; }
-.qci .qci-foot.qc-return-form { align-items: stretch; }
-.qci .qci-foot.qc-return-form label { display: flex; flex-direction: column; gap: 4px; }
 @media (max-width: 1100px) { .qci-strip { grid-template-columns: 1fr 1fr; } .qci-vna { grid-column: 1 / -1; } }
