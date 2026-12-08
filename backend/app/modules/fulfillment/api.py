@@ -32,7 +32,7 @@ from app.workflows.kit_pick_scan import pick_scan, pick_scan_any
 from app.workflows.kitset_reserve import spec_wants
 from app.workflows.kit_pieces import delivered_pieces_for, over_reported
 from app.workflows.kit_arrival import KitArrival, arrivals_for_requests
-from app.workflows.kit_start import KitStart, starts_for_requests
+from app.workflows.kit_start import KitStart, customers_for_requests, starts_for_requests
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
 
 from .application import (
@@ -236,7 +236,7 @@ def _arrival_field(arrival: KitArrival | None) -> dict | None:
     """Доска набора, «Ждёт поставки»: когда придёт недостающая позиция (`kit_arrival`); null — закупки по ней не нашли."""
     if arrival is None:
         return None
-    return {"date": arrival.day.isoformat(), "kind": arrival.kind, "source": arrival.source}
+    return {"date": arrival.day.isoformat(), "kind": arrival.kind, "source": arrival.source, "overdue": arrival.overdue}
 
 
 def _start_fields(start: KitStart | None) -> dict:
@@ -378,6 +378,7 @@ def requests(
     http_request: Request,
     _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+    now: Annotated[datetime, Depends(moscow_now)],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     after: UUID | None = None,
     starts: bool = False,
@@ -409,11 +410,17 @@ def requests(
     )
     # «Ждёт поставки»: дата прихода недостающих позиций — одно чтение закупки на проект страницы, только с `starts=1`.
     arrivals = (
-        arrivals_for_requests(page, getattr(http_request.app.state, "procurement_uow_factory", None)) if starts else None
+        arrivals_for_requests(page, getattr(http_request.app.state, "procurement_uow_factory", None), now.date()) if starts else None
+    )
+    # Фильтр «Заказчик» на доске: заказчик проекта из плана производства, одно чтение на страницу, только с `starts=1`.
+    customers = (
+        customers_for_requests(page, getattr(http_request.app.state, "production_read_uow_factory", None)) if starts else None
     )
     results = []
     for request in page:
         result = _result(request, kit_starts.get(request.id)) if kit_starts is not None else _result(request)
+        if customers is not None:
+            result["customer"] = customers.get(request.id, "")
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
             if arrivals is not None:

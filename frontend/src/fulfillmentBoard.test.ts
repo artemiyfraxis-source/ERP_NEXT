@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  absentPositions, arrivalLabel, buildBoard, columnOf, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
+  absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -152,15 +152,44 @@ it("workshopStartOf: the earliest planned start of the project's КБ; none with
   expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start(null) }), request("Новая", [line("1")], { workshop_start: null })])).toBe("");
 });
 
-it("«Ждёт поставки»: подпись прихода — ожидаемая дата, план, просрочка или «срок не известен»", () => {
+it("«Ждёт поставки»: подпись прихода — ожидаемая дата, план, «срок прошёл» или «срок не известен»", () => {
   const source = "ЗК-7";
-  expect(arrivalLabel({ date: "2026-12-15", kind: "expected", source }, NOW)).toEqual({ text: "приход ~15.12", late: false, title: "Ожидаемая поставка по ЗК-7" });
-  expect(arrivalLabel({ date: "2026-12-20", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план ~20.12", late: false, title: "Ожидаемая поставка" });
-  expect(arrivalLabel({ date: "2026-12-05", kind: "expected", source }, NOW)).toMatchObject({ text: "приход просрочен 05.12", late: true });
-  expect(arrivalLabel({ date: "2026-12-05", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план просрочен 05.12", late: true });
-  expect(arrivalLabel({ date: "2026-12-07", kind: "expected", source }, NOW)).toMatchObject({ late: false });
-  expect(arrivalLabel(null, NOW)).toEqual({ text: "срок не известен", late: false, title: "" });
-  expect(arrivalLabel(undefined, NOW).text).toBe("срок не известен");
+  expect(arrivalLabel({ date: "2026-12-15", kind: "expected", source })).toEqual({ text: "приход ~15.12", late: false, title: "Ожидаемая поставка по ЗК-7" });
+  expect(arrivalLabel({ date: "2026-12-20", kind: "planned", source: null })).toMatchObject({ text: "план ~20.12", late: false, title: "Ожидаемая поставка" });
+  // Просрочено — решение сервера (московский день): пометка, не ожидание.
+  expect(arrivalLabel({ date: "2026-10-21", kind: "expected", source, overdue: true })).toMatchObject({ text: "срок прошёл 21.10", late: true });
+  expect(arrivalLabel({ date: "2026-10-21", kind: "planned", source: null, overdue: true })).toMatchObject({ text: "срок прошёл 21.10", late: true });
+  expect(arrivalLabel(null)).toEqual({ text: "срок не известен", late: false, title: "" });
+  expect(arrivalLabel(undefined).text).toBe("срок не известен");
+});
+
+it("«Ждёт поставки»: дата позиции — ближайшая не из прошлого; просроченная только если других нет; без отметки «нет на складе» не считается", () => {
+  const mark = { absent_at: "2026-12-05T10:00:00+03:00" };
+  const past = line("1", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-10-21", kind: "expected", source: "ЗК-0", overdue: true } });
+  const future = line("2", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-12-20", kind: "expected", source: "ЗК-1" } });
+  const later = line("3", { article: "X", name: "Втулка", ...mark, arrival: { date: "2026-12-25", kind: "expected", source: "ЗК-2" } });
+  const unmarked = line("4", { article: "X", name: "Втулка", arrival: { date: "2026-12-09", kind: "expected", source: "ЗК-3" } });
+  const olderPast = line("5", { article: "Y", name: "Гайка", ...mark, arrival: { date: "2026-09-01", kind: "expected", source: "ЗК-4", overdue: true } });
+  const newerPast = line("6", { article: "Y", name: "Гайка", ...mark, arrival: { date: "2026-10-21", kind: "expected", source: "ЗК-5", overdue: true } });
+  const [x, y] = absentPositions([request("Новая", [past, unmarked]), request("Новая", [later, future])].concat(request("Новая", [olderPast, newerPast])));
+  expect(x.arrival).toMatchObject({ date: "2026-12-20", source: "ЗК-1" });
+  expect(y.arrival).toMatchObject({ date: "2026-10-21", overdue: true });
+  const [only] = absentPositions([request("Новая", [past, unmarked])]);
+  expect(only.arrival).toMatchObject({ date: "2026-10-21", overdue: true });
+});
+
+it("«Заказчик»: без заказчика — отдельный пункт, список по алфавиту, выбранный остаётся; пустой выбор пропускает всё", () => {
+  const a = request("Новая", [line("1")], { customer: "ООО Ромашка" });
+  const b = request("Новая", [line("2")], { customer: "АО Альфа" });
+  const c = request("Новая", [line("3")], { customer: "" });
+  const d = request("Новая", [line("4")]);
+  expect(customerOf(c)).toBe(NO_CUSTOMER);
+  expect(customerOf(d)).toBe(NO_CUSTOMER);
+  expect(customerOptions([a, b, c, d])).toEqual(["АО Альфа", "ООО Ромашка", NO_CUSTOMER]);
+  expect(customerOptions([a], "АО Альфа")).toEqual(["АО Альфа", "ООО Ромашка"]);
+  expect([a, b, c, d].filter((item) => customerMatches(item, ""))).toHaveLength(4);
+  expect([a, b, c, d].filter((item) => customerMatches(item, "ООО Ромашка"))).toEqual([a]);
+  expect([a, b, c, d].filter((item) => customerMatches(item, NO_CUSTOMER))).toEqual([c, d]);
 });
 
 it("«Ждёт поставки»: у сгруппированной позиции берётся ближайший приход, ожидаемая дата важнее плановой", () => {

@@ -11,9 +11,10 @@ from datetime import datetime
 from uuid import UUID
 
 from app.modules.fulfillment.application import kit_key
-from app.modules.fulfillment.domain import FulfillmentRequest
+from app.modules.fulfillment.domain import FulfillmentRequest, project_of
 from app.modules.production.domain import ProductionStatus, ProductionTask
 from app.modules.production.plan import kit_stage_key
+from app.shared.project_number import normalize_project_number
 
 
 @dataclass(frozen=True)
@@ -94,3 +95,17 @@ def starts_for_requests(
     projects = sorted({key.split("|", 1)[0] for key in keys.values() if key})
     starts = kit_starts_many(production_factory, projects)
     return {request_id: starts.get(key) if key else None for request_id, key in keys.items()}
+
+
+def customers_for_requests(
+    requests: Iterable[FulfillmentRequest], production_factory: Callable[[], object] | None,
+) -> dict[UUID, str]:
+    """Заявка → заказчик её проекта (`production_plan_projects.customer`, ключ — номер проекта без регистра и пробелов);
+    одно чтение справочника проектов на страницу. Нет проекта у заявки, проекта в плане или фабрики — пустая строка."""
+    keys = {request.id: normalize_project_number(project_of(request.purpose)) for request in requests}
+    if not callable(production_factory) or not any(keys.values()):
+        return {request_id: "" for request_id in keys}
+    with production_factory() as uow:
+        customers = {normalize_project_number(item.project): " ".join(str(item.customer or "").split())
+                     for item in uow.plan_projects.list()}
+    return {request_id: customers.get(key, "") if key else "" for request_id, key in keys.items()}

@@ -225,7 +225,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
           <span className="todo-who">Не хватает{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
           {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
             {/* Приход — по закупке того же проекта и артикула (`arrival`, сервер); нет закупки — честно «срок не известен». */}
-            {(() => { const eta = arrivalLabel(item.arrival, ctx.now); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
+            {(() => { const eta = arrivalLabel(item.arrival); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
           {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
         </div>
         <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card)}>Проверить приход…</Act>
@@ -327,7 +327,15 @@ function Column({ info, cards, ctx, filtered, folded, toggle }: {
   </section>;
 }
 
-export function FulfillmentBoard({ requests, loaded, busy, canEdit, canHandout, initialQuery, reload, ...actions }: BoardActions & {
+/** Фильтр «Заказчик» доски и таблицы: «Все заказчики» — без отбора; проект без заказчика — «Без заказчика». */
+export function CustomerFilter({ customers, value, onChange }: { customers: string[]; value: string; onChange: (value: string) => void }) {
+  return <select className="board-customer" aria-label="Заказчик" value={value} onChange={(event) => onChange(event.target.value)}>
+    <option value="">Все заказчики</option>{customers.map((name) => <option key={name} value={name}>{name}</option>)}
+  </select>;
+}
+
+export function FulfillmentBoard({ requests, customers, customer, onCustomer, loaded, busy, canEdit, canHandout, initialQuery, reload, ...actions }: BoardActions & {
+  customers: string[]; customer: string; onCustomer: (value: string) => void;
   requests: FulfillmentRequest[]; loaded: boolean; busy: boolean; canEdit: boolean; canHandout: boolean; initialQuery: string;
   /** Перечитать заявки после «Скан ГРН» и «Набрать найденное». */
   reload?: () => void | Promise<void>;
@@ -344,7 +352,7 @@ export function FulfillmentBoard({ requests, loaded, busy, canEdit, canHandout, 
   // Столько карточек, сколько покажет доска после клика по чипу.
   const counts = useMemo(() => Object.fromEntries(CHIPS.map((item) => [item.id, countOf(item.id)])) as Record<ChipId, number>, [matched, now]);
   const board = useMemo(() => buildBoard(chip ? matched.filter(chipTest(chip, now)) : matched, now), [matched, chip, now]);
-  const filtered = Boolean(query.trim() || chip);
+  const filtered = Boolean(query.trim() || chip || customer);
   // Проекты карточек набора: «найдено на складе» читается одним запросом на все (склад — один раз) и только когда
   // меняется набор проектов или заявки/их версии — после загрузки или перезагрузки доски, не на каждый новый массив.
   const pickCards = useMemo(() => (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => board[id]), [board]);
@@ -388,7 +396,8 @@ export function FulfillmentBoard({ requests, loaded, busy, canEdit, canHandout, 
       <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />
       {CHIPS.map((item) => <button key={item.id} type="button" className={`board-chip${chip === item.id ? " on" : ""}`} aria-pressed={chip === item.id}
         onClick={() => setChip(chip === item.id ? null : item.id)}>{item.label} <b>{counts[item.id]}</b></button>)}
-      {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setChip(null); }}>Сбросить</button>}
+      <CustomerFilter customers={customers} value={customer} onChange={onCustomer} />
+      {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setChip(null); onCustomer(""); }}>Сбросить</button>}
       {(!canEdit || !canHandout) && <span className="fb-viewonly" role="note">{!canEdit && !canHandout ? "только просмотр" : !canEdit ? "набор — только просмотр" : "выдача и возврат — только просмотр"}</span>}
       {canEdit && <div className="fb-scan-bar">
         <ScanGrnField requests={requests} onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} compact />

@@ -210,20 +210,22 @@ export function kbList(names: string[], limit = 3) {
   return names.length <= limit ? names.join(", ") : `${names.length} КБ`;
 }
 
-/** Из двух приходов — ближайший; ожидаемая дата поставщика важнее плановой. */
-function earlierArrival(a: FulfillmentArrival | null, b: FulfillmentArrival | null) {
+/** Из двух приходов — лучший: будущая дата важнее просроченной; среди будущих ожидаемая дата поставщика важнее плановой,
+ *  затем ранняя; среди просроченных — тот же порядок видов, затем самая свежая. */
+function betterArrival(a: FulfillmentArrival | null, b: FulfillmentArrival | null) {
   if (!a || !b) return a ?? b;
+  if (Boolean(a.overdue) !== Boolean(b.overdue)) return a.overdue ? b : a;
   if (a.kind !== b.kind) return a.kind === "expected" ? a : b;
-  return b.date < a.date ? b : a;
+  return (b.date < a.date) === !a.overdue ? b : a;
 }
 
-/** Подпись прихода в «Ждёт поставки»: «приход ~ДД.ММ», «план ~ДД.ММ», «приход просрочен ДД.ММ»; нет даты — «срок не известен». */
-export function arrivalLabel(arrival: FulfillmentArrival | null | undefined, now: Date) {
+/** Подпись прихода в «Ждёт поставки»: «приход ~ДД.ММ», «план ~ДД.ММ», «срок прошёл ДД.ММ» (будущих дат нет — решает
+ *  сервер по московскому дню, не браузер); нет даты — «срок не известен». */
+export function arrivalLabel(arrival: FulfillmentArrival | null | undefined) {
   const day = dayOf(arrival?.date);
   if (!arrival || !day) return { text: "срок не известен", late: false, title: "" };
   const title = arrival.source ? `Ожидаемая поставка по ${arrival.source}` : "Ожидаемая поставка";
-  // Плановая дата — «нужно к», не обещание поставщика: прошла — «план просрочен», а не «приход просрочен».
-  if (day < todayOf(now)) return { text: `${arrival.kind === "planned" ? "план" : "приход"} просрочен ${formatDayMonth(day)}`, late: true, title };
+  if (arrival.overdue) return { text: `срок прошёл ${formatDayMonth(day)}`, late: true, title: `${title}: дата уже прошла, новой нет` };
   return { text: `${arrival.kind === "planned" ? "план" : "приход"} ~${formatDayMonth(day)}`, late: false, title };
 }
 
@@ -235,7 +237,7 @@ export function absentPositions(requests: FulfillmentRequest[]) {
       if (absentMark(line) === null) continue;
       const key = `${line.article}|${line.name}|${line.unit}`;
       const item = groups.get(key) ?? { name: line.name || line.article, qty: 0, unit: line.unit, arrival: null };
-      item.arrival = earlierArrival(item.arrival, line.arrival ?? null);
+      item.arrival = betterArrival(item.arrival, line.arrival ?? null);
       item.qty = Math.round((item.qty + Number(line.requirement) - (Number(line.reserved) || 0)) * 1000) / 1000;
       groups.set(key, item);
     }
@@ -252,6 +254,21 @@ export function lastAbsentDay(requests: FulfillmentRequest[]) {
   }
   return last;
 }
+
+// ---- «Заказчик» ----------------------------------------------------------------------------------------------------------
+
+export const NO_CUSTOMER = "Без заказчика";
+/** Заказчик проекта заявки; проекта нет в плане производства — «Без заказчика». */
+export const customerOf = (request: FulfillmentRequest) => request.customer?.trim() || NO_CUSTOMER;
+/** Заказчики в списке (по алфавиту, «Без заказчика» последним); выбранный остаётся в списке, даже если заявок уже нет. */
+export function customerOptions(requests: FulfillmentRequest[], selected = "") {
+  const names = new Set(requests.map(customerOf));
+  if (selected) names.add(selected);
+  const named = [...names].filter((name) => name !== NO_CUSTOMER).sort((a, b) => a.localeCompare(b, "ru"));
+  return names.has(NO_CUSTOMER) ? [...named, NO_CUSTOMER] : named;
+}
+/** Пустой выбор — все заказчики. */
+export const customerMatches = (request: FulfillmentRequest, selected: string) => !selected || customerOf(request) === selected;
 
 // ---- «Довыдача», срок, чипы одного экрана -------------------------------------------------------------------------------
 
