@@ -89,6 +89,10 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 for index, value in enumerate(values):  # before the registry too: every second record is a БД.ОП operation
                     if index % 2:
                         value["tab"] = "op"
+            if table.name == "tech_operation_records" and "material_group" in table.c:
+                for value in values:  # a live «Материалы» row is unclassified since 0183; 0259 moves only such rows
+                    if value.get("tab") == "mat" and not value.get("material_archived"):
+                        value.update(material_group="other", classification_status="unknown")
             if table.name == "tech_operation_records" and units is not None and not cutover:
                 # At additive 0177 all equipment still lives here; the cutover must have valid source units.
                 for index, value in enumerate(values):
@@ -126,8 +130,9 @@ def _literals(connection, table: str, name: str) -> list[str]:
 
 def _shared_record_tab(connection, metadata, checks) -> None:
     """Registry era (0251+): seeded `tech_operation_records` rows look like live records. Their base is not one that has
-    a table of its own since (0252 «Наконечники», 0253 «Терминалы», … — PostgreSQL refuses it there by CHECK
-    `ck_tech_operation_records_not_<tab>`; nor the frozen БД.ОБ archive): the first such base of the registry. The
+    a table of its own since (0252 «Наконечники», 0253 «Терминалы», …, 0259 live «Материалы» — PostgreSQL refuses it
+    there by CHECK `ck_tech_operation_records_not_<tab>` / `…_live_mat_moved`; nor the frozen БД.ОБ archive): the first
+    such base of the registry. The
     generic registry rows are under that same base — the shared table adopts their ids (`_adopt_registry`), so no
     registry row is left without its record. Every other row is a БД.ОП operation (`_adopt_registry`), the only rows
     `equipment_operation_links` may point at (ON DELETE CASCADE: a moved base must have none)."""
