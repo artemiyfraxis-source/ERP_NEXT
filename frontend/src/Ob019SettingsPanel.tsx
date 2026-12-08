@@ -827,9 +827,11 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       const row = answer.rows.find((item) => item.key === parameter);
       if (!row || row.value === null) return "";
       if (row.offset === null) return "у этого провода значение из настройки — исправьте его на чертеже";
-      if (!differs(parameter, row.value)) return "";
+      // Equal to the machine too: commit drops an older draft of this strip (5,40 staged before the offset went back
+      // to 0 would still be written otherwise).
+      const pending = differs(parameter, row.value);
       commitRef.current(parameter, row.value);
-      return `${row.label} ${row.value} мм ждёт записи в станок`;
+      return pending ? `${row.label} ${row.value} мм ждёт записи в станок` : "";
     } catch (reason) {
       return failureText(reason, "не удалось пересчитать значения");
     }
