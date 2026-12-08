@@ -17,7 +17,7 @@
 в аргументы процесса или историю shell:
 
 ```powershell
-cd erp\backend
+cd backend
 $env:ERP_DATABASE_URL = 'postgresql+psycopg://USER:PASSWORD@HOST:5432/erp_next'
 .\.venv\Scripts\python.exe -m app.identity_admin create-user `
   --login admin --email admin@example.local --name "Администратор" `

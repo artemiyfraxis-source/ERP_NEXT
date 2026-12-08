@@ -8,14 +8,14 @@
 cd backend
 py -m venv .venv
 .\.venv\Scripts\pip.exe install -r requirements.lock.txt
-.\.venv\Scripts\alembic.exe upgrade head
 $env:ERP_DATABASE_URL = "postgresql+psycopg://..."
+.\.venv\Scripts\alembic.exe upgrade head
 .\.venv\Scripts\python.exe -m app.modules.techcards.seed_library
 .\.venv\Scripts\python.exe -m pytest tests -q
 ```
 
 Чистые сервисы генерации маршрута и их тесты когда-то перенесены из ветки
-`feat/techmap-web-generator`; теперь это обычный код ERP и правится здесь. API модуля нативно расширен карточками проектов, выдачей ЭТК и журналом ревизий по контракту `docs/briefs/electronic-techcards.md`. `backend/app/modules/techcards/SOURCE.json`
+`feat/techmap-web-generator`; теперь это обычный код ERP и правится здесь. API модуля нативно расширен карточками проектов, выдачей ЭТК и журналом ревизий. `backend/app/modules/techcards/SOURCE.json`
 — замороженная запись происхождения (из какого commit SUPPLYMAP перенесено), синхронизации с SUPPLYMAP больше нет.
 
 Библиотека типовых операционных карт лежит в репозитории (`backend/data/techcard-library.json` и
@@ -36,7 +36,7 @@ $env:ERP_DATABASE_URL = "postgresql+psycopg://..."
 карты с резкой без длины. Для известных семейств JST, Molex, TE, Connfly, Amass, RJ45,
 Weipu, CNLINKO, USB-A и штекеров «банан» API вычисляет вид корпуса со стороны проводов; React показывает нумерацию
 и занятие контактов, не изменяя сохранённый снимок ревизии. В интерфейсе ЭТК показана
-операционными карточками, а библиотека из 115 шаблонов доступна для поиска и
+операционными карточками, а библиотека шаблонов доступна для поиска и
 структурированного просмотра без чтения исходного JSON.
 
 Legacy-диагностики листов `diagEtkCoverage`, `diagTcDropIssued` и сопоставление

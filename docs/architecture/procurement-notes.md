@@ -15,7 +15,7 @@ Outbox-consumer идемпотентно создаёт строку `Новый
 Фоновый consumer запускается отдельным процессом:
 
 ```powershell
-cd erp\backend
+cd backend
 .\.venv\Scripts\python.exe -m app.outbox_worker
 ```
 
