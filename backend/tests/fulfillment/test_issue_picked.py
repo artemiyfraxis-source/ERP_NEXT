@@ -30,6 +30,9 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 PROJECT = "663К.1"
 NOW = datetime(2026, 11, 18, 10, 0)
 
@@ -257,7 +260,7 @@ def test_the_picked_lines_are_issued_and_the_rest_moves_to_an_extra_request(shop
     open_ids = [line["id"] for line in kit["lines"] if line["name"] in {"Втулка", "Гильза"} or (
         line["name"] == "Провод" and line["lot"] is None)]
 
-    response = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]})
+    response = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED})
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -289,7 +292,7 @@ def test_audit_names_the_issued_lines_and_the_extra_request(shop):
     client, lots, factory = shop
     kit = _kit(client, lots)
 
-    body = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]}).json()
+    body = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED}).json()
 
     extra = body["extra"]
     [(aggregate, partial)] = _events(factory, "fulfillment.issued_partial")
@@ -327,7 +330,7 @@ def test_a_partial_reserve_moves_with_its_line_and_its_lot_is_not_touched(shop):
         uow.warehouse.add(lot.reserve(Decimal("4")))
         uow.commit()
 
-    response = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"] + 1})
+    response = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"] + 1, **RECEIVED})
 
     assert response.status_code == 200, response.text
     [line] = response.json()["extra"]["lines"]
@@ -344,9 +347,9 @@ def test_a_stale_version_is_refused_and_nothing_moves(shop):
     kit = _kit(client, lots)
     before = _stock(factory, lots)
 
-    stale = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"] - 1})
-    first = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]})
-    again = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]})
+    stale = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"] - 1, **RECEIVED})
+    first = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED})
+    again = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED})
 
     assert stale.status_code == 409
     assert first.status_code == 200
@@ -364,11 +367,11 @@ def test_refusals_leave_the_kit_and_the_stock_as_they_were(shop):
         "lines": [{"name": "Разъём", "unit": "шт", "requirement": "1"}, {"name": "Гильза", "unit": "шт", "requirement": "1"}],
     }).json()["request"]
 
-    nothing = client.post(f"/api/issues/{created['id']}/issue-picked", json={"version": created["version"]})
+    nothing = client.post(f"/api/issues/{created['id']}/issue-picked", json={"version": created["version"], **RECEIVED})
     kit = _post(client, f"/api/issues/{created['id']}/lines/{created['lines'][0]['id']}/bind", created,
                 lot_id=str(lots["Разъём"].id))
     kit = _post(client, f"/api/issues/{kit['id']}/lines/{kit['lines'][1]['id']}/off-book", kit)
-    whole = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]})
+    whole = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED})
 
     assert nothing.status_code == 422 and nothing.json()["detail"].startswith("Нечего выдавать")
     assert kit["status"] == "Укомплектован"
@@ -380,9 +383,9 @@ def test_refusals_leave_the_kit_and_the_stock_as_they_were(shop):
 def test_an_extra_request_is_not_issued_in_part(shop):
     client, lots, _ = shop
     kit = _kit(client, lots)
-    extra = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]}).json()["extra"]
+    extra = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED}).json()["extra"]
 
-    refused = client.post(f"/api/issues/{extra['id']}/issue-picked", json={"version": extra["version"]})
+    refused = client.post(f"/api/issues/{extra['id']}/issue-picked", json={"version": extra["version"], **RECEIVED})
 
     assert refused.status_code == 422
     assert refused.json()["detail"].startswith("«Выдать набранное» — только для основной заявки КБ")
@@ -393,7 +396,7 @@ def test_issue_picked_takes_the_handout_right(shop):
     kit = _kit(client, lots)
     app.dependency_overrides[authenticated_principal] = lambda: _principal({"fulfillment": "edit"})
 
-    refused = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"]})
+    refused = client.post(f"/api/issues/{kit['id']}/issue-picked", json={"version": kit["version"], **RECEIVED})
 
     assert refused.status_code == 403
     assert _stock(factory, lots)[1] == []

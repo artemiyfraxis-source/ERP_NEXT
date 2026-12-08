@@ -17,6 +17,9 @@ from app.modules.warehouse.infrastructure import StockLotRow, WriteOffEntryRow
 from tests.warehouse.test_receipts import NOW, _accept, _receipt, stand  # noqa: F401
 from tests.warehouse.test_grn_acceptance import csm_context, permit_quality, quality
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 
 @pytest.fixture
 def shop(stand):
@@ -92,10 +95,10 @@ def test_hold_after_reservation_blocks_every_issue_path_atomically(shop, path):
         before = {row.id: (row.reserved, row.written_off) for row in session.scalars(select(StockLotRow))}
     if path == "batch":
         response = client.post("/api/issues/issue-batch", json={"requests": [
-            {"id": row["id"], "version": row["version"]} for row in (second, request)]})
+            {"id": row["id"], "version": row["version"]} for row in (second, request)], **RECEIVED})
     else:
         action = "issue" if path == "single" else "issue-picked"
-        response = client.post(f"/api/issues/{request['id']}/{action}", json={"version": request["version"]})
+        response = client.post(f"/api/issues/{request['id']}/{action}", json={"version": request["version"], **RECEIVED})
     assert response.status_code == 422, response.text
     assert "ОТК" in response.text
     with sessions() as session:
@@ -126,7 +129,7 @@ def test_csm_same_article_two_owners_cannot_cross_projects_and_return_keeps_iden
     assert bound.status_code == 200, bound.text
     request = bound.json()["request"]
     issued = client.post("/api/issues/issue-batch", json={"requests": [
-        {"id": request["id"], "version": request["version"]}]})
+        {"id": request["id"], "version": request["version"]}], **RECEIVED})
     assert issued.status_code == 200, issued.text
     request = issued.json()["requests"][0]
     returned = client.post(f"/api/issues/{request['id']}/returned",

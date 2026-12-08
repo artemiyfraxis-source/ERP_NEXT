@@ -447,6 +447,60 @@ class OverReportCut:
     off_book: Decimal
 
 
+class HandoutKind(str, Enum):
+    """How a handout went (migration 0249): the whole main kit, «Выдать набранное», a portion «выдать на N шт», or a
+    «Довыдача» handed out."""
+
+    WHOLE = "whole"
+    PICKED = "picked"
+    PORTION = "portion"
+    EXTRA = "extra"
+
+
+RECEIVER_NAME_MAX = 255
+
+
+@dataclass(frozen=True)
+class Receiver:
+    """«Получил» (owner 08.12.2026): who took the handout — the name always, the staff id when picked from the staff
+    list (no FK: identity is another module)."""
+
+    name: str
+    staff_id: UUID | None = None
+
+    @classmethod
+    def of(cls, name: str | None, staff_id: UUID | None = None) -> Receiver:
+        cleaned = re.sub(r"\s+", " ", str(name or "")).strip()
+        if not cleaned:
+            raise FulfillmentValidationError("Укажи, кто получил комплект")
+        if len(cleaned) > RECEIVER_NAME_MAX:
+            raise FulfillmentValidationError(f"Имя получателя — не длиннее {RECEIVER_NAME_MAX} символов")
+        return cls(name=cleaned, staff_id=staff_id)
+
+
+@dataclass(frozen=True)
+class Handout:
+    """One handout of a request (migration 0249): its number within the request, kind, pieces of a portion, when and by
+    whom it was issued and who received it. Append-only: written once with the issue, never changed."""
+
+    id: UUID
+    seq: int
+    kind: HandoutKind
+    pieces: int | None
+    issued_at: datetime
+    issued_by: str
+    receiver: Receiver
+
+    def __post_init__(self) -> None:
+        if self.seq < 1:
+            raise FulfillmentValidationError("Номер выдачи — от 1")
+        portion = HandoutKind(self.kind) is HandoutKind.PORTION
+        if portion != (self.pieces is not None) or (portion and self.pieces < 1):
+            raise FulfillmentValidationError("Количество штук указывают только у выдачи частью, и оно от 1")
+        if not str(self.receiver.name).strip():
+            raise FulfillmentValidationError("Укажи, кто получил комплект")
+
+
 @dataclass(frozen=True)
 class _PortionGroup:
     key: tuple[str, str, str]
@@ -492,6 +546,37 @@ class FulfillmentRequest:
     kb_quantity: int | None = None
     pieces_issued: int = 0
     pieces_waived: int = 0
+    # Every handout with its receiver (migration 0249), in `seq` order; requests issued before it have none.
+    handouts: tuple[Handout, ...] = ()
+
+    def handed_out(
+        self,
+        kind: HandoutKind,
+        receiver: Receiver,
+        at: datetime,
+        by: str,
+        pieces: int | None = None,
+    ) -> FulfillmentRequest:
+        """The request with one more handout record, numbered after the last one. Called by the use case that issued
+        it, in the same transaction; the version is not bumped again (the issue itself did). Portions never add up to
+        more pieces than the request has out."""
+        kind = HandoutKind(kind)
+        if kind is HandoutKind.PORTION:
+            portions = sum(handout.pieces or 0 for handout in self.handouts if handout.kind is HandoutKind.PORTION)
+            if pieces is None or portions + pieces > self.pieces_issued:
+                raise FulfillmentValidationError("Сумма выдач частями больше выданных штук КБ")
+        handout = Handout(
+            id=uuid4(),
+            seq=max((handout.seq for handout in self.handouts), default=0) + 1,
+            kind=kind,
+            pieces=pieces,
+            issued_at=at,
+            issued_by=str(by or "").strip(),
+            receiver=receiver,
+        )
+        if not handout.issued_by:
+            raise FulfillmentValidationError("Не указано, кто выдал")
+        return replace(self, handouts=(*self.handouts, handout))
 
     @classmethod
     def create(

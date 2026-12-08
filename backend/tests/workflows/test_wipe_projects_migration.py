@@ -128,6 +128,8 @@ def database(tmp_path, monkeypatch):
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_issued INTEGER NOT NULL DEFAULT 0"))
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_waived INTEGER NOT NULL DEFAULT 0"))
         Base.metadata.tables["fulfillment_request_counters"].create(connection)
+        # 0249: «Получил» — the kit repository reads every request's handouts.
+        Base.metadata.tables["fulfillment_handouts"].create(connection)
         # The picked ГРН is reserved at once (T1): the kit request then looks for the project's «Со склада» covers.
         Base.metadata.tables["procurement_stock_covers"].create(connection)
         # План задания (Цель 2, миграция после 0088): колонки задания, команда и сдачи площадки.

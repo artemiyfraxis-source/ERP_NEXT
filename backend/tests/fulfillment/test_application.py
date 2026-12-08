@@ -8,6 +8,7 @@ from app.modules.fulfillment.application import (
     BindLotCommand,
     CompleteReturnCommand,
     CreateFulfillmentCommand,
+    IssueCommand,
     MarkReadyCommand,
     MarkReturnedCommand,
     OffBookCommand,
@@ -36,6 +37,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentLine,
     FulfillmentStatus,
     FulfillmentValidationError,
+    Receiver,
 )
 from app.modules.warehouse.domain import StockLot
 from tests.factories import Actor
@@ -215,11 +217,12 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
     assert ready_note.payload["title"] == f"Заявка {ready.number} готова к получению"
     assert "место: Полка выдачи 2" in ready_note.payload["body"]
     issued = issue_fulfillment(
-        VersionedFulfillmentCommand(
+        IssueCommand(
             request_id=ready.id,
             expected_version=ready.version,
             actor=actor,
             now=now,
+            received_by=Receiver.of("Мастер Иванов"),
         ),
         uow,
     )

@@ -42,11 +42,13 @@ from .domain import (
     FulfillmentRequest,
     FulfillmentStatus,
     FulfillmentValidationError,
+    HandoutKind,
     ItemNeed,
     KitReserve,
     LotSnapshot,
     OverReportCut,
     PortionTake,
+    Receiver,
     item_index_key,
     item_line_key,
     kb_number,
@@ -160,6 +162,13 @@ class VersionedFulfillmentCommand:
     expected_version: int
     actor: Actor
     now: datetime
+
+
+@dataclass(frozen=True)
+class IssueCommand(VersionedFulfillmentCommand):
+    """A handout of one request («Выдать комплект», «Выдать набранное»): who received it is required (owner 08.12.2026)."""
+
+    received_by: Receiver
 
 
 @dataclass(frozen=True)
@@ -1371,17 +1380,26 @@ def mark_ready(command: MarkReadyCommand, uow: UnitOfWork) -> FulfillmentRequest
         return updated
 
 
+def _receiver_details(receiver: Receiver) -> dict:
+    return {"name": receiver.name, "staff_id": str(receiver.staff_id) if receiver.staff_id else None}
+
+
 def _hand_out(
     request: FulfillmentRequest,
     actor: Actor,
     now: datetime,
     uow: UnitOfWork,
     lots: dict[UUID, StockLot],
+    receiver: Receiver,
+    kind: HandoutKind | None = None,
 ) -> FulfillmentRequest:
     """«Готов к выдаче» → «КБ Выдана» inside the caller's unit of work (no commit): reserve → списано on every lot,
-    one СПИСАНИЕ row per position. `lots` holds each lot as posted so far in this transaction — two kits of one batch
-    on the same lot write off one after the other, never from the same stale balance."""
-    updated = request.mark_issued().stamped(now)
+    one СПИСАНИЕ row per position, and the handout record with its receiver. `lots` holds each lot as posted so far in
+    this transaction — two kits of one batch on the same lot write off one after the other, never from the same stale
+    balance. `kind` — the handout kind; None: «Довыдача» for an extra request, the whole kit otherwise."""
+    if kind is None:
+        kind = HandoutKind.EXTRA if request.kind is FulfillmentKind.EXTRA else HandoutKind.WHOLE
+    updated = request.mark_issued().stamped(now).handed_out(kind, receiver, now, actor.name)
     posted: dict[UUID, StockLot] = {}
     for line in request.lines:
         if line.off_book:  # «есть, но не заведено»: no lot, no stock movement, no СПИСАНИЕ row
@@ -1422,17 +1440,18 @@ def _hand_out(
     ]
     _audit(updated, "fulfillment.issued", actor, now, {
         "lines": len(updated.lines), **({"off_book": off_book} if off_book else {}),
+        "received_by": _receiver_details(receiver),
     }, uow)
     return updated
 
 
 def issue_fulfillment(
-    command: VersionedFulfillmentCommand,
+    command: IssueCommand,
     uow: UnitOfWork,
 ) -> FulfillmentRequest:
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
-        updated = _hand_out(request, command.actor, command.now, uow, {})
+        updated = _hand_out(request, command.actor, command.now, uow, {}, command.received_by)
         uow.commit()
         return updated
 
@@ -1451,7 +1470,7 @@ def _line_brief(line: FulfillmentLine, quantity: Decimal) -> dict:
     }
 
 
-def issue_picked(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> PartialIssueResult:
+def issue_picked(command: IssueCommand, uow: UnitOfWork) -> PartialIssueResult:
     """«Выдать набранное» (owner 17.11.2026): a main kit at «Новая»/«Недоукомплектован» hands out the lines already
     picked and leaves the rest to a «Довыдача», in one transaction.
 
@@ -1484,7 +1503,7 @@ def issue_picked(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> Parti
             "partial_issue": True,
         }, uow)
         sent = _send_to_handout(kept, handout_place(kept, uow), command.actor, command.now, uow, notify=False)
-        issued = _hand_out(sent, command.actor, command.now, uow, {})
+        issued = _hand_out(sent, command.actor, command.now, uow, {}, command.received_by, HandoutKind.PICKED)
         _audit(issued, "fulfillment.issued_partial", command.actor, command.now, {
             "issued": [_line_brief(line, line.issued) for line in issued.lines],
             "moved": [_line_brief(line, line.requirement) for line in extra.lines],
@@ -1512,6 +1531,7 @@ class IssueBatchCommand:
     versions: tuple[tuple[UUID, int], ...]
     actor: Actor
     now: datetime
+    received_by: Receiver  # one receiver takes every kit of the batch
 
 
 def _refuse_status(request: FulfillmentRequest) -> str:
@@ -1560,7 +1580,7 @@ def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[Fulfillmen
                     current = _send_to_handout(
                         current, handout_place(current, uow), command.actor, command.now, uow, notify=False,
                     )
-                issued.append(_hand_out(current, command.actor, command.now, uow, lots))
+                issued.append(_hand_out(current, command.actor, command.now, uow, lots, command.received_by))
             except (FulfillmentValidationError, WarehouseValidationError) as error:
                 raise type(error)(f"{kit_label(request)}: {error}. Ничего не выдано.") from error
         uow.commit()
@@ -1569,9 +1589,10 @@ def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[Fulfillmen
 
 @dataclass(frozen=True)
 class IssuePortionCommand(VersionedFulfillmentCommand):
-    """«Выдать на N шт»: `pieces` more pieces of the КБ go to the shop."""
+    """«Выдать на N шт»: `pieces` more pieces of the КБ go to the shop, to `received_by`."""
 
     pieces: int
+    received_by: Receiver
 
 
 def portion_preview(request_id: UUID, pieces: int, uow: UnitOfWork) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
@@ -1601,7 +1622,9 @@ def issue_portion(command: IssuePortionCommand, uow: UnitOfWork) -> FulfillmentR
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
         updated, takes = request.issue_portion(command.pieces)
-        updated = updated.stamped(command.now)
+        updated = updated.stamped(command.now).handed_out(
+            HandoutKind.PORTION, command.received_by, command.now, command.actor.name, pieces=command.pieces,
+        )
         project = project_of(request.purpose)
         lots: dict[UUID, StockLot] = {}
         for take in takes:
@@ -1643,6 +1666,7 @@ def issue_portion(command: IssuePortionCommand, uow: UnitOfWork) -> FulfillmentR
             "kb_quantity": updated.kb_quantity,
             "status": updated.status.value,
             "lines": [_take_brief(take) for take in takes],
+            "received_by": _receiver_details(command.received_by),
         }, uow)
         uow.commit()
         return updated
