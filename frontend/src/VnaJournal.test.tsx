@@ -23,7 +23,7 @@ it("words a legacy «на границе» row by the state of its series and ne
   ] });
   render(<VnaJournal />);
   const table = await screen.findByRole("table", { name: "Замеры прибора" });
-  const result = (index: number) => within(table).getAllByRole("row")[index + 1].cells[3];
+  const result = (index: number) => (within(table).getAllByRole("row")[index + 1] as HTMLTableRowElement).cells[3];
   expect(result(0)).toHaveTextContent("годен");
   expect(result(1)).toHaveTextContent("на границе (до 04.12.2026)");
   expect(result(1)).toHaveClass("muted-text");
