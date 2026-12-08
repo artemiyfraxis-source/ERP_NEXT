@@ -76,21 +76,3 @@ export function splitPasted(text: string): { text: string; copies: string }[] {
     return match ? { text: line.slice(0, match.index).trim(), copies: match[1] } : { text: line.trim(), copies: "1" };
   }).filter((row) => row.text);
 }
-
-const WIDTH = /([\d.,]+)\s*[–—-]\s*([\d.,]+)\s*мм/;
-
-/** Ошибка печати агента — словами оператора. */
-export function operatorPrintError(raw: string): string {
-  const text = (raw ?? "").trim();
-  if (!text) return "";
-  if (/Raster ink outside printable bounds/i.test(text)) {
-    const printable = new RegExp(`печатает по ширине\\s*${WIDTH.source}`, "i").exec(text);
-    const ink = new RegExp(`краска по ширине\\s*${WIDTH.source}`, "i").exec(text);
-    const advice = "уменьшите текстовую зону в «Наладке»";
-    return printable && ink
-      ? `Надпись выходит за край печати: принтер печатает по ширине ${printable[1]}–${printable[2]} мм, текст до ${ink[2]} мм — ${advice}`
-      : `Надпись выходит за край печати — ${advice}`;
-  }
-  const stripped = text.replace(/^Исключение при вызове\s+"[^"]*"\s+с\s+"?\d+"?\s+аргументами:\s*/i, "").replace(/"/g, "").trim();
-  return stripped || text;
-}

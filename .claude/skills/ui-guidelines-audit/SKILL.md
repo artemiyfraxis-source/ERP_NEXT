@@ -1,6 +1,6 @@
 ---
 name: ui-guidelines-audit
-description: Terse file:line audit of ERP_NEXT screen code against the Web Interface Guidelines (accessibility, focus, forms, keyboard, tabular numbers, Intl formats, interactive states). Use as the pre-ship check after a screen change, or when asked to «проверь вёрстку», «аудит экрана», «review UI code». Reads a local pinned rule copy — no network.
+description: file:line audit of ERP_NEXT screen code against the Web Interface Guidelines (a11y, focus, forms, keyboard, number formats). Pre-ship check after a screen change; «проверь вёрстку», «аудит экрана».
 argument-hint: "<file-or-glob>"
 ---
 

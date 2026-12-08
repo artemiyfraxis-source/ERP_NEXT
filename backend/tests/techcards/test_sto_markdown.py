@@ -51,3 +51,18 @@ def test_003_export_tolerates_the_full_shape_with_general_requirements_and_nonco
     assert headings.index("## 4 Общие требования") < next(i for i, h in enumerate(headings) if h.startswith("## 5 ")) < headings.index(
         "## 6 Порядок действий при выявлении несоответствия")
     assert "Редакция 1." in text
+
+
+def test_decisions_of_08_12_critical_rows_attenuation_rule_and_change_1_of_003():
+    """Решения 08.12.2026: 4.7.2 и 4.11.1 — «Критический» (как в ред. 4); правило «вся продукция после последнего
+    положительного контроля» — и для затухания 5.8.2; изм. 1 к СТО-003 — в содержании изменений текущей редакции."""
+    classes = {row["code"]: row["class"] for section in sto()["sections"] for row in section.get("rows") or []}
+    assert (classes["4.7.2"], classes["4.11.1"]) == ("Критический", "Критический")
+    rule_001 = next(item for item in sto()["actions"] if item.startswith("5.6 "))
+    assert "5.8.1, 5.8.2" in rule_001 and "4.8.16" not in rule_001
+    data = sto(STO_003)
+    rule_003 = next(item for item in data["intro"]["nonconformity"] if item.startswith("6.2 "))
+    assert "(5.8.1)" in rule_003 and "(5.8.2)" in rule_003
+    text = sto_markdown(data)
+    current = text.split("## Содержание изменений", 1)[1]
+    assert "| Изм. 1 | 6.2 |" in current and "История изменений" not in text

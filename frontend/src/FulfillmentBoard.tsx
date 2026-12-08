@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
@@ -5,7 +6,7 @@ import { formatDay, formatDayMonth } from "./format";
 import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
-  absentPositions, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
+  absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
   mainOfExtra, openExtraFor, overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
   type ChipId, type PieceRow, type BoardCard, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
@@ -208,8 +209,8 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
         <div className="todo danger">
           <span className="todo-who">Не хватает{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
           {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
-            {/* Дата прихода у позиции заявки не приходит (поле «ожидаемая поставка» есть только у строки закупки): честно «срок не известен». */}
-            <span className="fb-lack-eta">срок не известен</span></div>)}
+            {/* Приход — по закупке того же проекта и артикула (`arrival`, сервер); нет закупки — честно «срок не известен». */}
+            {(() => { const eta = arrivalLabel(item.arrival, ctx.now); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
           {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
         </div>
         <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card)}>Проверить приход…</Act>
@@ -400,7 +401,7 @@ export function FulfillmentBoard({ requests, loaded, busy, canEdit, canHandout, 
       </div>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
-    {bindError && <div className="fb-scan-err" role="alert">{bindError}</div>}
+    {bindError && <div className="fb-scan-err" role="alert"><FulfillmentErrorText text={bindError} /></div>}
     {!loaded ? <div className="empty">Загружаю…</div>
       : <div className="board-columns fb-columns" style={{ "--fb-cols": columns.length } as React.CSSProperties}>
         {columns.map((info) => <Column key={info.id} info={info} cards={board[info.id as ColumnId]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle} />)}

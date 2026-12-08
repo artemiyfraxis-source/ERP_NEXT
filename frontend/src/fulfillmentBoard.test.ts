@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  buildBoard, columnOf, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
+  absentPositions, arrivalLabel, buildBoard, columnOf, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -148,4 +148,25 @@ it("workshopStartOf: the earliest planned start of the project's КБ; none with
   expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start("2026-12-09T08:00:00+03:00") }),
     request("Новая", [line("1")], { workshop_start: start("2026-12-08T08:00:00+03:00") })])).toBe("2026-12-08T08:00:00+03:00");
   expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start(null) }), request("Новая", [line("1")], { workshop_start: null })])).toBe("");
+});
+
+it("«Ждёт поставки»: подпись прихода — ожидаемая дата, план, просрочка или «срок не известен»", () => {
+  const source = "ЗК-7";
+  expect(arrivalLabel({ date: "2026-12-15", kind: "expected", source }, NOW)).toEqual({ text: "приход ~15.12", late: false, title: "Ожидаемая поставка по ЗК-7" });
+  expect(arrivalLabel({ date: "2026-12-20", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план ~20.12", late: false, title: "Ожидаемая поставка" });
+  expect(arrivalLabel({ date: "2026-12-05", kind: "expected", source }, NOW)).toMatchObject({ text: "приход просрочен 05.12", late: true });
+  expect(arrivalLabel({ date: "2026-12-05", kind: "planned", source: null }, NOW)).toMatchObject({ text: "план просрочен 05.12", late: true });
+  expect(arrivalLabel({ date: "2026-12-07", kind: "expected", source }, NOW)).toMatchObject({ late: false });
+  expect(arrivalLabel(null, NOW)).toEqual({ text: "срок не известен", late: false, title: "" });
+  expect(arrivalLabel(undefined, NOW).text).toBe("срок не известен");
+});
+
+it("«Ждёт поставки»: у сгруппированной позиции берётся ближайший приход, ожидаемая дата важнее плановой", () => {
+  const first = line("1", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-20", kind: "expected", source: "ЗК-1" } });
+  const second = line("2", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-12", kind: "expected", source: "ЗК-2" } });
+  const planned = line("3", { article: "X", name: "Втулка", absent_at: "2026-12-05T10:00:00+03:00", arrival: { date: "2026-12-09", kind: "planned", source: null } });
+  const none = line("4", { absent_at: "2026-12-05T10:00:00+03:00" });
+  const [group, other] = absentPositions([request("Новая", [first, planned]), request("Новая", [second, none])]);
+  expect(group.arrival).toEqual({ date: "2026-12-12", kind: "expected", source: "ЗК-2" });
+  expect(other.arrival).toBeNull();
 });

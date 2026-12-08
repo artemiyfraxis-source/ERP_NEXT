@@ -40,6 +40,7 @@ from app.modules.production.qc_items import (
     batch_candidates,
     final_boxes,
     latest_measurements,
+    missing_measurements,
     not_handed,
     task_queue,
 )
@@ -51,7 +52,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState
+from .otk_sample import OtkState, vswr_requirement
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -139,6 +140,16 @@ def _handed(boxes: Sequence[Any], order: Sequence[SerialUnit]) -> dict[UUID, dat
     return {serial.id: slots[index] for index, serial in enumerate(order) if index < len(slots)}
 
 
+def _missing_of(context: Mapping[str, Any]):
+    """`missing_measurements` с правилом задания: КСВН — «Контроль КСВН» ЭТК (как паспорт, `vswr_requirement`),
+    прозвонка/изоляция — только у изделия, которое ОТК проверяет само (`OtkState.in_sample`)."""
+    otk: OtkState = context["otk"]
+    required = vswr_requirement(context.get("control") if context["coax"] else None, context["document"])
+    return lambda serial, checks, measurement: missing_measurements(
+        checks, measurement, vswr_required=bool(required is not None and required(serial)),
+        in_sample=otk.in_sample(serial.position))
+
+
 def _check_value(check) -> dict[str, Any]:
     text = str(check.value or "").strip() or ("годно" if check.result == "ok" else "не годно")
     return {"text": text, "bad": check.result == "fail"}
@@ -162,8 +173,9 @@ def _prepared(task_id: UUID, now: datetime, factory, techcards, refs):
 def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
                          now: Now, factory: ReadFactory, techcards: Techcards, refs: Refs) -> dict:
     """Окно «Принять партию»: задание, контроль, сколько ещё не сдано, колонки замеров по чек-листу (КСВН, прозвонка,
-    изоляция), сданные и не решённые изделия (последнее значение по колонке; негодное — `blocked` и подсказка дефекта)
-    и дефекты СТО задания с решением по умолчанию и быстрыми кнопками."""
+    изоляция), сданные и не решённые изделия (последнее значение по колонке; негодное — `blocked` и подсказка дефекта;
+    `missing` — ключи колонок, чей замер ЭТК требует от изделия, а его нет: предупреждение, не запрет) и дефекты СТО
+    задания с решением по умолчанию и быстрыми кнопками."""
     task, plan, context, serials, reviews, boxes, measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
     queue = task_queue(boxes, serials, reviews)
@@ -174,6 +186,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     codes = {row["code"] for row in catalogue}
     kinds: set[str] = set()
     items = []
+    missing_of = _missing_of(context)
     for serial in candidates:
         latest = queue.latest.get(serial.id)
         review = latest if latest is not None and latest.state is ReviewState.OPEN else None
@@ -189,10 +202,13 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
                 values[check.kind] = _check_value(check)
         block = batch_block(latest, measurement)
         moment = handed.get(serial.id)
+        # Отсеянное автоматически не принимается — «нет замера» у него не предупреждение.
+        missing = list(missing_of(serial, checks, measurement)) if block is None else []
+        kinds |= set(missing)
         items.append({
             "serial_id": str(serial.id), "number": serial.factory_number or serial.serial_number,
             "position": serial.position, "handed_at": moment.isoformat() if moment is not None else None,
-            "values": values, "blocked": block.reason if block is not None else None,
+            "values": values, "blocked": block.reason if block is not None else None, "missing": missing,
             # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
@@ -276,7 +292,8 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
     result = _execution(lambda: accept_batch(AcceptBatchCommand(
         task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
-        expected_items=frozenset(payload.items) if payload.items is not None else None), factory()))
+        expected_items=frozenset(payload.items) if payload.items is not None else None,
+        missing_of=_missing_of(context)), factory()))
     passport = ""
     if result.accepted:
         otk: OtkState = context["otk"]
@@ -284,4 +301,4 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
                                            by_batch=not otk.sampled)
         passport = "printed" if status == "printed" else ""
     return {"accepted": len(result.accepted), "rework": len(result.rework), "rejected": len(result.rejected),
-            "defect_numbers": list(result.defect_numbers), "passport": passport}
+            "unmeasured": len(result.unmeasured), "defect_numbers": list(result.defect_numbers), "passport": passport}

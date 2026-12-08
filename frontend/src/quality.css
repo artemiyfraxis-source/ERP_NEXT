@@ -114,6 +114,9 @@
 .qc-item-checks tr.qc-optional { color: var(--muted-foreground); }
 .qc-result { min-width: 260px; }
 .qc-result small { display: block; }
+.qci-result { display: flex; flex-direction: column; gap: 1px; font-size: 13px; line-height: 1.35; }
+.qci-result b { font-weight: 600; }
+.qci-result small { font-size: 12px; }
 .qc-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
 .qc-result-actions input { width: 132px; }
 .qc-result-actions input.qc-value { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -209,6 +212,8 @@
 .qca-bar { display: flex; align-items: center; gap: 10px; }
 .qca-scan input { width: 330px; height: 34px; border: 2px solid var(--primary); border-radius: 8px; padding: 0 12px; font-size: 14px; }
 .qca-note { font-size: 13px; }
+.qca-warn { border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; padding: 6px 12px; font-size: 13px; line-height: 1.4; }
+.qca-warn p { margin: 0; }
 .qcd { display: grid; gap: 6px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--tone-info) 30%, var(--border)); background: color-mix(in srgb, var(--tone-info) 6%, var(--card)); border-radius: 10px; }
 .qcd b { font-size: 13px; }
 .qcd .chips { display: flex; flex-wrap: wrap; gap: 6px; }

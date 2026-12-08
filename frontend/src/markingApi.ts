@@ -11,7 +11,7 @@ export interface MarkingGeometry {
   peel?: boolean;
 }
 export interface MarkingProfile {
-  id: string; equipment_id: string | null; name: string; version: number; calibrated: boolean; geometry: MarkingGeometry;
+  id: string; equipment_id: string | null; name: string; version: number; calibrated: boolean; /** ISO time the current calibration was confirmed */ calibrated_at?: string | null; geometry: MarkingGeometry;
 }
 /** «Очистить принтер»: the latest command on the bound queue and how it ended. */
 export interface MarkingPrinterCommand {
@@ -53,7 +53,7 @@ export interface MarkingPreview extends MarkingDimensions {
 }
 export type MarkingStatus = "pending" | "taken" | "spooled" | "failed" | "unknown" | "cancelled";
 export type MarkingPrintState = "queued" | "printed" | "error" | "cancelled" | "untracked";
-export interface MarkingJob { id: string; sequence: number; status: MarkingStatus; status_label: string; message: string; spool_job_id?: number | string | null; print_state?: MarkingPrintState | null
+export interface MarkingJob { id: string; sequence: number; status: MarkingStatus; status_label: string; /** operator words */ message: string; /** the agent's raw text, for a tooltip */ message_raw?: string; spool_job_id?: number | string | null; print_state?: MarkingPrintState | null
   text?: string; serial?: number | null
   /** The label failed its peel-off check and stops the rest of its batch (reprint it or continue without it). */
   halted?: boolean }
@@ -104,8 +104,9 @@ export const markingApi = {
   preview: (body: MarkingRequest, signal?: AbortSignal) => post<MarkingPreview>("/preview", body, false, signal),
   enqueue: (body: MarkingBatchRequest) => post<MarkingBatch>("/batches", body),
   batch: (id: string, signal?: AbortSignal) => api<MarkingBatch>(`${root}/batches/${encodeURIComponent(id)}`, { signal }),
-  profile: (profile: MarkingProfile, geometry: MarkingGeometry, calibrated: boolean, name = profile.name) => api<MarkingProfile>(`${root}/profiles/${encodeURIComponent(profile.id)}`, {
-    method: "PUT", body: JSON.stringify({ version: profile.version, geometry, calibrated, name }),
+  /** `checked`: the ruler calibration just confirmed the label — the calibration date moves to now. */
+  profile: (profile: MarkingProfile, geometry: MarkingGeometry, calibrated: boolean, name = profile.name, checked = false) => api<MarkingProfile>(`${root}/profiles/${encodeURIComponent(profile.id)}`, {
+    method: "PUT", body: JSON.stringify({ version: profile.version, geometry, calibrated, name, ...(checked ? { calibration_checked: true } : {}) }),
   }),
   createProfile: (equipmentId: string, body: { name: string; copy_from?: string; geometry?: MarkingGeometry }) =>
     post<MarkingProfile>(`/machines/${encodeURIComponent(equipmentId)}/profiles`, body),

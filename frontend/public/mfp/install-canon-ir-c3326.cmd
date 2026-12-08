@@ -5,8 +5,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllTex
 exit /b
 #PS-START
 $ErrorActionPreference = 'Stop'
-$Address = '192.168.1.75'
-$Port = "IP_$Address"
+# Main path: the OTK PC forwards port 9100 to the MFP over its cable (task «Fraxis МФУ мост»), because the MFP's
+# own Wi-Fi drops after ~20 minutes. The MFP's Wi-Fi address is the fallback when the OTK PC is off.
+$Bridge = '192.168.1.121'
+$Direct = '192.168.1.75'
 $Name = 'МФУ Canon iR C3326'
 $Drivers = @('Canon Generic Plus UFR II', 'Microsoft PCL6 Class Driver')
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
@@ -15,8 +17,15 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   return
 }
 try {
+  function Test-Print([string]$a) {
+    $c = New-Object Net.Sockets.TcpClient
+    try { $c.ConnectAsync($a, 9100).Wait(3000) -and $c.Connected } catch { $false } finally { $c.Close() }
+  }
+  $Address = $Bridge
+  $online = Test-Print $Bridge
+  if (-not $online -and (Test-Print $Direct)) { $Address = $Direct; $online = $true }
+  $Port = "IP_$Address"
   Write-Host "Подключаю $Name ($Address)…"
-  $online = Test-Connection -ComputerName $Address -Count 2 -Quiet
   if (-not (Get-PrinterPort -Name $Port -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $Port -PrinterHostAddress $Address -PortNumber 9100 }
   $driver = $Drivers | Where-Object { Get-PrinterDriver -Name $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
   if (-not $driver) { $driver = 'Microsoft PCL6 Class Driver'; Add-PrinterDriver -Name $driver }
@@ -31,7 +40,7 @@ try {
     Get-CimInstance Win32_Printer -Filter ("Name='" + $Name.Replace("'", "''") + "'") | Invoke-CimMethod -MethodName PrintTestPage | Out-Null
     Write-Host 'Пробная страница отправлена на МФУ.' -ForegroundColor Green
   } else {
-    Write-Host "МФУ сейчас не отвечает по адресу $Address. Принтер добавлен — печать пойдёт, когда МФУ будет в сети (компьютер должен быть в Wi-Fi FRAXIS.PRODUCTION)." -ForegroundColor Yellow
+    Write-Host "МФУ сейчас не отвечает ни через ПК ОТК ($Bridge), ни напрямую ($Direct). Принтер добавлен через ПК ОТК — печать пойдёт, когда ПК ОТК включён (этот компьютер должен быть в Wi-Fi FRAXIS.PRODUCTION)." -ForegroundColor Yellow
   }
 } catch {
   Write-Host ('Не получилось: ' + $_.Exception.Message) -ForegroundColor Red

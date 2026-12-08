@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useState, type ReactNode } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
 import { kbName, overReportOf, portionMax } from "./fulfillmentBoardModel";
@@ -129,7 +130,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
       <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
     </div>
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fb-portion-pick">
       <label>Выдать сейчас
         <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} onChange={(event) => setText(event.target.value)} /></label>
@@ -201,7 +202,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     {result && <ResultBanner text={result} />}
     <p className="muted">КБ станет {issued} шт — все выданы. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
     <KbTabs requests={requests} active={request.id} pick={pick} />
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <h3>Вернётся в свободный остаток: {back.length} поз.</h3>
     <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
       <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
@@ -254,7 +255,7 @@ export function OverReportWindow({ requests, close, done, stale }: PortionWindow
     title={<>Сдано больше, чем выдано · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>} meta={<WinMeta request={request} />}>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {result && <ResultBanner text={result} />}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <table className="grid fb-over-table" aria-label="Сдано и выдано"><tbody>
       <tr><th scope="row">Сдано цехом</th><td className="num">{delivered} шт</td></tr>
       <tr><th scope="row">Выдано со склада</th><td className="num">{issued} шт</td></tr>

@@ -26,7 +26,7 @@ M2, M3 = str(uuid4()), str(uuid4())
 
 
 class Resolver:
-    def validate(self, task, allocation):
+    def validate(self, task, allocation, *, allow_missing=False):
         pass
 
     def assert_legacy_available(self, resource, window, *, excluding=()):

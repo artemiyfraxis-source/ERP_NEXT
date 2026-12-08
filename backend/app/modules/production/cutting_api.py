@@ -118,8 +118,9 @@ def assign(group_id: UUID, payload: GroupAssignPayload,
            factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]):
     bindings = {identifier: tuple(MachineBinding(item.etk_position, item.machine_id) for item in items)
                 for identifier, items in payload.machine_bindings.items()}
-    return {"group": _handle(lambda: assign_group(group_id, payload.version, payload.operator_ids,
-            payload.requested_start, bindings, principal.actor, now, factory(), machine_id=payload.machine_id))}
+    group, warnings = _handle(lambda: assign_group(group_id, payload.version, payload.operator_ids,
+        payload.requested_start, bindings, principal.actor, now, factory(), machine_id=payload.machine_id))
+    return {"group": group, "warnings": warnings}
 
 
 @router.get("/{group_id}/assign-options")

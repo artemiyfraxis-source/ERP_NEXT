@@ -128,6 +128,7 @@
 .fb-xlink { font-size: 12px; color: var(--muted-foreground); }
 .fb-xlink .link-button { padding: 0; font-size: 12px; text-align: left; }
 .fb-lack-eta { flex-basis: 100%; font-size: 12px; font-weight: 600; color: var(--tone-danger); }
+.fb-lack-eta.known { color: var(--foreground); }
 .fb-lack { flex-wrap: wrap; }
 /* Окно возврата: одна строка на позицию, итог перед «Провести». */
 .fb-return-place { display: inline-flex; flex-direction: column; gap: 3px; margin-right: 12px; font-size: 12px; color: var(--muted-foreground); }

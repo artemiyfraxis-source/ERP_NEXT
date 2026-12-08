@@ -85,6 +85,12 @@ class StaleBoard(ConcurrentProductionUpdate):
     """Доска устарела: задание изменилось, по КБ уже создано задание или выдана новая ревизия техкарты."""
 
 
+def _no_machine(resources, task) -> list[str]:
+    """«ПЗ-0123: Операция ЭТК №1: на площадке ЖУК нет действующего станка … — назначено без станка» of the allocation just
+    made (`ensure_assignment(allow_missing=True)`), for the board's warning line."""
+    return [f"{task.number}: {text}" for text in resources.take_warnings()]
+
+
 @dataclass(frozen=True)
 class CardSnapshot:
     """Текущая выданная техкарта позиции: её документ — источник ключей наладки и станков."""
@@ -486,7 +492,9 @@ def assign_board(
                 uow, tasks, task, operation, command.operator_id, entry.item.quantity, begin, command.actor, now,
             )
             if resources is not None:
-                resources.ensure_assignment(updated, operation_id, (command.operator_id,), entry.item.machine_bindings)
+                resources.ensure_assignment(updated, operation_id, (command.operator_id,), entry.item.machine_bindings,
+                                            allow_missing=True)
+                warnings.extend(_no_machine(resources, updated))
             share = updated.operation(operation_id).share_of(command.operator_id)
             placed.append(Placed(task_id, operation_id, entry.operation.position, share.quantity if share else None,
                                  plan.start, plan.finish))
@@ -755,7 +763,9 @@ def move_board(command: BoardMoveCommand, uow: UnitOfWork) -> BoardAssigned:
             uow, tasks, task, operation, command.to_operator_id, quantity, command.requested_start, command.actor, now,
         )
         if resources is not None:
-            resources.ensure_assignment(updated, operation.id, (command.to_operator_id,), command.machine_bindings)
+            resources.ensure_assignment(updated, operation.id, (command.to_operator_id,), command.machine_bindings,
+                                        allow_missing=True)
+            warnings.extend(_no_machine(resources, updated))
         share = updated.operation(operation.id).share_of(command.to_operator_id)
         warnings.extend(plan.warnings)
         warnings.extend(lines)
@@ -936,9 +946,11 @@ def restore_board(command: BoardRestoreCommand, uow: UnitOfWork) -> BoardAssigne
             _audit(task, "production.board_restored", command.actor, now, {
                 "operations": [str(value.id) for value in changed],
             }, uow)
+        warnings: list[str] = []
         for task_id, operation_id, operator_id in created:
             if resources is not None:
-                resources.ensure_assignment(tasks[task_id], operation_id, (operator_id,), None)
+                resources.ensure_assignment(tasks[task_id], operation_id, (operator_id,), None, allow_missing=True)
+                warnings.extend(_no_machine(resources, tasks[task_id]))
         for task_id in sorted(removed_from, key=str):
             if not _has_work(tasks[task_id], uow):
                 tasks[task_id], _ = cancel_if_unassigned(tasks[task_id], command.actor, now, uow)
@@ -953,5 +965,5 @@ def restore_board(command: BoardRestoreCommand, uow: UnitOfWork) -> BoardAssigne
                     local(item.start, now), local(item.finish, now),
                 ) for item in operations.values() if item.operator_id is not None
             ),
-            refused=(), warnings=(), before=_changed(windows, tasks),
+            refused=(), warnings=tuple(dict.fromkeys(warnings)), before=_changed(windows, tasks),
         )
