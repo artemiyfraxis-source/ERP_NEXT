@@ -345,6 +345,7 @@ button.machine-stop { min-width: 160px; min-height: 48px; font-size: 18px; font-
 .device-copies input { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
 .device-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .device-actions .device-main, .device-actions > .machine-cmd > button { min-height: 44px; }
+.device-actions a.device-link { display: inline-flex; align-items: center; text-decoration: none; }
 .device-reprint { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; min-height: 44px; }
 .device-reprint .device-copies { grid-auto-flow: column; align-items: center; }
 .device-reprint-what { align-self: center; }
