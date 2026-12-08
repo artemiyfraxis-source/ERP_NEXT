@@ -111,7 +111,8 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
   expect(await screen.findByText("1,60")).toHaveClass("qci-value");
   expect(screen.getByText("1,40 дБ")).toBeInTheDocument();
   const visual = screen.getByRole("row", { name: /Внешний осмотр/ });
-  expect(within(visual).getByText("годно").tagName).toBe("B");
+  expect(within(visual).getByRole("button", { name: "Годно: Внешний осмотр", pressed: true })).toBeInTheDocument();
+  expect(within(visual).queryByText("годно")).toBeNull();   // решение уже на нажатой кнопке — слово не повторяется
   expect(within(visual).getByText(/^Контролёр · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
   expect(screen.getByText("все проверки годны")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Годно — следующее изделие" }));
@@ -285,4 +286,12 @@ it("takes the checklist points from the server, or splits a stored criterion", (
   expect(checkPoints(check(1, "visual", "Внешний осмотр", { points: ["Экран без бахромы; жила цела", "Гильза не проворачивается"] })))
     .toEqual(["Экран без бахромы; жила цела", "Гильза не проворачивается"]);
   expect(checkPoints(check(1, "visual", "Внешний осмотр", { criterion: "Пайка под лупой; Флюса нет; Пайка под лупой" }))).toEqual(["Пайка под лупой", "Флюса нет"]);
+});
+
+it("shows a decided row of a read-only item as the verdict and then who and when", async () => {
+  const ok = { result: "ok" as const, value: "500", checked_by: "Васильев Артемий", checked_at: "2026-12-02T17:46:00+03:00" };
+  open(card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, ...ok } : row)) }, { can_check: false }));
+  const row = await screen.findByRole("row", { name: /Размеры/ });
+  expect(within(row).getByText("годно · 500").tagName).toBe("B");
+  expect(within(row).getByText(/^Васильев Артемий · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
 });

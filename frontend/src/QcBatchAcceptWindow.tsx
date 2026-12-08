@@ -71,7 +71,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   // Замер, которого ЭТК требует от изделия, не сделан: принять можно, но контролёр видит, у кого и какого (владелец 07.12.2026).
   const unmeasured = items.filter((item) => !sifted[item.serial_id] && item.missing?.length);
   const missingLines = (card?.columns ?? []).map((column) => ({
-    title: column.title, numbers: unmeasured.filter((item) => item.missing.includes(column.key)).map((item) => item.number),
+    // Посреди фразы — строчными («прозвонка»), аббревиатура остаётся («КСВН»).
+    title: column.title === column.title.toUpperCase() ? column.title : column.title.toLocaleLowerCase("ru"), numbers: unmeasured.filter((item) => item.missing.includes(column.key)).map((item) => item.number),
   })).filter((line) => line.numbers.length);
   const autoSifted = items.filter((item) => item.blocked != null);
 
@@ -172,7 +173,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
             ? <QcDefectPicker key={activeItem.serial_id} catalogue={catalogue} value={sifted[activeItem.serial_id].defects}
               subject={activeItem.number} title={`Дефект изделия ${activeItem.number} — выберите или найдите в СТО:`} listId="qca-sto" firstLocation={false}
               onChange={(next, decision) => patch(activeItem.serial_id, (row) => ({ decision: decision ?? row.decision, defects: next }))} />
-            : siftedItems.length > 0 && <p className="muted qca-note">Выберите отсеянное изделие в списке, чтобы указать дефект.</p>}
+            // Подсказка — только пока у отсеянного нет дефекта (автоотсев приходит с дефектом из замера).
+            : siftedItems.some((item) => !sifted[item.serial_id].defects[0]?.name) && <p className="muted qca-note">Выберите отсеянное изделие в списке, чтобы указать дефект.</p>}
           <div className="qca-table qcp-table"><table aria-label="Изделия партии">
             <thead><tr>
               <th className="c-cb">Отсеять</th><th className="c-sn">Заводской №</th><th className="c-time">Сдано</th>

@@ -83,12 +83,15 @@ export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string
 export const checkPoints = (check: QcItemCheck): string[] =>
   check.points?.length ? check.points : criterionText(check.criterion).split(/;\s+/).filter(Boolean);
 
-/** Результат строки, как в макете: решение (и значение) — первой строкой, кто и когда — второй, серым. */
-function ResultText({ check }: { check: QcItemCheck }) {
+/** Результат строки, как в макете: решение (и значение) — первой строкой, кто и когда — второй, серым. `pressed` — решение
+ *  уже видно нажатой кнопкой «Годно / Не годно»: слово не повторяется, остаются значение и кто/когда. */
+function ResultText({ check, pressed = false }: { check: QcItemCheck; pressed?: boolean }) {
   if (!check.result) return null;
   const who = [check.checked_by, formatMoment(check.checked_at)].filter(Boolean).join(" · ");
+  const value = check.value ? resultValue(check.value) : "";
+  const verdict = pressed ? value : [check.result === "ok" ? "годно" : "не годно", value].filter(Boolean).join(" · ");
   return <span className="qci-result">
-    <b className={check.result === "ok" ? "tone-ok" : "tone-danger"}>{check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${resultValue(check.value)}` : ""}</b>
+    {verdict && <b className={check.result === "ok" ? "tone-ok" : "tone-danger"}>{verdict}</b>}
     {who && <small className="muted">{who}</small>}
   </span>;
 }
@@ -317,7 +320,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
                     aria-label={`Не годно: ${check.title}`} onClick={() => record(check, "fail")}>Не годно</button>
                 </span>
               </span>}
-              <ResultText check={check} />
+              <ResultText check={check} pressed={editable} />
               {!editable && !check.result && <span className="muted">—</span>}
             </td>
           </tr>)}</tbody>
