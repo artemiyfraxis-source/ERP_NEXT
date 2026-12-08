@@ -681,8 +681,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     moved gets the partner composition (`write_from_partner`, a person's values kept, saved like a calc refresh; an
     audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
     issued ТК or a launched task); a partner-only project without a flag and with the partner's invoice (`invoiced_at`;
-    owner 08.12.2026 — no invoice, not ours yet) is created through `load_kitset`. The link rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
-    before it (its project is adopted in that transaction, a failure there is healed by the next poll).
+    owner 08.12.2026 — no invoice, not ours yet) is created through `load_kitset`. The link rows, the feed state and
+    the merges are one techcards transaction; a creation commits through `load_kitset` before it (its project is adopted in that transaction, a failure there is healed by the next poll).
 
     A link wins over the number: a partner project whose link names our kitset (`our_project_key`) matches it after a
     rename too; adoption and creation store that key. The first merge of a project (`last_applied_version` None) never
